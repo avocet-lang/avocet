@@ -88,6 +88,7 @@ use crate::values::{
 use crate::{
     db::*,
     net::{http::*, *},
+    process::avocet_process_run,
     python::{avocet_tensor_from_dlpack, avocet_tensor_to_dlpack},
     tensor::*,
 };
@@ -328,6 +329,8 @@ core_fns! {
     avocet_io_eprintln(I64) -> I64;
     avocet_io_read_line() -> I64;
     avocet_process_exit(I64) -> I64;
+    #[cfg(not(target_family = "wasm"))]
+    avocet_process_run(I64, I64, I64, I64, I64) -> I64;
 }
 
 /// Looks up a [`CORE_FNS`] entry by symbol name.

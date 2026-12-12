@@ -23,6 +23,41 @@ use crate::ty::Ty;
 pub(crate) const DURATION: &str = "std.time.Duration";
 pub(crate) const INSTANT: &str = "std.time.Instant";
 pub(super) const IO_ERROR: &str = "std.io.IoError";
+pub(super) const PROCESS_OUTPUT: &str = "std.process.ProcessOutput";
+
+pub(super) fn process_output_ty() -> Ty {
+    Ty::Named {
+        name: PROCESS_OUTPUT.into(),
+        args: Vec::new(),
+    }
+}
+
+pub(super) fn process_output_struct() -> HirStruct {
+    let bytes = || Ty::List(Box::new(Ty::U8));
+    HirStruct {
+        id: StructId(0),
+        is_pub: true,
+        name: PROCESS_OUTPUT.into(),
+        generic_params: Vec::new(),
+        fields: [
+            ("exit_code", Ty::I64),
+            ("signal", Ty::I64),
+            ("stdout", bytes()),
+            ("stderr", bytes()),
+        ]
+        .into_iter()
+        .map(|(name, ty)| HirStructField {
+            name: name.into(),
+            ty,
+            is_pub: true,
+            default: None,
+            span: ByteSpan::default(),
+        })
+        .collect(),
+        invariants: Vec::new(),
+        span: ByteSpan::default(),
+    }
+}
 
 pub(super) fn io_error_struct() -> HirStruct {
     HirStruct {
@@ -169,7 +204,7 @@ fn functions(module: &str) -> &'static [&'static str] {
         ],
         "std.env" => &["args", "var"],
         "std.io" => &["eprint", "eprintln", "read_line"],
-        "std.process" => &["exit"],
+        "std.process" => &["exit", "run"],
         _ => &[],
     }
 }
@@ -254,6 +289,16 @@ pub(crate) fn signature(module: &str, name: &str) -> Option<(Vec<Ty>, Ty)> {
             },
         ),
         ("std.process", "exit") => (vec![Ty::I64], Ty::Unit),
+        ("std.process", "run") => (
+            vec![
+                s(),
+                strs(),
+                opt(Ty::List(Box::new(Ty::U8))),
+                Ty::I64,
+                Ty::I64,
+            ],
+            io(process_output_ty()),
+        ),
         _ => return None,
     })
 }
@@ -525,6 +570,17 @@ impl BodyChecker<'_, '_> {
         }
         if module == "std.io" && field.name == "read_line" {
             self.lowerer.uses_io_error = true;
+        }
+        if module == "std.process" && field.name == "run" {
+            self.lowerer.uses_process_output = true;
+            if self.async_depth == 0 {
+                self.lowerer.emit_error(
+                    ErrorCode::E4018,
+                    "'std.process.run' requires an async context.",
+                    span,
+                    "call it from an async function or block",
+                );
+            }
         }
         let lowered: Vec<HirExpr> = args
             .iter()

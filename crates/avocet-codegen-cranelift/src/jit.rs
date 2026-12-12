@@ -117,8 +117,8 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
     mir.structs.extend(
         mir.imported_structs
             .iter()
-            .filter(|def| matches!(def.name.as_str(), "std.json.JsonError" | "std.io.IoError"))
-            .cloned(),
+            .filter(|def| jit_project::is_runtime_record(&def.name))
+            .map(jit_project::native_runtime_record),
     );
     let literals = const_literals(&mir);
     let structs = mir.structs.clone();

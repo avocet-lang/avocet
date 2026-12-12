@@ -111,9 +111,10 @@ pub(super) fn requires_native(cfg: &avocet_mir::MirCfgBody) -> bool {
 }
 
 pub(super) fn is_native_handle_call(callee: &str) -> bool {
-    ["std.net.", "std.http.", "std.db.", "std.tensor."]
-        .iter()
-        .any(|prefix| callee.starts_with(prefix))
+    callee == "std.process.run"
+        || ["std.net.", "std.http.", "std.db.", "std.tensor."]
+            .iter()
+            .any(|prefix| callee.starts_with(prefix))
 }
 
 pub(super) fn closure_target(callee: &str) -> Option<&str> {

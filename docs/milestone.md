@@ -254,7 +254,7 @@ Week 50 점검(기준 커밋 `4989e54`) 이후 R1·R2와 MVS copy-on-write(MEM-7
 | **Week 71** ✅ | 동결 준비 · 오프라인 명세와 시작 안내 | • MCP와 같은 내장 압축 명세를 출력하는 `avocet spec` 구현<br>• `avocet pkg init`부터 테스트·MCP 연결까지 [시작 안내](tutorials/10-diagnostics-and-builds.md#첫-패키지에서-테스트와-mcp-연결-확인) 정비 및 기존 확장의 설정 파일 보존 보완<br>• 공개 예제의 미지원 진단과 검증 가능한 AI-JSON 패치 정비 | `avocet-cli`, `avocet-mcp`, `avocet-diag`, `tools/vscode-avocet`, `docs` | 오프라인 명세가 MCP 본문과 바이트 단위로 일치, 새 패키지에서 인라인 테스트 및 MCP 연결 성공, 기존 설정 보존 및 진단 회귀 통과 |
 | **Week 72** ✅ | 동결 준비 · 공개 예제와 데모 타깃 검증 | • 공개 튜토리얼·레시피를 문서가 약속한 타깃에서 자동 검사·빌드·실행하고 지원 경로의 `E4017` 해결<br>• HTTP·NumPy·GPU 데모의 기준 입력과 기대 결과를 고정하고 [타깃별 검증](#세-데모의-타깃-계약) 구현 | `docs/examples`, `tests`, CI, 관련 백엔드 | 공개 지원 경로 `E4017` 0건, 필수 데모 조합 12개에서 백엔드·결과·반복 실행 확인, 건너뜀 0건. [검증 재현](examples/README.md#공개-예제와-데모-타깃-검증) |
 | **Week 73** ✅ | 동결 준비 · shebang과 표준 입력 | • 첫 줄 shebang과 `std.io.read_line()` 구현<br>• [동결 전 스크립팅 계약](#동결-전-스크립팅-계약)에 따른 검증 | 렉서·포매터, 런타임, CLI·LSP·MCP, `docs/spec` | shebang 위치·포맷·진단 회귀 통과, Linux 네이티브 JIT·Debug·Release 및 Wasmtime에서 표준 입력 검증. [네이티브 회귀](../crates/avocet-cli/tests/week73_stdin_e2e.rs) · [Wasmtime 회귀](../crates/avocet-cli/tests/wasm_cli_e2e.rs) |
-| **Week 74** | 동결 준비 · 서브프로세스 실행 | • `std.process.run`의 인자 전달, 표준 스트림 처리, 타임아웃·취소 계약 확정 및 구현<br>• 서브프로세스와 표준 입력을 함께 사용하는 파이프라인 검증 | `stdlib`, 런타임, CLI, `tests`, `docs/spec` | 지원 네이티브 타깃에서 실행 결과, 동시 출력 수집, 출력 상한, 종료·회수 검증 통과 |
+| **Week 74** ✅ | 동결 준비 · 서브프로세스 실행 | • `std.process.run`의 인자 전달, 표준 스트림 처리, 타임아웃·취소 계약 확정 및 구현<br>• 서브프로세스와 표준 입력을 함께 사용하는 파이프라인 검증 | `stdlib`, 런타임, CLI, `tests`, `docs/spec` | Linux JIT·Debug·Release에서 실행 결과, 동시 출력 수집, 출력 상한, 종료·회수 검증 통과. WASI 미지원 진단 확인. macOS·Windows CI 결과 확인 대기 |
 | **Week 75** | Feature Freeze & RC 후보 통합 테스트 (기존 Week 59) | • Week 71~74 완료 조건과 RC 릴리스 게이트 재검증<br>• 지원 타깃 명세 확정 후 `v0.1.0` 공개 기능·API 동결 선언 | 전체 워크스페이스 | 스크립팅 기능과 RC 릴리스 게이트 전체 통과, 지원 타깃·실행 백엔드·출력 기준 문서화 완료 |
 | **Week 76** | **`v0.1.0-rc.1` 릴리스 후보 배포** (기존 Week 60) | • RC 릴리스 노트, 설치 스크립트(Homebrew/Cargo/WinGet), 공식 `avocet-spec.md` v1.0 초안 공개<br>• 외부 얼리어답터 피드백 수집 시작 | 전체 워크스페이스, `docs` | `v0.1.0-rc.1` 태그 발행 및 전 플랫폼 인스톨러 배포 완료 |
 
@@ -275,7 +275,8 @@ Week 50 점검(기준 커밋 `4989e54`) 이후 R1·R2와 MVS copy-on-write(MEM-7
 - `.avo` 소스의 바이트 오프셋 0에서 시작하는 `#!` 한 줄을 렉서가 주석처럼 건너뛴다. LF, CRLF, 줄바꿈 없는 EOF를 처리한다. 앞에 공백이나 UTF-8 BOM이 있거나 뒤쪽 줄에 나온 `#!`에는 기존 어휘 규칙을 적용한다. `avocet fmt`는 줄 내용을 보존하고 진단은 원본 소스의 위치를 사용한다. [어휘 규칙](spec/grammar-ebnf.md#첫-줄-shebang)
 - `avocet check`, `run`, `test`, `fmt`와 LSP·MCP 검사에서 같은 규칙을 검증한다. 위치 예외와 줄 끝 형식을 테스트하고, shebang이 있는 파일의 포맷 멱등성과 다음 줄 진단 위치를 확인한다. Avocet 실행은 기존 `avocet run` 진입점을 사용한다. OS 직접 실행용 런처는 [후속 스크립팅 과제](#v010-이후-스크립팅-과제)에서 다룬다.
 - **표준 입력.** 동기 `std.io.read_line()`은 LF·CRLF를 제거한 UTF-8 한 줄을 반환한다. 빈 줄, EOF, 줄바꿈 없이 끝난 마지막 줄, 읽기 오류, 유효하지 않은 UTF-8을 구분한다. 네이티브에서 터미널·파이프·파일 리디렉션을 검증하고, `wasm32-wasip2`는 Wasmtime이 제공한 입력 스트림으로 검증한다.
-- **서브프로세스.** 네이티브 비동기 `std.process.run`은 실행 파일과 인자 배열을 직접 받아 셸을 거치지 않는다. 입력을 쓰는 동안 stdout·stderr를 동시에 수집하며, 입력 전송이 끝나면 자식에게 EOF를 전달한다. 종료 상태와 시작 실패를 구분하며, I/O 오류·출력 상한 초과·타임아웃·취소 후에는 직접 자식을 종료하고 회수한다. Linux·macOS·Windows에서 인자와 입력 전달, 0이 아닌 종료, 시작 실패, 두 출력 동시 처리와 종료·회수를 검증한다. 네이티브 JIT·Debug·Release 경로와 WASI 미지원 진단을 확인한다. [예정 서브프로세스 계약](spec/avocet-spec.ko.md#서브프로세스-week-74-예정)
+- **서브프로세스.** 네이티브 비동기 `std.process.run`은 실행 파일과 인자 배열을 직접 받아 셸을 거치지 않는다. 입력을 쓰는 동안 stdout·stderr를 동시에 수집하며, 입력 전송이 끝나면 자식에게 EOF를 전달한다. 종료 상태와 시작 실패를 구분하며, I/O 오류·출력 상한 초과·타임아웃·취소 후에는 직접 자식을 종료하고 회수한다. Linux·macOS·Windows에서 인자와 입력 전달, 0이 아닌 종료, 시작 실패, 두 출력 동시 처리와 종료·회수를 검증한다. 네이티브 JIT·Debug·Release 경로와 WASI 미지원 진단을 확인한다. [서브프로세스 명세](spec/avocet-spec.ko.md#서브프로세스)
+- Linux 로컬 검증에서 서브프로세스 실행·회수를 확인했다. macOS·Windows 검증은 CI의 [서브프로세스 회귀 테스트](../crates/avocet-cli/tests/week74_process_e2e.rs) 결과로 확인한다.
 
 #### 세 데모의 타깃 계약
 

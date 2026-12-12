@@ -277,6 +277,30 @@ pub(crate) fn local_types(mir: &MirProgram) -> HashSet<&str> {
         .collect()
 }
 
+const RUNTIME_RECORDS: &[&str] = &[
+    "std.json.JsonError",
+    "std.io.IoError",
+    "std.process.ProcessOutput",
+];
+
+pub(crate) fn is_runtime_record(name: &str) -> bool {
+    RUNTIME_RECORDS.contains(&name)
+}
+
+pub(crate) fn native_runtime_record(definition: &HirStruct) -> HirStruct {
+    let mut definition = definition.clone();
+    if definition.name == "std.process.ProcessOutput" {
+        // The runtime stores byte lists in the same 64-bit slots as all integer lists.
+        // Field lookups must agree with the widened MIR bindings in native CFGs.
+        for field in &mut definition.fields {
+            if matches!(&field.ty, Ty::List(inner) if **inner == Ty::U8) {
+                field.ty = Ty::List(Box::new(Ty::I64));
+            }
+        }
+    }
+    definition
+}
+
 /// The struct and enum definitions module `own` of `modules` sees: its own, then every
 /// other module's under qualified names.
 pub(crate) fn project_types(
@@ -285,13 +309,13 @@ pub(crate) fn project_types(
 ) -> (Vec<HirStruct>, Vec<HirEnum>) {
     let (_, own_mir) = modules[own];
     let mut structs = own_mir.structs.clone();
-    for builtin in ["std.json.JsonError", "std.io.IoError"] {
+    for &builtin in RUNTIME_RECORDS {
         if !structs.iter().any(|def| def.name == builtin)
             && let Some(error) = modules
                 .iter()
                 .find_map(|(_, mir)| mir.imported_structs.iter().find(|def| def.name == builtin))
         {
-            structs.push(error.clone());
+            structs.push(native_runtime_record(error));
         }
     }
     let mut enums = own_mir.enums.clone();
@@ -301,7 +325,7 @@ pub(crate) fn project_types(
         }
         let local = local_types(mir);
         for s in &mir.structs {
-            if matches!(s.name.as_str(), "std.json.JsonError" | "std.io.IoError") {
+            if is_runtime_record(&s.name) {
                 continue;
             }
             let mut s = s.clone();

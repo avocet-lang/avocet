@@ -1,0 +1,10 @@
+/// Completed child status and raw standard output and error bytes.
+pub struct ProcessOutput {
+    pub exit_code: i64
+    pub signal: i64
+    pub stdout: [u8]
+    pub stderr: [u8]
+}
+
+/// Runs a child with a timeout in milliseconds and a byte limit for each output stream.
+pub extern async fn run(program: str, args: [str], input: [u8]?, timeout_ms: i64, max_output_bytes: i64) -> Result<ProcessOutput, str>

@@ -45,6 +45,7 @@ fn doc_generates_standard_library_html_and_llms_index() {
     let collections = fs::read_to_string(output_dir.join("std_collections.html")).unwrap();
     let fs_api = fs::read_to_string(output_dir.join("std_fs.html")).unwrap();
     let io_api = fs::read_to_string(output_dir.join("std_io.html")).unwrap();
+    let process_api = fs::read_to_string(output_dir.join("std_process.html")).unwrap();
     let llms = fs::read_to_string(output_dir.join("llms.txt")).unwrap();
     for module in [
         "arena",
@@ -58,6 +59,7 @@ fn doc_generates_standard_library_html_and_llms_index() {
         "net",
         "par",
         "path",
+        "process",
         "task",
         "tensor",
         "time",
@@ -72,6 +74,8 @@ fn doc_generates_standard_library_html_and_llms_index() {
     assert!(fs_api.contains("std.fs.read_text"));
     assert!(io_api.contains("std.io.read_line"));
     assert!(io_api.contains("IoError"));
+    assert!(process_api.contains("std.process.run"));
+    assert!(process_api.contains("ProcessOutput"));
     assert!(arena.contains("Invariant"));
     assert!(arena.contains("pub fn insert"));
     assert!(llms.contains("## `std.tensor`"));

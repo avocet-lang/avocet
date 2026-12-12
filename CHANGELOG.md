@@ -7,6 +7,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/) and the Release 
 
 ### Added
 
+- **Subprocess execution (Week 74).** `std.process.run` passes arguments and optional input bytes to a native child, captures both output streams with limits, and waits for cleanup after timeout or cancellation.
 - **Script input (Week 73).** Preserve first-line shebangs and read UTF-8 from native or WASI standard input with `std.io.read_line()`.
 - **Public example and demo target checks (Week 72).** Build and run documented examples and verify the loopback HTTP, NumPy and Vulkan demos against fixed results. Require LLVM Release and Wasmtime WIT execution for the portable computations.
 - **`avocet spec` (Week 71).** Print the bundled compact specification offline. The output is identical to the MCP resource.

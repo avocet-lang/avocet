@@ -25,6 +25,8 @@ pub mod json;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub mod pin;
+#[cfg(not(target_family = "wasm"))]
+mod process;
 pub mod promote;
 pub mod python;
 pub mod simd;

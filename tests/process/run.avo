@@ -1,0 +1,143 @@
+use std.fs
+use std.process
+
+fn python() -> str {
+    return std.env.var("AVOCET_TEST_PROCESS_PYTHON") ?? ""
+}
+
+fn script() -> str {
+    return std.env.var("AVOCET_TEST_PROCESS_SCRIPT") ?? ""
+}
+
+fn scratch() -> str {
+    return std.env.var("AVOCET_TEST_PROCESS_SCRATCH") ?? ""
+}
+
+async fn run_capture() -> Result<process.ProcessOutput, str> {
+    let mut input: [u8] = [0, 255, 42]
+    while input.len < 131072 {
+        input.push(42)
+    }
+    return await process.run(python(), [script(), "capture", "two words", "\"*;$HOME\"", "한글"], Some(input), 10000, 262144)
+}
+
+async fn pipeline(line: str) -> Result<process.ProcessOutput, str> {
+    return await process.run(python(), [script(), "pipeline", line], none, 10000, 32)
+}
+
+pub fn main() -> i64 {
+    match std.io.read_line() {
+        Ok(line) => {
+            match pipeline(line ?? "") {
+                Ok(output) => {
+                    if output.exit_code == 0 and output.stdout.len == 2 and output.stdout[0] == 111 and output.stdout[1] == 107 {
+                        print("pipeline passed")
+                        return 0
+                    }
+                }
+                Err(error) => std.io.eprintln(error)
+            }
+        }
+        Err(error) => std.io.eprintln(error.message)
+    }
+    return 1
+}
+
+async fn verify_errors() -> Result<(), str> {
+    let missing = await process.run("{scratch()}/no-program", [], none, 1000, 32)
+    match missing {
+        Err(error) => {
+            assert error.starts_with("NotFound:")
+        }
+        Ok(_) => {
+            assert false
+        }
+    }
+    let invalid = await process.run(python(), [], none, 0, 32)
+    match invalid {
+        Err(error) => {
+            assert error.starts_with("InvalidInput:")
+        }
+        Ok(_) => {
+            assert false
+        }
+    }
+    let output_limit = await process.run(python(), [script(), "overflow", "{scratch()}/overflow.pid"], none, 10000, 1024)
+    match output_limit {
+        Err(error) => {
+            assert error.starts_with("FileTooLarge:")
+        }
+        Ok(_) => {
+            assert false
+        }
+    }
+    let timed_out = await process.run(python(), [script(), "wait", "{scratch()}/timeout.pid"], none, 2000, 32)
+    match timed_out {
+        Err(error) => {
+            assert error.starts_with("TimedOut:")
+        }
+        Ok(_) => {
+            assert false
+        }
+    }
+    return Ok(())
+}
+
+async fn cancelled_child(pid: str) -> Result<process.ProcessOutput, str> {
+    return await process.run(python(), [script(), "wait", pid], none, 20000, 32)
+}
+
+async fn cancel_running_child() -> Result<(), str> {
+    let pid = "{scratch()}/cancel.pid"
+    return await task.scope(|scope| async {
+        let child = scope.spawn(|| cancelled_child(pid))
+        let mut attempts = 0
+        while not fs.exists(pid) and attempts < 500 {
+            task.sleep_ms(10)
+            attempts += 1
+        }
+        assert fs.exists(pid)
+        scope.cancel()
+        return Ok(())
+    })
+}
+
+test "process captures both pipes, preserves bytes and reports a nonzero exit" {
+    match run_capture() {
+        Ok(output) => {
+            assert output.exit_code == 7 and output.signal == 0
+            assert output.stdout.len == 262144 and output.stderr.len == 131072
+            assert output.stdout[131072] == 0 and output.stdout[131073] == 255
+            assert output.stderr[0] == 66
+        }
+        Err(error) => {
+            std.io.eprintln(error)
+            assert false
+        }
+    }
+}
+
+test "process reports start failure, invalid limits, output limit and timeout" {
+    assert verify_errors() == Ok(())
+}
+
+test "scope cancellation joins the subprocess" {
+    let _ = cancel_running_child()
+}
+
+async fn signal_exit() -> Result<process.ProcessOutput, str> {
+    return await process.run(python(), [script(), "signal"], none, 10000, 32)
+}
+
+test "records a Unix signal without a normal exit code" {
+    if std.env.var("AVOCET_TEST_PROCESS_UNIX") == Some("1") {
+        match signal_exit() {
+            Ok(output) => {
+                assert output.signal > 0 and output.exit_code == 0
+            }
+            Err(_) => {
+                assert false
+            }
+        }
+    }
+}

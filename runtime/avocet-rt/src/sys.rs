@@ -60,6 +60,7 @@ pub fn error_kind(e: &io::Error) -> &'static str {
         K::AlreadyExists => "AlreadyExists",
         K::InvalidInput => "InvalidInput",
         K::InvalidData => "InvalidData",
+        K::FileTooLarge => "FileTooLarge",
         K::Interrupted => "Interrupted",
         K::TimedOut => "TimedOut",
         K::ConnectionRefused => "ConnectionRefused",

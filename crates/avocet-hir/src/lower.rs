@@ -144,6 +144,7 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) diagnostics: Vec<Diagnostic>,
     uses_json: bool,
     uses_io_error: bool,
+    uses_process_output: bool,
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
@@ -177,6 +178,7 @@ impl<'a> Lowerer<'a> {
             diagnostics: Vec::new(),
             uses_json: false,
             uses_io_error: false,
+            uses_process_output: false,
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
@@ -613,6 +615,9 @@ impl<'a> Lowerer<'a> {
         }
         if self.uses_io_error {
             imported_structs.push(std_sys::io_error_struct());
+        }
+        if self.uses_process_output {
+            imported_structs.push(std_sys::process_output_struct());
         }
         HirProgram {
             imports: self.imports.clone(),
@@ -1315,6 +1320,10 @@ impl<'a> Lowerer<'a> {
                     self.uses_io_error = true;
                     return std_sys::io_error_ty();
                 }
+                if args.is_empty() && canonical_name == std_sys::PROCESS_OUTPUT {
+                    self.uses_process_output = true;
+                    return std_sys::process_output_ty();
+                }
                 if path.segments.len() == 2
                     && let Some((mod_path, _)) =
                         self.import_aliases.get(&path.segments[0].name).cloned()
@@ -1486,6 +1495,7 @@ impl<'a> Lowerer<'a> {
         let builtin = match canonical_type_name {
             std_json::ERROR => Some(std_json::error_struct()),
             std_sys::IO_ERROR => Some(std_sys::io_error_struct()),
+            std_sys::PROCESS_OUTPUT => Some(std_sys::process_output_struct()),
             _ => None,
         };
         if let Some(builtin) = builtin {

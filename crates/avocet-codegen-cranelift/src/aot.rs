@@ -1504,6 +1504,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
                     module.as_str(),
                     "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"
                 )
+                && !(module == "std.process" && name == "run")
                 && module != avocet_ffi::PY_BUILTIN_MODULE
                 && !module.starts_with(avocet_ffi::PY_MODULE_PREFIX)
             {

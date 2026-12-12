@@ -2461,6 +2461,12 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
         ),
         (
             "std.process",
+            "run",
+            "pub async fn run(program: str, args: [str], input: [u8]?, timeout_ms: i64, max_output_bytes: i64) -> Result<std.process.ProcessOutput, str>",
+            "let output = await std.process.run(\"tool\", [\"--version\"], none, 5000, 4096)?",
+        ),
+        (
+            "std.process",
             "exit",
             "pub fn exit(code: i64)",
             "process.exit(2)",
