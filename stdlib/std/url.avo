@@ -1,0 +1,11 @@
+// Parsed absolute URL components. The URL parser normalizes known default ports.
+pub struct Url {
+    pub scheme: str,
+    pub host: str?,
+    pub port: i64?,
+    pub path: str,
+    pub query: str?,
+    pub fragment: str?
+}
+
+pub extern fn parse(input: str) -> Result<Url, str>

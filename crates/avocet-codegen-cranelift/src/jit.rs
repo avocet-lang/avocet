@@ -3225,6 +3225,7 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_db_drop",
         "avocet_tensor_drop",
         "avocet_list_drop_optional_str_lists",
+        "avocet_list_drop_str_pairs",
         "avocet_closure_new",
         "avocet_closure_entry",
         "avocet_closure_drop",

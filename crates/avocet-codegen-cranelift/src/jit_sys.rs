@@ -101,6 +101,8 @@ impl FnTranslator<'_, '_, '_> {
     ) -> Result<Option<Value>, String> {
         let prefix = match module {
             "std.fs" => "avocet_fs_",
+            "std.url" => "avocet_url_",
+            "std.mime" => "avocet_mime_",
             "std.path" => "avocet_path_",
             "std.env" => "avocet_env_",
             "std.io" => "avocet_io_",

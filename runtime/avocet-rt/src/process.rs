@@ -165,15 +165,11 @@ fn record(output: Output) -> i64 {
     #[cfg(not(unix))]
     let signal = 0;
     let code = output.status.code().unwrap_or(0);
-    let bytes = |data: Vec<u8>| {
-        let words: Vec<_> = data.into_iter().map(i64::from).collect();
-        crate::core::new_list(&words) as i64
-    };
     let fields = [
         i64::from(code),
         signal,
-        bytes(output.stdout),
-        bytes(output.stderr),
+        crate::sys::new_bytes(&output.stdout),
+        crate::sys::new_bytes(&output.stderr),
     ];
     let ptr = crate::alloc::avocet_alloc(size_of_val(&fields), align_of::<i64>()).cast::<i64>();
     // SAFETY: the record has four word slots, in the order of `ProcessOutput`'s fields.

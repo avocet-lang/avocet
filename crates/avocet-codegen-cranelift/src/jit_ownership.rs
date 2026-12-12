@@ -2512,6 +2512,8 @@ pub(super) fn native_sys_call(callee: &str) -> Option<SysOp> {
         return runtime("avocet_fs_", name);
     }
     for (module, prefix) in [
+        ("std.url.", "avocet_url_"),
+        ("std.mime.", "avocet_mime_"),
         ("std.path.", "avocet_path_"),
         ("std.env.", "avocet_env_"),
         ("std.io.", "avocet_io_"),
@@ -2885,7 +2887,7 @@ pub(super) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size
 pub(super) fn native_tuple(ty: &Ty) -> bool {
     matches!(ty, Ty::Tuple(elems) if !elems.is_empty()
     && elems.iter().all(|e| {
-        matches!(e, Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some()
+        matches!(e, Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e)
     }))
 }
 
@@ -2912,6 +2914,20 @@ pub(super) fn compile_tuple_scanner<M: Module>(
     let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
     let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
     let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+    let drop_str_pairs = if elems.iter().any(super::jit_values::is_str_pair_list) {
+        let mut sig = module.make_signature();
+        sig.params.push(AbiParam::new(ptr_ty));
+        let id = module
+            .declare_function(
+                "avocet_list_drop_str_pairs",
+                cranelift_module::Linkage::Import,
+                &sig,
+            )
+            .map_err(|e| e.to_string())?;
+        Some(module.declare_func_in_func(id, &mut ctx.func))
+    } else {
+        None
+    };
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
     let entry = builder.create_block();
@@ -2922,6 +2938,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
         let drop = match elem {
             Ty::Str => drop_str,
             Ty::List(e) if **e == Ty::Str => drop_str_list,
+            ty if super::jit_values::is_str_pair_list(ty) => drop_str_pairs.unwrap(),
             Ty::List(_) => drop_list,
             _ => continue,
         };
@@ -2952,17 +2969,16 @@ fn nested_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty, owner: &str) -> Option<&'a
 /// value, a `str`, an optional reference to the record itself, or another such record.
 /// `depth` bounds the nesting so mutually nested records are rejected.
 pub(super) fn native_record(meta: &ProgramMeta<'_>, def: &HirStruct, depth: usize) -> bool {
-    depth < 8
-        && def.generic_params.is_empty()
-        && def.fields.iter().all(|f| {
-            matches!(
-                f.ty,
-                Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str
-            ) || word_or_list_field(&f.ty)
-                || is_recursive_field(&f.ty, &def.name)
-                || nested_record(meta, &f.ty, &def.name)
-                    .is_some_and(|child| native_record(meta, child, depth + 1))
-        })
+    depth < 8 && def.generic_params.is_empty() && def.fields.iter().all(|f| {
+        matches!(
+            f.ty,
+            Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str
+        ) || word_or_list_field(&f.ty)
+            || matches!(&f.ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::I64 | Ty::Str))
+            || is_recursive_field(&f.ty, &def.name)
+            || nested_record(meta, &f.ty, &def.name)
+                .is_some_and(|child| native_record(meta, child, depth + 1))
+    })
 }
 
 pub(super) fn compile_record_scanners<M: Module>(
@@ -2995,6 +3011,23 @@ pub(super) fn compile_record_scanners<M: Module>(
     let optional = module
         .declare_anonymous_function(&sig)
         .map_err(|e| e.to_string())?;
+    let optional_str_drop = if def
+        .fields
+        .iter()
+        .any(|field| matches!(&field.ty, Ty::Optional(inner) if **inner == Ty::Str))
+    {
+        Some(
+            module
+                .declare_function(
+                    "avocet_optional_str_drop",
+                    cranelift_module::Linkage::Import,
+                    &sig,
+                )
+                .map_err(|e| e.to_string())?,
+        )
+    } else {
+        None
+    };
     for (id, is_optional) in [(record, false), (optional, true)] {
         let mut ctx = module.make_context();
         ctx.func.signature = sig.clone();
@@ -3002,6 +3035,8 @@ pub(super) fn compile_record_scanners<M: Module>(
         let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
         let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
         let enqueue = module.declare_func_in_func(rt.enqueue_deferred_child, &mut ctx.func);
+        let optional_str_drop =
+            optional_str_drop.map(|id| module.declare_func_in_func(id, &mut ctx.func));
         let child_scan =
             module.declare_func_in_func(if is_optional { record } else { optional }, &mut ctx.func);
         let nested_refs: HashMap<String, (i64, Option<cranelift_codegen::ir::FuncRef>)> = nested
@@ -3036,6 +3071,15 @@ pub(super) fn compile_record_scanners<M: Module>(
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let drop = if strings { drop_str_list } else { drop_list };
                     builder.ins().call(drop, &[child]);
+                } else if matches!(&field.ty, Ty::Optional(inner) if **inner == Ty::Str) {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    builder.ins().call(optional_str_drop.unwrap(), &[child]);
+                } else if matches!(&field.ty, Ty::Optional(inner) if **inner == Ty::I64) {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let size = builder.ins().iconst(types::I64, 16);
+                    let align = builder.ins().iconst(types::I64, 8);
+                    let scan = builder.ins().iconst(ptr_ty, 0);
+                    builder.ins().call(enqueue, &[child, size, align, scan]);
                 } else if is_recursive_field(&field.ty, &def.name) {
                     queue_child(&mut builder, offset, 16);
                 } else if let Some(child_def) = nested_record(meta, &field.ty, &def.name) {

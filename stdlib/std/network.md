@@ -24,13 +24,15 @@
 | `http.get_text(url)` | `Result<str, str>`. 성공 상태인 2xx에서 UTF-8 본문을 반환한다. |
 | `http.get_json<T>(url)` | `Result<T, str>`. 성공 본문을 `std.json`과 같은 타입 및 불변식 규칙으로 디코딩한다. |
 | `http.request(method, url, body)` | `Result<(i64, str), str>`. HTTP 상태와 UTF-8 응답 본문을 반환한다. |
-| `http.request_with_options(method, url, body, ca_file, http2_prior_knowledge)` | `request`의 결과에 PEM 루트 추가 또는 평문 HTTP/2 연결 옵션을 제공한다. |
+| `http.request_with_options(method, url, body, ca_file, http2_prior_knowledge)` | `request`에 PEM 루트 추가 또는 평문 HTTP/2 연결 옵션을 제공한다. |
+| `http.request_bytes(method, url, headers, body)` | `[(str, str)]` 헤더와 `[u8]` 본문을 보낸다. `Result<(i64, [(str, str)], [u8]), str>`로 상태, 응답 헤더, 원본 응답 바이트를 반환한다. |
+| `http.request_bytes_with_options(method, url, headers, body, ca_file, http2_prior_knowledge)` | `request_bytes`에 같은 연결 옵션을 추가한다. |
 
 절대 `http://` 또는 `https://` URL을 사용한다. 평문 기본 연결은 HTTP/1.1이고, `http2_prior_knowledge=true`로 평문 HTTP/2를 선택한다. HTTPS는 ALPN으로 HTTP/2 또는 HTTP/1.1을 협상한다. 클라이언트는 요청마다 연결하며 리디렉션을 자동으로 따라가지 않는다.
 
 ## HTTP 서버
 
-`http.listen(address)`와 `http.listen_tls(address, cert_file, key_file)`는 `Result<http.Server, str>`을 반환한다. 리스너는 양쪽 HTTP 버전을 처리하며 TLS를 사용할 때 ALPN도 제공한다. `http.address(server)`는 실제 리스너 주소를 반환한다. `http.accept(server)`는 다음 `http.Request`를 기다린다. 요청의 메서드, 쿼리를 포함한 경로, UTF-8 본문, 프로토콜은 각각 `http.method`, `http.target`, `http.body`, `http.protocol`로 읽는다.
+`http.listen(address)`와 `http.listen_tls(address, cert_file, key_file)`는 `Result<http.Server, str>`을 반환한다. 리스너는 양쪽 HTTP 버전을 처리하며 TLS를 사용할 때 ALPN도 제공한다. `http.address(server)`는 실제 리스너 주소를 반환한다. `http.accept(server)`는 다음 `http.Request`를 기다린다. 요청의 메서드, 쿼리를 포함한 경로, 프로토콜은 `http.method`, `http.target`, `http.protocol`로 읽는다. `http.body_bytes(request)`는 원본 `[u8]` 본문을 반환한다. `http.body(request)`는 `Result<str, str>`를 반환하며 잘못된 UTF-8은 `InvalidData` 오류다. 기존에 `str`을 사용하던 호출은 `?` 또는 `match`로 결과를 처리한다. `http.headers(request)`는 `Result<[(str, str)], str>`를 반환한다.
 
 ### HTTP 응답
 
@@ -38,12 +40,13 @@
 | --- | --- |
 | `http.respond(request, status, body)` | `Result<(), str>`. `Content-Type`을 `text/plain; charset=utf-8`로 설정하여 UTF-8 본문을 전송한다. |
 | `http.respond_with_content_type(request, status, content_type, body)` | `Result<(), str>`. 지정한 `Content-Type`으로 UTF-8 본문을 전송한다. |
+| `http.respond_bytes(request, status, headers, body)` | `Result<(), str>`. `[(str, str)]` 헤더와 `[u8]` 본문을 보낸다. `Content-Type`을 생략하면 `application/octet-stream`을 사용한다. |
 
-두 함수 모두 요청 하나에 200–599 범위의 최종 응답을 한 번만 보낼 수 있다. 204, 205, 304 상태의 응답 본문은 빈 문자열이어야 한다. 응답 없이 요청을 해제하면 서버는 503을 반환한다.
+요청 하나에 200–599 범위의 최종 응답을 한 번만 보낼 수 있다. 204, 205, 304 상태의 응답 본문은 비어 있어야 한다. 응답 없이 요청을 해제하면 서버는 503을 반환한다.
 
-`respond_with_content_type`의 `content_type`은 비어 있거나 공백만으로 구성된 문자열일 수 없으며, CR/LF 등 허용되지 않는 HTTP 헤더 값을 포함하면 오류를 반환한다. 이 검사는 헤더 값의 유효성을 확인하는 것이며, MIME 타입의 문법이나 본문과의 일치 여부까지 검증하지는 않는다. 상태 코드, 본문 길이 또는 Content-Type 검증에 실패하면 응답 권한은 소비되지 않으므로 요청이 여전히 유효한 경우 올바른 값으로 다시 응답할 수 있다.
+`respond_with_content_type`의 `content_type`은 비어 있거나 공백만으로 구성된 문자열일 수 없으며, CR/LF 등 허용되지 않는 HTTP 헤더 값을 포함하면 오류를 반환한다. 이 검사는 헤더 값의 유효성을 확인하는 것이며, MIME 타입의 문법이나 본문과의 일치 여부까지 검증하지는 않는다. 상태 코드, 본문 길이 또는 헤더 검증에 실패한 뒤에는 요청이 여전히 유효하면 올바른 값으로 다시 응답할 수 있다.
 
-기존 `respond`의 동작은 변경되지 않는다. HTML, CSS, JavaScript, JSON 등 일반 텍스트 이외의 형식으로 해석해야 하는 UTF-8 본문에는 `respond_with_content_type`을 사용한다.
+HTML, CSS, JavaScript, JSON 등 일반 텍스트 이외의 형식으로 해석해야 하는 UTF-8 본문에는 `respond_with_content_type`을 사용한다.
 
 | 본문 형식 | Content-Type 예시 |
 | --- | --- |
@@ -71,10 +74,12 @@ fn serve_html(request: http.Request, path: str) -> Result<(), str> {
 }
 ```
 
-HTTP 상태 줄과 헤더는 런타임이 구성한다. `body`에는 HTTP 헤더를 직접 포함하지 않고 실제 응답 본문만 전달한다.
+헤더 이름은 소문자로 정규화한다. 목록은 같은 이름의 여러 값을 순서대로 보존한다. 받은 헤더 값이 UTF-8로 해석되지 않으면 헤더를 반환하는 함수는 `InvalidData`로 실패한다. 전송 시에는 잘못된 헤더 이름과 값, `Host`, `Content-Length`, `Transfer-Encoding` 같은 전송 계층 관리 헤더를 거부한다. `body`에는 실제 본문을 전달한다.
 
 ### 제한 사항
 
-HTTP 본문과 개별 TCP 읽기·쓰기에는 8 MiB 한도를 적용한다. 현재 HTTP API는 UTF-8 본문을 받아 버퍼링한다. 서버 응답의 `Content-Type`은 지정할 수 있지만, 그 외의 사용자 지정 요청·응답 헤더, 바이너리 HTTP 본문과 스트리밍 본문은 제공하지 않는다. `Content-Type`을 지정하더라도 본문의 인코딩을 변환하거나 바이너리 데이터로 변환하지 않는다. WebAssembly에서는 두 모듈을 사용할 수 없다.
+HTTP 본문과 개별 TCP 읽기·쓰기에는 8 MiB 한도를 적용한다. HTTP 요청과 응답 본문은 버퍼링하며 `Content-Type`은 보낸 바이트의 형식을 나타낸다. `std.net`과 `std.http`는 네이티브 타깃에서 지원한다.
+
+[이미지 왕복 예제](../../docs/examples/recipes/16-image-roundtrip.avo)는 `std.fs`에서 읽은 바이트를 HTTP로 전송하고 `std.mime`으로 조회한 형식을 헤더에 담는다.
 
 [`fetch_dashboard` 예제](../../docs/examples/recipes/13-fetch-dashboard.avo)는 루프백 서버와 `task.scope`를 사용해 두 HTTP 요청을 병렬 실행한다.

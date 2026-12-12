@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+url = "2.5"
 avocet-ffi.workspace = true
 avocet-hal.workspace = true
 serde.workspace = true

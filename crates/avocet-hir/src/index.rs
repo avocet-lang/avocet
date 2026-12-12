@@ -2414,8 +2414,8 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
         (
             "std.http",
             "body",
-            "pub fn body(request: Request) -> str",
-            "let body = http.body(request)",
+            "pub fn body(request: Request) -> Result<str, str>",
+            "let body = http.body(request)?",
         ),
         (
             "std.http",
@@ -2428,6 +2428,36 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
             "respond",
             "pub fn respond(request: Request, status: i64, body: str) -> Result<(), str>",
             "let _ = http.respond(request, 200, body)?",
+        ),
+        (
+            "std.http",
+            "request_bytes",
+            "pub async fn request_bytes(method: str, url: str, headers: [(str, str)], body: [u8]) -> Result<(i64, [(str, str)], [u8]), str>",
+            "let response = await http.request_bytes(\"POST\", url, headers, bytes)?",
+        ),
+        (
+            "std.http",
+            "request_bytes_with_options",
+            "pub async fn request_bytes_with_options(method: str, url: str, headers: [(str, str)], body: [u8], ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, [(str, str)], [u8]), str>",
+            "let response = await http.request_bytes_with_options(\"POST\", url, headers, bytes, \"\", true)?",
+        ),
+        (
+            "std.http",
+            "body_bytes",
+            "pub fn body_bytes(request: Request) -> [u8]",
+            "let bytes = http.body_bytes(request)",
+        ),
+        (
+            "std.http",
+            "headers",
+            "pub fn headers(request: Request) -> Result<[(str, str)], str>",
+            "let headers = http.headers(request)?",
+        ),
+        (
+            "std.http",
+            "respond_bytes",
+            "pub fn respond_bytes(request: Request, status: i64, headers: [(str, str)], body: [u8]) -> Result<(), str>",
+            "http.respond_bytes(request, 200, headers, bytes)?",
         ),
         (
             "std.http",
@@ -2476,6 +2506,30 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
             "exit",
             "pub fn exit(code: i64)",
             "process.exit(2)",
+        ),
+        (
+            "std.fs",
+            "read_bytes",
+            "pub fn read_bytes(path: str) -> Result<[u8], str>",
+            "let bytes = fs.read_bytes(\"image.png\")?",
+        ),
+        (
+            "std.fs",
+            "write_bytes",
+            "pub fn write_bytes(path: str, bytes: [u8]) -> Result<(), str>",
+            "fs.write_bytes(\"image.png\", bytes)?",
+        ),
+        (
+            "std.url",
+            "parse",
+            "pub fn parse(input: str) -> Result<Url, str>",
+            "let parsed = url.parse(\"https://example.com/image.png\")?",
+        ),
+        (
+            "std.mime",
+            "from_extension",
+            "pub fn from_extension(extension: str) -> str?",
+            "let mime = std.mime.from_extension(\"png\")",
         ),
         (
             "std.fs",

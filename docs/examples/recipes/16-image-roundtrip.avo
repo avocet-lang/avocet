@@ -1,0 +1,90 @@
+use std.env
+use std.fs
+use std.http
+use std.mime
+use std.path
+use std.url
+
+fn header_count(headers: [(str, str)], name: str, value: str) -> i64 {
+    let mut count = 0
+    for field in headers {
+        if field.0 == name and field.1 == value {
+            count = count + 1
+        }
+    }
+    return count
+}
+
+async fn echo_image(server: http.Server, content_type: str) -> Result<(), str> {
+    let request = await http.accept(server)?
+    let bytes = http.body_bytes(request)
+    let headers = http.headers(request)?
+    assert http.method(request) == "POST"
+    assert header_count(headers, "content-type", content_type) == 1
+    assert header_count(headers, "x-image-check", "echo") == 2
+    let _ = http.respond_bytes(request, 200, [
+        ("content-type", content_type),
+        ("x-image-check", "echo"),
+        ("x-image-check", "echo")
+    ], bytes)?
+    return Ok(())
+}
+
+async fn roundtrip(source: str, destination: str, h2: bool) -> Result<(), str> {
+    let bytes = fs.read_bytes(source)?
+    let extension = path.extension(source) ?? ""
+    let content_type = mime.from_extension(extension) ?? "application/octet-stream"
+    let server = http.listen("127.0.0.1:0")?
+    let address = http.address(server)?
+    let endpoint = "http://{address}/image"
+    let parsed = url.parse(endpoint)?
+    assert parsed.scheme == "http" and parsed.path == "/image"
+    return await task.scope(|scope| async {
+        let serving = scope.spawn(|| echo_image(server, content_type))
+        let headers = [
+            ("content-type", content_type),
+            ("x-image-check", "echo"),
+            ("x-image-check", "echo")
+        ]
+        let response = await http.request_bytes_with_options("POST", endpoint, headers, bytes, "", h2)?
+        let _ = await serving?
+        assert response.0 == 200
+        assert header_count(response.1, "content-type", content_type) == 1
+        assert header_count(response.1, "x-image-check", "echo") == 2
+        assert response.2 == bytes
+        let _ = fs.write_bytes(destination, response.2)?
+        return Ok(())
+    })
+}
+
+pub fn main() -> i64 {
+    let args = env.args()
+    if args.len != 3 and args.len != 4 {
+        print("usage: image-roundtrip INPUT OUTPUT [h2]")
+        return 2
+    }
+    let h2 = args.len == 4 and args[3] == "h2"
+    match roundtrip(args[1], args[2], h2) {
+        Ok(_) => {
+            print("image round trip passed")
+            return 0
+        }
+        Err(error) => {
+            print(error)
+            return 1
+        }
+    }
+}
+
+test "MIME lookup handles uppercase and unknown extensions" {
+    assert (mime.from_extension(".PNG") ?? "") == "image/png"
+    assert mime.from_extension("unknown") == none
+}
+
+test "HTTP rejects invalid headers before opening a connection" {
+    let response = http.request_bytes("POST", "http://127.0.0.1:0/", [("x-image", "ok\r\ninvalid")], [])
+    assert match response {
+        Ok(_) => false
+        Err(error) => error.contains("invalid HTTP header value")
+    }
+}

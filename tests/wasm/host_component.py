@@ -97,6 +97,28 @@ def system(path):
     assert not call(store, app, interface, "can-write", "/tmp/avocet-no-preopen")
 
 
+def binary(path):
+    from pathlib import Path
+
+    interface = "avocet:week75-binary/exports@0.1.0"
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        original = root / "source.bin"
+        received = root / "output.bin"
+        store, app = instance(path, directory)
+        with store:
+            assert call(store, app, interface, "verify-url-mime")
+            for content in (bytes(range(256)) * 20, b""):
+                original.write_bytes(content)
+                assert call(store, app, interface, "copy-bytes", "/tmp/source.bin", "/tmp/output.bin")
+                assert received.read_bytes() == content
+            assert not call(store, app, interface, "copy-bytes", "/tmp/missing.bin", "/tmp/output.bin")
+            assert not call(store, app, interface, "copy-bytes", "/tmp/source.bin", "/outside-avocet")
+    store, app = instance(path)
+    with store:
+        assert not call(store, app, interface, "copy-bytes", "/tmp/source.bin", "/tmp/output.bin")
+
+
 if __name__ == "__main__":
     mode, path = sys.argv[1:]
-    {"values": values, "command": command, "system": system, "stdin": stdin}[mode](path)
+    {"values": values, "command": command, "system": system, "stdin": stdin, "binary": binary}[mode](path)

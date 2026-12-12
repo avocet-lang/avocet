@@ -687,6 +687,21 @@ pub unsafe extern "C" fn avocet_list_drop_boxed(
     }
 }
 
+unsafe extern "C" fn drop_str_pair(payload: *mut u8) {
+    let fields = payload.cast::<*mut u8>();
+    unsafe {
+        avocet_str_drop(fields.read());
+        avocet_str_drop(fields.add(1).read());
+    }
+}
+
+/// # Safety
+/// `list` is null or an Avocet list of pairs of strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_drop_str_pairs(list: *mut u8) {
+    unsafe { avocet_list_drop_boxed(list, 16, Some(drop_str_pair)) };
+}
+
 // ============================================================================
 // 3. Uniform Tagged Union Boxes (`enum`, `Option<T>`, `Result<T, E>`)
 //    Layout: `[ObjHeader (8B) | tag: i64 (8B) | field_0: i64 ... field_{k-1}: i64]`

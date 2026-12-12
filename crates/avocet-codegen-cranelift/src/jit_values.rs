@@ -32,7 +32,14 @@ pub(super) fn map_key(ty: &Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::Bool | Ty::Str)
 }
 
+pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
+    matches!(ty, Ty::List(pair) if matches!(pair.as_ref(), Ty::Tuple(fields) if fields.as_slice() == [Ty::Str, Ty::Str]))
+}
+
 pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
+    if is_str_pair_list(ty) {
+        return Some("avocet_list_drop_str_pairs");
+    }
     if ty.named_type_name() == Some(avocet_hir::ty::TENSOR) {
         return Some("avocet_tensor_drop");
     }
@@ -111,7 +118,7 @@ pub(super) fn requires_native(cfg: &avocet_mir::MirCfgBody) -> bool {
 }
 
 pub(super) fn is_native_handle_call(callee: &str) -> bool {
-    callee == "std.process.run"
+    matches!(callee, "std.process.run" | "std.fs.write_bytes")
         || ["std.net.", "std.http.", "std.db.", "std.tensor."]
             .iter()
             .any(|prefix| callee.starts_with(prefix))

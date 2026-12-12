@@ -11,6 +11,9 @@ pub(super) enum Value {
     Word,
     String,
     Strings,
+    Bytes,
+    Url,
+    OptionalWord,
     OptionalString,
     IoError,
 }
@@ -25,12 +28,13 @@ pub(super) enum Return {
 pub(super) struct Operation {
     pub id: u32,
     pub strings: usize,
+    pub byte_argument: bool,
     pub ret: Return,
 }
 
 pub(super) fn operation(callee: &str) -> Option<Operation> {
     use Return::{IoResult, Plain, Result};
-    use Value::{OptionalString, String, Strings, Word};
+    use Value::{Bytes, OptionalString, String, Strings, Url, Word};
     let (id, strings, ret) = match callee {
         "std.fs.read_text" => (0, 1, Result(String)),
         "std.fs.write_text" => (1, 2, Result(Word)),
@@ -70,9 +74,18 @@ pub(super) fn operation(callee: &str) -> Option<Operation> {
         "std.core.string.starts_with" => (35, 2, Plain(Word)),
         "std.core.string.contains" => (36, 2, Plain(Word)),
         "std.io.read_line" => (37, 0, IoResult),
+        "std.fs.read_bytes" => (38, 1, Result(Bytes)),
+        "std.fs.write_bytes" => (39, 1, Result(Word)),
+        "std.url.parse" => (40, 1, Result(Url)),
+        "std.mime.from_extension" => (41, 1, Plain(OptionalString)),
         _ => return None,
     };
-    Some(Operation { id, strings, ret })
+    Some(Operation {
+        id,
+        strings,
+        byte_argument: callee == "std.fs.write_bytes",
+        ret,
+    })
 }
 
 pub(super) fn link(program: Vec<u8>) -> Result<Vec<u8>, String> {

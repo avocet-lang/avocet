@@ -44,11 +44,13 @@ avocet run docs/examples/tutorials/hello.avo
 | [13. 대시보드 API](recipes/13-fetch-dashboard.avo) | 루프백 HTTP 서버에 프로필과 알림을 동시에 요청하고 JSON 구조체로 역직렬화 | `/profile /alerts` |
 | [14. 사용자 등록](recipes/14-register-user.avo) | 풀에서 연결을 빌리고 트랜잭션에서 행 리터럴을 바인딩해 삽입 | `registered user 1` |
 | [15. 루프백 HTTP 서버](recipes/15-loopback-server.avo) | 200과 404 응답을 3회씩 보낸 뒤 `GET /stop`을 받으면 연결을 닫고 종료 | `127.0.0.1:<포트>` |
+| [16. 이미지 HTTP 왕복](recipes/16-image-roundtrip.avo) | `std.fs`와 `std.http`로 동일한 바이트 전송, `std.url` 파싱, `std.mime` 조회 | `image round trip passed` |
 
 내적 예제를 Release 경로로도 실행할 수 있습니다.
 
 ```sh
 avocet run docs/examples/recipes/06-dot-product.avo --release
+avocet run docs/examples/recipes/16-image-roundtrip.avo -- assets/avocet.png received.png
 ```
 
 ## C 라이브러리 직접 호출 (FFI)

@@ -48,6 +48,7 @@ OUTPUTS = {
     ),
     "13-fetch-dashboard": "/profile /alerts",
     "14-register-user": "registered user 1",
+    "16-image-roundtrip": "image round trip passed",
     "function-values": "42",
     "map-lookup": "9",
     "task-scope": "42",
@@ -121,7 +122,13 @@ def public_examples(avocet, work):
                     continue
                 binary = work / source.stem
                 build(avocet, source, binary, profile)
-                output = run(binary).stdout.strip()
+                if source.stem == "16-image-roundtrip":
+                    original = ROOT / "assets/avocet.png"
+                    received = work / "received.png"
+                    output = run(binary, original, received).stdout.strip()
+                    assert received.read_bytes() == original.read_bytes()
+                else:
+                    output = run(binary).stdout.strip()
                 expected = OUTPUTS[source.stem]
                 if source.stem == "11-file-report":
                     # The elapsed-time observation can vary with the runner's load.

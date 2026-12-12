@@ -142,7 +142,7 @@ Built-in methods need no `use`. Every list method returns a new value; only `pus
 | `[T]` | `len`, `is_empty`, `push`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | `index`, `generation` (`u32`), `==`; `Id<T>?` costs no allocation |
-| `std.fs` | `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: `, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` fail with `AlreadyExists: ` and leave it untouched (one atomic step; `rename_new` moves only files outside Windows) |
+| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: `, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` fail with `AlreadyExists: ` and leave it untouched (one atomic step; `rename_new` moves only files outside Windows) |
 | `std.path` | Lexical, `/` on every OS: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]` (the program path, then each argument, as UTF-8; a JIT `test` sees `[source file]`), `var(name) -> str?` |
 | `std.io` | `eprint(text)`, `eprintln(text)`: standard error, unbuffered; `print` writes standard output. `read_line() -> Result<str?, std.io.IoError>` reads standard input |
@@ -152,6 +152,12 @@ Built-in methods need no `use`. Every list method returns a new value; only `pus
 Format specs in interpolation: `{value:[[fill]align][+][0][width][.precision][type]}` with align `<` `>` `^` and type `x` `X` `b` `o` (integers) or `e` (floats, scientific). `str`/`bool` accept only fill, align and width. Invalid specs are `E4016`.
 
 Modules are called as `std.fs.read_text(p)` or, after `use std.fs`, as `fs.read_text(p)`. `std.fs`, `std.path`, and `std.time` run on native targets and in `wasm32-wasip2` components. Guest file access requires a host-preopened directory. The guest `fs.temp_dir()` returns `/tmp`, which the host must preopen for temporary file access. `std.io.read_line` also runs in `wasm32-wasip2`. `std.env`, `std.process`, and `std.io` stderr helpers are native-only.
+
+### Binary Files, URLs, and MIME Types
+
+`std.fs.read_bytes(path) -> Result<[u8], str>` reads the entire file. `std.fs.write_bytes(path, bytes) -> Result<(), str>` writes the bytes as supplied, creating or truncating the file. Both run on native targets and in WASI preopened directories.
+
+`std.url.parse(input) -> Result<std.url.Url, str>` parses an absolute URL on native and WASI targets. The result holds `scheme: str`, `host: str?`, `port: i64?`, `path: str`, `query: str?`, and `fragment: str?`. The parser normalizes known default ports to `none`. Path, query, and fragment use the serialized URL form, with percent encoding preserved. `std.mime.from_extension(extension) -> str?` looks up common extensions case-insensitively and accepts one leading dot.
 
 ### Standard Input
 
@@ -273,7 +279,7 @@ The native backend generates coroutine frames for supported word-sized values, i
 - `defer <expr|block>` runs in LIFO order on scope exit (normal return, `?` error propagation, or task cancellation).
 - `task.timeout(ms, || ...)` cancels and joins its callback on expiry. Native fallible callbacks use `str` or an enum with a `Timeout(str)` variant as their error type.
 - `std.fs.read_text_async(path)` and `std.fs.write_text_async(path, text)` perform blocking filesystem operations on the worker pool and preserve the corresponding synchronous functions' `Result` types.
-- Native `std.net` provides TCP and TLS listeners and streams. Native `std.http` provides HTTP/1.1 and HTTP/2 clients and servers. Socket waits participate in task cancellation and fallible operations return `Result<T, str>`. See the [networking API](../../stdlib/std/network.md).
+- Native `std.net` provides TCP and TLS listeners and streams. Native `std.http` provides HTTP/1.1 and HTTP/2 clients and servers. Socket waits participate in task cancellation and fallible operations return `Result<T, str>`. `http.request_bytes(method, url, headers, bytes)` and `http.respond_bytes(request, status, headers, bytes)` exchange buffered `[u8]` bodies. Headers are repeated name/value pairs of type `[(str, str)]`. The binary client returns status, headers, and body. On accepted requests, `http.headers` reads headers and `http.body_bytes` reads raw bytes. `http.body(request) -> Result<str, str>` reports invalid UTF-8 as `InvalidData`. See the [networking API](../../stdlib/std/network.md).
 
 ```avocet
 pub async fn fetch_pair(u1: str, u2: str) -> Result<(str, str), str> {

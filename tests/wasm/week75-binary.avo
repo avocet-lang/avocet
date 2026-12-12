@@ -1,0 +1,39 @@
+use std.fs
+use std.mime
+use std.url
+
+pub fn copy_bytes(source: str, destination: str) -> bool {
+    return match fs.read_bytes(source) {
+        Err(_) => false
+        Ok(bytes) => fs.write_bytes(destination, bytes) == Ok(())
+    }
+}
+
+pub fn verify_url_mime() -> bool {
+    let parsed = match url.parse("ftp://example.com:2121/a%20b?x=#") {
+        Err(_) => { return false }
+        Ok(value) => value
+    }
+    assert parsed.scheme == "ftp"
+    assert parsed.path == "/a%20b"
+    assert (parsed.host ?? "") == "example.com"
+    assert (parsed.port ?? -1) == 2121
+    assert (parsed.query ?? "missing") == "x="
+    assert (parsed.fragment ?? "missing") == ""
+
+    let opaque = match url.parse("mailto:a@example.com") {
+        Err(_) => { return false }
+        Ok(value) => value
+    }
+    assert opaque.scheme == "mailto" and opaque.path == "a@example.com"
+    assert opaque.host == none and opaque.port == none
+    assert opaque.query == none and opaque.fragment == none
+    let invalid = match url.parse("/relative/path") {
+        Err(error) => error.contains("InvalidInput")
+        Ok(_) => false
+    }
+    assert invalid
+    assert (mime.from_extension(".PNG") ?? "") == "image/png"
+    assert mime.from_extension("unmapped") == none
+    return true
+}

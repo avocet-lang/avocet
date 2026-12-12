@@ -19,10 +19,20 @@ pub extern fn method(request: Request) -> str
 
 pub extern fn target(request: Request) -> str
 
-pub extern fn body(request: Request) -> str
+pub extern fn body(request: Request) -> Result<str, str>
 
 pub extern fn protocol(request: Request) -> str
 
 pub extern fn respond(request: Request, status: i64, body: str) -> Result<(), str>
 
 pub extern fn respond_with_content_type(request: Request, status: i64, content_type: str, body: str) -> Result<(), str>
+
+pub extern async fn request_bytes(method: str, url: str, headers: [(str, str)], body: [u8]) -> Result<(i64, [(str, str)], [u8]), str>
+
+pub extern async fn request_bytes_with_options(method: str, url: str, headers: [(str, str)], body: [u8], ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, [(str, str)], [u8]), str>
+
+pub extern fn body_bytes(request: Request) -> [u8]
+
+pub extern fn headers(request: Request) -> Result<[(str, str)], str>
+
+pub extern fn respond_bytes(request: Request, status: i64, headers: [(str, str)], body: [u8]) -> Result<(), str>

@@ -30,6 +30,7 @@ dependencies = [
 name = "avocet-wasi"
 version = "0.1.0"
 dependencies = [
+ "url",
  "wit-bindgen",
 ]
 

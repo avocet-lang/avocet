@@ -280,6 +280,7 @@ pub(crate) fn local_types(mir: &MirProgram) -> HashSet<&str> {
 const RUNTIME_RECORDS: &[&str] = &[
     "std.json.JsonError",
     "std.io.IoError",
+    "std.url.Url",
     "std.process.ProcessOutput",
 ];
 

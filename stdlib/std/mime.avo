@@ -1,0 +1,2 @@
+// Looks up a common extension such as "png" or ".PNG".
+pub extern fn from_extension(extension: str) -> str?

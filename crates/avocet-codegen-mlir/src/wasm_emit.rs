@@ -2109,12 +2109,28 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x6A);
                 self.emit_get(arg, WasmValType::I32);
                 self.emit_wasm_load(WasmValType::I32, 0);
+            } else if i == 1 && op.byte_argument {
+                let (arg, _) = args.get(1)?;
+                let len = self.alloc_anon_local(WasmValType::I32);
+                let source = self.alloc_anon_local(WasmValType::I32);
+                let packed = self.alloc_anon_local(WasmValType::I32);
+                self.emit_get(arg, WasmValType::I32);
+                self.emit_wasm_load(WasmValType::I32, 0);
+                wasm_indexed(&mut self.code, 0x22, len);
+                self.call_runtime(FN_ALLOC);
+                wasm_indexed(&mut self.code, 0x21, packed);
+                self.emit_get(arg, WasmValType::I32);
+                self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
+                wasm_indexed(&mut self.code, 0x21, source);
+                self.emit_system_bytes_copy(source, packed, len, false);
+                wasm_indexed(&mut self.code, 0x20, packed);
+                wasm_indexed(&mut self.code, 0x20, len);
             } else {
                 wasm_i32(&mut self.code, 0);
                 wasm_i32(&mut self.code, 0);
             }
         }
-        if let Some((number, _)) = args.get(op.strings) {
+        if let Some((number, _)) = args.get(op.strings + usize::from(op.byte_argument)) {
             self.emit_get(number, WasmValType::I64);
         } else {
             self.code.extend([0x42, 0]);
@@ -2169,8 +2185,108 @@ impl<'a> WasmFnCompiler<'a> {
         wasm_indexed(&mut self.code, 0x20, boxed);
     }
 
+    // The wire representation packs bytes, while the guest list stores an i64 per item.
+    fn emit_system_bytes_copy(&mut self, source: u32, target: u32, len: u32, widen: bool) {
+        let index = self.alloc_anon_local(WasmValType::I32);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, index);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, index);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x46, 0x0D, 1]);
+        for (base, wide) in [(target, widen), (source, !widen)] {
+            wasm_indexed(&mut self.code, 0x20, base);
+            wasm_indexed(&mut self.code, 0x20, index);
+            if wide {
+                wasm_i32(&mut self.code, 3);
+                self.code.push(0x74);
+            }
+            self.code.push(0x6A);
+        }
+        if widen {
+            self.code.extend([0x31, 0, 0]); // i64.load8_u
+            self.emit_wasm_store(WasmValType::I64, 0);
+        } else {
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.extend([0x3C, 0, 0]); // i64.store8
+        }
+        wasm_indexed(&mut self.code, 0x20, index);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, index);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+    }
+
     fn emit_system_value(&mut self, value: SystemValue, wire: u32) -> WasmValType {
         match value {
+            SystemValue::Bytes => {
+                let list = self.alloc_anon_local(WasmValType::I32);
+                let source = self.alloc_anon_local(WasmValType::I32);
+                let target = self.alloc_anon_local(WasmValType::I32);
+                let len = self.alloc_anon_local(WasmValType::I32);
+                wasm_indexed(&mut self.code, 0x20, wire);
+                self.emit_wasm_load(WasmValType::I32, 0);
+                wasm_indexed(&mut self.code, 0x22, len);
+                self.code.push(0xAD);
+                self.call_runtime(FN_LIST_NEW);
+                wasm_indexed(&mut self.code, 0x22, list);
+                self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
+                wasm_indexed(&mut self.code, 0x21, target);
+                wasm_indexed(&mut self.code, 0x20, wire);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x21, source);
+                self.emit_system_bytes_copy(source, target, len, true);
+                wasm_indexed(&mut self.code, 0x20, list);
+                WasmValType::I32
+            }
+            SystemValue::Url => {
+                use SystemValue::{OptionalString, OptionalWord, String};
+                let record = self.alloc_anon_local(WasmValType::I32);
+                let field = self.alloc_anon_local(WasmValType::I32);
+                let fields = [
+                    String,
+                    OptionalString,
+                    OptionalWord,
+                    String,
+                    OptionalString,
+                    OptionalString,
+                ];
+                wasm_i32(&mut self.code, i32::try_from(fields.len() * 8).unwrap());
+                self.call_runtime(FN_ALLOC);
+                wasm_indexed(&mut self.code, 0x21, record);
+                for (i, item) in fields.into_iter().enumerate() {
+                    let offset = i as u32 * 8;
+                    wasm_indexed(&mut self.code, 0x20, wire);
+                    wasm_indexed(&mut self.code, 0x20, wire);
+                    self.emit_wasm_load(WasmValType::I32, offset);
+                    self.code.push(0x6A);
+                    wasm_indexed(&mut self.code, 0x21, field);
+                    wasm_indexed(&mut self.code, 0x20, record);
+                    self.emit_system_value(item, field);
+                    self.code.push(0xAD);
+                    self.emit_wasm_store(WasmValType::I64, offset);
+                }
+                wasm_indexed(&mut self.code, 0x20, record);
+                WasmValType::I32
+            }
+            SystemValue::OptionalWord => {
+                wasm_indexed(&mut self.code, 0x20, wire);
+                self.emit_wasm_load(WasmValType::I64, 0);
+                self.code.extend([0x50, 0x04, 0x7F]);
+                wasm_i32(&mut self.code, 0);
+                self.code.push(0x05);
+                let boxed = self.alloc_anon_local(WasmValType::I32);
+                wasm_i32(&mut self.code, 16);
+                self.call_runtime(FN_ALLOC);
+                wasm_indexed(&mut self.code, 0x22, boxed);
+                wasm_indexed(&mut self.code, 0x20, wire);
+                wasm_i32(&mut self.code, 16);
+                self.code.extend([0xFC, 10, 0, 0]);
+                wasm_indexed(&mut self.code, 0x20, boxed);
+                self.code.push(0x0B);
+                WasmValType::I32
+            }
             SystemValue::OptionalString => {
                 wasm_indexed(&mut self.code, 0x20, wire);
                 self.emit_wasm_load(WasmValType::I64, 0);

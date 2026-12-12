@@ -84,7 +84,7 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
             program
                 .imported_structs
                 .iter()
-                .filter(|s| s.name == "std.io.IoError"),
+                .filter(|s| matches!(s.name.as_str(), "std.io.IoError" | "std.url.Url")),
         )
         .map(|s| {
             let fields = s
@@ -596,11 +596,22 @@ impl<'a> FnLowerer<'a> {
                 let field_ty = self
                     .place_avo_ty(place)
                     .map_or(MlirType::I64, |t| ty_to_mlir(&t));
+                let mut attrs = Vec::new();
+                if self.wasm
+                    && let Some(Ty::Named { name, .. }) = self.place_avo_ty(base)
+                    && let Some(index) = self
+                        .struct_fields
+                        .get(&name)
+                        .and_then(|fields| fields.iter().position(|(name, _)| name == field))
+                {
+                    attrs.push(("index".to_string(), MlirAttr::Int(index as i64)));
+                }
+                attrs.push(("field".to_string(), MlirAttr::Str(field.clone())));
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.field_get".to_string(),
                     result: Some((res.clone(), field_ty.clone())),
                     operands: vec![(base_v, base_ty)],
-                    attrs: vec![("field".to_string(), MlirAttr::Str(field.clone()))],
+                    attrs,
                 });
                 (res, field_ty)
             }

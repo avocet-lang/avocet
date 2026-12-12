@@ -303,6 +303,22 @@ fn stdin_reads_the_wasip2_host_stream() {
 }
 
 #[test]
+fn binary_files_url_and_mime_run_with_wasip2() {
+    let python = python_with_wasmtime();
+    let dir = temp_file("week75_binary", "");
+    fs::create_dir(&dir).unwrap();
+    let wasm = dir.join("week75-binary.wasm");
+    build_component(
+        &workspace_root().join("tests/wasm/week75-binary.avo"),
+        &wasm,
+    );
+    if let Some(python) = python {
+        run_component(python, "binary", &wasm.with_extension("component.wasm"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn component_canonical_abi_round_trips_aggregate_values() {
     let dir = temp_file("component_values", "");
     fs::create_dir(&dir).unwrap();

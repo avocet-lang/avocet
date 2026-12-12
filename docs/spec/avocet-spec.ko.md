@@ -143,7 +143,7 @@ while cond { ... }
 | `[T]` | `len`, `is_empty`, `push`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | `index`, `generation`(`u32`), `==`. `Id<T>?`는 할당 없이 표현됩니다 |
-| `std.fs` | `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 `AlreadyExists: `로 실패하며 대상을 건드리지 않습니다(한 번의 원자적 단계이며, Windows 밖에서 `rename_new`는 파일만 옮깁니다) |
+| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 `AlreadyExists: `로 실패하며 대상을 건드리지 않습니다(한 번의 원자적 단계이며, Windows 밖에서 `rename_new`는 파일만 옮깁니다) |
 | `std.path` | 디스크를 읽지 않는 문자열 연산이며 모든 OS에서 `/`를 씁니다: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]`(프로그램 경로와 각 인자를 UTF-8로 담으며, JIT `test`에서는 `[소스 파일]`), `var(name) -> str?` |
 | `std.io` | `eprint(text)`, `eprintln(text)`: 버퍼 없이 표준 오류에 씁니다. `print`는 표준 출력에 씁니다. `read_line() -> Result<str?, std.io.IoError>`는 표준 입력을 읽습니다 |
@@ -153,6 +153,12 @@ while cond { ... }
 문자열 보간의 서식 지정자는 `{value:[[fill]align][+][0][width][.precision][type]}`입니다. 정렬은 `<` `>` `^`, 타입은 정수용 `x` `X` `b` `o`와 부동소수점용 `e`(지수 표기)입니다. `str`과 `bool`에는 채움 문자·정렬·너비만 쓸 수 있습니다. 잘못된 지정자는 `E4016`입니다.
 
 모듈 함수는 `std.fs.read_text(p)`로 부르거나 `use std.fs` 뒤에 `fs.read_text(p)`로 부른다. `std.fs`, `std.path`, `std.time`은 네이티브 타깃과 `wasm32-wasip2` 컴포넌트에서 실행된다. 게스트의 파일 접근에는 호스트가 미리 열어 준 디렉터리가 필요하다. 게스트의 `fs.temp_dir()`는 `/tmp`를 반환하므로 임시 파일을 쓰려면 호스트가 `/tmp`를 열어 주어야 한다. `std.io.read_line`도 `wasm32-wasip2`에서 실행된다. `std.env`, `std.process`, `std.io`의 표준 오류 출력은 네이티브 타깃에서 지원한다.
+
+### 바이너리 파일, URL, MIME 타입
+
+`std.fs.read_bytes(path) -> Result<[u8], str>`는 파일 전체를 읽는다. `std.fs.write_bytes(path, bytes) -> Result<(), str>`는 새 파일을 만들거나 기존 파일을 비운 뒤 전달한 바이트를 그대로 쓴다. 두 함수는 네이티브 타깃과 WASI에서 호스트가 미리 열어 준 디렉터리를 지원한다.
+
+`std.url.parse(input) -> Result<std.url.Url, str>`는 네이티브와 WASI에서 절대 URL을 파싱한다. 결과 필드는 `scheme: str`, `host: str?`, `port: i64?`, `path: str`, `query: str?`, `fragment: str?`이다. 알려진 기본 포트는 `none`으로 정규화한다. 경로, 쿼리, 프래그먼트는 퍼센트 인코딩이 적용된 URL 표현을 사용한다. `std.mime.from_extension(extension) -> str?`는 일반적인 확장자를 대소문자 구분 없이 조회하며 앞쪽 점 하나를 허용한다.
 
 ### 표준 입력
 
@@ -274,7 +280,7 @@ test "출금 검증" {
 - **`defer` 정리:** 스코프 종료(정상 반환·`?` 에러 전파·태스크 취소 포함) 시 역순(LIFO) 실행된다.
 - `task.timeout(ms, || ...)`은 기한이 지나면 콜백을 취소하고 종료를 기다린다. 네이티브 콜백이 `Result`를 반환하는 경우 오류 타입은 `str` 또는 `Timeout(str)` 변형이 있는 열거형이다.
 - `std.fs.read_text_async(path)`와 `std.fs.write_text_async(path, text)`는 워커 풀에서 블로킹 파일 I/O를 실행하고 대응하는 동기 함수와 같은 `Result` 타입을 반환한다.
-- 네이티브 `std.net`은 TCP·TLS 리스너와 스트림을 제공한다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버를 제공한다. 태스크를 취소하면 소켓 대기도 중단되며 실패할 수 있는 작업은 `Result<T, str>`을 반환한다. [네트워킹 API](../../stdlib/std/network.md)
+- 네이티브 `std.net`은 TCP·TLS 리스너와 스트림을 제공한다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버를 제공한다. 태스크를 취소하면 소켓 대기도 중단되며 실패할 수 있는 작업은 `Result<T, str>`을 반환한다. `http.request_bytes(method, url, headers, bytes)`와 `http.respond_bytes(request, status, headers, bytes)`는 버퍼링된 `[u8]` 본문을 전송한다. 헤더는 반복 값을 담을 수 있는 `[(str, str)]` 이름·값 쌍이다. 바이너리 클라이언트는 상태, 헤더, 본문을 반환한다. 서버는 `http.headers`로 헤더를, `http.body_bytes`로 원본 바이트를 읽는다. `http.body(request) -> Result<str, str>`는 유효하지 않은 UTF-8을 `InvalidData`로 보고한다. [네트워킹 API](../../stdlib/std/network.md)
 
 ```avocet
 pub async fn fetch_pair(url_a: str, url_b: str) -> Result<(str, str), str> {

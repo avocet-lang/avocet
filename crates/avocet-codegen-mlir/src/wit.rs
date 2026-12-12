@@ -100,6 +100,9 @@ pub fn to_wit_ident(raw: &str) -> String {
     if raw == "std.io.IoError" {
         return "std-io-error".to_string();
     }
+    if raw == "std.url.Url" {
+        return "std-url".to_string();
+    }
     let base = raw.rsplit('.').next().unwrap_or(raw);
     let mut out = String::with_capacity(base.len() + 4);
     let mut prev_was_lower_or_digit = false;
@@ -258,7 +261,7 @@ pub fn generate_wit(
         program
             .imported_structs
             .iter()
-            .filter(|s| s.name == "std.io.IoError"),
+            .filter(|s| matches!(s.name.as_str(), "std.io.IoError" | "std.url.Url")),
     ) {
         if !s.is_pub || !s.generic_params.is_empty() {
             continue;

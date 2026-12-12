@@ -9,6 +9,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[path = "../../avocet-rt/src/stdin.rs"]
 mod stdin;
 
+#[path = "../../avocet-rt/src/media.rs"]
+mod media;
+
 wit_bindgen::generate!({ world: "system-runtime" });
 
 struct Runtime;
@@ -16,7 +19,7 @@ struct Runtime;
 export!(Runtime);
 
 impl exports::avocet::system::runtime::Guest for Runtime {
-    fn call(op: u32, first: String, second: String, number: i64) -> Vec<u8> {
+    fn call(op: u32, first: String, second: Vec<u8>, number: i64) -> Vec<u8> {
         dispatch(op, &first, &second, number)
     }
 }
@@ -27,10 +30,14 @@ fn word(value: i64) -> Vec<u8> {
     value.to_le_bytes().to_vec()
 }
 
-fn string(text: &str) -> Vec<u8> {
-    let mut data = word(text.len() as i64);
-    data.extend(text.as_bytes());
+fn bytes(value: &[u8]) -> Vec<u8> {
+    let mut data = word(value.len() as i64);
+    data.extend(value);
     data
+}
+
+fn string(text: &str) -> Vec<u8> {
+    bytes(text.as_bytes())
 }
 
 fn strings(items: &[String]) -> Vec<u8> {
@@ -118,10 +125,34 @@ fn rename_new(from: &str, to: &str) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-fn dispatch(op: u32, first: &str, second: &str, number: i64) -> Vec<u8> {
+fn parsed_url(url: url::Url) -> Vec<u8> {
+    let mut port = word(i64::from(url.port().is_some()));
+    port.extend(word(i64::from(url.port().unwrap_or_default())));
+    let fields = [
+        string(url.scheme()),
+        optional(url.host_str().map(str::to_owned)),
+        port,
+        string(url.path()),
+        optional(url.query().map(str::to_owned)),
+        optional(url.fragment().map(str::to_owned)),
+    ];
+    let mut data = vec![0; fields.len() * 8];
+    for (i, field) in fields.into_iter().enumerate() {
+        let offset = word(data.len() as i64);
+        data[i * 8..(i + 1) * 8].copy_from_slice(&offset);
+        data.extend(field);
+    }
+    data
+}
+
+fn dispatch(op: u32, first: &str, second: &[u8], number: i64) -> Vec<u8> {
     let path = Path::new(first);
     let name = |part: Option<&std::ffi::OsStr>| part.map(|p| p.to_string_lossy().into_owned());
     let unit = |()| word(0);
+    if op == 39 {
+        return result(first, fs::write(path, second), unit);
+    }
+    let second = std::str::from_utf8(second).expect("Avocet strings are UTF-8");
     match op {
         0 => result(first, fs::read_to_string(path), |s| string(&s)),
         1 => result(first, fs::write(path, second), unit),
@@ -228,6 +259,9 @@ fn dispatch(op: u32, first: &str, second: &str, number: i64) -> Vec<u8> {
         35 => word(i64::from(first.starts_with(second))),
         36 => word(i64::from(first.contains(second))),
         37 => result("stdin", stdin::read_line(io::stdin().lock()), optional),
+        38 => result(first, fs::read(path), |data| bytes(&data)),
+        40 => result("URL parse", media::parse_url(first), parsed_url),
+        41 => optional(media::mime_from_extension(first).map(str::to_owned)),
         _ => unreachable!("invalid WASI operation {op}"),
     }
 }

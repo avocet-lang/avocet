@@ -52,7 +52,7 @@ async fn answer_h2(server: http.Server) -> Result<(), str> {
     assert http.protocol(request) == "HTTP/2"
     assert http.method(request) == "POST"
     assert http.target(request) == "/proxy?q=1"
-    assert http.body(request) == "payload"
+    assert http.body(request) == Ok("payload")
     let _ = http.respond(request, 201, "reply")?
     let duplicate = http.respond(request, 201, "duplicate")
     assert duplicate != Ok(())
@@ -112,4 +112,36 @@ fn rejects_invalid_port(url: str) -> bool {
 test "HTTP rejects invalid explicit ports before connecting" {
     assert rejects_invalid_port("http://127.0.0.1:65536/")
     assert rejects_invalid_port("https://[::1]:/")
+}
+
+async fn receive_binary_http(server: http.Server) -> Result<(), str> {
+    let request = await http.accept(server)?
+    let data = http.body_bytes(request)
+    let expected: [u8] = [0, 255]
+    assert data == expected
+    assert match http.body(request) {
+        Ok(_) => false
+        Err(error) => error.contains("InvalidData")
+    }
+    let malformed = http.respond_bytes(request, 200, [("bad name", "value")], data)
+    assert malformed != Ok(())
+    return http.respond_bytes(request, 200, [], data)
+}
+
+async fn exchange_binary_http() -> Result<(), str> {
+    let server = http.listen("127.0.0.1:0")?
+    let address = http.address(server)?
+    let data: [u8] = [0, 255]
+    return await task.scope(|scope| async {
+        let receiving = scope.spawn(|| receive_binary_http(server))
+        let response = await http.request_bytes("POST", "http://{address}/", [], data)?
+        let _ = await receiving?
+        assert response.0 == 200
+        assert response.2 == data
+        return Ok(())
+    })
+}
+
+test "binary HTTP text decoding reports errors and keeps failed response attempts retryable" {
+    assert exchange_binary_http() == Ok(())
 }

@@ -23,7 +23,36 @@ use crate::ty::Ty;
 pub(crate) const DURATION: &str = "std.time.Duration";
 pub(crate) const INSTANT: &str = "std.time.Instant";
 pub(super) const IO_ERROR: &str = "std.io.IoError";
+pub(crate) const URL: &str = "std.url.Url";
 pub(super) const PROCESS_OUTPUT: &str = "std.process.ProcessOutput";
+
+pub(super) fn url_struct() -> HirStruct {
+    HirStruct {
+        id: StructId(0),
+        is_pub: true,
+        name: URL.into(),
+        generic_params: Vec::new(),
+        fields: [
+            ("scheme", Ty::Str),
+            ("host", opt(Ty::Str)),
+            ("port", opt(Ty::I64)),
+            ("path", Ty::Str),
+            ("query", opt(Ty::Str)),
+            ("fragment", opt(Ty::Str)),
+        ]
+        .into_iter()
+        .map(|(name, ty)| HirStructField {
+            name: name.into(),
+            ty,
+            is_pub: true,
+            default: None,
+            span: ByteSpan::default(),
+        })
+        .collect(),
+        invariants: Vec::new(),
+        span: ByteSpan::default(),
+    }
+}
 
 pub(super) fn process_output_ty() -> Ty {
     Ty::Named {
@@ -87,6 +116,8 @@ pub(super) fn io_error_ty() -> Ty {
 /// Built-in modules handled here.
 const MODULES: &[&str] = &[
     "std.fs",
+    "std.url",
+    "std.mime",
     "std.json",
     "std.net",
     "std.http",
@@ -161,9 +192,18 @@ fn functions(module: &str) -> &'static [&'static str] {
             "protocol",
             "respond",
             "respond_with_content_type",
+            "request_bytes",
+            "request_bytes_with_options",
+            "body_bytes",
+            "headers",
+            "respond_bytes",
         ],
         "std.db" => &["sqlite", "postgres"],
+        "std.url" => &["parse"],
+        "std.mime" => &["from_extension"],
         "std.fs" => &[
+            "read_bytes",
+            "write_bytes",
             "read_text",
             "read_text_async",
             "read_lines",
@@ -221,7 +261,10 @@ pub(crate) fn signature(module: &str, name: &str) -> Option<(Vec<Ty>, Ty)> {
     let listener = || named("std.net.Listener");
     let server = || named("std.http.Server");
     let request = || named("std.http.Request");
-    let bytes = || Ty::List(Box::new(Ty::I64));
+    let net_bytes = || Ty::List(Box::new(Ty::I64));
+    let bytes = || Ty::List(Box::new(Ty::U8));
+    let headers = || Ty::List(Box::new(Ty::Tuple(vec![s(), s()])));
+    let binary_response = || io(Ty::Tuple(vec![Ty::I64, headers(), bytes()]));
     Some(match (module, name) {
         ("std.db", "sqlite" | "postgres") => (vec![s(), Ty::I64], io(named("std.db.Pool"))),
         ("std.net", "connect") => (vec![s()], io(stream())),
@@ -230,23 +273,38 @@ pub(crate) fn signature(module: &str, name: &str) -> Option<(Vec<Ty>, Ty)> {
         ("std.net", "listen_tls") => (vec![s(), s(), s()], io(listener())),
         ("std.net", "accept") => (vec![listener()], io(stream())),
         ("std.net", "address") => (vec![listener()], io(s())),
-        ("std.net", "read") => (vec![stream(), Ty::I64], io(bytes())),
-        ("std.net", "write") => (vec![stream(), bytes()], io(Ty::Unit)),
+        ("std.net", "read") => (vec![stream(), Ty::I64], io(net_bytes())),
+        ("std.net", "write") => (vec![stream(), net_bytes()], io(Ty::Unit)),
         ("std.http", "get_text") => (vec![s()], io(s())),
         ("std.http", "request") => (vec![s(), s(), s()], io(Ty::Tuple(vec![Ty::I64, s()]))),
         ("std.http", "request_with_options") => (
             vec![s(), s(), s(), s(), Ty::Bool],
             io(Ty::Tuple(vec![Ty::I64, s()])),
         ),
+        ("std.http", "request_bytes") => (vec![s(), s(), headers(), bytes()], binary_response()),
+        ("std.http", "request_bytes_with_options") => (
+            vec![s(), s(), headers(), bytes(), s(), Ty::Bool],
+            binary_response(),
+        ),
+        ("std.http", "body_bytes") => (vec![request()], bytes()),
+        ("std.http", "body") => (vec![request()], io(s())),
+        ("std.http", "headers") => (vec![request()], io(headers())),
+        ("std.http", "respond_bytes") => {
+            (vec![request(), Ty::I64, headers(), bytes()], io(Ty::Unit))
+        }
         ("std.http", "listen") => (vec![s()], io(server())),
         ("std.http", "listen_tls") => (vec![s(), s(), s()], io(server())),
         ("std.http", "accept") => (vec![server()], io(request())),
         ("std.http", "address") => (vec![server()], io(s())),
-        ("std.http", "method" | "target" | "body" | "protocol") => (vec![request()], s()),
+        ("std.http", "method" | "target" | "protocol") => (vec![request()], s()),
         ("std.http", "respond") => (vec![request(), Ty::I64, s()], io(Ty::Unit)),
         ("std.http", "respond_with_content_type") => {
             (vec![request(), Ty::I64, s(), s()], io(Ty::Unit))
         }
+        ("std.url", "parse") => (vec![s()], io(named(URL))),
+        ("std.mime", "from_extension") => (vec![s()], opt(s())),
+        ("std.fs", "read_bytes") => (vec![s()], io(bytes())),
+        ("std.fs", "write_bytes") => (vec![s(), bytes()], io(Ty::Unit)),
         ("std.fs", "read_text" | "read_text_async") => (vec![s()], io(s())),
         ("std.fs", "read_lines") | ("std.fs", "list_dir") => (vec![s()], io(strs())),
         ("std.fs", "write_text")
@@ -571,6 +629,9 @@ impl BodyChecker<'_, '_> {
                 field.span,
                 format!("expected {} argument(s)", params.len()),
             );
+        }
+        if module == "std.url" && field.name == "parse" {
+            self.lowerer.uses_url = true;
         }
         if module == "std.io" && field.name == "read_line" {
             self.lowerer.uses_io_error = true;

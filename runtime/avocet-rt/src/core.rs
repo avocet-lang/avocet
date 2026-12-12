@@ -31,6 +31,7 @@ use crate::collections::{
     AvocetList, avocet_cow_list, avocet_list_copy, avocet_par_alloc_list, avocet_str_bytes,
     avocet_str_new, list_elems_raw,
 };
+use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
 use crate::sys::{
     avocet_duration_fmt, avocet_fs_append_text, avocet_fs_copy, avocet_fs_create_dir,
     avocet_fs_current_dir, avocet_fs_exists, avocet_fs_file_size, avocet_fs_is_dir,
@@ -47,6 +48,7 @@ use crate::sys::{
     avocet_fs_write_new, avocet_fs_write_text_async, avocet_io_eprint, avocet_io_eprintln,
     avocet_io_read_line, avocet_process_exit,
 };
+use crate::sys::{avocet_fs_read_bytes, avocet_fs_write_bytes};
 
 /// ABI class of a [`CORE_FNS`] parameter or return value.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -69,7 +71,9 @@ pub struct CoreFnDesc {
 // SAFETY: `addr` is the address of a `fn` item; it is never dereferenced as data.
 unsafe impl Sync for CoreFnDesc {}
 
-use crate::collections::{avocet_list_drop_optional_str_lists, avocet_optional_str_drop};
+use crate::collections::{
+    avocet_list_drop_optional_str_lists, avocet_list_drop_str_pairs, avocet_optional_str_drop,
+};
 use crate::promote::avocet_promote_list;
 use crate::python::{avocet_py_error_drop, avocet_py_object_drop};
 use crate::task::{
@@ -136,6 +140,7 @@ core_fns! {
     #[cfg(not(target_family = "wasm"))]
     avocet_tensor_matmul(I64, I64) -> I64;
     avocet_list_drop_optional_str_lists(I64);
+    avocet_list_drop_str_pairs(I64);
     avocet_optional_str_drop(I64);
     #[cfg(not(target_family = "wasm"))]
     avocet_db_drop(I64);
@@ -205,6 +210,11 @@ core_fns! {
     avocet_http_respond(I64, I64, I64) -> I64;
     #[cfg(not(target_family = "wasm"))]
     avocet_http_respond_with_content_type(I64, I64, I64, I64) -> I64;
+    avocet_http_request_bytes(I64, I64, I64, I64) -> I64;
+    avocet_http_request_bytes_with_options(I64, I64, I64, I64, I64, I64) -> I64;
+    avocet_http_body_bytes(I64) -> I64;
+    avocet_http_headers(I64) -> I64;
+    avocet_http_respond_bytes(I64, I64, I64, I64) -> I64;
     avocet_invoke_i64_callback(I64, I64, I64) -> I64;
     avocet_py_error_drop(I64);
     avocet_py_object_drop(I64);
@@ -290,6 +300,10 @@ core_fns! {
     avocet_json_decode(I64, I64) -> I64;
     // Week 50 `std.fs` / `std.path` / `std.time` (`crate::sys`).
     avocet_fs_read_text(I64) -> I64;
+    avocet_fs_read_bytes(I64) -> I64;
+    avocet_fs_write_bytes(I64, I64) -> I64;
+    avocet_url_parse(I64) -> I64;
+    avocet_mime_from_extension(I64) -> I64;
     avocet_fs_read_lines(I64) -> I64;
     avocet_fs_write_text(I64, I64) -> I64;
     avocet_fs_write_new(I64, I64) -> I64;

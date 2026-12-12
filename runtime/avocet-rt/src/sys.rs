@@ -20,6 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::collections::{avocet_str_bytes, avocet_tagged_new1};
 
+pub(crate) mod media;
+
 #[path = "stdin.rs"]
 mod stdin;
 
@@ -41,6 +43,23 @@ pub(crate) fn new_str(s: &str) -> i64 {
 fn new_str_list(items: &[String]) -> i64 {
     let ptrs: Vec<i64> = items.iter().map(|s| new_str(s)).collect();
     crate::core::new_list(&ptrs) as i64
+}
+
+pub(crate) fn new_bytes(bytes: &[u8]) -> i64 {
+    let list = crate::collections::avocet_par_alloc_list(bytes.len());
+    let data = unsafe { (*list.cast::<crate::collections::AvocetList>()).data };
+    for (index, byte) in bytes.iter().enumerate() {
+        unsafe { data.add(index).write(i64::from(*byte)) };
+    }
+    list as i64
+}
+
+/// The input is a valid Avocet list whose elements have type u8.
+pub(crate) unsafe fn byte_vec(list: *const u8) -> Vec<u8> {
+    unsafe { crate::collections::list_elems_raw(list) }
+        .iter()
+        .map(|word| *word as u8)
+        .collect()
 }
 
 fn ok(payload: i64) -> *mut u8 {
@@ -321,6 +340,18 @@ pub extern "C" fn avocet_path_separator() -> i64 {
 
 // ---------------------------------------------------------------------------------------------
 // std.fs (synchronous)
+
+str_fn!(
+    avocet_fs_read_bytes(p) => result(p, fs::read(p), |bytes| new_bytes(&bytes)) as i64
+);
+
+/// # Safety
+/// `path` is an Avocet string and `bytes` is an Avocet u8 list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_fs_write_bytes(path: *const u8, bytes: *const u8) -> i64 {
+    let path = unsafe { arg(path) };
+    result(path, fs::write(path, unsafe { byte_vec(bytes) }), |()| 0) as i64
+}
 // ---------------------------------------------------------------------------------------------
 
 str_fn!(
