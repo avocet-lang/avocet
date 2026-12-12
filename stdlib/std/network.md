@@ -32,6 +32,49 @@
 
 `http.listen(address)`와 `http.listen_tls(address, cert_file, key_file)`는 `Result<http.Server, str>`을 반환한다. 리스너는 양쪽 HTTP 버전을 처리하며 TLS를 사용할 때 ALPN도 제공한다. `http.address(server)`는 실제 리스너 주소를 반환한다. `http.accept(server)`는 다음 `http.Request`를 기다린다. 요청의 메서드, 쿼리를 포함한 경로, UTF-8 본문, 프로토콜은 각각 `http.method`, `http.target`, `http.body`, `http.protocol`로 읽는다.
 
-`http.respond(request, status, body)`는 `Result<(), str>`을 반환한다. 요청 하나에는 200–599 범위의 최종 응답을 한 번 보낼 수 있다. 응답 없이 요청을 해제하면 서버는 503을 반환한다. HTTP 본문과 개별 TCP 읽기·쓰기에는 8 MiB 한도를 적용한다. 현재 HTTP API는 UTF-8 본문을 받아 버퍼링하며, 사용자 지정 헤더와 스트리밍 본문은 제공하지 않는다. WebAssembly에서는 두 모듈을 사용할 수 없다.
+### HTTP 응답
+
+| 함수 | 반환값과 동작 |
+| --- | --- |
+| `http.respond(request, status, body)` | `Result<(), str>`. `Content-Type`을 `text/plain; charset=utf-8`로 설정하여 UTF-8 본문을 전송한다. |
+| `http.respond_with_content_type(request, status, content_type, body)` | `Result<(), str>`. 지정한 `Content-Type`으로 UTF-8 본문을 전송한다. |
+
+두 함수 모두 요청 하나에 200–599 범위의 최종 응답을 한 번만 보낼 수 있다. 204, 205, 304 상태의 응답 본문은 빈 문자열이어야 한다. 응답 없이 요청을 해제하면 서버는 503을 반환한다.
+
+`respond_with_content_type`의 `content_type`은 비어 있거나 공백만으로 구성된 문자열일 수 없으며, CR/LF 등 허용되지 않는 HTTP 헤더 값을 포함하면 오류를 반환한다. 이 검사는 헤더 값의 유효성을 확인하는 것이며, MIME 타입의 문법이나 본문과의 일치 여부까지 검증하지는 않는다. 상태 코드, 본문 길이 또는 Content-Type 검증에 실패하면 응답 권한은 소비되지 않으므로 요청이 여전히 유효한 경우 올바른 값으로 다시 응답할 수 있다.
+
+기존 `respond`의 동작은 변경되지 않는다. HTML, CSS, JavaScript, JSON 등 일반 텍스트 이외의 형식으로 해석해야 하는 UTF-8 본문에는 `respond_with_content_type`을 사용한다.
+
+| 본문 형식 | Content-Type 예시 |
+| --- | --- |
+| 일반 텍스트 | `text/plain; charset=utf-8` |
+| HTML | `text/html; charset=utf-8` |
+| CSS | `text/css; charset=utf-8` |
+| JavaScript | `text/javascript; charset=utf-8` |
+| JSON | `application/json` |
+| SVG | `image/svg+xml` |
+
+예를 들어 HTML 파일을 제공하는 요청 처리 함수는 다음과 같이 작성할 수 있다.
+
+```avocet
+use std.http
+use std.fs
+
+fn serve_html(request: http.Request, path: str) -> Result<(), str> {
+    let content = fs.read_text(path)?
+    return http.respond_with_content_type(
+        request,
+        200,
+        "text/html; charset=utf-8",
+        content
+    )
+}
+```
+
+HTTP 상태 줄과 헤더는 런타임이 구성한다. `body`에는 HTTP 헤더를 직접 포함하지 않고 실제 응답 본문만 전달한다.
+
+### 제한 사항
+
+HTTP 본문과 개별 TCP 읽기·쓰기에는 8 MiB 한도를 적용한다. 현재 HTTP API는 UTF-8 본문을 받아 버퍼링한다. 서버 응답의 `Content-Type`은 지정할 수 있지만, 그 외의 사용자 지정 요청·응답 헤더, 바이너리 HTTP 본문과 스트리밍 본문은 제공하지 않는다. `Content-Type`을 지정하더라도 본문의 인코딩을 변환하거나 바이너리 데이터로 변환하지 않는다. WebAssembly에서는 두 모듈을 사용할 수 없다.
 
 [`fetch_dashboard` 예제](../../docs/examples/recipes/13-fetch-dashboard.avo)는 루프백 서버와 `task.scope`를 사용해 두 HTTP 요청을 병렬 실행한다.

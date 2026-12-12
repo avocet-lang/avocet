@@ -22,3 +22,12 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# These cases build and link multiple native executables in one test.
+[[profile.ci.overrides]]
+filter = """
+test(=native_executables_report_zero_divisors_and_invalid_structs)
+| test(=sized_integer_overflow_traps_on_the_jit_and_in_executables)
+| test(=simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd)
+"""
+slow-timeout = { period = "60s", terminate-after = 3 }

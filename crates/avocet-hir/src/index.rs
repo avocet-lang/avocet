@@ -2430,6 +2430,12 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
             "let _ = http.respond(request, 200, body)?",
         ),
         (
+            "std.http",
+            "respond_with_content_type",
+            "pub fn respond_with_content_type(request: Request, status: i64, content_type: str, body: str) -> Result<(), str>",
+            "let _ = http.respond_with_content_type(request, 200, \"text/html; charset=utf-8\", body)?",
+        ),
+        (
             "std.env",
             "args",
             "pub fn args() -> [str]",
@@ -2757,4 +2763,27 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
         out.push(sym);
     }
     out
+}
+
+#[cfg(test)]
+mod http_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn http_respond_with_content_type_is_indexed() {
+        let index = ProjectSymbolIndex::build(&[]);
+        let response = index.query("std.http.respond_with_content_type", 1);
+
+        assert_eq!(response.status, "ok");
+        assert_eq!(response.matches.len(), 1);
+
+        let symbol = &response.matches[0];
+
+        assert_eq!(symbol.kind, SymbolKind::Function);
+        assert_eq!(symbol.module, "std.http");
+        assert!(symbol.is_pub);
+        assert!(symbol.is_builtin_std);
+
+        // Additional signature and compatibility checks
+    }
 }

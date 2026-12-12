@@ -15,9 +15,12 @@ use super::{
     DEADLINE, LIMIT, Network, Socket, entry, handle, invalid, protocol_error, resource, wait,
 };
 use crate::sys::{arg, new_str, result};
+use hyper::header::{CONTENT_TYPE, HeaderValue};
 
 type Body = Full<Bytes>;
 type Reply = Response<Body>;
+
+const DEFAULT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 struct AbortOnDrop(AbortHandle);
 impl Drop for AbortOnDrop {
@@ -153,14 +156,22 @@ pub(crate) fn get(url: String) -> io::Result<String> {
     })
 }
 
-fn reply(status: StatusCode, text: impl Into<Bytes>) -> Reply {
+fn reply_with_content_type(
+    status: StatusCode,
+    text: impl Into<Bytes>,
+    content_type: HeaderValue,
+) -> Reply {
     let mut reply = Response::new(Full::new(text.into()));
+
     *reply.status_mut() = status;
-    reply.headers_mut().insert(
-        hyper::header::CONTENT_TYPE,
-        hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
+
+    reply.headers_mut().insert(CONTENT_TYPE, content_type);
+
     reply
+}
+
+fn reply(status: StatusCode, text: impl Into<Bytes>) -> Reply {
+    reply_with_content_type(status, text, HeaderValue::from_static(DEFAULT_CONTENT_TYPE))
 }
 
 async fn dispatch(
@@ -337,25 +348,93 @@ entry!(avocet_http_protocol(request: i64) {
     new_str(request.protocol)
 });
 
-entry!(avocet_http_respond(request: i64, status: i64, body: *const u8) {
+entry!(avocet_http_respond(
+    request: i64,
+    status: i64,
+    body: *const u8
+) {
     let value = (|| {
-        let Network::Request(request) = (unsafe { resource(request) }) else {
+        let Network::Request(request) =
+            (unsafe { resource(request) })
+        else {
             return Err(invalid("expected HTTP request"));
         };
-        let status = u16::try_from(status).ok().and_then(|s| StatusCode::from_u16(s).ok())
-            .filter(|s| (200..600).contains(&s.as_u16()))
-            .ok_or_else(|| invalid("expected final HTTP status in 200 through 599"))?;
+
         let body = unsafe { arg(body) };
-        if body.len() > LIMIT {
-            return Err(invalid("response exceeds 8388608 bytes"));
-        }
-        if !body.is_empty() && matches!(status.as_u16(), 204 | 205 | 304) {
-            return Err(invalid("this status requires an empty response body"));
-        }
-        let sender = request.respond.lock().unwrap().take()
-            .ok_or_else(|| invalid("request already answered"))?;
-        sender.send(reply(status, Bytes::copy_from_slice(body.as_bytes())))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "request no longer active"))
+
+        send_response(
+            request,
+            status,
+            body,
+            DEFAULT_CONTENT_TYPE,
+        )
     })();
+
     result("HTTP response", value, |()| 0) as i64
 });
+
+entry!(avocet_http_respond_with_content_type(
+    request: i64,
+    status: i64,
+    content_type: *const u8,
+    body: *const u8
+) {
+    let value = (|| {
+        let Network::Request(request) =
+            (unsafe { resource(request) })
+        else {
+            return Err(invalid("expected HTTP request"));
+        };
+
+        let (content_type, body) = unsafe {
+            (arg(content_type), arg(body))
+        };
+
+        send_response(
+            request,
+            status,
+            body,
+            content_type,
+        )
+    })();
+
+    result("HTTP response", value, |()| 0) as i64
+});
+
+fn send_response(request: &Request, status: i64, body: &str, content_type: &str) -> io::Result<()> {
+    let status = u16::try_from(status)
+        .ok()
+        .and_then(|s| StatusCode::from_u16(s).ok())
+        .filter(|s| (200..600).contains(&s.as_u16()))
+        .ok_or_else(|| invalid("expected final HTTP status in 200 through 599"))?;
+
+    if body.len() > LIMIT {
+        return Err(invalid("response exceeds 8388608 bytes"));
+    }
+
+    if !body.is_empty() && matches!(status.as_u16(), 204 | 205 | 304) {
+        return Err(invalid("this status requires an empty response body"));
+    }
+
+    if content_type.trim().is_empty() {
+        return Err(invalid("Content-Type must not be empty"));
+    }
+
+    let content_type = HeaderValue::from_str(content_type)
+        .map_err(|_| invalid("invalid Content-Type header value"))?;
+
+    let sender = request
+        .respond
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| invalid("request already answered"))?;
+
+    sender
+        .send(reply_with_content_type(
+            status,
+            Bytes::copy_from_slice(body.as_bytes()),
+            content_type,
+        ))
+        .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "request no longer active"))
+}

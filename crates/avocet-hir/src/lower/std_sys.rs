@@ -160,6 +160,7 @@ fn functions(module: &str) -> &'static [&'static str] {
             "body",
             "protocol",
             "respond",
+            "respond_with_content_type",
         ],
         "std.db" => &["sqlite", "postgres"],
         "std.fs" => &[
@@ -243,6 +244,9 @@ pub(crate) fn signature(module: &str, name: &str) -> Option<(Vec<Ty>, Ty)> {
         ("std.http", "address") => (vec![server()], io(s())),
         ("std.http", "method" | "target" | "body" | "protocol") => (vec![request()], s()),
         ("std.http", "respond") => (vec![request(), Ty::I64, s()], io(Ty::Unit)),
+        ("std.http", "respond_with_content_type") => {
+            (vec![request(), Ty::I64, s(), s()], io(Ty::Unit))
+        }
         ("std.fs", "read_text" | "read_text_async") => (vec![s()], io(s())),
         ("std.fs", "read_lines") | ("std.fs", "list_dir") => (vec![s()], io(strs())),
         ("std.fs", "write_text")
@@ -644,5 +648,53 @@ impl BodyChecker<'_, '_> {
         };
         let lowered = self.check_args(method, args, &params);
         b.method(recv, &method.name, lowered, ret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_respond_with_content_type_signature() {
+        let request = Ty::Named {
+            name: "std.http.Request".into(),
+            args: vec![],
+        };
+
+        let (params, ret) = signature("std.http", "respond_with_content_type")
+            .expect("missing HTTP function signature");
+
+        assert_eq!(params, vec![request, Ty::I64, Ty::Str, Ty::Str,]);
+
+        assert_eq!(
+            ret,
+            Ty::Result {
+                ok: Box::new(Ty::Unit),
+                err: Box::new(Ty::Str),
+            }
+        );
+
+        assert!(functions("std.http").contains(&"respond_with_content_type"));
+    }
+
+    #[test]
+    fn http_respond_backward_compatibility() {
+        let (params, ret) =
+            signature("std.http", "respond").expect("missing existing HTTP respond signature");
+
+        assert_eq!(
+            params,
+            vec![
+                Ty::Named {
+                    name: "std.http.Request".into(),
+                    args: vec![],
+                },
+                Ty::I64,
+                Ty::Str,
+            ]
+        );
+
+        assert_eq!(ret, io(Ty::Unit));
     }
 }

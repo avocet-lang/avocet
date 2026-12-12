@@ -203,6 +203,8 @@ core_fns! {
     avocet_http_protocol(I64) -> I64;
     #[cfg(not(target_family = "wasm"))]
     avocet_http_respond(I64, I64, I64) -> I64;
+    #[cfg(not(target_family = "wasm"))]
+    avocet_http_respond_with_content_type(I64, I64, I64, I64) -> I64;
     avocet_invoke_i64_callback(I64, I64, I64) -> I64;
     avocet_py_error_drop(I64);
     avocet_py_object_drop(I64);
@@ -1072,5 +1074,21 @@ mod tests {
             assert_eq!(core_fn_index(f.name), Some(i), "{}", f.name);
             assert!(!f.addr.is_null());
         }
+    }
+
+    #[test]
+    fn http_respond_with_content_type_registration() {
+        let index = core_fn_index("avocet_http_respond_with_content_type");
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let f = &CORE_FNS[index.expect("missing HTTP content-type runtime entry")];
+            assert_eq!(f.params, &[I64, I64, I64, I64]);
+            assert_eq!(f.ret, Some(I64));
+            assert!(!f.addr.is_null());
+        }
+
+        #[cfg(target_family = "wasm")]
+        assert!(index.is_none());
     }
 }
