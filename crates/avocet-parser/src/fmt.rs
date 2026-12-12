@@ -117,6 +117,35 @@ impl Formatter<'_> {
         self.out.push('\n');
     }
 
+    /// Preserves one source blank line between sibling nodes. Consecutive blank lines collapse
+    /// to one, and `format_program` ignores blank lines because it has no source text.
+    fn preserve_blank_line_between(&mut self, previous_end: usize, next_start: usize) {
+        if previous_end >= next_start {
+            return;
+        }
+        let Some(gap) = self.source_text.get(previous_end..next_start) else {
+            return;
+        };
+        // Comments have their own placement rules; do not mistake spacing around a comment for
+        // a separator between the surrounding AST nodes.
+        if self
+            .comments
+            .iter()
+            .any(|comment| previous_end <= comment.start && comment.start < next_start)
+        {
+            return;
+        }
+        let lines: Vec<_> = gap.split('\n').collect();
+        if lines
+            .iter()
+            .skip(1)
+            .take(lines.len().saturating_sub(2))
+            .any(|line| line.trim().is_empty())
+        {
+            self.newline();
+        }
+    }
+
     fn write_indent(&mut self) {
         for _ in 0..self.indent {
             self.out.push_str("    ");
@@ -165,7 +194,12 @@ impl Formatter<'_> {
             let is_use = matches!(item, Item::Use(_));
             if i > 0 {
                 self.newline();
-                if !(prev_was_use && is_use) {
+                if prev_was_use && is_use {
+                    self.preserve_blank_line_between(
+                        item_end(&program.items[i - 1]),
+                        item_start(item),
+                    );
+                } else {
                     self.newline();
                 }
             }
@@ -277,18 +311,27 @@ impl Formatter<'_> {
         }
         self.push(" {\n");
         self.indent += 1;
+        let mut previous_end = None;
         for f in &s.fields {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, f.span.start);
+            }
             self.flush_comments_before(f.span.start);
             self.write_indent();
             self.fmt_struct_field(f);
             self.newline();
+            previous_end = Some(f.span.end);
         }
         for inv in &s.invariants {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, inv.span.start);
+            }
             self.flush_comments_before(inv.span.start);
             self.write_indent();
             self.push("invariant ");
             self.fmt_expr(&inv.condition);
             self.newline();
+            previous_end = Some(inv.span.end);
         }
         self.flush_comments_before(s.span.end);
         self.indent -= 1;
@@ -323,11 +366,16 @@ impl Formatter<'_> {
         }
         self.push(" {\n");
         self.indent += 1;
+        let mut previous_end = None;
         for v in &e.variants {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, v.span.start);
+            }
             self.flush_comments_before(v.span.start);
             self.write_indent();
             self.fmt_enum_variant(v);
             self.newline();
+            previous_end = Some(v.span.end);
         }
         self.flush_comments_before(e.span.end);
         self.indent -= 1;
@@ -380,10 +428,15 @@ impl Formatter<'_> {
         }
         self.push(" {\n");
         self.indent += 1;
+        let mut previous_end = None;
         for m in &t.methods {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, m.span.start);
+            }
             self.flush_comments_before(m.span.start);
             self.fmt_fn_signature(m);
             self.newline();
+            previous_end = Some(m.span.end);
         }
         self.flush_comments_before(t.span.end);
         self.indent -= 1;
@@ -607,12 +660,20 @@ impl Formatter<'_> {
         }
         self.push("{\n");
         self.indent += 1;
+        let mut previous_end = None;
         for stmt in &block.stmts {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, stmt_start(stmt));
+            }
             self.flush_comments_before(stmt_start(stmt));
             self.fmt_stmt(stmt);
             self.newline();
+            previous_end = Some(stmt_end(stmt));
         }
         if let Some(tail) = &block.tail_expr {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, tail.span.start);
+            }
             self.flush_comments_before(tail.span.start);
             self.write_indent();
             self.fmt_expr(tail);
@@ -1002,7 +1063,11 @@ impl Formatter<'_> {
         }
         self.push(" {\n");
         self.indent += 1;
+        let mut previous_end = None;
         for arm in arms {
+            if let Some(previous_end) = previous_end {
+                self.preserve_blank_line_between(previous_end, arm.span.start);
+            }
             self.flush_comments_before(arm.span.start);
             self.write_indent();
             self.fmt_pattern(&arm.pattern);
@@ -1013,6 +1078,7 @@ impl Formatter<'_> {
             self.push(" => ");
             self.fmt_expr(&arm.body);
             self.newline();
+            previous_end = Some(arm.span.end);
         }
         self.flush_comments_before(end);
         self.indent -= 1;
@@ -1157,6 +1223,21 @@ const fn item_start(item: &Item) -> usize {
     }
 }
 
+/// Source offset where `item` ends (its last token).
+const fn item_end(item: &Item) -> usize {
+    match item {
+        Item::Use(u) => u.span.end,
+        Item::Const(c) => c.span.end,
+        Item::Struct(s) => s.span.end,
+        Item::Enum(e) => e.span.end,
+        Item::Trait(t) => t.span.end,
+        Item::Impl(i) => i.span.end,
+        Item::Fn(f) => f.span.end,
+        Item::ExternFn(f) => f.span.end,
+        Item::Test(t) => t.span.end,
+    }
+}
+
 /// Source offset where `stmt` begins (its first token).
 const fn stmt_start(stmt: &Stmt) -> usize {
     match stmt {
@@ -1169,6 +1250,21 @@ const fn stmt_start(stmt: &Stmt) -> usize {
         Stmt::Defer(s) => s.span.start,
         Stmt::Assign(s) => s.span.start,
         Stmt::Expr(e) => e.span.start,
+    }
+}
+
+/// Source offset where `stmt` ends (its last token).
+const fn stmt_end(stmt: &Stmt) -> usize {
+    match stmt {
+        Stmt::Let(s) => s.span.end,
+        Stmt::Const(s) => s.span.end,
+        Stmt::Return(s) => s.span.end,
+        Stmt::Assert(s) => s.span.end,
+        Stmt::While(s) => s.span.end,
+        Stmt::For(s) => s.span.end,
+        Stmt::Defer(s) => s.span.end,
+        Stmt::Assign(s) => s.span.end,
+        Stmt::Expr(e) => e.span.end,
     }
 }
 

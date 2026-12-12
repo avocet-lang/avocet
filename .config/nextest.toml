@@ -11,13 +11,15 @@ status-level = "all"
 [test-groups]
 link-heavy = { max-threads = 2 }
 
-# Wall-clock assertions run alone so parallel tests on a busy runner do not skew them.
+# Wall-clock assertions and end-to-end tests that spawn many compiler processes run alone so
+# parallel tests on a busy runner do not skew their runtime.
 [[profile.default.overrides]]
 filter = """
 test(=tests::executes_bank_ok_natively_under_50ms)
 | test(=fetch_pair_runs_concurrently_and_executes_parent_defer)
 | test(=large_project_10k_lines_query_and_slice_under_10ms)
 | test(=beta2_mcp_and_lsp_latency_and_memory_regression_10k)
+| (package(=avocet-cli) & test(=release7_recipes_match_across_jit_debug_and_release))
 """
 threads-required = "num-test-threads"
 

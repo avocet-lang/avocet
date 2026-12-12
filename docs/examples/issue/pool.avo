@@ -1,0 +1,48 @@
+use std.arena
+
+// Two pools contain the same value type and each starts with its first slot.
+// The handles contain only (slot index, generation), so these two handles
+// have identical bits even though they came from different pools.
+pub fn main() {
+    let mut users = Pool.new<i64>()
+    let mut invoices = Pool.new<i64>()
+    let user_id = users.insert(101)
+    let invoice_id = invoices.insert(202)
+    println("user_id.index = {user_id.index}")
+    println("user_id.generation = {user_id.generation}")
+    println("invoice_id.index = {invoice_id.index}")
+    println("invoice_id.generation = {invoice_id.generation}")
+    println("user_id == invoice_id: {user_id == invoice_id}")
+    println("users.get(user_id) = {users.get(user_id) ?? -1}")
+    println("invoices.get(invoice_id) = {invoices.get(invoice_id) ?? -1}")
+    // This looks like asking for the user, but the receiver is the invoices pool.
+    // Because the index and generation match, it returns invoice 202.
+    println("invoices.get(user_id) = {invoices.get(user_id) ?? -1}")
+}
+
+// Expected output:
+// user_id.index = 0
+// user_id.generation = 1
+// invoice_id.index = 0
+// invoice_id.generation = 1
+// user_id == invoice_id: true
+// users.get(user_id) = 101
+// invoices.get(invoice_id) = 202
+// invoices.get(user_id) = 202
+// test
+pub fn test2() {
+    let mut users = Pool.new<i64>()
+    let mut invoices = Pool.new<i64>()
+    let user_id = users.insert(101)
+    let invoice_id = invoices.insert(202)
+    println("user_id.index = {user_id.index}")
+    println("user_id.generation = {user_id.generation}")
+    println("invoice_id.index = {invoice_id.index}")
+    println("invoice_id.generation = {invoice_id.generation}")
+    println("user_id == invoice_id: {user_id == invoice_id}")
+    println("users.get(user_id) = {users.get(user_id) ?? -1}")
+    println("invoices.get(invoice_id) = {invoices.get(invoice_id) ?? -1}")
+    // This looks like asking for the user, but the receiver is the invoices pool.
+    // Because the index and generation match, it returns invoice 202.
+    println("invoices.get(user_id) = {invoices.get(user_id) ?? -1}")
+}

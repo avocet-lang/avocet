@@ -47,7 +47,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | Entry Point | `pub fn main()` / `pub fn main() -> i32` | No parameters: read arguments with `std.env.args()`. The returned `i32` is the exit status; `std.process.exit(code)` ends the process early |
 | API Signature | `pub extern fn read_text(path: str) -> Result<str, str>` | Top-level metadata declaration. `avocet doc` includes declarations marked `pub` |
 | Packages | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | Local path & Git deps, multi-package workspaces |
-| Canonical Format | `avocet fmt <paths> [--check]` | Idempotent One-Obvious-Way AST formatter |
+| Canonical Format | `avocet fmt <paths> [--check]` | Idempotent One-Obvious-Way AST formatter. Preserves one blank line between sibling statements, fields, and variants as a visual separator; collapses runs of blank lines to one |
 
 ### First-Line Shebang
 
