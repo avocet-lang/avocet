@@ -86,12 +86,25 @@ def stdin(path):
 
 
 def system(path):
+    from pathlib import Path
+
     interface = "avocet:week62-fs/exports@0.1.0"
     with TemporaryDirectory() as root:
         store, app = instance(path, root)
         with store:
             assert call(store, app, interface, "run-cases")
             assert not call(store, app, interface, "can-write", "/outside-avocet")
+            source = Path(root) / "source"
+            destination = Path(root) / "destination"
+            source.write_text("source")
+            destination.write_text("original")
+            assert not call(store, app, interface, "move-if-absent", "/tmp/source", "/tmp/destination")
+            assert source.read_text() == "source"
+            assert destination.read_text() == "original"
+            destination.unlink()
+            assert call(store, app, interface, "move-if-absent", "/tmp/source", "/tmp/destination")
+            assert destination.read_text() == "source"
+            assert not source.exists()
             assert call(store, app, "wasi:cli/run@0.2.3", "run") == Variant("ok")
     store, app = instance(path)
     assert not call(store, app, interface, "can-write", "/tmp/avocet-no-preopen")

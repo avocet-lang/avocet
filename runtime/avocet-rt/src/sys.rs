@@ -447,7 +447,7 @@ str_fn!(
 );
 str_fn!(
     /// `fs.write_new(p, text)`: creates `p`; `AlreadyExists` if it exists, which is then left
-    /// untouched. The existence check and the creation are one atomic step.
+    /// untouched. Creation is exclusive. Writing the data is a separate step.
     avocet_fs_write_new(p, text) => {
         let r = fs::OpenOptions::new()
             .write(true)
@@ -459,7 +459,8 @@ str_fn!(
 );
 str_fn!(
     /// `fs.rename_new(from, to)`: moves `from` to `to` unless `to` exists (`AlreadyExists`,
-    /// `to` untouched). The check and the move are one atomic step.
+    /// `to` untouched). The hard-link implementation may leave both paths if
+    /// removing the source fails after the link is created.
     avocet_fs_rename_new(from, to) => result(to, rename_no_replace(from, to), |()| 0) as i64
 );
 
@@ -696,6 +697,48 @@ mod tests {
             stdin::read_line(input).unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn concurrent_non_replacing_moves_keep_the_winner_and_losing_source() {
+        let dir = std::env::temp_dir().join(format!("avocet-rename-race-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let sources = [dir.join("first"), dir.join("second")];
+        let destination = dir.join("output");
+        for (source, content) in sources.iter().zip(["first", "second"]) {
+            fs::write(source, content).unwrap();
+        }
+
+        let ready = std::sync::Barrier::new(sources.len());
+        let results = std::thread::scope(|scope| {
+            let [first, second] = sources.each_ref().map(|source| {
+                let ready = &ready;
+                let destination = &destination;
+                scope.spawn(move || {
+                    ready.wait();
+                    rename_no_replace(source.to_str().unwrap(), destination.to_str().unwrap())
+                })
+            });
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+
+        let winner = usize::from(results[0].is_err());
+        let loser = 1 - winner;
+        assert!(results[winner].is_ok(), "{results:?}");
+        assert_eq!(
+            results[loser].as_ref().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            ["first", "second"][winner]
+        );
+        assert_eq!(
+            fs::read_to_string(&sources[loser]).unwrap(),
+            ["first", "second"][loser]
+        );
+        assert!(!sources[winner].exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

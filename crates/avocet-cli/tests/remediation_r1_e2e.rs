@@ -232,23 +232,36 @@ fn check_accepts_std_par_kernels_that_run_reduces() {
 }
 
 #[test]
-fn native_executables_report_zero_divisors_and_invalid_structs() {
-    let dir = std::env::temp_dir().join(format!("avocet_r1_aot_{}", std::process::id()));
+fn native_executables_report_zero_divisors() {
+    assert_native_traps(
+        "E3020",
+        &[
+            "let x = 10 / zero()\n    print(x)",
+            "let x = 10 % zero()\n    print(x)",
+            "let mut x = 10\n    x /= zero()\n    print(x)",
+        ],
+    );
+}
+
+#[test]
+fn native_executables_report_invalid_structs() {
+    assert_native_traps(
+        "E3014",
+        &[
+            "let x = Gauge { level: -1 }\n    print(x.level)",
+            "let mut x = Gauge { level: 1 }\n    x.level = -1",
+            "let x = Gauge { level: 1 }\n    let y = update(x)\n    print(y.level)",
+        ],
+    );
+}
+
+fn assert_native_traps(code: &str, bodies: &[&str]) {
+    let dir = std::env::temp_dir().join(format!("avocet_r1_aot_{code}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.avo");
     let executable = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
 
-    for (body, code) in [
-        ("let x = 10 / zero()\n    print(x)", "E3020"),
-        ("let x = 10 % zero()\n    print(x)", "E3020"),
-        ("let mut x = 10\n    x /= zero()\n    print(x)", "E3020"),
-        ("let x = Gauge { level: -1 }\n    print(x.level)", "E3014"),
-        ("let mut x = Gauge { level: 1 }\n    x.level = -1", "E3014"),
-        (
-            "let x = Gauge { level: 1 }\n    let y = update(x)\n    print(y.level)",
-            "E3014",
-        ),
-    ] {
+    for body in bodies {
         fs::write(
             &path,
             format!("fn zero() -> i64 {{ return 0 }}\nstruct Gauge {{\n    pub level: i64\n    invariant level >= 0\n}}\nfn update(g: Gauge) -> Gauge {{ return Gauge {{ level: g.level - 2 }} }}\npub fn main() {{\n    {body}\n}}\n"),

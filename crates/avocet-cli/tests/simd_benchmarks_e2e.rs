@@ -242,12 +242,7 @@ test "std.par SIMD fast-paths and general lambdas" {
     );
 }
 
-#[test]
-fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
-    let simd_dir = workspace_root().join("tests/benchmarks/simd");
-    let ext = if cfg!(windows) { ".exe" } else { "" };
-    let cc = find_c_compiler();
-
+fn measure_startup_ms(ext: &str, compiler: Option<&str>, runs: usize) -> (f64, Option<f64>) {
     // Measure empty-program startup baseline for honest net compute timing.
     let empty_avo = temp_path("empty", ".avo");
     let empty_avo_bin = temp_path("empty_avo", ext);
@@ -263,11 +258,11 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         .output()
         .expect("build empty avo");
     assert!(st.status.success());
-    let (_, avo_base_ms) = measure_median_ms(&empty_avo_bin, 5);
+    let (_, avo_base_ms) = measure_median_ms(&empty_avo_bin, runs);
     let _ = fs::remove_file(&empty_avo);
     let _ = fs::remove_file(&empty_avo_bin);
 
-    let c_base_ms = if let Some(cc_bin) = cc {
+    let c_base_ms = if let Some(cc_bin) = compiler {
         let empty_c = temp_path("empty", ".c");
         let empty_c_bin = temp_path("empty_c", ext);
         fs::write(&empty_c, "int main(void) { return 0; }\n").unwrap();
@@ -278,7 +273,7 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
             .output()
             .expect("compile empty C");
         assert!(st.status.success());
-        let (_, ms) = measure_median_ms(&empty_c_bin, 5);
+        let (_, ms) = measure_median_ms(&empty_c_bin, runs);
         let _ = fs::remove_file(&empty_c);
         let _ = fs::remove_file(&empty_c_bin);
         Some(ms)
@@ -286,16 +281,31 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         None
     };
 
-    eprintln!(
-        "\n=== Runtime SIMD vs manual C SIMD (startup: Cranelift={avo_base_ms:.2}ms, C={:?}ms) ===",
-        c_base_ms.map(|v| format!("{v:.2}"))
-    );
+    eprintln!("SIMD process startup: Cranelift={avo_base_ms:.2}ms, C={c_base_ms:?}ms");
+    (avo_base_ms, c_base_ms)
+}
 
-    for (name, bytes_per_run, runtime_symbol) in [
+#[test]
+fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
+    let simd_dir = workspace_root().join("tests/benchmarks/simd");
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let cc = find_c_compiler();
+
+    // Debug CI checks the same programs and checksums once. The release-profile
+    // benchmark retains five samples and empty-process startup calibration.
+    let measure_throughput = !cfg!(debug_assertions);
+    let runs = if measure_throughput { 5 } else { 1 };
+    let (avo_base_ms, c_base_ms) = if measure_throughput {
+        measure_startup_ms(ext, cc, runs)
+    } else {
+        (0.0, None)
+    };
+
+    for (name, bytes_per_run, runtime_symbol, checksum) in [
         // scale_add: 1M f64 * (8B read a + 8B read b + 8B write c + 8B read c in sum) * 25 iters = 800 MB
-        ("scale_add", 800.0e6_f64, "avocet_par_scale_add_f64"),
+        ("scale_add", 800.0e6_f64, "avocet_par_scale_add_f64", "6804"),
         // dot_reduce: 2M f64 * (8B read a + 8B read b) * 150 iters = 4800 MB
-        ("dot_reduce", 4800.0e6_f64, "avocet_par_dot_f64"),
+        ("dot_reduce", 4800.0e6_f64, "avocet_par_dot_f64", "866"),
     ] {
         let avo_src = simd_dir.join(format!("{name}.avo"));
         let avo_bin = temp_path(&format!("{name}_avo"), ext);
@@ -340,7 +350,8 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         fs::remove_file(obj_path).unwrap();
         assert!(String::from_utf8_lossy(&build.stdout).contains("[Cranelift fallback]"));
         eprintln!("{name}: Cranelift calls {runtime_symbol}");
-        let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, 5);
+        let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, runs);
+        assert_eq!(avo_out, checksum, "{name}: unexpected Avocet checksum");
         let avo_net_ms = (avo_raw_ms - avo_base_ms).max(0.1);
         let avo_gbps = (bytes_per_run / 1e9) / (avo_net_ms / 1000.0);
         let _ = fs::remove_file(&avo_bin);
@@ -371,7 +382,7 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
                 "{cc_bin} {name}.c failed: {}",
                 String::from_utf8_lossy(&c_build.stderr)
             );
-            let (c_out, c_raw_ms) = measure_median_ms(&c_bin, 5);
+            let (c_out, c_raw_ms) = measure_median_ms(&c_bin, runs);
             let c_net_ms = (c_raw_ms - c_base_ms.unwrap_or(0.0)).max(0.1);
             let c_gbps = (bytes_per_run / 1e9) / (c_net_ms / 1000.0);
             let _ = fs::remove_file(&c_bin);
@@ -380,11 +391,15 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
                 avo_out, c_out,
                 "checksum parity mismatch on {name}: avocet={avo_out} vs C SIMD={c_out}"
             );
-            let ratio_pct = (c_net_ms / avo_net_ms) * 100.0;
-            eprintln!(
-                "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | c_simd_raw={c_raw_ms:6.2}ms (net={c_net_ms:6.2}ms, {c_gbps:5.2} GB/s) | parity={ratio_pct:5.1}% | checksum={avo_out}"
-            );
-        } else {
+            if measure_throughput {
+                let ratio_pct = (c_net_ms / avo_net_ms) * 100.0;
+                eprintln!(
+                    "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | c_simd_raw={c_raw_ms:6.2}ms (net={c_net_ms:6.2}ms, {c_gbps:5.2} GB/s) | parity={ratio_pct:5.1}% | checksum={avo_out}"
+                );
+            } else {
+                eprintln!("{name}: Avocet and C SIMD checksum={avo_out}");
+            }
+        } else if measure_throughput {
             eprintln!(
                 "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | checksum={avo_out} (no C compiler on PATH)"
             );

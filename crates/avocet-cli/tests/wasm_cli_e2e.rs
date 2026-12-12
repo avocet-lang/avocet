@@ -388,6 +388,10 @@ pub fn can_write(destination: str) -> bool {
     return fs.write_new(destination, "") == Ok(())
 }
 
+pub fn move_if_absent(source: str, destination: str) -> bool {
+    return fs.rename_new(source, destination) == Ok(())
+}
+
 pub fn main() {
     assert run_cases()
     println("WASI fs and time passed")
@@ -403,6 +407,36 @@ pub fn main() {
         assert_eq!(run.stdout, b"WASI fs and time passed\n");
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn async_file_io_requires_native_execution() {
+    let source = temp_file("async_file_target", ".avo");
+    let wasm = temp_file("async_file_target", ".wasm");
+    for (name, args) in [
+        ("read_text_async", "\"input\""),
+        ("write_text_async", "\"output\", \"text\""),
+    ] {
+        fs::write(
+            &source,
+            format!("pub fn main() {{ let _ = std.fs.{name}({args}) }}"),
+        )
+        .unwrap();
+        let output = Command::new(avocet_bin())
+            .args(["build", "--target", "wasm32-wasip2", "-o"])
+            .arg(&wasm)
+            .arg(&source)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(&format!("std.fs.{name}")), "{stderr}");
+        assert!(
+            stderr.contains("not available on wasm32-wasip2"),
+            "{stderr}"
+        );
+    }
+    fs::remove_file(source).unwrap();
 }
 
 #[test]
@@ -444,7 +478,9 @@ fn multiline_concatenation_and_stdout_agree_across_targets() {
     let dir = temp_file("week76_text", "");
     fs::create_dir(&dir).unwrap();
     let source = dir.join("week76-text.avo");
-    let original = fs::read_to_string(workspace_root().join("tests/wasm/week76-text.avo")).unwrap();
+    let original = fs::read_to_string(workspace_root().join("tests/wasm/week76-text.avo"))
+        .unwrap()
+        .replace("\r\n", "\n");
     // Mix LF with a physical CRLF inside the literal without relying on checkout settings.
     fs::write(
         &source,

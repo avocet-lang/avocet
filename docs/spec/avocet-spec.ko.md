@@ -143,7 +143,7 @@ while cond { ... }
 | `[T]` | `len`, `is_empty`, `push`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | `index`, `generation`(`u32`), `==`. `Id<T>?`는 할당 없이 표현됩니다 |
-| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 `AlreadyExists: `로 실패하며 대상을 건드리지 않습니다(한 번의 원자적 단계이며, Windows 밖에서 `rename_new`는 파일만 옮깁니다) |
+| `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 기존 목적지를 보존하며 `AlreadyExists: `를 반환합니다 |
 | `std.path` | 디스크를 읽지 않는 문자열 연산이며 모든 OS에서 `/`를 씁니다: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]`(프로그램 경로와 각 인자를 UTF-8로 담으며, JIT `test`에서는 `[소스 파일]`), `var(name) -> str?` |
 | `std.io` | `eprint(text)`, `eprintln(text)`: 버퍼 없이 표준 오류에 씁니다. `print(value)`와 `println(value)`는 표준 출력에 씁니다. `println`은 LF를 덧붙입니다. `read_line() -> Result<str?, std.io.IoError>`는 표준 입력을 읽습니다 |
@@ -153,6 +153,12 @@ while cond { ... }
 문자열 보간의 서식 지정자는 `{value:[[fill]align][+][0][width][.precision][type]}`입니다. 정렬은 `<` `>` `^`, 타입은 정수용 `x` `X` `b` `o`와 부동소수점용 `e`(지수 표기)입니다. `str`과 `bool`에는 채움 문자·정렬·너비만 쓸 수 있습니다. 잘못된 지정자는 `E4016`입니다.
 
 모듈 함수는 `std.fs.read_text(p)`로 부르거나 `use std.fs` 뒤에 `fs.read_text(p)`로 부른다. `std.fs`, `std.path`, `std.time`은 네이티브 타깃과 `wasm32-wasip2` 컴포넌트에서 실행된다. 게스트의 파일 접근에는 호스트가 미리 열어 준 디렉터리가 필요하다. 게스트의 `fs.temp_dir()`는 `/tmp`를 반환하므로 임시 파일을 쓰려면 호스트가 `/tmp`를 열어 주어야 한다. `std.io.read_line`도 `wasm32-wasip2`에서 실행된다. `std.env`, `std.process`, `std.io`의 표준 오류 출력은 네이티브 타깃에서 지원한다.
+
+`std.fs.write_new`는 목적지 파일을 배타적으로 생성한 뒤 본문을 쓴다. 생성 이후 쓰기에 실패하면 새 파일에 일부 데이터가 남을 수 있다. `std.fs.rename_new`는 Windows에서 덮어쓰기 플래그 없이 이동한다. 그 외 네이티브 타깃과 WASI에서는 파일의 하드 링크를 목적지에 만든 뒤 원본을 삭제한다. 링크 생성 이후 원본 삭제에 실패하면 두 경로가 남을 수 있다. 성공하면 목적지가 파일을 가리키고 원본 경로는 사라진다.
+
+`exists`, `is_file`, `is_dir`는 찾을 수 없거나 메타데이터 조회가 실패하면 `false`를 반환한다. 실패할 수 있는 파일 연산은 `NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `Interrupted`, `NotADirectory`, `IsADirectory`, `DirectoryNotEmpty`, `Unsupported`, `Other` 등 타깃의 오류 종류를 접두사로 반환한다. 지원하는 네이티브 오류에는 `FileTooLarge`와 `TimedOut`도 있다. WASI 오류 분류의 기본값은 `Other`다. 접두사 이후의 OS 오류 상세는 표시용이다.
+
+`Id<T>`는 슬롯 인덱스와 세대의 조합이며, 발급한 풀의 상태와 함께 사용한다. 풀의 값 복사본은 복사 시점의 ID를 같은 슬롯에 해석하고 이후 변경을 독립적으로 적용한다. 독립 생성한 풀 사이에는 동일한 ID 값이 생길 수 있다. 제거한 항목과 `clear`로 지운 항목의 ID는 슬롯이 다음 세대로 재사용된 뒤에도 유효하지 않다. 네이티브 세대 번호는 순환하므로 장기간 보관하는 외부 식별자에는 별도의 키를 사용한다.
 
 ### 문자열과 표준 출력
 
@@ -287,7 +293,7 @@ test "출금 검증" {
 - `s.cancel()`은 모든 자식 태스크에 취소를 요청한다. 자식이 `Err`를 반환하면 형제 태스크에도 취소를 요청한다. 스코프가 끝나면 진행 중인 태스크를 취소하고 정리가 끝날 때까지 기다린다. 태스크는 실행 중단 지점에서 취소에 응답한다.
 - **`defer` 정리:** 스코프 종료(정상 반환·`?` 에러 전파·태스크 취소 포함) 시 역순(LIFO) 실행된다.
 - `task.timeout(ms, || ...)`은 기한이 지나면 콜백을 취소하고 종료를 기다린다. 네이티브 콜백이 `Result`를 반환하는 경우 오류 타입은 `str` 또는 `Timeout(str)` 변형이 있는 열거형이다.
-- `std.fs.read_text_async(path)`와 `std.fs.write_text_async(path, text)`는 워커 풀에서 블로킹 파일 I/O를 실행하고 대응하는 동기 함수와 같은 `Result` 타입을 반환한다.
+- `std.fs.read_text_async(path)`와 `std.fs.write_text_async(path, text)`는 네이티브 워커 풀에서 블로킹 파일 I/O를 실행하고 대응하는 동기 함수와 같은 `Result` 타입을 반환한다. WASI 빌드는 두 비동기 진입점에 대해 미지원 진단을 제공한다.
 - 네이티브 `std.net`은 TCP·TLS 리스너와 스트림을 제공한다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버를 제공한다. 태스크를 취소하면 소켓 대기도 중단되며 실패할 수 있는 작업은 `Result<T, str>`을 반환한다. `http.request_bytes(method, url, headers, bytes)`와 `http.respond_bytes(request, status, headers, bytes)`는 버퍼링된 `[u8]` 본문을 전송한다. 헤더는 반복 값을 담을 수 있는 `[(str, str)]` 이름·값 쌍이다. 바이너리 클라이언트는 상태, 헤더, 본문을 반환한다. 서버는 `http.headers`로 헤더를, `http.body_bytes`로 원본 바이트를 읽는다. `http.body(request) -> Result<str, str>`는 유효하지 않은 UTF-8을 `InvalidData`로 보고한다. [네트워킹 API](../../stdlib/std/network.md)
 
 ```avocet

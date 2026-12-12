@@ -68,7 +68,7 @@ module @scale_add attributes {gpu.container_module} {
     "avocet.store"(%17, %slot_l3) : (tensor<?xf32>, !avocet.ptr) -> ()
     %18 = "avocet.load"(%slot_l3) : (!avocet.ptr) -> tensor<?xf32>
     %19 = "avocet.len"(%18) {base = "c"} : (tensor<?xf32>) -> i64
-    %20 = "avocet.call_builtin"(%19) {callee = "print"} : (i64) -> !avocet.obj
+    %20 = "avocet.call_builtin"(%19) {callee = "$println"} : (i64) -> !avocet.obj
     %21 = "avocet.load"(%slot_l3) : (!avocet.ptr) -> tensor<?xf32>
     "avocet.store"(%21, %slot_t4) : (tensor<?xf32>, !avocet.ptr) -> ()
     %22 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
@@ -95,7 +95,7 @@ module @scale_add attributes {gpu.container_module} {
     %33 = arith.addi %31, %32 : i64
     "avocet.store"(%33, %slot_t6) : (i64, !avocet.ptr) -> ()
     %34 = "avocet.load"(%slot_l4) : (!avocet.ptr) -> f32
-    %35 = "avocet.call_builtin"(%34) {callee = "print"} : (f32) -> !avocet.obj
+    %35 = "avocet.call_builtin"(%34) {callee = "$println"} : (f32) -> !avocet.obj
     cf.br ^bb4
   ^bb6:
     %36 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>

@@ -241,36 +241,34 @@ fn beta2_mcp_and_lsp_latency_and_memory_regression_10k() {
     let mcp_warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
     assert!(warm_resp["error"].is_null());
 
-    // Measure cached `avocet_query_symbol` & `avocet_slice_context`
-    let t_q = Instant::now();
-    let q_resp = mcp
-        .handle_request(&json!({
+    // Record the first request separately from the warmed index/cache latency.
+    let mut measure_mcp = |name, arguments| {
+        let request = json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {
-                "name": "avocet_query_symbol",
-                "arguments": { "query": "compute_24_0", "depth": 1 }
-            }
-        }))
-        .expect("mcp query_symbol response");
-    let mcp_query_ms = t_q.elapsed().as_secs_f64() * 1000.0;
-    assert!(q_resp["error"].is_null());
-
-    let t_s = Instant::now();
-    let s_resp = mcp
-        .handle_request(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "avocet_slice_context",
-                "arguments": { "target": "compute_24_0", "token_budget": 1500 }
-            }
-        }))
-        .expect("mcp slice_context response");
-    let mcp_slice_ms = t_s.elapsed().as_secs_f64() * 1000.0;
-    assert!(s_resp["error"].is_null());
+            "params": { "name": name, "arguments": arguments }
+        });
+        let mut sample = || {
+            let start = Instant::now();
+            let response = mcp.handle_request(&request).expect("MCP query response");
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            assert!(response["error"].is_null(), "{name}: {response}");
+            elapsed
+        };
+        let first = sample();
+        let mut times: [f64; 7] = std::array::from_fn(|_| sample());
+        times.sort_by(f64::total_cmp);
+        (first, times[times.len() / 2])
+    };
+    let (mcp_query_first_ms, mcp_query_ms) = measure_mcp(
+        "avocet_query_symbol",
+        json!({ "query": "compute_24_0", "depth": 1 }),
+    );
+    let (mcp_slice_first_ms, mcp_slice_ms) = measure_mcp(
+        "avocet_slice_context",
+        json!({ "target": "compute_24_0", "token_budget": 1500 }),
+    );
 
     // Single-file incremental edit + `avocet_check` across 20 iterations (steady-state check)
     let mut mcp_edit_times = Vec::with_capacity(20);
@@ -385,7 +383,7 @@ fn beta2_mcp_and_lsp_latency_and_memory_regression_10k() {
         total_bytes / 1024
     );
     eprintln!(
-        "  MCP: warm={mcp_warm_ms:.2}ms | query_symbol={mcp_query_ms:.3}ms | slice_context={mcp_slice_ms:.3}ms | inc_edit_median={mcp_edit_median_ms:.3}ms"
+        "  MCP: warm={mcp_warm_ms:.2}ms | query_symbol_median={mcp_query_ms:.3}ms (first={mcp_query_first_ms:.3}ms) | slice_context_median={mcp_slice_ms:.3}ms (first={mcp_slice_first_ms:.3}ms) | inc_edit_median={mcp_edit_median_ms:.3}ms"
     );
     eprintln!(
         "  LSP: didChange_median={lsp_change_median_ms:.3}ms | hover_median={lsp_hover_median_ms:.3}ms"

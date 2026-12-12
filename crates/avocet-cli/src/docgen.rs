@@ -19,8 +19,8 @@ pub(crate) fn stdlib_sources() -> impl Iterator<Item = SourceFile> {
         };
     }
     sources!(
-        "arena", "db", "fs", "http", "io", "json", "net", "par", "path", "process", "tensor",
-        "time"
+        "arena", "db", "fs", "http", "io", "json", "mime", "net", "par", "path", "process",
+        "tensor", "time", "url"
     )
 }
 

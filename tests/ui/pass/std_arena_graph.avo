@@ -97,8 +97,13 @@ test "pool basics and generation reuse" {
     assert c.generation == a.generation + 1
     assert pool.get(a) == none
     assert pool.get(c) == Some(30)
+    let snapshot = pool
     pool.clear()
     assert pool.is_empty() and pool.contains(c) == false
+    let _ = pool.insert(40)
+    let _ = pool.insert(50)
+    assert pool.get(b) == none and pool.get(c) == none
+    assert snapshot.get(b) == Some(21) and snapshot.get(c) == Some(30)
     let mut sized = Pool.with_capacity<str>(64)
     let s = sized.insert("x")
     assert sized.get(s) == Some("x")

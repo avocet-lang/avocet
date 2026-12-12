@@ -106,6 +106,14 @@ jobs:
           AVOCET_VULKAN_ALLOW_SOFTWARE: '1'
         shell: bash
         run: python -B tests/verify_freeze_examples.py target/debug/avocet 2>&1 | tee week72-targets.log
+      - name: Verify freeze contracts on native and WASI targets
+        env:
+          AVOCET_LLVM_CLANG: clang-19
+          AVOCET_REQUIRE_WASMTIME: "1"
+          INSTA_UPDATE: "no"
+        run: |
+          cargo test --locked -p avocet-rt concurrent_non_replacing_moves_keep_the_winner_and_losing_source
+          cargo test --locked -p avocet-cli --test week69_docs_registry_e2e --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test fmt_cli_e2e --test std_fs_time_e2e --test std_core_arena_e2e --test std_net_http_e2e --test wasm_cli_e2e
       - uses: actions/upload-artifact@v4
         if: always()
         with:

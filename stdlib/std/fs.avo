@@ -1,9 +1,11 @@
-// Native filesystem API declarations. Runtime implementations live in avocet-rt.
+// Filesystem API declarations. Async text calls use the native worker pool.
 pub extern fn read_bytes(path: str) -> Result<[u8], str>
 pub extern fn write_bytes(path: str, bytes: [u8]) -> Result<(), str>
 pub extern fn read_text(path: str) -> Result<str, str>
+pub extern async fn read_text_async(path: str) -> Result<str, str>
 pub extern fn read_lines(path: str) -> Result<[str], str>
 pub extern fn write_text(path: str, text: str) -> Result<(), str>
+pub extern async fn write_text_async(path: str, text: str) -> Result<(), str>
 pub extern fn write_new(path: str, text: str) -> Result<(), str>
 pub extern fn rename_new(from: str, to: str) -> Result<(), str>
 pub extern fn append_text(path: str, text: str) -> Result<(), str>

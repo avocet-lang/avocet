@@ -8,12 +8,16 @@ fail-fast = false
 retries = 0
 status-level = "all"
 
+[test-groups]
+link-heavy = { max-threads = 2 }
+
 # Wall-clock assertions run alone so parallel tests on a busy runner do not skew them.
 [[profile.default.overrides]]
 filter = """
 test(=tests::executes_bank_ok_natively_under_50ms)
 | test(=fetch_pair_runs_concurrently_and_executes_parent_defer)
 | test(=large_project_10k_lines_query_and_slice_under_10ms)
+| test(=beta2_mcp_and_lsp_latency_and_memory_regression_10k)
 """
 threads-required = "num-test-threads"
 
@@ -23,11 +27,17 @@ threads-required = "num-test-threads"
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# These cases build and link multiple native executables in one test.
-[[profile.ci.overrides]]
+# These cases start a native linker several times. Cap their concurrent linking
+# and give them the same bounded budget in both the default and CI profiles.
+[[profile.default.overrides]]
 filter = """
-test(=native_executables_report_zero_divisors_and_invalid_structs)
-| test(=sized_integer_overflow_traps_on_the_jit_and_in_executables)
-| test(=simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd)
+package(=avocet-cli) & (
+    test(=native_executables_report_zero_divisors)
+    | test(=native_executables_report_invalid_structs)
+    | test(=sized_integer_arithmetic_overflow_traps_in_executables)
+    | test(=sized_integer_conversion_and_field_overflow_trap_in_executables)
+    | test(=simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd)
+)
 """
+test-group = "link-heavy"
 slow-timeout = { period = "60s", terminate-after = 3 }

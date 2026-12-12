@@ -56,6 +56,7 @@ fn doc_generates_standard_library_html_and_llms_index() {
         "http",
         "io",
         "json",
+        "mime",
         "net",
         "par",
         "path",
@@ -63,6 +64,7 @@ fn doc_generates_standard_library_html_and_llms_index() {
         "task",
         "tensor",
         "time",
+        "url",
     ] {
         let page = format!("std_{module}.html");
         assert!(index.contains(&page), "missing {page} in index");
@@ -71,7 +73,13 @@ fn doc_generates_standard_library_html_and_llms_index() {
     }
     assert!(core.contains("parse_int"));
     assert!(collections.contains("sort_by"));
-    assert!(fs_api.contains("std.fs.read_text"));
+    for name in ["read_text", "read_text_async", "write_text_async"] {
+        let symbol = format!("std.fs.{name}");
+        assert!(fs_api.contains(&symbol), "missing {symbol} in HTML");
+        assert!(llms.contains(&symbol), "missing {symbol} in llms.txt");
+    }
+    assert!(llms.contains("std.url.Url"));
+    assert!(llms.contains("std.mime.from_extension"));
     assert!(io_api.contains("std.io.read_line"));
     assert!(io_api.contains("IoError"));
     assert!(process_api.contains("std.process.run"));

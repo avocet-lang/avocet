@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use avocet_codegen_cranelift::{
-    BuildOptions, FfiLinkOptions, build_executable, run_tests_with_ffi,
+    BuildOptions, FfiLinkOptions, build_project_executable, run_project_tests, run_tests_with_ffi,
 };
 use avocet_diag::SourceFile;
 use avocet_mir::MirProgram;
@@ -94,27 +94,60 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
     if !numpy_available() {
         return;
     }
-    let (source, mir) = lower("docs/examples/ffi/numpy_normalize.avo");
-    let numpy = mir.imports[0].foreign.as_ref().unwrap();
+    let sources = ["numpy_normalize", "normalize_value"].map(|module| {
+        let path = workspace_root()
+            .join("docs/examples/ffi")
+            .join(format!("{module}.avo"));
+        let source = SourceFile::new(path.to_str().unwrap(), fs::read_to_string(&path).unwrap());
+        let parsed = avocet_parser::parse(&source);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        (module.to_string(), source, parsed.program)
+    });
+    let inputs: Vec<_> = sources
+        .iter()
+        .map(|(name, source, parsed)| (name.clone(), source, parsed))
+        .collect();
+    let hir = avocet_hir::lower_project(&inputs);
+    assert!(hir.diagnostics.is_empty(), "HIR: {:?}", hir.diagnostics);
+    let mirs = sources.each_ref().map(|(name, source, _)| {
+        let result = avocet_mir::lower_and_check(source, &hir.modules[name]);
+        assert!(
+            result.diagnostics.is_empty(),
+            "MIR: {:?}",
+            result.diagnostics
+        );
+        result.program
+    });
+    let numpy = mirs[0].imports[0].foreign.as_ref().unwrap();
     assert!(
         numpy
             .resolved_path
             .as_deref()
-            .is_some_and(|p| p.ends_with("numpy/__init__.pyi")),
+            .is_some_and(|p| Path::new(p).ends_with("numpy/__init__.pyi")),
         "NumPy's own stubs type the calls: {:?}",
         numpy.resolved_path
     );
 
     // 1. Cranelift JIT (`avocet test`).
-    let report = run_tests_with_ffi(&source, &mir, None, &FfiLinkOptions::default()).unwrap();
+    let tests: Vec<_> = sources
+        .iter()
+        .zip(&mirs)
+        .map(|((name, source, _), mir)| (name.clone(), source, mir))
+        .collect();
+    let report = run_project_tests(&tests, None).unwrap();
     assert!(report.all_passed(), "{}", report.format_human());
     assert_eq!(report.passed_count(), 2);
 
     // 2. AOT (`avocet build` / `run`): libpython is loaded at run time, not linked.
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let exe = std::env::temp_dir().join(format!("avocet_numpy_{}{ext}", std::process::id()));
-    build_executable(
-        &mir,
+    let modules: Vec<_> = tests
+        .iter()
+        .map(|(name, _, mir)| (name.clone(), *mir))
+        .collect();
+    build_project_executable(
+        &modules,
+        "numpy_normalize",
         &BuildOptions {
             output_path: exe.clone(),
             emit_object_only: false,
@@ -129,7 +162,10 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
     assert!(out.status.success(), "{:?}\n{stdout}", out.status);
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines[0].starts_with("python 3."), "{stdout}");
-    assert_eq!(&lines[1..], ["z[0] = -1.5", "z[7] = 2"]);
+    assert_eq!(
+        &lines[1..],
+        ["8", "-1.5", "-0.5", "-0.5", "-0.5", "0", "0", "1", "2"]
+    );
 }
 
 /// The NumPy array built from `py.as_buffer` points at the Avocet list's own slot array.

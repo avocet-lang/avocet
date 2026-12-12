@@ -172,21 +172,42 @@ fn generic_record_invariants_trap_on_construction_and_assignment() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+const OVERFLOW_HELPERS: &str = "fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n\nfn narrow(n: i64) -> i8 {\n    i8(n)\n}\n\nstruct Px {\n    x: u8\n}\n\n";
+
 #[test]
-fn sized_integer_overflow_traps_on_the_jit_and_in_executables() {
-    let dir = scratch("overflow");
+fn sized_integer_arithmetic_overflow_traps_in_executables() {
+    assert_sized_integer_traps(
+        "arithmetic",
+        &[
+            "let x: u8 = 250\n    print(\"{add(x, 10)}\")",
+            "let mut c: u16 = 65000\n    c += 536\n    print(\"{c}\")",
+            "let a: u8 = 3\n    let b: u8 = 4\n    print(\"{a - b}\")",
+            "let k: i8 = -128\n    print(\"{-k}\")",
+        ],
+    );
+}
+
+#[test]
+fn sized_integer_conversion_and_field_overflow_trap_in_executables() {
+    assert_sized_integer_traps(
+        "conversion_and_fields",
+        &[
+            "print(\"{narrow(200)}\")",
+            "let mut p = Px { x: 250 }\n    p.x += 10\n    let v = p.x\n    print(\"{v}\")",
+            "let mut t: (u8, i64) = (250, 1)\n    t.0 += 10\n    let v = t.0\n    print(\"{v}\")",
+        ],
+    );
+}
+
+fn assert_sized_integer_traps(group: &str, bodies: &[&str]) {
+    let dir = scratch(group);
     let source = dir.join("main.avo");
-    let helpers = "fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n\nfn narrow(n: i64) -> i8 {\n    i8(n)\n}\n\nstruct Px {\n    x: u8\n}\n\n";
-    for body in [
-        "let x: u8 = 250\n    print(\"{add(x, 10)}\")",
-        "let mut c: u16 = 65000\n    c += 536\n    print(\"{c}\")",
-        "let a: u8 = 3\n    let b: u8 = 4\n    print(\"{a - b}\")",
-        "let k: i8 = -128\n    print(\"{-k}\")",
-        "print(\"{narrow(200)}\")",
-        "let mut p = Px { x: 250 }\n    p.x += 10\n    let v = p.x\n    print(\"{v}\")",
-        "let mut t: (u8, i64) = (250, 1)\n    t.0 += 10\n    let v = t.0\n    print(\"{v}\")",
-    ] {
-        fs::write(&source, format!("{helpers}fn main() {{\n    {body}\n}}\n")).unwrap();
+    for body in bodies {
+        fs::write(
+            &source,
+            format!("{OVERFLOW_HELPERS}fn main() {{\n    {body}\n}}\n"),
+        )
+        .unwrap();
         for (profile, run) in run_native(&source, &dir) {
             let stderr = String::from_utf8_lossy(&run.stderr);
             assert_eq!(run.status.code(), Some(101), "{body} ({profile}): {stderr}");
@@ -194,11 +215,18 @@ fn sized_integer_overflow_traps_on_the_jit_and_in_executables() {
         }
     }
 
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sized_integer_overflow_reports_the_jit_diagnostic() {
+    let dir = scratch("overflow_jit");
+    let source = dir.join("main.avo");
     // The JIT reports the operation that overflowed.
     fs::write(
         &source,
         format!(
-            "{helpers}test \"overflow\" {{\n    let x: u8 = 250\n    assert add(x, 10) == 4\n}}\n"
+            "{OVERFLOW_HELPERS}test \"overflow\" {{\n    let x: u8 = 250\n    assert add(x, 10) == 4\n}}\n"
         ),
     )
     .unwrap();

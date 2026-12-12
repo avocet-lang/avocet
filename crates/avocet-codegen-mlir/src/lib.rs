@@ -463,7 +463,11 @@ fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
                     rvalue: avocet_mir::MirRvalue::Call { callee, .. },
                     ..
                 } = inst
-                    && MODULES.iter().any(|m| callee.starts_with(m))
+                    && (MODULES.iter().any(|m| callee.starts_with(m))
+                        || matches!(
+                            callee.as_str(),
+                            "std.fs.read_text_async" | "std.fs.write_text_async"
+                        ))
                     && wasm_system::operation(callee).is_none()
                 {
                     let callee = callee

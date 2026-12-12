@@ -2539,6 +2539,18 @@ fn std_sys_symbols() -> Vec<IndexedSymbol> {
         ),
         (
             "std.fs",
+            "read_text_async",
+            "pub async fn read_text_async(path: str) -> Result<str, str>",
+            "let text = await fs.read_text_async(path)?",
+        ),
+        (
+            "std.fs",
+            "write_text_async",
+            "pub async fn write_text_async(path: str, text: str) -> Result<(), str>",
+            "let _ = await fs.write_text_async(path, text)?",
+        ),
+        (
+            "std.fs",
             "read_lines",
             "pub fn read_lines(path: str) -> Result<[str], str>",
             "let lines = fs.read_lines(p) ?? []",
