@@ -758,7 +758,7 @@ pub fn init_package(dir: &Path, name: Option<&str>, is_lib: bool) -> Result<Path
             )
         } else {
             format!(
-                "pub fn answer() -> i64 {{\n    return 42\n}}\n\npub fn main() {{\n    print(answer())\n}}\n\ntest \"{pkg_name} answer\" {{\n    assert answer() == 42\n}}\n"
+                "pub fn answer() -> i64 {{\n    return 42\n}}\n\npub fn main() {{\n    println(answer())\n}}\n\ntest \"{pkg_name} answer\" {{\n    assert answer() == 42\n}}\n"
             )
         };
         fs::write(&entry_path, starter)

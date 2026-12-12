@@ -44,5 +44,5 @@ test "A C-backed consumer writes into contiguous bytes" {
 pub fn main() {
     verify_snapshot(edit_snapshot())
     verify_snapshot(read_into_snapshot())
-    print("writable snapshot passed")
+    println("writable snapshot passed")
 }

@@ -7,6 +7,6 @@ pub fn book_price() -> i64 {
     return prices["book"]
 }
 
-pub fn main() { print(book_price()) }
+pub fn main() { println(book_price()) }
 
 test "look up a string key" { assert book_price() == 9 }

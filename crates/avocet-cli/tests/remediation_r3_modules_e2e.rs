@@ -111,7 +111,7 @@ fn a_use_without_a_module_file_is_e4002() {
     let source = dir.join("main.avo");
     fs::write(
         &source,
-        "use helpers.math as m\n\npub fn main() {\n    print(\"{m.double(2)}\")\n}\n",
+        "use helpers.math as m\n\npub fn main() {\n    println(\"{m.double(2)}\")\n}\n",
     )
     .unwrap();
     let check = avocet()
@@ -145,7 +145,7 @@ fn records_of_a_dependency_package_compile_and_the_lock_is_relative() {
     .unwrap();
     fs::write(
         dir.join("app/src/main.avo"),
-        "use shared\n\nfn total(a: shared.Acc) -> i64 {\n    return a.hits + a.bumped()\n}\n\npub fn main() {\n    let a = shared.make(20)\n    let b = shared.Acc { hits: 1, name: \"b\" }\n    let t = total(a)\n    print(\"{t} {b.hits} {b.name}\")\n}\n\ntest \"fields across packages\" {\n    let a = shared.make(2)\n    assert total(a) == 5\n}\n",
+        "use shared\n\nfn total(a: shared.Acc) -> i64 {\n    return a.hits + a.bumped()\n}\n\npub fn main() {\n    let a = shared.make(20)\n    let b = shared.Acc { hits: 1, name: \"b\" }\n    let t = total(a)\n    println(\"{t} {b.hits} {b.name}\")\n}\n\ntest \"fields across packages\" {\n    let a = shared.make(2)\n    assert total(a) == 5\n}\n",
     )
     .unwrap();
     let add = avocet()

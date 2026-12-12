@@ -8,7 +8,7 @@ fn get_total(array: [i64]) -> i64 {
 
 pub fn main() {
     let total = get_total([1, 2, 3])
-    print("total={total}")
+    println("total={total}")
 }
 
 test "합계" {

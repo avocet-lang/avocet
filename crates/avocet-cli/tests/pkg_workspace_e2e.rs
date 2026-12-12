@@ -210,7 +210,7 @@ pub fn compute() -> i64 {
 }
 
 pub fn main() {
-    print(compute())
+    println(compute())
 }
 
 test "app transitive workspace call" {
@@ -468,7 +468,7 @@ greeter = {{ git = "{repo_url}", tag = "v0.1.0" }}
         r#"use greeter
 
 pub fn main() {
-    print(greeter.magic_bonus(4))
+    println(greeter.magic_bonus(4))
 }
 
 test "uses git dependency" {
@@ -635,7 +635,7 @@ fn package_submodule_exports_resolve_and_link_in_each_native_profile() {
     );
     write_file(
         &main,
-        "use pricing.compute.rates\nuse pricing.compute_rates\nuse own\n\nfn total() -> i64 {\n    return rates.quote() + compute_rates.quote() + own.extra()\n}\n\npub fn main() {\n    print(total())\n}\n\ntest \"total\" {\n    assert total() == 42\n}\n",
+        "use pricing.compute.rates\nuse pricing.compute_rates\nuse own\n\nfn total() -> i64 {\n    return rates.quote() + compute_rates.quote() + own.extra()\n}\n\npub fn main() {\n    println(total())\n}\n\ntest \"total\" {\n    assert total() == 42\n}\n",
     );
     let invoke = |args: &[&str]| {
         Command::new(avocet_bin())
@@ -710,7 +710,7 @@ fn package_submodule_exports_resolve_and_link_in_each_native_profile() {
     write_file(&lib_manifest, lib_config);
     write_file(
         &main,
-        "use pricing.compute.rates\n\npub fn main() {\n    print(rates.quote())\n}\n",
+        "use pricing.compute.rates\n\npub fn main() {\n    println(rates.quote())\n}\n",
     );
     let result = invoke(&["check"]);
     let diagnostics = format!(

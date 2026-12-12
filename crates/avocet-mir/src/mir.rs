@@ -178,7 +178,9 @@ pub enum MirCallee {
         is_mut_self: bool,
     },
     BuiltinCast(Ty),
-    BuiltinPrint,
+    BuiltinPrint {
+        newline: bool,
+    },
     BuiltinOk,
     BuiltinErr,
     BuiltinSome,

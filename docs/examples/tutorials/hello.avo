@@ -3,7 +3,7 @@ fn greeting(name: str) -> str {
 }
 
 pub fn main() {
-    print(greeting("Avocet"))
+    println(greeting("Avocet"))
 }
 
 test "greeting includes the name" {

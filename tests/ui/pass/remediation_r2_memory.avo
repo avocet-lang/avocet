@@ -35,7 +35,7 @@ fn heap_loop(rounds: i64) -> i64 {
 }
 
 pub fn main() {
-    print(heap_loop(1000000))
+    println(heap_loop(1000000))
 }
 
 test "stack objects and managed heap values leave no owned allocations" {

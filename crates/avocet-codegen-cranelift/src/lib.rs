@@ -103,7 +103,7 @@ pub fn run_tests(
     mir: &MirProgram,
     filter: Option<&str>,
 ) -> Result<TestRunReport, String> {
-    jit::compile_and_run_tests(source, mir, filter, &FfiLinkOptions::default())
+    run_tests_with_ffi(source, mir, filter, &FfiLinkOptions::default())
 }
 
 /// [`run_tests`] with explicit native libraries for `use c` imports (RFC-0004, Week 42).
@@ -113,7 +113,18 @@ pub fn run_tests_with_ffi(
     filter: Option<&str>,
     ffi: &FfiLinkOptions,
 ) -> Result<TestRunReport, String> {
-    jit::compile_and_run_tests(source, mir, filter, ffi)
+    run_tests_with_ffi_and_stdout(source, mir, filter, ffi, false)
+}
+
+/// Runs inline tests with the option to forward their program stdout.
+pub fn run_tests_with_ffi_and_stdout(
+    source: &SourceFile,
+    mir: &MirProgram,
+    filter: Option<&str>,
+    ffi: &FfiLinkOptions,
+    show_stdout: bool,
+) -> Result<TestRunReport, String> {
+    jit::compile_and_run_tests(source, mir, filter, ffi, show_stdout)
 }
 
 /// Compiles a multi-module/multi-package Avocet project in a single Cranelift JIT module
@@ -122,7 +133,16 @@ pub fn run_project_tests(
     modules: &[(String, &SourceFile, &MirProgram)],
     filter: Option<&str>,
 ) -> Result<TestRunReport, String> {
-    jit::compile_and_run_project_tests(modules, filter, &FfiLinkOptions::default())
+    run_project_tests_with_stdout(modules, filter, false)
+}
+
+/// Runs project tests with the option to forward their program stdout.
+pub fn run_project_tests_with_stdout(
+    modules: &[(String, &SourceFile, &MirProgram)],
+    filter: Option<&str>,
+    show_stdout: bool,
+) -> Result<TestRunReport, String> {
+    jit::compile_and_run_project_tests(modules, filter, &FfiLinkOptions::default(), show_stdout)
 }
 
 /// Compiles `mir` via `cranelift-object` into a native relocatable `.o` / `.obj` artifact.

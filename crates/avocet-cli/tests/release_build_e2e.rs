@@ -43,7 +43,7 @@ fn collect(xs: [i64], rounds: i64, reset: bool) -> i64 {
 }
 
 pub fn main() {
-    print(collect(make_list(), 2, true))
+    println(collect(make_list(), 2, true))
 }
 "#,
     )
@@ -81,7 +81,7 @@ fn source() -> [i64] {
 }
 
 fn show_first(values: [i64]) {
-    print(values[0])
+    println(values[0])
 }
 
 fn limit(n: i64) -> bool
@@ -94,12 +94,13 @@ pub fn main() {
     let original = source()
     let mut copy = original
     copy[0] = 42
-    let label = "LLVM ✓"
+    let label = "LLVM " + "✓"
     print(label)
+    println("")
     show_first(original)
     show_first(copy)
-    print(copy.len)
-    print(limit(label.len))
+    println(copy.len)
+    println(limit(label.len))
 }
 "#,
     )
@@ -130,6 +131,22 @@ pub fn main() {
             .unwrap()
             .replace("\r\n", "\n")
     };
+
+    let emitted = Command::new(avocet_bin())
+        .args(["emit-mlir", "--emit-llvm"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(emitted.status.success(), "{emitted:?}");
+    let llvm_ir = String::from_utf8(emitted.stdout).unwrap();
+    assert!(
+        llvm_ir.contains("call ptr @avocet_str_concat("),
+        "{llvm_ir}"
+    );
+    assert!(
+        llvm_ir.contains("call void @avocet_aot_print_str("),
+        "{llvm_ir}"
+    );
 
     build(&debug, &[], false);
     let optimized = build(&release, &["--release"], false);
@@ -244,7 +261,7 @@ pub fn main() {
         Status.Empty => 0
     }
     let loop_sum = sum_loop(10)
-    print("rem={rem}, node={extracted}, sum={loop_sum}")
+    println("rem={rem}, node={extracted}, sum={loop_sum}")
 }
 "#;
     fs::write(&src_path, code).unwrap();
@@ -349,4 +366,41 @@ fn emit_mlir_cli_outputs_verified_llvm_ir_with_noalias_and_zero_bounds_traps() {
     ));
     assert!(stdout.contains("call void @llvm.assume(i1 "));
     assert!(!stdout.contains("avocet_aot_trap(i64 9001)"));
+}
+
+#[test]
+fn native_string_constants_can_be_concatenated() {
+    let source = temp_file("avocet_string_const", "avo");
+    fs::write(
+        &source,
+        r#"
+const prefix: str = "한"
+const text: str = prefix + "글"
+
+pub fn main() {
+    println(text)
+}
+
+test "constant concatenation and shadowing" {
+    let println = |x: i64| x + 1
+    assert println(41) == 42
+    assert text == "한글"
+}
+"#,
+    )
+    .unwrap();
+    let tests = Command::new(avocet_bin())
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(tests.status.success(), "{tests:?}");
+    let run = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(run.stdout, "한글\n".as_bytes());
+    fs::remove_file(source).unwrap();
 }

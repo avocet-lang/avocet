@@ -36,7 +36,7 @@ fn greeting(name: str) -> str {
 }
 
 pub fn main() {
-    print(greeting("Avocet"))
+    println(greeting("Avocet"))
 }
 
 test "greeting includes the name" {
@@ -45,7 +45,7 @@ test "greeting includes the name" {
 }
 ```
 
-`greeting`은 `str` 인자 하나를 받고 `str`을 반환합니다. 문자열 안의 `{name}`은 인자로 받은 값으로 바뀝니다. `main`은 실행 파일의 시작점이며, `print`가 결과를 한 줄 출력합니다. 블록은 중괄호로 감싸고 문장 끝에서는 줄을 바꿉니다.
+`greeting`은 `str` 인자 하나를 받고 `str`을 반환합니다. 문자열 안의 `{name}`은 인자로 받은 값으로 바뀝니다. `main`은 실행 파일의 시작점이며, `println`이 결과를 출력하고 줄바꿈을 덧붙입니다. `print`는 출력 뒤에 줄바꿈을 덧붙이지 않습니다. 블록은 중괄호로 감싸고 문장 끝에서는 줄을 바꿉니다.
 
 ```sh
 avocet check hello.avo

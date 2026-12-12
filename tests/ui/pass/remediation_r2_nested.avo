@@ -35,7 +35,7 @@ fn churn(n: i64) -> i64 {
 }
 
 pub fn main() {
-    print(churn(1000000))
+    println(churn(1000000))
 }
 
 test "records holding records release their children" {

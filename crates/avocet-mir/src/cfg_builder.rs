@@ -1320,9 +1320,10 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
-                    MirCallee::BuiltinPrint => {
-                        ("print".to_string(), Vec::with_capacity(args.len()))
-                    }
+                    MirCallee::BuiltinPrint { newline } => (
+                        if *newline { "$println" } else { "$print" }.into(),
+                        Vec::with_capacity(args.len()),
+                    ),
                     MirCallee::BuiltinOk => ("Ok".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::BuiltinErr => ("Err".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::BuiltinSome => ("Some".to_string(), Vec::with_capacity(args.len())),

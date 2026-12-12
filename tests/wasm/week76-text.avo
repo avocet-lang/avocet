@@ -1,0 +1,31 @@
+fn output() {
+    let name = "Avocet"
+    let rendered = """
+    "{name}" \u{D55C}
+    {"""inner ": {"text"}"""}
+
+"""
+    print("")
+    print("start")
+    print(42)
+    println(true)
+    println(rendered + """  end""")
+    println("line\n")
+    println("")
+    print("tail")
+}
+
+pub fn main() {
+    output()
+}
+
+test "string concatenation and multiline literals" {
+    let first = ""
+    assert """""" == first
+    assert first + "한글" + "!" == "한글!"
+    assert ("abc" + "def") == "abcdef"
+    assert (11 + 7) == 18
+    assert [1, 2].concat([3]) == [1, 2, 3]
+    output()
+    println("")
+}

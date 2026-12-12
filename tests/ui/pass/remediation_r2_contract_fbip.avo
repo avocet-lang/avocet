@@ -20,5 +20,5 @@ fn bump_loop(step: i64) -> i64 {
 }
 
 pub fn main() {
-    print(bump_loop(1))
+    println(bump_loop(1))
 }

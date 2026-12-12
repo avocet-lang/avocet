@@ -27,7 +27,7 @@ test "explicit CUDA storage survives a DLPack round trip" {
             assert valid
         }
         Err(error) => {
-            print(error)
+            println(error)
             assert false
         }
     }

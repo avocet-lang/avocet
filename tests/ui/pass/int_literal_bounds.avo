@@ -33,8 +33,8 @@ test "negation of a non-literal is unchanged" {
 }
 
 pub fn main() {
-    print(I64_MIN)
-    print(min_i64() == I64_MIN)
+    println(I64_MIN)
+    println(min_i64() == I64_MIN)
     let big: u64 = 18446744073709551615
-    print(big == 18446744073709551615)
+    println(big == 18446744073709551615)
 }

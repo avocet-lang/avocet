@@ -150,12 +150,12 @@ pub fn main() {
     let mut t = Temperature { celsius: 20.0 }
     t.warm(5.5)
     let rendered: str = render_item(identity(t))
-    print("temp={rendered}")
+    println("temp={rendered}")
 
     let n0 = Node { val: 40, next: none }
     let n1 = increment_head(n0)
     let n2 = increment_head(n1)
-    print("fbip={n2.val}")
+    println("fbip={n2.val}")
 
     let p_ok = load_port(8080) ?? -1
     let p_err = match load_port(99999) {
@@ -163,7 +163,7 @@ pub fn main() {
         Err(ConfigError.NotFound(_)) => -1
         Err(ConfigError.InvalidPort(bad)) => bad
     }
-    print("ports={p_ok},{p_err}")
+    println("ports={p_ok},{p_err}")
 
     let mut trace: [i64] = []
     push_with_defer(trace)
@@ -171,7 +171,7 @@ pub fn main() {
     for v in trace {
         sum = sum * 10 + v
     }
-    print("defer={sum}")
+    println("defer={sum}")
 }
 "#,
     );
@@ -217,7 +217,7 @@ fn aot_standalone_binary_exit_code_and_contract_trap() {
         "exit_code.avo",
         r#"
 pub fn main() -> i64 {
-    print("exiting")
+    println("exiting")
     return 7
 }
 "#,

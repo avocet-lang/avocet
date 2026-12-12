@@ -19,5 +19,5 @@ pub fn numeric_kernel(n: i64) -> i64
 
 pub fn main() {
     let ans = numeric_kernel(50000000)
-    print(ans)
+    println(ans)
 }

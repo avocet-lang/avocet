@@ -20,9 +20,9 @@ pub fn main() {
     let mut repeat = 0
     while repeat < 3 {
         let c = scale_add(a, b, 2.0)
-        print(c.len)
+        println(c.len)
         for x in c {
-            print(x)
+            println(x)
         }
         repeat += 1
     }

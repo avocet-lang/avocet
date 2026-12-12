@@ -31,7 +31,7 @@ pub fn main() -> i64 {
             match pipeline(line ?? "") {
                 Ok(output) => {
                     if output.exit_code == 0 and output.stdout.len == 2 and output.stdout[0] == 111 and output.stdout[1] == 107 {
-                        print("pipeline passed")
+                        println("pipeline passed")
                         return 0
                     }
                 }

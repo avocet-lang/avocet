@@ -1096,6 +1096,7 @@ pub(crate) fn compile_and_run_tests(
     raw_mir: &MirProgram,
     filter: Option<&str>,
     ffi: &FfiLinkOptions,
+    show_stdout: bool,
 ) -> Result<TestRunReport, String> {
     let total_start = Instant::now();
 
@@ -1126,7 +1127,7 @@ pub(crate) fn compile_and_run_tests(
 
     let mut module = JITModule::new(jit_builder);
     let ptr_ty = module.target_config().pointer_type();
-    let rt_funcs = declare_runtime_funcs(&mut module, false, false)?;
+    let rt_funcs = declare_runtime_funcs(&mut module, false, false, show_stdout)?;
     let foreign_fns = declare_foreign_fns(&mut module, &mir, ptr_ty)?;
 
     // Evaluate top-level compile-time constants
@@ -1461,10 +1462,11 @@ pub(crate) fn compile_and_run_project_tests(
     modules: &[(String, &SourceFile, &MirProgram)],
     filter: Option<&str>,
     ffi: &FfiLinkOptions,
+    show_stdout: bool,
 ) -> Result<TestRunReport, String> {
     if modules.len() == 1 {
         let (_, src, mir) = &modules[0];
-        return compile_and_run_tests(src, mir, filter, ffi);
+        return compile_and_run_tests(src, mir, filter, ffi, show_stdout);
     }
 
     let total_start = Instant::now();
@@ -1508,7 +1510,7 @@ pub(crate) fn compile_and_run_project_tests(
 
     let mut jit_mod = JITModule::new(jit_builder);
     let ptr_ty = jit_mod.target_config().pointer_type();
-    let rt_funcs = declare_runtime_funcs(&mut jit_mod, false, false)?;
+    let rt_funcs = declare_runtime_funcs(&mut jit_mod, false, false, show_stdout)?;
 
     struct DeclaredModule<'a> {
         mod_name: &'a str,
@@ -1849,6 +1851,22 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     jit_builder.symbol("avocet_str_len", avocet_str_len as *const u8);
     jit_builder.symbol("avocet_str_eq", avocet_str_eq as *const u8);
     jit_builder.symbol("avocet_str_concat", avocet_str_concat as *const u8);
+    jit_builder.symbol(
+        "avocet_aot_print_str",
+        avocet_rt::avocet_aot_print_str as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_aot_print_i64",
+        avocet_rt::avocet_aot_print_i64 as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_aot_print_f64",
+        avocet_rt::avocet_aot_print_f64 as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_aot_print_bool",
+        avocet_rt::avocet_aot_print_bool as *const u8,
+    );
     jit_builder.symbol("avocet_str_from_i64", avocet_str_from_i64 as *const u8);
     jit_builder.symbol("avocet_str_from_f64", avocet_str_from_f64 as *const u8);
     jit_builder.symbol("avocet_str_from_bool", avocet_str_from_bool as *const u8);
@@ -1991,6 +2009,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
     module: &mut M,
     is_aot: bool,
     enable_gpu: bool,
+    show_test_stdout: bool,
 ) -> Result<RtFuncs, String> {
     let i64t = types::I64;
     let f64t = types::F64;
@@ -2007,36 +2026,17 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             "avocet_rt_has_trap",
         )
     };
-    let (print_str, print_i64, print_f64, print_bool) = if is_aot {
-        (
-            Some(declare_import(
-                module,
-                "avocet_aot_print_str",
-                &[i64t],
-                None,
-            )?),
-            Some(declare_import(
-                module,
-                "avocet_aot_print_i64",
-                &[i64t],
-                None,
-            )?),
-            Some(declare_import(
-                module,
-                "avocet_aot_print_f64",
-                &[f64t],
-                None,
-            )?),
-            Some(declare_import(
-                module,
-                "avocet_aot_print_bool",
-                &[i64t],
-                None,
-            )?),
-        )
-    } else {
-        (None, None, None, None)
+    let mut print = |symbol, ty| {
+        if is_aot || show_test_stdout {
+            declare_import(module, symbol, &[ty, i64t], None).map(Some)
+        } else {
+            Ok(None)
+        }
     };
+    let print_str = print("avocet_aot_print_str", i64t)?;
+    let print_i64 = print("avocet_aot_print_i64", i64t)?;
+    let print_f64 = print("avocet_aot_print_f64", f64t)?;
+    let print_bool = print("avocet_aot_print_bool", i64t)?;
     Ok(RtFuncs {
         set_call_site: declare_import(module, set_cs_name, &[i64t], None)?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
@@ -4229,7 +4229,7 @@ fn compile_native_cfg_body<M: Module>(
                     .call(core_refs["avocet_task_current_cancelled"], &[]);
                 return Ok(builder.inst_results(call)[0]);
             }
-            if callee == "print" {
+            if matches!(callee, "$print" | "$println") {
                 let [(value, ty)] = args else {
                     return Err("print expects one argument in native CFG".to_string());
                 };
@@ -4245,8 +4245,11 @@ fn compile_native_cfg_body<M: Module>(
                 } else {
                     *value
                 };
+                let newline = builder
+                    .ins()
+                    .iconst(types::I64, i64::from(callee == "$println"));
                 if let Some(print) = print {
-                    builder.ins().call(print, &[value]);
+                    builder.ins().call(print, &[value, newline]);
                 }
                 return Ok(builder.ins().iconst(types::I64, 0));
             }
@@ -9459,40 +9462,25 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     Ok(self.zero_val(clif_val_ty(target_ty)))
                 }
             }
-            MirCallee::BuiltinPrint => {
-                if let Some(arg) = args.first() {
-                    let val = self.translate_expr(&arg.expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
+            MirCallee::BuiltinPrint { newline } => {
+                let arg = args.first().ok_or("print expects one argument")?;
+                let mut value = self.translate_expr(&arg.expr)?;
+                if self.terminated {
+                    return Ok(Value::from_u32(0));
+                }
+                let print = match arg.expr.ty {
+                    Ty::Str => self.rt.print_str,
+                    Ty::F32 => {
+                        value = self.builder.ins().fpromote(types::F64, value);
+                        self.rt.print_f64
                     }
-                    match arg.expr.ty {
-                        Ty::Str => {
-                            if let Some(f) = self.rt.print_str {
-                                self.builder.ins().call(f, &[val]);
-                            }
-                        }
-                        Ty::F64 => {
-                            if let Some(f) = self.rt.print_f64 {
-                                self.builder.ins().call(f, &[val]);
-                            }
-                        }
-                        Ty::F32 => {
-                            if let Some(f) = self.rt.print_f64 {
-                                let d = self.builder.ins().fpromote(types::F64, val);
-                                self.builder.ins().call(f, &[d]);
-                            }
-                        }
-                        Ty::Bool => {
-                            if let Some(f) = self.rt.print_bool {
-                                self.builder.ins().call(f, &[val]);
-                            }
-                        }
-                        _ => {
-                            if let Some(f) = self.rt.print_i64 {
-                                self.builder.ins().call(f, &[val]);
-                            }
-                        }
-                    }
+                    Ty::F64 => self.rt.print_f64,
+                    Ty::Bool => self.rt.print_bool,
+                    _ => self.rt.print_i64,
+                };
+                let newline = self.builder.ins().iconst(types::I64, i64::from(*newline));
+                if let Some(print) = print {
+                    self.builder.ins().call(print, &[value, newline]);
                 }
                 Ok(self.builder.ins().iconst(types::I64, 0))
             }
@@ -10778,6 +10766,10 @@ fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<Co
             let l = eval_const_expr(left, env)?;
             let r = eval_const_expr(right, env)?;
             match (l, r) {
+                (ConstVal::Str(mut a), ConstVal::Str(b)) if *op == BinaryOp::Add => {
+                    a.push_str(&b);
+                    Ok(ConstVal::Str(a))
+                }
                 (ConstVal::Int(a), ConstVal::Int(b)) => Ok(ConstVal::Int(match op {
                     BinaryOp::Add => a.wrapping_add(b),
                     BinaryOp::Sub => a.wrapping_sub(b),

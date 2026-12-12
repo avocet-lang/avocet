@@ -57,7 +57,7 @@ fn probe() -> str {
     assert copy["key"] == "changed"
     return original["key"]
 }
-pub fn main() { print(probe()) }
+pub fn main() { println(probe()) }
 test "map and closure ownership" { assert probe() == "item42" }
 "#,
         "item42",
@@ -153,7 +153,7 @@ fn probe() -> i64 {
     assert original[0] == 5
     return result
 }
-pub fn main() { print(probe()) }
+pub fn main() { println(probe()) }
 test "C reentry" { assert probe() == 42 }
 "#,
         "42",
@@ -167,7 +167,7 @@ fn python_finalizes_native_handles_at_the_last_avocet_reference() {
     let dir = std::env::temp_dir().join(format!("avocet_week59_python_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let availability = dir.join("available.avo");
-    fs::write(&availability, "pub fn main() { print(py.available()) }\n").unwrap();
+    fs::write(&availability, "pub fn main() { println(py.available()) }\n").unwrap();
     let probe = cli().arg("run").arg(&availability).output().unwrap();
     assert!(probe.status.success(), "{probe:?}");
     if String::from_utf8_lossy(&probe.stdout).trim() != "true" {
@@ -193,7 +193,7 @@ fn finalized() -> Result<bool, PyError> {
     let flag = py.eval("__import__('builtins')._avocet_finalized")?
     return flag.to_bool()
 }
-pub fn main() { print(finalized() ?? false) }
+pub fn main() { println(finalized() ?? false) }
 test "finalizer before process exit" { assert (finalized() ?? false) }
 "#,
         "true",

@@ -68,3 +68,97 @@ fn cli_fmt_check_stdout_and_inplace_idempotence() {
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn multiline_diagnostic_spans_agree_with_lsp_and_mcp() {
+    use serde_json::{Value, json};
+
+    let source = "pub fn main() {\r\n    let value = \"\"\"\r\n    한글";
+    let path = std::env::temp_dir().join(format!(
+        "avocet_week76_diagnostic_{}.avo",
+        std::process::id()
+    ));
+    std::fs::write(&path, source).unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["check", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!check.status.success(), "{check:?}");
+    let cli: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let primary = |report: &Value| {
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|diag| diag["code"] == "E1002")
+            .expect("unterminated multiline literal diagnostic")["spans"][0]
+            .clone()
+    };
+    let cli_span = primary(&cli);
+    assert_eq!(cli_span["line"], 2);
+    assert_eq!(cli_span["col_start"], 17);
+
+    let mut lsp = avocet_lsp::LspServer::new();
+    let published = lsp.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": { "textDocument": {
+            "uri": "file:///workspace/week76.avo", "languageId": "avocet", "version": 1,
+            "text": source
+        } }
+    }));
+    let diagnostic = published[0]["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "E1002")
+        .unwrap();
+    assert_eq!(
+        diagnostic["range"]["start"],
+        json!({"line": 1, "character": 16})
+    );
+
+    let mut mcp = avocet_mcp::McpServer::new();
+    mcp.handle_request(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2024-11-05", "capabilities": {} }
+    }));
+    let checked = mcp
+        .handle_request(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "avocet_check", "arguments": {
+                "files": [{ "path": "week76.avo", "content": source }]
+            } }
+        }))
+        .unwrap();
+    let mcp_report: Value =
+        serde_json::from_str(checked["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mcp_span = primary(&mcp_report);
+    for field in ["line", "col_start", "col_end", "snippet"] {
+        assert_eq!(mcp_span[field], cli_span[field], "{field}");
+    }
+}
+
+#[test]
+fn string_concatenation_requires_two_strings() {
+    let path = std::env::temp_dir().join(format!("avocet_week76_mixed_{}.avo", std::process::id()));
+    std::fs::write(&path, "pub fn main() { println(\"abc\" + 1) }\n").unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .args(["check", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!checked.status.success(), "{checked:?}");
+    let json: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let diagnostics = json["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics[0]["code"], "E4001");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("string concatenation")
+    );
+}

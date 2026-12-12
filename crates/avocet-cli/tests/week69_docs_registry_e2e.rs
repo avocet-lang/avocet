@@ -96,7 +96,7 @@ fn build_cache_distinguishes_packages_with_the_same_output_path() {
         assert_success(&init);
         fs::write(
             root.join(name).join("src/main.avo"),
-            format!("pub fn main() {{ print(\"{name}\") }}\n"),
+            format!("pub fn main() {{ println(\"{name}\") }}\n"),
         )
         .unwrap();
     }
@@ -174,7 +174,7 @@ fn local_registry_publish_add_and_checksum_validation_work() {
     assert!(lock.contains("name = \"arithmetic\""));
     fs::write(
         consumer.join("src/main.avo"),
-        "use arithmetic\n\npub fn main() { print(arithmetic.add(19, 23)) }\n",
+        "use arithmetic\n\npub fn main() { println(arithmetic.add(19, 23)) }\n",
     )
     .unwrap();
     let run = cli()

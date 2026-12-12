@@ -42,7 +42,7 @@ impl Bounded {
 pub async fn run_ebnf_pipeline(xs: [i64], m: {str: i64}, opt: i64?) -> Result<str, str> {
     let mut b = Bounded {}
     defer {
-        print(b.summary())
+        println(b.summary())
     }
 
     for x in xs {

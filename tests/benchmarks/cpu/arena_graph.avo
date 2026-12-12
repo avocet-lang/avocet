@@ -87,5 +87,5 @@ pub fn main() {
         r += 1
     }
     let expected = H * W * (W - 1) / 2 + W * H * (H - 1) / 2
-    print("vertices={pool.len()} bfs_sum={checksum} ok={checksum == expected}")
+    println("vertices={pool.len()} bfs_sum={checksum} ok={checksum == expected}")
 }

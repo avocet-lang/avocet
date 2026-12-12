@@ -80,14 +80,14 @@ pub fn main() {
     let empty = enum_demo(Reply.Empty)
     let last = list_growth()
     let text = "한글 {total} {value} {empty} {last}"
-    print(text)
-    print(text.len())
-    print(-9223372036854775808)
-    print(true)
-    print(pool_demo())
+    println(text)
+    println(text.len())
+    println(-9223372036854775808)
+    println(true)
+    println(pool_demo())
     let first = "한"
     let word = "{first}글"
-    print(word == "한글" and word != "한글!")
-    print(enum_demo(Reply.Named { number: 12 }))
-    print(shared_strings())
+    println(word == "한글" and word != "한글!")
+    println(enum_demo(Reply.Named { number: 12 }))
+    println(shared_strings())
 }

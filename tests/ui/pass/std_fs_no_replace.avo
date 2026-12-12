@@ -38,5 +38,5 @@ test "write_new and rename_new keep existing files" {
 }
 
 pub fn main() {
-    print(run("main"))
+    println(run("main"))
 }

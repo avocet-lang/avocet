@@ -4,7 +4,7 @@ fn scale(points: i64) -> f64 {
 }
 
 pub fn main() {
-    print(scale(6))
+    println(scale(6))
 }
 
 test "scale converts points" {

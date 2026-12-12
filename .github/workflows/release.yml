@@ -105,7 +105,7 @@ jobs:
         run: |
           cargo build --locked --release -p avocet-cli -p avocet-rt
           python -B tests/verify_freeze_examples.py target/release/avocet
-          cargo test --locked --release -p avocet-cli --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test std_net_http_e2e --test wasm_cli_e2e
+          cargo test --locked --release -p avocet-cli --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test std_net_http_e2e --test wasm_cli_e2e --test fmt_cli_e2e
       - name: DLPack round-trip with the CPU PyTorch build
         env:
           AVOCET_BACKEND: cpu

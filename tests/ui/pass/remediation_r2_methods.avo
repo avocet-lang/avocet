@@ -49,7 +49,7 @@ fn normalized_matches() -> bool {
 }
 
 pub fn main() {
-    print(churn(1000000))
+    println(churn(1000000))
 }
 
 test "builtin string and list methods release their results" {

@@ -29,17 +29,17 @@ pub fn main() {
     let local = Local { a: 1, b: 2 }
     let s = st.summarize([3, 4, 5], "xs")
     let d = describe(s)
-    print(d)
+    println(d)
     let up = trend_code(st.trend(2, 9))
     let down = trend_code(st.trend(9, 2))
     let flat = trend_code(st.trend(4, 4))
-    print("trend {up} {down} {flat}")
+    println("trend {up} {down} {flat}")
     let direct = st.Summary { count: 2, total: 9, label: "direct" }
     let sc = scaled(direct)
-    print("scaled {sc} {direct.label} {local.a}{local.b}")
+    println("scaled {sc} {direct.label} {local.a}{local.b}")
     let k = t.freezing().to_kelvin()
     let w = st.Span { lo: 3, hi: 11 }.width()
-    print("kelvin {k:.2} width {w}")
+    println("kelvin {k:.2} width {w}")
 }
 
 test "reads records of a sibling module" {

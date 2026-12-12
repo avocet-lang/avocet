@@ -217,7 +217,7 @@ fn check_accepts_std_par_kernels_that_run_reduces() {
     let path = dir.join("main.avo");
     fs::write(
         &path,
-        "pub fn main() {\n    let xs: [f32] = [1.0, 2.0]\n    let ys: [f32] = [3.0, 4.0]\n    let p = std.par.zip_map(xs, ys, |x, y| x * y)\n    let z: f32 = 0.0\n    print(\"{p.fold(z, |a, b| a + b)}\")\n    let q = std.par.map(xs, |x| x * 2.0)\n    print(q.len)\n}\n",
+        "pub fn main() {\n    let xs: [f32] = [1.0, 2.0]\n    let ys: [f32] = [3.0, 4.0]\n    let p = std.par.zip_map(xs, ys, |x, y| x * y)\n    let z: f32 = 0.0\n    println(\"{p.fold(z, |a, b| a + b)}\")\n    let q = std.par.map(xs, |x| x * 2.0)\n    println(q.len)\n}\n",
     )
     .unwrap();
     let check = avocet().arg("check").arg(&path).output().unwrap();

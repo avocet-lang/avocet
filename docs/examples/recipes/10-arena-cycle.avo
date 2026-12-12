@@ -21,7 +21,7 @@ pub fn follow_cycle() -> i64? {
 
 pub fn main() {
     let total = follow_cycle() ?? -1
-    print("cycle sum={total}")
+    println("cycle sum={total}")
 }
 
 test "the cycle leads back to the first node" {

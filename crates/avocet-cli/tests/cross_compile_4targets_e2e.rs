@@ -160,7 +160,7 @@ pub fn main() {
     let s = sum_upto(100)
     let f = fib(10)
     let p = point_score(7, 3)
-    print(s + f + p)
+    println(s + f + p)
 }
 "#;
     fs::write(&src_path, [scalar_src, native_only].concat()).unwrap();

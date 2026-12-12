@@ -40,7 +40,7 @@ fn churn(rounds: i64) -> i64 {
 
 fn report(rounds: i64) -> i64 {
     let summary = "rounds={rounds}"
-    print(summary)
+    println(summary)
     return churn(rounds)
 }
 
@@ -52,7 +52,7 @@ fn replace_text(id: i64) -> i64 {
 }
 
 pub fn main() {
-    print(report(1000000))
+    println(report(1000000))
 }
 
 test "heap values passed between native functions are released" {

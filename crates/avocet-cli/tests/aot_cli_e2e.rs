@@ -31,7 +31,7 @@ pub fn fib(n: i64) -> i64 {
 
 pub fn main() {
     let v = fib(10)
-    print("fib10={v}")
+    println("fib10={v}")
 }
 "#,
     );

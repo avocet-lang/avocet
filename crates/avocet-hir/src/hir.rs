@@ -374,7 +374,9 @@ pub enum HirCallee {
         param_muts: Vec<bool>,
     },
     BuiltinCast(Ty),
-    BuiltinPrint,
+    BuiltinPrint {
+        newline: bool,
+    },
     BuiltinOk,
     BuiltinErr,
     BuiltinSome,

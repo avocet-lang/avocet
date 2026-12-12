@@ -196,7 +196,7 @@ def portable(avocet, work, demo, source, export, inputs, expected):
     for index, row in enumerate(inputs):
         names = [f"arg_{index}_{column}" for column in range(len(row))]
         calls.extend(f"    let {name}: f32 = {value!r}" for name, value in zip(names, row))
-        calls.append(f"    print({export}({', '.join(names)}))")
+        calls.append(f"    println({export}({', '.join(names)}))")
     native.write_text(source.read_text() + "\npub fn main() {\n" + "\n".join(calls) + "\n}\n")
     check(avocet, native)
     for profile in PROFILES:

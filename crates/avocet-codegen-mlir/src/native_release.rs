@@ -151,13 +151,25 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.bounds_trap"
                 | "avocet.trap"
                 | "avocet.const_str" => true,
-                "avocet.call_builtin" if builtin_name(attrs) == Some("print") => matches!(
+                "avocet.str_concat" => matches!(
                     operands.as_slice(),
-                    [(
-                        _,
-                        MlirType::AvocetStr | MlirType::I64 | MlirType::I1 | MlirType::F32
-                    )]
+                    [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                "avocet.call_builtin"
+                    if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
+                {
+                    matches!(
+                        operands.as_slice(),
+                        [(
+                            _,
+                            MlirType::AvocetStr
+                                | MlirType::I64
+                                | MlirType::I1
+                                | MlirType::F32
+                                | MlirType::F64
+                        )]
+                    )
+                }
                 "avocet.len" => matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]),
                 "avocet.alloc_list" => {
                     result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))

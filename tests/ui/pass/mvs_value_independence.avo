@@ -196,22 +196,22 @@ fn self_reference_twice() -> i64 {
 }
 
 pub fn main() {
-    print(scalar_field())
-    print(string_field())
-    print(list_element())
-    print(optional_payload())
-    print(nested_field())
-    print(nested_element())
-    print(element_field())
-    print(push_shared())
-    print(mut_argument())
-    print(pool_shared())
-    print(call_result())
-    print(tuple_element())
-    print(enum_payload())
-    print(loop_snapshots())
-    print(self_reference())
-    print(self_reference_twice())
+    println(scalar_field())
+    println(string_field())
+    println(list_element())
+    println(optional_payload())
+    println(nested_field())
+    println(nested_element())
+    println(element_field())
+    println(push_shared())
+    println(mut_argument())
+    println(pool_shared())
+    println(call_result())
+    println(tuple_element())
+    println(enum_payload())
+    println(loop_snapshots())
+    println(self_reference())
+    println(self_reference_twice())
 }
 
 test "an update reaches only the binding it names" {

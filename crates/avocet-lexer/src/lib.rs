@@ -108,6 +108,93 @@ pub fn decode_escape(rest: &str) -> Result<(char, usize), (String, usize)> {
     }
 }
 
+/// Returns the closing brace byte offset in the text after an opening interpolation brace.
+pub fn interpolation_end(text: &str) -> Option<usize> {
+    enum Frame {
+        Expr(usize),
+        String(&'static str),
+    }
+
+    let mut stack = vec![Frame::Expr(1)];
+    let mut pos = 0;
+    while let Some(ch) = text[pos..].chars().next() {
+        let rest = &text[pos..];
+        let frame = stack.last_mut().expect("interpolation frame");
+        match frame {
+            Frame::String(quote) if rest.starts_with(*quote) => {
+                pos += quote.len();
+                stack.pop();
+            }
+            Frame::String(quote) if *quote == "\"" && matches!(ch, '\n' | '\r') => {
+                return None;
+            }
+            _ if ch == '\\' => {
+                pos += 1;
+                pos += text[pos..].chars().next().map_or(0, char::len_utf8);
+            }
+            Frame::String(_) if rest.starts_with("{{") => pos += 2,
+            Frame::String(_) if ch == '{' => {
+                stack.push(Frame::Expr(1));
+                pos += 1;
+            }
+            Frame::Expr(_) if ch == '"' => {
+                let quote = string_delimiter(rest);
+                stack.push(Frame::String(quote));
+                pos += quote.len();
+            }
+            Frame::Expr(_) if rest.starts_with("//") => {
+                pos += rest.find(['\n', '\r']).unwrap_or(rest.len());
+            }
+            Frame::Expr(_) if rest.starts_with("/*") => pos += block_comment_end(rest)?,
+            Frame::Expr(depth) if ch == '{' => {
+                *depth += 1;
+                pos += 1;
+            }
+            Frame::Expr(depth) if ch == '}' => {
+                *depth -= 1;
+                if *depth == 0 {
+                    stack.pop();
+                    if stack.is_empty() {
+                        return Some(pos);
+                    }
+                }
+                pos += 1;
+            }
+            _ => pos += ch.len_utf8(),
+        }
+    }
+    None
+}
+
+// Returns the byte offset after a nested block comment opened at offset zero.
+fn block_comment_end(text: &str) -> Option<usize> {
+    let mut depth = 1;
+    let mut pos = 2;
+    while depth > 0 {
+        pos += text[pos..].find(['/', '*'])?;
+        let rest = &text[pos..];
+        if rest.starts_with("/*") {
+            depth += 1;
+            pos += 2;
+        } else if rest.starts_with("*/") {
+            depth -= 1;
+            pos += 2;
+        } else {
+            pos += 1;
+        }
+    }
+    Some(pos)
+}
+
+/// The delimiter at the start of a quoted string token.
+pub fn string_delimiter(text: &str) -> &'static str {
+    if text.starts_with("\"\"\"") {
+        "\"\"\""
+    } else {
+        "\""
+    }
+}
+
 /// Tokenizes an Avocet source file without panicking on malformed input.
 pub fn lex(source: &SourceFile) -> LexResult {
     lex_range(source, 0, source.content().len())
@@ -236,20 +323,10 @@ impl<'a> Lexer<'a> {
             // Nested block comment `/* ... */`
             if self.text[self.pos..self.end].starts_with("/*") {
                 let start = self.pos;
-                self.pos += 2;
-                let mut depth = 1usize;
-                while !self.is_eof() && depth > 0 {
-                    if self.text[self.pos..self.end].starts_with("/*") {
-                        depth += 1;
-                        self.pos += 2;
-                    } else if self.text[self.pos..self.end].starts_with("*/") {
-                        depth -= 1;
-                        self.pos += 2;
-                    } else if let Some('\n') = self.bump() {
-                        self.saw_newline = true;
-                    }
-                }
-                if depth > 0 {
+                let end = block_comment_end(&self.text[start..self.end]);
+                self.pos = end.map_or(self.end, |offset| start + offset);
+                self.saw_newline |= self.text[start..self.pos].contains('\n');
+                if end.is_none() {
                     let span = ByteSpan::new(start, self.pos);
                     self.diagnostics.push(
                         Diagnostic::builder(
@@ -818,100 +895,47 @@ impl<'a> Lexer<'a> {
 
     fn lex_string(&mut self) {
         let start = self.pos;
-        // Consume opening `"`
-        self.bump();
-        let body_start = self.pos;
-        let diagnostics = self.diagnostics.len();
-        let (mut value, mut closed) = self.lex_string_body(true);
-        if !closed {
-            // `"unclosed {x"`: without a closing quote the `"` inside braces ends the literal.
-            self.pos = body_start;
-            self.diagnostics.truncate(diagnostics);
-            (value, closed) = self.lex_string_body(false);
-        }
-        let span = ByteSpan::new(start, self.pos);
-        if !closed {
-            self.diagnostics.push(
-                Diagnostic::builder(
-                    ErrorCode::E1002,
-                    "Unterminated string literal; expected closing '\"'.",
-                )
-                .with_span(self.source.diagnostic_span(
-                    span,
-                    SpanRole::Primary,
-                    Some("string literal is not terminated".to_string()),
-                    true,
-                ))
-                .with_patch(Patch {
-                    patch_id: "p1".to_string(),
-                    title: "Insert missing closing quote '\"'".to_string(),
-                    strategy: "insert_token".to_string(),
-                    confidence: 0.90,
-                    safe_auto_apply: false,
-                    hint: None,
-                    edits: vec![self.source.text_edit(ByteSpan::point(self.pos), "\"")],
-                })
-                .build(),
-            );
-        }
-
-        self.push_token(TokenKind::StringLit(value), span);
-    }
-
-    /// Lexes a string literal after its opening quote, returning its value and whether a
-    /// closing quote ended it. With `nested`, a `"` inside a `{...}` interpolation starts a
-    /// nested string literal (`"{xs.join(",")}"`) that the parser lexes again as part of the
-    /// expression.
-    fn lex_string_body(&mut self, nested: bool) -> (String, bool) {
+        let quote = string_delimiter(&self.text[start..self.end]);
+        self.pos += quote.len();
+        let multiline = quote.len() == 3;
         let mut value = String::new();
         let mut closed = false;
-        let mut interp_depth = 0usize;
+        let mut scan_interpolations = true;
 
         while let Some(ch) = self.peek() {
+            let rest = &self.text[self.pos..self.end];
+            if rest.starts_with(quote) {
+                self.pos += quote.len();
+                closed = true;
+                break;
+            }
+
             match ch {
-                '{' if nested && interp_depth == 0 && self.text[self.pos..].starts_with("{{") => {
+                '\n' | '\r' if !multiline => break,
+                '{' if rest.starts_with("{{") => {
                     self.pos += 2;
                     value.push_str("{{");
                 }
-                '{' if nested => {
-                    self.bump();
-                    interp_depth += 1;
-                    value.push('{');
-                }
-                '}' if nested && interp_depth > 0 => {
-                    self.bump();
-                    interp_depth -= 1;
-                    value.push('}');
-                }
-                '"' if interp_depth > 0 => {
-                    let nested_start = self.pos;
-                    self.bump();
-                    while let Some(c) = self.peek() {
-                        if matches!(c, '\n' | '\r') {
-                            break;
-                        }
-                        self.bump();
-                        if c == '"' {
-                            break;
-                        }
-                        if c == '\\' && self.peek().is_some_and(|n| !matches!(n, '\n' | '\r')) {
-                            self.bump();
-                        }
+                '{' if scan_interpolations => {
+                    let remaining = &rest[1..];
+                    let end = if multiline {
+                        remaining.len()
+                    } else {
+                        remaining.find(['\r', '\n']).unwrap_or(remaining.len())
+                    };
+                    if let Some(close) = interpolation_end(&remaining[..end]) {
+                        let len = close + 2;
+                        value.push_str(&rest[..len]);
+                        self.pos += len;
+                    } else {
+                        scan_interpolations = false;
+                        self.pos += 1;
+                        value.push('{');
                     }
-                    value.push_str(&self.text[nested_start..self.pos]);
-                }
-                '"' => {
-                    self.bump();
-                    closed = true;
-                    break;
-                }
-                '\n' | '\r' => {
-                    break;
                 }
                 '\\' => {
                     let escape_start = self.pos;
                     self.bump();
-                    // A line break ends the literal (unterminated string) rather than the escape.
                     let line_end = self.text[self.pos..self.end]
                         .find(['\n', '\r'])
                         .map_or(self.end, |i| self.pos + i);
@@ -920,7 +944,7 @@ impl<'a> Lexer<'a> {
                             value.push(ch);
                             self.pos += len;
                         }
-                        Err((_, 0)) => break,
+                        Err((_, 0)) if !multiline => break,
                         Err((message, len)) => {
                             self.pos += len;
                             let span = ByteSpan::new(escape_start, self.pos);
@@ -945,7 +969,33 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        (value, closed)
+        let span = ByteSpan::new(start, self.pos);
+        if !closed {
+            self.diagnostics.push(
+                Diagnostic::builder(
+                    ErrorCode::E1002,
+                    format!("Unterminated string literal; expected closing '{quote}'."),
+                )
+                .with_span(self.source.diagnostic_span(
+                    span,
+                    SpanRole::Primary,
+                    Some("string literal is not terminated".to_string()),
+                    true,
+                ))
+                .with_patch(Patch {
+                    patch_id: "p1".to_string(),
+                    title: format!("Insert missing closing quote '{quote}'"),
+                    strategy: "insert_token".to_string(),
+                    confidence: 0.90,
+                    safe_auto_apply: false,
+                    hint: None,
+                    edits: vec![self.source.text_edit(ByteSpan::point(self.pos), quote)],
+                })
+                .build(),
+            );
+        }
+
+        self.push_token(TokenKind::StringLit(value), span);
     }
 }
 

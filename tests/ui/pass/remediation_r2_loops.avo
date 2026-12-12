@@ -51,7 +51,7 @@ fn churn(rounds: i64) -> i64 {
 }
 
 pub fn main() {
-    print(churn(1000000))
+    println(churn(1000000))
 }
 
 test "list for loops, string lists and reused records release their values" {

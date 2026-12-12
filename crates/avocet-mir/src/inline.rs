@@ -419,7 +419,7 @@ fn expr_is_inlinable(expr: &MirExpr, self_id: FnId, nodes: &mut usize) -> bool {
             if matches!(
                 callee,
                 MirCallee::Dynamic(_)
-                    | MirCallee::BuiltinPrint
+                    | MirCallee::BuiltinPrint { .. }
                     | MirCallee::ImportedFunction { .. }
             ) {
                 return false;

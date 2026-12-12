@@ -145,13 +145,21 @@ Built-in methods need no `use`. Every list method returns a new value; only `pus
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: `, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` fail with `AlreadyExists: ` and leave it untouched (one atomic step; `rename_new` moves only files outside Windows) |
 | `std.path` | Lexical, `/` on every OS: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]` (the program path, then each argument, as UTF-8; a JIT `test` sees `[source file]`), `var(name) -> str?` |
-| `std.io` | `eprint(text)`, `eprintln(text)`: standard error, unbuffered; `print` writes standard output. `read_line() -> Result<str?, std.io.IoError>` reads standard input |
+| `std.io` | `eprint(text)`, `eprintln(text)`: standard error, unbuffered; `print(value)` and `println(value)` write standard output. `println` appends LF. `read_line() -> Result<str?, std.io.IoError>` reads standard input |
 | `std.process` | `exit(code)`: flushes standard output and ends the process with status `code`, skipping pending `defer` bodies. A body may end with it instead of `return`. In `avocet test` it ends the whole run. `run` executes a child and captures its streams |
 | `std.time` | `now() -> Instant`, `unix_ms()`, `sleep(d)`, `sec`/`ms`/`us`/`ns(n)`, `secs_f64(x) -> Duration`. `Duration`: `+`, `-`, `==`, `<`, `as_nanos`/`as_micros`/`as_millis`/`as_secs`, `as_secs_f64`, `mul`, `div`, `abs`, `"{d}"` → `1.5s`. `Instant`: `elapsed`, `since(earlier)`, `plus(d)`, `<` |
 
 Format specs in interpolation: `{value:[[fill]align][+][0][width][.precision][type]}` with align `<` `>` `^` and type `x` `X` `b` `o` (integers) or `e` (floats, scientific). `str`/`bool` accept only fill, align and width. Invalid specs are `E4016`.
 
 Modules are called as `std.fs.read_text(p)` or, after `use std.fs`, as `fs.read_text(p)`. `std.fs`, `std.path`, and `std.time` run on native targets and in `wasm32-wasip2` components. Guest file access requires a host-preopened directory. The guest `fs.temp_dir()` returns `/tmp`, which the host must preopen for temporary file access. `std.io.read_line` also runs in `wasm32-wasip2`. `std.env`, `std.process`, and `std.io` stderr helpers are native-only.
+
+### Strings and Standard Output
+
+Triple double quotes (`"""`) delimit a multiline `str`. The value includes every space, indentation character, LF, and CRLF between the delimiters, including a newline immediately after the opener or before the closer. The first unescaped triple quote outside an interpolation ends the literal. Escapes and interpolation follow the same rules as ordinary strings. `avocet fmt` preserves the spelling of multiline literals.
+
+`left + right` concatenates two `str` values as UTF-8 in left-to-right order. A string operand requires another string operand.
+
+`print(value)` writes the formatted value to stdout. `println(value)` writes the same formatted value followed by one LF, including when the value is empty or already ends in a newline. Native output accepts a string, number, or boolean. Human-readable `avocet test` displays test output. AI-JSON and editor and MCP test integrations reserve their output for reports.
 
 ### Binary Files, URLs, and MIME Types
 
@@ -181,12 +189,12 @@ The native codec supports unit as `null`, booleans, strings, integers through `i
 
 Record fields encode in declaration order, and map keys encode in bytewise order. Decode requires every record field, including fields with declaration defaults, and rejects unknown or duplicate fields, duplicate map keys, malformed input, and out-of-range numbers. `JsonError` exposes `msg: str`, `line: i64`, and `column: i64` from the parser. Non-finite float values encode as `null`. Decoded records run their construction invariants before returning, and a failed invariant raises the usual `E3014` contract trap.
 
-Core WebAssembly sends `print` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. `print` supports strings, signed integers, and booleans. The guest uses growable linear memory for lists, strings, enum payloads, and pools. Full heap reclamation, floating-point output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
+Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, signed integers, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, and pools. Full heap reclamation, floating-point output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
 
 ```avocet
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)
 let line = names.join(", ")
-print("{line} | {total:>6} | {ratio:.2} | {code:04x}")
+println("{line} | {total:>6} | {ratio:.2} | {code:04x}")
 
 let mut graph = Pool.new<Vertex>()
 let a = graph.insert(Vertex { edges: [] })
@@ -297,7 +305,7 @@ Use `std.par` (`map`, `zip_map`, `reduce`) for compute kernels. The MLIR backend
 
 - **GPU Kernel Safety Rule (`E5010: dynamic_rc_in_kernel`):** Closures passed to `std.par.*` must remain pure and allocation-free (no dynamic heap RC or string formatting).
   - **Allowed:** numeric list elements, captured scalars, scalar arithmetic, and calls to functions that follow the same rules.
-  - **Rejected:** strings, list/map/struct/tuple/closure/`Some`/`Ok` construction, captured heap values, `print`, C/Python calls, closure calls, and nested `std.par`.
+  - **Rejected:** strings, list/map/struct/tuple/closure/`Some`/`Ok` construction, captured heap values, `print` or `println`, C/Python calls, closure calls, and nested `std.par`.
   - **Fix for captured heap reads:** read the scalar on the host first (`let g_scale = g.scale`); the `E5010` patch does this automatically.
 - **GPU Outlining:** `avocet emit-mlir --gpu` moves element-wise kernels into a `gpu.module` and emits:
   - NVIDIA PTX (`--emit-ptx`, `--emit-nvvm`);

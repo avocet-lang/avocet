@@ -2,7 +2,7 @@ use std.http
 
 async fn serve() -> Result<(), str> {
     let server = http.listen("127.0.0.1:0")?
-    print(http.address(server)?)
+    println(http.address(server)?)
     let mut handled = 0
     while handled < 6 {
         let request = await http.accept(server)?
@@ -26,7 +26,7 @@ pub fn main() -> i64 {
     return match serve() {
         Ok(_) => 0
         Err(error) => {
-            print(error)
+            println(error)
             1
         }
     }

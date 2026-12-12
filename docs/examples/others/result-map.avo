@@ -5,7 +5,7 @@ fn v(p: i32) -> Result<i32, E> {
 }
 
 pub fn main() {
-    print("{v(5).map(|p| p * 2) ?? -1}")
+    println("{v(5).map(|p| p * 2) ?? -1}")
 }
 
 test "결과" {

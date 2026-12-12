@@ -67,12 +67,12 @@ fn main() {
     let b = Box<str> { value: "boxed" }
     let n: Box<i64> = Box { value: 4 }
     let p = Pair<i64, str> { first: 1, second: "x" }
-    print("{b.value} {n.value} {p.first} {p.second}")
+    println("{b.value} {n.value} {p.first} {p.second}")
     if n.value < 5 {
-        print("small")
+        println("small")
     }
     let text = boxed_text(read_summary(Summary { values: [42] }))
-    print(text.value)
+    println(text.value)
     let checked = checked_text(4)
-    print(checked.value)
+    println(checked.value)
 }

@@ -1251,7 +1251,7 @@ fn cfg_body_supported(
             inst,
             MirInst::Assign { rvalue: MirRvalue::Call { callee, .. }, .. }
                 | MirInst::Eval { rvalue: MirRvalue::Call { callee, .. }, .. }
-                if callee == "print" || callees.contains_key(callee) || callee.ends_with(".push")
+                if matches!(callee.as_str(), "$print" | "$println") || callees.contains_key(callee) || callee.ends_with(".push")
         )
     });
     // A `mut` argument is a local the emitter passes by address (`spill_mut_args`).
@@ -1335,7 +1335,7 @@ fn cfg_body_supported(
         if is_async && callee == "task.is_cancelled" {
             return args.is_empty();
         }
-        if callee == "print" {
+        if matches!(callee, "$print" | "$println") {
             return matches!(args, [arg]
                 if op_supported(&arg.operand)
                     && matches!(operand_ty(&arg.operand), Some(Ty::Str | Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool)));
@@ -2240,7 +2240,7 @@ pub(super) fn native_call_parts(
     if let Some(key) = user_method_key(cfg, callee, args, |k| meta.cfg_callees.contains_key(k)) {
         return (key, args.to_vec());
     }
-    if callee != "print"
+    if !matches!(callee, "$print" | "$println")
         && !meta.cfg_callees.contains_key(callee)
         && let Some((method, receiver, rest)) = method_call(cfg, meta, callee, args)
     {

@@ -9,7 +9,7 @@ fn factorial(n: i64) -> i64
 
 pub fn main() {
     let value = factorial(6)
-    print("6! = {value}")
+    println("6! = {value}")
 }
 
 test "factorial terminates at zero and one" {

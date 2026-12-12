@@ -153,7 +153,7 @@ pub fn shift(a: [f32], beta: f32) -> [f32] {
 pub fn main() {
     let rounded = scale([4097.0], [-16785408.0], 4097.0)
     let shifted = shift(rounded, 7.0)
-    print(shifted[0])
+    println(shifted[0])
 }
 "#,
     )

@@ -30,7 +30,7 @@ test "PyTorch keeps the device allocation across DLPack handoffs" {
     match verify_shared_pointer() {
         Ok(shared) => { assert shared }
         Err(error) => {
-            print(error.message())
+            println(error.message())
             assert false
         }
     }
@@ -40,10 +40,10 @@ pub fn main() {
     match verify_round_trip() {
         Ok(valid) => {
             assert valid
-            print("DLPack GELU round-trip passed")
+            println("DLPack GELU round-trip passed")
         }
         Err(error) => {
-            print(error.message())
+            println(error.message())
             assert false
         }
     }

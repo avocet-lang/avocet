@@ -30,7 +30,7 @@ async fn share(rounds: i64) -> i64 {
 }
 
 pub fn main() {
-    print(share(10000))
+    println(share(10000))
 }
 
 test "workers borrow promoted capture trees while the caller reads them" {

@@ -516,11 +516,13 @@ impl<'a> KernelCx<'a> {
         let span = expr.span;
         let ty = &expr.ty;
         match callee {
-            MirCallee::BuiltinPrint => {
+            MirCallee::BuiltinPrint { newline } => {
                 self.push(
                     span,
-                    "Parallel kernel calls 'print'; GPU threads cannot perform host I/O."
-                        .to_string(),
+                    format!(
+                        "Parallel kernel calls '{}'; GPU threads cannot perform host I/O.",
+                        if *newline { "println" } else { "print" }
+                    ),
                     "host system call inside the kernel",
                     KernelFix::HostCall,
                 );

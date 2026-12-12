@@ -1,6 +1,7 @@
 //! Canonical, idempotent AST formatter ("One Obvious Way") for Avocet (`.avo`).
 
-use avocet_diag::{Diagnostic, SourceFile};
+use avocet_diag::{ByteSpan, Diagnostic, SourceFile};
+use avocet_lexer::TokenKind;
 
 use crate::ast::{
     AssertStmt, AssignOp, AssignStmt, BinaryOp, Block, ConstDecl, ContractClause, ContractKind,
@@ -22,10 +23,19 @@ pub fn format_source(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     if source.content().starts_with("#!") && !source.content().contains('\n') {
         return Ok(source.content().to_owned());
     }
-    let comments = collect_comments(source);
+    let lexed = avocet_lexer::lex(source);
     let mut f = Formatter::new();
     f.source_text = source.content();
-    f.comments = comments;
+    f.comments = collect_comments(source, lexed.comments);
+    f.multiline_strings = lexed
+        .tokens
+        .iter()
+        .filter(|token| {
+            matches!(&token.kind, TokenKind::StringLit(_))
+                && source.slice(token.span).starts_with("\"\"\"")
+        })
+        .map(|token| token.span)
+        .collect();
     f.fmt_program(&parsed.program);
     f.flush_comments_before(usize::MAX);
     Ok(f.finish())
@@ -39,10 +49,9 @@ struct FmtComment {
     own_line: bool,
 }
 
-fn collect_comments(source: &SourceFile) -> Vec<FmtComment> {
+fn collect_comments(source: &SourceFile, comments: Vec<ByteSpan>) -> Vec<FmtComment> {
     let text = source.content();
-    avocet_lexer::lex(source)
-        .comments
+    comments
         .into_iter()
         .map(|span| {
             let line_start = text[..span.start].rfind('\n').map_or(0, |i| i + 1);
@@ -68,6 +77,7 @@ struct Formatter<'a> {
     source_text: &'a str,
     /// Comments still to be written, in source order (empty for [`format_program`]).
     comments: Vec<FmtComment>,
+    multiline_strings: Vec<ByteSpan>,
     next_comment: usize,
     last_comment_end: usize,
 }
@@ -79,6 +89,7 @@ impl Formatter<'_> {
             indent: 0,
             source_text: "",
             comments: Vec::new(),
+            multiline_strings: Vec::new(),
             next_comment: 0,
             last_comment_end: 0,
         }
@@ -705,6 +716,13 @@ impl Formatter<'_> {
     }
 
     fn fmt_expr(&mut self, expr: &Expr) {
+        if matches!(
+            &expr.kind,
+            ExprKind::StringLit(_) | ExprKind::StringInterp(_)
+        ) && self.keep_multiline_string(expr.span)
+        {
+            return;
+        }
         match &expr.kind {
             ExprKind::IntLit(v) | ExprKind::FloatLit(v) => self.push(v),
             ExprKind::StringLit(v) => self.fmt_escaped_string(v),
@@ -1006,7 +1024,11 @@ impl Formatter<'_> {
         match &pat.kind {
             PatternKind::Wildcard => self.push_char('_'),
             PatternKind::IntLit(v) | PatternKind::FloatLit(v) => self.push(v),
-            PatternKind::StringLit(v) => self.fmt_escaped_string(v),
+            PatternKind::StringLit(v) => {
+                if !self.keep_multiline_string(pat.span) {
+                    self.fmt_escaped_string(v);
+                }
+            }
             PatternKind::BoolLit(b) => self.push(if *b { "true" } else { "false" }),
             PatternKind::NoneLit => self.push("none"),
             PatternKind::Ident(id) => self.push(&id.name),
@@ -1058,6 +1080,20 @@ impl Formatter<'_> {
             self.push(": ");
             self.fmt_pattern(pat);
         }
+    }
+
+    fn keep_multiline_string(&mut self, span: ByteSpan) -> bool {
+        let index = self
+            .multiline_strings
+            .partition_point(|literal| literal.start < span.start);
+        if let Some(literal) = self.multiline_strings.get(index)
+            && literal.end <= span.end
+        {
+            self.out
+                .push_str(&self.source_text[literal.start..literal.end]);
+            return true;
+        }
+        false
     }
 
     fn fmt_escaped_string(&mut self, s: &str) {

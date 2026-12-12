@@ -993,7 +993,7 @@ impl ExprCollector<'_> {
                     HirCallee::BuiltinCast(ty) => {
                         collect_named_types(ty, &mut self.types);
                     }
-                    HirCallee::BuiltinPrint
+                    HirCallee::BuiltinPrint { .. }
                     | HirCallee::BuiltinOk
                     | HirCallee::BuiltinErr
                     | HirCallee::BuiltinSome => {}

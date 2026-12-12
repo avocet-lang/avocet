@@ -10,7 +10,7 @@ fn update(rounds: i64) -> [i64] {
 
 pub fn main() {
     let xs = update(30000000)
-    print(xs[0])
+    println(xs[0])
 }
 
 test "loop updates the heap list" {

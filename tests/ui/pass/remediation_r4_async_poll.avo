@@ -23,7 +23,7 @@ async fn combined(value: i64) -> i64 {
 }
 
 pub async fn main() {
-    print(await combined(20))
+    println(await combined(20))
 }
 
 test "poll frames preserve locals and expression temporaries" {

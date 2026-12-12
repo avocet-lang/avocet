@@ -36,8 +36,8 @@ async fn local_dashboard() -> Result<(str, str), str> {
 
 pub fn main() {
     match local_dashboard() {
-        Ok(result) => { print("{result.0} {result.1}") }
-        Err(error) => { print(error) }
+        Ok(result) => { println("{result.0} {result.1}") }
+        Err(error) => { println(error) }
     }
 }
 

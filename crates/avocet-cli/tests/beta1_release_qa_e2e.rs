@@ -158,7 +158,7 @@ pub fn main() {
         Outcome.Score(v) => v
         Outcome.Empty => -1
     }
-    print("bal={bal}, cnt={c.value}, sum={total}, total={final_val}")
+    println("bal={bal}, cnt={c.value}, sum={total}, total={final_val}")
 }
 
 test "composite qa inline contracts" {
@@ -285,7 +285,7 @@ test "mathlib clamp_add" {
 
 pub fn main() {
     let v = mathlib.clamp_add(42, 17, 100)
-    print("ws={v}")
+    println("ws={v}")
 }
 
 test "app calls mathlib" {

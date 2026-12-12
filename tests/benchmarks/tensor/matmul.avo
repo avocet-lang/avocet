@@ -33,10 +33,10 @@ fn benchmark() -> Result<i64, str> {
 pub fn main() {
     match benchmark() {
         Ok(ms) => {
-            print("matmul {N}x{N}, {RUNS} runs: {ms} ms")
+            println("matmul {N}x{N}, {RUNS} runs: {ms} ms")
         }
         Err(error) => {
-            print(error)
+            println(error)
             assert false
         }
     }

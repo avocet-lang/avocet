@@ -45,7 +45,7 @@ pub fn main() {
         OrderLine { quantity: 2, unit_price: 5 },
         OrderLine { quantity: 1, unit_price: 9 },
     ]
-    print(quote_summary(order))
+    println(quote_summary(order))
 }
 
 test "adds valid lines and allows a zero price" {

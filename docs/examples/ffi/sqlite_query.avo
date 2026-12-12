@@ -84,11 +84,11 @@ pub fn best_player() -> Result<str, DbError> {
 
 pub fn main() {
     let version = sqlite_version()
-    print("sqlite {version}")
+    println("sqlite {version}")
     let total = run_query() ?? -1
-    print("total score = {total}")
+    println("total score = {total}")
     let best = best_player() ?? "?"
-    print("best player = {best}")
+    println("best player = {best}")
 }
 
 test "sqlite reports its version through a C string view" {

@@ -34,7 +34,7 @@ async fn cancel_worker(ready: str, log: str) -> Result<str, str> {
 }
 
 pub fn main() {
-    print(cancel_worker("@READY@", "@LOG@") ?? "error")
+    println(cancel_worker("@READY@", "@LOG@") ?? "error")
 }
 
 test "cancellation only resumes the registered LIFO cleanups" {

@@ -43,9 +43,9 @@ test "methods on locals named task and py" {
 }
 
 pub fn main() {
-    print(formatting())
-    print(searching())
-    print(reversing())
-    print(task_named())
-    print(py_named())
+    println(formatting())
+    println(searching())
+    println(reversing())
+    println(task_named())
+    println(py_named())
 }

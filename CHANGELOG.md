@@ -7,6 +7,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/) and the Release 
 
 ### Added
 
+- **Strings and output (Week 76).** Add triple-quoted multiline literals, `str + str` concatenation, and `println(value)` for output followed by LF.
 - **Binary transfers (Week 75).** Read and write `[u8]` files on native and WASI targets. Send binary bodies and custom headers with native HTTP. Parse URLs and look up MIME types on native and WASI targets.
 - **Subprocess execution (Week 74).** `std.process.run` passes arguments and optional input bytes to a native child, captures both output streams with limits, and waits for cleanup after timeout or cancellation.
 - **Script input (Week 73).** Preserve first-line shebangs and read UTF-8 from native or WASI standard input with `std.io.read_line()`.
@@ -16,6 +17,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/) and the Release 
 
 ### Changed
 
+- `print(value)` now writes just the formatted value. Replace existing calls that expect a trailing newline with `println(value)`.
 - `std.http.body(request)` now returns `Result<str, str>`. Use `?` or `match` for UTF-8 text and `std.http.body_bytes(request)` for the original bytes.
 
 ### Fixed

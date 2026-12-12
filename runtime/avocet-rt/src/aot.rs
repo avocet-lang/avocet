@@ -97,35 +97,43 @@ pub extern "C" fn avocet_aot_has_trap() -> i64 {
     0
 }
 
-/// Prints a Perceus heap string (`*const u8`) followed by a newline to stdout.
+fn write_stdout(value: impl std::fmt::Display, newline: i64) {
+    if newline != 0 {
+        println!("{value}");
+    } else {
+        print!("{value}");
+        // Native executables enter through a C main, so Rust's stdout cleanup
+        // does not run when the program exits.
+        std::io::Write::flush(&mut std::io::stdout()).expect("failed to flush stdout");
+    }
+}
+
+/// Writes a Perceus heap string to stdout, appending LF when requested.
 ///
 /// # Safety
 /// `s` must be null or a valid Avocet string pointer returned by [`avocet_str_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_aot_print_str(s: *const u8) {
+pub unsafe extern "C" fn avocet_aot_print_str(s: *const u8, newline: i64) {
     let bytes = unsafe { avocet_str_bytes(s) };
-    match std::str::from_utf8(bytes) {
-        Ok(text) => println!("{text}"),
-        Err(_) => println!("{}", String::from_utf8_lossy(bytes)),
-    }
+    write_stdout(String::from_utf8_lossy(bytes), newline);
 }
 
-/// Prints a signed 64-bit integer followed by a newline to stdout.
+/// Writes a signed 64-bit integer to stdout, appending LF when requested.
 #[unsafe(no_mangle)]
-pub extern "C" fn avocet_aot_print_i64(val: i64) {
-    println!("{val}");
+pub extern "C" fn avocet_aot_print_i64(val: i64, newline: i64) {
+    write_stdout(val, newline);
 }
 
-/// Prints a 64-bit floating-point number followed by a newline to stdout.
+/// Writes a floating-point number to stdout, appending LF when requested.
 #[unsafe(no_mangle)]
-pub extern "C" fn avocet_aot_print_f64(val: f64) {
-    println!("{val}");
+pub extern "C" fn avocet_aot_print_f64(val: f64, newline: i64) {
+    write_stdout(val, newline);
 }
 
-/// Prints a boolean (`0` = false, non-zero = true) followed by a newline to stdout.
+/// Writes a boolean to stdout, appending LF when requested.
 #[unsafe(no_mangle)]
-pub extern "C" fn avocet_aot_print_bool(val: i64) {
-    println!("{}", val != 0);
+pub extern "C" fn avocet_aot_print_bool(val: i64, newline: i64) {
+    write_stdout(val != 0, newline);
 }
 
 /// Initializes the HAL with the four read-only sections of an Avocet fat binary.

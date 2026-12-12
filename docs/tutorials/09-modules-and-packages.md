@@ -49,7 +49,7 @@ fn cart_total() -> i64 {
 
 pub fn main() {
     let total = cart_total()
-    print("total={total}")
+    println("total={total}")
 }
 
 test "checkout uses the library" {

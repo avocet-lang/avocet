@@ -31,7 +31,7 @@ fn audit(rounds: i64, first: i64) -> i64 {
 }
 
 pub fn main() {
-    print(audit(1000000, 0))
+    println(audit(1000000, 0))
 }
 
 test "contracted functions release heap values on the native path" {

@@ -6,6 +6,6 @@ pub fn double_sample() -> i64 {
     return apply(21, |number| number * 2)
 }
 
-pub fn main() { print(double_sample()) }
+pub fn main() { println(double_sample()) }
 
 test "call an immutable function value" { assert double_sample() == 42 }

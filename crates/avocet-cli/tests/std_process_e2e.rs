@@ -21,7 +21,7 @@ pub fn main() -> i32 {
     }
     let mut i = 1
     while i < argv.len() {
-        print("[{argv[i]}]")
+        println("[{argv[i]}]")
         i += 1
     }
     io.eprint("처리 ")

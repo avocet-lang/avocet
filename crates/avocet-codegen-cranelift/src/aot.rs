@@ -153,7 +153,7 @@ pub(crate) fn compile_to_object(
 
     let mut module = ObjectModule::new(obj_builder);
     let ptr_ty = module.target_config().pointer_type();
-    let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some())?;
+    let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some(), false)?;
 
     let const_values = eval_consts(&mir)?;
 
@@ -474,7 +474,7 @@ pub(crate) fn compile_module_object(
 
     let mut module = ObjectModule::new(obj_builder);
     let ptr_ty = module.target_config().pointer_type();
-    let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some())?;
+    let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some(), false)?;
     let const_values = crate::jit::jit_project::project_consts(own, &view)?;
     let string_data_ids = emit_rodata_strings(&mut module, &mir, &project_structs, &const_values)?;
 
@@ -786,7 +786,7 @@ pub(crate) fn compile_single_unit_object(
 
     let mut module = ObjectModule::new(obj_builder);
     let ptr_ty = module.target_config().pointer_type();
-    let rt_funcs = declare_runtime_funcs(&mut module, true, false)?;
+    let rt_funcs = declare_runtime_funcs(&mut module, true, false, false)?;
     let const_values = eval_consts(&mir)?;
 
     // Collect strings ONLY for the single target function/method + consts/struct defaults.

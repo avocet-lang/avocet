@@ -26,5 +26,5 @@ pub fn main() {
         total += dot_f64(a, b)
         iter += 1
     }
-    print(i64(total / 1000000.0))
+    println(i64(total / 1000000.0))
 }

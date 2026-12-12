@@ -1577,6 +1577,16 @@ impl<'a> FnLowerer<'a> {
         rty: MlirType,
         ops: &mut Vec<MlirOp>,
     ) -> (MlirValue, MlirType) {
+        if op == BinaryOp::Add && lty == MlirType::AvocetStr && rty == MlirType::AvocetStr {
+            let res = self.fresh_val();
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.str_concat".into(),
+                result: Some((res.clone(), MlirType::AvocetStr)),
+                operands: vec![(lv, lty), (rv, rty)],
+                attrs: vec![],
+            });
+            return (res, MlirType::AvocetStr);
+        }
         let is_float = matches!(lty, MlirType::F32 | MlirType::F64)
             || matches!(rty, MlirType::F32 | MlirType::F64);
         match op {

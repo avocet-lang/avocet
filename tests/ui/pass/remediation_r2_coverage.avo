@@ -159,7 +159,7 @@ fn nested_str() -> str {
 }
 
 pub fn main() {
-    print("{reuse_keep()}-{reuse_cut()}-{reuse_shared()}-{default_record()}-{grid()}-{str_grid()}-{tuples()}-{enums()}-{shadowed_bindings()}-{nested_str()}")
+    println("{reuse_keep()}-{reuse_cut()}-{reuse_shared()}-{default_record()}-{grid()}-{str_grid()}-{tuples()}-{enums()}-{shadowed_bindings()}-{nested_str()}")
 }
 
 test "native coverage keeps every binding independent" {

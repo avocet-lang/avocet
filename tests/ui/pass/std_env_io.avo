@@ -31,7 +31,7 @@ test "stderr writes return normally" {
 
 pub fn main() -> i32 {
     let argv = env.args()
-    print(argv.len())
+    println(argv.len())
     io.eprintln("done")
     return 0
 }

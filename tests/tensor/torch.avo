@@ -27,7 +27,7 @@ test "CPU PyTorch can consume a list and share a tensor on a CUDA host" {
             assert valid
         }
         Err(error) => {
-            print(error.message())
+            println(error.message())
             assert false
         }
     }

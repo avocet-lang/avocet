@@ -109,7 +109,11 @@ PatternList    = Pattern { "," Pattern } ;
 Path           = IDENT { "." IDENT } ;
 IDENT          = ( LETTER | "_" ) { LETTER | DIGIT | "_" } ;
 LITERAL        = INT_LIT | FLOAT_LIT | STRING_LIT | "true" | "false" | "none" ;
+STRING_LIT     = SINGLE_LINE_STRING | MULTILINE_STRING ;
+MULTILINE_STRING = '"""' { MultilineStringItem } '"""' ;
 ```
+
+`MultilineStringItem`은 리터럴 문자, 기존 문자열 이스케이프, 보간을 포함한다. 보간 바깥의 첫 이스케이프되지 않은 삼중 큰따옴표가 리터럴을 닫는다. 구분자 사이의 들여쓰기와 LF·CRLF는 값에 포함한다. [문자열과 표준 출력](avocet-spec.ko.md#문자열과-표준-출력)
 
 ### 첫 줄 shebang
 
@@ -282,10 +286,10 @@ pub fn load_config(path: str) -> Result<AppConfig, ConfigError> {
 
 fn startup() {
     match load_config("config.json") {
-        Ok(cfg)                        => print("서버 시작: {cfg.host}:{cfg.port}")
-        Err(ConfigError.NotFound(p))   => print("설정 파일 없음: {p}")
-        Err(ConfigError.ParseFailed(m)) => print("JSON 파싱 오류: {m}")
-        Err(ConfigError.InvalidPort(n)) => print("잘못된 포트 번호: {n}")
+        Ok(cfg)                        => println("서버 시작: {cfg.host}:{cfg.port}")
+        Err(ConfigError.NotFound(p))   => println("설정 파일 없음: {p}")
+        Err(ConfigError.ParseFailed(m)) => println("JSON 파싱 오류: {m}")
+        Err(ConfigError.InvalidPort(n)) => println("잘못된 포트 번호: {n}")
     }
 }
 ```

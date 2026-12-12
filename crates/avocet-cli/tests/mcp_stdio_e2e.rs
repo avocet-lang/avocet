@@ -102,7 +102,7 @@ fn avocet_mcp_cli_stdio_end_to_end_self_healing_loop() {
             "arguments": {
                 "files": [{
                     "path": "src/bank.avo",
-                    "content": "#!/example/avocet-script\npub fn withdraw(balance: mut i64, amount: i64) -> i64\n  requires amount > 0\n  requires balance >= amount\n  ensures balance == old(balance) - amount\n{\n  balance -= amount\n  return balance\n}\ntest \"ok\" {\n  let b = 1000\n  assert withdraw(b, 400) == 600\n  assert b == 600\n  let stdin_is_unavailable = match std.io.read_line() {\n    Ok(_) => false\n    Err(error) => error.message.starts_with(\"Unsupported: stdin:\")\n  }\n  assert stdin_is_unavailable\n}\n"
+                    "content": "#!/example/avocet-script\npub fn withdraw(balance: mut i64, amount: i64) -> i64\n  requires amount > 0\n  requires balance >= amount\n  ensures balance == old(balance) - amount\n{\n  balance -= amount\n  return balance\n}\ntest \"ok\" {\n  let b = 1000\n  assert withdraw(b, 400) == 600\n  assert b == 600\n  print(\"test stdout\")\n  let stdin_is_unavailable = match std.io.read_line() {\n    Ok(_) => false\n    Err(error) => error.message.starts_with(\"Unsupported: stdin:\")\n  }\n  assert stdin_is_unavailable\n}\n"
                 }],
                 "include_patches": true
             }

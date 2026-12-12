@@ -1,7 +1,7 @@
 pub fn sum_items(items: [i64], weights: {str: i64}) -> i64 {
     let mut total = 0
     defer {
-        print("sum_items finished")
+        println("sum_items finished")
     }
 
     for item in items {

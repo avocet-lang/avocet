@@ -1632,9 +1632,32 @@ impl LlvmIrEmitter {
                     operands,
                     attrs,
                 } => match op_name.as_str() {
-                    "avocet.call_builtin" if builtin_name(attrs) == Some("print") => {
+                    "avocet.str_concat" => {
+                        if let (Some((res, _)), [(left, _), (right, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            self.decls
+                                .insert("declare ptr @avocet_str_concat(ptr, ptr)".into());
+                            let left = self.resolve_val(left, remap);
+                            let right = self.resolve_val(right, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_str_concat(ptr {left}, ptr {right})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.call_builtin"
+                        if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
+                    {
                         if let [(operand, ty)] = operands.as_slice() {
-                            self.emit_print(out, operand, ty, remap);
+                            self.emit_print(
+                                out,
+                                operand,
+                                ty,
+                                builtin_name(attrs) == Some("$println"),
+                                remap,
+                            );
                         }
                         if let Some((res, ty)) = result {
                             let ty = mlir_ty_to_llvm_ir(ty);
@@ -1893,6 +1916,7 @@ impl LlvmIrEmitter {
         out: &mut String,
         operand: &MlirValue,
         ty: &MlirType,
+        newline: bool,
         remap: &HashMap<String, String>,
     ) {
         let mut value = self.resolve_val(operand, remap);
@@ -1915,8 +1939,12 @@ impl LlvmIrEmitter {
             _ => return,
         };
         self.decls
-            .insert(format!("declare void @avocet_aot_print_{kind}({abi})"));
-        let _ = writeln!(out, "  call void @avocet_aot_print_{kind}({abi} {value})");
+            .insert(format!("declare void @avocet_aot_print_{kind}({abi}, i64)"));
+        let newline = i64::from(newline);
+        let _ = writeln!(
+            out,
+            "  call void @avocet_aot_print_{kind}({abi} {value}, i64 {newline})"
+        );
     }
 
     fn emit_terminator(

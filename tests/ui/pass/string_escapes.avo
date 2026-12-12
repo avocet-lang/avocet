@@ -41,5 +41,5 @@ test "escapes inside interpolated strings" {
 }
 
 pub fn main() {
-    print("a\x00b\tc\\d\"e\u{AC00}f")
+    println("a\x00b\tc\\d\"e\u{AC00}f")
 }

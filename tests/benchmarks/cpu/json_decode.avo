@@ -17,11 +17,11 @@ pub fn main() {
     while i < iterations {
         match json.decode<Event>(text) {
             Ok(event) => { checksum += event.id + event.scores[7] }
-            Err(error) => { print(error.msg) }
+            Err(error) => { println(error.msg) }
         }
         i += 1
     }
     let elapsed = started.elapsed()
     assert checksum == 9_700_000
-    print("decoded={iterations} bytes={text.len * iterations} elapsed={elapsed} checksum={checksum}")
+    println("decoded={iterations} bytes={text.len * iterations} elapsed={elapsed} checksum={checksum}")
 }

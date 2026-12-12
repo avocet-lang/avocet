@@ -13,7 +13,7 @@ pub async fn combined_result() -> i64 {
 }
 
 pub fn main() {
-    print(combined_result())
+    println(combined_result())
 }
 
 test "a scope joins its two tasks" {

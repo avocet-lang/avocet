@@ -131,19 +131,19 @@ test "tuple elements change in place without aliasing" {
 
 fn main() {
     let a = Maybe.Just(5)
-    print("maybe {or_else(a, 0)} {or_else(half(10), 0.0)}")
+    println("maybe {or_else(a, 0)} {or_else(half(10), 0.0)}")
     let right = side(Either.Right("abc"))
-    print("either {side(Either.Left(41))} {right}")
-    print("u8 {add_u8(250, 5)}")
+    println("either {side(Either.Left(41))} {right}")
+    println("u8 {add_u8(250, 5)}")
     let (lo, hi) = min_max([4, -2, 9, 3])
-    print("range {lo} {hi}")
+    println("range {lo} {hi}")
     let (n, (word, ratio)) = (1, ("deep", 2.5))
-    print("nested {n} {word} {ratio * 2.0}")
-    print("keys {key_code(Some(Ev.Key(13)))} {key_code(none)}")
+    println("nested {n} {word} {ratio * 2.0}")
+    println("keys {key_code(Some(Ev.Key(13)))} {key_code(none)}")
     let mut t = (1, "one")
     let saved = t
     t.0 = 2
     let two = "two"
     t.1 = two
-    print("tuple {t.0} {t.1} {saved.0} {saved.1}")
+    println("tuple {t.0} {t.1} {saved.0} {saved.1}")
 }

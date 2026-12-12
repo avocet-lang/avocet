@@ -138,7 +138,7 @@ pub(crate) fn emit_wasm_module(
                 .any(|block| uses_builtin(&block.ops, is_builtin))
         })
     };
-    let has_stdout = uses(|name| name == "print");
+    let has_stdout = uses(|name| matches!(name, "$print" | "$println"));
     let has_system =
         uses(|name| wasm_system::operation(name).is_some() || name == "std.time.Instant.elapsed");
     let sys_index = has_system.then_some(u32::from(has_stdout));
@@ -1802,7 +1802,7 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
-                "avocet.str_interp" => {
+                "avocet.str_concat" | "avocet.str_interp" => {
                     if attrs.iter().any(|(key, value)| {
                         key == "has_format_spec" && matches!(value, MlirAttr::Bool(true))
                     }) {
@@ -1925,7 +1925,7 @@ impl<'a> WasmFnCompiler<'a> {
                             return;
                         }
                     }
-                    if callee == "print"
+                    if matches!(callee, "$print" | "$println")
                         && let [(value, ty)] = operands.as_slice()
                     {
                         let text = self.alloc_anon_local(WasmValType::I32);
@@ -1937,9 +1937,11 @@ impl<'a> WasmFnCompiler<'a> {
                         wasm_indexed(&mut self.code, 0x20, text);
                         self.emit_wasm_load(WasmValType::I32, 0);
                         self.call_runtime(FN_WRITE_STDOUT);
-                        wasm_i32(&mut self.code, NEWLINE);
-                        wasm_i32(&mut self.code, 1);
-                        self.call_runtime(FN_WRITE_STDOUT);
+                        if callee == "$println" {
+                            wasm_i32(&mut self.code, NEWLINE);
+                            wasm_i32(&mut self.code, 1);
+                            self.call_runtime(FN_WRITE_STDOUT);
+                        }
                         if let Some((res, ty)) = result {
                             wasm_i32(&mut self.code, 0);
                             let ty = mlir_ty_to_wasm(ty);

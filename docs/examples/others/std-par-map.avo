@@ -3,8 +3,8 @@ pub fn main() {
     let ys: [f32] = [3.0, 4.0]
 
     let p = std.par.zip_map(xs, ys, |x, y| x * y)
-    print("{p[0]}, {p[1]}")
+    println("{p[0]}, {p[1]}")
 
     let z: f32 = 0.0
-    print("{p.fold(z, |a, b| a + b)}")
+    println("{p.fold(z, |a, b| a + b)}")
 }

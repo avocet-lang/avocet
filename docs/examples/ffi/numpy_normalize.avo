@@ -55,13 +55,13 @@ fn first(xs: Result<[f32], PyError>) -> f32 {
 pub fn main() {
     match normalize_with_python([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]) {
         Ok(z) => {
-            print("python {py.version()}")
-            print(z.len)
+            println("python {py.version()}")
+            println(z.len)
             for x in z {
-                print(x)
+                println(x)
             }
         }
-        Err(e) => print("python error: {e.type_name()}: {e.message()}")
+        Err(e) => println("python error: {e.type_name()}: {e.message()}")
     }
 }
 

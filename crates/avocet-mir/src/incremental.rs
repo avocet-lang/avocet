@@ -327,7 +327,9 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
                     fnv1a_bytes(h, &[u8::from(*is_mut_self)]);
                 }
                 MirCallee::BuiltinCast(ty) => fnv1a_str(h, &ty.to_string()),
-                MirCallee::BuiltinPrint => fnv1a_bytes(h, b"PRT"),
+                MirCallee::BuiltinPrint { newline } => {
+                    fnv1a_bytes(h, if *newline { b"PRTLN" } else { b"PRT" })
+                }
                 MirCallee::BuiltinOk => fnv1a_bytes(h, b"OK"),
                 MirCallee::BuiltinErr => fnv1a_bytes(h, b"ERR"),
                 MirCallee::BuiltinSome => fnv1a_bytes(h, b"SOM"),

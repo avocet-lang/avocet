@@ -390,7 +390,7 @@ pub fn can_write(destination: str) -> bool {
 
 pub fn main() {
     assert run_cases()
-    print("WASI fs and time passed")
+    println("WASI fs and time passed")
 }
 "#,
     );
@@ -437,4 +437,58 @@ fn cli_emit_mlir_wit_and_wasm_flags_work_cleanly() {
     assert!(ll_txt.contains("target triple = \"wasm32-wasip2\""));
     assert!(ll_txt.contains("@cabi_realloc"));
     assert!(!ll_txt.contains("atomicrmw"));
+}
+
+#[test]
+fn multiline_concatenation_and_stdout_agree_across_targets() {
+    let dir = temp_file("week76_text", "");
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("week76-text.avo");
+    let original = fs::read_to_string(workspace_root().join("tests/wasm/week76-text.avo")).unwrap();
+    // Mix LF with a physical CRLF inside the literal without relying on checkout settings.
+    fs::write(
+        &source,
+        original.replace("    {\"\"\"inner", "\r\n    {\"\"\"inner"),
+    )
+    .unwrap();
+    let expected =
+        "start42true\n\n    \"Avocet\" 한\n\r\n    inner \": text\n\n  end\nline\n\n\ntail";
+
+    let test = Command::new(avocet_bin())
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(test.status.success(), "{test:?}");
+    let jit = std::str::from_utf8(&test.stdout).unwrap();
+    assert!(jit.contains(expected), "{jit:?}");
+
+    let machine = Command::new(avocet_bin())
+        .args(["test", "--error-format=ai-json"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(machine.status.success(), "{machine:?}");
+    let report: serde_json::Value = serde_json::from_slice(&machine.stdout).unwrap();
+    assert_eq!(report["status"], "ok");
+
+    for release in [false, true] {
+        let mut run = Command::new(avocet_bin());
+        run.env("AVOCET_STRICT_ALLOC_AUDIT", "1").arg("run");
+        if release {
+            run.arg("--release");
+        }
+        let output = run.arg(&source).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+
+    let wasm = dir.join("week76-text.wasm");
+    build_component(&source, &wasm);
+    if let Some(python) = python_with_wasmtime() {
+        let output = run_component(python, "command", &wasm.with_extension("component.wasm"));
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

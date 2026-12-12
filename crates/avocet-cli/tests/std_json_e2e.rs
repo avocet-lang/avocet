@@ -50,8 +50,8 @@ struct Envelope { reading: reading.Reading }
 pub fn main() {
     let decoded = json.decode<Envelope>("{{\"reading\":{{\"level\":0}}}}")
     match decoded {
-        Ok(_) => print("invalid value escaped")
-        Err(error) => print(error.msg)
+        Ok(_) => println("invalid value escaped")
+        Err(error) => println(error.msg)
     }
 }
 "#,

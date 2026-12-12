@@ -33,5 +33,5 @@ pub fn main() {
         total += sum_all(c)
         iter += 1
     }
-    print(i64(total / 1000000.0))
+    println(i64(total / 1000000.0))
 }

@@ -146,13 +146,21 @@ while cond { ... }
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 `AlreadyExists: `로 실패하며 대상을 건드리지 않습니다(한 번의 원자적 단계이며, Windows 밖에서 `rename_new`는 파일만 옮깁니다) |
 | `std.path` | 디스크를 읽지 않는 문자열 연산이며 모든 OS에서 `/`를 씁니다: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]`(프로그램 경로와 각 인자를 UTF-8로 담으며, JIT `test`에서는 `[소스 파일]`), `var(name) -> str?` |
-| `std.io` | `eprint(text)`, `eprintln(text)`: 버퍼 없이 표준 오류에 씁니다. `print`는 표준 출력에 씁니다. `read_line() -> Result<str?, std.io.IoError>`는 표준 입력을 읽습니다 |
+| `std.io` | `eprint(text)`, `eprintln(text)`: 버퍼 없이 표준 오류에 씁니다. `print(value)`와 `println(value)`는 표준 출력에 씁니다. `println`은 LF를 덧붙입니다. `read_line() -> Result<str?, std.io.IoError>`는 표준 입력을 읽습니다 |
 | `std.process` | `exit(code)`: 표준 출력을 비우고 종료 코드 `code`로 프로세스를 끝내며, 남은 `defer` 본문은 실행하지 않습니다. 본문은 `return` 대신 이 호출로 끝나도 됩니다. `avocet test`에서는 실행 전체가 끝납니다. `run`은 자식 프로세스를 실행하고 출력을 수집합니다 |
 | `std.time` | `now() -> Instant`, `unix_ms()`, `sleep(d)`, `sec`/`ms`/`us`/`ns(n)`, `secs_f64(x) -> Duration`. `Duration`: `+`, `-`, `==`, `<`, `as_nanos`/`as_micros`/`as_millis`/`as_secs`, `as_secs_f64`, `mul`, `div`, `abs`, `"{d}"` → `1.5s`. `Instant`: `elapsed`, `since(earlier)`, `plus(d)`, `<` |
 
 문자열 보간의 서식 지정자는 `{value:[[fill]align][+][0][width][.precision][type]}`입니다. 정렬은 `<` `>` `^`, 타입은 정수용 `x` `X` `b` `o`와 부동소수점용 `e`(지수 표기)입니다. `str`과 `bool`에는 채움 문자·정렬·너비만 쓸 수 있습니다. 잘못된 지정자는 `E4016`입니다.
 
 모듈 함수는 `std.fs.read_text(p)`로 부르거나 `use std.fs` 뒤에 `fs.read_text(p)`로 부른다. `std.fs`, `std.path`, `std.time`은 네이티브 타깃과 `wasm32-wasip2` 컴포넌트에서 실행된다. 게스트의 파일 접근에는 호스트가 미리 열어 준 디렉터리가 필요하다. 게스트의 `fs.temp_dir()`는 `/tmp`를 반환하므로 임시 파일을 쓰려면 호스트가 `/tmp`를 열어 주어야 한다. `std.io.read_line`도 `wasm32-wasip2`에서 실행된다. `std.env`, `std.process`, `std.io`의 표준 오류 출력은 네이티브 타깃에서 지원한다.
+
+### 문자열과 표준 출력
+
+삼중 큰따옴표(`"""`)로 멀티라인 `str`을 작성한다. 여는 구분자 바로 뒤와 닫는 구분자 바로 앞의 줄바꿈을 포함해 구분자 사이의 공백, 들여쓰기, LF, CRLF를 모두 보존한다. 보간 바깥에서 이스케이프되지 않은 첫 삼중 따옴표가 리터럴을 닫는다. 이스케이프와 보간은 일반 문자열과 같은 규칙을 따른다. `avocet fmt`는 멀티라인 리터럴의 철자를 보존한다.
+
+`left + right`는 두 `str` 값을 순서대로 연결해 UTF-8 문자열을 만든다. 한쪽 피연산자가 문자열이면 다른 쪽도 문자열이어야 한다.
+
+`print(value)`는 서식화한 값을 표준 출력에 쓴다. `println(value)`는 같은 값을 쓰고 LF 하나를 덧붙인다. 빈 값이거나 값이 이미 줄바꿈으로 끝나도 LF를 덧붙인다. 네이티브에서는 문자열, 숫자, 불리언을 출력할 수 있다. 사람이 읽는 형식의 `avocet test`에는 테스트 출력이 표시된다. AI-JSON과 에디터 및 MCP 테스트 연동의 출력은 결과 보고에 사용한다.
 
 ### 바이너리 파일, URL, MIME 타입
 
@@ -182,12 +190,12 @@ while cond { ... }
 
 구조체 필드는 선언 순서대로 인코딩하고 맵 키는 바이트 순서대로 정렬한다. 역직렬화할 때는 기본값이 선언된 필드도 입력에 포함되어야 한다. 알 수 없는 필드, 중복 필드나 맵 키, 잘못된 JSON, 범위를 벗어난 숫자는 `Err(JsonError)`를 반환한다. `JsonError`의 `msg: str`, `line: i64`, `column: i64`는 파서의 메시지와 위치를 담는다. 유한하지 않은 부동소수점은 `null`로 인코딩한다. 디코딩으로 생성한 구조체에는 생성 불변식을 적용하며, 위반 시 기존 계약 오류 `E3014`를 발생시킨다.
 
-코어 WebAssembly의 `print`는 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. `print`는 문자열, 부호 있는 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀을 확장 가능한 선형 메모리에 저장한다. 일반 힙 회수, 부동소수점 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
+코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, 부호 있는 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀을 확장 가능한 선형 메모리에 저장한다. 일반 힙 회수, 부동소수점 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
 
 ```avocet
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)
 let line = names.join(", ")
-print("{line} | {total:>6} | {ratio:.2} | {code:04x}")
+println("{line} | {total:>6} | {ratio:.2} | {code:04x}")
 
 let mut graph = Pool.new<Vertex>()
 let a = graph.insert(Vertex { edges: [] })
@@ -298,7 +306,7 @@ pub async fn fetch_pair(url_a: str, url_b: str) -> Result<(str, str), str> {
 
 - **GPU 커널 안전 규칙 (`E5010: dynamic_rc_in_kernel`):** `std.par.*` 클로저 내부에서는 동적 힙 할당·RC 연산·문자열 생성을 금지하고 순수 스칼라 연산만 허용한다.
   - **허용:** 수치 리스트 원소, 캡처된 스칼라, 스칼라 연산, 같은 규칙을 지키는 함수 호출.
-  - **거부:** 문자열, 리스트·맵·구조체·튜플·클로저·`Some`·`Ok` 생성, 힙 값 캡처, `print`, C·Python 호출, 클로저 호출, 중첩 `std.par`.
+  - **거부:** 문자열, 리스트·맵·구조체·튜플·클로저·`Some`·`Ok` 생성, 힙 값 캡처, `print`·`println`, C·Python 호출, 클로저 호출, 중첩 `std.par`.
   - **힙 값 캡처 해결:** 스칼라를 호스트에서 먼저 읽는다(`let g_scale = g.scale`). `E5010` 패치가 이를 자동으로 적용한다.
 - **GPU 아웃라이닝:** `avocet emit-mlir --gpu`는 원소별 커널을 `gpu.module`로 분리하고 다음 코드를 생성한다.
   - NVIDIA PTX (`--emit-ptx`, `--emit-nvvm`)

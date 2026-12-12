@@ -2804,13 +2804,10 @@ impl<'a> Parser<'a> {
             };
         }
 
-        let inner_start = if raw.starts_with('"') {
-            span.start + 1
-        } else {
-            span.start
-        };
-        let inner_end = if raw.len() >= 2 && raw.ends_with('"') {
-            span.end - 1
+        let quote = avocet_lexer::string_delimiter(raw);
+        let inner_start = span.start + quote.len();
+        let inner_end = if raw.len() >= 2 * quote.len() && raw.ends_with(quote) {
+            span.end - quote.len()
         } else {
             span.end
         };
@@ -2853,33 +2850,8 @@ impl<'a> Parser<'a> {
                         continue;
                     }
                     let open_abs = inner_start + i;
-                    // Find matching closing `}`
-                    let mut j = i + 1;
-                    let mut brace_depth = 1usize;
-                    let mut in_nested_str = false;
-                    while j < inner.len() && brace_depth > 0 {
-                        let c = inner[j..].chars().next().unwrap();
-                        if in_nested_str {
-                            if c == '\\' {
-                                j += 1;
-                                if let Some(next_c) = inner[j..].chars().next() {
-                                    j += next_c.len_utf8();
-                                }
-                                continue;
-                            }
-                            if c == '"' {
-                                in_nested_str = false;
-                            }
-                        } else {
-                            match c {
-                                '"' => in_nested_str = true,
-                                '{' => brace_depth += 1,
-                                '}' => brace_depth -= 1,
-                                _ => {}
-                            }
-                        }
-                        j += c.len_utf8();
-                    }
+                    let close = avocet_lexer::interpolation_end(&inner[i + 1..]);
+                    let j = close.map_or(inner.len(), |offset| i + offset + 2);
 
                     // `"{xs.join(\",\")}"`: an escaped quote is not a nested string literal.
                     if let Some(rel) = inner[i + 1..j.min(inner.len())].find("\\\"")
@@ -2895,7 +2867,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
 
-                    if brace_depth > 0 {
+                    if close.is_none() {
                         let err_span = ByteSpan::new(open_abs, inner_end);
                         self.emit_error(
                             ErrorCode::E1030,
@@ -2913,8 +2885,11 @@ impl<'a> Parser<'a> {
                     let segment = &content[expr_abs_start..expr_abs_end];
 
                     // Split optional top-level `:format_spec`
-                    let (expr_end_abs, format_spec) = match find_top_level_colon(segment) {
-                        Some(colon_rel) => {
+                    let mut sub_lex =
+                        avocet_lexer::lex_range(self.source, expr_abs_start, expr_abs_end);
+                    let (expr_end_abs, format_spec) = match find_top_level_colon(&sub_lex.tokens) {
+                        Some(colon_abs) => {
+                            let colon_rel = colon_abs - expr_abs_start;
                             let spec = segment[colon_rel + 1..].trim().to_string();
                             if spec.is_empty() {
                                 self.emit_error(
@@ -2924,7 +2899,9 @@ impl<'a> Parser<'a> {
                                     "expected format specifier such as '.2'",
                                 );
                             }
-                            (expr_abs_start + colon_rel, Some(spec))
+                            sub_lex =
+                                avocet_lexer::lex_range(self.source, expr_abs_start, colon_abs);
+                            (colon_abs, Some(spec))
                         }
                         None => (expr_abs_end, None),
                     };
@@ -2941,8 +2918,6 @@ impl<'a> Parser<'a> {
                         if !lit_buf.is_empty() {
                             parts.push(StringPart::Literal(std::mem::take(&mut lit_buf)));
                         }
-                        let sub_lex =
-                            avocet_lexer::lex_range(self.source, expr_abs_start, expr_end_abs);
                         let mut sub_parser =
                             Parser::new(self.source, sub_lex.tokens, sub_lex.diagnostics);
                         let expr = sub_parser.parse_expr();
@@ -3026,29 +3001,15 @@ fn expr_to_path(expr: &Expr) -> Option<Path> {
     Some(Path { segments, span })
 }
 
-fn find_top_level_colon(segment: &str) -> Option<usize> {
-    let mut paren = 0usize;
-    let mut bracket = 0usize;
-    let mut in_str = false;
-    let mut prev_escape = false;
-    for (idx, ch) in segment.char_indices() {
-        if in_str {
-            if prev_escape {
-                prev_escape = false;
-            } else if ch == '\\' {
-                prev_escape = true;
-            } else if ch == '"' {
-                in_str = false;
+fn find_top_level_colon(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    for token in tokens {
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
             }
-            continue;
-        }
-        match ch {
-            '"' => in_str = true,
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '[' => bracket += 1,
-            ']' => bracket = bracket.saturating_sub(1),
-            ':' if paren == 0 && bracket == 0 => return Some(idx),
+            TokenKind::Colon if depth == 0 => return Some(token.span.start),
             _ => {}
         }
     }

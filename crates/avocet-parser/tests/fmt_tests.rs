@@ -194,3 +194,22 @@ fn fmt_refuses_to_mangle_broken_syntax_files() {
         );
     }
 }
+
+#[test]
+fn fmt_keeps_multiline_string_bytes_and_interpolation() {
+    for ending in ["\n", "\r\n"] {
+        let literal = format!("\"\"\"{ending}  left \"quote\" {{name}}{ending}{ending}\"\"\"");
+        let source = SourceFile::new(
+            "multiline.avo",
+            format!("pub   fn example(name:str)->str {{ return ({literal}) }}\n"),
+        );
+        let formatted = format_source(&source).unwrap();
+        assert!(formatted.contains(&literal), "{formatted:?}");
+        let formatted_source = SourceFile::new("multiline.avo", formatted.clone());
+        assert_eq!(format_source(&formatted_source).unwrap(), formatted);
+        assert_eq!(
+            format_program(&parse(&source).program),
+            format_program(&parse(&formatted_source).program),
+        );
+    }
+}

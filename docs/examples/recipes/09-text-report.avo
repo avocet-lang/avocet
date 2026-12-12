@@ -18,7 +18,7 @@ pub fn parse_scores(raw: str) -> [Score] {
         let parts = field.trim().split(":")
         match parts[1].parse_int() {
             Some(p) => scores.push(Score { name: parts[0], points: p })
-            none => print("skip {parts[0]}")
+            none => println("skip {parts[0]}")
         }
     }
     return scores
@@ -29,23 +29,23 @@ pub fn main() {
     // `sort_by` is stable: carol stays ahead of bob.
     let ranked = scores.sort_by(|a, b| a.points > b.points)
     for s in ranked {
-        print("{s.name:<6}|{s.points:>4}|{s.points:04x}")
+        println("{s.name:<6}|{s.points:>4}|{s.points:04x}")
     }
     let names = ranked.map(|s| s.name.to_upper())
-    print(names.join(" "))
-    print("total={scores.fold(0, |acc, s| acc + s.points)} max={ranked.map(|s| s.points).max() ?? 0}")
+    println(names.join(" "))
+    println("total={scores.fold(0, |acc, s| acc + s.points)} max={ranked.map(|s| s.points).max() ?? 0}")
     let words = "the quick brown fox".split(" ").sorted()
     let csv = words.join(",")
-    print("{csv} {3.14159.to_fixed(3)} {(-2.5).abs()}")
+    println("{csv} {3.14159.to_fixed(3)} {(-2.5).abs()}")
 
     let mut pool = Pool.new<Node>()
     let a = pool.insert(Node { value: 1, next: none })
     let b = pool.insert(Node { value: 2, next: Some(a) })
     pool.remove(a)
     let c = pool.insert(Node { value: 3, next: none })
-    print("len={pool.len()} stale={pool.contains(a)} reused={c.index == a.index} gen={c.generation}")
+    println("len={pool.len()} stale={pool.contains(a)} reused={c.index == a.index} gen={c.generation}")
     let nb = pool.get(b) ?? Node { value: 0, next: none }
-    print("dangling={pool.get(nb.next ?? a) == none}")
+    println("dangling={pool.get(nb.next ?? a) == none}")
 }
 
 test "parse and rank" {

@@ -468,7 +468,9 @@ impl<'a> MirBuilder<'a> {
                 )
             }
             HirCallee::BuiltinCast(t) => (MirCallee::BuiltinCast(t.clone()), None),
-            HirCallee::BuiltinPrint => (MirCallee::BuiltinPrint, None),
+            HirCallee::BuiltinPrint { newline } => {
+                (MirCallee::BuiltinPrint { newline: *newline }, None)
+            }
             HirCallee::BuiltinOk => (MirCallee::BuiltinOk, None),
             HirCallee::BuiltinErr => (MirCallee::BuiltinErr, None),
             HirCallee::BuiltinSome => (MirCallee::BuiltinSome, None),

@@ -14,7 +14,7 @@ fn build_and_release(count: i64) -> i64 {
 }
 
 pub fn main() {
-    print(build_and_release(1000000))
+    println(build_and_release(1000000))
 }
 
 test "a million recursive nodes are reclaimed without recursing on the native stack" {

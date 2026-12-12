@@ -36,7 +36,7 @@ test "PostgreSQL registration, binding and aborted transactions" {
     match postgres_checks(dsn) {
         Ok(_) => {}
         Err(error) => {
-            print(error)
+            println(error)
             assert false
         }
     }

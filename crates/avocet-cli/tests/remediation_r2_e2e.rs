@@ -291,7 +291,7 @@ fn make(celsius: i64) -> i64 {
 }
 
 pub fn main() {
-    print(make(0 - 300))
+    println(make(0 - 300))
 }
 
 test \"construction checks the invariant\" {
@@ -302,7 +302,7 @@ test \"construction checks the invariant\" {
         (
             "requires",
             source
-                .replace("print(audit(1000000, 0))", "print(audit(3, 0 - 2))")
+                .replace("println(audit(1000000, 0))", "println(audit(3, 0 - 2))")
                 .replace("audit(1000, 0) == 505500", "audit(3, 0 - 2) == 0"),
             "E3012",
         ),
@@ -498,7 +498,7 @@ fn contracted_fbip_leaf_preserves_preconditions_and_reuses_the_unique_argument()
     let source = fs::read_to_string(&input).unwrap();
     fs::write(
         &negative,
-        source.replace("print(bump_loop(1))", "print(bump_loop(0))"),
+        source.replace("println(bump_loop(1))", "println(bump_loop(0))"),
     )
     .unwrap();
     for (source, code, expected) in [(&input, 0, "1000007"), (&negative, 101, "")] {

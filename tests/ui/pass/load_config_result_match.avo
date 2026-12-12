@@ -39,9 +39,9 @@ pub fn load_config(path: str) -> Result<AppConfig, ConfigError> {
 
 pub fn startup() {
     match load_config("config.json") {
-        Ok(cfg)                         => print("Server start: {cfg.host}:{cfg.port}")
-        Err(ConfigError.NotFound(p))    => print("Config not found: {p}")
-        Err(ConfigError.ParseFailed(m)) => print("JSON parse failed: {m}")
-        Err(ConfigError.InvalidPort(n)) => print("Invalid port: {n}")
+        Ok(cfg)                         => println("Server start: {cfg.host}:{cfg.port}")
+        Err(ConfigError.NotFound(p))    => println("Config not found: {p}")
+        Err(ConfigError.ParseFailed(m)) => println("JSON parse failed: {m}")
+        Err(ConfigError.InvalidPort(n)) => println("Invalid port: {n}")
     }
 }

@@ -94,5 +94,5 @@ pub fn main() {
         grand_total += parse_stream(buf, n)
         pass += 1
     }
-    print(grand_total)
+    println(grand_total)
 }

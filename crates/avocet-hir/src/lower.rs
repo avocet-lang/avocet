@@ -3630,6 +3630,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     _ => Some(&l.ty),
                 };
                 let r = self.check_expr(right, rhs_hint);
+                if op == ast::BinaryOp::Add && l.ty == Ty::Str {
+                    self.expect_assignable(&Ty::Str, &r.ty, r.span, "string concatenation");
+                    return HirExpr {
+                        kind: HirExprKind::Binary {
+                            op,
+                            left: Box::new(l),
+                            right: Box::new(r),
+                        },
+                        ty: Ty::Str,
+                        span,
+                    };
+                }
                 // `Duration +/- Duration` is a `Duration` (signed nanoseconds).
                 if l.ty == std_sys::duration_ty()
                     && matches!(op, ast::BinaryOp::Add | ast::BinaryOp::Sub)
@@ -4838,15 +4850,45 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 };
             }
 
-            if id.name == "print"
-                && self.lookup_local("print").is_none()
-                && !self.lowerer.fn_map.contains_key("print")
+            if matches!(id.name.as_str(), "print" | "println")
+                && self.lookup_local(&id.name).is_none()
+                && !self.lowerer.fn_map.contains_key(&id.name)
             {
                 let lowered_args: Vec<HirExpr> =
                     args.iter().map(|a| self.check_expr(a, None)).collect();
+                if lowered_args.len() != 1 {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        format!(
+                            "'{}' expects 1 argument, found {}.",
+                            id.name,
+                            lowered_args.len()
+                        ),
+                        span,
+                        "expected 1 argument",
+                    );
+                } else {
+                    let arg = &lowered_args[0];
+                    if !arg.ty.is_numeric()
+                        && !matches!(arg.ty, Ty::Str | Ty::Bool)
+                        && !arg.ty.is_error()
+                    {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4001,
+                            format!(
+                                "'{}' expects a string, number or boolean, found '{}'.",
+                                id.name, arg.ty
+                            ),
+                            arg.span,
+                            "expected a printable value",
+                        );
+                    }
+                }
                 return HirExpr {
                     kind: HirExprKind::Call {
-                        callee: HirCallee::BuiltinPrint,
+                        callee: HirCallee::BuiltinPrint {
+                            newline: id.name == "println",
+                        },
                         args: lowered_args,
                     },
                     ty: Ty::Unit,

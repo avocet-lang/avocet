@@ -1110,7 +1110,11 @@ fn run_test_dispatch(
                 .map(|m| (m.module.name.clone(), &m.source, &m.mir))
                 .collect();
             let isolated = compiled.isolated.take();
-            match avocet_codegen_cranelift::run_project_tests(&jit_inputs, filter) {
+            match avocet_codegen_cranelift::run_project_tests_with_stdout(
+                &jit_inputs,
+                filter,
+                matches!(error_format, ErrorFormat::Human),
+            ) {
                 Ok(mut test_report) => {
                     let mut extra = Vec::new();
                     if let Some(isolated) = isolated {
@@ -1736,11 +1740,12 @@ fn run_test(path: &Path, filter: Option<&str>, error_format: ErrorFormat) -> Exi
         }
     }
 
-    match avocet_codegen_cranelift::run_tests_with_ffi(
+    match avocet_codegen_cranelift::run_tests_with_ffi_and_stdout(
         &source,
         &program,
         filter,
         &ffi_link_options(),
+        matches!(error_format, ErrorFormat::Human),
     ) {
         Ok(mut test_report) => {
             if let Some(isolated) = isolated {

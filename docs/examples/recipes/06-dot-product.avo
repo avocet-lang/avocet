@@ -12,7 +12,7 @@ pub fn dot_product(left: [f64], right: [f64]) -> f64
 
 pub fn main() {
     let total = dot_product([1.5, 2.0, 3.0], [2.0, 3.0, 4.0])
-    print("dot={total}")
+    println("dot={total}")
 }
 
 test "pairs each element with its counterpart" {
