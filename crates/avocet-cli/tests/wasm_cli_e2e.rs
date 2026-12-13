@@ -352,11 +352,26 @@ fn component_main_is_callable_without_io_imports() {
 fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
     let source = workspace_root().join("tests/wasm/week81-multiword-id.avo");
     let wasm = temp_file("week81_multiword_id", ".wasm");
-    let native = temp_file("week81_multiword_id", std::env::consts::EXE_SUFFIX);
+    let debug = temp_file("week81_multiword_id_debug", std::env::consts::EXE_SUFFIX);
+    let release = temp_file("week81_multiword_id_release", std::env::consts::EXE_SUFFIX);
+
+    let jit = Command::new(avocet_bin())
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .args(["test"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        jit.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&jit.stdout),
+        String::from_utf8_lossy(&jit.stderr)
+    );
+    assert!(String::from_utf8_lossy(&jit.stdout).contains("1 passed; 0 failed"));
 
     let native_build = Command::new(avocet_bin())
         .args(["build", "-o"])
-        .arg(&native)
+        .arg(&debug)
         .arg(&source)
         .output()
         .unwrap();
@@ -365,12 +380,23 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
         "{}",
         String::from_utf8_lossy(&native_build.stderr)
     );
-    let native_run = Command::new(&native).output().unwrap();
+    let debug_run = Command::new(&debug).output().unwrap();
+    assert!(debug_run.status.success());
+
+    let release_build = Command::new(avocet_bin())
+        .args(["build", "--release", "-o"])
+        .arg(&release)
+        .arg(&source)
+        .output()
+        .unwrap();
     assert!(
-        native_run.status.success(),
+        release_build.status.success(),
         "{}",
-        String::from_utf8_lossy(&native_run.stderr)
+        String::from_utf8_lossy(&release_build.stderr)
     );
+    let release_run = Command::new(&release).output().unwrap();
+    assert!(release_run.status.success());
+    assert_eq!(debug_run.stdout, release_run.stdout);
 
     let wasm_build = Command::new(avocet_bin())
         .args(["build", "--target=wasm32-wasip2", "-o"])
@@ -384,11 +410,15 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
         String::from_utf8_lossy(&wasm_build.stderr)
     );
 
-    if Command::new("wasmtime")
+    let wasmtime_available = Command::new("wasmtime")
         .arg("--version")
         .output()
-        .is_ok_and(|output| output.status.success())
-    {
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        wasmtime_available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required for the multiword ID backend gate"
+    );
+    if wasmtime_available {
         let cache = temp_file("week81_wasmtime_cache", "");
         fs::create_dir_all(&cache).unwrap();
         let component = wasm.with_file_name(format!(
@@ -406,13 +436,14 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
             "{}",
             String::from_utf8_lossy(&run.stderr)
         );
-        let mut expected = native_run.stdout;
+        let mut expected = debug_run.stdout;
         expected.extend_from_slice(b"ok\n");
         assert_eq!(run.stdout, expected);
         fs::remove_dir_all(cache).unwrap();
     }
 
-    let _ = fs::remove_file(&native);
+    let _ = fs::remove_file(&debug);
+    let _ = fs::remove_file(&release);
     let _ = fs::remove_file(&wasm);
     let _ = fs::remove_file(wasm.with_extension("wit"));
     let _ = fs::remove_file(wasm.with_file_name(format!(

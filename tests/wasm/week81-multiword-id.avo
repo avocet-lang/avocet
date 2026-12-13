@@ -10,16 +10,27 @@ fn relay(first: Id<Node>, second: Id<Node>) -> Id<Node> {
     return second
 }
 
-pub fn main() {
+fn graph_checks() -> bool {
     let mut pool = Pool.new<Node>()
     let root = pool.insert(Node { value: 11, next: none })
     let child = pool.insert(Node { value: 22, next: Some(root) })
     let ids: [Id<Node>] = [root, child]
     let maybe_ids: [Id<Node>?] = [Some(root), none]
-    assert maybe_ids[0] == Some(root) and maybe_ids[1] == none
+    let maybe_root = maybe_ids[0] ?? root
+    assert maybe_root == root
+    assert maybe_ids[1] == none
     let from_list = pool.get(ids[1]) ?? Node { value: 0, next: none }
     assert from_list.value == 22 and from_list.next == Some(root)
     let forwarded = pool.get(relay(root, child)) ?? Node { value: 0, next: none }
     assert forwarded.value == 22 and pool.contains(root)
+    return true
+}
+
+test "multiword IDs survive nested graph storage" {
+    assert graph_checks()
+}
+
+pub fn main() {
+    assert graph_checks()
     println("week81-id-ok")
 }

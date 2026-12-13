@@ -5732,8 +5732,10 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let stride = list_element_stride(&elem_ty, meta.structs);
                                 let stride_v = builder.ins().iconst(types::I64, stride as i64);
-                                let stack =
-                                    matches!(rvalue, MirRvalue::StackListInit(_)) && stride == 8;
+                                // `StackListInit` is stack-backed for every inline element
+                                // layout. Falling back to a heap list for a multiword stride
+                                // would violate MIR's stack lifetime and omit its Perceus drop.
+                                let stack = matches!(rvalue, MirRvalue::StackListInit(_));
                                 let (list, data) = if stack {
                                     let data_offset = 40;
                                     let list = stack_object(
@@ -5759,13 +5761,18 @@ fn compile_native_cfg_body<M: Module>(
                                     (list, data)
                                 };
                                 for (i, operand) in items.iter().enumerate() {
-                                    let (value, _) = eval_op(
-                                        &mut builder,
-                                        operand,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let value = if matches!(operand, MirOperand::ConstNone) {
+                                        zero_value(&mut builder, clif_val_ty(&elem_ty))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            operand,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     let value = if builder.func.dfg.value_type(value) == types::F32
                                     {
                                         float_to_word(&mut builder, value)
