@@ -81,13 +81,14 @@ avocet/
 
 - [개발 계획서](docs/development-plan.md) — 목표, 언어 비교, 핵심 설계 전략, 18개월 로드맵, 팀 구성, 리스크 대응
 - [주간 개발 마일스톤 및 버전 배포 계획](docs/milestone.md) — 주간 완료 기준과 SemVer 릴리스 일정
+- [풀 정체성과 핸들 설계](docs/pool-spec.md) — `Pool<T>` ID의 런타임 풀 식별자, 복사 의미론, 동결 전 구현 계약
 - [첫 4주 스프린트 실행 계획 및 워크스페이스 설정](docs/sprint-plan-4weeks.md) — 기술 스택, 루트 `Cargo.toml` 설정, Week 1~4 수직 슬라이스 계획
 - [언어 네이밍 검토 및 최종 결정](docs/naming-review.md) — **Avocet (`.avo`)** 최종 확정 배경 및 대안 후보 비교 기록
 
 ### 2. 언어 명세서 (Specification) 및 벤치마크 리포트
 
-- [Avocet Language Compact Specification (EN, v0.4.13)](docs/spec/avocet-spec.md) — MCP 리소스 `avocet://spec/compact` 단일 진실 공급원
-- [Avocet 언어 압축 명세서 (KR, v0.4.13)](docs/spec/avocet-spec.ko.md) — 한국어 압축 명세서
+- [Avocet Language Compact Specification (EN, v0.4.14)](docs/spec/avocet-spec.md) — MCP 리소스 `avocet://spec/compact` 단일 진실 공급원
+- [Avocet 언어 압축 명세서 (KR, v0.4.14)](docs/spec/avocet-spec.ko.md) — 한국어 압축 명세서
 - [Avocet 핵심 문법 명세서 (EBNF) 및 상세 예시](docs/spec/grammar-ebnf.md) — EBNF 문법, 기능별 코드 예시, `let` vs `const` 비교
 - [Phase 2 종료 QA 및 벤치마크 리포트 (`v0.1.0-beta.1`)](docs/reports/phase2-v0.1.0-beta.1.md) — Debug/Release 빌드, 1만 줄 증분 빌드, Perceus FBIP, CPU 벤치마크 및 동시성 QA 종합 리포트
 - [Phase 3B 릴리스 검증 (`v0.1.0-beta.3`)](docs/reports/phase3b-v0.1.0-beta.3.md) — C/Python FFI, GPU 디스패치, DLPack 및 배포 아카이브 검증

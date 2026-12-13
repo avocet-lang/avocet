@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.13-ko
+spec_version: 0.4.14-ko
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -142,7 +142,7 @@ while cond { ... }
 | 숫자 | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`. 부동소수점은 `to_fixed(digits)`도 지원합니다 |
 | `[T]` | `len`, `is_empty`, `push`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
-| `Id<T>` | `index`, `generation`(`u32`), `==`. `Id<T>?`는 할당 없이 표현됩니다 |
+| `Id<T>` | 불투명 핸들의 읽기 전용 `index`, `generation`(`u32`), 풀 식별자를 포함한 `==`. 풀에서만 생성할 수 있습니다. 내부 핸들은 비공개 풀 식별자 `u64`와 `(generation << 32) | index` 워드로 이루어진 128비트 값입니다. `Id<T>?`는 같은 크기의 무할당 값입니다 |
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 기존 목적지를 보존하며 `AlreadyExists: `를 반환합니다 |
 | `std.path` | 디스크를 읽지 않는 문자열 연산이며 모든 OS에서 `/`를 씁니다: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]`(프로그램 경로와 각 인자를 UTF-8로 담으며, JIT `test`에서는 `[소스 파일]`), `var(name) -> str?` |
@@ -158,7 +158,7 @@ while cond { ... }
 
 `exists`, `is_file`, `is_dir`는 찾을 수 없거나 메타데이터 조회가 실패하면 `false`를 반환한다. 실패할 수 있는 파일 연산은 `NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `Interrupted`, `NotADirectory`, `IsADirectory`, `DirectoryNotEmpty`, `Unsupported`, `Other` 등 타깃의 오류 종류를 접두사로 반환한다. 지원하는 네이티브 오류에는 `FileTooLarge`와 `TimedOut`도 있다. WASI 오류 분류의 기본값은 `Other`다. 접두사 이후의 OS 오류 상세는 표시용이다.
 
-`Id<T>`는 슬롯 인덱스와 세대의 조합이며, 발급한 풀의 상태와 함께 사용한다. 풀의 값 복사본은 복사 시점의 ID를 같은 슬롯에 해석하고 이후 변경을 독립적으로 적용한다. 독립 생성한 풀 사이에는 동일한 ID 값이 생길 수 있다. 제거한 항목과 `clear`로 지운 항목의 ID는 슬롯이 다음 세대로 재사용된 뒤에도 유효하지 않다. 네이티브 세대 번호는 순환하므로 장기간 보관하는 외부 식별자에는 별도의 키를 사용한다.
+`Id<T>`는 풀 식별자, 슬롯 인덱스, 세대 번호로 구성된다. 새 풀은 프로세스 안에서 재사용하지 않는 고유한 64비트 식별자를 받는다. 식별자 공간이 소진되면 풀 생성은 트랩한다. 다른 풀의 ID를 `get`·`remove`에 넘기면 `none`, `contains`·`set`에 넘기면 `false`를 반환한다. `clear`와 슬롯 재사용은 풀 식별자를 바꾸지 않는다. 풀의 값 복사본과 copy-on-write 분기는 식별자를 공유하므로 복사 전 ID가 양쪽에서 해석된다. 복사 후 각 복사본에서 독립적으로 만든 ID가 같은 슬롯·세대를 가리키면 서로 교차 사용될 수 있으며, 이 충돌은 프로그래머가 관리한다. ID는 프로세스 간 영속 식별자가 아니다. 세대 번호는 `u32`이며 네이티브에서 순환하므로, 오래 보관하는 외부 키에는 별도 식별자를 사용한다.
 
 ### 문자열과 표준 출력
 

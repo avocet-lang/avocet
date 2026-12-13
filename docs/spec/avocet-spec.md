@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.13
+spec_version: 0.4.14
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -141,7 +141,7 @@ Built-in methods need no `use`. Every list method returns a new value; only `pus
 | numbers | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`; floats add `to_fixed(digits)` |
 | `[T]` | `len`, `is_empty`, `push`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
-| `Id<T>` | `index`, `generation` (`u32`), `==`; `Id<T>?` costs no allocation |
+| `Id<T>` | Opaque handle with read-only `index` and `generation` (`u32`); constructed only by a pool; equality includes pool identity. Internally a 128-bit value containing a private `u64` pool identity and a packed `(generation << 32) | index` word. `Id<T>?` is allocation-free and has the same size |
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: `, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` preserve an existing destination and return `AlreadyExists: ` |
 | `std.path` | Lexical, `/` on every OS: `join`, `parent -> str?`, `file_name`, `stem`, `extension`, `with_extension`, `is_absolute`, `normalize`, `components`, `to_native`, `separator` |
 | `std.env` | `args() -> [str]` (the program path, then each argument, as UTF-8; a JIT `test` sees `[source file]`), `var(name) -> str?` |
@@ -157,7 +157,7 @@ Modules are called as `std.fs.read_text(p)` or, after `use std.fs`, as `fs.read_
 
 `exists`, `is_file`, and `is_dir` return false for a missing entry or a metadata lookup error. Fallible file operations use target error-kind prefixes including `NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `Interrupted`, `NotADirectory`, `IsADirectory`, `DirectoryNotEmpty`, `Unsupported`, and `Other`. Native mappings also include `FileTooLarge` and `TimedOut`. The WASI mapping defaults to `Other`. OS error details after the prefix are for presentation.
 
-An `Id<T>` combines a slot index and generation and is interpreted in the state of the issuing pool. A value copy of a pool interprets IDs from the copied state and applies subsequent changes independently. Independently created pools can produce equal IDs. Removing an entry or clearing the pool invalidates its ID even when its slot is reused at the next generation. Native generations wrap, so use a separate key for durable external identity.
+An `Id<T>` contains a pool identity, slot index, and generation. Every new pool receives a unique, non-reused 64-bit identity within the process; pool creation traps if the identity space is exhausted. Passing an ID from another pool to `get` or `remove` returns `none`; passing one to `contains` or `set` returns `false`. `clear` and slot reuse preserve the pool identity. Value copies and copy-on-write branches share the identity, so IDs created before copying resolve in either copy. Independently mutated copies can create IDs with the same slot and generation; those IDs can resolve to different values across the copies, and the programmer is responsible for avoiding that collision. Pool identities are process-local, not durable identifiers. The generation remains `u32` and wraps on native targets, so use a separate key for durable external identity.
 
 ### Strings and Standard Output
 

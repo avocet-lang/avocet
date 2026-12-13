@@ -1,8 +1,8 @@
 use std.arena
 
-// Two pools contain the same value type and each starts with its first slot.
-// The handles contain only (slot index, generation), so these two handles
-// have identical bits even though they came from different pools.
+// Under the adopted runtime-identity contract, two independently created pools
+// can use the same slot and generation without accepting each other's handles.
+// This is the expected output after the Week 77 implementation.
 pub fn main() {
     let mut users = Pool.new<i64>()
     let mut invoices = Pool.new<i64>()
@@ -15,8 +15,8 @@ pub fn main() {
     println("user_id == invoice_id: {user_id == invoice_id}")
     println("users.get(user_id) = {users.get(user_id) ?? -1}")
     println("invoices.get(invoice_id) = {invoices.get(invoice_id) ?? -1}")
-    // This looks like asking for the user, but the receiver is the invoices pool.
-    // Because the index and generation match, it returns invoice 202.
+    // The slot and generation match, but the pool identity does not.
+    // A foreign ID therefore produces none.
     println("invoices.get(user_id) = {invoices.get(user_id) ?? -1}")
 }
 
@@ -25,10 +25,10 @@ pub fn main() {
 // user_id.generation = 1
 // invoice_id.index = 0
 // invoice_id.generation = 1
-// user_id == invoice_id: true
+// user_id == invoice_id: false
 // users.get(user_id) = 101
 // invoices.get(invoice_id) = 202
-// invoices.get(user_id) = 202
+// invoices.get(user_id) = -1
 // test
 pub fn test2() {
     let mut users = Pool.new<i64>()
@@ -42,7 +42,7 @@ pub fn test2() {
     println("user_id == invoice_id: {user_id == invoice_id}")
     println("users.get(user_id) = {users.get(user_id) ?? -1}")
     println("invoices.get(invoice_id) = {invoices.get(invoice_id) ?? -1}")
-    // This looks like asking for the user, but the receiver is the invoices pool.
-    // Because the index and generation match, it returns invoice 202.
+    // The slot and generation match, but the pool identity does not.
+    // A foreign ID therefore produces none.
     println("invoices.get(user_id) = {invoices.get(user_id) ?? -1}")
 }
