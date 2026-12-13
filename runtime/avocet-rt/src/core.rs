@@ -28,8 +28,9 @@ use crate::arena::{
     avocet_arena_set, avocet_cow_pool,
 };
 use crate::collections::{
-    AvocetList, avocet_cow_list, avocet_list_copy, avocet_par_alloc_list, avocet_str_bytes,
-    avocet_str_new, list_elems_raw,
+    AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_len, avocet_list_new_layout,
+    avocet_list_push_bytes, avocet_par_alloc_list, avocet_str_bytes, avocet_str_new,
+    list_elems_raw,
 };
 use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
 use crate::sys::{
@@ -906,6 +907,42 @@ pub unsafe extern "C" fn avocet_list_sorted_str(list: *const u8) -> *mut u8 {
 /// `a` and `b` must be null or valid Avocet lists whose elements match `kind`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_eq(a: *const u8, b: *const u8, kind: i64) -> i64 {
+    if kind == 0 {
+        let (a, b) = (a.cast::<AvocetList>(), b.cast::<AvocetList>());
+        let (a_len, a_stride) = if a.is_null() {
+            (0, 8)
+        } else {
+            let list = unsafe { &*a };
+            (list.len, list.stride)
+        };
+        let (b_len, b_stride) = if b.is_null() {
+            (0, 8)
+        } else {
+            let list = unsafe { &*b };
+            (list.len, list.stride)
+        };
+        if a_len != b_len {
+            return 0;
+        }
+        if a_len == 0 {
+            return 1;
+        }
+        if a_stride != b_stride {
+            return 0;
+        }
+        let equal = (0..a_len).all(|index| {
+            if a.is_null() || b.is_null() {
+                return false;
+            }
+            let (a, b) = unsafe { (&*a, &*b) };
+            unsafe {
+                let x = a.data.cast::<u8>().add(index * a.stride);
+                let y = b.data.cast::<u8>().add(index * b.stride);
+                std::slice::from_raw_parts(x, a.stride) == std::slice::from_raw_parts(y, b.stride)
+            }
+        });
+        return i64::from(equal);
+    }
     let (xs, ys) = unsafe { (list_elems_raw(a), list_elems_raw(b)) };
     if xs.len() != ys.len() {
         return 0;
@@ -925,9 +962,7 @@ pub unsafe extern "C" fn avocet_list_eq(a: *const u8, b: *const u8, kind: i64) -
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_reversed(list: *const u8) -> *mut u8 {
-    let mut items = unsafe { list_elems_raw(list) }.to_vec();
-    items.reverse();
-    new_list(&items)
+    unsafe { copy_strided_list_range(list, 0, avocet_list_len(list).max(0) as usize, true) }
 }
 
 /// Copy of the elements `start..end`, clamped to the list; `end < start` gives `[]`.
@@ -936,11 +971,10 @@ pub unsafe extern "C" fn avocet_list_reversed(list: *const u8) -> *mut u8 {
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_slice(list: *const u8, start: i64, end: i64) -> *mut u8 {
-    let items = unsafe { list_elems_raw(list) };
-    let len = items.len() as i64;
+    let len = unsafe { avocet_list_len(list) }.max(0);
     let start = start.clamp(0, len) as usize;
     let end = (end.clamp(0, len) as usize).max(start);
-    new_list(&items[start..end])
+    unsafe { copy_strided_list_range(list, start, end, false) }
 }
 
 /// `a + b` / `a.concat(b)`: a new list with the elements of `a` followed by those of `b`.
@@ -949,17 +983,71 @@ pub unsafe extern "C" fn avocet_list_slice(list: *const u8, start: i64, end: i64
 /// Both arguments must be null or valid Avocet lists.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_concat(a: *const u8, b: *const u8) -> *mut u8 {
-    let (a, b) = unsafe { (list_elems_raw(a), list_elems_raw(b)) };
-    let mut items = Vec::with_capacity(a.len() + b.len());
-    items.extend_from_slice(a);
-    items.extend_from_slice(b);
-    new_list(&items)
+    let a_len = unsafe { avocet_list_len(a) }.max(0) as usize;
+    let b_len = unsafe { avocet_list_len(b) }.max(0) as usize;
+    let stride = unsafe {
+        if !a.is_null() {
+            (&*a.cast::<AvocetList>()).stride
+        } else if !b.is_null() {
+            (&*b.cast::<AvocetList>()).stride
+        } else {
+            8
+        }
+    };
+    if a_len > 0 && b_len > 0 && unsafe { (&*b.cast::<AvocetList>()).stride != stride } {
+        return ptr::null_mut();
+    }
+    let out = avocet_list_new_layout(a_len + b_len, stride);
+    unsafe {
+        for (list, len) in [(a, a_len), (b, b_len)] {
+            if list.is_null() {
+                continue;
+            }
+            let src = &*list.cast::<AvocetList>();
+            for index in 0..len {
+                avocet_list_push_bytes(out, src.data.cast::<u8>().add(index * src.stride), stride);
+            }
+        }
+    }
+    out
+}
+
+unsafe fn copy_strided_list_range(
+    list: *const u8,
+    start: usize,
+    end: usize,
+    reverse: bool,
+) -> *mut u8 {
+    let (len, stride) = if list.is_null() {
+        (0, 8)
+    } else {
+        let src = unsafe { &*list.cast::<AvocetList>() };
+        (src.len, src.stride)
+    };
+    let start = start.min(len);
+    let end = end.min(len).max(start);
+    let count = end - start;
+    let out = avocet_list_new_layout(count, stride);
+    if list.is_null() {
+        return out;
+    }
+    let src = unsafe { &*list.cast::<AvocetList>() };
+    for offset in 0..count {
+        let index = if reverse {
+            end - offset - 1
+        } else {
+            start + offset
+        };
+        let item = unsafe { src.data.cast::<u8>().add(index * stride) };
+        unsafe { avocet_list_push_bytes(out, item, stride) };
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::avocet_list_len;
+    use crate::collections::{avocet_list_get_bytes, avocet_list_len};
 
     fn s(text: &str) -> *mut u8 {
         new_str(text)
@@ -1044,6 +1132,33 @@ mod tests {
             );
             // The input list is left untouched.
             assert_eq!(strs(words), ["pear", "apple", "fig"]);
+        }
+    }
+
+    #[test]
+    fn generic_list_copies_preserve_wide_elements() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let list = avocet_list_new_layout(2, 16);
+            let a = [11_u64, 101];
+            let b = [22_u64, 202];
+            avocet_list_push_bytes(list, a.as_ptr().cast(), 16);
+            avocet_list_push_bytes(list, b.as_ptr().cast(), 16);
+
+            let reversed = avocet_list_reversed(list);
+            let sliced = avocet_list_slice(list, 1, 2);
+            let joined = avocet_list_concat(list, reversed);
+            assert_eq!(avocet_list_len(reversed), 2);
+            assert_eq!(avocet_list_len(sliced), 1);
+            assert_eq!(avocet_list_len(joined), 4);
+            assert_eq!(avocet_list_eq(list, sliced, 0), 0);
+            assert_eq!(avocet_list_eq(list, avocet_list_copy(list), 0), 1);
+
+            let mut actual = [0_u64; 2];
+            avocet_list_get_bytes(reversed, 0, actual.as_mut_ptr().cast(), 16);
+            assert_eq!(actual, b);
+            avocet_list_get_bytes(sliced, 0, actual.as_mut_ptr().cast(), 16);
+            assert_eq!(actual, b);
         }
     }
 

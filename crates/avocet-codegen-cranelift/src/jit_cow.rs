@@ -7,7 +7,10 @@
 //! reference, a shared-atomic or pinned object, a constant or a stack object of another frame)
 //! takes the copy.
 
-use super::{FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, Ty, Value};
+use super::{
+    FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, Ty, Value,
+    clif_val_ty,
+};
 use super::{jit_ownership, types};
 use cranelift_codegen::ir::Block;
 
@@ -130,15 +133,22 @@ pub(super) fn copy_value(
                 .collect()
         }
     };
-    let size = builder
-        .ins()
-        .iconst(types::I64, (words.len().max(1) * 8) as i64);
-    let align = builder.ins().iconst(types::I64, 8);
+    let layout = avocet_hir::ValueLayouts::new(meta.structs).record_layout(ty);
+    let size = layout
+        .as_ref()
+        .map_or(words.len().max(1) * 8, |layout| layout.size);
+    let align = layout.as_ref().map_or(8, |layout| layout.align);
+    let size = builder.ins().iconst(types::I64, size as i64);
+    let align = builder.ins().iconst(types::I64, align as i64);
     let call = builder.ins().call(rt.alloc, &[size, align]);
     let copy = builder.inst_results(call)[0];
     for (i, word_ty) in words.iter().enumerate() {
-        let offset = (i * 8) as i32;
-        let word = builder.ins().load(types::I64, MemFlags::new(), old, offset);
+        let offset = avocet_hir::ValueLayouts::new(meta.structs)
+            .field_offset(ty, i)
+            .unwrap_or(i * 8) as i32;
+        let word = builder
+            .ins()
+            .load(clif_val_ty(word_ty), MemFlags::new(), old, offset);
         builder.ins().store(MemFlags::new(), word, copy, offset);
         if avocet_mir::needs_rc(word_ty) {
             builder.ins().call(rt.dup, &[word]);

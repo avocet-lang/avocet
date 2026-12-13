@@ -13,13 +13,15 @@ use avocet_mir::{
 use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use avocet_rt::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
-    avocet_list_len, avocet_list_new, avocet_list_push, avocet_list_set, avocet_par_alloc_list,
-    avocet_par_dot_f64, avocet_par_map_affine_f64, avocet_par_reduce_sum_f32,
-    avocet_par_reduce_sum_f64, avocet_par_reduce_sum_i64, avocet_par_scale_add_f32,
-    avocet_par_scale_add_f64, avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_concat,
-    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
-    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
-    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
+    avocet_list_get_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
+    avocet_list_push, avocet_list_push_bytes, avocet_list_set, avocet_list_set_bytes,
+    avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
+    avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
+    avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
+    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_concat, avocet_str_contains,
+    avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len,
+    avocet_str_new, avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field,
+    avocet_tagged_new1, avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -205,15 +207,20 @@ pub(crate) struct RtFuncs {
     str_contains: FuncId,
     str_starts_with: FuncId,
     list_new: FuncId,
+    list_new_layout: FuncId,
     list_push: FuncId,
+    list_push_bytes: FuncId,
     list_len: FuncId,
     list_get: FuncId,
+    list_get_bytes: FuncId,
     list_set: FuncId,
+    list_set_bytes: FuncId,
     tagged_alloc: FuncId,
     tagged_new1: FuncId,
     tagged_tag: FuncId,
     tagged_field: FuncId,
     par_alloc_list: FuncId,
+    par_alloc_list_layout: FuncId,
     gpu_dispatch: Option<FuncId>,
     gpu_scale_add_f64: Option<FuncId>,
     gpu_scale_add_f32: Option<FuncId>,
@@ -285,15 +292,20 @@ struct LocalRtRefs {
     str_contains: FuncRef,
     str_starts_with: FuncRef,
     list_new: FuncRef,
+    list_new_layout: FuncRef,
     list_push: FuncRef,
+    list_push_bytes: FuncRef,
     list_len: FuncRef,
     list_get: FuncRef,
+    list_get_bytes: FuncRef,
     list_set: FuncRef,
+    list_set_bytes: FuncRef,
     tagged_alloc: FuncRef,
     tagged_new1: FuncRef,
     tagged_tag: FuncRef,
     tagged_field: FuncRef,
     par_alloc_list: FuncRef,
+    par_alloc_list_layout: FuncRef,
     gpu_dispatch: Option<FuncRef>,
     gpu_scale_add_f64: Option<FuncRef>,
     gpu_scale_add_f32: Option<FuncRef>,
@@ -384,15 +396,20 @@ impl RtFuncs {
             str_contains: module.declare_func_in_func(self.str_contains, func),
             str_starts_with: module.declare_func_in_func(self.str_starts_with, func),
             list_new: module.declare_func_in_func(self.list_new, func),
+            list_new_layout: module.declare_func_in_func(self.list_new_layout, func),
             list_push: module.declare_func_in_func(self.list_push, func),
+            list_push_bytes: module.declare_func_in_func(self.list_push_bytes, func),
             list_len: module.declare_func_in_func(self.list_len, func),
             list_get: module.declare_func_in_func(self.list_get, func),
+            list_get_bytes: module.declare_func_in_func(self.list_get_bytes, func),
             list_set: module.declare_func_in_func(self.list_set, func),
+            list_set_bytes: module.declare_func_in_func(self.list_set_bytes, func),
             tagged_alloc: module.declare_func_in_func(self.tagged_alloc, func),
             tagged_new1: module.declare_func_in_func(self.tagged_new1, func),
             tagged_tag: module.declare_func_in_func(self.tagged_tag, func),
             tagged_field: module.declare_func_in_func(self.tagged_field, func),
             par_alloc_list: module.declare_func_in_func(self.par_alloc_list, func),
+            par_alloc_list_layout: module.declare_func_in_func(self.par_alloc_list_layout, func),
             gpu_dispatch: self
                 .gpu_dispatch
                 .map(|id| module.declare_func_in_func(id, func)),
@@ -922,6 +939,13 @@ pub(crate) fn clif_val_ty(ty: &Ty) -> Type {
         }
         _ => types::I64,
     }
+}
+
+fn list_element_stride(ty: &Ty, structs: &[HirStruct]) -> usize {
+    avocet_hir::ValueLayouts::new(structs)
+        .element_stride(ty)
+        .unwrap_or(8)
+        .max(8)
 }
 
 /// Does `==` on `ty` need a structural comparison rather than comparing the 8-byte value?
@@ -1895,16 +1919,30 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         avocet_str_starts_with as *const u8,
     );
     jit_builder.symbol("avocet_list_new", avocet_list_new as *const u8);
+    jit_builder.symbol(
+        "avocet_list_new_layout",
+        avocet_list_new_layout as *const u8,
+    );
     jit_builder.symbol("avocet_list_push", avocet_list_push as *const u8);
+    jit_builder.symbol(
+        "avocet_list_push_bytes",
+        avocet_list_push_bytes as *const u8,
+    );
     jit_builder.symbol("avocet_list_len", avocet_list_len as *const u8);
     jit_builder.symbol("avocet_list_get", avocet_list_get as *const u8);
+    jit_builder.symbol("avocet_list_get_bytes", avocet_list_get_bytes as *const u8);
     jit_builder.symbol("avocet_list_set", avocet_list_set as *const u8);
+    jit_builder.symbol("avocet_list_set_bytes", avocet_list_set_bytes as *const u8);
     jit_builder.symbol("avocet_tagged_alloc", avocet_tagged_alloc as *const u8);
     jit_builder.symbol("avocet_tagged_new1", avocet_tagged_new1 as *const u8);
     jit_builder.symbol("avocet_tagged_tag", avocet_tagged_tag as *const u8);
     jit_builder.symbol("avocet_tagged_field", avocet_tagged_field as *const u8);
     // Hardware SIMD `std.par` kernels (Week 37)
     jit_builder.symbol("avocet_par_alloc_list", avocet_par_alloc_list as *const u8);
+    jit_builder.symbol(
+        "avocet_par_alloc_list_layout",
+        avocet_par_alloc_list_layout as *const u8,
+    );
     jit_builder.symbol(
         "avocet_par_scale_add_f64",
         avocet_par_scale_add_f64 as *const u8,
@@ -2119,15 +2157,45 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             Some(i64t),
         )?,
         list_new: declare_import(module, "avocet_list_new", &[i64t], Some(i64t))?,
+        list_new_layout: declare_import(
+            module,
+            "avocet_list_new_layout",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
         list_push: declare_import(module, "avocet_list_push", &[i64t, i64t], None)?,
+        list_push_bytes: declare_import(
+            module,
+            "avocet_list_push_bytes",
+            &[i64t, i64t, i64t],
+            None,
+        )?,
         list_len: declare_import(module, "avocet_list_len", &[i64t], Some(i64t))?,
         list_get: declare_import(module, "avocet_list_get", &[i64t, i64t], Some(i64t))?,
+        list_get_bytes: declare_import(
+            module,
+            "avocet_list_get_bytes",
+            &[i64t, i64t, i64t, i64t],
+            None,
+        )?,
         list_set: declare_import(module, "avocet_list_set", &[i64t, i64t, i64t], None)?,
+        list_set_bytes: declare_import(
+            module,
+            "avocet_list_set_bytes",
+            &[i64t, i64t, i64t, i64t],
+            None,
+        )?,
         tagged_alloc: declare_import(module, "avocet_tagged_alloc", &[i64t, i64t], Some(i64t))?,
         tagged_new1: declare_import(module, "avocet_tagged_new1", &[i64t, i64t], Some(i64t))?,
         tagged_tag: declare_import(module, "avocet_tagged_tag", &[i64t], Some(i64t))?,
         tagged_field: declare_import(module, "avocet_tagged_field", &[i64t, i64t], Some(i64t))?,
         par_alloc_list: declare_import(module, "avocet_par_alloc_list", &[i64t], Some(i64t))?,
+        par_alloc_list_layout: declare_import(
+            module,
+            "avocet_par_alloc_list_layout",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
         gpu_dispatch: if enable_gpu {
             Some(declare_import(
                 module,
@@ -2536,6 +2604,11 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                     MirRvalue::AllocAt {
                         type_name, fields, ..
                     } => {
+                        let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                            .unwrap_or_else(|| Ty::Named {
+                                name: type_name.clone(),
+                                args: Vec::new(),
+                            });
                         for (fname, fop) in fields {
                             let (fval, _) = eval_op(
                                 &mut builder,
@@ -2544,13 +2617,10 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            if let Some((fidx, _)) = meta.struct_field_index(type_name, fname) {
-                                builder.ins().store(
-                                    MemFlags::new(),
-                                    fval,
-                                    old_ptr,
-                                    (fidx * 8) as i32,
-                                );
+                            if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
+                                builder
+                                    .ins()
+                                    .store(MemFlags::new(), fval, old_ptr, offset as i32);
                             }
                         }
                         old_ptr
@@ -3524,9 +3594,24 @@ fn compile_native_cfg_body<M: Module>(
                 MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                 other => return Err(format!("unsupported CFG list index {other}")),
             };
-            let call = builder.ins().call(rt.list_get, &[list, index]);
-            let bits = builder.inst_results(call)[0];
-            let value = word_to_value(builder, bits, elem);
+            let stride = list_element_stride(elem, meta.structs);
+            let value = if stride > 8 {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    stride as u32,
+                    3,
+                ));
+                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                let size = builder.ins().iconst(types::I64, stride as i64);
+                builder
+                    .ins()
+                    .call(rt.list_get_bytes, &[list, index, out, size]);
+                builder.ins().stack_load(clif_val_ty(elem), slot, 0)
+            } else {
+                let call = builder.ins().call(rt.list_get, &[list, index]);
+                let bits = builder.inst_results(call)[0];
+                word_to_value(builder, bits, elem)
+            };
             Ok((value, elem.as_ref().clone()))
         };
 
@@ -3788,7 +3873,11 @@ fn compile_native_cfg_body<M: Module>(
                 return;
             }
             if let Ty::Tuple(elems) = ty {
-                let sz_v = builder.ins().iconst(types::I64, (elems.len() * 8) as i64);
+                let tuple_ty = Ty::Tuple(elems.clone());
+                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
+                    .record_layout(&tuple_ty)
+                    .map_or(elems.len() * 8, |layout| layout.size);
+                let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
                 let al_v = builder.ins().iconst(types::I64, 8);
                 if let Some(&scanner) = tuple_scanners.get(&ty.to_string()) {
                     let scanner = builder.ins().func_addr(ptr_ty, scanner);
@@ -3837,16 +3926,13 @@ fn compile_native_cfg_body<M: Module>(
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
                 MirPlace::Field { base, field } => {
                     let (record, record_ty) = eval_place(builder, base, local_vars, temp_vars)?;
-                    let index = match &record_ty {
-                        Ty::Tuple(_) => field.parse::<usize>().ok(),
-                        _ => meta
-                            .struct_field_index(&target_type_name(&record_ty), field)
-                            .map(|(i, _)| i),
-                    }
-                    .ok_or_else(|| format!("unknown field '{field}' of {record_ty}"))?;
+                    let offset = meta
+                        .record_slot(&record_ty, field)
+                        .map(|(offset, _)| offset)
+                        .ok_or_else(|| format!("unknown field '{field}' of {record_ty}"))?;
                     builder
                         .ins()
-                        .store(MemFlags::new(), copy, record, (index * 8) as i32);
+                        .store(MemFlags::new(), copy, record, offset as i32);
                 }
                 MirPlace::Index { base, index } => {
                     let (list, _) = eval_place(builder, base, local_vars, temp_vars)?;
@@ -3857,7 +3943,27 @@ fn compile_native_cfg_body<M: Module>(
                         MirOperand::Place(p) => eval_place(builder, p, local_vars, temp_vars)?.0,
                         other => return Err(format!("unsupported copy-on-write index {other}")),
                     };
-                    builder.ins().call(rt.list_set, &[list, index, copy]);
+                    let Ty::List(elem_ty) = jit_ownership::cfg_place_ty(cfg, meta, base)
+                        .unwrap_or(Ty::List(Box::new(Ty::I64)))
+                    else {
+                        return Err("indexed copy-on-write base is not a list".into());
+                    };
+                    let stride = list_element_stride(&elem_ty, meta.structs);
+                    if stride > 8 {
+                        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            stride as u32,
+                            3,
+                        ));
+                        builder.ins().stack_store(copy, slot, 0);
+                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                        let size = builder.ins().iconst(types::I64, stride as i64);
+                        builder
+                            .ins()
+                            .call(rt.list_set_bytes, &[list, index, value_ptr, size]);
+                    } else {
+                        builder.ins().call(rt.list_set, &[list, index, copy]);
+                    }
                 }
                 MirPlace::ReturnSlot => {
                     return Err("copy-on-write of the return slot".to_string());
@@ -4504,6 +4610,24 @@ fn compile_native_cfg_body<M: Module>(
                 {
                     builder.ins().call(rt.dup, &[*element]);
                 }
+                if kind == NativeMethod::ListPush
+                    && let [(_, Ty::List(elem_ty)), (element, _)] = args
+                    && list_element_stride(elem_ty, meta.structs) > 8
+                {
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride as u32,
+                        3,
+                    ));
+                    builder.ins().stack_store(*element, slot, 0);
+                    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    builder
+                        .ins()
+                        .call(rt.list_push_bytes, &[args[0].0, value_ptr, size]);
+                    return Ok(builder.ins().iconst(types::I64, 0));
+                }
                 // Runtime helpers take every other argument as a 64-bit word.
                 let values: Vec<Value> = args
                     .iter()
@@ -4674,8 +4798,15 @@ fn compile_native_cfg_body<M: Module>(
                             .enumerate()
                             .map(|(i, f)| {
                                 let ty = clif_val_ty(&f.ty);
-                                let value =
-                                    builder.ins().load(ty, MemFlags::new(), ptr, (i * 8) as i32);
+                                let record_ty = Ty::Named {
+                                    name: def.name.clone(),
+                                    args: Vec::new(),
+                                };
+                                let offset = avocet_hir::ValueLayouts::new(meta.structs)
+                                    .field_offset(&record_ty, i)
+                                    .unwrap_or(i * 8)
+                                    as i32;
+                                let value = builder.ins().load(ty, MemFlags::new(), ptr, offset);
                                 (value, f.ty.clone())
                             })
                             .collect();
@@ -5369,7 +5500,7 @@ fn compile_native_cfg_body<M: Module>(
                                 place: old_p,
                                 type_name,
                             } => {
-                                let (old_ptr, _) =
+                                let (old_ptr, old_ty) =
                                     eval_place(&mut builder, old_p, &local_vars, &temp_vars)?;
                                 let heap_fields =
                                     reuse_released_fields(cfg, meta, place, type_name);
@@ -5411,11 +5542,15 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().brif(token, release_bb, &[], done_bb, &[]);
                                     builder.switch_to_block(release_bb);
                                     for (index, ty) in &heap_fields {
+                                        let offset = avocet_hir::ValueLayouts::new(meta.structs)
+                                            .field_offset(&old_ty, *index)
+                                            .unwrap_or(index * 8)
+                                            as i32;
                                         let child = builder.ins().load(
                                             ptr_ty,
                                             MemFlags::new(),
                                             token,
-                                            (index * 8) as i32,
+                                            offset,
                                         );
                                         emit_value_drop(&mut builder, child, ty);
                                     }
@@ -5430,7 +5565,17 @@ fn compile_native_cfg_body<M: Module>(
                             | MirRvalue::StackStructInit {
                                 type_name, fields, ..
                             } => {
-                                let sz = meta.struct_payload_size(type_name);
+                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .unwrap_or_else(|| Ty::Named {
+                                        name: type_name.clone(),
+                                        args: Vec::new(),
+                                    });
+                                let sz = avocet_hir::ValueLayouts::new(meta.structs)
+                                    .record_layout(&record_ty)
+                                    .map_or_else(
+                                        |_| meta.struct_payload_size(type_name),
+                                        |l| l.size,
+                                    );
                                 let ptr = if matches!(rvalue, MirRvalue::StackStructInit { .. }) {
                                     stack_object(&mut builder, ptr_ty, sz)
                                 } else {
@@ -5447,22 +5592,24 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    if let Some((fidx, _)) =
-                                        meta.struct_field_index(type_name, fname)
-                                    {
+                                    if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
                                         builder.ins().store(
                                             MemFlags::new(),
                                             fval,
                                             ptr,
-                                            (fidx * 8) as i32,
+                                            offset as i32,
                                         );
                                     }
                                 }
                                 ptr
                             }
                             MirRvalue::TupleInit(items) => {
-                                let sz_v =
-                                    builder.ins().iconst(types::I64, (items.len() * 8) as i64);
+                                let tuple_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .ok_or("untyped tuple")?;
+                                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
+                                    .record_layout(&tuple_ty)
+                                    .map_or(items.len() * 8, |layout| layout.size);
+                                let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
                                 let al_v = builder.ins().iconst(types::I64, 8);
                                 let call = builder.ins().call(rt.alloc, &[sz_v, al_v]);
                                 let ptr = builder.inst_results(call)[0];
@@ -5474,12 +5621,12 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    builder.ins().store(
-                                        MemFlags::new(),
-                                        value,
-                                        ptr,
-                                        (i * 8) as i32,
-                                    );
+                                    let offset = avocet_hir::ValueLayouts::new(meta.structs)
+                                        .field_offset(&tuple_ty, i)
+                                        .map_err(|e| format!("invalid tuple layout: {e}"))?;
+                                    builder
+                                        .ins()
+                                        .store(MemFlags::new(), value, ptr, offset as i32);
                                 }
                                 ptr
                             }
@@ -5526,20 +5673,34 @@ fn compile_native_cfg_body<M: Module>(
                             }
                             MirRvalue::ListInit(items) | MirRvalue::StackListInit(items) => {
                                 let len = builder.ins().iconst(types::I64, items.len() as i64);
-                                let stack = matches!(rvalue, MirRvalue::StackListInit(_));
+                                let list_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .ok_or("untyped list")?;
+                                let Ty::List(elem_ty) = list_ty else {
+                                    return Err("invalid list type".into());
+                                };
+                                let stride = list_element_stride(&elem_ty, meta.structs);
+                                let stride_v = builder.ins().iconst(types::I64, stride as i64);
+                                let stack =
+                                    matches!(rvalue, MirRvalue::StackListInit(_)) && stride == 8;
                                 let (list, data) = if stack {
-                                    let list =
-                                        stack_object(&mut builder, ptr_ty, 32 + items.len() * 8);
-                                    let data = builder.ins().iadd_imm(list, 32);
+                                    let data_offset = 40;
+                                    let list = stack_object(
+                                        &mut builder,
+                                        ptr_ty,
+                                        data_offset + items.len() * stride,
+                                    );
+                                    let data = builder.ins().iadd_imm(list, data_offset as i64);
                                     let zero = builder.ins().iconst(types::I64, 0);
                                     for (offset, value) in
-                                        [(0, len), (8, len), (16, data), (24, zero)]
+                                        [(0, len), (8, len), (16, data), (24, zero), (32, stride_v)]
                                     {
                                         builder.ins().store(MemFlags::new(), value, list, offset);
                                     }
                                     (list, data)
                                 } else {
-                                    let call = builder.ins().call(rt.par_alloc_list, &[len]);
+                                    let call = builder
+                                        .ins()
+                                        .call(rt.par_alloc_list_layout, &[len, stride_v]);
                                     let list = builder.inst_results(call)[0];
                                     let data =
                                         builder.ins().load(ptr_ty, MemFlags::new(), list, 16);
@@ -5563,7 +5724,7 @@ fn compile_native_cfg_body<M: Module>(
                                         MemFlags::new(),
                                         value,
                                         data,
-                                        (i * 8) as i32,
+                                        (i * stride) as i32,
                                     );
                                 }
                                 list
@@ -5674,15 +5835,18 @@ fn compile_native_cfg_body<M: Module>(
                                     )?;
                                     values.push((fname, fval));
                                 }
+                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .unwrap_or_else(|| Ty::Named {
+                                        name: type_name.clone(),
+                                        args: Vec::new(),
+                                    });
                                 for (fname, fval) in values {
-                                    if let Some((fidx, _)) =
-                                        meta.struct_field_index(type_name, fname)
-                                    {
+                                    if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
                                         builder.ins().store(
                                             MemFlags::new(),
                                             fval,
                                             ptr,
-                                            (fidx * 8) as i32,
+                                            offset as i32,
                                         );
                                     }
                                 }
@@ -5764,7 +5928,33 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.list_set, &[list, index, bits]);
                                     }
                                     _ => {
-                                        builder.ins().call(rt.list_set, &[list, index, val]);
+                                        let stride = list_element_stride(
+                                            match &list_ty {
+                                                Ty::List(elem) => elem,
+                                                _ => unreachable!(),
+                                            },
+                                            meta.structs,
+                                        );
+                                        if stride > 8 {
+                                            let slot = builder.create_sized_stack_slot(
+                                                StackSlotData::new(
+                                                    StackSlotKind::ExplicitSlot,
+                                                    stride as u32,
+                                                    3,
+                                                ),
+                                            );
+                                            builder.ins().stack_store(val, slot, 0);
+                                            let value_ptr =
+                                                builder.ins().stack_addr(ptr_ty, slot, 0);
+                                            let size =
+                                                builder.ins().iconst(types::I64, stride as i64);
+                                            builder.ins().call(
+                                                rt.list_set_bytes,
+                                                &[list, index, value_ptr, size],
+                                            );
+                                        } else {
+                                            builder.ins().call(rt.list_set, &[list, index, val]);
+                                        }
                                     }
                                 }
                             }
@@ -6061,6 +6251,29 @@ fn emit_cfg_binop(
     rhs: Value,
     is_float: bool,
 ) -> Result<Value, String> {
+    if !is_float {
+        let lhs_ty = builder.func.dfg.value_type(lhs);
+        let rhs_ty = builder.func.dfg.value_type(rhs);
+        if lhs_ty != rhs_ty {
+            let target = if lhs_ty.bits() > rhs_ty.bits() {
+                lhs_ty
+            } else {
+                rhs_ty
+            };
+            let cast = |builder: &mut FunctionBuilder<'_>, value: Value, from: Type| {
+                if from == target {
+                    value
+                } else if from.bits() < target.bits() {
+                    builder.ins().sextend(target, value)
+                } else {
+                    builder.ins().ireduce(target, value)
+                }
+            };
+            let lhs = cast(builder, lhs, lhs_ty);
+            let rhs = cast(builder, rhs, rhs_ty);
+            return emit_cfg_binop(builder, op, lhs, rhs, false);
+        }
+    }
     if is_float {
         Ok(match op {
             BinaryOp::Add => builder.ins().fadd(lhs, rhs),
@@ -7452,6 +7665,46 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
         self.builder.block_params(merge_bb)[0]
     }
 
+    fn emit_list_get_typed(&mut self, list_ptr: Value, idx_val: Value, ty: &Ty) -> Value {
+        let stride = list_element_stride(ty, self.meta.structs);
+        if stride <= 8 {
+            let raw = self.emit_list_get_inline(list_ptr, idx_val);
+            return self.unbox_from_i64(raw, ty);
+        }
+        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            stride as u32,
+            3,
+        ));
+        let out = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
+        let size = self.builder.ins().iconst(types::I64, stride as i64);
+        self.builder
+            .ins()
+            .call(self.rt.list_get_bytes, &[list_ptr, idx_val, out, size]);
+        self.builder.ins().stack_load(clif_val_ty(ty), slot, 0)
+    }
+
+    fn emit_list_set_typed(&mut self, list_ptr: Value, idx_val: Value, val: Value, ty: &Ty) {
+        let stride = list_element_stride(ty, self.meta.structs);
+        if stride <= 8 {
+            let boxed = self.box_to_i64(val, ty);
+            self.emit_list_set_inline(list_ptr, idx_val, boxed);
+            return;
+        }
+        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            stride as u32,
+            3,
+        ));
+        self.builder.ins().stack_store(val, slot, 0);
+        let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
+        let size = self.builder.ins().iconst(types::I64, stride as i64);
+        self.builder.ins().call(
+            self.rt.list_set_bytes,
+            &[list_ptr, idx_val, value_ptr, size],
+        );
+    }
+
     /// Inline fast-path for `list[idx] = val` directly writing `AvocetList.data[idx]`.
     fn emit_list_set_inline(&mut self, list_ptr: Value, idx_val: Value, boxed_val: Value) {
         let fast_bb = self.builder.create_block();
@@ -7579,7 +7832,9 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         .map(|(i, _)| i),
                 }
                 .ok_or_else(|| format!("unknown field '{field}' of {}", base.ty))?;
-                let offset = (index * 8) as i32;
+                let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
+                    .field_offset(&base.ty, index)
+                    .unwrap_or(index * 8) as i32;
                 let clif = clif_val_ty(&expr.ty);
                 let value = self
                     .builder
@@ -7707,14 +7962,20 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
         if sdef.invariants.is_empty() {
             return Ok(());
         }
+        let record_ty = Ty::Named {
+            name: struct_name.to_string(),
+            args: Vec::new(),
+        };
+        let layouts = avocet_hir::ValueLayouts::new(meta.structs);
         let fields: Vec<Value> = sdef
             .fields
             .iter()
             .enumerate()
             .map(|(i, f)| {
+                let offset = layouts.field_offset(&record_ty, i).unwrap_or(i * 8) as i32;
                 self.builder
                     .ins()
-                    .load(clif_val_ty(&f.ty), MemFlags::new(), ptr, (i * 8) as i32)
+                    .load(clif_val_ty(&f.ty), MemFlags::new(), ptr, offset)
             })
             .collect();
         let outer = self.invariant_fields.replace(fields);
@@ -8024,16 +8285,20 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         let new_val = if *op == AssignOp::Assign {
                             rhs
                         } else {
-                            let raw = if let Some((len, data)) = cached {
-                                if is_proven_oob_free {
-                                    self.emit_list_get_unchecked(data, idx_val)
-                                } else {
-                                    self.emit_list_get_cached(len, data, idx_val)
-                                }
+                            let cur = if list_element_stride(&elem_ty, self.meta.structs) > 8 {
+                                self.emit_list_get_typed(list_ptr, idx_val, &elem_ty)
                             } else {
-                                self.emit_list_get_inline(list_ptr, idx_val)
+                                let raw = if let Some((len, data)) = cached {
+                                    if is_proven_oob_free {
+                                        self.emit_list_get_unchecked(data, idx_val)
+                                    } else {
+                                        self.emit_list_get_cached(len, data, idx_val)
+                                    }
+                                } else {
+                                    self.emit_list_get_inline(list_ptr, idx_val)
+                                };
+                                self.unbox_from_i64(raw, &elem_ty)
                             };
-                            let cur = self.unbox_from_i64(raw, &elem_ty);
                             self.apply_assign_op_at(
                                 *op,
                                 cur,
@@ -8043,15 +8308,19 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                                 (&target.ty, target.span.merge(value.span)),
                             )
                         };
-                        let boxed = self.box_to_i64(new_val, &elem_ty);
-                        if let Some((len, data)) = cached {
-                            if is_proven_oob_free {
-                                self.emit_list_set_unchecked(data, idx_val, boxed);
-                            } else {
-                                self.emit_list_set_cached(len, data, idx_val, boxed);
-                            }
+                        if list_element_stride(&elem_ty, self.meta.structs) > 8 {
+                            self.emit_list_set_typed(list_ptr, idx_val, new_val, &elem_ty);
                         } else {
-                            self.emit_list_set_inline(list_ptr, idx_val, boxed);
+                            let boxed = self.box_to_i64(new_val, &elem_ty);
+                            if let Some((len, data)) = cached {
+                                if is_proven_oob_free {
+                                    self.emit_list_set_unchecked(data, idx_val, boxed);
+                                } else {
+                                    self.emit_list_set_cached(len, data, idx_val, boxed);
+                                }
+                            } else {
+                                self.emit_list_set_inline(list_ptr, idx_val, boxed);
+                            }
                         }
                     }
                     _ => {
@@ -8224,13 +8493,12 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
 
                 self.builder.switch_to_block(body_block);
                 self.terminated = false;
-                let elem_raw = self.emit_list_get_inline(list_ptr, idx_cur);
                 let elem_ty = match &iterable.ty {
                     Ty::List(e) => e.as_ref().clone(),
                     Ty::Str => Ty::Str,
                     _ => Ty::I64,
                 };
-                let elem_val = self.unbox_from_i64(elem_raw, &elem_ty);
+                let elem_val = self.emit_list_get_typed(list_ptr, idx_cur, &elem_ty);
                 let next_block = self.builder.create_block();
                 if let HirPatternKind::Binding(local_id) = pattern.kind {
                     self.store_local(local_id, elem_val);
@@ -8422,7 +8690,10 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     .struct_def(&expr.ty)
                     .or_else(|| struct_id.and_then(|sid| self.meta.struct_by_id(sid)))
                     .ok_or_else(|| format!("unknown struct '{}' in JIT", expr.ty))?;
-                let payload_size = (sdef.fields.len().max(1) * 8) as i64;
+                let payload_size = avocet_hir::ValueLayouts::new(self.meta.structs)
+                    .record_layout(&expr.ty)
+                    .map_or(sdef.fields.len().max(1) * 8, |layout| layout.size)
+                    .max(8) as i64;
                 let sz_v = self.builder.ins().iconst(types::I64, payload_size);
                 let al_v = self.builder.ins().iconst(types::I64, 8);
                 let call = self.builder.ins().call(self.rt.alloc, &[sz_v, al_v]);
@@ -8442,9 +8713,10 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     if self.terminated {
                         return Ok(Value::from_u32(0));
                     }
-                    self.builder
-                        .ins()
-                        .store(MemFlags::new(), fval, ptr, (fidx * 8) as i32);
+                    let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
+                        .field_offset(&expr.ty, fidx)
+                        .unwrap_or(fidx * 8) as i32;
+                    self.builder.ins().store(MemFlags::new(), fval, ptr, offset);
                 }
                 if !sdef.invariants.is_empty() {
                     let sname = sdef.name.clone();
@@ -8471,12 +8743,34 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             }
             MirExprKind::ListLit(elems) => {
                 let cap_v = self.builder.ins().iconst(types::I64, elems.len() as i64);
-                let call = self.builder.ins().call(self.rt.list_new, &[cap_v]);
+                let stride = match &expr.ty {
+                    Ty::List(elem) => list_element_stride(elem, self.meta.structs),
+                    _ => 8,
+                };
+                let stride_v = self.builder.ins().iconst(types::I64, stride as i64);
+                let call = self
+                    .builder
+                    .ins()
+                    .call(self.rt.list_new_layout, &[cap_v, stride_v]);
                 let list_ptr = self.builder.inst_results(call)[0];
                 for e in elems {
                     let v = self.translate_stored(e)?;
                     if self.terminated {
                         return Ok(Value::from_u32(0));
+                    }
+                    if stride > 8 {
+                        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            stride as u32,
+                            3,
+                        ));
+                        self.builder.ins().stack_store(v, slot, 0);
+                        let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
+                        let size = self.builder.ins().iconst(types::I64, stride as i64);
+                        self.builder
+                            .ins()
+                            .call(self.rt.list_push_bytes, &[list_ptr, value_ptr, size]);
+                        continue;
                     }
                     let boxed = self.box_to_i64(v, &e.ty);
                     self.builder
@@ -8490,9 +8784,16 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 Ok(self.builder.ins().iconst(types::I64, 0))
             }
             MirExprKind::TupleLit(elems) => {
-                let sz = (elems.len() * 8) as i64;
+                let tuple_ty = Ty::Tuple(elems.iter().map(|elem| elem.ty.clone()).collect());
+                let tuple_layout = avocet_hir::ValueLayouts::new(self.meta.structs)
+                    .record_layout(&tuple_ty)
+                    .map_err(|e| format!("invalid tuple layout: {e}"))?;
+                let sz = tuple_layout.size as i64;
                 let sz_v = self.builder.ins().iconst(types::I64, sz);
-                let al_v = self.builder.ins().iconst(types::I64, 8);
+                let al_v = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, tuple_layout.align as i64);
                 let call = self.builder.ins().call(self.rt.alloc, &[sz_v, al_v]);
                 let ptr = self.builder.inst_results(call)[0];
                 for (i, e) in elems.iter().enumerate() {
@@ -8500,10 +8801,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     if self.terminated {
                         return Ok(Value::from_u32(0));
                     }
-                    let boxed = self.box_to_i64(v, &e.ty);
-                    self.builder
-                        .ins()
-                        .store(MemFlags::new(), boxed, ptr, (i * 8) as i32);
+                    let offset = tuple_layout.field_offsets[i] as i32;
+                    self.builder.ins().store(MemFlags::new(), v, ptr, offset);
                 }
                 Ok(ptr)
             }
@@ -8536,12 +8835,14 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     && let Some(ety) = elems.get(idx)
                 {
                     let raw = self.builder.ins().load(
-                        types::I64,
+                        clif_val_ty(ety),
                         MemFlags::new(),
                         base_val,
-                        (idx * 8) as i32,
+                        avocet_hir::ValueLayouts::new(self.meta.structs)
+                            .field_offset(&base.ty, idx)
+                            .unwrap_or(idx * 8) as i32,
                     );
-                    return Ok(self.unbox_from_i64(raw, ety));
+                    return Ok(raw);
                 }
                 let sname = target_type_name(&base.ty);
                 let (fidx, fty) = self
@@ -8552,7 +8853,9 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     clif_val_ty(fty),
                     MemFlags::new(),
                     base_val,
-                    (fidx * 8) as i32,
+                    self.meta
+                        .record_slot(&base.ty, field)
+                        .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
                 ))
             }
             MirExprKind::Index { base, index } => {
@@ -8582,8 +8885,11 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 if self.terminated {
                     return Ok(Value::from_u32(0));
                 }
-                let raw = self.emit_list_get_inline(list_ptr, idx_val);
-                Ok(self.unbox_from_i64(raw, &expr.ty))
+                let elem_ty = match &base.ty {
+                    Ty::List(elem) => elem.as_ref(),
+                    _ => &expr.ty,
+                };
+                Ok(self.emit_list_get_typed(list_ptr, idx_val, elem_ty))
             }
             MirExprKind::Try(inner) => {
                 let scr = self.translate_expr(inner)?;
@@ -8924,11 +9230,14 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 };
                 for (i, sub_pat) in elems.iter().enumerate() {
                     let ety = elem_tys.get(i).unwrap_or(&sub_pat.ty);
-                    let raw =
+                    let tuple_ty = Ty::Tuple(elem_tys.clone());
+                    let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
+                        .field_offset(&tuple_ty, i)
+                        .unwrap_or(i * 8) as i32;
+                    let sub_val =
                         self.builder
                             .ins()
-                            .load(types::I64, MemFlags::new(), val, (i * 8) as i32);
-                    let sub_val = self.unbox_from_i64(raw, ety);
+                            .load(clif_val_ty(ety), MemFlags::new(), val, offset);
                     let sub_ok = self.emit_pattern_match(sub_pat, sub_val, ety)?;
                     acc = self.builder.ins().band(acc, sub_ok);
                 }
@@ -9438,6 +9747,22 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         }
                         "push" => {
                             let v = self.translate_stored(&args[0].expr)?;
+                            let stride = list_element_stride(elem_ty, self.meta.structs);
+                            if stride > 8 {
+                                let slot =
+                                    self.builder.create_sized_stack_slot(StackSlotData::new(
+                                        StackSlotKind::ExplicitSlot,
+                                        stride as u32,
+                                        3,
+                                    ));
+                                self.builder.ins().stack_store(v, slot, 0);
+                                let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
+                                let size = self.builder.ins().iconst(types::I64, stride as i64);
+                                self.builder
+                                    .ins()
+                                    .call(self.rt.list_push_bytes, &[recv_val, value_ptr, size]);
+                                return Ok(self.builder.ins().iconst(types::I64, 0));
+                            }
                             let boxed = self.box_to_i64(v, elem_ty);
                             self.emit_list_push_inline(recv_val, boxed);
                             return Ok(self.builder.ins().iconst(types::I64, 0));
@@ -10700,7 +11025,9 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     clif_val_ty(fty),
                     MemFlags::new(),
                     base_val,
-                    (fidx * 8) as i32,
+                    self.meta
+                        .record_slot(&base.ty, field)
+                        .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
                 ))
             }
             HirExprKind::Old { .. } => {
