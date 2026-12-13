@@ -4458,7 +4458,9 @@ fn compile_native_cfg_body<M: Module>(
                             }
                         }
                         ArenaOp::Contains => {
-                            call(builder, runtime(op.symbol())?, &[pool, args[1].0]).unwrap_or(zero)
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
+                            call(builder, runtime(op.symbol())?, &[pool, id_pool, id_raw])
+                                .unwrap_or(zero)
                         }
                         ArenaOp::Len => {
                             call(builder, runtime(op.symbol())?, &[pool]).unwrap_or(zero)

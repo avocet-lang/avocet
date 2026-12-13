@@ -307,6 +307,10 @@ struct MaybeNode {
     parent: Id<Node>?
 }
 
+struct Leaf {
+    value: i64
+}
+
 fn relay_id(id: Id<Node>) -> Id<Node> {
     return id
 }
@@ -342,8 +346,16 @@ pub fn record_optional_none_is_none() -> bool {
 }
 
 pub fn optional_id_list_roundtrip() -> bool {
-    let ids: [Id<Node>?] = [none]
+    let mut ids: [Id<Node>?] = [none]
+    ids[0] = none
     return ids[0] == none
+}
+
+pub fn pool_id_runtime_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let other_pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 9 })
+    return pool.contains(id) and other_pool.contains(id) == false
 }
 
 pub fn keep_wit_world_valid(value: i64) -> i64 {
@@ -368,7 +380,7 @@ pub fn keep_wit_world_valid(value: i64) -> i64 {
         let path =
             std::env::temp_dir().join(format!("avocet_wasm_id_pair_{}.wasm", std::process::id()));
         fs::write(&path, &report.binary.core_wasm).expect("write the test WASM module");
-        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
+        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1 || instance.exports.pool_id_runtime_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
         let output = Command::new("node")
             .args(["-e", script])
             .arg(&path)

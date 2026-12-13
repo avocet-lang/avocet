@@ -2641,8 +2641,15 @@ fn lower_cfg_body(
                     rvalue,
                     span,
                 } => {
-                    let expected = place_root_slot(place).map(|k| lowerer.slot_ty(k));
                     let expected_avo = lowerer.place_avo_ty(place);
+                    let expected = match place {
+                        MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {
+                            place_root_slot(place).map(|k| lowerer.slot_ty(k))
+                        }
+                        MirPlace::Field { .. } | MirPlace::Index { .. } => {
+                            expected_avo.as_ref().map(ty_to_mlir)
+                        }
+                    };
                     let (val, val_ty) = lowerer.lower_rvalue(
                         rvalue,
                         expected.as_ref(),

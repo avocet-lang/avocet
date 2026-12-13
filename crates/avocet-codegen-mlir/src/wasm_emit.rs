@@ -112,6 +112,16 @@ fn mlir_ty_to_wasm_parts(ty: &MlirType) -> Vec<WasmValType> {
     }
 }
 
+fn mlir_memref_stride(ty: &MlirType) -> u32 {
+    match ty {
+        MlirType::I1 | MlirType::I8 => 1,
+        MlirType::I16 => 2,
+        MlirType::I32 | MlirType::F32 => 4,
+        MlirType::I128 => 16,
+        _ => 8,
+    }
+}
+
 /// Compiles a lowered single-threaded WASM [`MlirModule`] into an executable Core `.wasm`
 /// binary AND a WASI Component Model `.component.wasm` binary.
 pub fn emit_wasm_binaries(
@@ -224,18 +234,15 @@ pub(crate) fn emit_wasm_module(
     func_type_indices.push(format_int_sig);
     code_bodies.push(encode_format_int_body(imports));
     use WasmValType::{I32, I64};
-    for (params, result, body) in [
-        (vec![I64], Some(I32), wasm_pool::new(imports)),
-        (vec![I32], Some(I32), wasm_pool::unique(imports)),
-        (vec![I32, I32], Some(I64), wasm_pool::insert(imports)),
-        (vec![I32, I64], Some(I32), wasm_pool::find(imports)),
-        (vec![I32, I64], Some(I32), wasm_pool::remove(imports)),
-        (vec![I32], None, wasm_pool::clear(imports)),
+    for (params, results, body) in [
+        (vec![I64], vec![I32], wasm_pool::new(imports)),
+        (vec![I32], vec![I32], wasm_pool::unique(imports)),
+        (vec![I32, I32], vec![I64, I64], wasm_pool::insert(imports)),
+        (vec![I32, I64, I64], vec![I32], wasm_pool::find(imports)),
+        (vec![I32, I64, I64], vec![I32], wasm_pool::remove(imports)),
+        (vec![I32], vec![], wasm_pool::clear(imports)),
     ] {
-        func_type_indices.push(intern_sig(WasmFuncSig {
-            params,
-            results: result.into_iter().collect(),
-        }));
+        func_type_indices.push(intern_sig(WasmFuncSig { params, results }));
         code_bodies.push(body);
     }
 
@@ -1583,9 +1590,14 @@ impl<'a> WasmFnCompiler<'a> {
                 self.call_runtime(FN_ALLOC);
                 self.emit_set(result, WasmValType::I32);
             }
-            MlirOp::MemRefAlloc { result, size, .. } => {
+            MlirOp::MemRefAlloc {
+                result,
+                size,
+                elem_ty,
+            } => {
                 self.emit_get(size, WasmValType::I64);
-                wasm_i32(&mut self.code, 8);
+                let stride = mlir_memref_stride(elem_ty);
+                wasm_i32(&mut self.code, stride as i32);
                 self.call_runtime(FN_LIST_NEW);
                 self.emit_set(result, WasmValType::I32);
             }
@@ -1603,10 +1615,22 @@ impl<'a> WasmFnCompiler<'a> {
                 elem_ty,
                 ..
             } => {
-                let wt = mlir_ty_to_wasm(elem_ty);
-                self.emit_memref_addr(memref, indices);
-                self.emit_wasm_load(wt, 0);
-                self.emit_set(result, wt);
+                if *elem_ty == MlirType::I128 {
+                    for lane in 0..2 {
+                        self.emit_memref_addr(memref, indices);
+                        if lane == 1 {
+                            wasm_i32(&mut self.code, 8);
+                            self.code.push(0x6A);
+                        }
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                    }
+                    self.emit_set_typed(result, elem_ty);
+                } else {
+                    let wt = mlir_ty_to_wasm(elem_ty);
+                    self.emit_memref_addr(memref, indices);
+                    self.emit_wasm_load(wt, 0);
+                    self.emit_set(result, wt);
+                }
             }
             MlirOp::MemRefStore {
                 value,
@@ -1615,10 +1639,22 @@ impl<'a> WasmFnCompiler<'a> {
                 elem_ty,
                 ..
             } => {
-                let wt = mlir_ty_to_wasm(elem_ty);
-                self.emit_memref_addr(memref, indices);
-                self.emit_get(value, wt);
-                self.emit_wasm_store(wt, 0);
+                if *elem_ty == MlirType::I128 {
+                    for lane in 0..2 {
+                        self.emit_memref_addr(memref, indices);
+                        if lane == 1 {
+                            wasm_i32(&mut self.code, 8);
+                            self.code.push(0x6A);
+                        }
+                        self.emit_get_lane(value, lane);
+                        self.emit_wasm_store(WasmValType::I64, 0);
+                    }
+                } else {
+                    let wt = mlir_ty_to_wasm(elem_ty);
+                    self.emit_memref_addr(memref, indices);
+                    self.emit_get(value, wt);
+                    self.emit_wasm_store(wt, 0);
+                }
             }
             MlirOp::ScfIf {
                 cond,
@@ -2871,9 +2907,16 @@ impl<'a> WasmFnCompiler<'a> {
         args: &[(MlirValue, MlirType)],
         elem_rc: bool,
     ) {
-        if *ty == MlirType::I128 || args.iter().any(|(_, arg_ty)| *arg_ty == MlirType::I128) {
-            self.unsupported
-                .push("arena IDs require the two-word WASM pool runtime ABI".into());
+        if method == "insert" && *ty == MlirType::I128 {
+            if let [(pool, _), (value, value_ty)] = args {
+                self.emit_get(pool, WasmValType::I32);
+                self.emit_pool_value(value, value_ty, elem_rc);
+                self.call_runtime(FN_POOL_INSERT);
+                self.emit_set_typed(result, ty);
+            } else {
+                self.unsupported
+                    .push("Pool.insert with incorrect arity".into());
+            }
             return;
         }
         let result_ty = mlir_ty_to_wasm(ty);
@@ -2888,15 +2931,15 @@ impl<'a> WasmFnCompiler<'a> {
                     WasmValType::I64
                 }
             }
-            ("insert", [(pool, _), (value, ty)]) => {
-                self.emit_get(pool, WasmValType::I32);
-                self.emit_pool_value(value, ty, elem_rc);
-                self.call_runtime(FN_POOL_INSERT);
-                WasmValType::I64
+            ("insert", _) => {
+                self.unsupported
+                    .push("Pool.insert must produce a two-word Id value".into());
+                return;
             }
             ("get" | "remove" | "contains" | "set", [(pool, _), (handle, _), ..]) => {
                 self.emit_get(pool, WasmValType::I32);
-                self.emit_get(handle, WasmValType::I64);
+                self.emit_get_lane(handle, 0);
+                self.emit_get_lane(handle, 1);
                 if method == "remove" {
                     self.call_runtime(FN_POOL_REMOVE);
                 } else {
@@ -2968,6 +3011,12 @@ impl<'a> WasmFnCompiler<'a> {
 
     /// A pool slot holds an option box, so every word value (including zero) can be present.
     fn emit_pool_value(&mut self, value: &MlirValue, ty: &MlirType, carries_ref: bool) {
+        if *ty == MlirType::I128 {
+            self.unsupported.push(
+                "Pool values wider than one word need a layout-aware WASM slot payload".into(),
+            );
+            return;
+        }
         if carries_ref {
             self.emit_get(value, WasmValType::I32);
             self.call_runtime(FN_RC_INC);
