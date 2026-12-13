@@ -10,6 +10,7 @@
 - 로컬에 `v0.1.0-rc.1` 태그는 없다. 원격 태그 존재 여부도 조회를 완료하지 못했다.
 - `.github/workflows/release.yml`은 `v*` 태그 푸시로 릴리스 검증, Linux·macOS·Windows 패키징, GitHub Release 게시를 시작한다. 현재 `gh auth status`는 저장된 GitHub 토큰이 유효하지 않다고 보고했고, `git ls-remote origin`은 `github.com` DNS 해석 실패로 중단됐다. 릴리스 workflow를 시작하거나 게시 상태를 확인하지 못했다.
 - Week 84 표는 Homebrew·Cargo·WinGet 설치 경로와 `avocet-spec.md` v1.0 초안을 명시하지만, 현재 release workflow는 플랫폼별 압축 패키지와 VS Code 확장만 GitHub Release에 올린다. 패키지 채널 리허설은 Week 93에 배치되어 있고 현재 공식 압축 명세는 v0.4.14다. 채널별 배포 구현 및 명세 초안 버전은 RC 준비 시 명확히 조정해야 한다.
+- 버전 정리 후 workspace 버전은 `0.1.0`이다. `tools/package-release.py`는 전달된 tag가 workspace 버전과 정확히 일치해야 통과하므로, `v0.1.0-rc.1` 패키지를 만들려면 RC 버전을 다시 지정하거나 RC 패키지와 최종 버전의 관계를 별도 설계해야 한다.
 - 요청한 no-fast-forward 병합은 RC 배포가 끝난 뒤 수행하는 조건부 단계이므로 실행하지 않았다. 현재는 배포가 완료되지 않았다.
 
 ## 재개 조건

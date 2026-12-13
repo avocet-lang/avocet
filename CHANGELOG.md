@@ -1,7 +1,7 @@
 # Changelog
 
-All notable changes to **Avocet (`.avo`)** are documented in this file.
-Avocet follows [Semantic Versioning 2.0.0](https://semver.org/) and the Release Train defined in [`docs/milestone.md`](docs/milestone.md).
+Published release changes to **Avocet (`.avo`)** are documented in this file. Completed weekly work is recorded in [`docs/changelog.md`](docs/changelog.md), and active release gates are tracked in [`docs/milestone.md`](docs/milestone.md).
+Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
@@ -90,7 +90,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 - **Explicit type arguments on struct literals**: `Box<str> { value: "a" }`. A wrong number of type arguments is `E4003`. `grammar-ebnf.md` now defines `StructLit` and tuple patterns.
 - **String escapes `\xHH` (ASCII) and `\u{...}`** in string literals; `fmt` prints other control characters as `\u{...}`.
 - **`std.env`, `std.io`, `std.process`**: `env.args()` (UTF-8, from the UTF-16 command line on Windows), `env.var(name)`, `io.eprint`/`io.eprintln` to standard error, and `process.exit(code)`, which a body may end with instead of `return`. `avocet run FILE -- ARGS` passes the arguments on.
-- **`std.fs.write_new` and `std.fs.rename_new`**: create or move a file without replacing an existing target (`AlreadyExists: `).
+- **`std.fs.write_new` and `std.fs.rename_new`**: create or move a file without replacing an existing target (`AlreadyExists:`).
 - **`std.core`, `std.collections`, `std.arena` (Week 49: `avocet-hir`, `avocet-diag`, `avocet-codegen-cranelift`, `runtime/avocet-rt`, `stdlib`)**:
   - Typed built-in method tables in HIR (`crates/avocet-hir/src/lower/core_methods.rs`):
     - `str`: `find`, `trim`/`trim_start`/`trim_end`, `to_upper`/`to_lower`, `replace`, `repeat`, `split`, `lines`, `chars`, `slice`, `compare`, `parse_int`/`parse_float`, `pad_left`/`pad_right`, and `<`/`<=`/`>`/`>=` on strings.
@@ -138,6 +138,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
   - Spec bumped to `0.4.9` (EN/KO); the MCP symbol index lists the new API.
 
 ### Fixed
+
 - `==`/`!=` on boxed optionals (`T?` other than `ffi.Ptr`/`Id`) compared box addresses, so `Some(7) == Some(7)` was false. It now compares payloads: strings by content, floats numerically.
 - Functions with Perceus reuse sites took the native FBIP CFG path even when it could not translate them (list literals, calls, comparisons), and the build failed with `unsupported FBIP CFG rvalue`. They now fall back to the general translator.
 - `==`/`!=` on `Result` and list values compared addresses: `fs.write_text(p, t) == Ok(())` and `xs == [1, 2]` were always false. Equality is now structural for optionals, results and lists (recursively; list elements through `avocet_list_eq`).
@@ -152,6 +153,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 - The compact spec is `0.4.10` (EN/KO) with `phase4a_release: v0.1.0-beta.4`, covering closure values, maps, C callbacks and `py.Object` ownership.
 
 ### Known limitations
+
 - Seven `tests/ui/pass` fixtures still type-check but report `E4017` instead of running natively: async frames holding non-word-sized values or mutable parameters, task/map/callable values with unsupported types or operations, and non-local mutable arguments. They are listed in `crates/avocet-cli/tests/remediation_r1_e2e.rs`, together with four frontend fixtures that intentionally report `E2041` or `E4001`. `structural_eq_conditions.avo` runs without the strict audit because it exercises the tree emitter.
 - Map iteration is not generated natively. Map values and closure environments hold word-sized scalars, strings, scalar and string lists, maps, callables and Python handles.
 - C accepts callbacks of the shape `int64_t (*)(void *, int64_t)` only, called synchronously on the calling thread. C must not retain the callback or its context.
@@ -164,6 +166,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 ## [0.1.0-beta.3] - 2026-12-08
 
 ### Added
+
 - **FFI Memory Pinning & Safety Diagnostics (Week 41: `avocet-ffi`, `avocet-parser`, `avocet-hir`, `avocet-mir`, `avocet-diag`, `runtime/avocet-rt`)**:
   - New `avocet-ffi` crate: a C header prototype scanner that needs no libclang (`use c "x.h" [as a]`, resolved via the source dir, the include dirs, or `AVOCET_C_INCLUDE_PATH`), plus a C resource creator/releaser classifier.
   - Parser support for `use c|py "src" [as alias]`, `ffi { ... }` call blocks, the `ffi.` builtin namespace in types and expressions, and diverging `return` in expression position (`x ?? return none`).
@@ -273,9 +276,11 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
   - The release workflow runs the new gate. Python and SQLite checks print `skipping:` when the host lacks them.
 
 ### Fixed
+
 - **Flaky MCP slice latency check (`avocet-mcp`)**: `large_project_10k_lines_query_and_slice_under_10ms` took one Debug-build timing sample and failed under parallel test load (17.7 ms against a 10 ms limit; about 3.5 ms alone). It now takes the median of five incremental edits.
 
 ### Known limitations
+
 - The Cranelift JIT inline fast paths for `list.set`/`push` do not consult the pin table yet. Rule 2 CoW is enforced in the runtime primitives (`avocet_list_set` / `avocet_list_push`) and in `avocet_drop_reuse`.
 - C FFI codegen does not yet support variadic C functions, structs passed by value, or passing Avocet lists (`[u8]`) to C pointers. Lists store boxed 8-byte elements, so a zero-copy byte view needs a typed buffer (PEP 3118 exports to Python landed in Week 43; C pointers still cannot borrow list memory). Embedded array and struct fields are not readable through `p.field`.
 - Header projection uses the built-in scanner rather than `libclang`: no libclang is available in this environment to build or test against. Conditional compilation is not evaluated, and function-like macros are ignored.
@@ -295,6 +300,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 Phase 3A (Weeks 33–40) added MCP/LSP tooling, the editor extension, deterministic automatic-patch and guardrail measurements, handwritten SIMD runtime kernels, experimental MLIR vector IR, scalar core WebAssembly exports with WIT generation, and native cross-object compilation.
 
 ### Added
+
 - **Full MCP Spec, Guardrails & Streamable HTTP (Weeks 33–34 — `avocet-mcp`, `avocet-hir`, `avocet-diag`)**:
   - Added `avocet_query_symbol` (signatures, contracts, invariants, call-site usages) and BFS token-budgeted `avocet_slice_context` backed by `salsa` incremental queries (`< 1 ms` Release response on 10k-line projects).
   - Added `avocet://project/api-index` and `avocet://diagnostics/live` MCP resources, `W9001` contract-weakening detection (`requires`/`ensures`/`invariant` guardrails), repeat-error `escalation_recommended: true`, and zero-dependency Streamable HTTP transport (`avocet mcp --transport http --bind`).
@@ -319,6 +325,7 @@ Phase 3A (Weeks 33–40) added MCP/LSP tooling, the editor extension, determinis
 Phase 2 (Weeks 23–32) added Cranelift AOT binaries, library-level salsa incremental caching, MLIR text analysis and experimental LLVM IR, and package workspaces. Both native build modes use Cranelift AOT.
 
 ### Added
+
 - **Cranelift AOT Native Binaries & Static `avocet-rt` Linking (Week 23 — `avocet-codegen-cranelift`, `avocet-cli`, `runtime/avocet-rt`)**:
   - Added `cranelift-object` `.o`/`.obj` emission and automatic host linker integration (MSVC `link.exe`, `cc`/`clang`/`gcc`) producing standalone executables statically linked against `avocet-rt`.
   - Wired `avocet build` (`--emit-obj`, `-o`) and `avocet run` CLI commands for single files and workspaces.
@@ -345,10 +352,12 @@ Phase 2 (Weeks 23–32) added Cranelift AOT binaries, library-level salsa increm
   - Added `beta1_release_qa_e2e.rs` release gate tests and upgraded `.github/workflows/release.yml` with release-profile KPI/MLIR/fuzz gates, native binary smoke tests, and bundled benchmark report + `stdlib/std/arena.avo`.
 
 ### Fixed
+
 - **Cross-Platform CRLF Unterminated String Lexing (`avocet-lexer`)**: Stopped `lex_string` on `'\r'` as well as `'\n'` so unterminated string spans and patch columns match identically across Linux LF and Windows CRLF files.
 - **Rust 1.99 Strict Clippy Compliance (`avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`)**: Resolved all `collapsible_match` and `while_let_loop` lints for clean `--all-targets --all-features -- -D warnings`.
 
 ### Migration Notes (`v0.1.0-alpha.3` → `v0.1.0-beta.1`)
+
 - Core language syntax remains frozen from `v0.1.0-alpha.2`; existing `.avo` files require no source changes.
 - Multi-file projects can now adopt `Avocet.toml` manifests and deterministic `Avocet.lock` files via `avocet pkg init` and `avocet pkg lock`.
 - Tasks spawned with `s.spawn(...)` that attempt to escape their enclosing `task.scope` are now statically rejected with `E2044`.
@@ -358,6 +367,7 @@ Phase 2 (Weeks 23–32) added Cranelift AOT binaries, library-level salsa increm
 Phase 2A (Weeks 13–22) added bidirectional typing, CFG MIR, MVS checks, Perceus analyses and runtime support, and native JIT regression coverage.
 
 ### Added
+
 - **Bidirectional Static Type Checker, Trait Bounds & Exhaustiveness (`avocet-hir`, `avocet-diag`)**:
   - Contextual bidirectional type inference (`infer.rs`), strict no-implicit-numeric-casts with `E4001` explicit conversion patches, and complete `Option<T>`/`Result<T, E>` `?`/`??` typing.
   - Generic trait-bound checking (`<T: Printable + Describable>`, `E4014`), exhaustive `match` verification with `safe_auto_apply` missing-arm patch generation (`E4012`), and unreachable-arm warnings (`W4013`).
@@ -386,6 +396,7 @@ Phase 2A (Weeks 13–22) added bidirectional typing, CFG MIR, MVS checks, Perceu
 Phase 1 completion release (Release 2, Weeks 7–12): full EBNF grammar frontend (`struct`, `invariant`, `enum`, `trait`, `impl`, generics, multi-file modules, collections, `Option`/`Result`, lambdas, `match` + guards, `for`, `defer`, `async`/`await`), hardened multi-error recovery, canonical idempotent `avocet fmt`, 100k-case `proptest` fuzzing, and Phase 1 freeze of RFC-0001~0005.
 
 ### Added
+
 - **Data Types & Invariants (`avocet-parser`, `avocet-hir`, `avocet-mir`)**:
   - `struct` declarations with field defaults and `invariant` boolean clauses, `enum` declarations with unit/tuple/struct variants, `StructLit` construction, and `.` field/variant resolution (`E4008` unknown member, `E4009` missing required field).
 - **Traits, Implementations, Generics & Multi-File Modules (`avocet-parser`, `avocet-hir`, `avocet-mir`)**:
@@ -410,6 +421,7 @@ Phase 1 completion release (Release 2, Weeks 7–12): full EBNF grammar frontend
 First end-to-end vertical slice release (Phase 1A, Weeks 1–6): native Cranelift JIT execution of inline tests with contracts, static MVS aliasing/immutability verification, RFC-0002 AI-JSON v1.0 diagnostics, and built-in `salsa`-backed MCP server.
 
 ### Added
+
 - **Workspace & CI (`Cargo.toml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
   - Rust Edition 2024 Cargo workspace with 9 core crates and cross-platform CI/release packaging (`x86_64`/`aarch64` Linux, `aarch64` macOS, `x86_64` Windows).
 - **AI-JSON v1.0 Diagnostics (`avocet-diag`, `docs/spec/ai-json-v1.0.schema.json`)**:
@@ -432,4 +444,5 @@ First end-to-end vertical slice release (Phase 1A, Weeks 1–6): native Cranelif
   - 59 UI test `.avo` files with `insta` AI-JSON v1.0 snapshots and end-to-end MCP self-healing loop tests.
 
 ### Notes (Alpha)
+
 - Syntax, IR, and AI-JSON patch strategies remain subject to refinement across `v0.1.0-alpha.*` releases (next: Release 2 `v0.1.0-alpha.2` covering full EBNF `struct`/`enum`/`trait`/`impl`/`match`/`defer` and `avocet fmt`).

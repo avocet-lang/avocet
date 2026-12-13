@@ -3,5 +3,6 @@
   "MD033": {
     "allowed_elements": ["br"]
   },
+  "MD024": false,
   "MD060": false
 }
