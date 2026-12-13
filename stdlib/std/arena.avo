@@ -3,9 +3,9 @@
 // doubly-linked lists, and DOM trees without pointer cycles or memory leaks.
 //
 // This file is the reference semantics. Compiled programs use the native runtime pool
-// (`avocet_rt::arena`, Week 49): `Id<T>` is one 64-bit register `(generation << 32) | index`,
-// generations start at 1 so `Id<T>?` needs no box (`none` is 0), and the Cranelift JIT/AOT
-// backends call the runtime directly.
+// (`avocet_rt::arena`, Week 77 runtime contract): an `Id<T>` carries a packed 64-bit slot word
+// and a 64-bit process-local pool identity. Generations start at 1, so the all-zero 128-bit value
+// is `none`. The pool identity is opaque to source programs; `index` and `generation` remain readable.
 
 pub struct Id<T> {
     pub index: u32

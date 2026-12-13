@@ -8,6 +8,7 @@ pub mod infer;
 mod lower;
 pub mod modules;
 pub mod ty;
+pub mod value_layout;
 
 use std::collections::HashMap;
 
@@ -28,6 +29,7 @@ pub use index::{
 };
 pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
 pub use ty::{Ty, int_literal_value};
+pub use value_layout::{AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation};
 
 /// A resolved source reference and the declaration it denotes.
 #[derive(Clone, Debug, PartialEq, Eq)]

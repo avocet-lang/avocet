@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirLambdaParam, Ty};
+use avocet_hir::{HirLambdaParam, Ty, ValueLayouts};
 
 /// The 64-bit word of an integer literal (`u64` values above `i64::MAX` as their bit pattern).
 fn literal_word(raw: &str) -> i64 {
@@ -64,6 +64,13 @@ pub(crate) fn lower_mir_for_wasm(program: &MirProgram, options: &MlirLowerOption
 }
 
 fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> MlirModule {
+    let all_structs: Vec<_> = program
+        .structs
+        .iter()
+        .chain(program.imported_structs.iter())
+        .cloned()
+        .collect();
+    let value_layouts = ValueLayouts::new(&all_structs);
     // Index known function return types for typed `func.call` emission.
     let mut fn_ret_tys: HashMap<String, Option<MlirType>> = HashMap::new();
     for f in &program.functions {
@@ -106,6 +113,7 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
             Some(&f.body),
             &fn_ret_tys,
             &struct_fields,
+            &value_layouts,
             false,
             wasm,
         ));
@@ -118,6 +126,7 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
                 Some(&m.body),
                 &fn_ret_tys,
                 &struct_fields,
+                &value_layouts,
                 false,
                 wasm,
             ));
@@ -131,6 +140,7 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
                 Some(&t.body),
                 &fn_ret_tys,
                 &struct_fields,
+                &value_layouts,
                 true,
                 wasm,
             ));
@@ -168,7 +178,10 @@ pub fn ty_to_mlir(ty: &Ty) -> MlirType {
             }
         }
         Ty::Named { name, .. } if name == "TaskHandle" => MlirType::AvocetTaskHandle,
-        Ty::Named { name, .. } if name == "std.arena.Id" => MlirType::I64,
+        Ty::Named { name, .. } if name == "std.arena.Id" => MlirType::I128,
+        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
+            MlirType::I128
+        }
         Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => {
             MlirType::I64
         }
@@ -200,6 +213,7 @@ struct FnLowerer<'a> {
     wasm_named_receivers: HashMap<String, avocet_hir::LocalId>,
     fn_ret_tys: &'a HashMap<String, Option<MlirType>>,
     struct_fields: &'a StructFieldTys,
+    value_layouts: &'a ValueLayouts<'a>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -227,6 +241,7 @@ impl<'a> FnLowerer<'a> {
         body: Option<&MirBlock>,
         fn_ret_tys: &'a HashMap<String, Option<MlirType>>,
         struct_fields: &'a StructFieldTys,
+        value_layouts: &'a ValueLayouts<'a>,
         wasm: bool,
     ) -> Self {
         let mut local_tys = HashMap::new();
@@ -402,6 +417,7 @@ impl<'a> FnLowerer<'a> {
             wasm_named_receivers,
             fn_ret_tys,
             struct_fields,
+            value_layouts,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -449,6 +465,9 @@ impl<'a> FnLowerer<'a> {
                     "elem_rc".to_string(),
                     MlirAttr::Bool(avocet_mir::needs_rc(elem)),
                 ));
+                if let Ok(layout) = self.value_layouts.memory_layout(elem) {
+                    attrs.push(("stride".into(), MlirAttr::Int(layout.stride as i64)));
+                }
                 "list"
             }
             (Ty::Tuple(_), Some(_)) => "tuple",
@@ -464,8 +483,70 @@ impl<'a> FnLowerer<'a> {
                 .fold(0u64, |m, (i, _)| m | (1 << i));
             attrs.push(("words".to_string(), MlirAttr::Int(words.len() as i64)));
             attrs.push(("heap_mask".to_string(), MlirAttr::Int(mask as i64)));
+            if let Ok(layout) = self.value_layouts.record_layout(ty) {
+                attrs.push(("size".into(), MlirAttr::Int(layout.size as i64)));
+                attrs.push(("align".into(), MlirAttr::Int(layout.align as i64)));
+                attrs.extend(
+                    layout
+                        .field_offsets
+                        .iter()
+                        .enumerate()
+                        .map(|(index, offset)| {
+                            (
+                                format!("field_offset_{index}"),
+                                MlirAttr::Int(*offset as i64),
+                            )
+                        }),
+                );
+                if let Ok(field_types) = self.value_layouts.record_field_types(ty) {
+                    let rc_offsets = field_types
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, field_ty)| avocet_mir::needs_rc(field_ty))
+                        .filter_map(|(index, _)| layout.field_offsets.get(index))
+                        .map(usize::to_string)
+                        .collect();
+                    attrs.push(("rc_offsets".into(), MlirAttr::StrArray(rc_offsets)));
+                }
+            }
         }
         attrs.push(("kind".to_string(), MlirAttr::Str(kind.to_string())));
+        attrs
+    }
+
+    fn field_offset(&self, record: &Ty, field: &str) -> Option<usize> {
+        let index = match record {
+            Ty::Tuple(fields) => field.parse::<usize>().ok().filter(|i| *i < fields.len())?,
+            Ty::Named { name, .. } => self
+                .struct_fields
+                .get(name)?
+                .iter()
+                .position(|(candidate, _)| candidate == field)?,
+            _ => return None,
+        };
+        self.value_layouts.field_offset(record, index).ok()
+    }
+
+    fn record_layout_attrs(&self, record: &Ty) -> Vec<(String, MlirAttr)> {
+        let Ok(layout) = self.value_layouts.record_layout(record) else {
+            return Vec::new();
+        };
+        let mut attrs = vec![
+            ("size".into(), MlirAttr::Int(layout.size as i64)),
+            ("align".into(), MlirAttr::Int(layout.align as i64)),
+        ];
+        attrs.extend(
+            layout
+                .field_offsets
+                .iter()
+                .enumerate()
+                .map(|(index, offset)| {
+                    (
+                        format!("field_offset_{index}"),
+                        MlirAttr::Int(*offset as i64),
+                    )
+                }),
+        );
         attrs
     }
 
@@ -597,14 +678,10 @@ impl<'a> FnLowerer<'a> {
                     .place_avo_ty(place)
                     .map_or(MlirType::I64, |t| ty_to_mlir(&t));
                 let mut attrs = Vec::new();
-                if self.wasm
-                    && let Some(Ty::Named { name, .. }) = self.place_avo_ty(base)
-                    && let Some(index) = self
-                        .struct_fields
-                        .get(&name)
-                        .and_then(|fields| fields.iter().position(|(name, _)| name == field))
+                if let Some(base_avo_ty) = self.place_avo_ty(base)
+                    && let Some(offset) = self.field_offset(&base_avo_ty, field)
                 {
-                    attrs.push(("index".to_string(), MlirAttr::Int(index as i64)));
+                    attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
                 }
                 attrs.push(("field".to_string(), MlirAttr::Str(field.clone())));
                 ops.push(MlirOp::AvocetGeneric {
@@ -628,21 +705,37 @@ impl<'a> FnLowerer<'a> {
                     index_ty: idx_ty.clone(),
                     index_name: operand_symbolic_name(index),
                 });
+                let base_avo_ty = self.place_avo_ty(base);
+                let elem_avo_ty = base_avo_ty.as_ref().and_then(|ty| match ty {
+                    Ty::List(element) => Some(element.as_ref()),
+                    _ => None,
+                });
                 let elem_ty = match &base_ty {
                     MlirType::TensorDyn(inner) | MlirType::MemRefDyn(inner) => {
                         inner.as_ref().clone()
                     }
-                    MlirType::AvocetList if self.wasm => self
-                        .place_avo_ty(place)
-                        .map_or(MlirType::I64, |element| ty_to_mlir(&element)),
+                    MlirType::AvocetList => elem_avo_ty.map_or(MlirType::I64, ty_to_mlir),
                     _ => MlirType::I64,
                 };
+                let attrs = elem_avo_ty
+                    .and_then(|ty| self.value_layouts.memory_layout(ty).ok())
+                    .map(|layout| {
+                        vec![
+                            ("elem_size".to_string(), MlirAttr::Int(layout.size as i64)),
+                            ("stride".to_string(), MlirAttr::Int(layout.stride as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_get".to_string(),
                     result: Some((res.clone(), elem_ty.clone())),
                     operands: vec![(base_v, base_ty), (idx_v, idx_ty)],
-                    attrs: vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    attrs: [
+                        attrs,
+                        vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    ]
+                    .concat(),
                 });
                 (res, elem_ty)
             }
@@ -683,16 +776,43 @@ impl<'a> FnLowerer<'a> {
             MirPlace::ReturnSlot => self.write_slot_key(SlotKey::ReturnSlot, val, val_ty, ops),
             MirPlace::Field { base, field } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
+                let mut attrs = vec![("field".to_string(), MlirAttr::Str(field.clone()))];
+                if let Some(base_avo_ty) = self.place_avo_ty(base)
+                    && let Some(offset) = self.field_offset(&base_avo_ty, field)
+                {
+                    attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.field_set".to_string(),
                     result: None,
                     operands: vec![(base_v, base_ty), (val, val_ty)],
-                    attrs: vec![("field".to_string(), MlirAttr::Str(field.clone()))],
+                    attrs,
                 });
             }
             MirPlace::Index { base, index } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
+                let (val, val_ty) = match self.place_avo_ty(base) {
+                    Some(Ty::List(element)) => {
+                        let expected_ty = ty_to_mlir(&element);
+                        let value = self.coerce_type(val, &val_ty, &expected_ty, ops);
+                        (value, expected_ty)
+                    }
+                    _ => (val, val_ty),
+                };
+                let attrs = self
+                    .place_avo_ty(base)
+                    .and_then(|ty| match ty {
+                        Ty::List(element) => self.value_layouts.memory_layout(&element).ok(),
+                        _ => None,
+                    })
+                    .map(|layout| {
+                        vec![
+                            ("elem_size".to_string(), MlirAttr::Int(layout.size as i64)),
+                            ("stride".to_string(), MlirAttr::Int(layout.stride as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 ops.push(MlirOp::AvocetBoundsCheck {
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
@@ -705,7 +825,11 @@ impl<'a> FnLowerer<'a> {
                     op_name: "avocet.index_set".to_string(),
                     result: None,
                     operands: vec![(base_v, base_ty), (idx_v, idx_ty), (val, val_ty)],
-                    attrs: vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    attrs: [
+                        attrs,
+                        vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    ]
+                    .concat(),
                 });
             }
         }
@@ -808,13 +932,14 @@ impl<'a> FnLowerer<'a> {
             }
             MirOperand::ConstNone => {
                 let res = self.fresh_val();
+                let ty = expected.cloned().unwrap_or(MlirType::AvocetObj);
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.const_none".to_string(),
-                    result: Some((res.clone(), MlirType::AvocetObj)),
+                    result: Some((res.clone(), ty.clone())),
                     operands: Vec::new(),
                     attrs: Vec::new(),
                 });
-                (res, MlirType::AvocetObj)
+                (res, ty)
             }
             MirOperand::ConstUnit => {
                 let res = self.fresh_val();
@@ -978,6 +1103,7 @@ impl<'a> FnLowerer<'a> {
         &mut self,
         rvalue: &MirRvalue,
         expected_ty: Option<&MlirType>,
+        expected_avo_ty: Option<&Ty>,
         span: ByteSpan,
         ops: &mut Vec<MlirOp>,
     ) -> (MlirValue, MlirType) {
@@ -1103,6 +1229,11 @@ impl<'a> FnLowerer<'a> {
                     let (fv, fty) = self.lower_operand(fop, ops);
                     lowered_fields.push((fname.clone(), fv, fty));
                 }
+                let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
+                    name: type_name.clone(),
+                    args: Vec::new(),
+                });
+                let layout_attrs = self.record_layout_attrs(&record_ty);
                 let res = self.fresh_val();
                 let res_ty = MlirType::AvocetObj;
                 ops.push(MlirOp::AvocetAllocAt {
@@ -1111,6 +1242,7 @@ impl<'a> FnLowerer<'a> {
                     type_name: type_name.clone(),
                     fields: lowered_fields,
                     preserved_fields: preserved_fields.clone(),
+                    layout_attrs,
                     result_ty: res_ty.clone(),
                 });
                 (res, res_ty)
@@ -1125,14 +1257,20 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(fop, ops));
                 }
                 let res = self.fresh_val();
+                let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
+                    name: type_name.clone(),
+                    args: Vec::new(),
+                });
+                let mut attrs = vec![
+                    ("ty".to_string(), MlirAttr::Str(type_name.clone())),
+                    ("fields".to_string(), MlirAttr::StrArray(names)),
+                ];
+                attrs.extend(self.record_layout_attrs(&record_ty));
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.alloc_struct".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: vec![
-                        ("ty".to_string(), MlirAttr::Str(type_name.clone())),
-                        ("fields".to_string(), MlirAttr::StrArray(names)),
-                    ],
+                    attrs,
                 });
                 (res, MlirType::AvocetObj)
             }
@@ -1146,50 +1284,119 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(fop, ops));
                 }
                 let res = self.fresh_val();
+                let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
+                    name: type_name.clone(),
+                    args: Vec::new(),
+                });
+                let mut attrs = vec![
+                    ("ty".to_string(), MlirAttr::Str(type_name.clone())),
+                    ("fields".to_string(), MlirAttr::StrArray(names)),
+                    ("stack_promoted".to_string(), MlirAttr::Bool(true)),
+                ];
+                attrs.extend(self.record_layout_attrs(&record_ty));
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.stack_struct".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: vec![
-                        ("ty".to_string(), MlirAttr::Str(type_name.clone())),
-                        ("fields".to_string(), MlirAttr::StrArray(names)),
-                        ("stack_promoted".to_string(), MlirAttr::Bool(true)),
-                    ],
+                    attrs,
                 });
                 (res, MlirType::AvocetObj)
             }
             MirRvalue::ListInit(elems) => {
-                let operands: Vec<_> = elems.iter().map(|e| self.lower_operand(e, ops)).collect();
+                let elem_ty = match expected_avo_ty {
+                    Some(Ty::List(elem)) => Some(ty_to_mlir(elem)),
+                    _ => None,
+                };
+                let operands: Vec<_> = elems
+                    .iter()
+                    .map(|elem| {
+                        let (value, actual_ty) = self.lower_operand(elem, ops);
+                        if let Some(expected) = &elem_ty {
+                            let value = self.coerce_type(value, &actual_ty, expected, ops);
+                            (value, expected.clone())
+                        } else {
+                            (value, actual_ty)
+                        }
+                    })
+                    .collect();
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetList);
                 let res = self.fresh_val();
+                let attrs = expected_avo_ty
+                    .and_then(|ty| match ty {
+                        Ty::List(elem) => self.value_layouts.memory_layout(elem).ok(),
+                        _ => None,
+                    })
+                    .map(|layout| {
+                        vec![
+                            ("stride".into(), MlirAttr::Int(layout.stride as i64)),
+                            ("elem_size".into(), MlirAttr::Int(layout.size as i64)),
+                            ("elem_align".into(), MlirAttr::Int(layout.align as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.alloc_list".to_string(),
                     result: Some((res.clone(), res_ty.clone())),
                     operands,
-                    attrs: Vec::new(),
+                    attrs,
                 });
                 (res, res_ty)
             }
             MirRvalue::StackListInit(elems) => {
-                let operands: Vec<_> = elems.iter().map(|e| self.lower_operand(e, ops)).collect();
+                let elem_ty = match expected_avo_ty {
+                    Some(Ty::List(elem)) => Some(ty_to_mlir(elem)),
+                    _ => None,
+                };
+                let operands: Vec<_> = elems
+                    .iter()
+                    .map(|elem| {
+                        let (value, actual_ty) = self.lower_operand(elem, ops);
+                        if let Some(expected) = &elem_ty {
+                            let value = self.coerce_type(value, &actual_ty, expected, ops);
+                            (value, expected.clone())
+                        } else {
+                            (value, actual_ty)
+                        }
+                    })
+                    .collect();
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetList);
                 let res = self.fresh_val();
+                let attrs = expected_avo_ty
+                    .and_then(|ty| match ty {
+                        Ty::List(elem) => self.value_layouts.memory_layout(elem).ok(),
+                        _ => None,
+                    })
+                    .map(|layout| {
+                        vec![
+                            ("stride".into(), MlirAttr::Int(layout.stride as i64)),
+                            ("elem_size".into(), MlirAttr::Int(layout.size as i64)),
+                            ("elem_align".into(), MlirAttr::Int(layout.align as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.stack_list".to_string(),
                     result: Some((res.clone(), res_ty.clone())),
                     operands,
-                    attrs: vec![("stack_promoted".to_string(), MlirAttr::Bool(true))],
+                    attrs: [
+                        attrs,
+                        vec![("stack_promoted".to_string(), MlirAttr::Bool(true))],
+                    ]
+                    .concat(),
                 });
                 (res, res_ty)
             }
             MirRvalue::TupleInit(elems) => {
                 let operands: Vec<_> = elems.iter().map(|e| self.lower_operand(e, ops)).collect();
                 let res = self.fresh_val();
+                let record_ty = expected_avo_ty
+                    .cloned()
+                    .unwrap_or_else(|| Ty::Tuple(Vec::new()));
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.tuple".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: Vec::new(),
+                    attrs: self.record_layout_attrs(&record_ty),
                 });
                 (res, MlirType::AvocetObj)
             }
@@ -2331,10 +2538,11 @@ fn lower_cfg_body(
     body: Option<&MirBlock>,
     fn_ret_tys: &HashMap<String, Option<MlirType>>,
     struct_fields: &StructFieldTys,
+    value_layouts: &ValueLayouts<'_>,
     is_private: bool,
     wasm: bool,
 ) -> MlirFunc {
-    let mut lowerer = FnLowerer::new(cfg, body, fn_ret_tys, struct_fields, wasm);
+    let mut lowerer = FnLowerer::new(cfg, body, fn_ret_tys, struct_fields, value_layouts, wasm);
 
     // Build MLIR function parameters carrying MVS ownership & `noalias` attributes.
     let mut params = Vec::with_capacity(cfg.params.len());
@@ -2419,14 +2627,21 @@ fn lower_cfg_body(
             SlotKey::Temp(id) => format!("_t{id}"),
             SlotKey::ReturnSlot => "_ret".to_string(),
         };
+        let mut attrs = vec![
+            ("name".to_string(), MlirAttr::Str(name)),
+            ("ty".to_string(), MlirAttr::Str(ty.to_string())),
+        ];
+        if let Some(avo_ty) = lowerer.avo_tys.get(&k)
+            && let Ok(layout) = lowerer.value_layouts.memory_layout(avo_ty)
+        {
+            attrs.push(("size".into(), MlirAttr::Int(layout.size.max(1) as i64)));
+            attrs.push(("align".into(), MlirAttr::Int(layout.align as i64)));
+        }
         entry_prologue.push(MlirOp::AvocetGeneric {
             op_name: "avocet.alloca".to_string(),
             result: Some((slot_val, MlirType::AvocetPtr)),
             operands: Vec::new(),
-            attrs: vec![
-                ("name".to_string(), MlirAttr::Str(name)),
-                ("ty".to_string(), MlirAttr::Str(ty.to_string())),
-            ],
+            attrs,
         });
     }
     for (idx, p) in cfg.params.iter().enumerate() {
@@ -2473,9 +2688,22 @@ fn lower_cfg_body(
                     rvalue,
                     span,
                 } => {
-                    let expected = place_root_slot(place).map(|k| lowerer.slot_ty(k));
-                    let (val, val_ty) =
-                        lowerer.lower_rvalue(rvalue, expected.as_ref(), *span, &mut ops);
+                    let expected_avo = lowerer.place_avo_ty(place);
+                    let expected = match place {
+                        MirPlace::Local { .. } | MirPlace::Temp(_) | MirPlace::ReturnSlot => {
+                            place_root_slot(place).map(|k| lowerer.slot_ty(k))
+                        }
+                        MirPlace::Field { .. } | MirPlace::Index { .. } => {
+                            expected_avo.as_ref().map(ty_to_mlir)
+                        }
+                    };
+                    let (val, val_ty) = lowerer.lower_rvalue(
+                        rvalue,
+                        expected.as_ref(),
+                        expected_avo.as_ref(),
+                        *span,
+                        &mut ops,
+                    );
                     lowerer.write_place(place, val, val_ty, &mut ops);
                 }
                 MirInst::CompoundAssign {
@@ -2564,7 +2792,7 @@ fn lower_cfg_body(
                     });
                 }
                 MirInst::Eval { rvalue, span } => {
-                    let _ = lowerer.lower_rvalue(rvalue, None, *span, &mut ops);
+                    let _ = lowerer.lower_rvalue(rvalue, None, None, *span, &mut ops);
                 }
                 MirInst::Dup { place, ty } => {
                     let (v, mty) = lowerer.lower_place_read(place, &mut ops);

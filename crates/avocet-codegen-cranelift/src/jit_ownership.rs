@@ -2942,9 +2942,11 @@ pub(super) fn compile_tuple_scanner<M: Module>(
             Ty::List(_) => drop_list,
             _ => continue,
         };
-        let child = builder
-            .ins()
-            .load(ptr_ty, MemFlags::new(), payload, (index * 8) as i32);
+        let tuple_ty = Ty::Tuple(elems.to_vec());
+        let offset = avocet_hir::ValueLayouts::new(&[])
+            .field_offset(&tuple_ty, index)
+            .unwrap_or(index * 8) as i32;
+        let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
         builder.ins().call(drop, &[child]);
     }
     builder.ins().return_(&[]);
@@ -2999,7 +3001,14 @@ pub(super) fn compile_record_scanners<M: Module>(
             } else {
                 None
             };
-            let size = (child.fields.len().max(1) * 8) as i64;
+            let child_ty = Ty::Named {
+                name: child.name.clone(),
+                args: Vec::new(),
+            };
+            let size = avocet_hir::ValueLayouts::new(meta.structs)
+                .record_layout(&child_ty)
+                .map_or(child.fields.len().max(1) * 8, |layout| layout.size)
+                as i64;
             nested.insert(child.name.clone(), (size, scan));
         }
     }
@@ -3039,6 +3048,11 @@ pub(super) fn compile_record_scanners<M: Module>(
             optional_str_drop.map(|id| module.declare_func_in_func(id, &mut ctx.func));
         let child_scan =
             module.declare_func_in_func(if is_optional { record } else { optional }, &mut ctx.func);
+        let record_ty = Ty::Named {
+            name: def.name.clone(),
+            args: Vec::new(),
+        };
+        let layouts = avocet_hir::ValueLayouts::new(meta.structs);
         let nested_refs: HashMap<String, (i64, Option<cranelift_codegen::ir::FuncRef>)> = nested
             .iter()
             .map(|(name, &(size, scan))| {
@@ -3060,10 +3074,14 @@ pub(super) fn compile_record_scanners<M: Module>(
             builder.ins().call(enqueue, &[child, size, align, scan]);
         };
         if is_optional {
-            queue_child(&mut builder, 8, (def.fields.len().max(1) * 8) as i64);
+            let size = layouts
+                .record_layout(&record_ty)
+                .map_or(def.fields.len().max(1) * 8, |layout| layout.size)
+                as i64;
+            queue_child(&mut builder, 8, size);
         } else {
             for (index, field) in def.fields.iter().enumerate() {
-                let offset = (index * 8) as i32;
+                let offset = layouts.field_offset(&record_ty, index).unwrap_or(index * 8) as i32;
                 if field.ty == Ty::Str {
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     builder.ins().call(drop_str, &[child]);
@@ -3404,7 +3422,11 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                 }
                 Payload::Tuple(elems) => {
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
-                    let size = builder.ins().iconst(types::I64, (elems.len() * 8) as i64);
+                    let tuple_ty = Ty::Tuple(elems.clone());
+                    let size = avocet_hir::ValueLayouts::new(meta.structs)
+                        .record_layout(&tuple_ty)
+                        .map_or(elems.len() * 8, |layout| layout.size);
+                    let size = builder.ins().iconst(types::I64, size as i64);
                     let align = builder.ins().iconst(types::I64, 8);
                     let scan = match tuple_refs[elems] {
                         Some(scanner) => builder.ins().func_addr(ptr_ty, scanner),

@@ -52,6 +52,7 @@ pub enum MlirType {
     I16,
     I32,
     I64,
+    I128,
     F32,
     F64,
     Index,
@@ -101,6 +102,7 @@ impl MlirType {
                 | MlirType::I16
                 | MlirType::I32
                 | MlirType::I64
+                | MlirType::I128
                 | MlirType::F32
                 | MlirType::F64
                 | MlirType::Index
@@ -127,6 +129,7 @@ impl fmt::Display for MlirType {
             MlirType::I16 => write!(f, "i16"),
             MlirType::I32 => write!(f, "i32"),
             MlirType::I64 => write!(f, "i64"),
+            MlirType::I128 => write!(f, "i128"),
             MlirType::F32 => write!(f, "f32"),
             MlirType::F64 => write!(f, "f64"),
             MlirType::Index => write!(f, "index"),
@@ -549,6 +552,7 @@ pub enum MlirOp {
         type_name: String,
         fields: Vec<(String, MlirValue, MlirType)>,
         preserved_fields: Vec<String>,
+        layout_attrs: Vec<(String, MlirAttr)>,
         result_ty: MlirType,
     },
     /// `avocet.promote_atomic`: Promotes object tree header `kind` bits `00 -> 01` across `s.spawn`.
@@ -1371,6 +1375,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             type_name,
             fields,
             preserved_fields,
+            layout_attrs,
             result_ty,
         } => {
             let mut operands = Vec::new();
@@ -1382,7 +1387,8 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
                 field_names.push(fname.clone());
                 operands.push((fval.clone(), fty.clone()));
             }
-            let mut attrs = vec![
+            let mut attrs = layout_attrs.clone();
+            attrs.extend(vec![
                 ("ty".to_string(), MlirAttr::Str(type_name.clone())),
                 (
                     "mode".to_string(),
@@ -1392,7 +1398,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
                         "cow".to_string()
                     }),
                 ),
-            ];
+            ]);
             if !field_names.is_empty() {
                 attrs.push(("fields".to_string(), MlirAttr::StrArray(field_names)));
             }

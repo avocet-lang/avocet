@@ -217,6 +217,16 @@ pub(crate) struct AvocetList {
     pub(crate) cap: usize,
     pub(crate) data: *mut i64,
     trace_id: std::sync::atomic::AtomicU64,
+    pub(crate) stride: usize,
+}
+
+fn list_buffer_layout(cap: usize, stride: usize) -> Layout {
+    Layout::from_size_align(
+        cap.checked_mul(stride)
+            .expect("avocet-rt: list capacity overflow"),
+        align_of::<i64>(),
+    )
+    .expect("avocet-rt: invalid list buffer layout")
 }
 
 /// A process-unique diagnostic ID independent of allocator address reuse.
@@ -257,9 +267,16 @@ pub(crate) unsafe fn list_elems_raw<'a>(list: *const u8) -> &'a [i64] {
 /// uninitialized backing storage for SIMD kernels and `std.par` bulk materialization.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_par_alloc_list(len: usize) -> *mut u8 {
+    avocet_par_alloc_list_layout(len, size_of::<i64>())
+}
+
+/// Allocates a list with `len` elements using the requested inline element stride.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_par_alloc_list_layout(len: usize, stride: usize) -> *mut u8 {
+    let stride = stride.max(1);
     let payload = avocet_alloc(size_of::<AvocetList>(), align_of::<AvocetList>());
     let data = if len > 0 {
-        let layout = Layout::array::<i64>(len).expect("avocet-rt: list capacity overflow");
+        let layout = list_buffer_layout(len, stride);
         let raw = unsafe { alloc(layout) as *mut i64 };
         if raw.is_null() {
             handle_alloc_error(layout);
@@ -276,6 +293,7 @@ pub extern "C" fn avocet_par_alloc_list(len: usize) -> *mut u8 {
                 cap: len,
                 data,
                 trace_id: Default::default(),
+                stride,
             },
         );
     }
@@ -286,9 +304,16 @@ pub extern "C" fn avocet_par_alloc_list(len: usize) -> *mut u8 {
 /// Allocates a new Perceus heap list with initial capacity `cap`.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_list_new(cap: usize) -> *mut u8 {
+    avocet_list_new_layout(cap, size_of::<i64>())
+}
+
+/// Allocates a list whose inline element representation uses `stride` bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_list_new_layout(cap: usize, stride: usize) -> *mut u8 {
+    let stride = stride.max(1);
     let payload = avocet_alloc(size_of::<AvocetList>(), align_of::<AvocetList>());
     let data = if cap > 0 {
-        let layout = Layout::array::<i64>(cap).expect("avocet-rt: list capacity overflow");
+        let layout = list_buffer_layout(cap, stride);
         let raw = unsafe { alloc(layout) as *mut i64 };
         if raw.is_null() {
             handle_alloc_error(layout);
@@ -305,6 +330,7 @@ pub extern "C" fn avocet_list_new(cap: usize) -> *mut u8 {
                 cap,
                 data,
                 trace_id: Default::default(),
+                stride,
             },
         );
     }
@@ -322,14 +348,130 @@ pub extern "C" fn avocet_list_new(cap: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_copy(list: *const u8) -> *mut u8 {
     let len = unsafe { avocet_list_len(list) } as usize;
-    let copy = avocet_list_new(len);
+    let stride = if list.is_null() {
+        size_of::<i64>()
+    } else {
+        unsafe { (*(list as *const AvocetList)).stride }
+    };
+    let copy = avocet_list_new_layout(len, stride);
     if len > 0 {
         let src = unsafe { &*(list as *const AvocetList) };
         let dst = unsafe { &mut *(copy as *mut AvocetList) };
-        unsafe { ptr::copy_nonoverlapping(src.data, dst.data, len) };
+        unsafe {
+            ptr::copy_nonoverlapping(
+                src.data.cast::<u8>(),
+                dst.data.cast::<u8>(),
+                len * src.stride,
+            )
+        };
         dst.len = len;
     }
     copy
+}
+
+/// Appends one inline value copied from `value`, whose bytes are described by the list stride.
+///
+/// # Safety
+/// `list` must be a live list and `value` must point to at least `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_push_bytes(list: *mut u8, value: *const u8, size: usize) {
+    if list.is_null() || value.is_null() {
+        return;
+    }
+    let l = unsafe { &mut *(list as *mut AvocetList) };
+    assert!(
+        size <= l.stride,
+        "list value exceeds its declared element stride"
+    );
+    if l.len == l.cap {
+        let new_cap = if l.cap == 0 { 4 } else { l.cap * 2 };
+        let new_layout = list_buffer_layout(new_cap, l.stride);
+        let new_data = unsafe { alloc(new_layout) as *mut i64 };
+        if new_data.is_null() {
+            handle_alloc_error(new_layout);
+        }
+        if l.len > 0 && !l.data.is_null() {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    l.data.cast::<u8>(),
+                    new_data.cast::<u8>(),
+                    l.len * l.stride,
+                )
+            };
+        }
+        if l.cap > 0 && !l.data.is_null() {
+            let old_layout = list_buffer_layout(l.cap, l.stride);
+            if !crate::pin::park_list_buffer_if_pinned(list, l.data, old_layout) {
+                unsafe { dealloc(l.data.cast::<u8>(), old_layout) };
+            }
+        }
+        l.data = new_data;
+        l.cap = new_cap;
+    }
+    let dest = unsafe { l.data.cast::<u8>().add(l.len * l.stride) };
+    unsafe {
+        ptr::write_bytes(dest, 0, l.stride);
+        ptr::copy_nonoverlapping(value, dest, size);
+    }
+    l.len += 1;
+}
+
+/// Copies one inline list value into the caller's buffer; out-of-range reads produce zero bytes.
+///
+/// # Safety
+/// `value_out` must point to at least `size` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_get_bytes(
+    list: *const u8,
+    idx: i64,
+    value_out: *mut u8,
+    size: usize,
+) {
+    if value_out.is_null() {
+        return;
+    }
+    unsafe { ptr::write_bytes(value_out, 0, size) };
+    if list.is_null() || idx < 0 {
+        return;
+    }
+    let l = unsafe { &*(list as *const AvocetList) };
+    let index = idx as usize;
+    if index >= l.len || size > l.stride {
+        return;
+    }
+    let src = unsafe { l.data.cast::<u8>().add(index * l.stride) };
+    unsafe { ptr::copy_nonoverlapping(src, value_out, size) };
+}
+
+/// Replaces one inline list value from `value`, leaving out-of-range writes unchanged.
+///
+/// # Safety
+/// `value` must point to at least `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_set_bytes(
+    list: *mut u8,
+    idx: i64,
+    value: *const u8,
+    size: usize,
+) {
+    if list.is_null() || idx < 0 || value.is_null() {
+        return;
+    }
+    let l = unsafe { &mut *(list as *mut AvocetList) };
+    let index = idx as usize;
+    if index >= l.len || size > l.stride {
+        return;
+    }
+    if let Some(fresh) = unsafe {
+        crate::pin::detach_list_buffer_if_pinned_layout(list, l.data, l.len, l.cap, l.stride)
+    } {
+        l.data = fresh;
+    }
+    let dest = unsafe { l.data.cast::<u8>().add(index * l.stride) };
+    unsafe {
+        ptr::write_bytes(dest, 0, l.stride);
+        ptr::copy_nonoverlapping(value, dest, size);
+    }
 }
 
 /// MVS copy-on-write of a list, for generated code without a list layout of its own (the LLVM
@@ -389,7 +531,7 @@ pub unsafe extern "C" fn avocet_list_push(list: *mut u8, val: i64) {
         l.cap = new_cap;
     }
     unsafe {
-        *l.data.add(l.len) = val;
+        *l.data.cast::<u8>().add(l.len * l.stride).cast::<i64>() = val;
     }
     l.len += 1;
 }
@@ -406,6 +548,18 @@ pub unsafe extern "C" fn avocet_list_len(list: *const u8) -> i64 {
     unsafe { (*(list as *const AvocetList)).len as i64 }
 }
 
+/// Returns the first element address of a live list, or null when its buffer is not allocated.
+///
+/// # Safety
+/// `list` must be null or a valid pointer to an Avocet list value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_data(list: *const u8) -> *mut u8 {
+    if list.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { (*(list as *const AvocetList)).data.cast::<u8>() }
+}
+
 /// Reads the element at `idx` from `list` (returns `0` on out-of-bounds/null).
 ///
 /// # Safety
@@ -420,7 +574,7 @@ pub unsafe extern "C" fn avocet_list_get(list: *const u8, idx: i64) -> i64 {
     if u >= l.len {
         return 0;
     }
-    unsafe { *l.data.add(u) }
+    unsafe { *l.data.cast::<u8>().add(u * l.stride).cast::<i64>() }
 }
 
 /// Writes `val` at `idx` in `list` (no-op on out-of-bounds/null).
@@ -445,7 +599,7 @@ pub unsafe extern "C" fn avocet_list_set(list: *mut u8, idx: i64, val: i64) {
         l.data = fresh;
     }
     unsafe {
-        *l.data.add(u) = val;
+        *l.data.cast::<u8>().add(u * l.stride).cast::<i64>() = val;
     }
 }
 
@@ -470,13 +624,18 @@ pub unsafe extern "C" fn avocet_list_replace(list: *mut u8, idx: i64, val: i64) 
     {
         l.data = fresh;
     }
-    unsafe { std::mem::replace(&mut *l.data.add(u), val) }
+    unsafe {
+        std::mem::replace(
+            &mut *l.data.cast::<u8>().add(u * l.stride).cast::<i64>(),
+            val,
+        )
+    }
 }
 
 unsafe extern "C" fn drop_list_buffer(payload: *mut u8) {
     let l = unsafe { &mut *(payload as *mut AvocetList) };
     if l.cap > 0 && !l.data.is_null() {
-        let layout = Layout::array::<i64>(l.cap).expect("valid list buffer layout");
+        let layout = list_buffer_layout(l.cap, l.stride);
         unsafe { dealloc(l.data as *mut u8, layout) };
         l.data = ptr::null_mut();
         l.cap = 0;
@@ -631,6 +790,9 @@ pub unsafe extern "C" fn avocet_list_dup_elems(list: *mut u8) {
         return;
     }
     let l = unsafe { &*(list as *const AvocetList) };
+    if l.stride != size_of::<i64>() {
+        return;
+    }
     for i in 0..l.len {
         unsafe { crate::alloc::avocet_dup(*l.data.add(i) as *mut u8) };
     }
@@ -773,6 +935,50 @@ pub unsafe extern "C" fn avocet_tagged_drop(ptr: *mut u8, arity: usize) -> bool 
 mod pin_cow_tests {
     use super::*;
     use crate::pin::{avocet_pin_enter, avocet_pin_exit, pin_stats, reset_pin_stats};
+
+    #[test]
+    fn wide_inline_list_push_get_set_and_copy_preserve_stride() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let list = avocet_list_new_layout(1, 16);
+            let first = [0x1122_3344_5566_7788_u64, 0x99aa_bbcc_ddee_ff00];
+            avocet_list_push_bytes(list, first.as_ptr().cast(), 16);
+
+            let copy = avocet_list_copy(list);
+            let second = [0xaabb_ccdd_eeff_0011_u64, 0x2233_4455_6677_8899];
+            avocet_list_set_bytes(list, 0, second.as_ptr().cast(), 16);
+
+            let mut actual = [0_u64; 2];
+            avocet_list_get_bytes(list, 0, actual.as_mut_ptr().cast(), 16);
+            assert_eq!(actual, second);
+            avocet_list_get_bytes(copy, 0, actual.as_mut_ptr().cast(), 16);
+            assert_eq!(actual, first);
+
+            avocet_list_drop(list);
+            avocet_list_drop(copy);
+        }
+    }
+
+    #[test]
+    fn narrow_inline_list_preserves_declared_stride() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let list = avocet_list_new_layout(2, 4);
+            let first = 0x1122_3344_u32;
+            let second = 0xaabb_ccdd_u32;
+            avocet_list_push_bytes(list, (&first as *const u32).cast(), 4);
+            avocet_list_push_bytes(list, (&second as *const u32).cast(), 4);
+            assert_eq!((*(list as *const AvocetList)).stride, 4);
+            let mut actual = 0_u32;
+            avocet_list_get_bytes(list, 1, (&mut actual as *mut u32).cast(), 4);
+            assert_eq!(actual, second);
+            assert_eq!(
+                avocet_list_data(list),
+                (*(list as *const AvocetList)).data.cast()
+            );
+            avocet_list_drop(list);
+        }
+    }
 
     #[test]
     fn pinned_list_set_and_grow_keep_foreign_view_stable() {

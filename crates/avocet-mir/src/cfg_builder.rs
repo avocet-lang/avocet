@@ -1190,28 +1190,47 @@ impl<'a> CfgFnBuilder<'a> {
                     expr.span,
                 )
             }
-            // `opt ?? return Err(e)`: a diverging fallback must only run on the `none` / `Err`
-            // path, so branch exactly like `?` instead of evaluating both operands eagerly.
+            // `??` is short-circuiting: evaluate the fallback only on the `none` / `Err` path.
             MirExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 left,
                 right,
-            } if expr_diverges(right) => {
+            } => {
                 let scrutinee = self.lower_expr(left);
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
                 let some_bb = self.new_block("coalesce.some");
                 let none_bb = self.new_block("coalesce.none");
+                let merge_bb = self.new_block("coalesce.merge");
+                let result = self.new_temp(expr.ty.clone());
                 self.set_terminator(MirTerminator::SwitchTry {
                     scrutinee: scrutinee.clone(),
                     ok_bb: some_bb,
                     err_bb: none_bb,
                 });
-                self.switch_to(none_bb);
-                let _ = self.lower_expr(right);
+
                 self.switch_to(some_bb);
-                self.assign_temp(expr.ty.clone(), MirRvalue::UnwrapTry(scrutinee), expr.span)
+                self.push_inst(MirInst::Assign {
+                    place: MirPlace::Temp(result),
+                    rvalue: MirRvalue::UnwrapTry(scrutinee),
+                    span: expr.span,
+                });
+                self.set_terminator(MirTerminator::Goto { target: merge_bb });
+
+                self.switch_to(none_bb);
+                let fallback = self.lower_expr(right);
+                if !self.terminated {
+                    self.push_inst(MirInst::Assign {
+                        place: MirPlace::Temp(result),
+                        rvalue: MirRvalue::Use(fallback),
+                        span: expr.span,
+                    });
+                    self.set_terminator(MirTerminator::Goto { target: merge_bb });
+                }
+
+                self.switch_to(merge_bb);
+                MirOperand::Place(MirPlace::Temp(result))
             }
             // `and`/`or` evaluate their right operand only when it decides the result.
             MirExprKind::Binary {
@@ -2111,18 +2130,6 @@ impl<'a> CfgFnBuilder<'a> {
             }
         }
         out
-    }
-}
-
-/// Returns `true` if evaluating `expr` never falls through (`return ...` in expression
-/// position, lowered from HIR as a block whose statements end in `return`).
-fn expr_diverges(expr: &MirExpr) -> bool {
-    match &expr.kind {
-        MirExprKind::Block(b) => {
-            b.stmts.iter().any(|s| matches!(s, MirStmt::Return { .. }))
-                || b.tail_expr.as_deref().is_some_and(expr_diverges)
-        }
-        _ => false,
     }
 }
 

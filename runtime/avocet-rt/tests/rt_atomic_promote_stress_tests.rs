@@ -672,26 +672,42 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
         HeaderKind::ThreadLocal
     );
 
-    let id1 = unsafe { avocet_arena_insert(arena, 111) };
-    let id2 = unsafe { avocet_arena_insert(arena, 222) };
+    let mut pool_id = 0u64;
+    let id1 = unsafe { avocet_arena_insert(arena, 111, &mut pool_id) };
+    let id1 = (pool_id, id1);
+    let id2 = unsafe { avocet_arena_insert(arena, 222, &mut pool_id) };
+    let id2 = (pool_id, id2);
     assert_eq!(unsafe { avocet_arena_len(arena) }, 2);
-    assert_eq!(unsafe { avocet_arena_contains(arena, id1) }, 1);
+    assert_eq!(unsafe { avocet_arena_contains(arena, id1.0, id1.1) }, 1);
 
     let mut out = 0i64;
-    assert_eq!(unsafe { avocet_arena_get(arena, id2, &mut out) }, 1);
+    assert_eq!(
+        unsafe { avocet_arena_get(arena, id2.0, id2.1, &mut out) },
+        1
+    );
     assert_eq!(out, 222);
 
-    assert_eq!(unsafe { avocet_arena_set(arena, id1, 333) }, 1);
-    assert_eq!(unsafe { avocet_arena_remove(arena, id2, &mut out) }, 1);
+    assert_eq!(unsafe { avocet_arena_set(arena, id1.0, id1.1, 333) }, 1);
+    assert_eq!(
+        unsafe { avocet_arena_remove(arena, id2.0, id2.1, &mut out) },
+        1
+    );
     assert_eq!(out, 222);
-    assert_eq!(unsafe { avocet_arena_contains(arena, id2) }, 0);
+    assert_eq!(unsafe { avocet_arena_contains(arena, id2.0, id2.1) }, 0);
 
     // Re-insert reuses id2's slot with a bumped generation -> stale id2 stays invalid!
-    let id3 = unsafe { avocet_arena_insert(arena, 444) };
-    assert_eq!(id3 as u32, id2 as u32);
-    assert_ne!(id3 >> 32, id2 >> 32);
-    assert_eq!(unsafe { avocet_arena_get(arena, id2, &mut out) }, 0);
-    assert_eq!(unsafe { avocet_arena_get(arena, id3, &mut out) }, 1);
+    let id3 = unsafe { avocet_arena_insert(arena, 444, &mut pool_id) };
+    let id3 = (pool_id, id3);
+    assert_eq!(id3.1 as u32, id2.1 as u32);
+    assert_ne!(id3.1 >> 32, id2.1 >> 32);
+    assert_eq!(
+        unsafe { avocet_arena_get(arena, id2.0, id2.1, &mut out) },
+        0
+    );
+    assert_eq!(
+        unsafe { avocet_arena_get(arena, id3.0, id3.1, &mut out) },
+        1
+    );
     assert_eq!(out, 444);
 
     // Promote the Perceus-boxed arena from `00 -> 01` and share read-only across `task_scope`!
@@ -710,9 +726,9 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
             hs.push(s.spawn(move |_ctx| {
                 let ap = shared_arena.ptr();
                 let mut v = 0i64;
-                assert_eq!(unsafe { avocet_arena_get(ap, id1, &mut v) }, 1);
+                assert_eq!(unsafe { avocet_arena_get(ap, id1.0, id1.1, &mut v) }, 1);
                 assert_eq!(v, 333);
-                assert_eq!(unsafe { avocet_arena_get(ap, id3, &mut v) }, 1);
+                assert_eq!(unsafe { avocet_arena_get(ap, id3.0, id3.1, &mut v) }, 1);
                 assert_eq!(v, 444);
                 assert!(!unsafe { avocet_arena_drop(ap) });
             }));

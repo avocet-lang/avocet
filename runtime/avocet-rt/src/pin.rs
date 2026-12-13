@@ -222,16 +222,41 @@ pub(crate) unsafe fn detach_list_buffer_if_pinned(
     len: usize,
     cap: usize,
 ) -> Option<*mut i64> {
+    unsafe { detach_list_buffer_if_pinned_layout(list_payload, old_data, len, cap, 8) }
+}
+
+/// Layout-aware pinned-buffer detach for lists with inline elements wider than one word.
+///
+/// # Safety
+/// `list_payload` must own `old_data` with capacity `cap` and the given element stride.
+pub(crate) unsafe fn detach_list_buffer_if_pinned_layout(
+    list_payload: *mut u8,
+    old_data: *mut i64,
+    len: usize,
+    cap: usize,
+    stride: usize,
+) -> Option<*mut i64> {
     let hdr = unsafe { &*header_ptr_const(list_payload) };
     if !hdr.is_pinned() || old_data.is_null() || cap == 0 {
         return None;
     }
-    let layout = Layout::array::<i64>(cap).expect("avocet-rt: pinned list layout");
+    let size = cap
+        .checked_mul(stride)
+        .expect("avocet-rt: pinned list overflow");
+    let layout =
+        Layout::from_size_align(size, align_of::<u64>()).expect("avocet-rt: pinned list layout");
     let fresh = unsafe { std::alloc::alloc(layout) as *mut i64 };
     if fresh.is_null() {
         std::alloc::handle_alloc_error(layout);
     }
-    unsafe { std::ptr::copy_nonoverlapping(old_data, fresh, len) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            old_data.cast::<u8>(),
+            fresh.cast::<u8>(),
+            len.checked_mul(stride)
+                .expect("avocet-rt: pinned list overflow"),
+        )
+    };
     table()
         .parked_buffers
         .entry(list_payload as usize)

@@ -1,0 +1,408 @@
+//! Target-independent value and memory layouts shared by the compiler backends.
+//!
+//! Memory layout describes bytes inside records and collection buffers. Value representation
+//! describes a value while it is in SSA or a local. ABI lowering is deliberately a separate
+//! decision because targets may pass the same representation differently.
+
+use std::collections::HashMap;
+
+use crate::{HirStruct, Ty};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryLayout {
+    pub size: usize,
+    pub align: usize,
+    pub field_offsets: Vec<usize>,
+    pub stride: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueRepresentation {
+    Unit,
+    Word,
+    TwoWords,
+    Indirect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbiLowering {
+    Ignore,
+    DirectWord,
+    DirectTwoWords,
+    Indirect,
+}
+
+#[derive(Clone, Debug)]
+pub struct ValueLayouts<'a> {
+    structs: HashMap<&'a str, &'a HirStruct>,
+}
+
+impl<'a> ValueLayouts<'a> {
+    pub fn new(structs: &'a [HirStruct]) -> Self {
+        Self {
+            structs: structs.iter().map(|s| (s.name.as_str(), s)).collect(),
+        }
+    }
+
+    pub fn memory_layout(&self, ty: &Ty) -> Result<MemoryLayout, String> {
+        self.value_memory_layout(ty)
+    }
+
+    /// Layout of the inline payload of a tuple or named record.
+    pub fn record_layout(&self, ty: &Ty) -> Result<MemoryLayout, String> {
+        let fields = self.record_field_types(ty)?;
+        self.aggregate(fields.iter().collect())
+    }
+
+    /// Field types of a tuple or named record after applying its generic arguments.
+    pub fn record_field_types(&self, ty: &Ty) -> Result<Vec<Ty>, String> {
+        Ok(match ty {
+            Ty::Tuple(fields) => fields.clone(),
+            Ty::Named { name, args } => {
+                let def = self
+                    .structs
+                    .get(name.as_str())
+                    .ok_or_else(|| format!("no record definition for '{name}'"))?;
+                let subst: HashMap<&str, &Ty> = def
+                    .generic_params
+                    .iter()
+                    .map(String::as_str)
+                    .zip(args.iter())
+                    .collect();
+                def.fields
+                    .iter()
+                    .map(|field| substitute(&field.ty, &subst))
+                    .collect()
+            }
+            _ => return Err(format!("{ty} has no inline record fields")),
+        })
+    }
+
+    pub fn value_representation(&self, ty: &Ty) -> ValueRepresentation {
+        match ty {
+            Ty::Unit => ValueRepresentation::Unit,
+            Ty::Named { name, .. } if name == "std.arena.Id" => ValueRepresentation::TwoWords,
+            Ty::Tuple(_) => ValueRepresentation::Indirect,
+            Ty::Named { name, .. } if self.structs.contains_key(name.as_str()) => {
+                ValueRepresentation::Indirect
+            }
+            Ty::List(_) | Ty::Map { .. } | Ty::Str | Ty::Fn { .. } => ValueRepresentation::Word,
+            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
+                ValueRepresentation::TwoWords
+            }
+            _ => ValueRepresentation::Word,
+        }
+    }
+
+    pub fn abi_lowering(&self, ty: &Ty) -> AbiLowering {
+        match self.value_representation(ty) {
+            ValueRepresentation::Unit => AbiLowering::Ignore,
+            ValueRepresentation::Word => AbiLowering::DirectWord,
+            ValueRepresentation::TwoWords => AbiLowering::DirectTwoWords,
+            ValueRepresentation::Indirect => AbiLowering::Indirect,
+        }
+    }
+
+    pub fn field_offset(&self, ty: &Ty, index: usize) -> Result<usize, String> {
+        self.record_layout(ty)?
+            .field_offsets
+            .get(index)
+            .copied()
+            .ok_or_else(|| format!("field index {index} is out of range for {ty}"))
+    }
+
+    pub fn element_stride(&self, ty: &Ty) -> Result<usize, String> {
+        self.memory_layout(ty).map(|layout| layout.stride)
+    }
+
+    fn value_memory_layout(&self, ty: &Ty) -> Result<MemoryLayout, String> {
+        let scalar = |size: usize, align: usize| MemoryLayout {
+            size,
+            align,
+            field_offsets: Vec::new(),
+            stride: align_up(size.max(1), align),
+        };
+        Ok(match ty {
+            Ty::Unit => scalar(0, 1),
+            Ty::Bool | Ty::I8 | Ty::U8 => scalar(1, 1),
+            Ty::I16 | Ty::U16 => scalar(2, 2),
+            Ty::I32 | Ty::U32 | Ty::F32 => scalar(4, 4),
+            Ty::I64
+            | Ty::U64
+            | Ty::F64
+            | Ty::Str
+            | Ty::List(_)
+            | Ty::Map { .. }
+            | Ty::Fn { .. } => scalar(8, 8),
+            Ty::Named { name, .. } if name == "std.arena.Id" => scalar(16, 8),
+            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
+                self.value_memory_layout(inner)?
+            }
+            // Boxed optionals/results, tuples and user records are one pointer-sized value when
+            // stored in another aggregate. Their payload layout is computed separately.
+            Ty::Optional(_) | Ty::Result { .. } | Ty::Tuple(_) | Ty::Named { .. } => scalar(8, 8),
+            // Lists are pointers as values. Their element buffer uses this type's own layout.
+            _ => scalar(8, 8),
+        })
+    }
+
+    fn aggregate(&self, fields: Vec<&Ty>) -> Result<MemoryLayout, String> {
+        let mut offsets = Vec::with_capacity(fields.len());
+        let mut size = 0;
+        let mut align = 1;
+        for field in fields {
+            let layout = self.value_memory_layout(field)?;
+            size = align_up(size, layout.align);
+            offsets.push(size);
+            size += layout.size;
+            align = align.max(layout.align);
+        }
+        size = align_up(size.max(1), align);
+        Ok(MemoryLayout {
+            size,
+            align,
+            field_offsets: offsets,
+            stride: align_up(size, align),
+        })
+    }
+}
+
+fn align_up(value: usize, align: usize) -> usize {
+    value.div_ceil(align) * align
+}
+
+fn substitute(ty: &Ty, subst: &HashMap<&str, &Ty>) -> Ty {
+    match ty {
+        Ty::Named { name, args } if args.is_empty() && subst.contains_key(name.as_str()) => {
+            (*subst[name.as_str()]).clone()
+        }
+        Ty::List(t) => Ty::List(Box::new(substitute(t, subst))),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| substitute(t, subst)).collect()),
+        Ty::Optional(t) => Ty::Optional(Box::new(substitute(t, subst))),
+        Ty::Result { ok, err } => Ty::Result {
+            ok: Box::new(substitute(ok, subst)),
+            err: Box::new(substitute(err, subst)),
+        },
+        Ty::Named { name, args } => Ty::Named {
+            name: name.clone(),
+            args: args.iter().map(|t| substitute(t, subst)).collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HirStructField, StructId};
+    use avocet_diag::ByteSpan;
+
+    #[test]
+    fn preserves_word_layout_and_aligns_wide_values() {
+        let layouts = ValueLayouts::new(&[]);
+        assert_eq!(layouts.memory_layout(&Ty::I64).unwrap().size, 8);
+        assert_eq!(layouts.memory_layout(&Ty::I64).unwrap().align, 8);
+        let id = Ty::Named {
+            name: "std.arena.Id".into(),
+            args: vec![Ty::I64],
+        };
+        let layout = layouts.memory_layout(&id).unwrap();
+        assert_eq!((layout.size, layout.align, layout.stride), (16, 8, 16));
+        assert_eq!(layouts.abi_lowering(&id), AbiLowering::DirectTwoWords);
+        assert_eq!(layouts.element_stride(&id).unwrap(), 16);
+        let id_optional = Ty::Optional(Box::new(id));
+        assert_eq!(layouts.memory_layout(&id_optional).unwrap().stride, 16);
+        assert_eq!(
+            layouts.value_representation(&id_optional),
+            ValueRepresentation::TwoWords
+        );
+        assert_eq!(
+            layouts
+                .memory_layout(&Ty::Optional(Box::new(Ty::Str)))
+                .unwrap()
+                .stride,
+            8
+        );
+    }
+
+    #[test]
+    fn generic_record_offsets_use_instantiated_field_layouts() {
+        let structs = vec![HirStruct {
+            id: StructId(0),
+            is_pub: false,
+            name: "Record".into(),
+            generic_params: vec!["T".into()],
+            fields: vec![
+                HirStructField {
+                    is_pub: false,
+                    name: "value".into(),
+                    ty: Ty::Named {
+                        name: "T".into(),
+                        args: Vec::new(),
+                    },
+                    default: None,
+                    span: ByteSpan::default(),
+                },
+                HirStructField {
+                    is_pub: false,
+                    name: "id".into(),
+                    ty: Ty::Named {
+                        name: "std.arena.Id".into(),
+                        args: vec![Ty::Named {
+                            name: "T".into(),
+                            args: Vec::new(),
+                        }],
+                    },
+                    default: None,
+                    span: ByteSpan::default(),
+                },
+            ],
+            invariants: Vec::new(),
+            span: ByteSpan::default(),
+        }];
+        let layouts = ValueLayouts::new(&structs);
+        let record = Ty::Named {
+            name: "Record".into(),
+            args: vec![Ty::I64],
+        };
+        let layout = layouts.record_layout(&record).unwrap();
+        assert_eq!(layout.field_offsets, vec![0, 8]);
+        assert_eq!((layout.size, layout.align, layout.stride), (24, 8, 24));
+    }
+
+    #[test]
+    fn nested_generic_options_tuples_and_strides_are_deterministic() {
+        let generic = |name: &str| Ty::Named {
+            name: name.into(),
+            args: Vec::new(),
+        };
+        let id = |inner| Ty::Named {
+            name: "std.arena.Id".into(),
+            args: vec![inner],
+        };
+        let structs = vec![
+            HirStruct {
+                id: StructId(0),
+                is_pub: false,
+                name: "Inner".into(),
+                generic_params: vec!["T".into()],
+                fields: vec![HirStructField {
+                    is_pub: false,
+                    name: "value".into(),
+                    ty: Ty::Optional(Box::new(id(generic("T")))),
+                    default: None,
+                    span: ByteSpan::default(),
+                }],
+                invariants: Vec::new(),
+                span: ByteSpan::default(),
+            },
+            HirStruct {
+                id: StructId(1),
+                is_pub: false,
+                name: "Outer".into(),
+                generic_params: vec!["U".into()],
+                fields: vec![
+                    HirStructField {
+                        is_pub: false,
+                        name: "head".into(),
+                        ty: generic("U"),
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                    HirStructField {
+                        is_pub: false,
+                        name: "inner".into(),
+                        ty: Ty::Named {
+                            name: "Inner".into(),
+                            args: vec![Ty::Optional(Box::new(generic("U")))],
+                        },
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                    HirStructField {
+                        is_pub: false,
+                        name: "ids".into(),
+                        ty: Ty::List(Box::new(id(generic("U")))),
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                ],
+                invariants: Vec::new(),
+                span: ByteSpan::default(),
+            },
+        ];
+        let layouts = ValueLayouts::new(&structs);
+        let outer = Ty::Named {
+            name: "Outer".into(),
+            args: vec![Ty::I32],
+        };
+        let fields = layouts.record_field_types(&outer).unwrap();
+        assert_eq!(fields[0], Ty::I32);
+        assert_eq!(
+            fields[1],
+            Ty::Named {
+                name: "Inner".into(),
+                args: vec![Ty::Optional(Box::new(Ty::I32))],
+            }
+        );
+        assert_eq!(fields[2], Ty::List(Box::new(id(Ty::I32))));
+        let outer_layout = layouts.record_layout(&outer).unwrap();
+        assert_eq!(outer_layout.field_offsets, [0, 8, 16]);
+        assert_eq!(
+            (outer_layout.size, outer_layout.align, outer_layout.stride),
+            (24, 8, 24)
+        );
+        assert_eq!(outer_layout, layouts.record_layout(&outer).unwrap());
+
+        let inner = Ty::Named {
+            name: "Inner".into(),
+            args: vec![Ty::Optional(Box::new(Ty::I32))],
+        };
+        let inner_layout = layouts.record_layout(&inner).unwrap();
+        assert_eq!(inner_layout.field_offsets, [0]);
+        assert_eq!(
+            (inner_layout.size, inner_layout.align, inner_layout.stride),
+            (16, 8, 16)
+        );
+
+        let tuple = Ty::Tuple(vec![Ty::U32, Ty::Optional(Box::new(id(Ty::I64))), Ty::F32]);
+        let tuple_layout = layouts.record_layout(&tuple).unwrap();
+        assert_eq!(tuple_layout.field_offsets, [0, 8, 24]);
+        assert_eq!(
+            (tuple_layout.size, tuple_layout.align, tuple_layout.stride),
+            (32, 8, 32)
+        );
+        assert_eq!(layouts.memory_layout(&Ty::Unit).unwrap().stride, 1);
+        assert_eq!(layouts.element_stride(&Ty::Unit).unwrap(), 1);
+    }
+
+    #[test]
+    fn legacy_word_only_records_keep_their_eight_byte_field_layout() {
+        let structs = vec![HirStruct {
+            id: StructId(0),
+            is_pub: false,
+            name: "LegacyWords".into(),
+            generic_params: Vec::new(),
+            fields: vec![Ty::I64, Ty::F64, Ty::Str, Ty::List(Box::new(Ty::U8))]
+                .into_iter()
+                .enumerate()
+                .map(|(index, ty)| HirStructField {
+                    is_pub: false,
+                    name: format!("field_{index}"),
+                    ty,
+                    default: None,
+                    span: ByteSpan::default(),
+                })
+                .collect(),
+            invariants: Vec::new(),
+            span: ByteSpan::default(),
+        }];
+        let ty = Ty::Named {
+            name: "LegacyWords".into(),
+            args: Vec::new(),
+        };
+        let layout = ValueLayouts::new(&structs).record_layout(&ty).unwrap();
+        assert_eq!(layout.field_offsets, [0, 8, 16, 24]);
+        assert_eq!((layout.size, layout.align, layout.stride), (32, 8, 32));
+    }
+}

@@ -15,22 +15,36 @@ fn query_version(db_path: str) -> Result<str, DbError> {
     rc = _t2
     switch_try(db) -> [ok: bb1, err: bb2]
   bb1 (coalesce.some):
-    _t5 = unwrap_try(db)
-    StorageLive(handle)
-    handle = _t5
-    _t6 = c:sqlite3.h.sqlite3_libversion()
-    switch_try(_t6) -> [ok: bb3, err: bb4]
+    _t3 = unwrap_try(db)
+    goto -> bb3
   bb2 (coalesce.none):
-    _t3 = DbError.OpenFailed(rc)
-    _t4 = Err(_t3)
-    _ret = _t4
+    _t4 = DbError.OpenFailed(rc)
+    _t5 = Err(_t4)
+    _ret = _t5
     StorageDead(rc)
     StorageDead(db)
     return _ret
-  bb3 (coalesce.some):
-    _t10 = unwrap_try(_t6)
+  bb3 (coalesce.merge):
+    StorageLive(handle)
+    handle = _t3
+    _t6 = c:sqlite3.h.sqlite3_libversion()
+    switch_try(_t6) -> [ok: bb4, err: bb5]
+  bb4 (coalesce.some):
+    _t7 = unwrap_try(_t6)
+    goto -> bb6
+  bb5 (coalesce.none):
+    _t8 = DbError.Unknown
+    _t9 = Err(_t8)
+    _ret = _t9
+    defer_run[scope=0, #0]: ffi { sqlite.sqlite3_close(handle) }
+    _t10 = c:sqlite3.h.sqlite3_close(handle)
+    StorageDead(handle)
+    StorageDead(rc)
+    StorageDead(db)
+    return _ret
+  bb6 (coalesce.merge):
     StorageLive(raw_ver)
-    raw_ver = _t10
+    raw_ver = _t7
     _t11 = ffi.c_str_view(raw_ver)
     StorageLive(view)
     view = _t11
@@ -41,16 +55,6 @@ fn query_version(db_path: str) -> Result<str, DbError> {
     _t14 = c:sqlite3.h.sqlite3_close(handle)
     StorageDead(view)
     StorageDead(raw_ver)
-    StorageDead(handle)
-    StorageDead(rc)
-    StorageDead(db)
-    return _ret
-  bb4 (coalesce.none):
-    _t7 = DbError.Unknown
-    _t8 = Err(_t7)
-    _ret = _t8
-    defer_run[scope=0, #0]: ffi { sqlite.sqlite3_close(handle) }
-    _t9 = c:sqlite3.h.sqlite3_close(handle)
     StorageDead(handle)
     StorageDead(rc)
     StorageDead(db)
@@ -66,15 +70,17 @@ fn env_value(name: str) -> str? {
     switch_try(_t1) -> [ok: bb1, err: bb2]
   bb1 (coalesce.some):
     _t2 = unwrap_try(_t1)
+    goto -> bb3
+  bb2 (coalesce.none):
+    _ret = none
+    return _ret
+  bb3 (coalesce.merge):
     StorageLive(raw)
     raw = _t2
     _t3 = ffi.c_str_view(raw)
     _t4 = .to_owned(_t3)
     _ret = _t4
     StorageDead(raw)
-    return _ret
-  bb2 (coalesce.none):
-    _ret = none
     return _ret
 }
 
@@ -120,14 +126,16 @@ fn scratch(n: u64) -> i64 {
     switch_try(_t0) -> [ok: bb1, err: bb2]
   bb1 (coalesce.some):
     _t1 = unwrap_try(_t0)
+    goto -> bb3
+  bb2 (coalesce.none):
+    _ret = -1
+    return _ret
+  bb3 (coalesce.merge):
     StorageLive(mem)
     mem = _t1
     _ret = 0
     defer_run[scope=0, #0]: ffi { c.free(mem) }
     eval c:avocet_demo_libc.h.free(mem)
     StorageDead(mem)
-    return _ret
-  bb2 (coalesce.none):
-    _ret = -1
     return _ret
 }

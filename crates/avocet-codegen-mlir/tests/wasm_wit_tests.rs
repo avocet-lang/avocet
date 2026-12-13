@@ -5,6 +5,7 @@ use avocet_codegen_mlir::{
     MlirLowerOptions, WitOptions, emit_wasm_component, generate_wit, to_wit_ident,
 };
 use avocet_diag::SourceFile;
+use std::{fs, process::Command};
 
 fn compile_mir(name: &str, code: &str) -> avocet_mir::MirProgram {
     let sf = SourceFile::new(name, code);
@@ -290,6 +291,153 @@ fn wit_generator_rejects_types_without_a_component_representation() {
         assert!(
             err.contains("unsupported by the WebAssembly component ABI"),
             "{err}"
+        );
+    }
+}
+
+#[test]
+fn wasm_lowers_id_values_as_two_i64_function_lanes() {
+    let src = r#"
+struct Node {
+    value: i64
+    next: Id<Node>
+}
+
+struct MaybeNode {
+    parent: Id<Node>?
+}
+
+struct Leaf {
+    value: i64
+}
+
+fn relay_id(id: Id<Node>) -> Id<Node> {
+    return id
+}
+
+fn relay_pair(first: Id<Node>, second: Id<Node>) -> Id<Node> {
+    if first == second {
+        return first
+    }
+    return second
+}
+
+fn relay_leaf(id: Id<Leaf>) -> Id<Leaf> {
+    return id
+}
+
+fn relay_pair_leaf(first: Id<Leaf>, second: Id<Leaf>) -> Id<Leaf> {
+    if first == second {
+        return first
+    }
+    return second
+}
+
+fn relay_leaf_in_loop(id: Id<Leaf>) -> Id<Leaf> {
+    let mut current = id
+    for i in [0, 1] {
+        current = relay_pair_leaf(current, id)
+    }
+    return current
+}
+
+fn record_roundtrip(id: Id<Node>) -> Id<Node> {
+    let node = Node { value: 0, next: id }
+    return node.next
+}
+
+fn record_cow(id: Id<Node>) -> Id<Node> {
+    let mut node = Node { value: 0, next: id }
+    node.next = id
+    return node.next
+}
+
+fn optional_roundtrip(id: Id<Node>?) -> Id<Node>? {
+    return id
+}
+
+fn optional_is_present(id: Id<Node>?) -> bool {
+    return id != none
+}
+
+pub fn option_none_is_none() -> bool {
+    let id: Id<Node>? = none
+    return id == none
+}
+
+pub fn record_optional_none_is_none() -> bool {
+    let mut node = MaybeNode { parent: none }
+    node.parent = none
+    return node.parent == none
+}
+
+pub fn optional_id_list_roundtrip() -> bool {
+    let mut ids: [Id<Node>?] = [none]
+    ids[0] = none
+    return ids[0] == none
+}
+
+pub fn pool_id_runtime_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let other_pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 9 })
+    return pool.contains(id) and other_pool.contains(id) == false
+}
+
+pub fn user_function_id_abi_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 17 })
+    let relayed = relay_leaf_in_loop(relay_pair_leaf(id, relay_leaf(id)))
+    return pool.contains(relayed) and relay_pair_leaf(relayed, id) == id
+}
+
+pub fn id_list_runtime_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 23 })
+    let mut ids: [Id<Leaf>] = [id, id]
+    ids[1] = ids[0]
+    return pool.contains(ids[1])
+}
+
+pub fn narrow_list_runtime_roundtrip() -> bool {
+    let mut bytes: [u8] = [17, 34]
+    bytes[0] = 51
+    return bytes[0] == 51 and bytes[1] == 34
+}
+
+pub fn keep_wit_world_valid(value: i64) -> i64 {
+    return value
+}
+"#;
+    let mir = compile_mir("wasm_id_pair.avo", src);
+    let opts = MlirLowerOptions {
+        module_name: "wasm_id_pair".to_string(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &opts).expect("two-word Id WASM lowering");
+    assert_eq!(
+        &report.binary.core_wasm[..8],
+        &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+    );
+    wasmparser::Validator::new()
+        .validate_all(&report.binary.core_wasm)
+        .expect("two-word Id core module must validate");
+
+    if Command::new("node").arg("--version").output().is_ok() {
+        let path =
+            std::env::temp_dir().join(format!("avocet_wasm_id_pair_{}.wasm", std::process::id()));
+        fs::write(&path, &report.binary.core_wasm).expect("write the test WASM module");
+        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1 || instance.exports.pool_id_runtime_roundtrip() !== 1 || instance.exports.user_function_id_abi_roundtrip() !== 1 || instance.exports.id_list_runtime_roundtrip() !== 1 || instance.exports.narrow_list_runtime_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
+        let output = Command::new("node")
+            .args(["-e", script])
+            .arg(&path)
+            .output()
+            .expect("run Node.js WASM validation");
+        let _ = fs::remove_file(&path);
+        assert!(
+            output.status.success(),
+            "WASM optional Id execution failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

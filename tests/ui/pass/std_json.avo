@@ -50,12 +50,17 @@ test "JSON preserves small numbers and encodes optional scalars" {
 
 test "JSON primitives, tuple and escapes" {
     let decoded = std.json.decode<(i8, f64, bool, str)>("[-128,2.5,true,\"a\\n\\\"b\"]")
-    let valid = match decoded {
-        Ok(value) => value.0 == -128 and value.1 == 2.5 and value.2 and
-            std.json.encode(value) == "[-128,2.5,true,\"a\\n\\\"b\"]"
-        Err(_) => false
+    match decoded {
+        Ok(value) => {
+            assert value.0 == -128
+            assert value.1 == 2.5
+            assert value.2
+            assert std.json.encode(value) == "[-128,2.5,true,\"a\\n\\\"b\"]"
+        }
+        Err(_) => {
+            assert false
+        }
     }
-    assert valid
 }
 
 test "JSON sorts string map keys" {

@@ -1,4 +1,4 @@
-//! Core Wasm arena helpers. Handles retain the native (generation << 32) | index layout.
+//! Core Wasm arena helpers. IDs carry a packed slot word and a stable pool identity token.
 
 use super::wasm_emit::{
     FN_ALLOC, FN_LIST_NEW, FN_LIST_PUSH, FN_LIST_UNIQUE, FN_RC_DEC, FN_RC_INC, LIST_BUFFER,
@@ -11,6 +11,7 @@ const FREE: u8 = 12; // head of the free list, encoded as index + 1
 const GENERATION: u8 = 0;
 const NEXT_FREE: u8 = 4;
 const VALUE: u8 = 8; // pointer to a Some box, or zero for a free slot
+const POOL_ID: u8 = 16;
 
 pub(super) const FN_POOL_NEW: u32 = 8;
 pub(super) const FN_POOL_UNIQUE: u32 = 9;
@@ -94,7 +95,7 @@ impl Code {
 /// (capacity: i64) -> pool
 pub(super) fn new(imports: u32) -> Vec<u8> {
     let mut c = Code::new(imports);
-    c.i32(16);
+    c.i32(24);
     c.call(FN_ALLOC);
     c.set(1);
     // A negative capacity is treated as zero by the native API.
@@ -102,12 +103,16 @@ pub(super) fn new(imports: u32) -> Vec<u8> {
     c.get(0);
     c.get(0);
     c.op(&[0x42, 0, 0x53, 0x1B]); // select zero if capacity < 0
+    c.i32(8);
     c.call(FN_LIST_NEW);
     c.tee(2);
     c.op(&[0x42, 0, 0x37, 3, 0]); // capacity is reserved, length starts at zero
     c.get(1);
     c.get(2);
     c.store(SLOTS);
+    c.get(1);
+    c.get(1);
+    c.op(&[0xAD, 0x37, 3, POOL_ID]); // preserve identity across pool clones
     c.get(1);
     c.finish(2)
 }
@@ -120,11 +125,11 @@ pub(super) fn unique(imports: u32) -> Vec<u8> {
     c.op(&[0x6B, 0x29, 3, 0, 0x50, 0x04, 0x40]); // unique if RC header is zero
     c.get(0);
     c.op(&[0x0F, 0x0B]);
-    c.i32(16);
+    c.i32(24);
     c.call(FN_ALLOC);
     c.tee(1);
     c.get(0);
-    c.i32(16);
+    c.i32(24);
     c.op(&[0xFC, 10, 0, 0]); // copy live count and free-list head
 
     // Count a temporary reference so list_unique copies the slot table.
@@ -201,6 +206,7 @@ pub(super) fn insert(imports: u32) -> Vec<u8> {
     c.get(2);
     c.get(4);
     c.op(&[0xAD]);
+    c.op(&[0x42, 0]);
     c.call(FN_LIST_PUSH);
     c.op(&[0x0B]);
     c.get(4);
@@ -208,55 +214,64 @@ pub(super) fn insert(imports: u32) -> Vec<u8> {
     c.store(VALUE);
     c.update_count(0x7C); // live count + 1
     c.handle(4, 3);
+    c.get(0);
+    c.op(&[0x29, 3, POOL_ID]);
     c.finish(3)
 }
 
-/// (pool: i32, handle: i64) -> live slot pointer, or zero for a stale handle
+/// (pool: i32, slot word: i64, pool token: i64) -> live slot pointer, or zero
 pub(super) fn find(imports: u32) -> Vec<u8> {
     let mut c = Code::new(imports);
     c.get(0);
+    c.op(&[0x29, 3, POOL_ID]);
+    c.get(2);
+    c.op(&[0x52, 0x04, 0x40]); // reject IDs from other pools
+    c.i32(0);
+    c.op(&[0x0F, 0x0B]);
+    c.get(0);
     c.load(SLOTS);
-    c.set(2);
+    c.set(3);
     c.get(1);
     c.op(&[0xA7]);
-    c.tee(3);
-    c.get(2);
+    c.tee(4);
+    c.get(3);
     c.load(0);
     c.op(&[0x4F, 0x04, 0x40]); // index >= slot table length
     c.i32(0);
     c.op(&[0x0F, 0x0B]);
-    c.slot(2, 3);
+    c.slot(3, 4);
     c.load(0);
-    c.tee(4);
+    c.tee(5);
     c.load(GENERATION);
     c.get(1);
     c.op(&[0x42, 32, 0x88, 0xA7, 0x47]); // generation != handle >> 32
-    c.get(4);
+    c.get(5);
     c.load(VALUE);
     c.op(&[0x45, 0x72, 0x04, 0x40]); // or slot is free
     c.i32(0);
     c.op(&[0x0F, 0x0B]);
-    c.get(4);
+    c.get(5);
     c.finish(3)
 }
 
-/// (pool: i32, handle: i64) -> previous Some box or zero
+/// (pool: i32, slot word: i64, pool token: i64) -> previous Some box or zero
 pub(super) fn remove(imports: u32) -> Vec<u8> {
     let mut c = Code::new(imports);
     c.get(0);
     c.get(1);
+    c.get(2);
     c.call(FN_POOL_FIND);
-    c.tee(2);
+    c.tee(3);
     c.op(&[0x45, 0x04, 0x40]);
     c.i32(0);
     c.op(&[0x0F, 0x0B]);
-    c.get(2);
+    c.get(3);
     c.load(VALUE);
-    c.set(3);
-    c.get(2);
+    c.set(4);
+    c.get(3);
     c.i32(0);
     c.store(VALUE);
-    c.get(2);
+    c.get(3);
     c.get(0);
     c.load(FREE);
     c.store(NEXT_FREE);
@@ -266,17 +281,17 @@ pub(super) fn remove(imports: u32) -> Vec<u8> {
     c.i32(1);
     c.op(&[0x6A]);
     c.store(FREE);
-    c.get(2);
-    c.get(2);
+    c.get(3);
+    c.get(3);
     c.load(GENERATION);
     c.i32(1);
     c.op(&[0x6A]);
-    c.tee(4);
-    c.get(4);
+    c.tee(5);
+    c.get(5);
     c.op(&[0x45, 0x6A]); // generations wrap from u32::MAX to 1
     c.store(GENERATION);
     c.update_count(0x7D); // live count - 1
-    c.get(3);
+    c.get(4);
     c.finish(3)
 }
 
@@ -298,6 +313,8 @@ pub(super) fn clear(imports: u32) -> Vec<u8> {
     c.set(4);
     c.get(0);
     c.handle(4, 3);
+    c.get(0);
+    c.op(&[0x29, 3, POOL_ID]);
     c.call(FN_POOL_REMOVE);
     c.op(&[0x1A]);
     c.get(3);
