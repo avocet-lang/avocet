@@ -5074,6 +5074,11 @@ fn compile_native_cfg_body<M: Module>(
                         span,
                     } => {
                         let val = match rvalue {
+                            MirRvalue::Use(MirOperand::ConstNone) => {
+                                let dest_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .ok_or("untyped none destination")?;
+                                zero_value(&mut builder, clif_val_ty(&dest_ty))
+                            }
                             MirRvalue::Use(MirOperand::EnumVariant { name, .. }) => {
                                 let (enum_name, variant) = name
                                     .rsplit_once('.')
@@ -5587,13 +5592,22 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.inst_results(call)[0]
                                 };
                                 for (fname, fop) in fields {
-                                    let (fval, _) = eval_op(
-                                        &mut builder,
-                                        fop,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let fval = if matches!(fop, MirOperand::ConstNone) {
+                                        let (_, field_ty) =
+                                            meta.record_slot(&record_ty, fname).ok_or_else(
+                                                || format!("unknown field '{type_name}.{fname}'"),
+                                            )?;
+                                        zero_value(&mut builder, clif_val_ty(&field_ty))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            fop,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
                                         builder.ins().store(
                                             MemFlags::new(),
@@ -6242,6 +6256,10 @@ fn zero_value(builder: &mut FunctionBuilder<'_>, ty: Type) -> Value {
     match ty {
         types::F64 => builder.ins().f64const(0.0),
         types::F32 => builder.ins().f32const(0.0),
+        types::I128 => {
+            let zero = builder.ins().iconst(types::I64, 0);
+            builder.ins().uextend(types::I128, zero)
+        }
         _ => builder.ins().iconst(ty, 0),
     }
 }
@@ -6923,9 +6941,10 @@ fn allocate_locals(
                 builder.declare_var(var, ptr_ty);
                 LocalStorage::MutPtr(var, val_ty)
             } else if addr_taken.contains(&idx) {
+                let slot_size = (val_ty.bits() / 8).max(8);
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
-                    8,
+                    slot_size,
                     3,
                 ));
                 LocalStorage::Slot(slot, val_ty)
@@ -6939,7 +6958,7 @@ fn allocate_locals(
                     } else if val_ty == types::F64 {
                         builder.ins().f64const(0.0)
                     } else {
-                        builder.ins().iconst(types::I64, 0)
+                        zero_value(builder, val_ty)
                     };
                     builder.def_var(var, zero);
                 }
@@ -7446,8 +7465,11 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             self.builder.ins().f32const(0.0)
         } else if ty == types::F64 {
             self.builder.ins().f64const(0.0)
+        } else if ty == types::I128 {
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            self.builder.ins().uextend(types::I128, zero)
         } else {
-            self.builder.ins().iconst(types::I64, 0)
+            self.builder.ins().iconst(ty, 0)
         }
     }
 
@@ -8589,7 +8611,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 }
             }
             MirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
-            MirExprKind::NoneLit => Ok(self.builder.ins().iconst(types::I64, 0)),
+            MirExprKind::NoneLit => Ok(self.zero_val(clif_val_ty(&expr.ty))),
             MirExprKind::StringLit(s) => self.emit_string_literal(s),
             MirExprKind::StringInterp(parts) => {
                 let mut acc = self.emit_string_literal("")?;
@@ -10626,6 +10648,50 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let rhs = self.translate_expr(right)?;
                 if self.terminated {
                     return Ok(Some(Value::from_u32(0)));
+                }
+                let (lhs, rhs) = if !left.ty.is_float() {
+                    let lhs_ty = self.builder.func.dfg.value_type(lhs);
+                    let rhs_ty = self.builder.func.dfg.value_type(rhs);
+                    let target = if lhs_ty.bits() >= rhs_ty.bits() {
+                        lhs_ty
+                    } else {
+                        rhs_ty
+                    };
+                    let fit = |builder: &mut FunctionBuilder<'_>, value, from: Type| {
+                        if from == target {
+                            value
+                        } else if from.bits() < target.bits() {
+                            builder.ins().sextend(target, value)
+                        } else {
+                            builder.ins().ireduce(target, value)
+                        }
+                    };
+                    (
+                        fit(&mut self.builder, lhs, lhs_ty),
+                        fit(&mut self.builder, rhs, rhs_ty),
+                    )
+                } else {
+                    (lhs, rhs)
+                };
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && self.builder.func.dfg.value_type(lhs) == types::I128
+                    && (jit_ownership::arena_id(&left.ty) || jit_ffi::is_niche_optional(&left.ty))
+                {
+                    let lhs_low = self.builder.ins().ireduce(types::I64, lhs);
+                    let lhs_high = self.builder.ins().ushr_imm(lhs, 64);
+                    let lhs_high = self.builder.ins().ireduce(types::I64, lhs_high);
+                    let rhs_low = self.builder.ins().ireduce(types::I64, rhs);
+                    let rhs_high = self.builder.ins().ushr_imm(rhs, 64);
+                    let rhs_high = self.builder.ins().ireduce(types::I64, rhs_high);
+                    let low_eq = self.builder.ins().icmp(IntCC::Equal, lhs_low, rhs_low);
+                    let high_eq = self.builder.ins().icmp(IntCC::Equal, lhs_high, rhs_high);
+                    let eq = self.builder.ins().band(low_eq, high_eq);
+                    let result = if *op == BinaryOp::Eq {
+                        eq
+                    } else {
+                        self.builder.ins().bnot(eq)
+                    };
+                    return Ok(Some(result));
                 }
                 let cmp = if left.ty.is_float() {
                     let cc = match op {
