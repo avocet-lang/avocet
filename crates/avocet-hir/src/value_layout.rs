@@ -269,4 +269,140 @@ mod tests {
         assert_eq!(layout.field_offsets, vec![0, 8]);
         assert_eq!((layout.size, layout.align, layout.stride), (24, 8, 24));
     }
+
+    #[test]
+    fn nested_generic_options_tuples_and_strides_are_deterministic() {
+        let generic = |name: &str| Ty::Named {
+            name: name.into(),
+            args: Vec::new(),
+        };
+        let id = |inner| Ty::Named {
+            name: "std.arena.Id".into(),
+            args: vec![inner],
+        };
+        let structs = vec![
+            HirStruct {
+                id: StructId(0),
+                is_pub: false,
+                name: "Inner".into(),
+                generic_params: vec!["T".into()],
+                fields: vec![HirStructField {
+                    is_pub: false,
+                    name: "value".into(),
+                    ty: Ty::Optional(Box::new(id(generic("T")))),
+                    default: None,
+                    span: ByteSpan::default(),
+                }],
+                invariants: Vec::new(),
+                span: ByteSpan::default(),
+            },
+            HirStruct {
+                id: StructId(1),
+                is_pub: false,
+                name: "Outer".into(),
+                generic_params: vec!["U".into()],
+                fields: vec![
+                    HirStructField {
+                        is_pub: false,
+                        name: "head".into(),
+                        ty: generic("U"),
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                    HirStructField {
+                        is_pub: false,
+                        name: "inner".into(),
+                        ty: Ty::Named {
+                            name: "Inner".into(),
+                            args: vec![Ty::Optional(Box::new(generic("U")))],
+                        },
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                    HirStructField {
+                        is_pub: false,
+                        name: "ids".into(),
+                        ty: Ty::List(Box::new(id(generic("U")))),
+                        default: None,
+                        span: ByteSpan::default(),
+                    },
+                ],
+                invariants: Vec::new(),
+                span: ByteSpan::default(),
+            },
+        ];
+        let layouts = ValueLayouts::new(&structs);
+        let outer = Ty::Named {
+            name: "Outer".into(),
+            args: vec![Ty::I32],
+        };
+        let fields = layouts.record_field_types(&outer).unwrap();
+        assert_eq!(fields[0], Ty::I32);
+        assert_eq!(
+            fields[1],
+            Ty::Named {
+                name: "Inner".into(),
+                args: vec![Ty::Optional(Box::new(Ty::I32))],
+            }
+        );
+        assert_eq!(fields[2], Ty::List(Box::new(id(Ty::I32))));
+        let outer_layout = layouts.record_layout(&outer).unwrap();
+        assert_eq!(outer_layout.field_offsets, [0, 8, 16]);
+        assert_eq!(
+            (outer_layout.size, outer_layout.align, outer_layout.stride),
+            (24, 8, 24)
+        );
+        assert_eq!(outer_layout, layouts.record_layout(&outer).unwrap());
+
+        let inner = Ty::Named {
+            name: "Inner".into(),
+            args: vec![Ty::Optional(Box::new(Ty::I32))],
+        };
+        let inner_layout = layouts.record_layout(&inner).unwrap();
+        assert_eq!(inner_layout.field_offsets, [0]);
+        assert_eq!(
+            (inner_layout.size, inner_layout.align, inner_layout.stride),
+            (16, 8, 16)
+        );
+
+        let tuple = Ty::Tuple(vec![Ty::U32, Ty::Optional(Box::new(id(Ty::I64))), Ty::F32]);
+        let tuple_layout = layouts.record_layout(&tuple).unwrap();
+        assert_eq!(tuple_layout.field_offsets, [0, 8, 24]);
+        assert_eq!(
+            (tuple_layout.size, tuple_layout.align, tuple_layout.stride),
+            (32, 8, 32)
+        );
+        assert_eq!(layouts.memory_layout(&Ty::Unit).unwrap().stride, 1);
+        assert_eq!(layouts.element_stride(&Ty::Unit).unwrap(), 1);
+    }
+
+    #[test]
+    fn legacy_word_only_records_keep_their_eight_byte_field_layout() {
+        let structs = vec![HirStruct {
+            id: StructId(0),
+            is_pub: false,
+            name: "LegacyWords".into(),
+            generic_params: Vec::new(),
+            fields: vec![Ty::I64, Ty::F64, Ty::Str, Ty::List(Box::new(Ty::U8))]
+                .into_iter()
+                .enumerate()
+                .map(|(index, ty)| HirStructField {
+                    is_pub: false,
+                    name: format!("field_{index}"),
+                    ty,
+                    default: None,
+                    span: ByteSpan::default(),
+                })
+                .collect(),
+            invariants: Vec::new(),
+            span: ByteSpan::default(),
+        }];
+        let ty = Ty::Named {
+            name: "LegacyWords".into(),
+            args: Vec::new(),
+        };
+        let layout = ValueLayouts::new(&structs).record_layout(&ty).unwrap();
+        assert_eq!(layout.field_offsets, [0, 8, 16, 24]);
+        assert_eq!((layout.size, layout.align, layout.stride), (32, 8, 32));
+    }
 }

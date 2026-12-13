@@ -3667,10 +3667,12 @@ fn compile_native_cfg_body<M: Module>(
                 let (field_offset, fty) = meta
                     .record_slot(&base_ty, step)
                     .ok_or_else(|| format!("unknown field '{sname}.{step}' in CFG"))?;
-                base_ptr =
-                    builder
-                        .ins()
-                        .load(ptr_ty, MemFlags::new(), base_ptr, field_offset as i32);
+                base_ptr = builder.ins().load(
+                    clif_val_ty(&fty),
+                    MemFlags::new(),
+                    base_ptr,
+                    field_offset as i32,
+                );
                 base_ty = fty.clone();
             }
             let sname = target_type_name(&base_ty);
@@ -8900,7 +8902,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let err_block = self.builder.create_block();
                 match &inner.ty {
                     Ty::Optional(_) => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
+                        let zero_ty = self.builder.func.dfg.value_type(scr);
+                        let zero = self.builder.ins().iconst(zero_ty, 0);
                         let is_some = self.builder.ins().icmp(IntCC::NotEqual, scr, zero);
                         self.builder
                             .ins()
@@ -9103,6 +9106,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 Ok(self.builder.inst_results(call)[0])
             }
             HirPatternKind::NoneLit => {
+                let zero_ty = self.builder.func.dfg.value_type(val);
+                let zero = self.builder.ins().iconst(zero_ty, 0);
                 let eq = self.builder.ins().icmp(IntCC::Equal, val, zero);
                 Ok(self.builder.ins().uextend(types::I64, eq))
             }
@@ -9111,6 +9116,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     Ty::Optional(t) => t.as_ref().clone(),
                     _ => Ty::I64,
                 };
+                let zero_ty = self.builder.func.dfg.value_type(val);
+                let zero = self.builder.ins().iconst(zero_ty, 0);
                 let is_some = self.builder.ins().icmp(IntCC::NotEqual, val, zero);
                 if jit_ffi::is_niche_optional(ty) {
                     return self.emit_niche_inner_match(is_some, val, inner_pat, &inner_ty);
@@ -9302,7 +9309,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             let res_clif = clif_val_ty(result_ty);
             self.builder.append_block_param(merge_bb, res_clif);
 
-            let zero = self.builder.ins().iconst(types::I64, 0);
+            let zero_ty = self.builder.func.dfg.value_type(lhs);
+            let zero = self.builder.ins().iconst(zero_ty, 0);
             let is_present = match &left.ty {
                 Ty::Optional(_) => self.builder.ins().icmp(IntCC::NotEqual, lhs, zero),
                 Ty::Result { .. } => {
