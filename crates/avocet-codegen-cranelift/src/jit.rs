@@ -781,7 +781,7 @@ impl<'a> ProgramMeta<'a> {
         };
         avocet_hir::ValueLayouts::new(self.structs)
             .record_layout(&ty)
-            .map_or(8, |layout| layout.size.max(8))
+            .map_or(8, |layout| layout.size)
     }
 
     fn struct_field_index(&self, name: &str, field: &str) -> Option<(usize, &'a Ty)> {
@@ -939,6 +939,43 @@ pub(crate) fn clif_val_ty(ty: &Ty) -> Type {
         }
         _ => types::I64,
     }
+}
+
+fn clif_mem_ty(ty: &Ty) -> Type {
+    match ty {
+        Ty::Bool | Ty::I8 | Ty::U8 => types::I8,
+        Ty::I16 | Ty::U16 => types::I16,
+        Ty::I32 | Ty::U32 => types::I32,
+        _ => clif_val_ty(ty),
+    }
+}
+
+fn load_layout_value(builder: &mut FunctionBuilder<'_>, ptr: Value, offset: i32, ty: &Ty) -> Value {
+    let mem_ty = clif_mem_ty(ty);
+    let value = builder.ins().load(mem_ty, MemFlags::new(), ptr, offset);
+    if mem_ty == clif_val_ty(ty) {
+        value
+    } else if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+        builder.ins().sextend(clif_val_ty(ty), value)
+    } else {
+        builder.ins().uextend(clif_val_ty(ty), value)
+    }
+}
+
+fn store_layout_value(
+    builder: &mut FunctionBuilder<'_>,
+    value: Value,
+    ptr: Value,
+    offset: i32,
+    ty: &Ty,
+) {
+    let mem_ty = clif_mem_ty(ty);
+    let value = if mem_ty == clif_val_ty(ty) {
+        value
+    } else {
+        builder.ins().ireduce(mem_ty, value)
+    };
+    builder.ins().store(MemFlags::new(), value, ptr, offset);
 }
 
 fn list_element_stride(ty: &Ty, structs: &[HirStruct]) -> usize {
@@ -2523,10 +2560,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                         .record_slot(&base_ty, field)
                         .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
                     let offset = field_offset as i32;
-                    let val =
-                        builder
-                            .ins()
-                            .load(clif_val_ty(&fty), MemFlags::new(), base_ptr, offset);
+                    let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
                     Ok((val, fty.clone()))
                 }
                 MirPlace::Index { .. } => Err("index place unsupported in FBIP CFG".to_string()),
@@ -2617,10 +2651,14 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
-                                builder
-                                    .ins()
-                                    .store(MemFlags::new(), fval, old_ptr, offset as i32);
+                            if let Some((offset, field_ty)) = meta.record_slot(&record_ty, fname) {
+                                store_layout_value(
+                                    &mut builder,
+                                    fval,
+                                    old_ptr,
+                                    offset as i32,
+                                    &field_ty,
+                                );
                             }
                         }
                         old_ptr
@@ -3667,22 +3705,21 @@ fn compile_native_cfg_body<M: Module>(
                 let (field_offset, fty) = meta
                     .record_slot(&base_ty, step)
                     .ok_or_else(|| format!("unknown field '{sname}.{step}' in CFG"))?;
-                base_ptr = builder.ins().load(
-                    clif_val_ty(&fty),
-                    MemFlags::new(),
-                    base_ptr,
-                    field_offset as i32,
-                );
+                base_ptr = load_layout_value(&mut *builder, base_ptr, field_offset as i32, &fty);
                 base_ty = fty.clone();
             }
             let sname = target_type_name(&base_ty);
             // The low half of `Id<T>` packs `(generation << 32) | index`.
             if jit_ownership::arena_id(&base_ty) {
                 let val = match field.as_str() {
-                    "index" => builder.ins().ireduce(types::I64, base_ptr),
+                    "index" => {
+                        let raw = builder.ins().ireduce(types::I64, base_ptr);
+                        builder.ins().band_imm(raw, u32::MAX as i64)
+                    }
                     "generation" => {
                         let shifted = builder.ins().ushr_imm(base_ptr, 32);
-                        builder.ins().ireduce(types::I64, shifted)
+                        let raw = builder.ins().ireduce(types::I64, shifted);
+                        builder.ins().band_imm(raw, u32::MAX as i64)
                     }
                     other => return Err(format!("unknown arena handle field '{other}'")),
                 };
@@ -3709,19 +3746,14 @@ fn compile_native_cfg_body<M: Module>(
                 })
             {
                 let (offset, ety) = ety;
-                let val =
-                    builder
-                        .ins()
-                        .load(clif_val_ty(ety), MemFlags::new(), base_ptr, offset as i32);
+                let val = load_layout_value(builder, base_ptr, offset as i32, ety);
                 return Ok((val, ety.clone()));
             }
             let (field_offset, fty) = meta
                 .record_slot(&base_ty, field)
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
             let offset = field_offset as i32;
-            let val = builder
-                .ins()
-                .load(clif_val_ty(&fty), MemFlags::new(), base_ptr, offset);
+            let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
             Ok((val, fty.clone()))
         };
 
@@ -4862,12 +4894,7 @@ fn compile_native_cfg_body<M: Module>(
                             .record_slot(&base_ty, field)
                             .ok_or_else(|| format!("unknown field '{field}' of {base_ty}"))?;
                         let offset = field_offset as i32;
-                        let lhs = builder.ins().load(
-                            clif_val_ty(&fty),
-                            MemFlags::new(),
-                            base_ptr,
-                            offset,
-                        );
+                        let lhs = load_layout_value(&mut builder, base_ptr, offset, &fty);
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -5220,16 +5247,22 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().load(dest_ty, MemFlags::new(), boxed, offset)
                                 }
                             }
-                            // The `none`/`Err` box becomes the caller's result unchanged.
+                            // Optional `?` returns `none` in the caller's return representation;
+                            // its source payload may have a different width. Result errors keep
+                            // their existing boxed representation.
                             MirRvalue::PropagateTry(op) => {
-                                eval_op(
+                                let (value, source_ty) = eval_op(
                                     &mut builder,
                                     op,
                                     &mut local_strings,
                                     &local_vars,
                                     &temp_vars,
-                                )?
-                                .0
+                                )?;
+                                if matches!(source_ty, Ty::Optional(_)) {
+                                    zero_value(&mut builder, clif_val_ty(&cfg.return_type))
+                                } else {
+                                    value
+                                }
                             }
                             MirRvalue::Unary { op, operand } => {
                                 let (value, _) = eval_op(
@@ -5608,12 +5641,15 @@ fn compile_native_cfg_body<M: Module>(
                                         )?
                                         .0
                                     };
-                                    if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
-                                        builder.ins().store(
-                                            MemFlags::new(),
+                                    if let Some((offset, field_ty)) =
+                                        meta.record_slot(&record_ty, fname)
+                                    {
+                                        store_layout_value(
+                                            &mut builder,
                                             fval,
                                             ptr,
                                             offset as i32,
+                                            &field_ty,
                                         );
                                     }
                                 }
@@ -5857,12 +5893,15 @@ fn compile_native_cfg_body<M: Module>(
                                         args: Vec::new(),
                                     });
                                 for (fname, fval) in values {
-                                    if let Some((offset, _)) = meta.record_slot(&record_ty, fname) {
-                                        builder.ins().store(
-                                            MemFlags::new(),
+                                    if let Some((offset, field_ty)) =
+                                        meta.record_slot(&record_ty, fname)
+                                    {
+                                        store_layout_value(
+                                            &mut builder,
                                             fval,
                                             ptr,
                                             offset as i32,
+                                            &field_ty,
                                         );
                                     }
                                 }
@@ -5902,7 +5941,7 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     val
                                 };
-                                builder.ins().store(MemFlags::new(), val, base_ptr, offset);
+                                store_layout_value(&mut builder, val, base_ptr, offset, &field_ty);
                                 if let Some(old) = displaced {
                                     emit_value_drop(&mut builder, old, &field_ty);
                                 }
@@ -7997,9 +8036,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .enumerate()
             .map(|(i, f)| {
                 let offset = layouts.field_offset(&record_ty, i).unwrap_or(i * 8) as i32;
-                self.builder
-                    .ins()
-                    .load(clif_val_ty(&f.ty), MemFlags::new(), ptr, offset)
+                load_layout_value(&mut self.builder, ptr, offset, &f.ty)
             })
             .collect();
         let outer = self.invariant_fields.replace(fields);
@@ -8247,9 +8284,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         let lhs = if *op == AssignOp::Assign {
                             rhs
                         } else {
-                            self.builder
-                                .ins()
-                                .load(fclif, MemFlags::new(), base_ptr, offset)
+                            load_layout_value(&mut self.builder, base_ptr, offset, &fty)
                         };
                         let new_val = self.apply_assign_op_at(
                             *op,
@@ -8266,9 +8301,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                                 .ins()
                                 .store(MemFlags::new(), word, base_ptr, offset);
                         } else {
-                            self.builder
-                                .ins()
-                                .store(MemFlags::new(), new_val, base_ptr, offset);
+                            store_layout_value(&mut self.builder, new_val, base_ptr, offset, &fty);
                             self.emit_invariant_checks(
                                 &sname,
                                 base_ptr,
@@ -8717,7 +8750,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let payload_size = avocet_hir::ValueLayouts::new(self.meta.structs)
                     .record_layout(&expr.ty)
                     .map_or(sdef.fields.len().max(1) * 8, |layout| layout.size)
-                    .max(8) as i64;
+                    as i64;
                 let sz_v = self.builder.ins().iconst(types::I64, payload_size);
                 let al_v = self.builder.ins().iconst(types::I64, 8);
                 let call = self.builder.ins().call(self.rt.alloc, &[sz_v, al_v]);
@@ -8740,7 +8773,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
                         .field_offset(&expr.ty, fidx)
                         .unwrap_or(fidx * 8) as i32;
-                    self.builder.ins().store(MemFlags::new(), fval, ptr, offset);
+                    store_layout_value(&mut self.builder, fval, ptr, offset, &fdef.ty);
                 }
                 if !sdef.invariants.is_empty() {
                     let sname = sdef.name.clone();
@@ -8858,13 +8891,13 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     && let Ok(idx) = field.parse::<usize>()
                     && let Some(ety) = elems.get(idx)
                 {
-                    let raw = self.builder.ins().load(
-                        clif_val_ty(ety),
-                        MemFlags::new(),
+                    let raw = load_layout_value(
+                        &mut self.builder,
                         base_val,
                         avocet_hir::ValueLayouts::new(self.meta.structs)
                             .field_offset(&base.ty, idx)
                             .unwrap_or(idx * 8) as i32,
+                        ety,
                     );
                     return Ok(raw);
                 }
@@ -8873,13 +8906,13 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     .meta
                     .struct_field_index(&sname, field)
                     .ok_or_else(|| format!("unknown field '{sname}.{field}' in JIT"))?;
-                Ok(self.builder.ins().load(
-                    clif_val_ty(fty),
-                    MemFlags::new(),
+                Ok(load_layout_value(
+                    &mut self.builder,
                     base_val,
                     self.meta
                         .record_slot(&base.ty, field)
                         .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
+                    fty,
                 ))
             }
             MirExprKind::Index { base, index } => {
@@ -9263,10 +9296,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
                         .field_offset(&tuple_ty, i)
                         .unwrap_or(i * 8) as i32;
-                    let sub_val =
-                        self.builder
-                            .ins()
-                            .load(clif_val_ty(ety), MemFlags::new(), val, offset);
+                    let sub_val = load_layout_value(&mut self.builder, val, offset, ety);
                     let sub_ok = self.emit_pattern_match(sub_pat, sub_val, ety)?;
                     acc = self.builder.ins().band(acc, sub_ok);
                 }
@@ -9332,7 +9362,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             self.builder.append_block_param(merge_bb, res_clif);
 
             let zero_ty = self.builder.func.dfg.value_type(lhs);
-            let zero = self.builder.ins().iconst(zero_ty, 0);
+            let zero = zero_value(&mut self.builder, zero_ty);
             let is_present = match &left.ty {
                 Ty::Optional(_) => self.builder.ins().icmp(IntCC::NotEqual, lhs, zero),
                 Ty::Result { .. } => {
@@ -11095,13 +11125,13 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                     .meta
                     .struct_field_index(&sname, field)
                     .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
-                Ok(self.builder.ins().load(
-                    clif_val_ty(fty),
-                    MemFlags::new(),
+                Ok(load_layout_value(
+                    &mut self.builder,
                     base_val,
                     self.meta
                         .record_slot(&base.ty, field)
                         .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
+                    fty,
                 ))
             }
             HirExprKind::Old { .. } => {

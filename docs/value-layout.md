@@ -2,7 +2,7 @@
 
 ## 구현 진행 상태 (2026-12-13)
 
-공통 타입 layout 계산기와 generic record 필드 치환이 구현되었다. Week 78에서는 중첩 제네릭 치환, 옵션·튜플·원소 stride, 결정적 결과와 기존 64비트 word 레코드 오프셋을 HIR 단위 테스트로 고정했다. MLIR lowering은 레코드 크기·정렬·필드 오프셋 및 리스트 원소 stride를 전달한다. LLVM과 WASM의 레코드 메모리 접근도 이 메타데이터를 소비하기 시작했다. 다만 Cranelift의 값 전달·저장, MLIR/LLVM/WASM의 다중 워드 ABI와 컬렉션 CoW 경로는 아직 완료되지 않았다. 현재 MLIR의 `i128`은 전환 중인 실험 표현이며 WASM은 해당 타입이 남은 모듈을 거부한다. 따라서 이 상태는 지원 완료로 보지 않으며, Week 79–82의 backend 이관과 통합 검증 및 성능·소유권 기준을 통과하기 전에는 동결할 수 없다.
+공통 타입 layout 계산기와 generic record 필드 치환이 구현되었다. Week 78에서는 중첩 제네릭 치환, 옵션·튜플·원소 stride, 결정적 결과와 기존 64비트 word 레코드 오프셋을 HIR 단위 테스트로 고정했다. Week 79에서는 Cranelift JIT/AOT가 다중 워드 ID를 함수·레코드·옵션·리스트 경로에서 전달하고 저장하도록 이관했다. Cranelift는 ID의 두 워드를 `i128` SSA/ABI carrier에 비트 단위로 담고, 이를 수치 연산으로 취급하지 않는다. 레코드 필드는 공통 크기·오프셋에 맞는 메모리 폭으로 접근하며, 64비트 값은 기존 단일 워드 접근을 유지한다. `??` fallback은 단락 평가한다. 이 수정으로 트리 graph test의 strict audit에서 회수되던 빈 리스트 9개가 더는 생성되지 않는다. MLIR/LLVM/WASM ABI 및 컬렉션 경로는 Week 80–82에 남아 있으므로 동결할 수 없다.
 
 이 문서는 Avocet 컴파일러에서 타입의 메모리 배치, 실행 중 값 표현, 함수 호출 ABI를 분리하기 위한 설계와 이행 계획을 기록한다. 현재 백엔드 다수는 값과 필드를 8바이트 단위로 배치한다. 이 가정은 스칼라에는 맞지만, 128비트 풀 ID와 향후 인라인 복합값을 레코드·튜플·리스트·함수 경계에서 안전하게 전달하지 못한다.
 
@@ -36,7 +36,7 @@
 
 ## 백엔드 대응
 
-- **Cranelift JIT/AOT:** 일반 정수로 취급하지 않는 두 조각 `ClifValue`를 도입한다. 함수 시그니처는 파라미터를 두 `i64`로 펼치고 반환은 타깃 ABI descriptor에 따라 두 결과 또는 결과 슬롯을 사용한다. 레코드 접근, 리스트 접근, CoW, FBIP, 비교·복사는 공통 크기·오프셋을 사용한다.
+- **Cranelift JIT/AOT:** `Id<T>`는 두 워드를 담는 `i128` carrier로 함수 시그니처와 SSA에서 전달한다. ID는 숫자처럼 연산하지 않고 pool token과 slot word를 분리해 비교·조회하며, ABI 변환은 Cranelift의 타깃 호출 규약에 맡긴다. 레코드의 compact scalar 접근, 리스트 stride, CoW, FBIP 및 drop scanner는 공통 메모리 레이아웃을 사용한다. 다른 백엔드는 이 carrier를 그대로 복제하지 않고 각 타깃 ABI descriptor에 맞게 낮춘다.
 - **MLIR/LLVM:** 공통 ABI descriptor를 MLIR 함수 인자/반환과 LLVM struct 또는 두 정수 조각으로 낮춘다. 실제 메모리 저장은 공통 offset/stride를 사용한다.
 - **WASM/WASI:** Wasm에 없는 `i128` 타입을 만들지 않는다. 두 개의 `i64` local/stack 조각 또는 linear memory의 16바이트 값을 사용한다. 함수 경계는 core wasm의 다중 결과 지원 범위를 확인해 명시적으로 펼치거나 결과 슬롯으로 내린다.
 

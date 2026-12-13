@@ -259,10 +259,14 @@ impl FnTranslator<'_, '_, '_> {
     /// `id.index` / `id.generation` on a packed `std.arena.Id<T>`.
     pub(super) fn translate_arena_id_field(&mut self, id: Value, field: &str) -> Option<Value> {
         match field {
-            "index" => Some(self.builder.ins().ireduce(types::I64, id)),
+            "index" => {
+                let raw = self.builder.ins().ireduce(types::I64, id);
+                Some(self.builder.ins().band_imm(raw, u32::MAX as i64))
+            }
             "generation" => {
                 let value = self.builder.ins().ushr_imm(id, 32);
-                Some(self.builder.ins().ireduce(types::I64, value))
+                let raw = self.builder.ins().ireduce(types::I64, value);
+                Some(self.builder.ins().band_imm(raw, u32::MAX as i64))
             }
             _ => None,
         }
