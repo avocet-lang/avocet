@@ -1,0 +1,25 @@
+struct Node {
+    value: i64
+    next: Id<Node>?
+}
+
+fn relay(first: Id<Node>, second: Id<Node>) -> Id<Node> {
+    if first == second {
+        return first
+    }
+    return second
+}
+
+pub fn main() {
+    let mut pool = Pool.new<Node>()
+    let root = pool.insert(Node { value: 11, next: none })
+    let child = pool.insert(Node { value: 22, next: Some(root) })
+    let ids: [Id<Node>] = [root, child]
+    let maybe_ids: [Id<Node>?] = [Some(root), none]
+    assert maybe_ids[0] == Some(root) and maybe_ids[1] == none
+    let from_list = pool.get(ids[1]) ?? Node { value: 0, next: none }
+    assert from_list.value == 22 and from_list.next == Some(root)
+    let forwarded = pool.get(relay(root, child)) ?? Node { value: 0, next: none }
+    assert forwarded.value == 22 and pool.contains(root)
+    println("week81-id-ok")
+}

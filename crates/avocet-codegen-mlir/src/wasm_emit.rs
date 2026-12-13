@@ -1235,10 +1235,9 @@ impl<'a> WasmFnCompiler<'a> {
         offset: u32,
     ) {
         if *ty != MlirType::I128 {
-            let wt = mlir_ty_to_wasm(ty);
             self.emit_get(base, WasmValType::I32);
-            self.emit_get(value, wt);
-            self.emit_wasm_store(wt, offset);
+            self.emit_get(value, mlir_ty_to_wasm(ty));
+            self.emit_wasm_store_typed(ty, offset);
             return;
         }
         let Some(parts) = self.locals.get(&value.0).cloned() else {
@@ -1267,9 +1266,8 @@ impl<'a> WasmFnCompiler<'a> {
         offset: u32,
     ) {
         if *ty != MlirType::I128 {
-            let wt = mlir_ty_to_wasm(ty);
             self.emit_get(base, WasmValType::I32);
-            self.emit_wasm_load(wt, offset);
+            self.emit_wasm_load_typed(ty, offset);
             self.emit_set_typed(result, ty);
             return;
         }
@@ -1583,10 +1581,10 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(opcode);
                 self.emit_set(result, WasmValType::I32);
             }
-            MlirOp::MemRefAlloca { result, .. } => {
-                // Allocate an 8-byte linear-memory slot via `__avocet_alloc(8)`
+            MlirOp::MemRefAlloca { result, elem_ty } => {
+                // Mutable scalar slots use the same memory width as the shared layout.
                 self.code.push(0x41);
-                write_i32_leb(&mut self.code, 8);
+                write_i32_leb(&mut self.code, mlir_memref_stride(elem_ty) as i32);
                 self.call_runtime(FN_ALLOC);
                 self.emit_set(result, WasmValType::I32);
             }
@@ -1628,7 +1626,7 @@ impl<'a> WasmFnCompiler<'a> {
                 } else {
                     let wt = mlir_ty_to_wasm(elem_ty);
                     self.emit_memref_addr(memref, indices);
-                    self.emit_wasm_load(wt, 0);
+                    self.emit_wasm_load_typed(elem_ty, 0);
                     self.emit_set(result, wt);
                 }
             }
@@ -1653,7 +1651,7 @@ impl<'a> WasmFnCompiler<'a> {
                     let wt = mlir_ty_to_wasm(elem_ty);
                     self.emit_memref_addr(memref, indices);
                     self.emit_get(value, wt);
-                    self.emit_wasm_store(wt, 0);
+                    self.emit_wasm_store_typed(elem_ty, 0);
                 }
             }
             MlirOp::ScfIf {
@@ -1684,9 +1682,8 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_get(lower, WasmValType::I64);
                 self.emit_set(iv, WasmValType::I64);
                 for (arg_v, init_v, ty) in iter_args {
-                    let wt = mlir_ty_to_wasm(ty);
-                    self.emit_get(init_v, wt);
-                    self.emit_set(arg_v, wt);
+                    self.emit_get_typed(init_v, ty);
+                    self.emit_set_typed(arg_v, ty);
                 }
 
                 self.code.push(0x02); // block $exit
@@ -1700,10 +1697,9 @@ impl<'a> WasmFnCompiler<'a> {
                 write_u32_leb(&mut self.code, 1);
 
                 self.emit_ops(body_ops);
-                for ((arg_v, _, ty), (yv, _)) in iter_args.iter().zip(yield_vals.iter()) {
-                    let wt = mlir_ty_to_wasm(ty);
-                    self.emit_get(yv, wt);
-                    self.emit_set(arg_v, wt);
+                for ((arg_v, _, ty), (yv, yty)) in iter_args.iter().zip(yield_vals.iter()) {
+                    self.emit_get_typed(yv, yty);
+                    self.emit_set_typed(arg_v, ty);
                 }
 
                 self.emit_get(iv, WasmValType::I64);
@@ -1716,9 +1712,8 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x0B); // end block
 
                 for ((res_v, rty), (arg_v, _, _)) in results.iter().zip(iter_args.iter()) {
-                    let wt = mlir_ty_to_wasm(rty);
-                    self.emit_get(arg_v, wt);
-                    self.emit_set(res_v, wt);
+                    self.emit_get_typed(arg_v, rty);
+                    self.emit_set_typed(res_v, rty);
                 }
             }
             MlirOp::FuncCall {
@@ -1761,28 +1756,27 @@ impl<'a> WasmFnCompiler<'a> {
                 result,
                 token,
                 fields,
+                layout_attrs,
                 ..
             } => {
+                let layout_size = attr_int(layout_attrs, "size")
+                    .unwrap_or((fields.len().max(1) * 8) as i64)
+                    .max(1) as i32;
                 // Single-threaded WASM FBIP: reuse token pointer in-place when available, else alloc.
                 if let Some(tok) = token {
                     self.emit_get(tok, WasmValType::I32);
                 } else {
-                    let bytes = (fields.len().max(1) * 8) as i32;
                     self.code.push(0x41);
-                    write_i32_leb(&mut self.code, bytes);
+                    write_i32_leb(&mut self.code, layout_size);
                     self.call_runtime(FN_ALLOC);
                 }
                 self.emit_set(result, WasmValType::I32);
                 for (fi, (fname, fv, fty)) in fields.iter().enumerate() {
-                    let off = self
-                        .field_offsets
-                        .get(fname)
-                        .copied()
+                    let offset = attr_int(layout_attrs, &format!("field_offset_{fi}"))
+                        .map(|value| value.max(0) as u32)
+                        .or_else(|| self.field_offsets.get(fname).copied())
                         .unwrap_or((fi * 8) as u32);
-                    let wt = mlir_ty_to_wasm(fty);
-                    self.emit_get(result, WasmValType::I32);
-                    self.emit_get(fv, wt);
-                    self.emit_wasm_store(wt, off);
+                    self.emit_store_typed(result, fv, fty, offset);
                 }
             }
             MlirOp::AvocetAssert { cond, .. } => {
@@ -1901,7 +1895,7 @@ impl<'a> WasmFnCompiler<'a> {
                                 self.code.push(0x20);
                                 write_u32_leb(&mut self.code, elem_addr);
                                 self.emit_get(value, mlir_ty_to_wasm(ty));
-                                self.emit_wasm_store(mlir_ty_to_wasm(ty), 0);
+                                self.emit_wasm_store_typed(ty, 0);
                             }
                         }
                     }
@@ -1939,10 +1933,9 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_wasm_load(WasmValType::I64, 0);
                             self.emit_set_typed(res, ty);
                         } else {
-                            let ty = mlir_ty_to_wasm(ty);
                             self.emit_memref_addr(list, std::slice::from_ref(index));
-                            self.emit_wasm_load(ty, 0);
-                            self.emit_set(res, ty);
+                            self.emit_wasm_load_typed(ty, 0);
+                            self.emit_set_typed(res, ty);
                         }
                     }
                 }
@@ -1959,10 +1952,9 @@ impl<'a> WasmFnCompiler<'a> {
                                 self.emit_wasm_store(WasmValType::I64, 0);
                             }
                         } else {
-                            let ty = mlir_ty_to_wasm(ty);
                             self.emit_memref_addr(list, std::slice::from_ref(index));
-                            self.emit_get(value, ty);
-                            self.emit_wasm_store(ty, 0);
+                            self.emit_get_typed(value, ty);
+                            self.emit_wasm_store_typed(ty, 0);
                         }
                     }
                 }
@@ -3128,19 +3120,38 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {
-        // A boxed variant holds an i64 tag followed by eight bytes per field.
-        wasm_i32(&mut self.code, ((fields.len() + 1) * 8) as i32);
+        // Optional IDs use the shared zero-pair niche representation, so Some(id) is the
+        // ID's two lanes directly rather than an allocated tagged object.
+        if tag != 0
+            && fields.len() == 1
+            && fields[0].1 == MlirType::I128
+            && self
+                .locals
+                .get(&res.0)
+                .is_some_and(|parts| parts.len() == 2)
+        {
+            self.emit_get_typed(&fields[0].0, &fields[0].1);
+            self.emit_set_typed(res, &MlirType::I128);
+            return;
+        }
+
+        // Boxed variants retain the existing eight-byte field slots. A multiword field
+        // occupies its full shared-layout size and shifts subsequent payload fields.
+        let bytes = 8 + fields
+            .iter()
+            .map(|(_, ty)| if *ty == MlirType::I128 { 16 } else { 8 })
+            .sum::<u32>();
+        wasm_i32(&mut self.code, bytes as i32);
         self.call_runtime(FN_ALLOC);
         self.emit_set(res, WasmValType::I32);
         self.emit_get(res, WasmValType::I32);
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(tag));
         self.emit_wasm_store(WasmValType::I64, 0);
-        for (index, (field, ty)) in fields.iter().enumerate() {
-            let ty = mlir_ty_to_wasm(ty);
-            self.emit_get(res, WasmValType::I32);
-            self.emit_get(field, ty);
-            self.emit_wasm_store(ty, ((index + 1) * 8) as u32);
+        let mut offset = 8;
+        for (field, ty) in fields {
+            self.emit_store_typed(res, field, ty, offset);
+            offset += if *ty == MlirType::I128 { 16 } else { 8 };
         }
     }
 
@@ -3179,6 +3190,40 @@ impl<'a> WasmFnCompiler<'a> {
         self.code.push(opcode);
         write_u32_leb(&mut self.code, align);
         write_u32_leb(&mut self.code, offset);
+    }
+
+    fn emit_wasm_load_typed(&mut self, ty: &MlirType, offset: u32) {
+        match ty {
+            MlirType::I1 | MlirType::I8 => {
+                self.code.push(0x2D); // i32.load8_u
+                write_u32_leb(&mut self.code, 0);
+                write_u32_leb(&mut self.code, offset);
+            }
+            MlirType::I16 => {
+                self.code.push(0x2F); // i32.load16_u
+                write_u32_leb(&mut self.code, 1);
+                write_u32_leb(&mut self.code, offset);
+            }
+            _ => self.emit_wasm_load(mlir_ty_to_wasm(ty), offset),
+        }
+    }
+
+    fn emit_wasm_store_typed(&mut self, ty: &MlirType, offset: u32) {
+        match ty {
+            MlirType::I1 | MlirType::I8 => {
+                self.code.push(0x3A); // i32.store8
+                write_u32_leb(&mut self.code, 0);
+                write_u32_leb(&mut self.code, offset);
+            }
+            MlirType::I16 => {
+                self.code.push(0x3B); // i32.store16
+                write_u32_leb(&mut self.code, 1);
+                write_u32_leb(&mut self.code, offset);
+            }
+            _ => {
+                self.emit_wasm_store(mlir_ty_to_wasm(ty), offset);
+            }
+        }
     }
 }
 

@@ -792,6 +792,14 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Index { base, index } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
+                let (val, val_ty) = match self.place_avo_ty(base) {
+                    Some(Ty::List(element)) => {
+                        let expected_ty = ty_to_mlir(&element);
+                        let value = self.coerce_type(val, &val_ty, &expected_ty, ops);
+                        (value, expected_ty)
+                    }
+                    _ => (val, val_ty),
+                };
                 let attrs = self
                     .place_avo_ty(base)
                     .and_then(|ty| match ty {
@@ -1221,6 +1229,11 @@ impl<'a> FnLowerer<'a> {
                     let (fv, fty) = self.lower_operand(fop, ops);
                     lowered_fields.push((fname.clone(), fv, fty));
                 }
+                let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
+                    name: type_name.clone(),
+                    args: Vec::new(),
+                });
+                let layout_attrs = self.record_layout_attrs(&record_ty);
                 let res = self.fresh_val();
                 let res_ty = MlirType::AvocetObj;
                 ops.push(MlirOp::AvocetAllocAt {
@@ -1229,6 +1242,7 @@ impl<'a> FnLowerer<'a> {
                     type_name: type_name.clone(),
                     fields: lowered_fields,
                     preserved_fields: preserved_fields.clone(),
+                    layout_attrs,
                     result_ty: res_ty.clone(),
                 });
                 (res, res_ty)

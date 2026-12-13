@@ -760,6 +760,7 @@ fn bufferize_op_types(op: MlirOp) -> MlirOp {
             type_name,
             fields,
             preserved_fields,
+            layout_attrs,
             result_ty,
         } => MlirOp::AvocetAllocAt {
             result,
@@ -770,6 +771,7 @@ fn bufferize_op_types(op: MlirOp) -> MlirOp {
                 .map(|(n, v, t)| (n, v, bufferize_ty(&t)))
                 .collect(),
             preserved_fields,
+            layout_attrs,
             result_ty: bufferize_ty(&result_ty),
         },
         MlirOp::AvocetPromoteAtomic {

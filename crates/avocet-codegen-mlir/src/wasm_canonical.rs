@@ -561,13 +561,14 @@ impl Wrapper<'_> {
         let stride = self.size.size(elem).size_wasm32() as u32;
         self.get(len);
         self.op(&[0xAD]);
+        self.i32(stride);
         self.call(self.imports + FN_LIST_NEW);
         let list = self.save(WasmValType::I32);
         self.get(list);
         self.mem(0x28, LIST_BUFFER);
         let buf = self.save(WasmValType::I32);
         let i = self.list_loop(len);
-        self.address(buf, i, 8);
+        self.address(buf, i, stride);
         self.address(ptr, i, stride);
         let slot = self.save(WasmValType::I32);
         self.lift_memory(elem, slot, 0)?;

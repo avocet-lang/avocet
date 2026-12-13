@@ -349,6 +349,79 @@ fn component_main_is_callable_without_io_imports() {
 }
 
 #[test]
+fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
+    let source = workspace_root().join("tests/wasm/week81-multiword-id.avo");
+    let wasm = temp_file("week81_multiword_id", ".wasm");
+    let native = temp_file("week81_multiword_id", std::env::consts::EXE_SUFFIX);
+
+    let native_build = Command::new(avocet_bin())
+        .args(["build", "-o"])
+        .arg(&native)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        native_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native_build.stderr)
+    );
+    let native_run = Command::new(&native).output().unwrap();
+    assert!(
+        native_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native_run.stderr)
+    );
+
+    let wasm_build = Command::new(avocet_bin())
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&wasm)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        wasm_build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wasm_build.stderr)
+    );
+
+    if Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        let cache = temp_file("week81_wasmtime_cache", "");
+        fs::create_dir_all(&cache).unwrap();
+        let component = wasm.with_file_name(format!(
+            "{}.component.wasm",
+            wasm.file_stem().unwrap().to_string_lossy()
+        ));
+        let run = Command::new("wasmtime")
+            .env("XDG_CACHE_HOME", &cache)
+            .args(["run", "--invoke", "wasi:cli/run.run@0.2.3()"])
+            .arg(component)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let mut expected = native_run.stdout;
+        expected.extend_from_slice(b"ok\n");
+        assert_eq!(run.stdout, expected);
+        fs::remove_dir_all(cache).unwrap();
+    }
+
+    let _ = fs::remove_file(&native);
+    let _ = fs::remove_file(&wasm);
+    let _ = fs::remove_file(wasm.with_extension("wit"));
+    let _ = fs::remove_file(wasm.with_file_name(format!(
+        "{}.component.wasm",
+        wasm.file_stem().unwrap().to_string_lossy()
+    )));
+}
+
+#[test]
 fn week_50_file_path_and_time_tests_run_with_wasip2() {
     use std::fmt::Write;
 

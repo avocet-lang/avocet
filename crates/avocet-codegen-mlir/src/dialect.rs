@@ -552,6 +552,7 @@ pub enum MlirOp {
         type_name: String,
         fields: Vec<(String, MlirValue, MlirType)>,
         preserved_fields: Vec<String>,
+        layout_attrs: Vec<(String, MlirAttr)>,
         result_ty: MlirType,
     },
     /// `avocet.promote_atomic`: Promotes object tree header `kind` bits `00 -> 01` across `s.spawn`.
@@ -1374,6 +1375,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             type_name,
             fields,
             preserved_fields,
+            layout_attrs,
             result_ty,
         } => {
             let mut operands = Vec::new();
@@ -1385,7 +1387,8 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
                 field_names.push(fname.clone());
                 operands.push((fval.clone(), fty.clone()));
             }
-            let mut attrs = vec![
+            let mut attrs = layout_attrs.clone();
+            attrs.extend(vec![
                 ("ty".to_string(), MlirAttr::Str(type_name.clone())),
                 (
                     "mode".to_string(),
@@ -1395,7 +1398,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
                         "cow".to_string()
                     }),
                 ),
-            ];
+            ]);
             if !field_names.is_empty() {
                 attrs.push(("fields".to_string(), MlirAttr::StrArray(field_names)));
             }

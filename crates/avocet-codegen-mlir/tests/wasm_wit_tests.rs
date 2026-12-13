@@ -315,6 +315,32 @@ fn relay_id(id: Id<Node>) -> Id<Node> {
     return id
 }
 
+fn relay_pair(first: Id<Node>, second: Id<Node>) -> Id<Node> {
+    if first == second {
+        return first
+    }
+    return second
+}
+
+fn relay_leaf(id: Id<Leaf>) -> Id<Leaf> {
+    return id
+}
+
+fn relay_pair_leaf(first: Id<Leaf>, second: Id<Leaf>) -> Id<Leaf> {
+    if first == second {
+        return first
+    }
+    return second
+}
+
+fn relay_leaf_in_loop(id: Id<Leaf>) -> Id<Leaf> {
+    let mut current = id
+    for i in [0, 1] {
+        current = relay_pair_leaf(current, id)
+    }
+    return current
+}
+
 fn record_roundtrip(id: Id<Node>) -> Id<Node> {
     let node = Node { value: 0, next: id }
     return node.next
@@ -358,6 +384,27 @@ pub fn pool_id_runtime_roundtrip() -> bool {
     return pool.contains(id) and other_pool.contains(id) == false
 }
 
+pub fn user_function_id_abi_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 17 })
+    let relayed = relay_leaf_in_loop(relay_pair_leaf(id, relay_leaf(id)))
+    return pool.contains(relayed) and relay_pair_leaf(relayed, id) == id
+}
+
+pub fn id_list_runtime_roundtrip() -> bool {
+    let mut pool = Pool.new<Leaf>()
+    let id = pool.insert(Leaf { value: 23 })
+    let mut ids: [Id<Leaf>] = [id, id]
+    ids[1] = ids[0]
+    return pool.contains(ids[1])
+}
+
+pub fn narrow_list_runtime_roundtrip() -> bool {
+    let mut bytes: [u8] = [17, 34]
+    bytes[0] = 51
+    return bytes[0] == 51 and bytes[1] == 34
+}
+
 pub fn keep_wit_world_valid(value: i64) -> i64 {
     return value
 }
@@ -380,7 +427,7 @@ pub fn keep_wit_world_valid(value: i64) -> i64 {
         let path =
             std::env::temp_dir().join(format!("avocet_wasm_id_pair_{}.wasm", std::process::id()));
         fs::write(&path, &report.binary.core_wasm).expect("write the test WASM module");
-        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1 || instance.exports.pool_id_runtime_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
+        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1 || instance.exports.pool_id_runtime_roundtrip() !== 1 || instance.exports.user_function_id_abi_roundtrip() !== 1 || instance.exports.id_list_runtime_roundtrip() !== 1 || instance.exports.narrow_list_runtime_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
         let output = Command::new("node")
             .args(["-e", script])
             .arg(&path)
