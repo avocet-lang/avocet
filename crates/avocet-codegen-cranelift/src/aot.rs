@@ -85,8 +85,11 @@ impl Default for ObjectOptions {
 
 fn build_target_isa(
     target_triple: Option<&str>,
-    flag_builder: settings::Builder,
+    mut flag_builder: settings::Builder,
 ) -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, String> {
+    flag_builder
+        .set("enable_llvm_abi_extensions", "true")
+        .map_err(|e| format!("cranelift flag error: {e}"))?;
     let flags = settings::Flags::new(flag_builder);
     match target_triple {
         Some(triple) => {
@@ -140,6 +143,9 @@ pub(crate) fn compile_to_object(
         .map_err(|e| format!("cranelift flag error: {e}"))?;
     flag_builder
         .set("preserve_frame_pointers", "false")
+        .map_err(|e| format!("cranelift flag error: {e}"))?;
+    flag_builder
+        .set("enable_llvm_abi_extensions", "true")
         .map_err(|e| format!("cranelift flag error: {e}"))?;
 
     let isa = build_target_isa(opts.target_triple.as_deref(), flag_builder)?;
@@ -759,6 +765,9 @@ pub(crate) fn compile_single_unit_object(
         .map_err(|e| format!("cranelift flag error: {e}"))?;
     flag_builder
         .set("preserve_frame_pointers", "false")
+        .map_err(|e| format!("cranelift flag error: {e}"))?;
+    flag_builder
+        .set("enable_llvm_abi_extensions", "true")
         .map_err(|e| format!("cranelift flag error: {e}"))?;
 
     let isa_builder =

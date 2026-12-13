@@ -49,6 +49,7 @@ const FN_FORMAT_INT: u32 = 7;
 const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
 const FN_WRITE_STDOUT: u32 = FN_STR_EQ + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
+pub(super) const LIST_STRIDE: u32 = 16;
 const DATA_START: i32 = 32;
 const IOVEC: i32 = 8;
 const NWRITTEN: i32 = 16;
@@ -87,6 +88,7 @@ fn mlir_ty_to_wasm(ty: &MlirType) -> WasmValType {
     match ty {
         MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32 => WasmValType::I32,
         MlirType::I64 | MlirType::Index => WasmValType::I64,
+        MlirType::I128 => WasmValType::I64,
         MlirType::F32 => WasmValType::F32,
         MlirType::F64 => WasmValType::F64,
         // All WASM32 linear-memory pointers, structs, lists, strings, memrefs are 32-bit offsets.
@@ -100,6 +102,13 @@ fn mlir_ty_to_wasm(ty: &MlirType) -> WasmValType {
         | MlirType::AvocetReuseToken
         | MlirType::AvocetTaskHandle
         | MlirType::AvocetPtr => WasmValType::I32,
+    }
+}
+
+fn mlir_ty_to_wasm_parts(ty: &MlirType) -> Vec<WasmValType> {
+    match ty {
+        MlirType::I128 => vec![WasmValType::I64, WasmValType::I64],
+        _ => vec![mlir_ty_to_wasm(ty)],
     }
 }
 
@@ -178,6 +187,10 @@ pub(crate) fn emit_wasm_module(
         results: vec![],
     });
     let list_new_sig = intern_sig(WasmFuncSig {
+        params: vec![WasmValType::I64, WasmValType::I32],
+        results: vec![WasmValType::I32],
+    });
+    let format_int_sig = intern_sig(WasmFuncSig {
         params: vec![WasmValType::I64],
         results: vec![WasmValType::I32],
     });
@@ -198,7 +211,7 @@ pub(crate) fn emit_wasm_module(
     code_bodies.push(encode_avocet_list_new_body(imports));
 
     func_type_indices.push(intern_sig(WasmFuncSig {
-        params: vec![WasmValType::I32, WasmValType::I64],
+        params: vec![WasmValType::I32, WasmValType::I64, WasmValType::I64],
         results: vec![],
     }));
     code_bodies.push(encode_list_push_body(imports));
@@ -208,7 +221,7 @@ pub(crate) fn emit_wasm_module(
     }));
     code_bodies.push(encode_list_unique_body(imports));
 
-    func_type_indices.push(list_new_sig);
+    func_type_indices.push(format_int_sig);
     code_bodies.push(encode_format_int_body(imports));
     use WasmValType::{I32, I64};
     for (params, result, body) in [
@@ -243,8 +256,13 @@ pub(crate) fn emit_wasm_module(
     // Index all user functions by name -> (wasm_func_idx, signature).
     let mut fn_index_map: HashMap<String, (u32, WasmFuncSig)> = HashMap::new();
     for (i, f) in module.functions.iter().enumerate() {
-        let params: Vec<WasmValType> = f.params.iter().map(|p| mlir_ty_to_wasm(&p.ty)).collect();
-        let results: Vec<WasmValType> = f.return_ty.iter().map(mlir_ty_to_wasm).collect();
+        let params: Vec<WasmValType> = f
+            .params
+            .iter()
+            .flat_map(|p| mlir_ty_to_wasm_parts(&p.ty))
+            .collect();
+        let results: Vec<WasmValType> =
+            f.return_ty.iter().flat_map(mlir_ty_to_wasm_parts).collect();
         let sig = WasmFuncSig { params, results };
         let type_idx = intern_sig(sig.clone());
         func_type_indices.push(type_idx);
@@ -412,6 +430,20 @@ pub(crate) fn emit_wasm_module(
     wit_sec.extend_from_slice(wit.wit_text.as_bytes());
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
+    wasmparser::Validator::new()
+        .validate_all(&wasm)
+        .map_err(|error| {
+            let offset = error.offset();
+            let function = wasmparser::Parser::new(0)
+                .parse_all(&wasm)
+                .filter_map(Result::ok)
+                .filter_map(|payload| match payload {
+                    wasmparser::Payload::CodeSectionEntry(body) => Some(body.range()),
+                    _ => None,
+                })
+                .position(|range| range.start <= offset && offset < range.end);
+            format!("invalid Core WASM module in function body {function:?}: {error:?}")
+        })?;
     let component_wasm = wrap_as_wasm_component(&wasm, &wit.wit_text)?;
 
     Ok(WasmBinaryOutput {
@@ -706,80 +738,134 @@ fn encode_avocet_list_new_body(imports: u32) -> Vec<u8> {
     let mut code = Vec::new();
     wasm_indexed(&mut code, 0x20, 0);
     code.push(0x42);
-    write_i64_leb(&mut code, i64::from(i32::MAX / 8));
+    write_i64_leb(&mut code, i64::from(i32::MAX / 16));
     code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]); // trap if len > max (unsigned)
-    wasm_i32(&mut code, 16);
+    wasm_i32(&mut code, 20);
     wasm_indexed(&mut code, 0x10, imports + FN_ALLOC);
-    wasm_indexed(&mut code, 0x21, 1);
-    wasm_indexed(&mut code, 0x20, 1);
+    wasm_indexed(&mut code, 0x21, 2);
+    wasm_indexed(&mut code, 0x20, 2);
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x37, 3, 0]); // length
 
-    wasm_indexed(&mut code, 0x20, 1);
+    wasm_indexed(&mut code, 0x20, 2);
     wasm_indexed(&mut code, 0x20, 0);
     code.push(0xA7);
     code.extend([0x36, 2, 8]); // capacity
 
-    wasm_indexed(&mut code, 0x20, 1);
+    wasm_indexed(&mut code, 0x20, 2);
     wasm_indexed(&mut code, 0x20, 0);
     code.push(0xA7);
-    wasm_i32(&mut code, 3);
-    code.push(0x74);
+    wasm_indexed(&mut code, 0x20, 1);
+    code.push(0x6C); // capacity * stride
     wasm_indexed(&mut code, 0x10, imports + FN_ALLOC);
     code.extend([0x36, 2, LIST_BUFFER as u8]);
+    wasm_indexed(&mut code, 0x20, 2);
     wasm_indexed(&mut code, 0x20, 1);
+    code.extend([0x36, 2, LIST_STRIDE as u8]);
+    wasm_indexed(&mut code, 0x20, 2);
     finalize_wasm_body(&[WasmValType::I32], &code)
 }
 
 fn encode_list_push_body(imports: u32) -> Vec<u8> {
     let mut code = Vec::new();
-    // Locals 2–4 are the length, capacity, and buffer pointer.
+    // Locals 3–9 hold the length, capacity, stride, buffer, new capacity,
+    // replacement buffer, and element address.
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x28, 2, 0]); // low i32 half of i64 length
-    wasm_indexed(&mut code, 0x22, 2);
+    wasm_indexed(&mut code, 0x21, 3);
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x28, 2, 8]);
-    wasm_indexed(&mut code, 0x22, 3);
-    code.extend([0x46, 0x04, 0x40]); // grow if length == capacity
+    wasm_indexed(&mut code, 0x21, 4);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x28, 2, LIST_STRIDE as u8]);
+    wasm_indexed(&mut code, 0x21, 5);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x28, 2, LIST_BUFFER as u8]);
+    wasm_indexed(&mut code, 0x21, 6);
     wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 4);
+    code.extend([0x46, 0x04, 0x40]); // grow if length == capacity
+    wasm_indexed(&mut code, 0x20, 4);
     wasm_i32(&mut code, i32::MAX / 16);
     code.extend([0x4B, 0x04, 0x40, 0x00, 0x0B]);
-    wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 4);
     wasm_i32(&mut code, 2);
     code.push(0x6C);
     wasm_i32(&mut code, 1);
     code.push(0x72); // capacity * 2 + 1
-    wasm_indexed(&mut code, 0x21, 3);
+    wasm_indexed(&mut code, 0x21, 7);
     wasm_indexed(&mut code, 0x20, 0);
-    wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 7);
     code.extend([0x36, 2, 8]);
-    wasm_indexed(&mut code, 0x20, 3);
-    wasm_i32(&mut code, 3);
-    code.push(0x74);
+    wasm_indexed(&mut code, 0x20, 7);
+    wasm_indexed(&mut code, 0x20, 5);
+    code.push(0x6C); // new capacity * stride
     wasm_indexed(&mut code, 0x10, imports + FN_ALLOC);
-    wasm_indexed(&mut code, 0x22, 4);
-    wasm_indexed(&mut code, 0x20, 0);
-    code.extend([0x28, 2, LIST_BUFFER as u8]);
-    wasm_indexed(&mut code, 0x20, 2);
-    wasm_i32(&mut code, 3);
-    code.push(0x74);
+    wasm_indexed(&mut code, 0x21, 8);
+    wasm_indexed(&mut code, 0x20, 8);
+    wasm_indexed(&mut code, 0x20, 6);
+    wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 5);
+    code.push(0x6C); // current length * stride
     code.extend([0xFC, 10, 0, 0]); // memory.copy
     wasm_indexed(&mut code, 0x20, 0);
-    wasm_indexed(&mut code, 0x20, 4);
+    wasm_indexed(&mut code, 0x20, 8);
     code.extend([0x36, 2, LIST_BUFFER as u8, 0x0B]);
+    wasm_indexed(&mut code, 0x20, 8);
+    wasm_indexed(&mut code, 0x21, 6);
+
+    // addr = buffer + len * stride
+    wasm_indexed(&mut code, 0x20, 6);
+    wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 5);
+    code.extend([0x6C, 0x6A]);
+    wasm_indexed(&mut code, 0x21, 9);
+
+    // Store one through eight bytes according to the element stride.
+    wasm_indexed(&mut code, 0x20, 5);
+    wasm_i32(&mut code, 1);
+    code.extend([0x46, 0x04, 0x40]);
+    wasm_indexed(&mut code, 0x20, 9);
+    wasm_indexed(&mut code, 0x20, 1);
+    code.push(0xA7);
+    code.extend([0x3A, 0, 0]); // i32.store8
+    code.push(0x05);
+    wasm_indexed(&mut code, 0x20, 5);
+    wasm_i32(&mut code, 2);
+    code.extend([0x46, 0x04, 0x40]);
+    wasm_indexed(&mut code, 0x20, 9);
+    wasm_indexed(&mut code, 0x20, 1);
+    code.push(0xA7);
+    code.extend([0x3B, 1, 0]); // i32.store16
+    code.push(0x05);
+    wasm_indexed(&mut code, 0x20, 5);
+    wasm_i32(&mut code, 4);
+    code.extend([0x46, 0x04, 0x40]);
+    wasm_indexed(&mut code, 0x20, 9);
+    wasm_indexed(&mut code, 0x20, 1);
+    code.push(0xA7);
+    code.extend([0x36, 2, 0]); // i32.store
+    code.push(0x05);
+    wasm_indexed(&mut code, 0x20, 9);
+    wasm_indexed(&mut code, 0x20, 1);
+    code.extend([0x37, 3, 0]); // i64.store
+    code.extend([0x0B, 0x0B, 0x0B]);
+    // A two-word value occupies the second half of a 16-byte element.
+    wasm_indexed(&mut code, 0x20, 5);
+    wasm_i32(&mut code, 8);
+    code.extend([0x4B, 0x04, 0x40]); // stride > 8
+    wasm_indexed(&mut code, 0x20, 9);
+    wasm_i32(&mut code, 8);
+    code.push(0x6A);
+    wasm_indexed(&mut code, 0x20, 2);
+    code.extend([0x37, 3, 0]);
+    code.push(0x0B);
 
     wasm_indexed(&mut code, 0x20, 0);
-    code.extend([0x28, 2, LIST_BUFFER as u8]);
-    wasm_indexed(&mut code, 0x20, 2);
-    wasm_i32(&mut code, 3);
-    code.extend([0x74, 0x6A]);
-    wasm_indexed(&mut code, 0x20, 1);
-    code.extend([0x37, 3, 0]); // store the new element
-    wasm_indexed(&mut code, 0x20, 0);
-    wasm_indexed(&mut code, 0x20, 2);
+    wasm_indexed(&mut code, 0x20, 3);
     wasm_i32(&mut code, 1);
     code.extend([0x6A, 0xAD, 0x37, 3, 0]);
-    finalize_wasm_body(&[WasmValType::I32; 3], &code)
+    finalize_wasm_body(&[WasmValType::I32; 7], &code)
 }
 
 fn encode_list_unique_body(imports: u32) -> Vec<u8> {
@@ -793,28 +879,41 @@ fn encode_list_unique_body(imports: u32) -> Vec<u8> {
 
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x29, 3, 0]);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x28, 2, LIST_STRIDE as u8]);
     wasm_indexed(&mut code, 0x10, imports + FN_LIST_NEW);
-    wasm_indexed(&mut code, 0x22, 2);
+    wasm_indexed(&mut code, 0x21, 2);
+    wasm_indexed(&mut code, 0x20, 2);
     code.extend([0x28, 2, LIST_BUFFER as u8]);
-    wasm_indexed(&mut code, 0x22, 3);
+    wasm_indexed(&mut code, 0x21, 3);
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x28, 2, LIST_BUFFER as u8]);
+    wasm_indexed(&mut code, 0x21, 4);
     wasm_indexed(&mut code, 0x20, 0);
-    code.extend([0x28, 2, 0]);
-    wasm_i32(&mut code, 3);
-    code.push(0x74);
-    wasm_indexed(&mut code, 0x22, 4);
+    code.extend([0x29, 3, 0]);
+    code.push(0xA7);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x28, 2, LIST_STRIDE as u8]);
+    code.push(0x6C);
+    wasm_indexed(&mut code, 0x21, 5);
+    wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 4);
+    wasm_indexed(&mut code, 0x20, 5);
     code.extend([0xFC, 10, 0, 0]); // memory.copy
 
     wasm_indexed(&mut code, 0x20, 1);
     code.extend([0x04, 0x40, 0x02, 0x40, 0x03, 0x40]);
-    wasm_indexed(&mut code, 0x20, 4);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x29, 3, 0, 0xA7]);
+    wasm_indexed(&mut code, 0x21, 6);
+    wasm_indexed(&mut code, 0x20, 6);
     code.extend([0x45, 0x0D, 1]); // exit the loop when no elements remain
-    wasm_indexed(&mut code, 0x20, 4);
-    wasm_i32(&mut code, 8);
+    wasm_indexed(&mut code, 0x20, 6);
+    wasm_i32(&mut code, 1);
     code.push(0x6B);
-    wasm_indexed(&mut code, 0x22, 4);
+    wasm_indexed(&mut code, 0x21, 6);
     wasm_indexed(&mut code, 0x20, 3);
+    wasm_indexed(&mut code, 0x20, 6);
     code.extend([0x6A, 0x28, 2, 0]);
     wasm_indexed(&mut code, 0x10, imports + FN_RC_INC);
     code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B]);
@@ -822,7 +921,7 @@ fn encode_list_unique_body(imports: u32) -> Vec<u8> {
     wasm_indexed(&mut code, 0x20, 0);
     wasm_indexed(&mut code, 0x10, imports + FN_RC_DEC);
     wasm_indexed(&mut code, 0x20, 2);
-    finalize_wasm_body(&[WasmValType::I32; 3], &code)
+    finalize_wasm_body(&[WasmValType::I32; 5], &code)
 }
 
 /// Format an i64 as a byte-length-prefixed string.
@@ -968,7 +1067,7 @@ struct WasmFnCompiler<'a> {
     imports: u32,
     sys_index: Option<u32>,
     data: &'a mut Vec<u8>,
-    locals: HashMap<String, (u32, WasmValType)>,
+    locals: HashMap<String, Vec<(u32, WasmValType)>>,
     extra_local_types: Vec<WasmValType>,
     param_count: u32,
     code: Vec<u8>,
@@ -987,8 +1086,17 @@ impl<'a> WasmFnCompiler<'a> {
         data: &'a mut Vec<u8>,
     ) -> Self {
         let mut locals = HashMap::new();
-        for (i, p) in func.params.iter().enumerate() {
-            locals.insert(p.value.0.clone(), (i as u32, mlir_ty_to_wasm(&p.ty)));
+        let mut param_count = 0u32;
+        for p in &func.params {
+            let parts = mlir_ty_to_wasm_parts(&p.ty)
+                .into_iter()
+                .map(|ty| {
+                    let lane = (param_count, ty);
+                    param_count += 1;
+                    lane
+                })
+                .collect();
+            locals.insert(p.value.0.clone(), parts);
         }
         Self {
             fn_index_map,
@@ -999,7 +1107,7 @@ impl<'a> WasmFnCompiler<'a> {
             data,
             locals,
             extra_local_types: Vec::new(),
-            param_count: func.params.len() as u32,
+            param_count,
             code: Vec::with_capacity(256),
             unsupported: Vec::new(),
         }
@@ -1019,13 +1127,28 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn alloc_local(&mut self, name: &str, ty: WasmValType) -> u32 {
-        if let Some(&(idx, _)) = self.locals.get(name) {
-            return idx;
+        if let Some(parts) = self.locals.get(name) {
+            return parts.first().map_or(0, |(idx, _)| *idx);
         }
         let idx = self.param_count + self.extra_local_types.len() as u32;
         self.extra_local_types.push(ty);
-        self.locals.insert(name.to_string(), (idx, ty));
+        self.locals.insert(name.to_string(), vec![(idx, ty)]);
         idx
+    }
+
+    fn alloc_typed_local(&mut self, name: &str, ty: &MlirType) {
+        if self.locals.contains_key(name) {
+            return;
+        }
+        let parts = mlir_ty_to_wasm_parts(ty)
+            .into_iter()
+            .map(|ty| {
+                let idx = self.param_count + self.extra_local_types.len() as u32;
+                self.extra_local_types.push(ty);
+                (idx, ty)
+            })
+            .collect();
+        self.locals.insert(name.to_string(), parts);
     }
 
     fn alloc_anon_local(&mut self, ty: WasmValType) -> u32 {
@@ -1035,12 +1158,45 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_get(&mut self, v: &MlirValue, expected_ty: WasmValType) {
-        if let Some(&(idx, actual_ty)) = self.locals.get(&v.0) {
+        if let Some((idx, actual_ty)) = self.locals.get(&v.0).and_then(|parts| parts.first()) {
             self.code.push(0x20); // local.get
-            write_u32_leb(&mut self.code, idx);
-            self.emit_coerce(actual_ty, expected_ty);
+            write_u32_leb(&mut self.code, *idx);
+            self.emit_coerce(*actual_ty, expected_ty);
         } else {
             self.unsupported.push(format!("unresolved value {}", v.0));
+        }
+    }
+
+    fn emit_get_lane(&mut self, value: &MlirValue, lane: usize) {
+        if let Some((idx, _)) = self.locals.get(&value.0).and_then(|parts| parts.get(lane)) {
+            self.code.push(0x20);
+            write_u32_leb(&mut self.code, *idx);
+        } else {
+            self.unsupported
+                .push(format!("unresolved value lane {lane} for {}", value.0));
+        }
+    }
+
+    fn emit_get_typed(&mut self, value: &MlirValue, ty: &MlirType) {
+        if *ty != MlirType::I128 {
+            self.emit_get(value, mlir_ty_to_wasm(ty));
+            return;
+        }
+        if let Some(parts) = self.locals.get(&value.0) {
+            for (idx, _) in parts.iter().take(2) {
+                self.code.push(0x20);
+                write_u32_leb(&mut self.code, *idx);
+            }
+            if parts.len() != 2 {
+                self.unsupported.push(format!(
+                    "expected two WASM words for {} but found {}",
+                    value.0,
+                    parts.len()
+                ));
+            }
+        } else {
+            self.unsupported
+                .push(format!("unresolved value {}", value.0));
         }
     }
 
@@ -1048,6 +1204,96 @@ impl<'a> WasmFnCompiler<'a> {
         let idx = self.alloc_local(&v.0, ty);
         self.code.push(0x21); // local.set
         write_u32_leb(&mut self.code, idx);
+    }
+
+    fn emit_set_typed(&mut self, value: &MlirValue, ty: &MlirType) {
+        if *ty != MlirType::I128 {
+            self.emit_set(value, mlir_ty_to_wasm(ty));
+            return;
+        }
+        self.alloc_typed_local(&value.0, ty);
+        if let Some(parts) = self.locals.get(&value.0) {
+            for (idx, _) in parts.iter().take(2).rev() {
+                self.code.push(0x21);
+                write_u32_leb(&mut self.code, *idx);
+            }
+        }
+    }
+
+    fn emit_store_typed(
+        &mut self,
+        base: &MlirValue,
+        value: &MlirValue,
+        ty: &MlirType,
+        offset: u32,
+    ) {
+        if *ty != MlirType::I128 {
+            let wt = mlir_ty_to_wasm(ty);
+            self.emit_get(base, WasmValType::I32);
+            self.emit_get(value, wt);
+            self.emit_wasm_store(wt, offset);
+            return;
+        }
+        let Some(parts) = self.locals.get(&value.0).cloned() else {
+            self.unsupported
+                .push(format!("unresolved value {}", value.0));
+            return;
+        };
+        if parts.len() != 2 {
+            self.unsupported
+                .push(format!("invalid two-word value {}", value.0));
+            return;
+        }
+        for (lane, (idx, _)) in parts.iter().enumerate() {
+            self.emit_get(base, WasmValType::I32);
+            self.code.push(0x20);
+            write_u32_leb(&mut self.code, *idx);
+            self.emit_wasm_store(WasmValType::I64, offset + (lane as u32 * 8));
+        }
+    }
+
+    fn emit_load_typed(
+        &mut self,
+        base: &MlirValue,
+        result: &MlirValue,
+        ty: &MlirType,
+        offset: u32,
+    ) {
+        if *ty != MlirType::I128 {
+            let wt = mlir_ty_to_wasm(ty);
+            self.emit_get(base, WasmValType::I32);
+            self.emit_wasm_load(wt, offset);
+            self.emit_set_typed(result, ty);
+            return;
+        }
+        self.emit_get(base, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, offset);
+        self.emit_get(base, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, offset + 8);
+        self.emit_set_typed(result, ty);
+    }
+
+    fn emit_pair_eq(&mut self, left: &MlirValue, right: &MlirValue) {
+        let low_equal = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get_lane(left, 0);
+        self.emit_get_lane(right, 0);
+        self.code.push(0x51); // i64.eq
+        self.code.push(0x21);
+        write_u32_leb(&mut self.code, low_equal);
+        self.emit_get_lane(left, 1);
+        self.emit_get_lane(right, 1);
+        self.code.push(0x51); // i64.eq
+        self.code.push(0x20);
+        write_u32_leb(&mut self.code, low_equal);
+        self.code.push(0x71); // i32.and
+    }
+
+    fn emit_pair_is_zero(&mut self, value: &MlirValue) {
+        self.emit_get_lane(value, 0);
+        self.code.push(0x50); // i64.eqz
+        self.emit_get_lane(value, 1);
+        self.code.push(0x50); // i64.eqz
+        self.code.push(0x71); // i32.and
     }
 
     fn emit_coerce(&mut self, from: WasmValType, to: WasmValType) {
@@ -1080,7 +1326,7 @@ impl<'a> WasmFnCompiler<'a> {
                 | MlirOp::ConstFloat { result, ty, .. }
                 | MlirOp::ArithIntBin { result, ty, .. }
                 | MlirOp::ArithFloatBin { result, ty, .. } => {
-                    self.alloc_local(&result.0, mlir_ty_to_wasm(ty));
+                    self.alloc_typed_local(&result.0, ty);
                 }
                 MlirOp::ConstBool { result, .. }
                 | MlirOp::CmpI { result, .. }
@@ -1091,7 +1337,7 @@ impl<'a> WasmFnCompiler<'a> {
                     self.alloc_local(&result.0, WasmValType::I64);
                 }
                 MlirOp::IndexCast { result, to_ty, .. } => {
-                    self.alloc_local(&result.0, mlir_ty_to_wasm(to_ty));
+                    self.alloc_typed_local(&result.0, to_ty);
                 }
                 MlirOp::MemRefAlloca { result, .. }
                 | MlirOp::MemRefAlloc { result, .. }
@@ -1102,11 +1348,11 @@ impl<'a> WasmFnCompiler<'a> {
                 MlirOp::MemRefLoad {
                     result, elem_ty, ..
                 } => {
-                    self.alloc_local(&result.0, mlir_ty_to_wasm(elem_ty));
+                    self.alloc_typed_local(&result.0, elem_ty);
                 }
                 MlirOp::FuncCall { result, .. } | MlirOp::AvocetGeneric { result, .. } => {
                     if let Some((r, rty)) = result {
-                        self.alloc_local(&r.0, mlir_ty_to_wasm(rty));
+                        self.alloc_typed_local(&r.0, rty);
                     }
                 }
                 MlirOp::ScfIf {
@@ -1131,10 +1377,10 @@ impl<'a> WasmFnCompiler<'a> {
                 } => {
                     self.alloc_local(&iv.0, WasmValType::I64);
                     for (r, ty) in results {
-                        self.alloc_local(&r.0, mlir_ty_to_wasm(ty));
+                        self.alloc_typed_local(&r.0, ty);
                     }
                     for (arg_v, _, ty) in iter_args {
-                        self.alloc_local(&arg_v.0, mlir_ty_to_wasm(ty));
+                        self.alloc_typed_local(&arg_v.0, ty);
                     }
                     self.predeclare_ops(body_ops);
                 }
@@ -1152,6 +1398,14 @@ impl<'a> WasmFnCompiler<'a> {
     fn emit_op(&mut self, op: &MlirOp) {
         match op {
             MlirOp::ConstInt { result, value, ty } => {
+                if *ty == MlirType::I128 {
+                    self.code.push(0x42);
+                    write_i64_leb(&mut self.code, *value);
+                    self.code.push(0x42);
+                    write_i64_leb(&mut self.code, if *value < 0 { -1 } else { 0 });
+                    self.emit_set_typed(result, ty);
+                    return;
+                }
                 let wt = mlir_ty_to_wasm(ty);
                 match wt {
                     WasmValType::I32 => {
@@ -1331,6 +1585,7 @@ impl<'a> WasmFnCompiler<'a> {
             }
             MlirOp::MemRefAlloc { result, size, .. } => {
                 self.emit_get(size, WasmValType::I64);
+                wasm_i32(&mut self.code, 8);
                 self.call_runtime(FN_LIST_NEW);
                 self.emit_set(result, WasmValType::I32);
             }
@@ -1436,27 +1691,31 @@ impl<'a> WasmFnCompiler<'a> {
                 args,
             } => {
                 if let Some((fn_idx, sig)) = self.fn_index_map.get(callee) {
-                    if args.len() != sig.params.len() {
+                    let arg_words: usize = args
+                        .iter()
+                        .map(|(_, ty)| mlir_ty_to_wasm_parts(ty).len())
+                        .sum();
+                    if arg_words != sig.params.len() {
                         self.unsupported
                             .push(format!("call to {callee} with incorrect arity"));
                         return;
                     }
-                    for ((v, _), &pty) in args.iter().zip(&sig.params) {
-                        self.emit_get(v, pty);
+                    for (v, ty) in args {
+                        self.emit_get_typed(v, ty);
                     }
                     self.code.push(0x10); // call
                     write_u32_leb(&mut self.code, *fn_idx);
                     if let Some((res, rty)) = result {
-                        let dst_ty = mlir_ty_to_wasm(rty);
-                        if let Some(&ret_wt) = sig.results.first() {
-                            self.emit_coerce(ret_wt, dst_ty);
-                            self.emit_set(res, dst_ty);
+                        if sig.results.len() == mlir_ty_to_wasm_parts(rty).len() {
+                            self.emit_set_typed(res, rty);
                         } else {
                             self.unsupported
                                 .push(format!("result from void function {callee}"));
                         }
                     } else if !sig.results.is_empty() {
-                        self.code.push(0x1A); // drop unused return value
+                        for _ in &sig.results {
+                            self.code.push(0x1A); // drop each unused result lane
+                        }
                     }
                 } else {
                     self.unsupported.push(format!("a call to `{callee}`"));
@@ -1554,39 +1813,60 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.alloca" => {
                     if let Some((res, _)) = result {
                         self.code.push(0x41);
-                        write_i32_leb(&mut self.code, 8);
+                        write_i32_leb(
+                            &mut self.code,
+                            attr_int(attrs, "size").unwrap_or(8).max(1) as i32,
+                        );
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
                 "avocet.load" => {
                     if let (Some((res, rty)), Some((slot, _))) = (result, operands.first()) {
-                        let wt = mlir_ty_to_wasm(rty);
-                        self.emit_get(slot, WasmValType::I32);
-                        self.emit_wasm_load(wt, 0);
-                        self.emit_set(res, wt);
+                        self.emit_load_typed(slot, res, rty, 0);
                     }
                 }
                 "avocet.store" => {
                     if operands.len() >= 2 {
-                        let wt = mlir_ty_to_wasm(&operands[0].1);
-                        self.emit_get(&operands[1].0, WasmValType::I32);
-                        self.emit_get(&operands[0].0, wt);
-                        self.emit_wasm_store(wt, 0);
+                        self.emit_store_typed(&operands[1].0, &operands[0].0, &operands[0].1, 0);
                     }
                 }
                 "avocet.alloc_list" | "avocet.stack_list" => {
                     if let Some((res, _)) = result {
                         self.code.push(0x42);
                         write_i64_leb(&mut self.code, operands.len() as i64);
+                        wasm_i32(
+                            &mut self.code,
+                            attr_int(attrs, "stride").unwrap_or(8).clamp(1, 16) as i32,
+                        );
                         self.call_runtime(FN_LIST_NEW);
                         self.emit_set(res, WasmValType::I32);
                         for (index, (value, ty)) in operands.iter().enumerate() {
-                            let ty = mlir_ty_to_wasm(ty);
+                            let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
+                            let elem_addr = self.alloc_anon_local(WasmValType::I32);
                             self.emit_get(res, WasmValType::I32);
                             self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
-                            self.emit_get(value, ty);
-                            self.emit_wasm_store(ty, (index * 8) as u32);
+                            wasm_i32(&mut self.code, (index as u32).saturating_mul(stride) as i32);
+                            self.code.push(0x6A);
+                            self.code.push(0x21);
+                            write_u32_leb(&mut self.code, elem_addr);
+                            if *ty == MlirType::I128 {
+                                for lane in 0..2 {
+                                    self.code.push(0x20);
+                                    write_u32_leb(&mut self.code, elem_addr);
+                                    if lane == 1 {
+                                        wasm_i32(&mut self.code, 8);
+                                        self.code.push(0x6A);
+                                    }
+                                    self.emit_get_lane(value, lane);
+                                    self.emit_wasm_store(WasmValType::I64, 0);
+                                }
+                            } else {
+                                self.code.push(0x20);
+                                write_u32_leb(&mut self.code, elem_addr);
+                                self.emit_get(value, mlir_ty_to_wasm(ty));
+                                self.emit_wasm_store(mlir_ty_to_wasm(ty), 0);
+                            }
                         }
                     }
                 }
@@ -1600,7 +1880,13 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.list_push" => {
                     if let [(list, _), (value, ty)] = operands.as_slice() {
                         self.emit_get(list, WasmValType::I32);
-                        self.emit_word(value, ty);
+                        if *ty == MlirType::I128 {
+                            self.emit_get_typed(value, ty);
+                        } else {
+                            self.emit_word(value, ty);
+                            self.code.push(0x42);
+                            write_i64_leb(&mut self.code, 0);
+                        }
                         self.call_runtime(FN_LIST_PUSH);
                     }
                 }
@@ -1608,18 +1894,40 @@ impl<'a> WasmFnCompiler<'a> {
                     if let (Some((res, ty)), [(list, _), (index, _)]) =
                         (result, operands.as_slice())
                     {
-                        let ty = mlir_ty_to_wasm(ty);
-                        self.emit_memref_addr(list, std::slice::from_ref(index));
-                        self.emit_wasm_load(ty, 0);
-                        self.emit_set(res, ty);
+                        if *ty == MlirType::I128 {
+                            self.emit_memref_addr(list, std::slice::from_ref(index));
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            self.emit_memref_addr(list, std::slice::from_ref(index));
+                            wasm_i32(&mut self.code, 8);
+                            self.code.push(0x6A);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            self.emit_set_typed(res, ty);
+                        } else {
+                            let ty = mlir_ty_to_wasm(ty);
+                            self.emit_memref_addr(list, std::slice::from_ref(index));
+                            self.emit_wasm_load(ty, 0);
+                            self.emit_set(res, ty);
+                        }
                     }
                 }
                 "avocet.index_set" => {
                     if let [(list, _), (index, _), (value, ty)] = operands.as_slice() {
-                        let ty = mlir_ty_to_wasm(ty);
-                        self.emit_memref_addr(list, std::slice::from_ref(index));
-                        self.emit_get(value, ty);
-                        self.emit_wasm_store(ty, 0);
+                        if *ty == MlirType::I128 {
+                            for lane in 0..2 {
+                                self.emit_memref_addr(list, std::slice::from_ref(index));
+                                if lane == 1 {
+                                    wasm_i32(&mut self.code, 8);
+                                    self.code.push(0x6A);
+                                }
+                                self.emit_get_lane(value, lane);
+                                self.emit_wasm_store(WasmValType::I64, 0);
+                            }
+                        } else {
+                            let ty = mlir_ty_to_wasm(ty);
+                            self.emit_memref_addr(list, std::slice::from_ref(index));
+                            self.emit_get(value, ty);
+                            self.emit_wasm_store(ty, 0);
+                        }
                     }
                 }
                 "avocet.alloc_struct" | "avocet.stack_struct" | "avocet.tuple" => {
@@ -1630,16 +1938,18 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_enum(res, tag, operands);
                             return;
                         }
-                        let nfields = operands.len().max(1) as i32;
+                        let size = attr_int(attrs, "size")
+                            .unwrap_or((operands.len().max(1) * 8) as i64)
+                            .max(1) as i32;
                         self.code.push(0x41);
-                        write_i32_leb(&mut self.code, nfields * 8);
+                        write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
-                            let wt = mlir_ty_to_wasm(fty);
-                            self.emit_get(res, WasmValType::I32);
-                            self.emit_get(fv, wt);
-                            self.emit_wasm_store(wt, (fi * 8) as u32);
+                            let offset = attr_int(attrs, &format!("field_offset_{fi}"))
+                                .unwrap_or((fi * 8) as i64)
+                                .max(0) as u32;
+                            self.emit_store_typed(res, fv, fty, offset);
                         }
                     }
                 }
@@ -1662,10 +1972,7 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.field_get" => {
                     if let (Some((res, rty)), Some((base, _))) = (result, operands.first()) {
                         let offset = extract_field_offset_bytes(attrs, self.field_offsets);
-                        let wt = mlir_ty_to_wasm(rty);
-                        self.emit_get(base, WasmValType::I32);
-                        self.emit_wasm_load(wt, offset);
-                        self.emit_set(res, wt);
+                        self.emit_load_typed(base, res, rty, offset);
                     }
                 }
                 // MVS copy-on-write of a record or tuple: the object itself when its header is
@@ -1695,6 +2002,13 @@ impl<'a> WasmFnCompiler<'a> {
                             let elem_rc = attrs.iter().any(|(key, val)| {
                                 key == "elem_rc" && matches!(val, MlirAttr::Bool(true))
                             });
+                            if elem_rc && attr_int("stride").is_some_and(|stride| stride > 8) {
+                                self.unsupported.push(
+                                    "wide reference-bearing list elements require per-field WASM RC metadata"
+                                        .into(),
+                                );
+                                return;
+                            }
                             self.emit_get(list, WasmValType::I32);
                             wasm_i32(&mut self.code, i32::from(elem_rc));
                             self.call_runtime(FN_LIST_UNIQUE);
@@ -1703,6 +2017,14 @@ impl<'a> WasmFnCompiler<'a> {
                         (Some((res, _)), Some((v, _)), Some("record" | "tuple")) => {
                             let words = attr_int("words").unwrap_or(1).max(1) as u32;
                             let mask = attr_int("heap_mask").unwrap_or(0) as u64;
+                            let size =
+                                attr_int("size").unwrap_or(i64::from(words * 8)).max(1) as u32;
+                            let rc_offsets = attrs.iter().find_map(|(key, value)| match value {
+                                MlirAttr::StrArray(offsets) if key == "rc_offsets" => {
+                                    Some(offsets.clone())
+                                }
+                                _ => None,
+                            });
                             self.emit_get(v, WasmValType::I32);
                             self.emit_set(res, WasmValType::I32);
                             // if v >= 8 (a heap payload) and its header is not 0
@@ -1723,19 +2045,30 @@ impl<'a> WasmFnCompiler<'a> {
                             self.code.push(0x04); // if void
                             self.code.push(0x40);
                             self.code.push(0x41);
-                            write_i32_leb(&mut self.code, (words * 8) as i32);
+                            write_i32_leb(&mut self.code, size as i32);
                             self.call_runtime(FN_ALLOC);
                             self.emit_set(res, WasmValType::I32);
-                            for i in 0..words {
+                            self.emit_get(res, WasmValType::I32);
+                            self.emit_get(v, WasmValType::I32);
+                            wasm_i32(&mut self.code, size as i32);
+                            self.code.extend([0xFC, 10, 0, 0]); // memory.copy exact layout bytes
+                            let offsets: Vec<u32> = rc_offsets
+                                .map(|offsets| {
+                                    offsets
+                                        .iter()
+                                        .filter_map(|s| s.parse::<u32>().ok())
+                                        .collect()
+                                })
+                                .unwrap_or_else(|| {
+                                    (0..words)
+                                        .filter(|i| *i < 64 && mask & (1 << i) != 0)
+                                        .map(|i| i * 8)
+                                        .collect()
+                                });
+                            for offset in offsets {
                                 self.emit_get(res, WasmValType::I32);
-                                self.emit_get(v, WasmValType::I32);
-                                self.emit_wasm_load(WasmValType::I64, i * 8);
-                                self.emit_wasm_store(WasmValType::I64, i * 8);
-                                if i < 64 && mask & (1 << i) != 0 {
-                                    self.emit_get(res, WasmValType::I32);
-                                    self.emit_wasm_load(WasmValType::I32, i * 8);
-                                    self.call_runtime(FN_RC_INC);
-                                }
+                                self.emit_wasm_load(WasmValType::I32, offset);
+                                self.call_runtime(FN_RC_INC);
                             }
                             self.emit_get(v, WasmValType::I32);
                             self.call_runtime(FN_RC_DEC);
@@ -1751,24 +2084,58 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.field_set" => {
                     if operands.len() >= 2 {
                         let offset = extract_field_offset_bytes(attrs, self.field_offsets);
-                        let wt = mlir_ty_to_wasm(&operands[1].1);
-                        self.emit_get(&operands[0].0, WasmValType::I32);
-                        self.emit_get(&operands[1].0, wt);
-                        self.emit_wasm_store(wt, offset);
+                        self.emit_store_typed(
+                            &operands[0].0,
+                            &operands[1].0,
+                            &operands[1].1,
+                            offset,
+                        );
                     }
                 }
                 "avocet.cast" => {
                     if let (Some((res, rty)), Some((src, _))) = (result, operands.first()) {
+                        if *rty == MlirType::I128 {
+                            // The only pointer-to-pair cast currently emitted is the `none`
+                            // niche for `Id<T>?`; `Some(id)` already has the pair type.
+                            if operands[0].1 == MlirType::I128 {
+                                self.emit_get_typed(src, rty);
+                            } else {
+                                self.code.extend([0x42, 0, 0x42, 0]);
+                            }
+                            self.emit_set_typed(res, rty);
+                            return;
+                        }
                         let wt = mlir_ty_to_wasm(rty);
                         self.emit_get(src, wt);
                         self.emit_set(res, wt);
                     }
                 }
                 "avocet.wasm_eq" => {
-                    if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
+                    if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
+                        (result, operands.as_slice())
                         && let Some(ty) =
                             attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
                     {
+                        if is_two_word_id(&ty) {
+                            match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
+                                (true, true) => self.emit_pair_eq(left, right),
+                                (true, false) => self.emit_pair_is_zero(left),
+                                (false, true) => self.emit_pair_is_zero(right),
+                                (false, false) => {
+                                    self.unsupported.push(format!(
+                                        "Id equality without a two-word operand ({left_ty:?}, {right_ty:?}; {ty:?})"
+                                    ));
+                                    return;
+                                }
+                            }
+                            if attrs.iter().any(|(key, value)| {
+                                key == "negate" && matches!(value, MlirAttr::Bool(true))
+                            }) {
+                                self.code.push(0x45); // i32.eqz
+                            }
+                            self.emit_set(res, WasmValType::I32);
+                            return;
+                        }
                         let a = self.alloc_anon_local(WasmValType::I32);
                         let b = self.alloc_anon_local(WasmValType::I32);
                         self.emit_get(left, WasmValType::I32);
@@ -1796,6 +2163,27 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
+                "avocet.cmp_eq" => {
+                    if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
+                        (result, operands.as_slice())
+                    {
+                        match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
+                            (true, true) => self.emit_pair_eq(left, right),
+                            (true, false) => self.emit_pair_is_zero(left),
+                            (false, true) => self.emit_pair_is_zero(right),
+                            (false, false) => {
+                                self.unsupported.push(format!(
+                                    "unsupported wasm equality operands {left_ty:?} and {right_ty:?}"
+                                ));
+                                return;
+                            }
+                        }
+                        if attr_str(attrs, "op") == Some("Ne") {
+                            self.code.push(0x45);
+                        }
+                        self.emit_set(res, WasmValType::I32);
+                    }
+                }
                 "avocet.const_str" => {
                     if let (Some((res, _)), Some(text)) = (result, attr_str(attrs, "value")) {
                         self.emit_static_str(text);
@@ -1814,7 +2202,7 @@ impl<'a> WasmFnCompiler<'a> {
                 }
                 "avocet.arena_id_field" => {
                     if let (Some((res, _)), Some((id, _))) = (result, operands.first()) {
-                        self.emit_get(id, WasmValType::I64);
+                        self.emit_get_lane(id, 0);
                         if attr_str(attrs, "field") == Some("generation") {
                             self.code.extend([0x42, 32, 0x88]);
                         }
@@ -1823,41 +2211,68 @@ impl<'a> WasmFnCompiler<'a> {
                     }
                 }
                 "avocet.const_none" | "avocet.zero" => {
-                    if let Some((res, ty)) = result
-                        && mlir_ty_to_wasm(ty) == WasmValType::I32
-                    {
-                        wasm_i32(&mut self.code, 0);
-                        self.emit_set(res, WasmValType::I32);
+                    if let Some((res, ty)) = result {
+                        if *ty == MlirType::I128 {
+                            self.code.extend([0x42, 0, 0x42, 0]);
+                            self.emit_set_typed(res, ty);
+                        } else if mlir_ty_to_wasm(ty) == WasmValType::I32 {
+                            wasm_i32(&mut self.code, 0);
+                            self.emit_set(res, WasmValType::I32);
+                        } else {
+                            self.unsupported.push(op_name.clone());
+                        }
                     } else {
                         self.unsupported.push(op_name.clone());
                     }
                 }
                 "avocet.try_is_ok" => {
                     if let (Some((res, _)), Some((value, _))) = (result, operands.first()) {
-                        self.emit_get(value, WasmValType::I32);
-                        if attrs.iter().any(|(key, val)| {
+                        let optional = attrs.iter().any(|(key, val)| {
                             key == "optional" && matches!(val, MlirAttr::Bool(true))
-                        }) {
-                            self.code.extend([0x45, 0x45]);
+                        });
+                        if optional && operands[0].1 == MlirType::I128 {
+                            self.emit_pair_is_zero(value);
+                            self.code.push(0x45); // present iff not the all-zero niche
                         } else {
-                            self.emit_wasm_load(WasmValType::I64, 0);
-                            self.code.push(0x50); // Ok has tag zero
+                            self.emit_get(value, WasmValType::I32);
+                            if optional {
+                                self.code.extend([0x45, 0x45]);
+                            } else {
+                                self.emit_wasm_load(WasmValType::I64, 0);
+                                self.code.push(0x50); // Ok has tag zero
+                            }
                         }
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
                 "avocet.unwrap_try" => {
                     if let (Some((res, ty)), Some((value, _))) = (result, operands.first()) {
-                        let ty = mlir_ty_to_wasm(ty);
-                        self.emit_get(value, WasmValType::I32);
-                        self.emit_wasm_load(ty, 8);
-                        self.emit_set(res, ty);
+                        if *ty == MlirType::I128 && operands[0].1 == MlirType::I128 {
+                            self.emit_get_typed(value, ty);
+                            self.emit_set_typed(res, ty);
+                        } else {
+                            let wt = mlir_ty_to_wasm(ty);
+                            self.emit_get(value, WasmValType::I32);
+                            self.emit_wasm_load(wt, 8);
+                            self.emit_set(res, wt);
+                        }
                     }
                 }
                 "avocet.coalesce" => {
                     if let (Some((res, ty)), [(optional, _), (fallback, _)]) =
                         (result, operands.as_slice())
                     {
+                        if *ty == MlirType::I128 && operands[0].1 == MlirType::I128 {
+                            self.emit_pair_is_zero(optional);
+                            self.code.extend([0x04, 0x40]); // if none, take the fallback pair
+                            self.emit_get_typed(fallback, ty);
+                            self.emit_set_typed(res, ty);
+                            self.code.push(0x05);
+                            self.emit_get_typed(optional, ty);
+                            self.emit_set_typed(res, ty);
+                            self.code.push(0x0B);
+                            return;
+                        }
                         let ty = mlir_ty_to_wasm(ty);
                         self.emit_get(optional, WasmValType::I32);
                         self.code.extend([0x04, ty as u8]); // if some
@@ -2230,6 +2645,7 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_wasm_load(WasmValType::I32, 0);
                 wasm_indexed(&mut self.code, 0x22, len);
                 self.code.push(0xAD);
+                wasm_i32(&mut self.code, 1);
                 self.call_runtime(FN_LIST_NEW);
                 wasm_indexed(&mut self.code, 0x22, list);
                 self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
@@ -2339,6 +2755,7 @@ impl<'a> WasmFnCompiler<'a> {
 
                 wasm_indexed(&mut self.code, 0x20, wire);
                 self.emit_wasm_load(WasmValType::I64, 0);
+                wasm_i32(&mut self.code, 8);
                 self.call_runtime(FN_LIST_NEW);
                 wasm_indexed(&mut self.code, 0x22, list);
                 self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
@@ -2454,6 +2871,11 @@ impl<'a> WasmFnCompiler<'a> {
         args: &[(MlirValue, MlirType)],
         elem_rc: bool,
     ) {
+        if *ty == MlirType::I128 || args.iter().any(|(_, arg_ty)| *arg_ty == MlirType::I128) {
+            self.unsupported
+                .push("arena IDs require the two-word WASM pool runtime ABI".into());
+            return;
+        }
         let result_ty = mlir_ty_to_wasm(ty);
         let actual_ty = match (method, args) {
             ("len" | "is_empty", [(pool, _)]) => {
@@ -2641,6 +3063,11 @@ impl<'a> WasmFnCompiler<'a> {
     }
 
     fn emit_word(&mut self, value: &MlirValue, ty: &MlirType) {
+        if *ty == MlirType::I128 {
+            self.unsupported
+                .push("wide values cannot be stored in a one-word WASM collection".into());
+            return;
+        }
         let ty = mlir_ty_to_wasm(ty);
         self.emit_get(value, ty);
         match ty {
@@ -2674,9 +3101,9 @@ impl<'a> WasmFnCompiler<'a> {
             self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
             self.emit_get(idx, WasmValType::I64);
             self.code.push(0xA7); // i32.wrap_i64
-            self.code.push(0x41);
-            write_i32_leb(&mut self.code, 3);
-            self.code.push(0x74); // i32.shl (idx * 8)
+            self.emit_get(memref, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I32, LIST_STRIDE);
+            self.code.push(0x6C); // i32.mul (idx * element stride)
             self.code.push(0x6A); // buffer + byte_offset
         }
     }
@@ -2755,6 +3182,16 @@ fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> 
     })
 }
 
+fn is_two_word_id(ty: &avocet_hir::Ty) -> bool {
+    use avocet_hir::Ty;
+    matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
+        || matches!(
+            ty,
+            Ty::Optional(inner)
+                if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
+        )
+}
+
 fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
     attrs.iter().find_map(|(key, value)| match value {
         MlirAttr::Int(n) if key == name => Some(*n),
@@ -2767,16 +3204,28 @@ fn extract_field_offset_bytes(
     field_offsets: &HashMap<String, u32>,
 ) -> u32 {
     for (k, v) in attrs {
-        if k == "index"
+        if k == "offset"
             && let MlirAttr::Int(i) = v
         {
-            return (*i).max(0) as u32 * 8;
+            return (*i).max(0) as u32;
         }
         if k == "field"
             && let MlirAttr::Str(name) = v
             && let Some(&off) = field_offsets.get(name)
         {
             return off;
+        }
+        if let MlirAttr::Str(field) = v
+            && k == "field"
+            && let Some(index) = attrs.iter().find_map(|(key, value)| match value {
+                MlirAttr::StrArray(fields) if key == "fields" => {
+                    fields.iter().position(|candidate| candidate == field)
+                }
+                _ => None,
+            })
+            && let Some(offset) = attr_int(attrs, &format!("field_offset_{index}"))
+        {
+            return offset.max(0) as u32;
         }
     }
     0
@@ -2810,7 +3259,7 @@ fn compile_mlir_func_to_wasm(
         sys_index,
         data,
     );
-    let ret_wt = func.return_ty.as_ref().map(mlir_ty_to_wasm);
+    let ret_ty = func.return_ty.as_ref();
 
     if func.blocks.is_empty() {
         return Err(format!("{}: WASM function has no body", func.name));
@@ -2826,8 +3275,8 @@ fn compile_mlir_func_to_wasm(
     {
         // A single return block needs no CFG dispatcher.
         comp.emit_ops(&bb.ops);
-        match (value, ret_wt) {
-            (Some((v, _)), Some(rt)) => comp.emit_get(v, rt),
+        match (value, ret_ty) {
+            (Some((v, ty)), Some(ret_ty)) if ty == ret_ty => comp.emit_get_typed(v, ret_ty),
             (None, None) => {}
             _ => return Err(format!("{}: WASM return type mismatch", func.name)),
         }
@@ -2908,13 +3357,13 @@ fn compile_mlir_func_to_wasm(
             MlirTerminator::Return {
                 value: Some((v, _)),
             } => {
-                if let Some(rt) = ret_wt {
-                    comp.emit_get(v, rt);
+                if let Some(rt) = ret_ty {
+                    comp.emit_get_typed(v, rt);
                 }
                 comp.code.push(0x0F); // return
             }
             MlirTerminator::Return { value: None } => {
-                if ret_wt.is_some() {
+                if ret_ty.is_some() {
                     return Err(format!("{}: WASM return value is missing", func.name));
                 }
                 comp.code.push(0x0F); // return

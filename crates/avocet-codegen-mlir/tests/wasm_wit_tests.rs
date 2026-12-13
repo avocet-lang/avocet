@@ -5,6 +5,7 @@ use avocet_codegen_mlir::{
     MlirLowerOptions, WitOptions, emit_wasm_component, generate_wit, to_wit_ident,
 };
 use avocet_diag::SourceFile;
+use std::{fs, process::Command};
 
 fn compile_mir(name: &str, code: &str) -> avocet_mir::MirProgram {
     let sf = SourceFile::new(name, code);
@@ -290,6 +291,94 @@ fn wit_generator_rejects_types_without_a_component_representation() {
         assert!(
             err.contains("unsupported by the WebAssembly component ABI"),
             "{err}"
+        );
+    }
+}
+
+#[test]
+fn wasm_lowers_id_values_as_two_i64_function_lanes() {
+    let src = r#"
+struct Node {
+    value: i64
+    next: Id<Node>
+}
+
+struct MaybeNode {
+    parent: Id<Node>?
+}
+
+fn relay_id(id: Id<Node>) -> Id<Node> {
+    return id
+}
+
+fn record_roundtrip(id: Id<Node>) -> Id<Node> {
+    let node = Node { value: 0, next: id }
+    return node.next
+}
+
+fn record_cow(id: Id<Node>) -> Id<Node> {
+    let mut node = Node { value: 0, next: id }
+    node.next = id
+    return node.next
+}
+
+fn optional_roundtrip(id: Id<Node>?) -> Id<Node>? {
+    return id
+}
+
+fn optional_is_present(id: Id<Node>?) -> bool {
+    return id != none
+}
+
+pub fn option_none_is_none() -> bool {
+    let id: Id<Node>? = none
+    return id == none
+}
+
+pub fn record_optional_none_is_none() -> bool {
+    let mut node = MaybeNode { parent: none }
+    node.parent = none
+    return node.parent == none
+}
+
+pub fn optional_id_list_roundtrip() -> bool {
+    let ids: [Id<Node>?] = [none]
+    return ids[0] == none
+}
+
+pub fn keep_wit_world_valid(value: i64) -> i64 {
+    return value
+}
+"#;
+    let mir = compile_mir("wasm_id_pair.avo", src);
+    let opts = MlirLowerOptions {
+        module_name: "wasm_id_pair".to_string(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &opts).expect("two-word Id WASM lowering");
+    assert_eq!(
+        &report.binary.core_wasm[..8],
+        &[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+    );
+    wasmparser::Validator::new()
+        .validate_all(&report.binary.core_wasm)
+        .expect("two-word Id core module must validate");
+
+    if Command::new("node").arg("--version").output().is_ok() {
+        let path =
+            std::env::temp_dir().join(format!("avocet_wasm_id_pair_{}.wasm", std::process::id()));
+        fs::write(&path, &report.binary.core_wasm).expect("write the test WASM module");
+        let script = r#"const fs = require('fs'); WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {}).then(({instance}) => { if (instance.exports.option_none_is_none() !== 1 || instance.exports.record_optional_none_is_none() !== 1 || instance.exports.optional_id_list_roundtrip() !== 1) process.exit(2); }).catch((error) => { console.error(error); process.exit(3); });"#;
+        let output = Command::new("node")
+            .args(["-e", script])
+            .arg(&path)
+            .output()
+            .expect("run Node.js WASM validation");
+        let _ = fs::remove_file(&path);
+        assert!(
+            output.status.success(),
+            "WASM optional Id execution failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

@@ -12,6 +12,7 @@ use avocet_hir::Ty;
 use avocet_mir::{MirCallArg, MirExpr};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{InstBuilder, StackSlotData, StackSlotKind, Value, types};
+use cranelift_frontend::FunctionBuilder;
 
 use super::FnTranslator;
 
@@ -182,13 +183,23 @@ impl FnTranslator<'_, '_, '_> {
         match method {
             "insert" => {
                 let boxed = self.box_to_i64(vals[1], &elem_ty);
-                self.call_core("avocet_arena_insert", &[pool, boxed])
+                let (slot, out) = self.out_slot();
+                let raw = self.call_core("avocet_arena_insert", &[pool, boxed, out])?;
+                let pool_id = self.builder.ins().stack_load(types::I64, slot, 0);
+                let high = self.builder.ins().uextend(types::I128, pool_id);
+                let high = self.builder.ins().ishl_imm(high, 64);
+                let low = self.builder.ins().uextend(types::I128, raw);
+                Ok(self.builder.ins().bor(high, low))
             }
             "set" => {
                 let boxed = self.box_to_i64(vals[2], &elem_ty);
-                self.call_core("avocet_arena_set", &[pool, vals[1], boxed])
+                let (pool_id, raw_id) = split_arena_id(&mut self.builder, vals[1]);
+                self.call_core("avocet_arena_set", &[pool, pool_id, raw_id, boxed])
             }
-            "contains" => self.call_core("avocet_arena_contains", &[pool, vals[1]]),
+            "contains" => {
+                let (pool_id, raw_id) = split_arena_id(&mut self.builder, vals[1]);
+                self.call_core("avocet_arena_contains", &[pool, pool_id, raw_id])
+            }
             "len" => self.call_core("avocet_arena_len", &[pool]),
             "is_empty" => {
                 let len = self.call_core("avocet_arena_len", &[pool])?;
@@ -208,7 +219,8 @@ impl FnTranslator<'_, '_, '_> {
                 } else {
                     "avocet_arena_remove"
                 };
-                let live = self.call_core(f, &[pool, vals[1], addr])?;
+                let (pool_id, raw_id) = split_arena_id(&mut self.builder, vals[1]);
+                let live = self.call_core(f, &[pool, pool_id, raw_id, addr])?;
                 let raw = self.builder.ins().stack_load(types::I64, slot, 0);
                 let value = self.unbox_from_i64(raw, &elem_ty);
                 let boxed = self.box_to_i64(value, &elem_ty);
@@ -247,12 +259,19 @@ impl FnTranslator<'_, '_, '_> {
     /// `id.index` / `id.generation` on a packed `std.arena.Id<T>`.
     pub(super) fn translate_arena_id_field(&mut self, id: Value, field: &str) -> Option<Value> {
         match field {
-            "index" => {
-                let mask = self.builder.ins().iconst(types::I64, 0xFFFF_FFFF);
-                Some(self.builder.ins().band(id, mask))
+            "index" => Some(self.builder.ins().ireduce(types::I64, id)),
+            "generation" => {
+                let value = self.builder.ins().ushr_imm(id, 32);
+                Some(self.builder.ins().ireduce(types::I64, value))
             }
-            "generation" => Some(self.builder.ins().ushr_imm(id, 32)),
             _ => None,
         }
     }
+}
+
+fn split_arena_id(builder: &mut FunctionBuilder<'_>, id: Value) -> (Value, Value) {
+    let raw = builder.ins().ireduce(types::I64, id);
+    let pool = builder.ins().ushr_imm(id, 64);
+    let pool = builder.ins().ireduce(types::I64, pool);
+    (pool, raw)
 }

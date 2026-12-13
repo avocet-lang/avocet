@@ -21,6 +21,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::alloc::{avocet_alloc, avocet_drop_with_dtor};
 
@@ -29,15 +30,26 @@ use crate::alloc::{avocet_alloc, avocet_drop_with_dtor};
 /// Packs `(index: u32, generation: u32)` with zero heap allocation and zero RC overhead.
 #[repr(C)]
 pub struct Id<T> {
+    pool_id: u64,
     index: u32,
     generation: u32,
     _marker: PhantomData<fn() -> T>,
 }
 
 const _: () = {
-    assert!(size_of::<Id<u64>>() == 8);
-    assert!(align_of::<Id<u64>>() == 4);
+    assert!(size_of::<Id<u64>>() == 16);
+    assert!(align_of::<Id<u64>>() == 8);
 };
+
+static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
+
+fn allocate_pool_id() -> u64 {
+    NEXT_POOL_ID
+        .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |next| {
+            (next != 0 && next != u64::MAX).then_some(next + 1)
+        })
+        .expect("std.arena.Pool: pool identity space exhausted")
+}
 
 impl<T> Copy for Id<T> {}
 
@@ -51,7 +63,9 @@ impl<T> Clone for Id<T> {
 impl<T> PartialEq for Id<T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.index == other.index && self.generation == other.generation
+        self.pool_id == other.pool_id
+            && self.index == other.index
+            && self.generation == other.generation
     }
 }
 
@@ -67,8 +81,9 @@ impl<T> PartialOrd for Id<T> {
 impl<T> Ord for Id<T> {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        self.index
-            .cmp(&other.index)
+        self.pool_id
+            .cmp(&other.pool_id)
+            .then_with(|| self.index.cmp(&other.index))
             .then_with(|| self.generation.cmp(&other.generation))
     }
 }
@@ -76,6 +91,7 @@ impl<T> Ord for Id<T> {
 impl<T> Hash for Id<T> {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
+        self.pool_id.hash(state);
         self.index.hash(state);
         self.generation.hash(state);
     }
@@ -83,19 +99,29 @@ impl<T> Hash for Id<T> {
 
 impl<T> fmt::Debug for Id<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Id(idx={}, gen={})", self.index, self.generation)
+        write!(
+            f,
+            "Id(pool={}, idx={}, gen={})",
+            self.pool_id, self.index, self.generation
+        )
     }
 }
 
 impl<T> Id<T> {
     /// Creates an [`Id<T>`] from raw `(index, generation)` fields.
     #[inline]
-    pub const fn from_parts(index: u32, generation: u32) -> Self {
+    pub const fn from_parts(pool_id: u64, index: u32, generation: u32) -> Self {
         Self {
+            pool_id,
             index,
             generation,
             _marker: PhantomData,
         }
+    }
+
+    #[inline]
+    pub const fn pool_id(self) -> u64 {
+        self.pool_id
     }
 
     /// Returns the 0-based slot index within the owning [`Pool<T>`].
@@ -118,8 +144,8 @@ impl<T> Id<T> {
 
     /// Unpacks an [`Id<T>`] from a 64-bit integer produced by [`Self::to_raw_u64`].
     #[inline]
-    pub const fn from_raw_u64(raw: u64) -> Self {
-        Self::from_parts(raw as u32, (raw >> 32) as u32)
+    pub const fn from_raw_parts(pool_id: u64, raw: u64) -> Self {
+        Self::from_parts(pool_id, raw as u32, (raw >> 32) as u32)
     }
 }
 
@@ -133,6 +159,7 @@ struct Slot<T> {
 /// lists, and DOM trees (RFC-0001 §5.1).
 #[derive(Clone, Debug)]
 pub struct Pool<T> {
+    pool_id: u64,
     slots: Vec<Slot<T>>,
     free_list: Vec<u32>,
     len: usize,
@@ -154,6 +181,7 @@ impl<T> Pool<T> {
     /// Creates an empty generational arena.
     pub fn new() -> Self {
         Self {
+            pool_id: allocate_pool_id(),
             slots: Vec::new(),
             free_list: Vec::new(),
             len: 0,
@@ -163,6 +191,7 @@ impl<T> Pool<T> {
     /// Creates an empty generational arena with pre-allocated slot capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
+            pool_id: allocate_pool_id(),
             slots: Vec::with_capacity(capacity),
             free_list: Vec::new(),
             len: 0,
@@ -179,7 +208,7 @@ impl<T> Pool<T> {
             let slot = &mut self.slots[idx as usize];
             debug_assert!(slot.value.is_none());
             slot.value = Some(value);
-            Id::from_parts(idx, slot.generation)
+            Id::from_parts(self.pool_id, idx, slot.generation)
         } else {
             let idx = u32::try_from(self.slots.len()).expect("std.arena.Pool: slot index overflow");
             let generation = 1u32;
@@ -187,22 +216,27 @@ impl<T> Pool<T> {
                 generation,
                 value: Some(value),
             });
-            Id::from_parts(idx, generation)
+            Id::from_parts(self.pool_id, idx, generation)
         }
     }
 
     /// Returns `true` if `id` currently refers to a live element in this pool.
     #[inline]
     pub fn contains(&self, id: Id<T>) -> bool {
-        self.slots
-            .get(id.index as usize)
-            .is_some_and(|slot| slot.generation == id.generation && slot.value.is_some())
+        id.pool_id == self.pool_id
+            && self
+                .slots
+                .get(id.index as usize)
+                .is_some_and(|slot| slot.generation == id.generation && slot.value.is_some())
     }
 
     /// Returns a shared reference to the element identified by `id`, or `None` if `id` is
     /// out-of-bounds or stale (removed/reused).
     #[inline]
     pub fn get(&self, id: Id<T>) -> Option<&T> {
+        if id.pool_id != self.pool_id {
+            return None;
+        }
         let slot = self.slots.get(id.index as usize)?;
         if slot.generation == id.generation {
             slot.value.as_ref()
@@ -214,6 +248,9 @@ impl<T> Pool<T> {
     /// Returns a mutable reference to the element identified by `id`, or `None` if stale.
     #[inline]
     pub fn get_mut(&mut self, id: Id<T>) -> Option<&mut T> {
+        if id.pool_id != self.pool_id {
+            return None;
+        }
         let slot = self.slots.get_mut(id.index as usize)?;
         if slot.generation == id.generation {
             slot.value.as_mut()
@@ -236,6 +273,9 @@ impl<T> Pool<T> {
     /// Removes and returns the value at `id`, incrementing the slot's generation so all
     /// existing copies of `id` immediately become stale.
     pub fn remove(&mut self, id: Id<T>) -> Option<T> {
+        if id.pool_id != self.pool_id {
+            return None;
+        }
         let slot = self.slots.get_mut(id.index as usize)?;
         if slot.generation != id.generation {
             return None;
@@ -282,7 +322,7 @@ impl<T> Pool<T> {
         self.slots.iter().enumerate().filter_map(|(i, slot)| {
             slot.value
                 .as_ref()
-                .map(|v| (Id::from_parts(i as u32, slot.generation), v))
+                .map(|v| (Id::from_parts(self.pool_id, i as u32, slot.generation), v))
         })
     }
 
@@ -291,7 +331,7 @@ impl<T> Pool<T> {
         self.slots.iter().enumerate().filter_map(|(i, slot)| {
             slot.value
                 .as_ref()
-                .map(|_| Id::from_parts(i as u32, slot.generation))
+                .map(|_| Id::from_parts(self.pool_id, i as u32, slot.generation))
         })
     }
 
@@ -301,7 +341,7 @@ impl<T> Pool<T> {
             let gen_id = slot.generation;
             slot.value
                 .as_mut()
-                .map(|v| (Id::from_parts(i as u32, gen_id), v))
+                .map(|v| (Id::from_parts(self.pool_id, i as u32, gen_id), v))
         })
     }
 }
@@ -427,28 +467,42 @@ pub extern "C" fn avocet_arena_new_owned(
 /// # Safety
 /// `arena` must be null or a valid pointer returned by [`avocet_arena_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_arena_replace(arena: *mut u8, raw_id: u64, val: i64) -> i64 {
+pub unsafe extern "C" fn avocet_arena_replace(
+    arena: *mut u8,
+    pool_id: u64,
+    raw_id: u64,
+    val: i64,
+) -> i64 {
     if arena.is_null() {
         return val;
     }
     let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
-    match a.pool.get_mut(Id::from_raw_u64(raw_id)) {
+    match a.pool.get_mut(Id::from_raw_parts(pool_id, raw_id)) {
         Some(slot) => std::mem::replace(slot, val),
         None => val,
     }
 }
 
-/// Inserts a 64-bit slot value into `arena` and returns its packed 64-bit `Id<T>` handle.
+/// Inserts a 64-bit slot value into `arena`, returns its packed slot word, and writes its pool
+/// identity to `out_pool_id` when that pointer is non-null.
 ///
 /// # Safety
 /// `arena` must be a valid pointer returned by [`avocet_arena_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_arena_insert(arena: *mut u8, val: i64) -> u64 {
+pub unsafe extern "C" fn avocet_arena_insert(
+    arena: *mut u8,
+    val: i64,
+    out_pool_id: *mut u64,
+) -> u64 {
     if arena.is_null() {
         return 0;
     }
     let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
-    a.pool.insert(val).to_raw_u64()
+    let id = a.pool.insert(val);
+    if !out_pool_id.is_null() {
+        unsafe { *out_pool_id = id.pool_id() };
+    }
+    id.to_raw_u64()
 }
 
 /// Returns `1` if `raw_id` currently points to a live slot in `arena`, `0` otherwise.
@@ -456,12 +510,12 @@ pub unsafe extern "C" fn avocet_arena_insert(arena: *mut u8, val: i64) -> u64 {
 /// # Safety
 /// `arena` must be null or a valid pointer returned by [`avocet_arena_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_arena_contains(arena: *const u8, raw_id: u64) -> i64 {
+pub unsafe extern "C" fn avocet_arena_contains(arena: *const u8, pool_id: u64, raw_id: u64) -> i64 {
     if arena.is_null() {
         return 0;
     }
     let a = unsafe { &*(arena as *const AvocetArenaBox) };
-    i64::from(a.pool.contains(Id::from_raw_u64(raw_id)))
+    i64::from(a.pool.contains(Id::from_raw_parts(pool_id, raw_id)))
 }
 
 /// Reads the 64-bit value at `raw_id` into `*out_val`, returning `1` if live or `0` if stale.
@@ -470,12 +524,17 @@ pub unsafe extern "C" fn avocet_arena_contains(arena: *const u8, raw_id: u64) ->
 /// `arena` must be null or a valid pointer returned by [`avocet_arena_new`]; if `out_val` is
 /// non-null, it must be valid for writes of `i64`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_arena_get(arena: *const u8, raw_id: u64, out_val: *mut i64) -> i64 {
+pub unsafe extern "C" fn avocet_arena_get(
+    arena: *const u8,
+    pool_id: u64,
+    raw_id: u64,
+    out_val: *mut i64,
+) -> i64 {
     if arena.is_null() {
         return 0;
     }
     let a = unsafe { &*(arena as *const AvocetArenaBox) };
-    match a.pool.get(Id::from_raw_u64(raw_id)) {
+    match a.pool.get(Id::from_raw_parts(pool_id, raw_id)) {
         Some(&v) => {
             if !out_val.is_null() {
                 unsafe { *out_val = v };
@@ -491,12 +550,17 @@ pub unsafe extern "C" fn avocet_arena_get(arena: *const u8, raw_id: u64, out_val
 /// # Safety
 /// `arena` must be null or a valid pointer returned by [`avocet_arena_new`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_arena_set(arena: *mut u8, raw_id: u64, val: i64) -> i64 {
+pub unsafe extern "C" fn avocet_arena_set(
+    arena: *mut u8,
+    pool_id: u64,
+    raw_id: u64,
+    val: i64,
+) -> i64 {
     if arena.is_null() {
         return 0;
     }
     let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
-    i64::from(a.pool.set(Id::from_raw_u64(raw_id), val))
+    i64::from(a.pool.set(Id::from_raw_parts(pool_id, raw_id), val))
 }
 
 /// Removes the slot at `raw_id` (bumping generation), writing the removed value to `*out_val`
@@ -507,6 +571,7 @@ pub unsafe extern "C" fn avocet_arena_set(arena: *mut u8, raw_id: u64, val: i64)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_arena_remove(
     arena: *mut u8,
+    pool_id: u64,
     raw_id: u64,
     out_val: *mut i64,
 ) -> i64 {
@@ -514,7 +579,7 @@ pub unsafe extern "C" fn avocet_arena_remove(
         return 0;
     }
     let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
-    match a.pool.remove(Id::from_raw_u64(raw_id)) {
+    match a.pool.remove(Id::from_raw_parts(pool_id, raw_id)) {
         Some(v) => {
             if !out_val.is_null() {
                 unsafe { *out_val = v };
@@ -614,4 +679,35 @@ pub unsafe extern "C" fn avocet_arena_drop(arena: *mut u8) -> bool {
     // The values the pool released wait on the deferred list.
     crate::deferred::avocet_drain_deferred(usize::MAX);
     freed
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::Pool;
+
+    #[test]
+    fn pool_ids_are_distinct_and_foreign_ids_are_rejected() {
+        let mut left = Pool::new();
+        let mut right = Pool::new();
+        let id = left.insert("left");
+        let right_id = right.insert("right");
+
+        assert_ne!(id.pool_id(), right_id.pool_id());
+        assert_eq!(left.get(id), Some(&"left"));
+        assert_eq!(right.get(id), None);
+        assert!(!right.contains(id));
+        assert!(!right.set(id, "wrong"));
+        assert_eq!(right.remove(id), None);
+    }
+
+    #[test]
+    fn pool_clone_preserves_identity_and_pre_copy_ids() {
+        let mut original = Pool::new();
+        let id = original.insert(10);
+        let mut copy = original.clone();
+
+        assert_eq!(copy.get(id), Some(&10));
+        assert_eq!(original.pool_id, copy.pool_id);
+        assert_eq!(original.insert(20).pool_id(), copy.insert(30).pool_id());
+    }
 }

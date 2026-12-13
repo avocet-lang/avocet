@@ -758,10 +758,13 @@ impl<'a> ProgramMeta<'a> {
     }
 
     fn struct_payload_size(&self, name: &str) -> usize {
-        self.struct_by_name
-            .get(name)
-            .and_then(|&idx| self.structs.get(idx))
-            .map_or(8, |s| (s.fields.len().max(1)) * 8)
+        let ty = Ty::Named {
+            name: name.to_string(),
+            args: Vec::new(),
+        };
+        avocet_hir::ValueLayouts::new(self.structs)
+            .record_layout(&ty)
+            .map_or(8, |layout| layout.size.max(8))
     }
 
     fn struct_field_index(&self, name: &str, field: &str) -> Option<(usize, &'a Ty)> {
@@ -774,17 +777,23 @@ impl<'a> ProgramMeta<'a> {
             .map(|(i, f)| (i, &f.ty))
     }
 
-    /// The slot of `field` in a value of type `record`: a struct field or a tuple element
-    /// (`t.0`), with the type it holds. Both keep one 8-byte word per slot.
+    /// Byte offset and type of `field` in a value of type `record`.
     fn record_slot(&self, record: &Ty, field: &str) -> Option<(usize, Ty)> {
         match record {
             Ty::Tuple(elems) => {
                 let idx = field.parse::<usize>().ok()?;
-                elems.get(idx).map(|ty| (idx, ty.clone()))
+                let offset = avocet_hir::ValueLayouts::new(self.structs)
+                    .field_offset(record, idx)
+                    .ok()?;
+                elems.get(idx).map(|ty| (offset, ty.clone()))
             }
-            ty => self
-                .struct_field_index(&target_type_name(ty), field)
-                .map(|(i, ty)| (i, ty.clone())),
+            ty => {
+                let (idx, field_ty) = self.struct_field_index(&target_type_name(ty), field)?;
+                let offset = avocet_hir::ValueLayouts::new(self.structs)
+                    .field_offset(ty, idx)
+                    .ok()?;
+                Some((offset, field_ty.clone()))
+            }
         }
     }
 
@@ -907,6 +916,10 @@ pub(crate) fn clif_val_ty(ty: &Ty) -> Type {
     match ty {
         Ty::F32 => types::F32,
         Ty::F64 => types::F64,
+        Ty::Named { name, .. } if name == "std.arena.Id" => types::I128,
+        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
+            types::I128
+        }
         _ => types::I64,
     }
 }
@@ -1112,6 +1125,9 @@ pub(crate) fn compile_and_run_tests(
         .map_err(|e| format!("cranelift flag error: {e}"))?;
     flag_builder
         .set("opt_level", "speed")
+        .map_err(|e| format!("cranelift flag error: {e}"))?;
+    flag_builder
+        .set("enable_llvm_abi_extensions", "true")
         .map_err(|e| format!("cranelift flag error: {e}"))?;
 
     let isa_builder =
@@ -1493,6 +1509,9 @@ pub(crate) fn compile_and_run_project_tests(
         .map_err(|e| format!("cranelift flag error: {e}"))?;
     flag_builder
         .set("opt_level", "speed")
+        .map_err(|e| format!("cranelift flag error: {e}"))?;
+    flag_builder
+        .set("enable_llvm_abi_extensions", "true")
         .map_err(|e| format!("cranelift flag error: {e}"))?;
 
     let isa_builder =
@@ -2432,14 +2451,14 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                         }
                     };
                     let sname = target_type_name(&base_ty);
-                    let (fidx, fty) = meta
-                        .struct_field_index(&sname, field)
+                    let (field_offset, fty) = meta
+                        .record_slot(&base_ty, field)
                         .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
-                    let offset = (fidx * 8) as i32;
+                    let offset = field_offset as i32;
                     let val =
                         builder
                             .ins()
-                            .load(clif_val_ty(fty), MemFlags::new(), base_ptr, offset);
+                            .load(clif_val_ty(&fty), MemFlags::new(), base_ptr, offset);
                     Ok((val, fty.clone()))
                 }
                 MirPlace::Index { .. } => Err("index place unsupported in FBIP CFG".to_string()),
@@ -3560,20 +3579,24 @@ fn compile_native_cfg_body<M: Module>(
             };
             for step in path.into_iter().rev() {
                 let sname = target_type_name(&base_ty);
-                let (idx, fty) = meta
-                    .struct_field_index(&sname, step)
+                let (field_offset, fty) = meta
+                    .record_slot(&base_ty, step)
                     .ok_or_else(|| format!("unknown field '{sname}.{step}' in CFG"))?;
-                base_ptr = builder
-                    .ins()
-                    .load(ptr_ty, MemFlags::new(), base_ptr, (idx * 8) as i32);
+                base_ptr =
+                    builder
+                        .ins()
+                        .load(ptr_ty, MemFlags::new(), base_ptr, field_offset as i32);
                 base_ty = fty.clone();
             }
             let sname = target_type_name(&base_ty);
-            // `Id<T>` packs `(generation << 32) | index`.
+            // The low half of `Id<T>` packs `(generation << 32) | index`.
             if jit_ownership::arena_id(&base_ty) {
                 let val = match field.as_str() {
-                    "index" => builder.ins().band_imm(base_ptr, 0xffff_ffff),
-                    "generation" => builder.ins().ushr_imm(base_ptr, 32),
+                    "index" => builder.ins().ireduce(types::I64, base_ptr),
+                    "generation" => {
+                        let shifted = builder.ins().ushr_imm(base_ptr, 32);
+                        builder.ins().ireduce(types::I64, shifted)
+                    }
                     other => return Err(format!("unknown arena handle field '{other}'")),
                 };
                 return Ok((val, Ty::I64));
@@ -3591,27 +3614,27 @@ fn compile_native_cfg_body<M: Module>(
                 }
             }
             if let Ty::Tuple(elems) = &base_ty
-                && let Some(ety) = field
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|i| elems.get(i).map(|ety| (i, ety)))
+                && let Some(ety) = field.parse::<usize>().ok().and_then(|i| {
+                    elems.get(i).and_then(|ety| {
+                        meta.record_slot(&base_ty, field)
+                            .map(|(offset, _)| (offset, ety))
+                    })
+                })
             {
-                let (index, ety) = ety;
-                let val = builder.ins().load(
-                    clif_val_ty(ety),
-                    MemFlags::new(),
-                    base_ptr,
-                    (index * 8) as i32,
-                );
+                let (offset, ety) = ety;
+                let val =
+                    builder
+                        .ins()
+                        .load(clif_val_ty(ety), MemFlags::new(), base_ptr, offset as i32);
                 return Ok((val, ety.clone()));
             }
-            let (fidx, fty) = meta
-                .struct_field_index(&sname, field)
+            let (field_offset, fty) = meta
+                .record_slot(&base_ty, field)
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
-            let offset = (fidx * 8) as i32;
+            let offset = field_offset as i32;
             let val = builder
                 .ins()
-                .load(clif_val_ty(fty), MemFlags::new(), base_ptr, offset);
+                .load(clif_val_ty(&fty), MemFlags::new(), base_ptr, offset);
             Ok((val, fty.clone()))
         };
 
@@ -4307,9 +4330,23 @@ fn compile_native_cfg_body<M: Module>(
                         let call = builder.ins().call(f, vals);
                         builder.inst_results(call).first().copied()
                     };
-                    // Pools store 64-bit words; floats travel as their bit patterns.
+                    // Pools store 64-bit words; floats travel as their bit patterns. IDs use
+                    // an i128 CLIF value containing the pool token in the high word.
                     let word =
                         |builder: &mut FunctionBuilder<'_>, v: Value| float_to_word(builder, v);
+                    let split_id = |builder: &mut FunctionBuilder<'_>, id: Value| {
+                        let raw = builder.ins().ireduce(types::I64, id);
+                        let pool = builder.ins().ushr_imm(id, 64);
+                        let pool = builder.ins().ireduce(types::I64, pool);
+                        (pool, raw)
+                    };
+                    let id_from_parts =
+                        |builder: &mut FunctionBuilder<'_>, pool: Value, raw: Value| {
+                            let pool = builder.ins().uextend(types::I128, pool);
+                            let pool = builder.ins().ishl_imm(pool, 64);
+                            let raw = builder.ins().uextend(types::I128, raw);
+                            builder.ins().bor(pool, raw)
+                        };
                     let pool = args[0].0;
                     let zero = builder.ins().iconst(types::I64, 0);
                     return Ok(match op {
@@ -4318,17 +4355,34 @@ fn compile_native_cfg_body<M: Module>(
                             if rc {
                                 builder.ins().call(rt.dup, &[value]);
                             }
-                            call(builder, runtime(op.symbol())?, &[pool, value]).unwrap_or(zero)
+                            let pool_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                8,
+                                3,
+                            ));
+                            let pool_out = builder.ins().stack_addr(ptr_ty, pool_slot, 0);
+                            let raw =
+                                call(builder, runtime(op.symbol())?, &[pool, value, pool_out])
+                                    .unwrap_or(zero);
+                            let pool_id = builder.ins().stack_load(types::I64, pool_slot, 0);
+                            id_from_parts(builder, pool_id, raw)
                         }
                         ArenaOp::Set if rc => {
-                            let id = args[1].0;
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
                             let value = args[2].0;
-                            let live =
-                                call(builder, runtime("avocet_arena_contains")?, &[pool, id])
-                                    .unwrap_or(zero);
+                            let live = call(
+                                builder,
+                                runtime("avocet_arena_contains")?,
+                                &[pool, id_pool, id_raw],
+                            )
+                            .unwrap_or(zero);
                             builder.ins().call(rt.dup, &[value]);
-                            let old = call(builder, runtime(op.symbol())?, &[pool, id, value])
-                                .unwrap_or(zero);
+                            let old = call(
+                                builder,
+                                runtime(op.symbol())?,
+                                &[pool, id_pool, id_raw, value],
+                            )
+                            .unwrap_or(zero);
                             // A stale handle hands `value` back; a pool that does not own its
                             // values (one from tree code) keeps the old value's reference.
                             let owns = call(builder, runtime("avocet_arena_owns")?, &[pool])
@@ -4346,24 +4400,29 @@ fn compile_native_cfg_body<M: Module>(
                             live
                         }
                         ArenaOp::Set => {
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
                             let value = word(builder, args[2].0);
                             call(
                                 builder,
                                 runtime("avocet_arena_set")?,
-                                &[pool, args[1].0, value],
+                                &[pool, id_pool, id_raw, value],
                             )
                             .unwrap_or(zero)
                         }
                         ArenaOp::Get | ArenaOp::Remove => {
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
                             let slot = builder.create_sized_stack_slot(StackSlotData::new(
                                 StackSlotKind::ExplicitSlot,
                                 8,
                                 3,
                             ));
                             let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                            let live =
-                                call(builder, runtime(op.symbol())?, &[pool, args[1].0, out])
-                                    .unwrap_or(zero);
+                            let live = call(
+                                builder,
+                                runtime(op.symbol())?,
+                                &[pool, id_pool, id_raw, out],
+                            )
+                            .unwrap_or(zero);
                             let raw = builder.ins().stack_load(types::I64, slot, 0);
                             let optional = Ty::Optional(Box::new(elem.clone()));
                             if jit_ffi::is_niche_optional(&optional) {
@@ -4664,10 +4723,10 @@ fn compile_native_cfg_body<M: Module>(
                     } => {
                         let (base_ptr, base_ty) =
                             eval_place(&mut builder, field_base, &local_vars, &temp_vars)?;
-                        let (idx, fty) = meta
+                        let (field_offset, fty) = meta
                             .record_slot(&base_ty, field)
                             .ok_or_else(|| format!("unknown field '{field}' of {base_ty}"))?;
-                        let offset = (idx * 8) as i32;
+                        let offset = field_offset as i32;
                         let lhs = builder.ins().load(
                             clif_val_ty(&fty),
                             MemFlags::new(),
@@ -5645,11 +5704,11 @@ fn compile_native_cfg_body<M: Module>(
                             MirPlace::Field { base, field } => {
                                 let (base_ptr, base_ty) =
                                     eval_place(&mut builder, base, &local_vars, &temp_vars)?;
-                                let (idx, field_ty) =
+                                let (field_offset, field_ty) =
                                     meta.record_slot(&base_ty, field).ok_or_else(|| {
                                         format!("unknown field '{field}' of {base_ty}")
                                     })?;
-                                let offset = (idx * 8) as i32;
+                                let offset = field_offset as i32;
                                 let displaced = avocet_mir::needs_rc(&field_ty).then(|| {
                                     builder
                                         .ins()
@@ -5845,9 +5904,12 @@ fn compile_native_cfg_body<M: Module>(
         builder.finalize();
     }
 
-    module
-        .define_function(func_id, ctx)
-        .map_err(|e| format!("failed to compile native CFG function '{}': {e}", cfg.name))
+    module.define_function(func_id, ctx).map_err(|e| {
+        format!(
+            "failed to compile native CFG function '{}': {e:?}",
+            cfg.name
+        )
+    })
 }
 
 /// Evaluates a struct `invariant` condition in a native body; `fields` are the struct's field
@@ -7888,11 +7950,11 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                             return Ok(());
                         }
                         let sname = target_type_name(&base.ty);
-                        let (fidx, fty) =
+                        let (field_offset, fty) =
                             self.meta.record_slot(&base.ty, field).ok_or_else(|| {
                                 format!("unknown field '{sname}.{field}' in JIT assign")
                             })?;
-                        let offset = (fidx * 8) as i32;
+                        let offset = field_offset as i32;
                         let fclif = clif_val_ty(&fty);
                         let is_float = fclif == types::F32 || fclif == types::F64;
                         let lhs = if *op == AssignOp::Assign {

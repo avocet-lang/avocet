@@ -102,6 +102,7 @@ pub(super) fn new(imports: u32) -> Vec<u8> {
     c.get(0);
     c.get(0);
     c.op(&[0x42, 0, 0x53, 0x1B]); // select zero if capacity < 0
+    c.i32(8);
     c.call(FN_LIST_NEW);
     c.tee(2);
     c.op(&[0x42, 0, 0x37, 3, 0]); // capacity is reserved, length starts at zero
@@ -201,6 +202,7 @@ pub(super) fn insert(imports: u32) -> Vec<u8> {
     c.get(2);
     c.get(4);
     c.op(&[0xAD]);
+    c.op(&[0x42, 0]);
     c.call(FN_LIST_PUSH);
     c.op(&[0x0B]);
     c.get(4);

@@ -52,6 +52,7 @@ pub enum MlirType {
     I16,
     I32,
     I64,
+    I128,
     F32,
     F64,
     Index,
@@ -101,6 +102,7 @@ impl MlirType {
                 | MlirType::I16
                 | MlirType::I32
                 | MlirType::I64
+                | MlirType::I128
                 | MlirType::F32
                 | MlirType::F64
                 | MlirType::Index
@@ -127,6 +129,7 @@ impl fmt::Display for MlirType {
             MlirType::I16 => write!(f, "i16"),
             MlirType::I32 => write!(f, "i32"),
             MlirType::I64 => write!(f, "i64"),
+            MlirType::I128 => write!(f, "i128"),
             MlirType::F32 => write!(f, "f32"),
             MlirType::F64 => write!(f, "f64"),
             MlirType::Index => write!(f, "index"),

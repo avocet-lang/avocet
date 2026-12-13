@@ -97,13 +97,13 @@ fn a_shared_list_of_heap_values_takes_a_reference_to_each() {
 fn a_shared_pool_is_cloned_before_an_update() {
     unsafe {
         let pool = avocet_arena_new(4);
-        let _ = avocet_arena_insert(pool, 5);
+        let _ = avocet_arena_insert(pool, 5, std::ptr::null_mut());
         assert_eq!(avocet_cow_pool(pool), pool, "unique: no copy");
 
         avocet_dup(pool);
         let copy = avocet_cow_pool(pool);
         assert_ne!(copy, pool);
-        let _ = avocet_arena_insert(copy, 6);
+        let _ = avocet_arena_insert(copy, 6, std::ptr::null_mut());
         assert_eq!(avocet_arena_len(pool), 1);
         assert_eq!(avocet_arena_len(copy), 2);
         assert!(avocet_is_unique(pool));

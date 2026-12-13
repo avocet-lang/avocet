@@ -38,6 +38,16 @@ use crate::noalias::{
 
 static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
+    attrs
+        .iter()
+        .find_map(|(key, value)| match value {
+            MlirAttr::Int(value) if key == name => Some(*value),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
 /// Outcome of compiling LLVM IR (`.ll`) to a native `-O3` relocatable object file (`.o`/`.obj`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LlvmToolStatus {
@@ -71,6 +81,7 @@ pub fn mlir_ty_to_llvm_ir(ty: &MlirType) -> Cow<'static, str> {
         MlirType::I16 => Cow::Borrowed("i16"),
         MlirType::I32 => Cow::Borrowed("i32"),
         MlirType::I64 | MlirType::Index => Cow::Borrowed("i64"),
+        MlirType::I128 => Cow::Borrowed("i128"),
         MlirType::F32 => Cow::Borrowed("float"),
         MlirType::F64 => Cow::Borrowed("double"),
         MlirType::Vector {
@@ -103,6 +114,9 @@ fn llvm_align_for_ty(ty: &MlirType) -> usize {
         MlirType::I16 => 2,
         MlirType::I32 | MlirType::F32 => 4,
         MlirType::Vector { elem, .. } => llvm_align_for_ty(elem),
+        // The shared Avocet layout places wide IDs on an 8-byte boundary. LLVM permits
+        // under-aligned i128 memory operations, so keep this consistent with record offsets.
+        MlirType::I128 => 8,
         _ => 8,
     }
 }
@@ -114,6 +128,7 @@ fn mlir_ty_to_llvm_dialect_ty(ty: &MlirType) -> Cow<'static, str> {
         MlirType::I16 => Cow::Borrowed("i16"),
         MlirType::I32 => Cow::Borrowed("i32"),
         MlirType::I64 | MlirType::Index => Cow::Borrowed("i64"),
+        MlirType::I128 => Cow::Borrowed("i128"),
         MlirType::F32 => Cow::Borrowed("f32"),
         MlirType::F64 => Cow::Borrowed("f64"),
         MlirType::Vector { .. } => Cow::Owned(format!("{ty}")),
@@ -1784,14 +1799,31 @@ impl LlvmIrEmitter {
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
                         }
                     }
-                    "avocet.stack_struct" => {
+                    "avocet.stack_struct" | "avocet.tuple" => {
                         if let Some((res, _)) = result {
-                            // Zero-heap stack promotion directly into an aligned LLVM stack frame slot.
+                            let size = generic_int_attr(attrs, "size").max(1);
+                            let align = generic_int_attr(attrs, "align").max(1);
                             let _ = writeln!(
                                 out,
-                                "  {} = alloca [2 x i64], align 8",
+                                "  {} = alloca [{size} x i8], align {align}",
                                 format_llvm_val(res)
                             );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let offset =
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"));
+                                let value = self.resolve_val(operand, remap);
+                                let lty = mlir_ty_to_llvm_ir(ty);
+                                let field_align = llvm_align_for_ty(ty);
+                                let ptr = format!(
+                                    "stack_field_{}",
+                                    LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  %{ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {field_align}",
+                                    format_llvm_val(res)
+                                );
+                            }
                         }
                     }
                     "avocet.stack_list" => {
@@ -1807,22 +1839,62 @@ impl LlvmIrEmitter {
                         if let Some((res, _)) = result {
                             self.decls
                                 .insert("declare ptr @avocet_alloc(i64, i64)".to_string());
+                            let size = generic_int_attr(attrs, "size").max(1);
+                            let align = generic_int_attr(attrs, "align").max(1);
                             let _ = writeln!(
                                 out,
-                                "  {} = call ptr @avocet_alloc(i64 16, i64 8)",
+                                "  {} = call ptr @avocet_alloc(i64 {size}, i64 {align})",
                                 format_llvm_val(res)
                             );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let offset =
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"));
+                                let value = self.resolve_val(operand, remap);
+                                let lty = mlir_ty_to_llvm_ir(ty);
+                                let field_align = llvm_align_for_ty(ty);
+                                let ptr = format!(
+                                    "record_field_{}",
+                                    LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  %{ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {field_align}",
+                                    format_llvm_val(res)
+                                );
+                            }
                         }
                     }
                     "avocet.field_get" => {
                         if let (Some((res, rty)), Some((base, _))) = (result, operands.first()) {
                             let b = self.resolve_val(base, remap);
+                            let offset = generic_int_attr(attrs, "offset");
                             let lty = mlir_ty_to_llvm_ir(rty);
                             let align = llvm_align_for_ty(rty);
+                            let ptr = format!(
+                                "field_ptr_{}",
+                                LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+                            );
                             let _ = writeln!(
                                 out,
-                                "  {} = load {lty}, ptr {b}, align {align}",
+                                "  %{ptr} = getelementptr i8, ptr {b}, i64 {offset}\n  {} = load {lty}, ptr %{ptr}, align {align}",
                                 format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.field_set" => {
+                        if let [(base, _), (value, vty)] = operands.as_slice() {
+                            let base = self.resolve_val(base, remap);
+                            let value = self.resolve_val(value, remap);
+                            let offset = generic_int_attr(attrs, "offset");
+                            let lty = mlir_ty_to_llvm_ir(vty);
+                            let align = llvm_align_for_ty(vty);
+                            let ptr = format!(
+                                "field_ptr_{}",
+                                LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {align}"
                             );
                         }
                     }
