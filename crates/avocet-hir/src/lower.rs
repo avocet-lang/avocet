@@ -1713,6 +1713,87 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         None
     }
 
+    fn display_show_call(&self, value: HirExpr) -> Option<HirExpr> {
+        let type_name = value.ty.named_type_name()?;
+        let has_display = self.lowerer.trait_impls.iter().any(|(target, trait_name)| {
+            target == type_name
+                && trait_name.rsplit('.').next() == Some("Display")
+                && self
+                    .lowerer
+                    .lookup_trait_methods(trait_name)
+                    .is_some_and(|methods| {
+                        methods.iter().any(|method| {
+                            method.name == "show"
+                                && method.params.len() == 1
+                                && method.params[0].is_self
+                                && method.return_type == Ty::Str
+                        })
+                    })
+        });
+        if !has_display {
+            return None;
+        }
+        let method = self
+            .lowerer
+            .type_methods
+            .get(type_name)?
+            .iter()
+            .find(|method| {
+                method.sig.name == "show"
+                    && method.sig.params.len() == 1
+                    && method.sig.params[0].is_self
+                    && method.sig.return_type == Ty::Str
+            })?;
+        let is_mut_self = method.sig.params[0].is_mut;
+        let span = value.span;
+        Some(HirExpr {
+            kind: HirExprKind::Call {
+                callee: HirCallee::Method {
+                    receiver: Box::new(value),
+                    method: "show".into(),
+                    is_mut_self,
+                    param_muts: Vec::new(),
+                },
+                args: Vec::new(),
+            },
+            ty: Ty::Str,
+            span,
+        })
+    }
+
+    fn check_printable_value(&mut self, value: HirExpr, context: &str) -> HirExpr {
+        if value.ty.is_error() || value.ty.is_numeric() || matches!(value.ty, Ty::Str | Ty::Bool) {
+            return value;
+        }
+        if let Some(formatted) = self.display_show_call(value.clone()) {
+            return formatted;
+        }
+        self.lowerer.emit_error(
+            ErrorCode::E4001,
+            format!(
+                "Cannot print value of type '{}' in {context}; expected str, a number, bool, or a type that implements 'Display'.",
+                value.ty
+            ),
+            value.span,
+            "implement 'Display' with 'fn show(self) -> str'",
+        );
+        HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span: value.span,
+        }
+    }
+
+    fn u64_to_string(value: HirExpr) -> HirExpr {
+        let span = value.span;
+        let spec = HirExpr {
+            kind: HirExprKind::StringLit(String::new()),
+            ty: Ty::Str,
+            span,
+        };
+        core_methods::B { span }.method(value, "__fmt", vec![spec], Ty::Str)
+    }
+
     fn expect_assignable(&mut self, expected: &Ty, actual: &Ty, span: ByteSpan, context: &str) {
         if expected.is_assignable_from(actual) {
             return;
@@ -2104,9 +2185,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 let b = core_methods::B { span: *pspan };
                                 checked = b.method(checked, "to_str", Vec::new(), Ty::Str);
                             }
+                            let checked =
+                                self.check_printable_value(checked, "string interpolation");
                             // `{x:.2}` becomes `{x.__fmt(".2")}` (Week 49 formatting).
                             let checked = match format_spec {
                                 Some(spec) => self.lower_format_spec(checked, spec, *pspan),
+                                None if checked.ty == Ty::U64 => Self::u64_to_string(checked),
                                 None => checked,
                             };
                             lowered.push(HirStringPart::Expr {
@@ -2362,7 +2446,21 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let (index_expect, elem_ty) = match &checked_base.ty {
                     Ty::List(inner) => (Some(Ty::I64), inner.as_ref().clone()),
                     Ty::Map { key, value } => (Some(key.as_ref().clone()), value.as_ref().clone()),
-                    _ => (Some(Ty::I64), Ty::Error),
+                    Ty::Error => (Some(Ty::I64), Ty::Error),
+                    other => {
+                        let hint = if matches!(other, Ty::Tuple(_)) {
+                            "tuples use numeric field access such as '.0'"
+                        } else {
+                            "indexing is supported for lists and maps"
+                        };
+                        self.lowerer.emit_error(
+                            ErrorCode::E4008,
+                            format!("Cannot index a value of type '{other}'."),
+                            expr.span,
+                            hint,
+                        );
+                        (Some(Ty::I64), Ty::Error)
+                    }
                 };
                 let checked_index = self.check_expr(index, index_expect.as_ref());
                 if let Some(exp_idx) = &index_expect {
@@ -2942,7 +3040,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 );
                 Ty::Error
             }
-            _ => Ty::Error,
+            Ty::Error => Ty::Error,
+            other => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4008,
+                    format!("Cannot access field '{}' on type '{other}'.", field.name),
+                    field.span,
+                    "field access requires a struct or tuple value",
+                );
+                Ty::Error
+            }
         };
 
         HirExpr {
@@ -4854,7 +4961,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 && self.lookup_local(&id.name).is_none()
                 && !self.lowerer.fn_map.contains_key(&id.name)
             {
-                let lowered_args: Vec<HirExpr> =
+                let mut lowered_args: Vec<HirExpr> =
                     args.iter().map(|a| self.check_expr(a, None)).collect();
                 if lowered_args.len() != 1 {
                     self.lowerer.emit_error(
@@ -4868,20 +4975,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         "expected 1 argument",
                     );
                 } else {
-                    let arg = &lowered_args[0];
-                    if !arg.ty.is_numeric()
-                        && !matches!(arg.ty, Ty::Str | Ty::Bool)
-                        && !arg.ty.is_error()
-                    {
-                        self.lowerer.emit_error(
-                            ErrorCode::E4001,
-                            format!(
-                                "'{}' expects a string, number or boolean, found '{}'.",
-                                id.name, arg.ty
-                            ),
-                            arg.span,
-                            "expected a printable value",
-                        );
+                    lowered_args[0] =
+                        self.check_printable_value(lowered_args[0].clone(), "print output");
+                    if lowered_args[0].ty == Ty::U64 {
+                        lowered_args[0] = Self::u64_to_string(lowered_args[0].clone());
                     }
                 }
                 return HirExpr {
