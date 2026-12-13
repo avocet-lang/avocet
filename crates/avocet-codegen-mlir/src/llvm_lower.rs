@@ -1244,12 +1244,12 @@ impl LlvmIrEmitter {
                     }
                 }
                 MlirOp::MemRefDim { result, memref, .. } => {
-                    self.decls
-                        .insert("declare i64 @avocet_list_len(ptr)".to_string());
                     let m = self.resolve_val(memref, remap);
+                    let field = self.fresh("list_len_ptr");
+                    let len_offset = avocet_rt::AVOCET_LIST_LEN_OFFSET;
                     let _ = writeln!(
                         out,
-                        "  {} = call i64 @avocet_list_len(ptr {m})",
+                        "  {field} = getelementptr i8, ptr {m}, i64 {len_offset}\n  {} = load i64, ptr {field}, align 8",
                         format_llvm_val(result)
                     );
                 }
@@ -1266,11 +1266,15 @@ impl LlvmIrEmitter {
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
                         if *elem_ty == MlirType::I64 {
-                            self.decls
-                                .insert("declare i64 @avocet_list_get(ptr, i64)".into());
+                            let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
+                            let stride = std::mem::size_of::<i64>();
+                            let data_field = self.fresh("list_data_ptr");
+                            let data = self.fresh("list_data");
+                            let offset = self.fresh("list_offset");
+                            let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  {} = call i64 @avocet_list_get(ptr {m}, i64 {iv})",
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  {} = load i64, ptr {elem}, align 8",
                                 format_llvm_val(result)
                             );
                         } else {
@@ -1312,11 +1316,15 @@ impl LlvmIrEmitter {
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
                         if *elem_ty == MlirType::I64 {
-                            self.decls
-                                .insert("declare void @avocet_list_set(ptr, i64, i64)".into());
+                            let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
+                            let stride = std::mem::size_of::<i64>();
+                            let data_field = self.fresh("list_data_ptr");
+                            let data = self.fresh("list_data");
+                            let offset = self.fresh("list_offset");
+                            let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  call void @avocet_list_set(ptr {m}, i64 {iv}, i64 {v})"
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8"
                             );
                         } else {
                             self.decls.insert(
@@ -1361,7 +1369,13 @@ impl LlvmIrEmitter {
                     let v = self.resolve_val(value, remap);
                     let _ = writeln!(out, "  call void @avocet_dup(ptr {v})");
                 }
-                MlirOp::AvocetDrop { value, ty, .. } => {
+                MlirOp::AvocetDrop {
+                    value,
+                    ty,
+                    payload_size,
+                    payload_align,
+                    ..
+                } => {
                     let v = self.resolve_val(value, remap);
                     let tmp = self.fresh("drop");
                     if let Some(symbol) = match ty {
@@ -1379,32 +1393,58 @@ impl LlvmIrEmitter {
                     }
                     self.decls
                         .insert("declare i1 @avocet_drop(ptr, i64, i64)".to_string());
+                    let size = (*payload_size).max(1);
+                    let align = (*payload_align).max(1);
                     let _ = writeln!(
                         out,
-                        "  {tmp} = call i1 @avocet_drop(ptr {v}, i64 16, i64 8)"
+                        "  {tmp} = call i1 @avocet_drop(ptr {v}, i64 {size}, i64 {align})"
                     );
                 }
                 MlirOp::AvocetDropReuse { result, value, .. } => {
-                    self.decls
-                        .insert("declare ptr @avocet_drop_reuse(ptr)".to_string());
                     let v = self.resolve_val(value, remap);
-                    let _ = writeln!(
-                        out,
-                        "  {} = call ptr @avocet_drop_reuse(ptr {v})",
-                        format_llvm_val(result)
-                    );
+                    self.emit_drop_reuse_inline(out, result, &v, cur_label);
                 }
-                MlirOp::AvocetAllocAt { result, token, .. } => {
-                    self.decls
-                        .insert("declare ptr @avocet_alloc_at(ptr, i64, i64)".to_string());
+                MlirOp::AvocetAllocAt {
+                    result,
+                    token,
+                    fields,
+                    layout_attrs,
+                    ..
+                } => {
                     let tok = token
                         .as_ref()
                         .map_or_else(|| "null".to_string(), |t| self.resolve_val(t, remap));
-                    let _ = writeln!(
-                        out,
-                        "  {} = call ptr @avocet_alloc_at(ptr {tok}, i64 16, i64 8)",
-                        format_llvm_val(result)
-                    );
+                    let size = generic_int_attr(layout_attrs, "size").max(1);
+                    let align = generic_int_attr(layout_attrs, "align").max(1);
+                    let result_name = format_llvm_val(result);
+                    if token.is_some() {
+                        let header = self.fresh("alloc_at_header");
+                        let _ = writeln!(
+                            out,
+                            "  {result_name} = select i1 true, ptr {tok}, ptr {tok}\n  {header} = getelementptr i8, ptr {result_name}, i64 -{}\n  store atomic i64 0, ptr {header} monotonic, align 8",
+                            std::mem::size_of::<avocet_rt::ObjHeader>()
+                        );
+                    } else {
+                        self.decls
+                            .insert("declare ptr @avocet_alloc_at(ptr, i64, i64)".to_string());
+                        let _ = writeln!(
+                            out,
+                            "  {result_name} = call ptr @avocet_alloc_at(ptr null, i64 {size}, i64 {align})"
+                        );
+                    }
+                    for (index, (_, value, ty)) in fields.iter().enumerate() {
+                        let offset =
+                            generic_int_attr(layout_attrs, &format!("field_offset_{index}"));
+                        let value = self.resolve_val(value, remap);
+                        let lty = mlir_ty_to_llvm_ir(ty);
+                        let align = llvm_align_for_ty(ty);
+                        let ptr = self.fresh("alloc_at_field");
+                        let _ = writeln!(
+                            out,
+                            "  {ptr} = getelementptr i8, ptr {}, i64 {offset}\n  store {lty} {value}, ptr {ptr}, align {align}",
+                            format_llvm_val(result)
+                        );
+                    }
                 }
                 MlirOp::AvocetPromoteAtomic { value, .. } => {
                     self.decls
@@ -1925,6 +1965,15 @@ impl LlvmIrEmitter {
                         let (res, _) = result.as_ref().expect("verified list allocation");
                         self.emit_list_init(out, res, operands, attrs, remap);
                     }
+                    "avocet.list_push" => {
+                        if let [(list, _), (value, MlirType::I64)] = operands.as_slice() {
+                            self.decls
+                                .insert("declare void @avocet_list_push(ptr, i64)".into());
+                            let list = self.resolve_val(list, remap);
+                            let value = self.resolve_val(value, remap);
+                            self.emit_list_push_inline(out, &list, &value, cur_label);
+                        }
+                    }
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {
                         if let (Some((res, _)), [(operand, _)]) = (result, operands.as_slice()) {
                             self.decls.insert("declare i64 @avocet_str_len(ptr)".into());
@@ -1966,7 +2015,7 @@ impl LlvmIrEmitter {
                     }
                     "avocet.bounds_trap" | "avocet.trap" if self.executable => {
                         self.decls
-                            .insert("declare void @avocet_aot_trap(i64)".into());
+                            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
                         let trap = if op_name == "avocet.bounds_trap" {
                             9001
                         } else {
@@ -1976,7 +2025,7 @@ impl LlvmIrEmitter {
                     }
                     "avocet.bounds_trap" => {
                         self.decls
-                            .insert("declare void @avocet_aot_trap(i64)".to_string());
+                            .insert("declare void @avocet_aot_trap(i64) noreturn".to_string());
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9001)");
                         self.bounds_trap_count += 1;
                     }
@@ -2111,7 +2160,7 @@ impl LlvmIrEmitter {
                     }
                     "avocet.trap" => {
                         self.decls
-                            .insert("declare void @avocet_aot_trap(i64)".to_string());
+                            .insert("declare void @avocet_aot_trap(i64) noreturn".to_string());
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9999)");
                     }
                     _ => {
@@ -2162,7 +2211,7 @@ impl LlvmIrEmitter {
         remap: &HashMap<String, String>,
     ) {
         self.decls
-            .insert("declare void @avocet_aot_trap(i64)".into());
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
         let c = self.resolve_val(cond, remap);
         let id = self.tmp_seq;
         self.tmp_seq += 1;
@@ -2256,6 +2305,74 @@ impl LlvmIrEmitter {
                 "  call void @avocet_list_push_bytes(ptr {list}, ptr {slot}, i64 {elem_size})"
             );
         }
+    }
+
+    fn emit_list_push_inline(
+        &mut self,
+        out: &mut String,
+        list: &str,
+        value: &str,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert("declare void @avocet_list_push(ptr, i64)".into());
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let fast = format!("list_push_fast_{id}");
+        let grow = format!("list_push_grow_{id}");
+        let done = format!("list_push_done_{id}");
+        let check = format!("list_push_check_{id}");
+        let nonnull = self.fresh("push_nonnull");
+        let len_ptr = self.fresh("push_len_ptr");
+        let len = self.fresh("push_len");
+        let cap_ptr = self.fresh("push_cap_ptr");
+        let cap = self.fresh("push_cap");
+        let has_room = self.fresh("push_has_room");
+        let len_offset = avocet_rt::AVOCET_LIST_LEN_OFFSET;
+        let cap_offset = avocet_rt::AVOCET_LIST_CAP_OFFSET;
+        let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
+        let stride = std::mem::size_of::<i64>();
+        let _ = writeln!(
+            out,
+            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
+        );
+        let data_ptr = self.fresh("push_data_ptr");
+        let data = self.fresh("push_data");
+        let offset = self.fresh("push_offset");
+        let elem = self.fresh("push_elem");
+        let next_len = self.fresh("push_next_len");
+        let _ = writeln!(
+            out,
+            "  {data_ptr} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_ptr}, align 8\n  {offset} = mul i64 {len}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {value}, ptr {elem}, align 8\n  {next_len} = add i64 {len}, 1\n  store i64 {next_len}, ptr {len_ptr}, align 8\n  br label %{done}\n{grow}:\n  call void @avocet_list_push(ptr {list}, i64 {value})\n  br label %{done}\n{done}:"
+        );
+        *cur_label = done;
+    }
+
+    fn emit_drop_reuse_inline(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        value: &str,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let fast = format!("drop_reuse_fast_{id}");
+        let slow = format!("drop_reuse_slow_{id}");
+        let done = format!("drop_reuse_done_{id}");
+        let header = self.fresh("reuse_header");
+        let word = self.fresh("reuse_word");
+        let valid = self.fresh("reuse_valid");
+        let slow_value = self.fresh("reuse_slow_value");
+        let _ = writeln!(
+            out,
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr @avocet_drop_reuse(ptr {value})\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
+            std::mem::size_of::<avocet_rt::ObjHeader>(),
+            format_llvm_val(result)
+        );
+        *cur_label = done;
     }
 
     fn emit_print(

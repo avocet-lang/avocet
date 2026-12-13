@@ -157,7 +157,9 @@ pub fn main() {
         let ir = fs::read_to_string(&ir).unwrap();
         assert!(ir.contains("define i64 @avocet_user_main()"));
         assert!(ir.contains("call ptr @avocet_cow_list("));
-        assert!(ir.contains("call i64 @avocet_list_get("));
+        // The common SCF/memref lowering expands list indexing into a bounds
+        // check and a direct load, so the LLVM IR has no avocet_list_get call.
+        assert!(ir.contains("call void @avocet_aot_trap(i64 9001)"));
         assert!(ir.contains("call void @avocet_aot_print_str("));
         assert!(ir.contains("call void @avocet_aot_print_bool("));
         let run_cli = Command::new(avocet_bin())

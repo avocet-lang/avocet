@@ -5,6 +5,8 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-13
+
 ### Added
 
 - **Strings and output (Week 76).** Add triple-quoted multiline literals, `str + str` concatenation, and `println(value)` for output followed by LF.

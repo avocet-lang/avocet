@@ -1066,10 +1066,14 @@ fn bufferize_generic_op(op: MlirOp) -> MlirOp {
             value,
             ty,
             avocet_ty,
+            payload_size,
+            payload_align,
         } => MlirOp::AvocetDrop {
             value,
             ty: bufferize_type(&ty),
             avocet_ty,
+            payload_size,
+            payload_align,
         },
         MlirOp::AvocetGeneric {
             op_name,
@@ -2221,10 +2225,14 @@ fn remap_op_operands(op: &MlirOp, map: &HashMap<String, MlirValue>) -> MlirOp {
             value,
             ty,
             avocet_ty,
+            payload_size,
+            payload_align,
         } => MlirOp::AvocetDrop {
             value: remap_val(value, map),
             ty: ty.clone(),
             avocet_ty: avocet_ty.clone(),
+            payload_size: *payload_size,
+            payload_align: *payload_align,
         },
         MlirOp::AvocetGeneric {
             op_name,

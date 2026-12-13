@@ -16,6 +16,9 @@ use crate::dialect::{ArithIntBinOp, MlirAttr, MlirFunc, MlirModule, MlirOp};
 /// Thresholds for MLIR → LLVM function inlining attribute hints.
 pub const MLIR_ALWAYSINLINE_MAX_OPS: usize = 24;
 pub const MLIR_INLINEHINT_MAX_OPS: usize = 64;
+/// Guarded leaf helpers can still be profitable to inline into hot loops. Keep this separate
+/// from the nounwind threshold: bounds traps are preserved when LLVM inlines the helper.
+pub const MLIR_GUARDED_ALWAYSINLINE_MAX_OPS: usize = 160;
 
 /// Summary metrics produced by [`run_hot_loop_opt_pass`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -49,6 +52,13 @@ pub fn run_hot_loop_opt_pass(module: &mut MlirModule) -> HotLoopOptStats {
             {
                 set_bool_attr(&mut func.attrs, "llvm.alwaysinline", true);
                 set_bool_attr(&mut func.attrs, "llvm.nounwind", true);
+                stats.alwaysinline_fns += 1;
+            } else if !summary.has_calls
+                && summary.has_traps
+                && summary.op_count <= MLIR_GUARDED_ALWAYSINLINE_MAX_OPS
+            {
+                // Preserve bounds-check/trap behavior while eliminating a hot leaf call.
+                set_bool_attr(&mut func.attrs, "llvm.alwaysinline", true);
                 stats.alwaysinline_fns += 1;
             } else if !summary.has_traps && summary.op_count <= MLIR_INLINEHINT_MAX_OPS {
                 set_bool_attr(&mut func.attrs, "llvm.inlinehint", true);

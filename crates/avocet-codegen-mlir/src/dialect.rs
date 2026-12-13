@@ -537,6 +537,8 @@ pub enum MlirOp {
         value: MlirValue,
         ty: MlirType,
         avocet_ty: String,
+        payload_size: usize,
+        payload_align: usize,
     },
     /// `avocet.drop_reuse`: Perceus FBIP drop returning a `!avocet.token` for in-place reuse.
     AvocetDropReuse {
@@ -1333,6 +1335,8 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             value,
             ty,
             avocet_ty,
+            payload_size: _,
+            payload_align: _,
         } => match mode {
             MlirPrintMode::Generic => {
                 print_generic_op(

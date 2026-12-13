@@ -40,6 +40,21 @@ pub fn run_make_unique_pass(program: &mut MirProgram) {
     for t in &mut program.tests {
         insert_make_unique(&mut t.cfg, &structs);
     }
+    let mut bodies = Vec::new();
+    bodies.extend(
+        program
+            .functions
+            .iter_mut()
+            .map(|function| &mut function.cfg),
+    );
+    for imp in &mut program.impls {
+        bodies.extend(imp.methods.iter_mut().map(|method| &mut method.cfg));
+    }
+    let infos = function_infos(&bodies);
+    elide_program_list_checks(&mut bodies, &infos);
+    for test in &mut program.tests {
+        elide_list_checks(&mut test.cfg, HashSet::new(), &infos);
+    }
 }
 
 /// Field names and types of each record, with its generic parameter names.
@@ -77,12 +92,38 @@ fn insert_make_unique(body: &mut MirCfgBody, structs: &StructFields<'_>) {
                     });
                 }
             }
+            let rvalue = match &inst {
+                MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => Some(rvalue),
+                _ => None,
+            };
+            if let Some(MirRvalue::Call { args, .. }) = rvalue {
+                for arg in args.iter().filter(|arg| arg.pass_by_mut) {
+                    let MirOperand::Place(place) = &arg.operand else {
+                        continue;
+                    };
+                    let mut targets = containers(place)
+                        .into_iter()
+                        .filter(|base| matches!(place_ty(body, structs, base), Some(Ty::List(_))))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if matches!(place_ty(body, structs, place), Some(Ty::List(_))) {
+                        targets.push(place.clone());
+                    }
+                    for target in targets {
+                        if !stack_root(body, &target) {
+                            insts.push(MirInst::MakeUnique {
+                                ty: place_ty(body, structs, &target).unwrap_or(Ty::Error),
+                                place: target,
+                            });
+                        }
+                    }
+                }
+            }
             insts.push(inst);
         }
         bb.insts = insts;
     }
     body.blocks = blocks;
-    elide_list_checks(body);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,29 +140,269 @@ fn binding(place: &MirPlace) -> Option<Binding> {
     }
 }
 
-/// Carries proof of uniqueness for list bindings across blocks, including loop back edges.
-/// A proof must hold on every incoming edge. Child places still need their own checks.
-fn elide_list_checks(body: &mut MirCfgBody) {
-    if !body.blocks.iter().any(|bb| {
-        bb.insts.iter().any(|inst| {
-            matches!(
-                inst,
-                MirInst::MakeUnique {
-                    ty: Ty::List(_),
-                    ..
-                }
+#[derive(Clone)]
+struct FunctionInfo {
+    params: Vec<(Binding, bool)>,
+    preserves_unique: Vec<bool>,
+}
+
+fn function_infos(bodies: &[&mut MirCfgBody]) -> HashMap<String, FunctionInfo> {
+    let mut infos: HashMap<_, _> = bodies
+        .iter()
+        .map(|body| {
+            let params = body
+                .params
+                .iter()
+                .map(|param| {
+                    (
+                        Binding::Local(param.local),
+                        param.ownership == crate::cfg::ParamOwnership::MutRef
+                            && matches!(param.ty, Ty::List(_)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (
+                body.name.clone(),
+                FunctionInfo {
+                    preserves_unique: params.iter().map(|(_, is_mut_list)| *is_mut_list).collect(),
+                    params,
+                },
             )
         })
-    }) {
-        return;
+        .collect();
+    loop {
+        let mut changed = false;
+        for body in bodies {
+            let Some(info) = infos.get(&body.name) else {
+                continue;
+            };
+            let mut next = info.preserves_unique.clone();
+            for (index, (binding, is_mut_list)) in info.params.iter().enumerate() {
+                if *is_mut_list && !body_preserves_unique_param(body, *binding, &infos) {
+                    next[index] = false;
+                }
+            }
+            if next != info.preserves_unique {
+                infos.get_mut(&body.name).unwrap().preserves_unique = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            return infos;
+        }
+    }
+}
+
+fn body_preserves_unique_param(
+    body: &MirCfgBody,
+    param: Binding,
+    infos: &HashMap<String, FunctionInfo>,
+) -> bool {
+    for block in &body.blocks {
+        for inst in &block.insts {
+            match inst {
+                MirInst::Dup { place, .. } | MirInst::Drop { place, .. }
+                    if binding(place) == Some(param) =>
+                {
+                    return false;
+                }
+                MirInst::Assign { place, rvalue, .. } => {
+                    if binding(place) == Some(param)
+                        && !matches!(rvalue, MirRvalue::Use(MirOperand::Place(src)) if binding(src) == Some(param))
+                    {
+                        return false;
+                    }
+                    if matches!(rvalue, MirRvalue::Use(MirOperand::Place(src)) if binding(src) == Some(param) && binding(place) != Some(param))
+                        || rvalue_contains_owned_param(rvalue, param)
+                    {
+                        return false;
+                    }
+                    if let MirRvalue::Call { callee, args } = rvalue
+                        && !call_preserves_param(callee, args, param, infos)
+                    {
+                        return false;
+                    }
+                }
+                MirInst::Eval { rvalue, .. } => {
+                    if rvalue_contains_owned_param(rvalue, param) {
+                        return false;
+                    }
+                    if let MirRvalue::Call { callee, args } = rvalue
+                        && !call_preserves_param(callee, args, param, infos)
+                    {
+                        return false;
+                    }
+                }
+                MirInst::FfiPin { place, .. } | MirInst::FfiUnpin { place, .. }
+                    if binding(place) == Some(param) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if matches!(
+            &block.terminator,
+            crate::cfg::MirTerminator::Return {
+                value: Some(MirOperand::Place(place))
+            } if binding(place) == Some(param)
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn call_preserves_param(
+    callee: &str,
+    args: &[crate::cfg::MirCfgArg],
+    param: Binding,
+    infos: &HashMap<String, FunctionInfo>,
+) -> bool {
+    if callee.ends_with(".push") {
+        return args.first().is_some_and(|arg| {
+            arg.pass_by_mut
+                && matches!(&arg.operand, MirOperand::Place(place) if binding(place) == Some(param))
+        });
+    }
+    let Some(info) = resolve_function_info(callee, infos) else {
+        return false;
+    };
+    args.iter().enumerate().all(|(index, arg)| {
+        !matches!(&arg.operand, MirOperand::Place(place) if binding(place) == Some(param))
+            || (arg.pass_by_mut && info.preserves_unique.get(index).copied().unwrap_or(false))
+    })
+}
+
+fn rvalue_contains_owned_param(rvalue: &MirRvalue, param: Binding) -> bool {
+    let contains = |operand: &MirOperand| matches!(operand, MirOperand::Place(place) if binding(place) == Some(param));
+    match rvalue {
+        MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
+            fields.iter().any(|(_, operand)| contains(operand))
+        }
+        MirRvalue::ListInit(values)
+        | MirRvalue::StackListInit(values)
+        | MirRvalue::TupleInit(values) => values.iter().any(contains),
+        MirRvalue::MapInit(entries) => entries
+            .iter()
+            .any(|(key, value)| contains(key) || contains(value)),
+        MirRvalue::AllocAt { fields, .. } => fields.iter().any(|(_, operand)| contains(operand)),
+        _ => false,
+    }
+}
+
+fn resolve_function_info<'a>(
+    callee: &str,
+    infos: &'a HashMap<String, FunctionInfo>,
+) -> Option<&'a FunctionInfo> {
+    infos.get(callee).or_else(|| {
+        let suffix = format!("::{callee}");
+        let mut matches = infos.iter().filter(|(name, _)| name.ends_with(&suffix));
+        let (_, info) = matches.next()?;
+        matches.next().is_none().then_some(info)
+    })
+}
+
+fn resolve_named_info<'a>(
+    callee: &str,
+    infos: &'a HashMap<String, FunctionInfo>,
+) -> Option<(&'a str, &'a FunctionInfo)> {
+    if let Some((name, info)) = infos.get_key_value(callee) {
+        return Some((name.as_str(), info));
+    }
+    let suffix = format!("::{callee}");
+    let mut matches = infos.iter().filter(|(name, _)| name.ends_with(&suffix));
+    let (name, info) = matches.next()?;
+    matches.next().is_none().then_some((name.as_str(), info))
+}
+
+fn call_in_inst(inst: &MirInst) -> Option<(&str, &[crate::cfg::MirCfgArg])> {
+    let rvalue = match inst {
+        MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => rvalue,
+        _ => return None,
+    };
+    match rvalue {
+        MirRvalue::Call { callee, args } => Some((callee, args)),
+        _ => None,
+    }
+}
+
+/// Carries proof of uniqueness across CFG edges and direct, ownership-preserving calls.
+fn elide_program_list_checks(
+    bodies: &mut [&mut MirCfgBody],
+    infos: &HashMap<String, FunctionInfo>,
+) {
+    let mut entry_unique: HashMap<String, HashSet<Binding>> = HashMap::new();
+    loop {
+        let mut incoming: HashMap<(String, usize), Vec<bool>> = HashMap::new();
+        for body in bodies.iter() {
+            let initial = entry_unique.get(&body.name).cloned().unwrap_or_default();
+            let (_, facts) = list_uniqueness_flow(body, initial, infos, false);
+            for (callee, index, unique) in facts {
+                incoming.entry((callee, index)).or_default().push(unique);
+            }
+        }
+        let mut next = HashMap::new();
+        for ((callee, index), facts) in incoming {
+            if !facts.is_empty()
+                && facts.iter().all(|fact| *fact)
+                && let Some((name, info)) = resolve_named_info(&callee, infos)
+                && info
+                    .params
+                    .get(index)
+                    .is_some_and(|(_, is_mut_list)| *is_mut_list)
+            {
+                next.entry(name.to_string())
+                    .or_insert_with(HashSet::new)
+                    .insert(info.params[index].0);
+            }
+        }
+        if next == entry_unique {
+            break;
+        }
+        entry_unique = next;
+    }
+    for body in bodies {
+        let initial = entry_unique.get(&body.name).cloned().unwrap_or_default();
+        elide_list_checks(body, initial, infos);
+    }
+}
+
+fn elide_list_checks(
+    body: &mut MirCfgBody,
+    initial: HashSet<Binding>,
+    infos: &HashMap<String, FunctionInfo>,
+) {
+    let (redundant, _) = list_uniqueness_flow(body, initial, infos, true);
+    for (block, redundant) in body.blocks.iter_mut().zip(redundant) {
+        let mut index = 0;
+        block.insts.retain(|_| {
+            let remove = redundant.contains(&index);
+            index += 1;
+            !remove
+        });
+    }
+}
+
+type RedundantListChecks = Vec<HashSet<usize>>;
+type ListCallUniquenessFacts = Vec<(String, usize, bool)>;
+
+fn list_uniqueness_flow(
+    body: &MirCfgBody,
+    initial: HashSet<Binding>,
+    infos: &HashMap<String, FunctionInfo>,
+    collect_redundant: bool,
+) -> (RedundantListChecks, ListCallUniquenessFacts) {
+    if body.blocks.is_empty() {
+        return (Vec::new(), Vec::new());
     }
     let mut incoming = vec![None; body.blocks.len()];
-    incoming[0] = Some(HashSet::new());
+    incoming[0] = Some(initial);
     let mut pending = VecDeque::from([BlockId(0)]);
     while let Some(id) = pending.pop_front() {
         let mut unique = incoming[id.0].clone().unwrap();
         for inst in &body.blocks[id.0].insts {
-            update_list_uniqueness(inst, &mut unique);
+            update_list_uniqueness(inst, &mut unique, infos);
         }
         for successor in body.blocks[id.0].terminator.successors() {
             match &mut incoming[successor.0] {
@@ -139,17 +420,46 @@ fn elide_list_checks(body: &mut MirCfgBody) {
             }
         }
     }
-    for (block, incoming) in body.blocks.iter_mut().zip(incoming) {
+    let mut redundant = vec![HashSet::new(); body.blocks.len()];
+    let mut calls = Vec::new();
+    for (block_index, (block, incoming)) in body.blocks.iter().zip(incoming).enumerate() {
         if let Some(mut unique) = incoming {
-            block
-                .insts
-                .retain(|inst| !update_list_uniqueness(inst, &mut unique));
+            for (inst_index, inst) in block.insts.iter().enumerate() {
+                if !collect_redundant
+                    && let Some((callee, args)) = call_in_inst(inst)
+                    && let Some((name, info)) = resolve_named_info(callee, infos)
+                {
+                    for (arg_index, arg) in args.iter().enumerate() {
+                        if arg.pass_by_mut
+                            && info
+                                .params
+                                .get(arg_index)
+                                .is_some_and(|(_, is_list)| *is_list)
+                        {
+                            let is_unique = matches!(
+                                &arg.operand,
+                                MirOperand::Place(place)
+                                    if binding(place).is_some_and(|b| unique.contains(&b))
+                            );
+                            calls.push((name.to_string(), arg_index, is_unique));
+                        }
+                    }
+                }
+                if update_list_uniqueness(inst, &mut unique, infos) && collect_redundant {
+                    redundant[block_index].insert(inst_index);
+                }
+            }
         }
     }
+    (redundant, calls)
 }
 
 /// Returns true if the instruction is a check whose list is already known to be unique.
-fn update_list_uniqueness(inst: &MirInst, unique: &mut HashSet<Binding>) -> bool {
+fn update_list_uniqueness(
+    inst: &MirInst,
+    unique: &mut HashSet<Binding>,
+    infos: &HashMap<String, FunctionInfo>,
+) -> bool {
     match inst {
         MirInst::MakeUnique {
             place,
@@ -167,16 +477,18 @@ fn update_list_uniqueness(inst: &MirInst, unique: &mut HashSet<Binding>) -> bool
         }
         MirInst::Assign { place, rvalue, .. } => {
             let fresh = match rvalue {
-                MirRvalue::ListInit(_) => {
-                    unique.clear();
-                    true
-                }
+                MirRvalue::ListInit(_) => true,
                 MirRvalue::Use(MirOperand::Place(src)) => {
                     binding(src).is_some_and(|b| unique.remove(&b))
                 }
                 // Calls may share, replace or pin a list. Aggregate construction can store it.
-                MirRvalue::Call { .. }
-                | MirRvalue::Binary {
+                MirRvalue::Call { callee, args } => {
+                    if !update_call_uniqueness(callee, args, unique, infos) {
+                        unique.clear();
+                    }
+                    false
+                }
+                MirRvalue::Binary {
                     op: BinaryOp::Coalesce,
                     ..
                 }
@@ -199,12 +511,55 @@ fn update_list_uniqueness(inst: &MirInst, unique: &mut HashSet<Binding>) -> bool
                 }
             }
         }
-        MirInst::Eval { .. } | MirInst::FfiPin { .. } | MirInst::PromoteAtomic { .. } => {
+        MirInst::Eval { rvalue, .. } => match rvalue {
+            MirRvalue::Call { callee, args } => {
+                if !update_call_uniqueness(callee, args, unique, infos) {
+                    unique.clear();
+                }
+            }
+            MirRvalue::StructInit { .. }
+            | MirRvalue::StackStructInit { .. }
+            | MirRvalue::ListInit(_)
+            | MirRvalue::StackListInit(_)
+            | MirRvalue::TupleInit(_)
+            | MirRvalue::MapInit(_) => unique.clear(),
+            _ => {}
+        },
+        MirInst::FfiPin { .. } | MirInst::FfiUnpin { .. } | MirInst::PromoteAtomic { .. } => {
             unique.clear();
         }
         _ => {}
     }
     false
+}
+
+/// A list `push` performs COW on its receiver and stores the resulting unique list back to it.
+/// Direct user calls keep uniqueness only for mutable parameters whose bodies preserve it.
+fn update_call_uniqueness(
+    callee: &str,
+    args: &[crate::cfg::MirCfgArg],
+    unique: &mut HashSet<Binding>,
+    infos: &HashMap<String, FunctionInfo>,
+) -> bool {
+    if callee.ends_with(".push")
+        && let Some(arg) = args.first()
+        && arg.pass_by_mut
+        && let MirOperand::Place(receiver) = &arg.operand
+        && let Some(binding) = binding(receiver)
+    {
+        unique.insert(binding);
+        return true;
+    }
+    let Some(info) = resolve_function_info(callee, infos) else {
+        return false;
+    };
+    unique.retain(|known| {
+        args.iter().enumerate().all(|(index, arg)| {
+            !matches!(&arg.operand, MirOperand::Place(place) if binding(place) == Some(*known))
+                || (arg.pass_by_mut && info.preserves_unique.get(index).copied().unwrap_or(false))
+        })
+    });
+    true
 }
 
 /// The records, tuples and lists an update of `place` writes into, root first: the bases of its

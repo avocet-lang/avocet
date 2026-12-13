@@ -240,3 +240,18 @@ fn lowers_bulk_ui_pass_suite_to_verified_llvm_ir() {
         assert!(report.llvm.llvm_dialect_mlir.starts_with("module @"));
     }
 }
+
+#[test]
+fn release_bounds_traps_are_marked_noreturn_for_llvm() {
+    let report = compile_release(
+        "bounds_trap_noreturn.avo",
+        "pub fn get(xs: [i64], index: i64) -> i64 { return xs[index] }",
+    );
+
+    assert!(
+        report
+            .llvm
+            .llvm_ir
+            .contains("declare void @avocet_aot_trap(i64) noreturn")
+    );
+}

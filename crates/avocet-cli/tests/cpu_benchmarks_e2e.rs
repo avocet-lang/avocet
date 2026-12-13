@@ -16,11 +16,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use avocet_diag::SourceFile;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
+static BENCHMARK_LOCK: Mutex<()> = Mutex::new(());
+static BENCHMARK_CONTEXT: OnceLock<BenchmarkContext> = OnceLock::new();
+
+struct BenchmarkContext {
+    cpu_dir: PathBuf,
+    c_compiler: Option<&'static str>,
+    has_rustc: bool,
+    avo_startup_ms: f64,
+    cranelift_startup_ms: f64,
+    c_startup_ms: Option<f64>,
+    rs_startup_ms: Option<f64>,
+}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -256,98 +269,118 @@ pub fn sum_vecs(n: i64) -> i64 {
     );
 }
 
-#[test]
-fn cpu_benchmarks_parity_and_timing_against_c_o3_and_rust_o3() {
-    let cpu_dir = workspace_root().join("tests/benchmarks/cpu");
-    let c_compiler = find_c_compiler();
-    let has_rustc = Command::new("rustc")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
+fn benchmark_context() -> &'static BenchmarkContext {
+    BENCHMARK_CONTEXT.get_or_init(|| {
+        let cpu_dir = workspace_root().join("tests/benchmarks/cpu");
+        let c_compiler = find_c_compiler();
+        let has_rustc = Command::new("rustc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
 
-    let benches = [
-        ("numeric_loop", "2399999909"),
-        ("sort_bench", "3218632609"),
-        ("tree_update", "199999997"),
-        ("parser_scan", "3752465280"),
-    ];
-
-    // Measure empty-program process startup baseline for each toolchain so short-benchmark
-    // ratios are not skewed by Windows/CRT process launch overhead.
-    let noop_avo_src = std::env::temp_dir().join(format!("avocet_noop_{}.avo", std::process::id()));
-    let noop_avo_bin = temp_bin("noop_avo");
-    fs::write(&noop_avo_src, "pub fn main() { }\n").unwrap();
-    let nb = Command::new(avocet_bin())
-        .args(["build", "--release"])
-        .arg(&noop_avo_src)
-        .arg("-o")
-        .arg(&noop_avo_bin)
-        .output()
-        .expect("build noop avo");
-    assert!(nb.status.success());
-    let (_, avo_startup_ms) = measure_median_ms(&noop_avo_bin, 5);
-    let has_llvm = String::from_utf8_lossy(&nb.stdout).contains("[LLVM -O3:");
-    let cranelift_startup_ms = if has_llvm {
+        // Measure empty-program process startup baseline for each toolchain so short-benchmark
+        // ratios are not skewed by Windows/CRT process launch overhead.
+        let noop_avo_src =
+            std::env::temp_dir().join(format!("avocet_noop_{}.avo", std::process::id()));
+        let noop_avo_bin = temp_bin("noop_avo");
+        fs::write(&noop_avo_src, "pub fn main() { }\n").unwrap();
         let nb = Command::new(avocet_bin())
             .args(["build", "--release"])
             .arg(&noop_avo_src)
             .arg("-o")
             .arg(&noop_avo_bin)
-            .env(
-                "AVOCET_LLVM_CLANG",
-                noop_avo_src.with_extension("missing-llvm"),
-            )
             .output()
-            .unwrap();
-        assert!(nb.status.success(), "{nb:?}");
-        assert!(String::from_utf8_lossy(&nb.stdout).contains("[Cranelift fallback]"));
-        measure_median_ms(&noop_avo_bin, 5).1
-    } else {
-        avo_startup_ms
-    };
-    let _ = fs::remove_file(&noop_avo_src);
-    let _ = fs::remove_file(&noop_avo_bin);
+            .expect("build noop avo");
+        assert!(nb.status.success());
+        let (_, avo_startup_ms) = measure_median_ms(&noop_avo_bin, 5);
+        let has_llvm = String::from_utf8_lossy(&nb.stdout).contains("[LLVM -O3:");
+        let cranelift_startup_ms = if has_llvm {
+            let nb = Command::new(avocet_bin())
+                .args(["build", "--release"])
+                .arg(&noop_avo_src)
+                .arg("-o")
+                .arg(&noop_avo_bin)
+                .env(
+                    "AVOCET_LLVM_CLANG",
+                    noop_avo_src.with_extension("missing-llvm"),
+                )
+                .output()
+                .unwrap();
+            assert!(nb.status.success(), "{nb:?}");
+            assert!(String::from_utf8_lossy(&nb.stdout).contains("[Cranelift fallback]"));
+            measure_median_ms(&noop_avo_bin, 5).1
+        } else {
+            avo_startup_ms
+        };
+        let _ = fs::remove_file(&noop_avo_src);
+        let _ = fs::remove_file(&noop_avo_bin);
 
-    let c_startup_ms = c_compiler.map(|cc| {
-        let p = std::env::temp_dir().join(format!("avocet_noop_{}.c", std::process::id()));
-        let b = temp_bin("noop_c");
-        fs::write(&p, "int main(void) { return 0; }\n").unwrap();
-        let out = Command::new(cc)
-            .args(["-O3"])
-            .arg(&p)
-            .arg("-o")
-            .arg(&b)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let (_, ms) = measure_median_ms(&b, 5);
-        let _ = fs::remove_file(&p);
-        let _ = fs::remove_file(&b);
-        ms
-    });
+        let c_startup_ms = c_compiler.map(|cc| {
+            let p = std::env::temp_dir().join(format!("avocet_noop_{}.c", std::process::id()));
+            let b = temp_bin("noop_c");
+            fs::write(&p, "int main(void) { return 0; }\n").unwrap();
+            let out = Command::new(cc)
+                .args(["-O3"])
+                .arg(&p)
+                .arg("-o")
+                .arg(&b)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let (_, ms) = measure_median_ms(&b, 5);
+            let _ = fs::remove_file(&p);
+            let _ = fs::remove_file(&b);
+            ms
+        });
 
-    let rs_startup_ms = if has_rustc {
-        let p = std::env::temp_dir().join(format!("avocet_noop_{}.rs", std::process::id()));
-        let b = temp_bin("noop_rs");
-        fs::write(&p, "fn main() {}\n").unwrap();
-        let out = Command::new("rustc")
-            .args(["-C", "opt-level=3", "--edition", "2024"])
-            .arg(&p)
-            .arg("-o")
-            .arg(&b)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let (_, ms) = measure_median_ms(&b, 5);
-        let _ = fs::remove_file(&p);
-        let _ = fs::remove_file(&b);
-        Some(ms)
-    } else {
-        None
-    };
+        let rs_startup_ms = if has_rustc {
+            let p = std::env::temp_dir().join(format!("avocet_noop_{}.rs", std::process::id()));
+            let b = temp_bin("noop_rs");
+            fs::write(&p, "fn main() {}\n").unwrap();
+            let out = Command::new("rustc")
+                .args(["-C", "opt-level=3", "--edition", "2024"])
+                .arg(&p)
+                .arg("-o")
+                .arg(&b)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let (_, ms) = measure_median_ms(&b, 5);
+            let _ = fs::remove_file(&p);
+            let _ = fs::remove_file(&b);
+            Some(ms)
+        } else {
+            None
+        };
+
+        BenchmarkContext {
+            cpu_dir,
+            c_compiler,
+            has_rustc,
+            avo_startup_ms,
+            cranelift_startup_ms,
+            c_startup_ms,
+            rs_startup_ms,
+        }
+    })
+}
+
+fn benchmark_parity_and_timing(name: &str, expected: &str) {
+    // Keep benchmark timings independent from other tests running in this process.
+    let _guard = BENCHMARK_LOCK.lock().unwrap();
+    let context = benchmark_context();
+    let BenchmarkContext {
+        cpu_dir,
+        c_compiler,
+        has_rustc,
+        avo_startup_ms,
+        cranelift_startup_ms,
+        c_startup_ms,
+        rs_startup_ms,
+    } = context;
 
     println!(
-        "\n=== CPU benchmarks (median of 5 runs; startup: release={avo_startup_ms:.2}ms, Cranelift={cranelift_startup_ms:.2}ms, C={}, Rust={}) ===",
+        "\n=== {name} (median of 5 runs; startup: release={avo_startup_ms:.2}ms, Cranelift={cranelift_startup_ms:.2}ms, C={}, Rust={}) ===",
         c_startup_ms.map_or_else(|| "n/a".into(), |v| format!("{v:.2}ms")),
         rs_startup_ms.map_or_else(|| "n/a".into(), |v| format!("{v:.2}ms")),
     );
@@ -357,106 +390,124 @@ fn cpu_benchmarks_parity_and_timing_against_c_o3_and_rust_o3() {
     );
     println!("{}", "-".repeat(82));
 
-    for (name, expected) in benches {
-        let avo_src = cpu_dir.join(format!("{name}.avo"));
-        let avo_bin = temp_bin(&format!("{name}_avo"));
+    let avo_src = cpu_dir.join(format!("{name}.avo"));
+    let avo_bin = temp_bin(&format!("{name}_avo"));
 
-        // 1. Build Avocet benchmark in `--release` mode.
-        let build = Command::new(avocet_bin())
-            .args(["build", "--release"])
-            .arg(&avo_src)
-            .arg("-o")
-            .arg(&avo_bin)
-            .output()
-            .expect("invoke avocet build --release");
-        assert!(
-            build.status.success(),
-            "avocet build --release failed for {name}:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
+    // 1. Build Avocet benchmark in `--release` mode.
+    let build = Command::new(avocet_bin())
+        .args(["build", "--release"])
+        .arg(&avo_src)
+        .arg("-o")
+        .arg(&avo_bin)
+        .output()
+        .expect("invoke avocet build --release");
+    assert!(
+        build.status.success(),
+        "avocet build --release failed for {name}:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
 
-        let (avo_out, avo_ms) = measure_median_ms(&avo_bin, 5);
-        assert_eq!(avo_out, expected, "unexpected Avocet checksum for {name}");
-        let build_stdout = String::from_utf8_lossy(&build.stdout);
-        let llvm = build_stdout.contains("[LLVM -O3:");
-        let backend = if llvm { "LLVM" } else { "Cranelift" };
-        if !llvm {
-            println!("{name}: {}", String::from_utf8_lossy(&build.stderr).trim());
-        }
-        let _ = fs::remove_file(&avo_bin);
-
-        // 2. Compile & run C `-O3` reference if clang/gcc is installed.
-        let c_res = if let Some(cc) = c_compiler {
-            let c_src = cpu_dir.join(format!("{name}.c"));
-            let c_bin = temp_bin(&format!("{name}_c"));
-            let c_build = Command::new(cc)
-                .args(["-O3"])
-                .arg(&c_src)
-                .arg("-o")
-                .arg(&c_bin)
-                .output()
-                .expect("invoke C compiler");
-            assert!(
-                c_build.status.success(),
-                "{cc} -O3 failed for {name}:\n{}",
-                String::from_utf8_lossy(&c_build.stderr)
-            );
-            let res = measure_median_ms(&c_bin, 5);
-            let _ = fs::remove_file(&c_bin);
-            assert_eq!(
-                avo_out, res.0,
-                "output mismatch between Avocet and C -O3 for {name}"
-            );
-            Some(res.1)
-        } else {
-            None
-        };
-
-        // 3. Compile & run Rust `-C opt-level=3` reference if rustc is installed.
-        let rs_res = if has_rustc {
-            let rs_src = cpu_dir.join(format!("{name}.rs"));
-            let rs_bin = temp_bin(&format!("{name}_rs"));
-            let rs_build = Command::new("rustc")
-                .args(["-C", "opt-level=3", "--edition", "2024"])
-                .arg(&rs_src)
-                .arg("-o")
-                .arg(&rs_bin)
-                .output()
-                .expect("invoke rustc");
-            assert!(
-                rs_build.status.success(),
-                "rustc -C opt-level=3 failed for {name}:\n{}",
-                String::from_utf8_lossy(&rs_build.stderr)
-            );
-            let res = measure_median_ms(&rs_bin, 5);
-            let _ = fs::remove_file(&rs_bin);
-            assert_eq!(
-                avo_out, res.0,
-                "output mismatch between Avocet and Rust -O3 for {name}"
-            );
-            Some(res.1)
-        } else {
-            None
-        };
-
-        let startup = if llvm {
-            avo_startup_ms
-        } else {
-            cranelift_startup_ms
-        };
-        let avo_net = (avo_ms - startup).max(0.1);
-        let c_net = c_res.zip(c_startup_ms).map(|(v, st)| (v - st).max(0.1));
-        let rs_net = rs_res.zip(rs_startup_ms).map(|(v, st)| (v - st).max(0.1));
-        let c_str = c_res.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
-        let c_net_str = c_net.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
-        let rs_net_str = rs_net.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
-        let ratio_str = c_net.map_or_else(
-            || "n/a".to_string(),
-            |cn| format!("{:.1}%", (cn / avo_net) * 100.0),
-        );
-        println!(
-            "{name:<14} | {avo_ms:>10.2} | {c_str:>10} | {avo_net:>10.2} | {c_net_str:>10} | {ratio_str:>10}  (backend={backend}, rs_net={rs_net_str}, out={avo_out})"
-        );
+    let (avo_out, avo_ms) = measure_median_ms(&avo_bin, 5);
+    assert_eq!(avo_out, expected, "unexpected Avocet checksum for {name}");
+    let build_stdout = String::from_utf8_lossy(&build.stdout);
+    let llvm = build_stdout.contains("[LLVM -O3:");
+    let backend = if llvm { "LLVM" } else { "Cranelift" };
+    if !llvm {
+        println!("{name}: {}", String::from_utf8_lossy(&build.stderr).trim());
     }
+    let _ = fs::remove_file(&avo_bin);
+
+    // 2. Compile & run C `-O3` reference if clang/gcc is installed.
+    let c_res = if let Some(cc) = c_compiler {
+        let c_src = cpu_dir.join(format!("{name}.c"));
+        let c_bin = temp_bin(&format!("{name}_c"));
+        let c_build = Command::new(cc)
+            .args(["-O3"])
+            .arg(&c_src)
+            .arg("-o")
+            .arg(&c_bin)
+            .output()
+            .expect("invoke C compiler");
+        assert!(
+            c_build.status.success(),
+            "{cc} -O3 failed for {name}:\n{}",
+            String::from_utf8_lossy(&c_build.stderr)
+        );
+        let res = measure_median_ms(&c_bin, 5);
+        let _ = fs::remove_file(&c_bin);
+        assert_eq!(
+            avo_out, res.0,
+            "output mismatch between Avocet and C -O3 for {name}"
+        );
+        Some(res.1)
+    } else {
+        None
+    };
+
+    // 3. Compile & run Rust `-C opt-level=3` reference if rustc is installed.
+    let rs_res = if *has_rustc {
+        let rs_src = cpu_dir.join(format!("{name}.rs"));
+        let rs_bin = temp_bin(&format!("{name}_rs"));
+        let rs_build = Command::new("rustc")
+            .args(["-C", "opt-level=3", "--edition", "2024"])
+            .arg(&rs_src)
+            .arg("-o")
+            .arg(&rs_bin)
+            .output()
+            .expect("invoke rustc");
+        assert!(
+            rs_build.status.success(),
+            "rustc -C opt-level=3 failed for {name}:\n{}",
+            String::from_utf8_lossy(&rs_build.stderr)
+        );
+        let res = measure_median_ms(&rs_bin, 5);
+        let _ = fs::remove_file(&rs_bin);
+        assert_eq!(
+            avo_out, res.0,
+            "output mismatch between Avocet and Rust -O3 for {name}"
+        );
+        Some(res.1)
+    } else {
+        None
+    };
+
+    let startup = if llvm {
+        *avo_startup_ms
+    } else {
+        *cranelift_startup_ms
+    };
+    let avo_net = (avo_ms - startup).max(0.1);
+    let c_net = c_res.zip(*c_startup_ms).map(|(v, st)| (v - st).max(0.1));
+    let rs_net = rs_res.zip(*rs_startup_ms).map(|(v, st)| (v - st).max(0.1));
+    let c_str = c_res.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
+    let c_net_str = c_net.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
+    let rs_net_str = rs_net.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}"));
+    let ratio_str = c_net.map_or_else(
+        || "n/a".to_string(),
+        |cn| format!("{:.1}%", (cn / avo_net) * 100.0),
+    );
+    println!(
+        "{name:<14} | {avo_ms:>10.2} | {c_str:>10} | {avo_net:>10.2} | {c_net_str:>10} | {ratio_str:>10}  (backend={backend}, rs_net={rs_net_str}, out={avo_out})"
+    );
+}
+
+#[test]
+fn numeric_loop_parity_and_timing_against_c_o3_and_rust_o3() {
+    benchmark_parity_and_timing("numeric_loop", "2399999909");
+}
+
+#[test]
+fn sort_bench_parity_and_timing_against_c_o3_and_rust_o3() {
+    benchmark_parity_and_timing("sort_bench", "3218632609");
+}
+
+#[test]
+fn tree_update_parity_and_timing_against_c_o3_and_rust_o3() {
+    benchmark_parity_and_timing("tree_update", "199999997");
+}
+
+#[test]
+fn parser_scan_parity_and_timing_against_c_o3_and_rust_o3() {
+    benchmark_parity_and_timing("parser_scan", "3752465280");
 }

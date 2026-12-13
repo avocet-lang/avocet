@@ -5,6 +5,7 @@
 /docs/*.pdf
 /PROMPTS.md
 /target/
+__pycache__/
 
 # Release archives produced by tools/package-release.py
 /dist/

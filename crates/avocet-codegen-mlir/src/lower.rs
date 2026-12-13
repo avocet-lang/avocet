@@ -266,15 +266,13 @@ impl<'a> FnLowerer<'a> {
         // A spelling such as `xs.push` can survive CFG lowering without a receiver operand.
         // Use it only for unambiguous local names. Explicit receiver operands carry a LocalId.
         let mut wasm_named_receivers = HashMap::new();
-        if wasm {
-            let mut ambiguous = HashSet::new();
-            for l in &cfg.locals {
-                if wasm_named_receivers.insert(l.name.clone(), l.id).is_some() {
-                    ambiguous.insert(l.name.as_str());
-                }
+        let mut ambiguous = HashSet::new();
+        for l in &cfg.locals {
+            if wasm_named_receivers.insert(l.name.clone(), l.id).is_some() {
+                ambiguous.insert(l.name.as_str());
             }
-            wasm_named_receivers.retain(|name, _| !ambiguous.contains(name.as_str()));
         }
+        wasm_named_receivers.retain(|name, _| !ambiguous.contains(name.as_str()));
 
         // Determine which locals/temps/ReturnSlot need entry-block `alloca` slots:
         // Any variable written > 1 time, written in a non-entry block (`bb_idx > 0`),
@@ -287,6 +285,19 @@ impl<'a> FnLowerer<'a> {
 
         for (bb_idx, bb) in cfg.blocks.iter().enumerate() {
             for inst in &bb.insts {
+                if !wasm
+                    && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+                    && let MirRvalue::Call { callee, args } = rvalue
+                    && let Some((receiver, "push", _)) =
+                        Self::wasm_method(&wasm_named_receivers, callee, args)
+                    && let Some(key) = place_root_slot(&receiver)
+                    && avo_tys
+                        .get(&key)
+                        .is_some_and(|ty| matches!(ty, Ty::List(_)))
+                {
+                    *write_counts.entry(key).or_insert(0) += 2;
+                    used_blocks.entry(key).or_default().insert(bb_idx);
+                }
                 if wasm
                     && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
                     && let MirRvalue::Call { callee, args } = rvalue
@@ -299,9 +310,12 @@ impl<'a> FnLowerer<'a> {
                             used_blocks.entry(key).or_default().insert(bb_idx);
                         }
                     }
-                    if let Some((receiver, "push" | "insert" | "set" | "remove" | "clear", _)) =
+                    if let Some((receiver, "push", _)) =
                         Self::wasm_method(&wasm_named_receivers, callee, args)
                         && let Some(key) = place_root_slot(&receiver)
+                        && avo_tys
+                            .get(&key)
+                            .is_some_and(|ty| matches!(ty, Ty::List(_)))
                     {
                         *write_counts.entry(key).or_insert(0) += 2;
                         used_blocks.entry(key).or_default().insert(bb_idx);
@@ -1549,6 +1563,32 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetTaskHandle)
             }
             MirRvalue::Call { callee, args } => {
+                // Keep the general list mutation lowering available to native LLVM too.
+                // The remaining method rewrites below are WASI-specific builtins.
+                if !self.wasm
+                    && let Some((receiver, method, method_args)) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
+                    && method == "push"
+                    && let [arg] = method_args
+                {
+                    let value = self.lower_operand(&arg.operand, ops);
+                    let list = self.lower_place_read(&receiver, ops);
+                    if avocet_mir::needs_rc(&elem) {
+                        ops.push(MlirOp::AvocetDup {
+                            value: value.0.clone(),
+                            ty: value.1.clone(),
+                            avocet_ty: elem.to_string(),
+                        });
+                    }
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.list_push".into(),
+                        result: None,
+                        operands: vec![list, value],
+                        attrs: vec![],
+                    });
+                    return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
+                }
                 if self.wasm
                     && let Some((receiver, method, method_args)) =
                         Self::wasm_method(&self.wasm_named_receivers, callee, args)
@@ -1601,7 +1641,7 @@ impl<'a> FnLowerer<'a> {
                         && let [arg] = method_args
                     {
                         let value = self.lower_operand(&arg.operand, ops);
-                        let list = self.lower_wasm_make_unique(&receiver, &ty, ops);
+                        let list = self.lower_place_read(&receiver, ops);
                         if avocet_mir::needs_rc(elem) {
                             ops.push(MlirOp::AvocetDup {
                                 value: value.0.clone(),
@@ -2804,10 +2844,13 @@ fn lower_cfg_body(
                 }
                 MirInst::Drop { place, ty } => {
                     let (v, mty) = lowerer.lower_place_read(place, &mut ops);
+                    let layout = lowerer.value_layouts.record_layout(ty).ok();
                     ops.push(MlirOp::AvocetDrop {
                         value: v,
                         ty: mty,
                         avocet_ty: ty.to_string(),
+                        payload_size: layout.as_ref().map_or(0, |layout| layout.size),
+                        payload_align: layout.as_ref().map_or(0, |layout| layout.align),
                     });
                 }
                 // MVS copy-on-write: `avocet.make_unique` yields the object itself when it is

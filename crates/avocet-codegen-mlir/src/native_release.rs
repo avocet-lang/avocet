@@ -19,8 +19,12 @@ pub fn prepare_native_release(
     options: &MlirLowerOptions,
 ) -> Result<(MlirModule, ContractOptStats), String> {
     let supported_ty = |ty: &Ty| {
-        matches!(ty, Ty::I64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Unit)
-            || matches!(ty, Ty::List(elem) if **elem == Ty::I64)
+        matches!(
+            ty,
+            Ty::I64 | Ty::U64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Unit
+        ) || matches!(ty, Ty::List(elem) if **elem == Ty::I64)
+            || matches!(ty, Ty::Named { args, .. } if args.is_empty())
+            || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
     };
     for function in program
         .functions
@@ -28,19 +32,27 @@ pub fn prepare_native_release(
         .chain(program.impls.iter().flat_map(|imp| &imp.methods))
     {
         let cfg = &function.cfg;
+        let unsupported_param = cfg.params.iter().find(|p| {
+            !supported_ty(&p.ty)
+                || (p.ownership == ParamOwnership::MutRef
+                    && !matches!(&p.ty, Ty::List(elem) if **elem == Ty::I64))
+        });
+        let unsupported_local = cfg.locals.iter().find(|l| !supported_ty(&l.ty));
+        let unsupported_temp = cfg.temps.iter().find(|t| !supported_ty(&t.ty));
         if function.sig.is_async
             || !function.sig.generic_params.is_empty()
             || !supported_ty(&cfg.return_type)
-            || cfg
-                .params
-                .iter()
-                .any(|p| p.ownership == ParamOwnership::MutRef || !supported_ty(&p.ty))
-            || cfg.locals.iter().any(|l| !supported_ty(&l.ty))
-            || cfg.temps.iter().any(|t| !supported_ty(&t.ty))
+            || unsupported_param.is_some()
+            || unsupported_local.is_some()
+            || unsupported_temp.is_some()
         {
             return Err(format!(
-                "unsupported native LLVM types or parameters in '{}'",
-                cfg.name
+                "unsupported native LLVM types or parameters in '{}' (return={:?}, param={:?}, local={:?}, temp={:?})",
+                cfg.name,
+                cfg.return_type,
+                unsupported_param.map(|p| (&p.ty, p.ownership)),
+                unsupported_local.map(|l| &l.ty),
+                unsupported_temp.map(|t| &t.ty)
             ));
         }
     }
@@ -67,6 +79,9 @@ pub fn prepare_native_release(
         }
     }
     crate::scf_memref_lower::lower_scf_memref(&mut module, false);
+    // Release executables use this prepared module directly. Apply the same LLVM hot-loop
+    // attributes/folding as the analysis emitter so inlining hints reach the actual object.
+    crate::hot_opt::run_hot_loop_opt_pass(&mut module);
     verify_mlir_module(&module)?;
     for func in &module.functions {
         if func.blocks.is_empty() {
@@ -111,7 +126,17 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }
                 _ => true,
             },
-            MlirOp::AvocetDrop { ty, .. } => *ty == MlirType::AvocetStr || is_word_list(ty),
+            MlirOp::AvocetDrop {
+                ty,
+                payload_size,
+                payload_align,
+                ..
+            } => {
+                *ty == MlirType::AvocetStr
+                    || is_word_list(ty)
+                    || (*ty == MlirType::AvocetObj && *payload_size > 0 && *payload_align > 0)
+            }
+            MlirOp::AvocetDropReuse { .. } | MlirOp::AvocetAllocAt { .. } => true,
             MlirOp::MemRefDim { memref_ty, .. } => is_word_list(memref_ty),
             MlirOp::MemRefLoad {
                 indices, memref_ty, ..
@@ -150,7 +175,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.defer_cleanup"
                 | "avocet.bounds_trap"
                 | "avocet.trap"
-                | "avocet.const_str" => true,
+                | "avocet.const_str"
+                | "avocet.const_none"
+                | "avocet.token_is_valid" => true,
                 "avocet.str_concat" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
@@ -175,6 +202,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
                         && operands.iter().all(|(_, ty)| *ty == MlirType::I64)
                 }
+                "avocet.alloc_struct" | "avocet.field_get" => true,
+                "avocet.list_push" => matches!(
+                    operands.as_slice(),
+                    [(_, list_ty), (_, MlirType::I64)] if is_word_list(list_ty)
+                ),
                 "avocet.make_unique" => {
                     string_attr(attrs, "kind") == Some("list")
                         && matches!(operands.as_slice(), [(_, ty)] if is_word_list(ty))

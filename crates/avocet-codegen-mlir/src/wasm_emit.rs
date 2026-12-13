@@ -817,9 +817,10 @@ fn encode_list_push_body(imports: u32) -> Vec<u8> {
     code.extend([0xFC, 10, 0, 0]); // memory.copy
     wasm_indexed(&mut code, 0x20, 0);
     wasm_indexed(&mut code, 0x20, 8);
-    code.extend([0x36, 2, LIST_BUFFER as u8, 0x0B]);
+    code.extend([0x36, 2, LIST_BUFFER as u8]);
     wasm_indexed(&mut code, 0x20, 8);
     wasm_indexed(&mut code, 0x21, 6);
+    code.push(0x0B); // end growth branch
 
     // addr = buffer + len * stride
     wasm_indexed(&mut code, 0x20, 6);
@@ -909,10 +910,12 @@ fn encode_list_unique_body(imports: u32) -> Vec<u8> {
     code.extend([0xFC, 10, 0, 0]); // memory.copy
 
     wasm_indexed(&mut code, 0x20, 1);
-    code.extend([0x04, 0x40, 0x02, 0x40, 0x03, 0x40]);
+    code.extend([0x04, 0x40]);
     wasm_indexed(&mut code, 0x20, 0);
     code.extend([0x29, 3, 0, 0xA7]);
     wasm_indexed(&mut code, 0x21, 6);
+    // Load the cursor once. Reloading the list length inside the loop resets it on every pass.
+    code.extend([0x02, 0x40, 0x03, 0x40]);
     wasm_indexed(&mut code, 0x20, 6);
     code.extend([0x45, 0x0D, 1]); // exit the loop when no elements remain
     wasm_indexed(&mut code, 0x20, 6);
@@ -921,6 +924,9 @@ fn encode_list_unique_body(imports: u32) -> Vec<u8> {
     wasm_indexed(&mut code, 0x21, 6);
     wasm_indexed(&mut code, 0x20, 3);
     wasm_indexed(&mut code, 0x20, 6);
+    wasm_indexed(&mut code, 0x20, 0);
+    code.extend([0x28, 2, LIST_STRIDE as u8]);
+    code.push(0x6C); // element index * list stride
     code.extend([0x6A, 0x28, 2, 0]);
     wasm_indexed(&mut code, 0x10, imports + FN_RC_INC);
     code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B]);
@@ -2673,7 +2679,9 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_wasm_load(WasmValType::I32, 0);
                 wasm_indexed(&mut self.code, 0x22, len);
                 self.code.push(0xAD);
-                wasm_i32(&mut self.code, 1);
+                // Avocet's byte lists keep each element in an eight-byte slot; the wire
+                // buffer is packed and is widened into this storage below.
+                wasm_i32(&mut self.code, 8);
                 self.call_runtime(FN_LIST_NEW);
                 wasm_indexed(&mut self.code, 0x22, list);
                 self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);

@@ -12,8 +12,39 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
+const HEAP_RUNTIME_STDOUT: &str =
+    "한글 51 9 0 149999\n20\n-9223372036854775808\ntrue\n36\ntrue\n12\n가 다 나\n";
+
+struct TestTempDir(PathBuf);
+
+impl TestTempDir {
+    fn new(name: &str) -> Self {
+        loop {
+            let path = temp_file(name, "");
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!(
+                    "create temporary test directory {}: {error}",
+                    path.display()
+                ),
+            }
+        }
+    }
+
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +61,11 @@ fn avocet_bin() -> &'static str {
 fn temp_file(name: &str, ext: &str) -> PathBuf {
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    std::env::temp_dir().join(format!("avocet_w38_{name}_{pid}_{seq}{ext}"))
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!("avocet_w38_{name}_{pid}_{nonce}_{seq}{ext}"))
 }
 
 fn python_with_wasmtime() -> Option<&'static str> {
@@ -161,20 +196,32 @@ fn cli_build_wasm32_wasip2_emits_wit_component_and_executes_in_node_and_python()
 }
 
 #[test]
-fn wasi_stdout_and_heap_values_match_native() {
+fn heap_runtime_stdout_matches_across_native_wasi_and_component() {
     let source = workspace_root().join("tests/wasm/heap_runtime.avo");
-    let wasm = temp_file("heap_runtime", ".wasm");
-    let build = Command::new(avocet_bin())
-        .args(["build", "--target=wasm32-wasip2", "-o"])
-        .arg(&wasm)
+    let temp = TestTempDir::new("heap_runtime_stdout");
+    let wasm = temp.join("heap_runtime.wasm");
+    build_wasip2(&source, &wasm);
+
+    let native_bin = temp.join(format!("heap_runtime{}", std::env::consts::EXE_SUFFIX));
+    let native_build = Command::new(avocet_bin())
+        .arg("build")
+        .arg("-o")
+        .arg(&native_bin)
         .arg(&source)
         .output()
         .unwrap();
     assert!(
-        build.status.success(),
+        native_build.status.success(),
         "{}",
-        String::from_utf8_lossy(&build.stderr)
+        String::from_utf8_lossy(&native_build.stderr)
     );
+    let native = Command::new(&native_bin).output().unwrap();
+    assert!(
+        native.status.success(),
+        "{}",
+        String::from_utf8_lossy(&native.stderr)
+    );
+    assert_eq!(native.stdout, HEAP_RUNTIME_STDOUT.as_bytes());
 
     if let Some(python) = python_with_wasmtime() {
         let run = Command::new(python)
@@ -194,6 +241,47 @@ module = wasmtime.Module.from_file(store.engine, sys.argv[1])
 instance = linker.instantiate(store, module)
 exports = instance.exports(store)
 exports['_start'](store)
+"#,
+            ])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.stdout, HEAP_RUNTIME_STDOUT.as_bytes());
+        assert_eq!(run.stdout, native.stdout);
+        let component = run_component(python, "command", &wasm.with_extension("component.wasm"));
+        assert_eq!(component.stdout, HEAP_RUNTIME_STDOUT.as_bytes());
+    }
+}
+
+#[test]
+fn wasip2_heap_exports_check_bounds_and_reallocate_memory() {
+    let temp = TestTempDir::new("heap_runtime_exports");
+    let source = temp.join("heap_exports.avo");
+    fs::write(&source, "pub fn indexed(index: i64) -> i64 {\n    let values = [4, 8]\n    return values[index]\n}\n").unwrap();
+    let wasm = temp.join("heap_runtime.wasm");
+    build_wasip2(&source, &wasm);
+
+    if let Some(python) = python_with_wasmtime() {
+        let run = Command::new(python)
+            .args([
+                "-c",
+                r#"
+import sys
+import wasmtime
+
+store = wasmtime.Store()
+wasi = wasmtime.WasiConfig()
+store.set_wasi(wasi)
+linker = wasmtime.Linker(store.engine)
+linker.define_wasi()
+module = wasmtime.Module.from_file(store.engine, sys.argv[1])
+instance = linker.instantiate(store, module)
+exports = instance.exports(store)
 assert exports['indexed'](store, 1) == 8
 for index in (-1, 2):
     try:
@@ -216,42 +304,11 @@ assert memory.read(store, new, new + 3) == b'abc'
             .unwrap();
         assert!(
             run.status.success(),
-            "{}",
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );
-
-        let debug = temp_file("heap_runtime", std::env::consts::EXE_SUFFIX);
-        let build = Command::new(avocet_bin())
-            .arg("build")
-            .arg("-o")
-            .arg(&debug)
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(
-            build.status.success(),
-            "{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let native = Command::new(&debug).output().unwrap();
-        fs::remove_file(debug).unwrap();
-        assert!(
-            native.status.success(),
-            "{}",
-            String::from_utf8_lossy(&native.stderr)
-        );
-        let component = run_component(python, "command", &wasm.with_extension("component.wasm"));
-        assert_eq!(component.stdout, native.stdout);
-        assert_eq!(run.stdout, native.stdout);
-        assert_eq!(
-            String::from_utf8_lossy(&run.stdout),
-            "한글 51 9 0 149999\n20\n-9223372036854775808\ntrue\n36\ntrue\n12\n가 다 나\n"
-        );
     }
-
-    fs::remove_file(wasm.with_extension("wit")).unwrap();
-    fs::remove_file(wasm.with_extension("component.wasm")).unwrap();
-    fs::remove_file(wasm).unwrap();
 }
 
 fn run_component(python: &str, mode: &str, path: &Path) -> std::process::Output {
@@ -269,7 +326,7 @@ fn run_component(python: &str, mode: &str, path: &Path) -> std::process::Output 
     run
 }
 
-fn build_component(source: &Path, output: &Path) {
+fn build_wasip2(source: &Path, output: &Path) {
     let build = Command::new(avocet_bin())
         .args(["build", "--target=wasm32-wasip2", "-o"])
         .arg(output)
@@ -290,7 +347,7 @@ fn stdin_reads_the_wasip2_host_stream() {
     let dir = temp_file("week73_stdin", "");
     fs::create_dir_all(&dir).unwrap();
     let wasm = dir.join("week73_stdin.wasm");
-    build_component(&workspace_root().join("tests/wasm/week73_stdin.avo"), &wasm);
+    build_wasip2(&workspace_root().join("tests/wasm/week73_stdin.avo"), &wasm);
     let wit = fs::read_to_string(wasm.with_extension("wit")).unwrap();
     assert!(
         wit.contains("read-next: func() -> result<option<string>, std-io-error>"),
@@ -308,7 +365,7 @@ fn binary_files_url_and_mime_run_with_wasip2() {
     let dir = temp_file("week75_binary", "");
     fs::create_dir(&dir).unwrap();
     let wasm = dir.join("week75-binary.wasm");
-    build_component(
+    build_wasip2(
         &workspace_root().join("tests/wasm/week75-binary.avo"),
         &wasm,
     );
@@ -323,7 +380,7 @@ fn component_canonical_abi_round_trips_aggregate_values() {
     let dir = temp_file("component_values", "");
     fs::create_dir(&dir).unwrap();
     let wasm = dir.join("values.wasm");
-    build_component(
+    build_wasip2(
         &workspace_root().join("tests/wasm/component_values.avo"),
         &wasm,
     );
@@ -340,7 +397,7 @@ fn component_main_is_callable_without_io_imports() {
     let guest = dir.join("command.avo");
     let wasm = dir.join("command.wasm");
     fs::write(&guest, "pub fn main() {}\n").unwrap();
-    build_component(&guest, &wasm);
+    build_wasip2(&guest, &wasm);
     if let Some(python) = python_with_wasmtime() {
         let run = run_component(python, "command", &wasm.with_extension("component.wasm"));
         assert!(run.stdout.is_empty());
@@ -505,7 +562,7 @@ pub fn main() {
     let guest = dir.join("week62_fs.avo");
     let wasm = dir.join("system.wasm");
     fs::write(&guest, runner).unwrap();
-    build_component(&guest, &wasm);
+    build_wasip2(&guest, &wasm);
     if let Some(python) = python_with_wasmtime() {
         let run = run_component(python, "system", &wasm.with_extension("component.wasm"));
         assert_eq!(run.stdout, b"WASI fs and time passed\n");
@@ -625,7 +682,7 @@ fn multiline_concatenation_and_stdout_agree_across_targets() {
     }
 
     let wasm = dir.join("week76-text.wasm");
-    build_component(&source, &wasm);
+    build_wasip2(&source, &wasm);
     if let Some(python) = python_with_wasmtime() {
         let output = run_component(python, "command", &wasm.with_extension("component.wasm"));
         assert_eq!(output.stdout, expected.as_bytes());

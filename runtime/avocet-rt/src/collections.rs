@@ -220,6 +220,13 @@ pub(crate) struct AvocetList {
     pub(crate) stride: usize,
 }
 
+/// Byte offset of the list length in the stable native list header layout.
+pub const AVOCET_LIST_LEN_OFFSET: usize = std::mem::offset_of!(AvocetList, len);
+/// Byte offset of list capacity in the stable native list header layout.
+pub const AVOCET_LIST_CAP_OFFSET: usize = std::mem::offset_of!(AvocetList, cap);
+/// Byte offset of the list element-buffer pointer in the stable native list header layout.
+pub const AVOCET_LIST_DATA_OFFSET: usize = std::mem::offset_of!(AvocetList, data);
+
 fn list_buffer_layout(cap: usize, stride: usize) -> Layout {
     Layout::from_size_align(
         cap.checked_mul(stride)

@@ -98,6 +98,10 @@ jobs:
           icd=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)
           test -n "$icd"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+      - name: Install Wasmtime CLI
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "48.0.11"
       - name: Build the CLI and host runtime
         run: cargo build --locked -p avocet-cli -p avocet-rt
       - name: Require every example and demo target
@@ -325,6 +329,11 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu qemu-user
           python -m pip install wasmtime
           python -c 'from wasmtime.component import Linker; assert hasattr(Linker, "add_wasip2")'
+
+      - name: Install Wasmtime CLI
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "48.0.11"
 
       - name: Cross-build and test `avocet-rt` on ARM64 (qemu-aarch64) & RISC-V (qemu-riscv64)
         env:

@@ -81,6 +81,7 @@ fn rewrite_wasm_ops(ops: Vec<MlirOp>, stats: &mut WasmRcStats) -> Vec<MlirOp> {
                 value,
                 ty,
                 avocet_ty,
+                ..
             } => {
                 stats.nonatomic_rc_dec_ops += 1;
                 out.push(MlirOp::AvocetGeneric {

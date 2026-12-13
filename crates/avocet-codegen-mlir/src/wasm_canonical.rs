@@ -315,6 +315,21 @@ impl Wrapper<'_> {
         Ok(())
     }
 
+    fn avocet_stride(&self, ty: &Type) -> Result<u32, String> {
+        Ok(match self.shape(ty)? {
+            Shape::Scalar(_, load, _) => match load {
+                0x2C | 0x2D => 1,
+                0x2E | 0x2F => 2,
+                0x28 | 0x2A => 4,
+                0x29 | 0x2B => 8,
+                _ => unreachable!("unsupported scalar load opcode {load:#x}"),
+            },
+            // Avocet stores heap values as one pointer in each list slot. The WIT memory
+            // representation of a record or list can be larger than this pointer slot.
+            _ => 8,
+        })
+    }
+
     fn lift_flat(&mut self, ty: &Type, input: &mut u32) -> Result<(), String> {
         match self.shape(ty)? {
             Shape::Scalar(..) => {
@@ -558,18 +573,19 @@ impl Wrapper<'_> {
     }
 
     fn lift_list(&mut self, elem: &Type, ptr: u32, len: u32) -> Result<(), String> {
-        let stride = self.size.size(elem).size_wasm32() as u32;
+        let wit_stride = self.size.size(elem).size_wasm32() as u32;
+        let avocet_stride = self.avocet_stride(elem)?;
         self.get(len);
         self.op(&[0xAD]);
-        self.i32(stride);
+        self.i32(avocet_stride);
         self.call(self.imports + FN_LIST_NEW);
         let list = self.save(WasmValType::I32);
         self.get(list);
         self.mem(0x28, LIST_BUFFER);
         let buf = self.save(WasmValType::I32);
         let i = self.list_loop(len);
-        self.address(buf, i, stride);
-        self.address(ptr, i, stride);
+        self.address(buf, i, avocet_stride);
+        self.address(ptr, i, wit_stride);
         let slot = self.save(WasmValType::I32);
         self.lift_memory(elem, slot, 0)?;
         self.avocet_store(elem, 0)?;
@@ -664,6 +680,7 @@ impl Wrapper<'_> {
 
     fn lower_list(&mut self, elem: &Type, list: u32, ret: u32, offset: u32) -> Result<(), String> {
         let stride = self.size.size(elem).size_wasm32() as u32;
+        let avocet_stride = self.avocet_stride(elem)?;
         self.get(list);
         self.mem(0x28, 0);
         let len = self.save(WasmValType::I32);
@@ -688,7 +705,7 @@ impl Wrapper<'_> {
         let source = self.save(WasmValType::I32);
 
         let i = self.list_loop(len);
-        self.address(source, i, 8);
+        self.address(source, i, avocet_stride);
         self.avocet_load(elem, 0)?;
         let item = self.save(self.value_type(elem)?);
         self.address(destination, i, stride);

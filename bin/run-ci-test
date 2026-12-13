@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"
+export INSTA_UPDATE="no"
+
+if [[ -z "${AVOCET_PYTHON:-}" ]]; then
+    if [[ -x "$REPO_ROOT/.venv/bin/python3" ]]; then
+        export AVOCET_PYTHON="$REPO_ROOT/.venv/bin/python3"
+    else
+        export AVOCET_PYTHON="$(command -v python3)"
+    fi
+fi
+
+PYTHON_EXECUTABLE="$(command -v "$AVOCET_PYTHON")"
+export PATH="$(dirname -- "$PYTHON_EXECUTABLE"):$PATH"
+
+if [[ -x "$REPO_ROOT/.venv/bin/python3" ]]; then
+    export PATH="$REPO_ROOT/.venv/bin:$PATH"
+fi
+
+if [[ -n "${WASMTIME_HOME:-}" && -x "$WASMTIME_HOME/bin/wasmtime" ]]; then
+    export PATH="$WASMTIME_HOME/bin:$PATH"
+elif [[ -n "${HOME:-}" && -x "$HOME/.wasmtime/bin/wasmtime" ]]; then
+    export PATH="$HOME/.wasmtime/bin:$PATH"
+fi
+
+run_wasm_gate() {
+    command -v wasmtime >/dev/null || {
+        echo "error: Wasmtime CLI is required (set WASMTIME_HOME or add wasmtime to PATH)" >&2
+        return 1
+    }
+    "$AVOCET_PYTHON" -c 'from wasmtime.component import Linker; assert hasattr(Linker, "add_wasip2")' || {
+        echo "error: Python wasmtime with WASI Preview 2 support is required" >&2
+        return 1
+    }
+
+    AVOCET_REQUIRE_WASMTIME=1 cargo test --locked -p avocet-cli --test wasm_cli_e2e -- --nocapture
+}
+
+case "${1:-ci}" in
+    wasm)
+        run_wasm_gate
+        exit
+        ;;
+    ci)
+        ;;
+    *)
+        echo "usage: $0 [ci|wasm]" >&2
+        exit 2
+        ;;
+esac
+
+echo "==> Format check"
+cargo fmt --all -- --check
+
+echo "==> VS Code MCP settings regression"
+node tools/vscode-avocet/test/mcp-config.test.js
+
+echo "==> Clippy"
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+echo "==> Workspace tests"
+cargo nextest run --workspace --profile ci
+
+echo "==> Parser formatter and release fuzz tests"
+cargo test -p avocet-parser --test fmt_tests
+cargo test -p avocet-parser --test fuzz_proptest --release
+
+echo "==> Native C callback and Python finalization tests"
+cargo build -p avocet-rt
+AVOCET_TEST_REQUIRE_CALLBACK=1 \
+AVOCET_TEST_REQUIRE_PYTHON=1 \
+AVOCET_PYTHON="$AVOCET_PYTHON" \
+    cargo test -p avocet-cli --test week59_values_e2e
+
+echo "==> Python prototype parity"
+cargo build -p avocet-cli
+"$AVOCET_PYTHON" tools/proto-py/avocet_proto.py
+"$AVOCET_PYTHON" tools/proto-py/compare_regression.py target/debug/avocet
+
+echo "==> Required WASM Preview 2 gate"
+run_wasm_gate
