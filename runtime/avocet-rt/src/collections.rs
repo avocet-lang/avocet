@@ -549,6 +549,9 @@ pub unsafe extern "C" fn avocet_list_len(list: *const u8) -> i64 {
 }
 
 /// Returns the first element address of a live list, or null when its buffer is not allocated.
+///
+/// # Safety
+/// `list` must be null or a valid pointer to an Avocet list value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_data(list: *const u8) -> *mut u8 {
     if list.is_null() {

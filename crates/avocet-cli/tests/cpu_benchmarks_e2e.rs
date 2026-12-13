@@ -237,10 +237,22 @@ pub fn sum_vecs(n: i64) -> i64 {
         },
     )
     .expect("MLIR release lowering for cross_helper_stack");
+    let sum_ir = cross_rel
+        .llvm
+        .llvm_ir
+        .split_once("define i64 @sum_vecs")
+        .expect("sum_vecs LLVM definition")
+        .1
+        .split_once("\n}")
+        .expect("sum_vecs LLVM body")
+        .0;
     assert!(
-        cross_rel.llvm.llvm_ir.contains("alloca [2 x i64], align 8"),
-        "expected zero-heap stack alloca in LLVM IR:\n{}",
-        cross_rel.llvm.llvm_ir
+        sum_ir.contains("alloca [16 x i8], align 8"),
+        "expected the 16-byte value layout to be stack-allocated in sum_vecs:\n{sum_ir}"
+    );
+    assert!(
+        !sum_ir.contains("call ptr @avocet_alloc"),
+        "the inlined helper must not allocate a heap record in sum_vecs:\n{sum_ir}"
     );
 }
 

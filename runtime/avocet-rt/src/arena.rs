@@ -3,7 +3,7 @@
 //!
 //! Because Avocet's second-class reference rules forbid heap pointer cycles, cyclic graphs,
 //! doubly-linked lists, and DOM trees store nodes contiguously in a `Pool<T>` and connect
-//! nodes using lightweight 64-bit value handles `Id<T> { index: u32, generation: u32 }`.
+//! nodes using lightweight 128-bit value handles with a pool identity and generational index.
 //!
 //! ## Safety & Performance Properties
 //!
@@ -12,7 +12,7 @@
 //! - **ABA / stale-handle protection**: Removing a node increments its slot's `generation`
 //!   counter; reusing that slot for a later `insert` assigns the new generation, so any
 //!   stale `Id<T>` returns `None` (`none`) instead of aliasing the new node.
-//! - **Zero RC on `Id<T>`**: `Id<T>` packs into a single 64-bit register `(generation << 32) | index`.
+//! - **Zero RC on `Id<T>`**: the handle is two 64-bit words, with no heap allocation.
 //! - **Cache locality**: Nodes live in a contiguous `Vec<Slot<T>>`.
 
 use std::cmp::Ordering;
@@ -25,9 +25,10 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::alloc::{avocet_alloc, avocet_drop_with_dtor};
 
-/// Lightweight 64-bit generational value handle referencing a slot inside [`Pool<T>`].
+/// Lightweight 128-bit generational value handle referencing a slot inside [`Pool<T>`].
 ///
-/// Packs `(index: u32, generation: u32)` with zero heap allocation and zero RC overhead.
+/// Stores the issuing pool identity and `(index: u32, generation: u32)` with zero heap allocation
+/// and zero RC overhead.
 #[repr(C)]
 pub struct Id<T> {
     pool_id: u64,
@@ -44,11 +45,22 @@ const _: () = {
 static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
 
 fn allocate_pool_id() -> u64 {
-    NEXT_POOL_ID
-        .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |next| {
-            (next != 0 && next != u64::MAX).then_some(next + 1)
-        })
-        .expect("std.arena.Pool: pool identity space exhausted")
+    let mut next = NEXT_POOL_ID.load(AtomicOrdering::Relaxed);
+    loop {
+        assert!(
+            next != 0 && next != u64::MAX,
+            "std.arena.Pool: pool identity space exhausted"
+        );
+        match NEXT_POOL_ID.compare_exchange_weak(
+            next,
+            next + 1,
+            AtomicOrdering::Relaxed,
+            AtomicOrdering::Relaxed,
+        ) {
+            Ok(_) => return next,
+            Err(observed) => next = observed,
+        }
+    }
 }
 
 impl<T> Copy for Id<T> {}
