@@ -273,7 +273,7 @@ pub extern "C" fn avocet_par_alloc_list(len: usize) -> *mut u8 {
 /// Allocates a list with `len` elements using the requested inline element stride.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_par_alloc_list_layout(len: usize, stride: usize) -> *mut u8 {
-    let stride = stride.max(size_of::<i64>());
+    let stride = stride.max(1);
     let payload = avocet_alloc(size_of::<AvocetList>(), align_of::<AvocetList>());
     let data = if len > 0 {
         let layout = list_buffer_layout(len, stride);
@@ -310,7 +310,7 @@ pub extern "C" fn avocet_list_new(cap: usize) -> *mut u8 {
 /// Allocates a list whose inline element representation uses `stride` bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_list_new_layout(cap: usize, stride: usize) -> *mut u8 {
-    let stride = stride.max(size_of::<i64>());
+    let stride = stride.max(1);
     let payload = avocet_alloc(size_of::<AvocetList>(), align_of::<AvocetList>());
     let data = if cap > 0 {
         let layout = list_buffer_layout(cap, stride);
@@ -546,6 +546,15 @@ pub unsafe extern "C" fn avocet_list_len(list: *const u8) -> i64 {
         return 0;
     }
     unsafe { (*(list as *const AvocetList)).len as i64 }
+}
+
+/// Returns the first element address of a live list, or null when its buffer is not allocated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_data(list: *const u8) -> *mut u8 {
+    if list.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { (*(list as *const AvocetList)).data.cast::<u8>() }
 }
 
 /// Reads the element at `idx` from `list` (returns `0` on out-of-bounds/null).
@@ -944,6 +953,27 @@ mod pin_cow_tests {
 
             avocet_list_drop(list);
             avocet_list_drop(copy);
+        }
+    }
+
+    #[test]
+    fn narrow_inline_list_preserves_declared_stride() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let list = avocet_list_new_layout(2, 4);
+            let first = 0x1122_3344_u32;
+            let second = 0xaabb_ccdd_u32;
+            avocet_list_push_bytes(list, (&first as *const u32).cast(), 4);
+            avocet_list_push_bytes(list, (&second as *const u32).cast(), 4);
+            assert_eq!((*(list as *const AvocetList)).stride, 4);
+            let mut actual = 0_u32;
+            avocet_list_get_bytes(list, 1, (&mut actual as *mut u32).cast(), 4);
+            assert_eq!(actual, second);
+            assert_eq!(
+                avocet_list_data(list),
+                (*(list as *const AvocetList)).data.cast()
+            );
+            avocet_list_drop(list);
         }
     }
 

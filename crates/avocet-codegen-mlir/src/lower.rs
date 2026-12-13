@@ -705,21 +705,37 @@ impl<'a> FnLowerer<'a> {
                     index_ty: idx_ty.clone(),
                     index_name: operand_symbolic_name(index),
                 });
+                let base_avo_ty = self.place_avo_ty(base);
+                let elem_avo_ty = base_avo_ty.as_ref().and_then(|ty| match ty {
+                    Ty::List(element) => Some(element.as_ref()),
+                    _ => None,
+                });
                 let elem_ty = match &base_ty {
                     MlirType::TensorDyn(inner) | MlirType::MemRefDyn(inner) => {
                         inner.as_ref().clone()
                     }
-                    MlirType::AvocetList if self.wasm => self
-                        .place_avo_ty(place)
-                        .map_or(MlirType::I64, |element| ty_to_mlir(&element)),
+                    MlirType::AvocetList => elem_avo_ty.map_or(MlirType::I64, ty_to_mlir),
                     _ => MlirType::I64,
                 };
+                let attrs = elem_avo_ty
+                    .and_then(|ty| self.value_layouts.memory_layout(ty).ok())
+                    .map(|layout| {
+                        vec![
+                            ("elem_size".to_string(), MlirAttr::Int(layout.size as i64)),
+                            ("stride".to_string(), MlirAttr::Int(layout.stride as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_get".to_string(),
                     result: Some((res.clone(), elem_ty.clone())),
                     operands: vec![(base_v, base_ty), (idx_v, idx_ty)],
-                    attrs: vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    attrs: [
+                        attrs,
+                        vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    ]
+                    .concat(),
                 });
                 (res, elem_ty)
             }
@@ -776,6 +792,19 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Index { base, index } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
+                let attrs = self
+                    .place_avo_ty(base)
+                    .and_then(|ty| match ty {
+                        Ty::List(element) => self.value_layouts.memory_layout(&element).ok(),
+                        _ => None,
+                    })
+                    .map(|layout| {
+                        vec![
+                            ("elem_size".to_string(), MlirAttr::Int(layout.size as i64)),
+                            ("stride".to_string(), MlirAttr::Int(layout.stride as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 ops.push(MlirOp::AvocetBoundsCheck {
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
@@ -788,7 +817,11 @@ impl<'a> FnLowerer<'a> {
                     op_name: "avocet.index_set".to_string(),
                     result: None,
                     operands: vec![(base_v, base_ty), (idx_v, idx_ty), (val, val_ty)],
-                    attrs: vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    attrs: [
+                        attrs,
+                        vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
+                    ]
+                    .concat(),
                 });
             }
         }

@@ -2,7 +2,7 @@
 
 ## 구현 진행 상태 (2026-12-13)
 
-공통 타입 layout 계산기와 generic record 필드 치환이 구현되었다. Week 78에서는 중첩 제네릭 치환, 옵션·튜플·원소 stride, 결정적 결과와 기존 64비트 word 레코드 오프셋을 HIR 단위 테스트로 고정했다. Week 79에서는 Cranelift JIT/AOT가 다중 워드 ID를 함수·레코드·옵션·리스트 경로에서 전달하고 저장하도록 이관했다. Cranelift는 ID의 두 워드를 `i128` SSA/ABI carrier에 비트 단위로 담고, 이를 수치 연산으로 취급하지 않는다. 레코드 필드는 공통 크기·오프셋에 맞는 메모리 폭으로 접근하며, 64비트 값은 기존 단일 워드 접근을 유지한다. `??` fallback은 단락 평가한다. 이 수정으로 트리 graph test의 strict audit에서 회수되던 빈 리스트 9개가 더는 생성되지 않는다. MLIR/LLVM/WASM ABI 및 컬렉션 경로는 Week 80–82에 남아 있으므로 동결할 수 없다.
+공통 타입 layout 계산기와 generic record 필드 치환이 구현되었다. Week 78에서는 중첩 제네릭 치환, 옵션·튜플·원소 stride, 결정적 결과와 기존 64비트 word 레코드 오프셋을 HIR 단위 테스트로 고정했다. Week 79에서는 Cranelift JIT/AOT가 다중 워드 ID를 함수·레코드·옵션·리스트 경로에서 전달하고 저장하도록 이관했다. Cranelift는 ID의 두 워드를 `i128` SSA/ABI carrier에 비트 단위로 담고, 이를 수치 연산으로 취급하지 않는다. 레코드 필드는 공통 크기·오프셋에 맞는 메모리 폭으로 접근하며, 64비트 값은 기존 단일 워드 접근을 유지한다. `??` fallback은 단락 평가한다. 이 수정으로 트리 graph test의 strict audit에서 회수되던 빈 리스트 9개가 더는 생성되지 않는다. Week 80에서는 LLVM 함수 경계의 `i128` carrier를 `{ i64, i64 }` 인자·반환 aggregate로 낮추고, 리스트 생성·조회·수정과 SIMD 버퍼에 공통 원소 크기와 stride를 적용했다. LLVM IR 회귀가 이를 검사한다. 이 환경에는 `clang`, `llc`, `llvm-as`가 없어 LLVM object 생성 및 실행 검증은 아직 완료되지 않았다. WASM ABI와 교차 백엔드 실행은 Week 81–82에 남아 있으므로 동결할 수 없다.
 
 이 문서는 Avocet 컴파일러에서 타입의 메모리 배치, 실행 중 값 표현, 함수 호출 ABI를 분리하기 위한 설계와 이행 계획을 기록한다. 현재 백엔드 다수는 값과 필드를 8바이트 단위로 배치한다. 이 가정은 스칼라에는 맞지만, 128비트 풀 ID와 향후 인라인 복합값을 레코드·튜플·리스트·함수 경계에서 안전하게 전달하지 못한다.
 
@@ -37,7 +37,7 @@
 ## 백엔드 대응
 
 - **Cranelift JIT/AOT:** `Id<T>`는 두 워드를 담는 `i128` carrier로 함수 시그니처와 SSA에서 전달한다. ID는 숫자처럼 연산하지 않고 pool token과 slot word를 분리해 비교·조회하며, ABI 변환은 Cranelift의 타깃 호출 규약에 맡긴다. 레코드의 compact scalar 접근, 리스트 stride, CoW, FBIP 및 drop scanner는 공통 메모리 레이아웃을 사용한다. 다른 백엔드는 이 carrier를 그대로 복제하지 않고 각 타깃 ABI descriptor에 맞게 낮춘다.
-- **MLIR/LLVM:** 공통 ABI descriptor를 MLIR 함수 인자/반환과 LLVM struct 또는 두 정수 조각으로 낮춘다. 실제 메모리 저장은 공통 offset/stride를 사용한다.
+- **MLIR/LLVM:** SSA에서는 ID를 `i128` carrier로 유지하고 함수 인자·반환 경계에서 `{ i64, i64 }` aggregate로 분해·재조립한다. 레코드 필드 offset, 리스트 원소 크기·stride와 리스트 backing-buffer 접근은 공통 layout을 사용한다. 64비트 정수 리스트는 기존 word 단위 경로를 유지한다. MLIR 전용 stack-list lowering은 현재 올바른 리스트 헤더·stride 계약을 보장하기 위해 runtime 리스트 할당으로 대체되며, stack allocation 최적화는 후속 성능 검증 대상이다.
 - **WASM/WASI:** Wasm에 없는 `i128` 타입을 만들지 않는다. 두 개의 `i64` local/stack 조각 또는 linear memory의 16바이트 값을 사용한다. 함수 경계는 core wasm의 다중 결과 지원 범위를 확인해 명시적으로 펼치거나 결과 슬롯으로 내린다.
 
 ## 단계별 수용 기준

@@ -127,7 +127,7 @@ pub fn dot_product(a: [f64], b: [f64]) -> f64
     assert!(ll.contains("call void @llvm.assume(i1 "));
     assert!(ll.contains("call ptr @avocet_drop_reuse(ptr "));
     assert!(ll.contains("call ptr @avocet_alloc_at(ptr "));
-    assert!(ll.contains("getelementptr inbounds double, ptr "));
+    assert!(ll.contains("@avocet_list_get_bytes(ptr "));
     assert!(ll.contains("fmul double "));
     assert!(ll.contains("fadd double "));
     assert_eq!(report.llvm.bounds_traps, 0);
@@ -164,8 +164,51 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
         "define ptr @scale_add(ptr noalias readonly %arg0, ptr noalias readonly %arg1, float %arg2)"
     ));
     assert!(ll.contains("declare void @llvm.assume(i1)"));
-    assert!(ll.contains("call ptr @avocet_list_new(i64 "));
-    assert!(ll.contains("getelementptr inbounds float, ptr "));
+    assert!(ll.contains("@avocet_par_alloc_list_layout(i64 "), "{ll}");
+    assert!(ll.contains("@avocet_list_get_bytes(ptr "), "{ll}");
+}
+
+#[test]
+fn lowers_two_word_id_abi_and_list_stride_from_shared_layout() {
+    let code = r#"
+struct Node {
+    value: i64
+    next: Id<Node>
+}
+
+fn relay_id(id: Id<Node>) -> Id<Node> {
+    return id
+}
+
+fn call_relay(id: Id<Node>) -> Id<Node> {
+    return relay_id(id)
+}
+
+pub fn make_ids(first: Id<Node>, second: Id<Node>) -> [Id<Node>] {
+    return [first, second]
+}
+
+fn first_id(ids: [Id<Node>]) -> Id<Node> {
+    return ids[0]
+}
+
+fn update_id(first: Id<Node>, second: Id<Node>) -> Id<Node> {
+    let mut ids: [Id<Node>] = [first, second]
+    ids[1] = first
+    return ids[1]
+}
+"#;
+    let report = compile_release("llvm_two_word_id_abi.avo", code);
+    let ll = &report.llvm.llvm_ir;
+    assert!(ll.contains("define { i64, i64 }"), "{ll}");
+    assert!(ll.contains("call { i64, i64 }"), "{ll}");
+    assert!(
+        ll.contains("@avocet_list_new_layout(i64 2, i64 16)"),
+        "{ll}"
+    );
+    assert!(ll.contains("@avocet_list_push_bytes(ptr "), "{ll}");
+    assert!(ll.contains("@avocet_list_get_bytes(ptr "), "{ll}");
+    assert!(ll.contains("@avocet_list_set_bytes(ptr "), "{ll}");
 }
 
 #[test]

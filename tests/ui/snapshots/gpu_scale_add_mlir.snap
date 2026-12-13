@@ -1,5 +1,6 @@
 ---
 source: crates/avocet-codegen-mlir/tests/gpu_kernel_tests.rs
+assertion_line: 129
 expression: rep.mlir
 ---
 module @scale_add attributes {gpu.container_module} {
@@ -96,7 +97,7 @@ module @scale_add attributes {gpu.container_module} {
     %36 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
     %37 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
     "avocet.bounds_check"(%36, %37) {base = "_t4", index = "_t6"} : (tensor<?xf32>, i64) -> ()
-    %38 = "avocet.index_get"(%36, %37) {base = "_t4"} : (tensor<?xf32>, i64) -> f32
+    %38 = "avocet.index_get"(%36, %37) {elem_size = 4 : i64, stride = 4 : i64, base = "_t4"} : (tensor<?xf32>, i64) -> f32
     "avocet.store"(%38, %slot_l4) : (f32, !avocet.ptr) -> ()
     %39 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
     %40 = arith.constant 1 : i64

@@ -121,6 +121,82 @@ fn llvm_align_for_ty(ty: &MlirType) -> usize {
     }
 }
 
+fn llvm_size_for_ty(ty: &MlirType) -> usize {
+    match ty {
+        MlirType::I1 | MlirType::I8 => 1,
+        MlirType::I16 => 2,
+        MlirType::I32 | MlirType::F32 => 4,
+        MlirType::I64 | MlirType::Index | MlirType::F64 => 8,
+        MlirType::I128 => 16,
+        MlirType::Vector { lanes, elem, .. } => lanes.saturating_mul(llvm_size_for_ty(elem)),
+        _ => 8,
+    }
+}
+
+fn llvm_abi_ty(ty: &MlirType) -> Cow<'static, str> {
+    if *ty == MlirType::I128 {
+        Cow::Borrowed("{ i64, i64 }")
+    } else {
+        mlir_ty_to_llvm_ir(ty)
+    }
+}
+
+fn emit_abi_unpack_i128(out: &mut String, result: &str, pair: &str) {
+    let _ = writeln!(
+        out,
+        "  %{}.lo = extractvalue {{ i64, i64 }} {pair}, 0",
+        result.trim_start_matches('%')
+    );
+    let _ = writeln!(
+        out,
+        "  %{}.hi = extractvalue {{ i64, i64 }} {pair}, 1",
+        result.trim_start_matches('%')
+    );
+    let _ = writeln!(
+        out,
+        "  %{}.lo.wide = zext i64 %{}.lo to i128",
+        result.trim_start_matches('%'),
+        result.trim_start_matches('%')
+    );
+    let _ = writeln!(
+        out,
+        "  %{}.hi.wide = zext i64 %{}.hi to i128",
+        result.trim_start_matches('%'),
+        result.trim_start_matches('%')
+    );
+    let _ = writeln!(
+        out,
+        "  %{}.hi.shifted = shl i128 %{}.hi.wide, 64",
+        result.trim_start_matches('%'),
+        result.trim_start_matches('%')
+    );
+    let _ = writeln!(
+        out,
+        "  {result} = or i128 %{}.lo.wide, %{}.hi.shifted",
+        result.trim_start_matches('%'),
+        result.trim_start_matches('%')
+    );
+}
+
+fn emit_abi_pack_i128(out: &mut String, pair: &str, value: &str) {
+    let id = LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let lo = format!("%abi_lo_{id}");
+    let hi_wide = format!("%abi_hi_wide_{id}");
+    let hi = format!("%abi_hi_{id}");
+    let first = format!("%abi_pair_lo_{id}");
+    let _ = writeln!(out, "  {lo} = trunc i128 {value} to i64");
+    let _ = writeln!(out, "  {hi_wide} = lshr i128 {value}, 64");
+    let _ = writeln!(out, "  {hi} = trunc i128 {hi_wide} to i64");
+    let _ = writeln!(
+        out,
+        "  {first} = insertvalue {{ i64, i64 }} zeroinitializer, i64 {lo}, 0"
+    );
+    let _ = writeln!(
+        out,
+        "  {pair} = insertvalue {{ i64, i64 }} {first}, i64 {hi}, 1"
+    );
+}
+
 fn mlir_ty_to_llvm_dialect_ty(ty: &MlirType) -> Cow<'static, str> {
     match ty {
         MlirType::I1 => Cow::Borrowed("i1"),
@@ -205,7 +281,12 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     );
     let _ = writeln!(out, "  llvm.func @avocet_promote_atomic(!llvm.ptr)");
     let _ = writeln!(out, "  llvm.func @avocet_list_len(!llvm.ptr) -> i64");
-    let _ = writeln!(out, "  llvm.func @avocet_list_new(i64) -> !llvm.ptr");
+    let _ = writeln!(out, "  llvm.func @avocet_par_alloc_list(i64) -> !llvm.ptr");
+    let _ = writeln!(
+        out,
+        "  llvm.func @avocet_par_alloc_list_layout(i64, i64) -> !llvm.ptr"
+    );
+    let _ = writeln!(out, "  llvm.func @avocet_list_data(!llvm.ptr) -> !llvm.ptr");
     let _ = writeln!(out, "  llvm.func @avocet_aot_trap(i64)");
     let _ = writeln!(
         out,
@@ -395,11 +476,25 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     mlir_ty_to_llvm_dialect_ty(elem_ty)
                 );
             }
-            MlirOp::MemRefAlloc { result, size, .. } => {
-                let _ = writeln!(
-                    out,
-                    "    {result} = llvm.call @avocet_list_new({size}) : (i64) -> !llvm.ptr"
-                );
+            MlirOp::MemRefAlloc {
+                result,
+                size,
+                elem_ty,
+            } => {
+                if *elem_ty == MlirType::I64 {
+                    let _ = writeln!(
+                        out,
+                        "    {result} = llvm.call @avocet_par_alloc_list({size}) : (i64) -> !llvm.ptr"
+                    );
+                } else {
+                    let stride = llvm_size_for_ty(elem_ty)
+                        .max(llvm_align_for_ty(elem_ty))
+                        .max(1);
+                    let _ = writeln!(
+                        out,
+                        "    {result} = llvm.call @avocet_par_alloc_list_layout({size}, {stride}) : (i64, i64) -> !llvm.ptr"
+                    );
+                }
             }
             MlirOp::MemRefDim { result, memref, .. } => {
                 let _ = writeln!(
@@ -864,14 +959,14 @@ impl LlvmIrEmitter {
                     if param_ownership(p) == "mut" {
                         "ptr".to_string()
                     } else {
-                        mlir_ty_to_llvm_ir(&p.ty).to_string()
+                        llvm_abi_ty(&p.ty).into_owned()
                     }
                 })
                 .collect();
             let rty = f
                 .return_ty
                 .as_ref()
-                .map_or_else(|| "void".to_string(), |t| mlir_ty_to_llvm_ir(t).to_string());
+                .map_or_else(|| "void".to_string(), |t| llvm_abi_ty(t).into_owned());
             fn_sigs.insert(f.name.clone(), (ptys, rty));
         }
         Self {
@@ -911,7 +1006,7 @@ impl LlvmIrEmitter {
         let ret_ty = func
             .return_ty
             .as_ref()
-            .map_or(Cow::Borrowed("void"), mlir_ty_to_llvm_ir);
+            .map_or(Cow::Borrowed("void"), llvm_abi_ty);
 
         let _ = write!(
             out,
@@ -931,7 +1026,7 @@ impl LlvmIrEmitter {
             let pty = if is_mut {
                 Cow::Borrowed("ptr")
             } else {
-                mlir_ty_to_llvm_ir(&p.ty)
+                llvm_abi_ty(&p.ty)
             };
             let _ = write!(out, "{pty}");
             if !self.executable && param_has_bool_attr(p, "llvm.noalias") {
@@ -944,6 +1039,8 @@ impl LlvmIrEmitter {
                 // Rename incoming pointer parameter to `%argN.ptr` and load `%argN` at entry!
                 let _ = write!(out, " %{}.ptr", p.value.0);
                 mut_scalar_params.push((i, p));
+            } else if p.ty == MlirType::I128 {
+                let _ = write!(out, " %{}.abi", p.value.0);
             } else {
                 let _ = write!(out, " {}", format_llvm_val(&p.value));
             }
@@ -967,6 +1064,15 @@ impl LlvmIrEmitter {
         for (bb_idx, bb) in func.blocks.iter().enumerate() {
             let _ = writeln!(out, "{}:", bb.label);
             if bb_idx == 0 {
+                for p in &func.params {
+                    if param_ownership(p) != "mut" && p.ty == MlirType::I128 {
+                        emit_abi_unpack_i128(
+                            out,
+                            &format_llvm_val(&p.value),
+                            &format!("%{}.abi", p.value.0),
+                        );
+                    }
+                }
                 for (_, p) in &mut_scalar_params {
                     let elem_ty = mlir_ty_to_llvm_ir(&p.ty);
                     let align = llvm_align_for_ty(&p.ty);
@@ -1111,15 +1217,31 @@ impl LlvmIrEmitter {
                         format_llvm_val(result)
                     );
                 }
-                MlirOp::MemRefAlloc { result, size, .. } => {
-                    self.decls
-                        .insert("declare ptr @avocet_list_new(i64)".to_string());
+                MlirOp::MemRefAlloc {
+                    result,
+                    size,
+                    elem_ty,
+                } => {
                     let sz = self.resolve_val(size, remap);
-                    let _ = writeln!(
-                        out,
-                        "  {} = call ptr @avocet_list_new(i64 {sz})",
-                        format_llvm_val(result)
-                    );
+                    if *elem_ty == MlirType::I64 {
+                        self.decls
+                            .insert("declare ptr @avocet_par_alloc_list(i64)".to_string());
+                        let _ = writeln!(
+                            out,
+                            "  {} = call ptr @avocet_par_alloc_list(i64 {sz})",
+                            format_llvm_val(result)
+                        );
+                    } else {
+                        self.decls
+                            .insert("declare ptr @avocet_par_alloc_list_layout(i64, i64)".into());
+                        let elem_size = llvm_size_for_ty(elem_ty).max(1);
+                        let stride = elem_size.max(llvm_align_for_ty(elem_ty));
+                        let _ = writeln!(
+                            out,
+                            "  {} = call ptr @avocet_par_alloc_list_layout(i64 {sz}, i64 {stride})",
+                            format_llvm_val(result)
+                        );
+                    }
                 }
                 MlirOp::MemRefDim { result, memref, .. } => {
                     self.decls
@@ -1143,7 +1265,7 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if self.executable {
+                        if *elem_ty == MlirType::I64 {
                             self.decls
                                 .insert("declare i64 @avocet_list_get(ptr, i64)".into());
                             let _ = writeln!(
@@ -1151,18 +1273,23 @@ impl LlvmIrEmitter {
                                 "  {} = call i64 @avocet_list_get(ptr {m}, i64 {iv})",
                                 format_llvm_val(result)
                             );
-                            continue;
+                        } else {
+                            self.decls.insert(
+                                "declare void @avocet_list_get_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let size = llvm_size_for_ty(elem_ty).max(1);
+                            let slot = self.fresh("list_load");
+                            let _ = writeln!(out, "  {slot} = alloca {ety}, align {align}");
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_list_get_bytes(ptr {m}, i64 {iv}, ptr {slot}, i64 {size})"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {} = load {ety}, ptr {slot}, align {align}",
+                                format_llvm_val(result)
+                            );
                         }
-                        let gep = self.fresh("gep");
-                        let _ = writeln!(
-                            out,
-                            "  {gep} = getelementptr inbounds {ety}, ptr {m}, i64 {iv}"
-                        );
-                        let _ = writeln!(
-                            out,
-                            "  {} = load {ety}, ptr {gep}, align {align}",
-                            format_llvm_val(result)
-                        );
                     } else {
                         let _ = writeln!(
                             out,
@@ -1184,21 +1311,26 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if self.executable {
+                        if *elem_ty == MlirType::I64 {
                             self.decls
                                 .insert("declare void @avocet_list_set(ptr, i64, i64)".into());
                             let _ = writeln!(
                                 out,
                                 "  call void @avocet_list_set(ptr {m}, i64 {iv}, i64 {v})"
                             );
-                            continue;
+                        } else {
+                            self.decls.insert(
+                                "declare void @avocet_list_set_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let size = llvm_size_for_ty(elem_ty).max(1);
+                            let slot = self.fresh("list_store");
+                            let _ = writeln!(out, "  {slot} = alloca {ety}, align {align}");
+                            let _ = writeln!(out, "  store {ety} {v}, ptr {slot}, align {align}");
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_list_set_bytes(ptr {m}, i64 {iv}, ptr {slot}, i64 {size})"
+                            );
                         }
-                        let gep = self.fresh("gep");
-                        let _ = writeln!(
-                            out,
-                            "  {gep} = getelementptr inbounds {ety}, ptr {m}, i64 {iv}"
-                        );
-                        let _ = writeln!(out, "  store {ety} {v}, ptr {gep}, align {align}");
                     } else {
                         let _ = writeln!(out, "  store {ety} {v}, ptr {m}, align {align}");
                     }
@@ -1290,30 +1422,46 @@ impl LlvmIrEmitter {
                     } else {
                         format_llvm_sym(callee)
                     };
-                    let arg_strs: Vec<String> = args
-                        .iter()
-                        .map(|(v, t)| {
-                            format!("{} {}", mlir_ty_to_llvm_ir(t), self.resolve_val(v, remap))
-                        })
-                        .collect();
-                    let expected_ret: Cow<'_, str> = self
+                    let mut arg_strs = Vec::with_capacity(args.len());
+                    for (v, ty) in args {
+                        let value = self.resolve_val(v, remap);
+                        if *ty == MlirType::I128 {
+                            let pair = self.fresh("abi_arg");
+                            emit_abi_pack_i128(out, &pair, &value);
+                            arg_strs.push(format!("{{ i64, i64 }} {pair}"));
+                        } else {
+                            arg_strs.push(format!("{} {value}", mlir_ty_to_llvm_ir(ty)));
+                        }
+                    }
+                    let expected_ret: String = self
                         .fn_sigs
                         .get(callee)
-                        .map(|(_, r)| Cow::Borrowed(r.as_str()))
+                        .map(|(_, r)| r.clone())
                         .unwrap_or_else(|| {
                             result
                                 .as_ref()
-                                .map_or(Cow::Borrowed("void"), |(_, t)| mlir_ty_to_llvm_ir(t))
+                                .map_or_else(|| "void".into(), |(_, t)| llvm_abi_ty(t).into_owned())
                         });
                     match result {
-                        Some((res, _)) if expected_ret != "void" => {
-                            let _ = writeln!(
-                                out,
-                                "  {} = call {expected_ret} {}({})",
-                                format_llvm_val(res),
-                                symbol,
-                                arg_strs.join(", ")
-                            );
+                        Some((res, ty)) if expected_ret != "void" => {
+                            if *ty == MlirType::I128 {
+                                let pair = self.fresh("abi_ret");
+                                let _ = writeln!(
+                                    out,
+                                    "  {pair} = call {expected_ret} {}({})",
+                                    symbol,
+                                    arg_strs.join(", ")
+                                );
+                                emit_abi_unpack_i128(out, &format_llvm_val(res), &pair);
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = call {expected_ret} {}({})",
+                                    format_llvm_val(res),
+                                    symbol,
+                                    arg_strs.join(", ")
+                                );
+                            }
                         }
                         _ => {
                             let _ = writeln!(out, "  call void {symbol}({})", arg_strs.join(", "));
@@ -1520,6 +1668,10 @@ impl LlvmIrEmitter {
                     ..
                 } => {
                     let m = self.resolve_val(memref, remap);
+                    self.decls
+                        .insert("declare ptr @avocet_list_data(ptr)".into());
+                    let data = self.fresh("list_data");
+                    let _ = writeln!(out, "  {data} = call ptr @avocet_list_data(ptr {m})");
                     let vty = mlir_ty_to_llvm_ir(vec_ty);
                     let elem_ty = vec_ty.element_type().unwrap_or(&MlirType::F32);
                     let ety = mlir_ty_to_llvm_ir(elem_ty);
@@ -1529,7 +1681,7 @@ impl LlvmIrEmitter {
                         let gep = self.fresh("vgep");
                         let _ = writeln!(
                             out,
-                            "  {gep} = getelementptr inbounds {ety}, ptr {m}, i64 {iv}"
+                            "  {gep} = getelementptr inbounds {ety}, ptr {data}, i64 {iv}"
                         );
                         let _ = writeln!(
                             out,
@@ -1539,7 +1691,7 @@ impl LlvmIrEmitter {
                     } else {
                         let _ = writeln!(
                             out,
-                            "  {} = load {vty}, ptr {m}, align {align}",
+                            "  {} = load {vty}, ptr {data}, align {align}",
                             format_llvm_val(result)
                         );
                     }
@@ -1553,6 +1705,10 @@ impl LlvmIrEmitter {
                 } => {
                     let v = self.resolve_val(value, remap);
                     let m = self.resolve_val(memref, remap);
+                    self.decls
+                        .insert("declare ptr @avocet_list_data(ptr)".into());
+                    let data = self.fresh("list_data");
+                    let _ = writeln!(out, "  {data} = call ptr @avocet_list_data(ptr {m})");
                     let vty = mlir_ty_to_llvm_ir(vec_ty);
                     let elem_ty = vec_ty.element_type().unwrap_or(&MlirType::F32);
                     let ety = mlir_ty_to_llvm_ir(elem_ty);
@@ -1562,11 +1718,11 @@ impl LlvmIrEmitter {
                         let gep = self.fresh("vgep");
                         let _ = writeln!(
                             out,
-                            "  {gep} = getelementptr inbounds {ety}, ptr {m}, i64 {iv}"
+                            "  {gep} = getelementptr inbounds {ety}, ptr {data}, i64 {iv}"
                         );
                         let _ = writeln!(out, "  store {vty} {v}, ptr {gep}, align {align}");
                     } else {
-                        let _ = writeln!(out, "  store {vty} {v}, ptr {m}, align {align}");
+                        let _ = writeln!(out, "  store {vty} {v}, ptr {data}, align {align}");
                     }
                 }
                 MlirOp::VectorFma {
@@ -1647,6 +1803,81 @@ impl LlvmIrEmitter {
                     operands,
                     attrs,
                 } => match op_name.as_str() {
+                    "avocet.index_get" => {
+                        if let (Some((res, ty)), [(list, _), (index, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let list = self.resolve_val(list, remap);
+                            let index = self.resolve_val(index, remap);
+                            if *ty == MlirType::I64 {
+                                self.decls
+                                    .insert("declare i64 @avocet_list_get(ptr, i64)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = call i64 @avocet_list_get(ptr {list}, i64 {index})",
+                                    format_llvm_val(res)
+                                );
+                                continue;
+                            }
+                            self.decls.insert(
+                                "declare void @avocet_list_get_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let ty_ir = mlir_ty_to_llvm_ir(ty);
+                            let align = llvm_align_for_ty(ty);
+                            let size = generic_int_attr(attrs, "elem_size").max(0) as usize;
+                            let size = if size == 0 {
+                                llvm_size_for_ty(ty)
+                            } else {
+                                size
+                            };
+                            let slot = self.fresh("list_get");
+                            let _ = writeln!(out, "  {slot} = alloca {ty_ir}, align {align}");
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_list_get_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {} = load {ty_ir}, ptr {slot}, align {align}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.index_set" => {
+                        if let [(list, _), (index, _), (value, ty)] = operands.as_slice() {
+                            let list = self.resolve_val(list, remap);
+                            let index = self.resolve_val(index, remap);
+                            let value = self.resolve_val(value, remap);
+                            if *ty == MlirType::I64 {
+                                self.decls
+                                    .insert("declare void @avocet_list_set(ptr, i64, i64)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_list_set(ptr {list}, i64 {index}, i64 {value})"
+                                );
+                                continue;
+                            }
+                            self.decls.insert(
+                                "declare void @avocet_list_set_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let ty_ir = mlir_ty_to_llvm_ir(ty);
+                            let align = llvm_align_for_ty(ty);
+                            let size = generic_int_attr(attrs, "elem_size").max(0) as usize;
+                            let size = if size == 0 {
+                                llvm_size_for_ty(ty)
+                            } else {
+                                size
+                            };
+                            let slot = self.fresh("list_set");
+                            let _ = writeln!(out, "  {slot} = alloca {ty_ir}, align {align}");
+                            let _ =
+                                writeln!(out, "  store {ty_ir} {value}, ptr {slot}, align {align}");
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_list_set_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
+                            );
+                        }
+                    }
                     "avocet.str_concat" => {
                         if let (Some((res, _)), [(left, _), (right, _)]) =
                             (result, operands.as_slice())
@@ -1690,25 +1921,9 @@ impl LlvmIrEmitter {
                             self.emit_string(out, res, value);
                         }
                     }
-                    "avocet.alloc_list" if self.executable => {
+                    "avocet.alloc_list" => {
                         let (res, _) = result.as_ref().expect("verified list allocation");
-                        let value = format_llvm_val(res);
-                        self.decls
-                            .insert("declare ptr @avocet_list_new(i64)".into());
-                        self.decls
-                            .insert("declare void @avocet_list_push(ptr, i64)".into());
-                        let _ = writeln!(
-                            out,
-                            "  {value} = call ptr @avocet_list_new(i64 {})",
-                            operands.len()
-                        );
-                        for (operand, _) in operands {
-                            let elem = self.resolve_val(operand, remap);
-                            let _ = writeln!(
-                                out,
-                                "  call void @avocet_list_push(ptr {value}, i64 {elem})"
-                            );
-                        }
+                        self.emit_list_init(out, res, operands, attrs, remap);
                     }
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {
                         if let (Some((res, _)), [(operand, _)]) = (result, operands.as_slice()) {
@@ -1828,11 +2043,7 @@ impl LlvmIrEmitter {
                     }
                     "avocet.stack_list" => {
                         if let Some((res, _)) = result {
-                            let _ = writeln!(
-                                out,
-                                "  {} = alloca [16 x i64], align 8",
-                                format_llvm_val(res)
-                            );
+                            self.emit_list_init(out, res, operands, attrs, remap);
                         }
                     }
                     "avocet.alloc_struct" => {
@@ -1983,6 +2194,70 @@ impl LlvmIrEmitter {
         ));
     }
 
+    fn emit_list_init(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let requested_size = generic_int_attr(attrs, "elem_size").max(0) as usize;
+        let requested_stride = generic_int_attr(attrs, "stride").max(0) as usize;
+        let elem_size = if requested_size == 0 {
+            operands.first().map_or(8, |(_, ty)| llvm_size_for_ty(ty))
+        } else {
+            requested_size
+        };
+        let stride = if requested_stride == 0 {
+            elem_size.max(8)
+        } else {
+            requested_stride
+        };
+        if elem_size == 8 && stride == 8 && operands.iter().all(|(_, ty)| *ty == MlirType::I64) {
+            self.decls
+                .insert("declare ptr @avocet_list_new(i64)".into());
+            self.decls
+                .insert("declare void @avocet_list_push(ptr, i64)".into());
+            let list = format_llvm_val(result);
+            let _ = writeln!(
+                out,
+                "  {list} = call ptr @avocet_list_new(i64 {})",
+                operands.len()
+            );
+            for (operand, _) in operands {
+                let value = self.resolve_val(operand, remap);
+                let _ = writeln!(
+                    out,
+                    "  call void @avocet_list_push(ptr {list}, i64 {value})"
+                );
+            }
+            return;
+        }
+        self.decls
+            .insert("declare ptr @avocet_list_new_layout(i64, i64)".into());
+        self.decls
+            .insert("declare void @avocet_list_push_bytes(ptr, ptr, i64)".into());
+        let list = format_llvm_val(result);
+        let _ = writeln!(
+            out,
+            "  {list} = call ptr @avocet_list_new_layout(i64 {}, i64 {stride})",
+            operands.len()
+        );
+        for (operand, ty) in operands {
+            let value = self.resolve_val(operand, remap);
+            let ir_ty = mlir_ty_to_llvm_ir(ty);
+            let align = llvm_align_for_ty(ty);
+            let slot = self.fresh("list_value");
+            let _ = writeln!(out, "  {slot} = alloca {ir_ty}, align {align}");
+            let _ = writeln!(out, "  store {ir_ty} {value}, ptr {slot}, align {align}");
+            let _ = writeln!(
+                out,
+                "  call void @avocet_list_push_bytes(ptr {list}, ptr {slot}, i64 {elem_size})"
+            );
+        }
+    }
+
     fn emit_print(
         &mut self,
         out: &mut String,
@@ -2020,7 +2295,7 @@ impl LlvmIrEmitter {
     }
 
     fn emit_terminator(
-        &self,
+        &mut self,
         out: &mut String,
         term: &MlirTerminator,
         remap: &HashMap<String, String>,
@@ -2044,8 +2319,14 @@ impl LlvmIrEmitter {
                 value: Some((v, ty)),
             } => {
                 let rv = self.resolve_val(v, remap);
-                let lty = mlir_ty_to_llvm_ir(ty);
-                let _ = writeln!(out, "  ret {lty} {rv}");
+                if *ty == MlirType::I128 {
+                    let pair = self.fresh("abi_return");
+                    emit_abi_pack_i128(out, &pair, &rv);
+                    let _ = writeln!(out, "  ret {{ i64, i64 }} {pair}");
+                } else {
+                    let lty = mlir_ty_to_llvm_ir(ty);
+                    let _ = writeln!(out, "  ret {lty} {rv}");
+                }
             }
             MlirTerminator::Return { value: None } => {
                 out.push_str("  ret void\n");
