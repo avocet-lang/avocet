@@ -12,6 +12,7 @@ Release 0.1.1 (Weeks 85–93) is in progress. The plan is in [`docs/milestone.md
 - **Generic functions and methods of other modules and packages run (Week 85).** Calls such as `ui.text<Msg>("x")` passed `check` but failed to link in `run` and `build` (`LNK2001 ..._fn_text`) and failed in `test` (`unresolved cross-module call`). The defining module now compiles an instance for each set of type arguments its callers use, including the callers' own records and enums.
 - **Methods with their own type parameters compile (Week 85).** `c.wrap("a")` for `fn wrap<T>(self, x: T) -> [T]` passed `check` but failed code generation (`unresolved method 'Counter.wrap'`).
 - **Methods of generic impls compile for each receiver type (Week 85).** `Holder { value: 2.5 }.get()` for `impl<T> Holder<T>` failed Cranelift verification.
+- **Release builds find LLVM in its default Windows location.** The official installer, also used by `winget install LLVM.LLVM`, does not add LLVM to `PATH`, so `--release` fell back to Cranelift. When `clang` is not on `PATH`, Avocet now also checks `%ProgramFiles%\LLVM\bin\clang.exe`.
 
 ## [0.1.0] - 2026-12-13
 

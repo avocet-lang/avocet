@@ -1,8 +1,8 @@
 # 주차별 변경 이력
 
-이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. 각 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다.
+이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. Week 84(`0.1.0` 배포)까지의 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다. `0.1.0` 이후 주차는 `0.0.<주차>` 식별자를 쓰지 않고, 해당 주차가 속한 배포 버전으로 적는다. Week 85–93은 모두 `0.1.1`이다.
 
-실제 배포 이력과 릴리스별 상세 변경은 저장소 루트의 [CHANGELOG](../CHANGELOG.md)와 [릴리스 검증 보고서](reports/)를 참고한다. 현재 개발 버전은 `0.1.0`이다.
+실제 배포 이력과 릴리스별 상세 변경은 저장소 루트의 [CHANGELOG](../CHANGELOG.md)와 [릴리스 검증 보고서](reports/)를 참고한다. 현재 개발 버전은 `0.1.1`이다.
 
 ## 완료된 주차
 
@@ -672,7 +672,7 @@
 - **대상:** MLIR WASM emitter, WASI 런타임, Wasmtime 회귀
 - **완료 기준·검증:** `cargo test -p avocet-codegen-mlir` 및 `cargo test -p avocet-cli --test wasm_cli_e2e` 통과. Node에서 Core WASM의 ID ABI·리스트 경로를 실행하고, Wasmtime CLI에서 중첩 레코드·옵션 ID·ID 리스트·사용자 함수 왕복 그래프 fixture를 구동해 네이티브 출력과 일치함을 확인
 
-### [0.0.85] — Week 85: check·실행 일치 게이트와 모듈 간 단형화 (`v0.1.1`)
+### [0.1.1] — Week 85: check·실행 일치 게이트와 모듈 간 단형화
 
 - **주요 구현:**
   - 모듈 간 제네릭 인스턴스화(GEN-1). 호출하는 모듈은 다른 모듈의 제네릭 함수·메서드 호출을 `name$<인코딩된 타입 인자>` 인스턴스 이름으로 바꾸고 요청을 기록한다. 드라이버는 모든 모듈의 HIR을 먼저 만든 뒤, 새 요청이 없을 때까지 MIR 하강을 반복한다(최대 16회). 정의 모듈은 요청받은 인스턴스를 단형화해 내보내고, 인스턴스가 쓰는 다른 모듈의 타입 정의를 한정 이름으로 받는다.
@@ -681,9 +681,10 @@
   - `check`를 통과한 UI 픽스처가 Debug·Release 오브젝트로 빌드되는지 검사하는 회귀 스위트와, 다음 주차에 고칠 불일치를 고정하는 목록(`KNOWN_MISMATCHES`)을 추가했다.
   - 제품 버전을 `0.1.1`로 올리고 `v0.1.1` 계획을 [마일스톤](milestone.md#다음-패치-릴리스-v011)에 기록했다.
 - **대상:** `avocet-mir` 단형화·`cross_module`·Perceus, `avocet-cli` 워크스페이스 드라이버, `tests/ui/modules/generics*`, `tests/ui/pass/generic_methods.avo`, `tests/ui/parity`
+- **LLVM 도구 탐색(Windows):** 공식 LLVM 설치 프로그램(`winget install LLVM.LLVM`)은 PATH를 등록하지 않는다. `PATH`와 `AVOCET_LLVM_CLANG`에서 찾지 못하면 `%ProgramFiles%\LLVM\bin\clang.exe`도 확인한다. 이 호스트에 LLVM 23.1.7을 설치하고 `AVOCET_TEST_REQUIRE_LLVM=1`로 전체 테스트 436/436이 통과했다. CPU 벤치마크 4종(`numeric_loop`, `parser_scan`, `sort_bench`, `tree_update`)이 LLVM `-O3`로 빌드되어 기준 체크섬과 일치했다.
 - **완료 기준·검증:** 다른 모듈과 의존 패키지(앱 → 중간 패키지 → 정의 패키지)의 제네릭 함수·메서드를 호출측 레코드·enum으로 인스턴스화한 예제가 `test`(엄격 할당 감사 포함), Debug, Release에서 같은 출력을 낸다. 0.1.0 바이너리는 같은 예제에서 링크에 실패한다. `impl<T>`의 `Holder<f64>.get()`은 0.1.0에서 Cranelift 검증 오류로 실패했으나 이제 실행된다. `tests/ui/pass`에서 `check`를 통과한 픽스처는 모두 Debug·Release 오브젝트로 빌드된다. Windows x86_64에서 `cargo nextest run --workspace` 436/436 통과.
 - **남은 제한:**
-  - 워크스페이스 Release는 기존대로 Cranelift로 폴백하므로 LLVM 경로의 모듈 간 인스턴스는 검증하지 않았다.
+  - 워크스페이스 Release는 기존대로 Cranelift로 폴백하므로 LLVM 경로의 모듈 간 인스턴스는 검증하지 않았다. 단일 모듈이라도 네이티브 LLVM 경로는 `i64`·`u64`·`f32`·`bool`·`str`·`unit`, 타입 인자 없는 레코드, `[i64]`만 받는다. 그래서 `f64`, `[str]`, 제네릭 레코드, `Id<T>`, 문자열 보간 등을 쓰는 프로그램은 Cranelift로 폴백한다. `tests/ui/pass`에서 `main`이 있는 픽스처 중 LLVM으로 빌드되는 것은 1개다.
   - 필드 기본값 식(P5)의 불일치는 Week 86 GEN-2에서 해결한다.
   - 다른 모듈의 트레이트 제약 제네릭 함수는 `check`가 `E4014`로 거부한다(P10). Week 89 GEN-4에서 해결한다.
   - 엄격 할당 감사에서 두 가지 기존 누수를 확인했고, 제네릭과는 무관하다. payload가 있는 enum을 원소로 갖는 리스트(`[Msg.Rename("r")]`)는 원소를 해제하지 않는다. 타입 인자가 있는 레코드(`Holder<i64>`)를 메서드에 넘기는 본문은 Perceus 경로 밖의 트리 방출기로 컴파일된다(`W4019`).

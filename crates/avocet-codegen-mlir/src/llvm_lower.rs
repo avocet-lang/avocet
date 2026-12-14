@@ -2547,6 +2547,19 @@ pub fn find_llvm_o3_compiler() -> Option<String> {
             return Some(bin.to_string());
         }
     }
+    // The official Windows LLVM installer (also used by `winget install LLVM.LLVM`)
+    // does not add itself to PATH by default.
+    if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramW6432"] {
+            if let Some(root) = std::env::var_os(var) {
+                let clang = Path::new(&root).join("LLVM").join("bin").join("clang.exe");
+                let clang = clang.to_string_lossy().into_owned();
+                if available(&clang) {
+                    return Some(clang);
+                }
+            }
+        }
+    }
     None
 }
 
