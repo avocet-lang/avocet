@@ -136,6 +136,10 @@ pub(crate) struct Lowerer<'a> {
     c_include_dirs: Vec<std::path::PathBuf>,
     /// C prototypes referenced by calls, per foreign module (Week 42 codegen imports).
     foreign_used: HashMap<String, std::collections::BTreeMap<String, avocet_ffi::CFnSig>>,
+    /// FFI-6: the records of C structs that cross the FFI boundary by value, by their Avocet
+    /// names (`c:point.h.Point`), and their C layouts per foreign module.
+    c_structs: std::collections::BTreeMap<String, HirStruct>,
+    c_struct_layouts: HashMap<String, std::collections::BTreeMap<String, avocet_ffi::CStruct>>,
     /// `.pyi` stubs for `use py` imports (created on the first Python import).
     py_stubs: Option<avocet_ffi::PyStubSet>,
     /// Declared parameter defaults (`p: T = expr`) keyed by `(function name, parameter span)`;
@@ -179,6 +183,8 @@ impl<'a> Lowerer<'a> {
             foreign_headers: HashMap::new(),
             c_include_dirs: Vec::new(),
             foreign_used: HashMap::new(),
+            c_structs: std::collections::BTreeMap::new(),
+            c_struct_layouts: HashMap::new(),
             py_stubs: None,
             diagnostics: Vec::new(),
             uses_json: false,
@@ -648,6 +654,7 @@ impl<'a> Lowerer<'a> {
 
         self.attach_foreign_functions();
         let (mut imported_structs, imported_enums) = self.imported_types();
+        imported_structs.extend(self.c_structs.values().cloned());
         if self.uses_json {
             imported_structs.push(std_json::error_struct());
         }
@@ -1598,6 +1605,10 @@ impl<'a> Lowerer<'a> {
                         );
                         return Ty::Error;
                     }
+                    // A C struct with a `c_layout` is a record (FFI-6); others stay opaque.
+                    if let Ok(ty) = self.c_struct_ty(&mod_path, sym_name) {
+                        return ty;
+                    }
                     return Ty::Named {
                         name: format!("{mod_path}.{sym_name}"),
                         args,
@@ -1726,6 +1737,19 @@ impl<'a> Lowerer<'a> {
         if let Some(&sid) = self.struct_map.get(canonical_type_name) {
             let smeta = &self.structs[sid.0];
             return Some((smeta.generic_params.clone(), smeta.fields.clone()));
+        }
+        if let Some(def) = self.c_structs.get(canonical_type_name) {
+            let fields = def
+                .fields
+                .iter()
+                .map(|f| StructFieldMeta {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    has_default: false,
+                    span: f.span,
+                })
+                .collect();
+            return Some((Vec::new(), fields));
         }
         if let Some(reg) = self.registry
             && let Some((mod_path, sym_name)) = canonical_type_name.rsplit_once('.')
@@ -3459,7 +3483,38 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 if let Some((mod_path, _)) =
                     self.lowerer.import_aliases.get(&first_seg.name).cloned()
                 {
-                    if let Some(export) = self.lowerer.registry.and_then(|r| r.get(&mod_path)) {
+                    // `c.Point { x: 1, y: 2 }`: a C struct passed by value (FFI-6).
+                    if mod_path.starts_with(avocet_ffi::C_MODULE_PREFIX) {
+                        let ty = match self.lowerer.c_struct_ty(&mod_path, &second_seg.name) {
+                            Ok(ty) => ty,
+                            Err(reason) => {
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4002,
+                                    format!("Cannot construct C type '{}': {reason}.", second_seg.name),
+                                    second_seg.span,
+                                    "only C structs with a c_layout of scalars, pointers and nested c_layout structs can be built",
+                                );
+                                for f in fields {
+                                    let _ = self.check_expr(&f.value, None);
+                                }
+                                return HirExpr {
+                                    kind: HirExprKind::Error,
+                                    ty: Ty::Error,
+                                    span,
+                                };
+                            }
+                        };
+                        let Ty::Named { name, .. } = &ty else {
+                            unreachable!("C structs are named types")
+                        };
+                        let (_, fmetas) = self
+                            .lowerer
+                            .lookup_struct_info(name)
+                            .expect("c_struct_ty registers the struct");
+                        (None, None, name.clone(), Vec::new(), fmetas)
+                    } else if let Some(export) =
+                        self.lowerer.registry.and_then(|r| r.get(&mod_path))
+                    {
                         self.lowerer.record_definition(
                             first_seg.span,
                             Some(&mod_path),

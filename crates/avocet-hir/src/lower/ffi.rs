@@ -16,7 +16,10 @@ use avocet_ffi::{
 use avocet_parser as ast;
 
 use super::{BodyChecker, Lowerer};
-use crate::hir::{HirBlock, HirCallee, HirExpr, HirExprKind, HirForeignImport, HirUse};
+use crate::hir::{
+    HirBlock, HirCallee, HirExpr, HirExprKind, HirForeignImport, HirStruct, HirStructField, HirUse,
+    StructId,
+};
 use crate::ty::Ty;
 
 /// Builds a built-in `ffi.*` named type.
@@ -192,19 +195,107 @@ impl Lowerer<'_> {
                     .then(|| avocet_ffi::default_link_library(&foreign.source))
                     .flatten(),
                 functions: Vec::new(),
+                structs: Vec::new(),
             }),
         });
     }
 
     /// Copies the C prototypes referenced by calls into their `use c` imports so code
-    /// generators declare exactly the symbols the program uses.
+    /// generators declare exactly the symbols the program uses, with the layouts of the C
+    /// structs that cross the boundary by value.
     pub(super) fn attach_foreign_functions(&mut self) {
         for import in &mut self.imports {
-            if let Some(foreign) = &mut import.foreign
-                && let Some(used) = self.foreign_used.get(&foreign.module)
-            {
+            let Some(foreign) = &mut import.foreign else {
+                continue;
+            };
+            if let Some(used) = self.foreign_used.get(&foreign.module) {
                 foreign.functions = used.values().cloned().collect();
             }
+            if let Some(layouts) = self.c_struct_layouts.get(&foreign.module) {
+                foreign.structs = layouts.values().cloned().collect();
+            }
+        }
+    }
+
+    /// FFI-6: the record type of the C struct `name` (tag or typedef) of `module` whose values
+    /// cross the FFI boundary by value, named by its tag (`c:point.h.Point`). The first use
+    /// registers its definition; fields keep the C member order, and pointer members read as
+    /// `ffi.Ptr<T>?`. `Err` says why the struct cannot be passed by value.
+    pub(super) fn c_struct_ty(&mut self, module: &str, name: &str) -> Result<Ty, String> {
+        let header = self
+            .foreign_headers
+            .get(module)
+            .ok_or_else(|| format!("the header of '{module}' was not found"))?;
+        let layout = header.by_value_struct(name)?.clone();
+        let qualified = format!("{module}.{}", layout.name);
+        if !self.c_structs.contains_key(&qualified) {
+            let mut canonical = layout.clone();
+            let mut fields = Vec::with_capacity(layout.fields.len());
+            for (field, c_field) in layout.fields.iter().zip(&mut canonical.fields) {
+                let ty = match &field.ty {
+                    CType::Named(inner) => {
+                        let ty = self.c_struct_ty(module, inner)?;
+                        if let Ty::Named { name, .. } = &ty {
+                            let tag = name.rsplit_once('.').map_or(name.as_str(), |(_, t)| t);
+                            c_field.ty = CType::Named(tag.to_string());
+                        }
+                        ty
+                    }
+                    other => project_c_type(module, other, true),
+                };
+                fields.push(HirStructField {
+                    is_pub: true,
+                    name: field.name.clone(),
+                    ty,
+                    default: None,
+                    span: ByteSpan::default(),
+                });
+            }
+            self.c_structs.insert(
+                qualified.clone(),
+                HirStruct {
+                    id: StructId(0),
+                    is_pub: true,
+                    name: qualified.clone(),
+                    generic_params: Vec::new(),
+                    fields,
+                    invariants: Vec::new(),
+                    span: ByteSpan::default(),
+                },
+            );
+            self.c_struct_layouts
+                .entry(module.to_string())
+                .or_default()
+                .insert(canonical.name.clone(), canonical);
+        }
+        Ok(Ty::Named {
+            name: qualified,
+            args: Vec::new(),
+        })
+    }
+
+    /// The Avocet type of a C parameter or result passed by value: a `c_layout` struct is its
+    /// record (FFI-6), any other type as [`project_c_type`]. A C struct or union that cannot
+    /// cross by value gives `Err` with the reason.
+    fn c_value_ty(&mut self, module: &str, ct: &CType, is_return: bool) -> Result<Ty, String> {
+        match ct {
+            CType::Named(name) => self.c_struct_ty(module, name),
+            CType::Unknown(kind) if kind.starts_with("union ") => {
+                Err(format!("C '{kind}' is a union"))
+            }
+            other => Ok(project_c_type(module, other, is_return)),
+        }
+    }
+
+    /// `ct` with every by-value struct named by its tag, as [`Self::c_struct_ty`] registered it.
+    fn canonical_c_type(&self, module: &str, ct: &CType) -> CType {
+        match ct {
+            CType::Named(name) => self
+                .foreign_headers
+                .get(module)
+                .and_then(|h| h.struct_layout(name))
+                .map_or_else(|| ct.clone(), |s| CType::Named(s.name.clone())),
+            other => other.clone(),
         }
     }
 
@@ -429,13 +520,19 @@ impl BodyChecker<'_, '_> {
         let header_known = header.is_some();
 
         let mut lowered = Vec::with_capacity(args.len());
+        let mut param_muts = Vec::with_capacity(args.len());
         let ret = match sig {
             Some(sig) => {
+                let mut used = sig.clone();
+                for p in &mut used.params {
+                    p.ty = self.lowerer.canonical_c_type(module, &p.ty);
+                }
+                used.ret = self.lowerer.canonical_c_type(module, &used.ret);
                 self.lowerer
                     .foreign_used
                     .entry(module.to_string())
                     .or_default()
-                    .insert(sig.name.clone(), sig.clone());
+                    .insert(sig.name.clone(), used);
                 if sig.is_i64_callback_bridge() && args.len() == 2 {
                     let callback_type = Ty::Fn {
                         params: vec![Ty::I64],
@@ -473,11 +570,49 @@ impl BodyChecker<'_, '_> {
                     }
                     for (i, arg) in args.iter().enumerate() {
                         let param = sig.params.get(i);
-                        let expected = param.map(|p| project_c_type(module, &p.ty, false));
-                        let hint = expected.as_ref().filter(|t| !t.is_error());
+                        let expected = param.map(|p| {
+                            self.lowerer
+                                .c_value_ty(module, &p.ty, false)
+                                .unwrap_or_else(|reason| {
+                                    self.lowerer.emit_error(
+                                        ErrorCode::E4001,
+                                        format!(
+                                            "Argument {} to C function '{}' cannot be passed by value: {reason}.",
+                                            i + 1,
+                                            field.name
+                                        ),
+                                        arg.span,
+                                        "by-value C structs need a c_layout of scalars, pointers and nested c_layout structs",
+                                    );
+                                    Ty::Error
+                                })
+                        });
+                        // A list literal for a list parameter takes the C element type.
+                        let list_hint = param
+                            .and_then(|p| p.ty.list_param())
+                            .filter(|_| matches!(arg.kind, ast::ExprKind::ListLit(_)))
+                            .map(|(elem, _)| {
+                                Ty::List(Box::new(project_c_type(module, elem, false)))
+                            });
+                        let hint = list_hint
+                            .as_ref()
+                            .or(expected.as_ref())
+                            .filter(|t| !t.is_error());
                         let checked = self.check_expr(arg, hint);
+                        let mut is_mut = false;
                         if let (Some(p), Some(exp)) = (param, &expected) {
-                            if p.ty.is_pointer() {
+                            if p.ty.is_pointer()
+                                && let Ty::List(elem) = &checked.ty
+                            {
+                                is_mut = self.check_c_list_arg(
+                                    module,
+                                    &p.ty,
+                                    elem,
+                                    checked.span,
+                                    i,
+                                    &field.name,
+                                );
+                            } else if p.ty.is_pointer() {
                                 if !is_c_pointer_compatible(&checked.ty) {
                                     let label = if checked.ty == Ty::Str {
                                         "Avocet 'str' is not NUL-terminated; pass 's.as_c_str()'"
@@ -507,10 +642,24 @@ impl BodyChecker<'_, '_> {
                                 );
                             }
                         }
+                        param_muts.push(is_mut);
                         lowered.push(checked);
                     }
                 }
-                project_c_type(module, &sig.ret, true)
+                self.lowerer
+                    .c_value_ty(module, &sig.ret, true)
+                    .unwrap_or_else(|reason| {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4001,
+                            format!(
+                                "C function '{}' returns a value that cannot be passed by value: {reason}.",
+                                field.name
+                            ),
+                            span,
+                            "by-value C structs need a c_layout of scalars, pointers and nested c_layout structs",
+                        );
+                        Ty::Error
+                    })
             }
             None => {
                 if header_known {
@@ -539,13 +688,74 @@ impl BodyChecker<'_, '_> {
                 callee: HirCallee::ImportedFunction {
                     module: module.to_string(),
                     name: field.name.clone(),
-                    param_muts: vec![false; lowered.len()],
+                    param_muts: {
+                        param_muts.resize(lowered.len(), false);
+                        param_muts
+                    },
                 },
                 args: lowered,
             },
             ty: ret,
             span,
         }
+    }
+
+    /// FFI-5: checks a list passed to the C pointer parameter `cty` and returns whether C may
+    /// write through it, making the argument a `mut` argument. A pointer to a C scalar takes a
+    /// list of exactly that element type; `void *` takes a list of any C scalar and plain
+    /// `char *` a list of bytes. Any other pointer takes no list (`E4001`).
+    fn check_c_list_arg(
+        &mut self,
+        module: &str,
+        cty: &CType,
+        elem: &Ty,
+        span: ByteSpan,
+        index: usize,
+        fn_name: &str,
+    ) -> bool {
+        if elem.is_error() {
+            return false;
+        }
+        let c_scalar = |t: &Ty| t.is_int() || matches!(t, Ty::Bool | Ty::F32 | Ty::F64);
+        let CType::Ptr { pointee, is_const } = cty else {
+            return false;
+        };
+        let (accepted, wanted) = match (cty.list_param(), pointee.as_ref()) {
+            (Some((c_elem, _)), _) => {
+                let want = project_c_type(module, c_elem, false);
+                (*elem == want, format!("[{want}]"))
+            }
+            (None, CType::Void) => (c_scalar(elem), "a list of C scalars".to_string()),
+            (None, CType::Char { signed: None }) => {
+                (matches!(elem, Ty::I8 | Ty::U8), "[i8] or [u8]".to_string())
+            }
+            (None, _) => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "Argument {} to C function '{fn_name}' cannot be a list: '{}' does not point to C scalars.",
+                        index + 1,
+                        cty.to_c_string()
+                    ),
+                    span,
+                    "only pointers to C scalar elements take an Avocet list",
+                );
+                return false;
+            }
+        };
+        if !accepted {
+            self.lowerer.emit_error(
+                ErrorCode::E4001,
+                format!(
+                    "Argument {} to C function '{fn_name}' ('{}') takes {wanted}, found '[{elem}]'.",
+                    index + 1,
+                    cty.to_c_string()
+                ),
+                span,
+                format!("list elements must match the C element type exactly: {wanted}"),
+            );
+        }
+        !is_const
     }
 
     /// Built-in FFI methods: `str.as_c_str()`, `ffi.View<T>.to_owned()` / `.len()`,

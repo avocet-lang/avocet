@@ -18,11 +18,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use avocet_ffi::{CFnSig, CType, FFI_BUILTIN_MODULE, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW};
+
+use super::jit_c_abi::{ArgPlan, CAbi, CPart, CRecord, CallPlan, RetPlan, StructPass, plan_call};
 use avocet_hir::{HirPattern, Ty};
 use avocet_mir::{MirCallArg, MirCallee, MirExpr, MirExprKind, MirProgram};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    AbiParam, ArgumentExtension, FuncRef, InstBuilder, MemFlags, Signature, Type, Value, types,
+    ArgumentExtension, FuncRef, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type, Value,
+    types,
 };
 use cranelift_jit::JITBuilder;
 use cranelift_module::{FuncId, Linkage, Module};
@@ -69,8 +72,17 @@ impl FfiLinkOptions {
     }
 }
 
-/// `(module, fn_name) -> (FuncId, C prototype)` for every foreign function the program calls.
-pub(crate) type ForeignFnTable = HashMap<(String, String), (FuncId, CFnSig)>;
+/// A C function the program calls: its import, prototype, and how its arguments and result
+/// cross the C ABI.
+#[derive(Clone, Debug)]
+pub(crate) struct ForeignFn {
+    pub(crate) id: FuncId,
+    pub(crate) sig: CFnSig,
+    pub(crate) plan: CallPlan,
+}
+
+/// `(module, fn_name) -> ForeignFn` for every foreign function the program calls.
+pub(crate) type ForeignFnTable = HashMap<(String, String), ForeignFn>;
 
 /// Returns `true` when `mir` calls any C function.
 pub(crate) fn has_foreign_calls(mir: &MirProgram) -> bool {
@@ -108,32 +120,28 @@ fn clif_c_type(ct: &CType, ptr_ty: Type) -> Result<Option<(Type, ArgumentExtensi
     }))
 }
 
-fn c_abi_param(ty: Type, ext: ArgumentExtension) -> AbiParam {
-    let mut p = AbiParam::new(ty);
-    p.extension = ext;
-    p
-}
-
-fn c_signature<M: Module>(module: &M, sig: &CFnSig, ptr_ty: Type) -> Result<Signature, String> {
+/// Plans the calls of `sig`, a function of the `use c` import `foreign`, for the target of
+/// `module` (FFI-6 by-value structs included).
+fn c_call_plan<M: Module>(
+    module: &M,
+    foreign: &avocet_hir::HirForeignImport,
+    sig: &CFnSig,
+    ptr_ty: Type,
+) -> Result<CallPlan, String> {
     if sig.variadic {
         return Err(format!(
             "variadic C function '{}' is not supported by the Cranelift backend yet",
             sig.name
         ));
     }
-    let mut out = module.make_signature();
-    for p in &sig.params {
-        let (ty, ext) = clif_c_type(&p.ty, ptr_ty)
-            .map_err(|e| format!("C function '{}': {e}", sig.name))?
-            .ok_or_else(|| format!("C function '{}' has a 'void' parameter", sig.name))?;
-        out.params.push(c_abi_param(ty, ext));
-    }
-    if let Some((ty, ext)) =
-        clif_c_type(&sig.ret, ptr_ty).map_err(|e| format!("C function '{}': {e}", sig.name))?
-    {
-        out.returns.push(c_abi_param(ty, ext));
-    }
-    Ok(out)
+    plan_call(
+        CAbi::of(module.isa()),
+        &foreign.module,
+        sig,
+        &foreign.structs,
+        |ct| clif_c_type(ct, ptr_ty),
+    )
+    .map_err(|e| format!("C function '{}': {e}", sig.name))
 }
 
 /// Declares every called C prototype as an imported symbol with the C ABI.
@@ -148,13 +156,18 @@ pub(crate) fn declare_foreign_fns<M: Module>(
             continue;
         };
         for sig in &foreign.functions {
-            let csig = c_signature(module, sig, ptr_ty)?;
+            let plan = c_call_plan(module, foreign, sig, ptr_ty)?;
+            let csig = plan.signature(module.make_signature(), ptr_ty);
             let id = module
                 .declare_function(&sig.name, Linkage::Import, &csig)
                 .map_err(|e| format!("failed to import C function '{}': {e}", sig.name))?;
             table.insert(
                 (foreign.module.clone(), sig.name.clone()),
-                (id, sig.clone()),
+                ForeignFn {
+                    id,
+                    sig: sig.clone(),
+                    plan,
+                },
             );
         }
     }
@@ -405,29 +418,178 @@ impl FnTranslator<'_, '_, '_> {
         }
     }
 
-    /// Calls a C function with the platform C ABI, pinning `.as_c_str()` source strings for
-    /// the duration of the call.
+    /// The element buffer C receives for `list`. An empty list may have no buffer; C then gets
+    /// a non-null pointer it must not dereference (the list object itself), never `NULL`.
+    fn c_list_data(&mut self, list: Value) -> Value {
+        let ptr_ty = self.ptr_ty;
+        let data = self.builder.ins().load(ptr_ty, MemFlags::new(), list, 16);
+        let missing = self.builder.ins().icmp_imm(IntCC::Equal, data, 0);
+        self.builder.ins().select(missing, list, data)
+    }
+
+    /// A stack buffer for the C copy of `record`, 16-byte aligned.
+    fn c_struct_buffer(&mut self, record: &CRecord) -> Value {
+        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            record.buffer_size(),
+            4,
+        ));
+        let ptr_ty = self.ptr_ty;
+        self.builder.ins().stack_addr(ptr_ty, slot, 0)
+    }
+
+    /// The Avocet type of `record` and the types of its fields.
+    fn c_record_def(&self, record: &CRecord) -> Result<(Ty, Vec<Ty>), String> {
+        let ty = Ty::Named {
+            name: record.name.clone(),
+            args: Vec::new(),
+        };
+        let def = self
+            .meta
+            .struct_def(&ty)
+            .ok_or_else(|| format!("no record for C struct '{}'", record.name))?;
+        let fields = def.fields.iter().map(|f| f.ty.clone()).collect();
+        Ok((ty, fields))
+    }
+
+    /// Writes the fields of the Avocet record `value` into `buffer` in the C layout of `record`.
+    fn store_c_struct(
+        &mut self,
+        record: &CRecord,
+        value: Value,
+        buffer: Value,
+    ) -> Result<(), String> {
+        let (ty, fields) = self.c_record_def(record)?;
+        let layouts = avocet_hir::ValueLayouts::new(self.meta.structs);
+        for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
+            let offset = layouts.field_offset(&ty, index)? as i32;
+            let c_offset = *c_offset as i32;
+            match part {
+                CPart::Scalar(_) => {
+                    let v = super::load_layout_value(&mut self.builder, value, offset, field);
+                    super::store_layout_value(&mut self.builder, v, buffer, c_offset, field);
+                }
+                CPart::Nested(inner) => {
+                    let ptr_ty = self.ptr_ty;
+                    let child = self
+                        .builder
+                        .ins()
+                        .load(ptr_ty, MemFlags::new(), value, offset);
+                    let at = self.builder.ins().iadd_imm(buffer, i64::from(c_offset));
+                    self.store_c_struct(inner, child, at)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A new Avocet record holding the C struct `record` read from `buffer`.
+    fn load_c_struct(&mut self, record: &CRecord, buffer: Value) -> Result<Value, String> {
+        let (ty, fields) = self.c_record_def(record)?;
+        let layouts = avocet_hir::ValueLayouts::new(self.meta.structs);
+        let size = layouts.record_layout(&ty)?.size as i64;
+        let size = self.builder.ins().iconst(types::I64, size);
+        let align = self.builder.ins().iconst(types::I64, 8);
+        let call = self.builder.ins().call(self.rt.alloc, &[size, align]);
+        let value = self.builder.inst_results(call)[0];
+        for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
+            let offset = layouts.field_offset(&ty, index)? as i32;
+            let c_offset = *c_offset as i32;
+            let v = match part {
+                CPart::Scalar(_) => {
+                    super::load_layout_value(&mut self.builder, buffer, c_offset, field)
+                }
+                CPart::Nested(inner) => {
+                    let at = self.builder.ins().iadd_imm(buffer, i64::from(c_offset));
+                    self.load_c_struct(inner, at)?
+                }
+            };
+            super::store_layout_value(&mut self.builder, v, value, offset, field);
+        }
+        Ok(value)
+    }
+
+    /// Calls a C function with the platform C ABI, pinning `.as_c_str()` source strings and
+    /// list arguments for the duration of the call. By-value structs are copied into C layout
+    /// buffers and passed as [`CallPlan`] says (FFI-6).
     pub(super) fn translate_foreign_call(
         &mut self,
         func_ref: FuncRef,
-        sig: &CFnSig,
+        foreign: &ForeignFn,
         args: &[MirCallArg],
     ) -> Result<Value, String> {
-        let ptr_ty = self.ptr_ty;
+        let sig = &foreign.sig;
         let mut pinned: Vec<Value> = Vec::new();
-        let mut vals = Vec::with_capacity(args.len());
+        let mut vals = Vec::with_capacity(args.len() + 1);
+        let sret = match &foreign.plan.ret {
+            RetPlan::Sret(record) => {
+                let buffer = self.c_struct_buffer(record);
+                vals.push(buffer);
+                Some(buffer)
+            }
+            _ => None,
+        };
         for (i, arg) in args.iter().enumerate() {
-            let cty = sig
+            let plan = foreign
+                .plan
                 .params
                 .get(i)
-                .map(|p| &p.ty)
                 .ok_or_else(|| format!("too many arguments to C function '{}'", sig.name))?;
-            if matches!(arg.expr.ty, Ty::List(_) | Ty::Map { .. }) {
+            if let ArgPlan::Struct(record, pass) = plan {
+                let value = self.translate_expr(&arg.expr)?;
+                if self.terminated {
+                    return Ok(Value::from_u32(0));
+                }
+                let buffer = self.c_struct_buffer(record);
+                self.store_c_struct(record, value, buffer)?;
+                match pass {
+                    StructPass::Regs {
+                        pad,
+                        pad_ty,
+                        chunks,
+                    } => {
+                        for _ in 0..*pad {
+                            let unused = if pad_ty.is_float() {
+                                self.builder.ins().f64const(0.0)
+                            } else {
+                                self.builder.ins().iconst(types::I64, 0)
+                            };
+                            vals.push(unused);
+                        }
+                        for (ty, offset) in chunks {
+                            let v = self
+                                .builder
+                                .ins()
+                                .load(*ty, MemFlags::new(), buffer, *offset);
+                            vals.push(v);
+                        }
+                    }
+                    StructPass::Indirect | StructPass::Stack => vals.push(buffer),
+                }
+                continue;
+            }
+            if matches!(arg.expr.ty, Ty::Map { .. }) {
                 return Err(format!(
-                    "argument {} to C function '{}': passing Avocet collections to C is not supported by the Cranelift backend yet",
+                    "argument {} to C function '{}': maps cannot be passed to C",
                     i + 1,
                     sig.name
                 ));
+            }
+            // FFI-5: a list passes its element buffer without copying, pinned for the call. A
+            // `mut` list is made unique first, so C writes reach only the binding it names.
+            if matches!(arg.expr.ty, Ty::List(_)) {
+                let list = if arg.pass_by_mut {
+                    self.unique_path(&arg.expr)?
+                } else {
+                    self.translate_expr(&arg.expr)?
+                };
+                if self.terminated {
+                    return Ok(Value::from_u32(0));
+                }
+                self.builder.ins().call(self.rt.pin_enter, &[list]);
+                pinned.push(list);
+                vals.push(self.c_list_data(list));
+                continue;
             }
             let v = match &arg.expr.kind {
                 MirExprKind::Call {
@@ -449,8 +611,9 @@ impl FnTranslator<'_, '_, '_> {
             if self.terminated {
                 return Ok(Value::from_u32(0));
             }
-            let (target, ext) = clif_c_type(cty, ptr_ty)?
-                .ok_or_else(|| format!("C function '{}' has a 'void' parameter", sig.name))?;
+            let ArgPlan::Scalar(target, ext) = *plan else {
+                unreachable!("struct arguments are handled above")
+            };
             let signed = matches!(ext, ArgumentExtension::Sext);
             let v = if target.is_int() {
                 self.fit_int(v, target, signed)
@@ -467,6 +630,22 @@ impl FnTranslator<'_, '_, '_> {
             self.builder.ins().call(self.rt.pin_exit, &[s]);
         }
 
+        match &foreign.plan.ret {
+            RetPlan::Sret(record) => {
+                let buffer = sret.expect("the result buffer is the first argument");
+                return self.load_c_struct(record, buffer);
+            }
+            RetPlan::Regs(record, chunks) => {
+                let buffer = self.c_struct_buffer(record);
+                for (value, (_, offset)) in results.iter().zip(chunks) {
+                    self.builder
+                        .ins()
+                        .store(MemFlags::new(), *value, buffer, *offset);
+                }
+                return self.load_c_struct(record, buffer);
+            }
+            RetPlan::Void | RetPlan::Scalar(..) => {}
+        }
         let Some(&raw) = results.first() else {
             return Ok(self.builder.ins().iconst(types::I64, 0));
         };
@@ -497,7 +676,7 @@ impl FnTranslator<'_, '_, '_> {
         if !module.starts_with(avocet_ffi::C_MODULE_PREFIX) {
             return Ok(None);
         }
-        let Some((func_ref, sig)) = self
+        let Some((func_ref, foreign)) = self
             .foreign_fn_refs
             .get(&(module.to_string(), name.to_string()))
             .cloned()
@@ -506,6 +685,7 @@ impl FnTranslator<'_, '_, '_> {
                 "C function '{name}' from '{module}' has no resolved prototype; check the header is on the include path"
             ));
         };
-        self.translate_foreign_call(func_ref, &sig, args).map(Some)
+        self.translate_foreign_call(func_ref, &foreign, args)
+            .map(Some)
     }
 }

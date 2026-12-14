@@ -59,6 +59,24 @@ impl CType {
         matches!(self, Self::Ptr { .. })
     }
 
+    /// FFI-5: the C scalar element of a pointer parameter that takes an Avocet list without
+    /// copying, and whether C may write through it (`T *` projects as `mut [T]`, `const T *` as
+    /// `[T]`). Plain `char *` stays a C string pointer and `void *` an untyped pointer.
+    pub fn list_param(&self) -> Option<(&CType, bool)> {
+        let Self::Ptr { pointee, is_const } = self else {
+            return None;
+        };
+        matches!(
+            pointee.as_ref(),
+            Self::Bool
+                | Self::Char { signed: Some(_) }
+                | Self::Int { .. }
+                | Self::Float
+                | Self::Double
+        )
+        .then_some((pointee.as_ref(), !is_const))
+    }
+
     /// Returns `true` for pointer-sized values passed in an integer register: data pointers
     /// and function pointers (`Unknown("fn_ptr")`).
     pub fn is_pointer_like(&self) -> bool {
@@ -281,6 +299,10 @@ pub struct CHeader {
     /// Object-like integer `#define` constants and enumerators.
     #[serde(default)]
     pub constants: BTreeMap<String, i64>,
+    /// Structs without a `c_layout`, by tag, with the member that prevents one (`a bitfield`,
+    /// `a union member`).
+    #[serde(default)]
+    pub unsupported_structs: BTreeMap<String, String>,
     /// Data model the layouts and `long` widths were computed for.
     #[serde(default)]
     pub target: CTarget,
@@ -304,6 +326,53 @@ impl CHeader {
             Some(CType::Named(tag)) if tag != name => self.structs.get(tag),
             _ => None,
         }
+    }
+
+    /// FFI-6: the `c_layout` struct `name` (tag or typedef) when its values can cross the FFI
+    /// boundary by value: every member, also of nested structs, is a C scalar, a data pointer
+    /// or a nested `c_layout` struct. `Err` names what prevents it.
+    pub fn by_value_struct(&self, name: &str) -> Result<&CStruct, String> {
+        self.by_value_struct_depth(name, 0)
+    }
+
+    fn by_value_struct_depth(&self, name: &str, depth: usize) -> Result<&CStruct, String> {
+        let Some(layout) = self.struct_layout(name) else {
+            let tag = match self.typedefs.get(name) {
+                Some(CType::Named(tag)) => tag.as_str(),
+                _ => name,
+            };
+            return Err(match self.unsupported_structs.get(tag) {
+                Some(reason) => format!("C struct '{name}' has {reason}"),
+                None => {
+                    format!("C type '{name}' is opaque: the header does not define its members")
+                }
+            });
+        };
+        if depth > 16 {
+            return Err(format!("C struct '{name}' nests too deeply"));
+        }
+        for field in &layout.fields {
+            match &field.ty {
+                CType::Array { .. } => {
+                    return Err(format!(
+                        "C struct '{name}' has the fixed-length array field '{}'",
+                        field.name
+                    ));
+                }
+                CType::Unknown(_) => {
+                    return Err(format!(
+                        "C struct '{name}' has the function pointer field '{}'",
+                        field.name
+                    ));
+                }
+                CType::Named(inner) => {
+                    self.by_value_struct_depth(inner, depth + 1)?;
+                }
+                CType::Void => return Err(format!("C struct '{name}' has a 'void' field")),
+                _ => {}
+            }
+        }
+        Ok(layout)
     }
 
     /// `(size, align)` of `ty` under this header's target data model, or `None` for
@@ -787,13 +856,22 @@ fn process_aggregate_body(prefix: &[Tok], body: &[Tok], header: &mut CHeader) ->
             let fields = parse_struct_fields(body, header);
             let marker = match &tag {
                 Some(t) => t.clone(),
-                None => format!("{ANON_BODY_PREFIX}{}", header.structs.len()),
+                None => format!(
+                    "{ANON_BODY_PREFIX}{}",
+                    header.structs.len() + header.unsupported_structs.len()
+                ),
             };
             header.types.insert(marker.clone());
-            if let Some(fields) = fields
-                && let Some(layout) = compute_layout(&marker, fields, header)
-            {
-                header.structs.insert(marker.clone(), layout);
+            match fields.and_then(|fields| {
+                compute_layout(&marker, fields, header)
+                    .ok_or_else(|| "a member of unknown size".to_string())
+            }) {
+                Ok(layout) => {
+                    header.structs.insert(marker.clone(), layout);
+                }
+                Err(reason) => {
+                    header.unsupported_structs.insert(marker.clone(), reason);
+                }
             }
             marker
         }
@@ -807,24 +885,42 @@ fn process_aggregate_body(prefix: &[Tok], body: &[Tok], header: &mut CHeader) ->
     }
 }
 
-/// Parses `type a; type *b, c[4];` member declarations. Returns `None` when the struct uses
-/// bitfields, nested aggregates or members the scanner cannot classify (layout unknown).
-fn parse_struct_fields(body: &[Tok], header: &CHeader) -> Option<Vec<(String, CType)>> {
+/// Parses `type a; type *b, c[4];` member declarations. Returns what prevents a layout when
+/// the struct uses bitfields, unions, nested aggregates or members the scanner cannot
+/// classify.
+fn parse_struct_fields(body: &[Tok], header: &CHeader) -> Result<Vec<(String, CType)>, String> {
     let mut fields = Vec::new();
     let mut member: Vec<Tok> = Vec::new();
+    let is_union = |toks: &[Tok]| {
+        toks.iter()
+            .any(|t| matches!(t, Tok::Ident(s) if s == "union"))
+    };
     for t in body {
         match t {
-            Tok::Punct('{') | Tok::Punct('}') | Tok::Punct(':') => return None,
+            Tok::Punct(':') => return Err("a bitfield".to_string()),
+            Tok::Punct('{') | Tok::Punct('}') if is_union(&member) => {
+                return Err("a union member".to_string());
+            }
+            Tok::Punct('{') | Tok::Punct('}') => {
+                return Err("a nested struct definition".to_string());
+            }
             Tok::Punct(';') => {
                 if !member.is_empty() {
-                    parse_member_decl(&strip_attribute_groups(&member), header, &mut fields)?;
+                    let decl = strip_attribute_groups(&member);
+                    if parse_member_decl(&decl, header, &mut fields).is_none() {
+                        return Err(if is_union(&decl) {
+                            "a union member".to_string()
+                        } else {
+                            "a member the header scanner cannot classify".to_string()
+                        });
+                    }
                 }
                 member.clear();
             }
             _ => member.push(t.clone()),
         }
     }
-    Some(fields)
+    Ok(fields)
 }
 
 fn parse_member_decl(decl: &[Tok], header: &CHeader, out: &mut Vec<(String, CType)>) -> Option<()> {
@@ -1037,6 +1133,9 @@ fn process_typedef(rest: &[Tok], header: &mut CHeader) {
             if let Some(mut layout) = header.structs.remove(marker) {
                 layout.name = name.clone();
                 header.structs.insert(name.clone(), layout);
+            }
+            if let Some(reason) = header.unsupported_structs.remove(marker) {
+                header.unsupported_structs.insert(name.clone(), reason);
             }
             continue;
         }

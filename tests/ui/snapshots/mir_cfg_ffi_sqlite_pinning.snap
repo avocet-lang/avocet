@@ -93,7 +93,8 @@ fn compress(data: [u8]) -> i64 {
     _t1 = u64(data.len)
     ffi_pin(out) // for c:avocet_demo_libc.h.compress_into
     ffi_pin(data) // for c:avocet_demo_libc.h.compress_into
-    _t2 = c:avocet_demo_libc.h.compress_into(out, data, _t1)
+    make_unique(out)
+    _t2 = c:avocet_demo_libc.h.compress_into(mut out, data, _t1)
     ffi_unpin(data) // after c:avocet_demo_libc.h.compress_into
     ffi_unpin(out) // after c:avocet_demo_libc.h.compress_into
     drop(out)
@@ -105,14 +106,15 @@ fn compress(data: [u8]) -> i64 {
     return _ret
 }
 
-fn submit_async(buf: [u8]) -> i32 {
+fn submit_async(buf: mut [u8]) -> i32 {
   bb0 (entry):
     _t0 = ffi.pin(buf)
     StorageLive(guard)
     guard = _t0
     _t1 = u64(buf.len)
     ffi_pin(buf) // for c:avocet_demo_libc.h.io_submit_read
-    _t2 = c:avocet_demo_libc.h.io_submit_read(buf, _t1)
+    make_unique(buf)
+    _t2 = c:avocet_demo_libc.h.io_submit_read(mut buf, _t1)
     ffi_unpin(buf) // after c:avocet_demo_libc.h.io_submit_read
     _ret = _t2
     defer_run[scope=0, #0]: guard.release()

@@ -33,6 +33,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variab
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 
+#[path = "jit_c_abi.rs"]
+mod jit_c_abi;
 #[path = "jit_core.rs"]
 mod jit_core;
 #[path = "jit_cow.rs"]
@@ -122,6 +124,13 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
             .filter(|def| jit_project::is_runtime_record(&def.name))
             .map(jit_project::native_runtime_record),
     );
+    // The records of C structs passed by value (FFI-6) are laid out like this module's own.
+    mir.structs.extend(
+        mir.imported_structs
+            .iter()
+            .filter(|def| def.name.starts_with(avocet_ffi::C_MODULE_PREFIX))
+            .cloned(),
+    );
     let literals = const_literals(&mir);
     let structs = mir.structs.clone();
     let params: HashMap<String, Vec<Ty>> = mir
@@ -163,7 +172,7 @@ mod jit_py;
 #[path = "jit_sys.rs"]
 mod jit_sys;
 pub(crate) use jit_ffi::{
-    FfiLinkOptions, ForeignFnTable, declare_foreign_fns, load_foreign_symbols,
+    FfiLinkOptions, ForeignFn, ForeignFnTable, declare_foreign_fns, load_foreign_symbols,
 };
 
 use crate::TestOutcome;
@@ -944,7 +953,7 @@ pub(crate) fn word_to_value(builder: &mut FunctionBuilder<'_>, bits: Value, ty: 
             let low = builder.ins().ireduce(types::I32, bits);
             builder.ins().bitcast(types::F32, MemFlags::new(), low)
         }
-        _ => bits,
+        _ => sign_extend_narrow(builder, bits, ty),
     }
 }
 
@@ -997,11 +1006,68 @@ fn store_layout_value(
     builder.ins().store(MemFlags::new(), value, ptr, offset);
 }
 
-fn list_element_stride(ty: &Ty, structs: &[HirStruct]) -> usize {
+/// Bytes per element of a `[ty]` list buffer. Scalars narrower than a word are packed at their
+/// C size (`[u8]` 1, `[i32]`/`[f32]` 4), so a list can be handed to C without copying (Week 91).
+pub(crate) fn list_element_stride(ty: &Ty, structs: &[HirStruct]) -> usize {
     avocet_hir::ValueLayouts::new(structs)
         .element_stride(ty)
         .unwrap_or(8)
-        .max(8)
+        .max(1)
+}
+
+/// The sign-extended value of a narrow signed integer whose low bits `bits` holds; other
+/// types are returned unchanged. Packed list elements are read zero-extended.
+pub(crate) fn sign_extend_narrow(builder: &mut FunctionBuilder<'_>, bits: Value, ty: &Ty) -> Value {
+    let narrow = match ty {
+        Ty::I8 => types::I8,
+        Ty::I16 => types::I16,
+        Ty::I32 => types::I32,
+        _ => return bits,
+    };
+    if builder.func.dfg.value_type(bits) != types::I64 {
+        return bits;
+    }
+    let low = builder.ins().ireduce(narrow, bits);
+    builder.ins().sextend(types::I64, low)
+}
+
+/// `data + idx * stride` for a power-of-two element stride.
+fn list_elem_addr(
+    builder: &mut FunctionBuilder<'_>,
+    data: Value,
+    idx: Value,
+    stride: usize,
+) -> Value {
+    let offset = if stride.is_power_of_two() {
+        builder
+            .ins()
+            .ishl_imm(idx, i64::from(stride.trailing_zeros()))
+    } else {
+        builder.ins().imul_imm(idx, stride as i64)
+    };
+    builder.ins().iadd(data, offset)
+}
+
+/// Loads a list element word of `stride` bytes, zero-extended to 64 bits.
+fn load_elem_word(builder: &mut FunctionBuilder<'_>, addr: Value, stride: usize) -> Value {
+    let flags = MemFlags::new();
+    match stride {
+        1 => builder.ins().uload8(types::I64, flags, addr, 0),
+        2 => builder.ins().uload16(types::I64, flags, addr, 0),
+        4 => builder.ins().uload32(flags, addr, 0),
+        _ => builder.ins().load(types::I64, flags, addr, 0),
+    }
+}
+
+/// Stores the low `stride` bytes of a list element word.
+fn store_elem_word(builder: &mut FunctionBuilder<'_>, word: Value, addr: Value, stride: usize) {
+    let flags = MemFlags::new();
+    match stride {
+        1 => builder.ins().istore8(flags, word, addr, 0),
+        2 => builder.ins().istore16(flags, word, addr, 0),
+        4 => builder.ins().istore32(flags, word, addr, 0),
+        _ => builder.ins().store(flags, word, addr, 0),
+    };
 }
 
 /// Does `==` on `ty` need a structural comparison rather than comparing the 8-byte value?
@@ -3505,14 +3571,14 @@ fn compile_native_cfg_body<M: Module>(
         let (normalized, _) = jit_ownership::native_call_parts(cfg, meta, callee, args);
         if args.len() == 2
             && let Some((namespace, name)) = avocet_ffi::split_foreign_callee(callee)
-            && let Some((id, signature)) = meta
+            && let Some(foreign) = meta
                 .foreign_fns
                 .get(&(namespace.to_string(), name.to_string()))
-            && signature.is_i64_callback_bridge()
+            && foreign.sig.is_i64_callback_bridge()
         {
             callback_bridges.insert(
                 callee.clone(),
-                module.declare_func_in_func(*id, &mut ctx.func),
+                module.declare_func_in_func(foreign.id, &mut ctx.func),
             );
             continue;
         }
@@ -5961,12 +6027,18 @@ fn compile_native_cfg_body<M: Module>(
                                     } else {
                                         value
                                     };
-                                    builder.ins().store(
-                                        MemFlags::new(),
-                                        value,
-                                        data,
-                                        (i * stride) as i32,
-                                    );
+                                    if stride < 8 {
+                                        let addr =
+                                            builder.ins().iadd_imm(data, (i * stride) as i64);
+                                        store_elem_word(&mut builder, value, addr, stride);
+                                    } else {
+                                        builder.ins().store(
+                                            MemFlags::new(),
+                                            value,
+                                            data,
+                                            (i * stride) as i32,
+                                        );
+                                    }
                                 }
                                 list
                             }
@@ -6751,15 +6823,15 @@ pub(crate) fn compile_tree_fn<M: Module>(
         .iter()
         .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
         .collect();
-    let local_foreign_refs: HashMap<(String, String), (FuncRef, avocet_ffi::CFnSig)> = meta
+    let local_foreign_refs: HashMap<(String, String), (FuncRef, ForeignFn)> = meta
         .foreign_fns
         .iter()
-        .map(|(k, (fid, sig))| {
+        .map(|(k, foreign)| {
             (
                 k.clone(),
                 (
-                    module.declare_func_in_func(*fid, &mut ctx.func),
-                    sig.clone(),
+                    module.declare_func_in_func(foreign.id, &mut ctx.func),
+                    foreign.clone(),
                 ),
             )
         })
@@ -7049,15 +7121,15 @@ fn compile_test_body(
         .iter()
         .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
         .collect();
-    let local_foreign_refs: HashMap<(String, String), (FuncRef, avocet_ffi::CFnSig)> = meta
+    let local_foreign_refs: HashMap<(String, String), (FuncRef, ForeignFn)> = meta
         .foreign_fns
         .iter()
-        .map(|(k, (fid, sig))| {
+        .map(|(k, foreign)| {
             (
                 k.clone(),
                 (
-                    module.declare_func_in_func(*fid, &mut ctx.func),
-                    sig.clone(),
+                    module.declare_func_in_func(foreign.id, &mut ctx.func),
+                    foreign.clone(),
                 ),
             )
         })
@@ -7648,7 +7720,7 @@ struct FnTranslator<'a, 'b, 'c> {
     method_refs: HashMap<(String, String), (FuncRef, Ty, bool)>,
     imported_fn_refs: HashMap<(String, String), FuncRef>,
     /// RFC-0004 `use c` functions: `(module, name) -> (FuncRef, C prototype)` (Week 42).
-    foreign_fn_refs: HashMap<(String, String), (FuncRef, avocet_ffi::CFnSig)>,
+    foreign_fn_refs: HashMap<(String, String), (FuncRef, ForeignFn)>,
     meta: &'c ProgramMeta<'c>,
     rt: LocalRtRefs,
     /// Per-function refs to `avocet_rt::CORE_FNS` (Week 49 `std.core` / `std.collections`).
@@ -7719,8 +7791,12 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let b32 = self.builder.ins().ireduce(types::I32, val);
                 self.builder.ins().bitcast(types::F32, MemFlags::new(), b32)
             }
-            _ => val,
+            _ => sign_extend_narrow(&mut self.builder, val, ty),
         }
+    }
+
+    fn elem_stride(&self, ty: &Ty) -> usize {
+        list_element_stride(ty, self.meta.structs)
     }
 
     fn emit_list_len_inline(&mut self, list_ptr: Value) -> Value {
@@ -7753,7 +7829,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
     /// Inline fast-path for `list.push(val)`: when `len < cap`, writes `data[len] = val`
     /// and increments `list.len` directly without a C-ABI call; calls `avocet_list_push`
     /// only on geometric capacity growth (`O(log N)` calls total).
-    fn emit_list_push_inline(&mut self, list_ptr: Value, boxed_val: Value) {
+    fn emit_list_push_inline(&mut self, list_ptr: Value, boxed_val: Value, stride: usize) {
         let fast_bb = self.builder.create_block();
         let grow_bb = self.builder.create_block();
         self.builder.set_cold_block(grow_bb);
@@ -7775,11 +7851,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .builder
             .ins()
             .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let byte_off = self.builder.ins().ishl_imm(len, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        self.builder
-            .ins()
-            .store(MemFlags::new(), boxed_val, elem_ptr, 0);
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, len, stride);
+        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
         let new_len = self.builder.ins().iadd_imm(len, 1);
         self.builder
             .ins()
@@ -7797,24 +7870,30 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
 
     /// Branchless unchecked element load used ONLY when contract/control-flow BCE has
     /// statically proven `0 <= idx < list.len` (zero merge blocks -> enables Cranelift GVN!).
-    fn emit_list_get_unchecked(&mut self, data_ptr: Value, idx_val: Value) -> Value {
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        self.builder
-            .ins()
-            .load(types::I64, MemFlags::new(), elem_ptr, 0)
+    fn emit_list_get_unchecked(&mut self, data_ptr: Value, idx_val: Value, stride: usize) -> Value {
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        load_elem_word(&mut self.builder, elem_ptr, stride)
     }
 
     /// Branchless unchecked element store used ONLY when `0 <= idx < list.len` is proven.
-    fn emit_list_set_unchecked(&mut self, data_ptr: Value, idx_val: Value, boxed_val: Value) {
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        self.builder
-            .ins()
-            .store(MemFlags::new(), boxed_val, elem_ptr, 0);
+    fn emit_list_set_unchecked(
+        &mut self,
+        data_ptr: Value,
+        idx_val: Value,
+        boxed_val: Value,
+        stride: usize,
+    ) {
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
     }
 
-    fn emit_list_get_cached(&mut self, len: Value, data_ptr: Value, idx_val: Value) -> Value {
+    fn emit_list_get_cached(
+        &mut self,
+        len: Value,
+        data_ptr: Value,
+        idx_val: Value,
+        stride: usize,
+    ) -> Value {
         let fast_bb = self.builder.create_block();
         let oob_bb = self.builder.create_block();
         self.builder.set_cold_block(oob_bb);
@@ -7830,12 +7909,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .brif(in_bounds, fast_bb, &[], oob_bb, &[]);
 
         self.builder.switch_to_block(fast_bb);
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        let val = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), elem_ptr, 0);
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        let val = load_elem_word(&mut self.builder, elem_ptr, stride);
         self.builder.ins().jump(merge_bb, &[val]);
 
         self.builder.switch_to_block(oob_bb);
@@ -7852,6 +7927,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
         data_ptr: Value,
         idx_val: Value,
         boxed_val: Value,
+        stride: usize,
     ) {
         let fast_bb = self.builder.create_block();
         let done_bb = self.builder.create_block();
@@ -7865,11 +7941,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .brif(in_bounds, fast_bb, &[], done_bb, &[]);
 
         self.builder.switch_to_block(fast_bb);
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        self.builder
-            .ins()
-            .store(MemFlags::new(), boxed_val, elem_ptr, 0);
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
         self.builder.ins().jump(done_bb, &[]);
 
         self.builder.switch_to_block(done_bb);
@@ -7877,7 +7950,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
 
     /// Inline fast-path for `list[idx]` directly accessing `AvocetList { len@0, cap@8, data@16 }`
     /// with a single unsigned bounds check (0 C-ABI calls in hot sorting/parsing/numeric loops).
-    fn emit_list_get_inline(&mut self, list_ptr: Value, idx_val: Value) -> Value {
+    fn emit_list_get_inline(&mut self, list_ptr: Value, idx_val: Value, stride: usize) -> Value {
         let fast_bb = self.builder.create_block();
         let oob_bb = self.builder.create_block();
         self.builder.set_cold_block(oob_bb);
@@ -7901,12 +7974,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .builder
             .ins()
             .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        let val = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), elem_ptr, 0);
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        let val = load_elem_word(&mut self.builder, elem_ptr, stride);
         self.builder.ins().jump(merge_bb, &[val]);
 
         self.builder.switch_to_block(oob_bb);
@@ -7920,7 +7989,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
     fn emit_list_get_typed(&mut self, list_ptr: Value, idx_val: Value, ty: &Ty) -> Value {
         let stride = list_element_stride(ty, self.meta.structs);
         if stride <= 8 {
-            let raw = self.emit_list_get_inline(list_ptr, idx_val);
+            let raw = self.emit_list_get_inline(list_ptr, idx_val, stride);
             return self.unbox_from_i64(raw, ty);
         }
         let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
@@ -7940,7 +8009,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
         let stride = list_element_stride(ty, self.meta.structs);
         if stride <= 8 {
             let boxed = self.box_to_i64(val, ty);
-            self.emit_list_set_inline(list_ptr, idx_val, boxed);
+            self.emit_list_set_inline(list_ptr, idx_val, boxed, stride);
             return;
         }
         let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
@@ -7958,7 +8027,13 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
     }
 
     /// Inline fast-path for `list[idx] = val` directly writing `AvocetList.data[idx]`.
-    fn emit_list_set_inline(&mut self, list_ptr: Value, idx_val: Value, boxed_val: Value) {
+    fn emit_list_set_inline(
+        &mut self,
+        list_ptr: Value,
+        idx_val: Value,
+        boxed_val: Value,
+        stride: usize,
+    ) {
         let fast_bb = self.builder.create_block();
         let done_bb = self.builder.create_block();
 
@@ -7979,11 +8054,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
             .builder
             .ins()
             .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let byte_off = self.builder.ins().ishl_imm(idx_val, 3);
-        let elem_ptr = self.builder.ins().iadd(data_ptr, byte_off);
-        self.builder
-            .ins()
-            .store(MemFlags::new(), boxed_val, elem_ptr, 0);
+        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
+        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
         self.builder.ins().jump(done_bb, &[]);
 
         self.builder.switch_to_block(done_bb);
@@ -8058,7 +8130,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
     /// pool on the path of `expr` unique, root first (`o`, `o.inner`, `o.inner.items` for
     /// `o.inner.items[i] = v`). A shared one is replaced, where the path holds it, by a copy of
     /// its own. Returns the value of `expr`, each sub-expression evaluated once.
-    fn unique_path(&mut self, expr: &MirExpr) -> Result<Value, String> {
+    pub(super) fn unique_path(&mut self, expr: &MirExpr) -> Result<Value, String> {
         match &expr.kind {
             MirExprKind::Local(id) => {
                 let id = *id;
@@ -8114,14 +8186,15 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 if self.terminated {
                     return Ok(Value::from_u32(0));
                 }
-                let raw = self.emit_list_get_inline(list, idx);
+                let stride = self.elem_stride(&expr.ty);
+                let raw = self.emit_list_get_inline(list, idx, stride);
                 if !self.shareable(&expr.ty) {
                     return Ok(self.unbox_from_i64(raw, &expr.ty));
                 }
                 let (copy, done) = self.begin_copy(raw, &expr.ty)?;
-                self.emit_list_set_inline(list, idx, copy);
+                self.emit_list_set_inline(list, idx, copy, stride);
                 self.finish_copy(done);
-                Ok(self.emit_list_get_inline(list, idx))
+                Ok(self.emit_list_get_inline(list, idx, stride))
             }
             _ => self.translate_expr(expr),
         }
@@ -8534,14 +8607,15 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                             let cur = if list_element_stride(&elem_ty, self.meta.structs) > 8 {
                                 self.emit_list_get_typed(list_ptr, idx_val, &elem_ty)
                             } else {
+                                let stride = self.elem_stride(&elem_ty);
                                 let raw = if let Some((len, data)) = cached {
                                     if is_proven_oob_free {
-                                        self.emit_list_get_unchecked(data, idx_val)
+                                        self.emit_list_get_unchecked(data, idx_val, stride)
                                     } else {
-                                        self.emit_list_get_cached(len, data, idx_val)
+                                        self.emit_list_get_cached(len, data, idx_val, stride)
                                     }
                                 } else {
-                                    self.emit_list_get_inline(list_ptr, idx_val)
+                                    self.emit_list_get_inline(list_ptr, idx_val, stride)
                                 };
                                 self.unbox_from_i64(raw, &elem_ty)
                             };
@@ -8558,14 +8632,15 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                             self.emit_list_set_typed(list_ptr, idx_val, new_val, &elem_ty);
                         } else {
                             let boxed = self.box_to_i64(new_val, &elem_ty);
+                            let stride = self.elem_stride(&elem_ty);
                             if let Some((len, data)) = cached {
                                 if is_proven_oob_free {
-                                    self.emit_list_set_unchecked(data, idx_val, boxed);
+                                    self.emit_list_set_unchecked(data, idx_val, boxed, stride);
                                 } else {
-                                    self.emit_list_set_cached(len, data, idx_val, boxed);
+                                    self.emit_list_set_cached(len, data, idx_val, boxed, stride);
                                 }
                             } else {
-                                self.emit_list_set_inline(list_ptr, idx_val, boxed);
+                                self.emit_list_set_inline(list_ptr, idx_val, boxed, stride);
                             }
                         }
                     }
@@ -9116,10 +9191,11 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         index.kind,
                         MirExprKind::Local(iid) if self.proven_in_bounds.contains(&(id.0, iid.0))
                     );
+                    let stride = self.elem_stride(&expr.ty);
                     let raw = if is_proven {
-                        self.emit_list_get_unchecked(data, idx_val)
+                        self.emit_list_get_unchecked(data, idx_val, stride)
                     } else {
-                        self.emit_list_get_cached(len, data, idx_val)
+                        self.emit_list_get_cached(len, data, idx_val, stride)
                     };
                     return Ok(self.unbox_from_i64(raw, &expr.ty));
                 }
@@ -10013,7 +10089,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                                 return Ok(self.builder.ins().iconst(types::I64, 0));
                             }
                             let boxed = self.box_to_i64(v, elem_ty);
-                            self.emit_list_push_inline(recv_val, boxed);
+                            self.emit_list_push_inline(recv_val, boxed, stride);
                             return Ok(self.builder.ins().iconst(types::I64, 0));
                         }
                         _ => {}
@@ -10429,7 +10505,12 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let len_b = self.emit_list_len_inline(b_ptr);
                 let a_lt_b = self.builder.ins().icmp(IntCC::SignedLessThan, len_a, len_b);
                 let n = self.builder.ins().select(a_lt_b, len_a, len_b);
-                let alloc_call = self.builder.ins().call(self.rt.par_alloc_list, &[n]);
+                let out_stride = self.elem_stride(&out_elem);
+                let out_stride_v = self.builder.ins().iconst(types::I64, out_stride as i64);
+                let alloc_call = self
+                    .builder
+                    .ins()
+                    .call(self.rt.par_alloc_list_layout, &[n, out_stride_v]);
                 let out_ptr = self.builder.inst_results(alloc_call)[0];
                 let a_data = self
                     .builder
@@ -10458,8 +10539,9 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
 
                 self.builder.switch_to_block(body_bb);
-                let raw_x = self.emit_list_get_unchecked(a_data, idx);
-                let raw_y = self.emit_list_get_unchecked(b_data, idx);
+                let (a_stride, b_stride) = (self.elem_stride(&a_elem), self.elem_stride(&b_elem));
+                let raw_x = self.emit_list_get_unchecked(a_data, idx, a_stride);
+                let raw_y = self.emit_list_get_unchecked(b_data, idx, b_stride);
                 let vx = self.unbox_from_i64(raw_x, &a_elem);
                 let vy = self.unbox_from_i64(raw_y, &b_elem);
                 self.store_local(x_id, vx);
@@ -10467,7 +10549,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 let out_v = self.translate_expr(body)?;
                 if !self.terminated {
                     let boxed = self.box_to_i64(out_v, &out_elem);
-                    self.emit_list_set_unchecked(out_data, idx, boxed);
+                    self.emit_list_set_unchecked(out_data, idx, boxed, out_stride);
                     let next = self.builder.ins().iadd_imm(idx, 1);
                     self.builder.ins().jump(hdr_bb, &[next]);
                 }
@@ -10544,7 +10626,12 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 // General zero-growth inline loop fallback for any lambda `|x| body`
                 self.ensure_lambda_local_storage(x_id, &in_elem);
                 let n = self.emit_list_len_inline(xs_ptr);
-                let alloc_call = self.builder.ins().call(self.rt.par_alloc_list, &[n]);
+                let out_stride = self.elem_stride(&out_elem);
+                let out_stride_v = self.builder.ins().iconst(types::I64, out_stride as i64);
+                let alloc_call = self
+                    .builder
+                    .ins()
+                    .call(self.rt.par_alloc_list_layout, &[n, out_stride_v]);
                 let out_ptr = self.builder.inst_results(alloc_call)[0];
                 let xs_data = self
                     .builder
@@ -10569,13 +10656,14 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
 
                 self.builder.switch_to_block(body_bb);
-                let raw_x = self.emit_list_get_unchecked(xs_data, idx);
+                let in_stride = self.elem_stride(&in_elem);
+                let raw_x = self.emit_list_get_unchecked(xs_data, idx, in_stride);
                 let vx = self.unbox_from_i64(raw_x, &in_elem);
                 self.store_local(x_id, vx);
                 let out_v = self.translate_expr(body)?;
                 if !self.terminated {
                     let boxed = self.box_to_i64(out_v, &out_elem);
-                    self.emit_list_set_unchecked(out_data, idx, boxed);
+                    self.emit_list_set_unchecked(out_data, idx, boxed, out_stride);
                     let next = self.builder.ins().iadd_imm(idx, 1);
                     self.builder.ins().jump(hdr_bb, &[next]);
                 }
@@ -10694,7 +10782,8 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
 
                 self.builder.switch_to_block(body_bb);
-                let raw_x = self.emit_list_get_unchecked(xs_data, idx);
+                let x_stride = self.elem_stride(&elem_ty);
+                let raw_x = self.emit_list_get_unchecked(xs_data, idx, x_stride);
                 let vx = self.unbox_from_i64(raw_x, &elem_ty);
                 self.store_local(acc_id, cur_acc);
                 self.store_local(x_id, vx);

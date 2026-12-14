@@ -102,19 +102,15 @@ impl Packed {
         Ok(data)
     }
 
+    /// A list of the tensor's elements, stored at their packed width (`[f32]`, `[i32]`, ...).
     fn to_list(&self, dt: DataType) -> i64 {
         let width = usize::from(dt.bits / 8);
-        let list = crate::collections::avocet_par_alloc_list(self.bytes / width);
+        let list = crate::collections::avocet_par_alloc_list_layout(self.bytes / width, width);
         let data = unsafe { (*list.cast::<crate::collections::AvocetList>()).data };
-        for (index, bytes) in self.bytes().chunks_exact(width).enumerate() {
-            let value = if bytes.len() == 8 {
-                i64::from_ne_bytes(bytes.try_into().unwrap())
-            } else if dt.code == 0 {
-                i64::from(i32::from_ne_bytes(bytes.try_into().unwrap()))
-            } else {
-                i64::from(u32::from_ne_bytes(bytes.try_into().unwrap()))
+        if self.bytes > 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.bytes().as_ptr(), data.cast::<u8>(), self.bytes)
             };
-            unsafe { data.add(index).write(value) };
         }
         list as i64
     }
@@ -346,13 +342,13 @@ pub unsafe extern "C" fn avocet_tensor_drop(ptr: *mut u8) {
 entry!(avocet_tensor_from_list(values: *const u8, dims: *const u8, kind: i64) {
     let value = (|| {
         let dims = unsafe { list_elems_raw(dims) };
-        let values = unsafe { list_elems_raw(values) };
+        let values = unsafe { crate::collections::list_elem_words(values) };
         let shape = Shape::new(dims)?;
         if shape.len != values.len() {
             return Err(invalid("list length does not match tensor shape"));
         }
         let dtype = dtype(kind)?;
-        let host = Packed::from_words(values, dtype, &shape)?;
+        let host = Packed::from_words(&values, dtype, &shape)?;
         Ok(Tensor::new(shape, dtype, HOST, Storage::Host(host)))
     })();
     result("from_list", value, handle) as i64

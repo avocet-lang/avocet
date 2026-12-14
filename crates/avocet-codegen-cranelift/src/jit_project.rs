@@ -305,17 +305,7 @@ pub(crate) fn is_runtime_record(name: &str) -> bool {
 }
 
 pub(crate) fn native_runtime_record(definition: &HirStruct) -> HirStruct {
-    let mut definition = definition.clone();
-    if definition.name == "std.process.ProcessOutput" {
-        // The runtime stores byte lists in the same 64-bit slots as all integer lists.
-        // Field lookups must agree with the widened MIR bindings in native CFGs.
-        for field in &mut definition.fields {
-            if matches!(&field.ty, Ty::List(inner) if **inner == Ty::U8) {
-                field.ty = Ty::List(Box::new(Ty::I64));
-            }
-        }
-    }
-    definition
+    definition.clone()
 }
 
 /// The struct and enum definitions module `own` of `modules` sees: its own, then every
@@ -342,7 +332,7 @@ pub(crate) fn project_types(
         }
         let local = local_types(mir);
         for s in &mir.structs {
-            if is_runtime_record(&s.name) {
+            if is_runtime_record(&s.name) || s.name.starts_with(avocet_ffi::C_MODULE_PREFIX) {
                 continue;
             }
             let mut s = s.clone();

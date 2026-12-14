@@ -263,6 +263,11 @@ pub struct HirForeignImport {
     /// exactly these symbols with the C ABI (Week 42).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<avocet_ffi::CFnSig>,
+    /// `c_layout` structs these functions take or return by value, and the structs nested in
+    /// them, by tag (FFI-6): the code generators convert their values and classify them for
+    /// the platform C ABI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<avocet_ffi::CStruct>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

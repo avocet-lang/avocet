@@ -43,6 +43,16 @@ pub fn avocet_surface_type(ct: &CType, is_return: bool) -> String {
     }
 }
 
+/// Avocet type the HIR projects for a C parameter: a pointer to a C scalar takes a list
+/// (`T *` is `mut [T]`, `const T *` is `[T]`, FFI-5); everything else as [`avocet_surface_type`].
+pub fn avocet_param_type(ct: &CType) -> String {
+    match ct.list_param() {
+        Some((elem, true)) => format!("mut [{}]", avocet_surface_type(elem, false)),
+        Some((elem, false)) => format!("[{}]", avocet_surface_type(elem, false)),
+        None => avocet_surface_type(ct, false),
+    }
+}
+
 /// One projected parameter.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CParamInfo {
@@ -129,7 +139,7 @@ pub fn describe_c_symbol(
             .map(|p| CParamInfo {
                 name: p.name.clone(),
                 c_type: p.ty.to_c_string(),
-                avocet_type: avocet_surface_type(&p.ty, false),
+                avocet_type: avocet_param_type(&p.ty),
             })
             .collect();
         let returns = avocet_surface_type(&sig.ret, true);
@@ -371,7 +381,7 @@ fn example_arg(ty: &CType, name: Option<&str>, idx: usize) -> String {
     let n = name.map_or_else(|| format!("arg{idx}"), str::to_string);
     match ty {
         CType::Ptr { pointee, .. } => match pointee.as_ref() {
-            CType::Char { .. } => format!("{n}.as_c_str()"),
+            CType::Char { signed: None } => format!("{n}.as_c_str()"),
             CType::Ptr { .. } => format!("ffi.addr_of({n})"),
             _ => n,
         },
@@ -426,6 +436,23 @@ int sqlite3_close(sqlite3*);
         };
         assert_eq!(returns, "ffi.Ptr<i8>?");
         assert!(usage.ends_with("?? return none"));
+    }
+
+    #[test]
+    fn projects_scalar_pointer_params_as_lists_by_constness() {
+        let h = parse_c_header(
+            "int fill(int32_t *dst, const double *src, const unsigned char *bytes, char *name, size_t n);",
+        );
+        let Some(CSymbolInfo::Function {
+            avocet_signature, ..
+        }) = describe_c_symbol(&h, Some("fill"), "c")
+        else {
+            panic!("expected a function");
+        };
+        assert_eq!(
+            avocet_signature,
+            "fn fill(dst: mut [i32], src: [f64], bytes: [u8], name: ffi.Ptr<i8>, n: u64) -> i32"
+        );
     }
 
     #[test]

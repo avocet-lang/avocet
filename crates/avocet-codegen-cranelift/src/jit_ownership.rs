@@ -211,6 +211,9 @@ pub(super) fn widen_int_types(cfg: &mut avocet_mir::MirCfgBody) {
         match ty {
             // `u64` keeps its own formatting and ordering (`__fmt`, `__sorted_u64`).
             Ty::I8 | Ty::I16 | Ty::I32 | Ty::U8 | Ty::U16 | Ty::U32 => *ty = Ty::I64,
+            // A narrow scalar list element keeps its type: lists store it at its natural
+            // stride, and the element access sign- or zero-extends it into a word.
+            Ty::List(elem) if narrow_int(elem) => {}
             Ty::List(elem) | Ty::Optional(elem) => widen_part(elem),
             // An empty tuple is `()`.
             Ty::Tuple(elems) if elems.is_empty() => *ty = Ty::Unit,
@@ -638,7 +641,7 @@ pub(super) fn par_kernel_fn(f: &MirFn) -> bool {
     let cfg = &f.cfg;
     let scalar = |ty: &Ty| matches!(ty, Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool);
     let result_ok = match &cfg.return_type {
-        Ty::List(elem) => scalar(elem),
+        Ty::List(elem) => scalar(elem) || narrow_int(elem),
         other => scalar(other),
     };
     let is_param = |place: &MirPlace| matches!(place, MirPlace::Local { id, .. } if cfg.params.iter().any(|p| p.local == *id));
@@ -1052,6 +1055,8 @@ fn cfg_body_supported(
             }
         }
         MirOperand::Place(MirPlace::Index { base, .. }) => match path_ty(base)? {
+            // A narrow element is read into a word (`widen_int_types`).
+            Ty::List(elem) if narrow_int(&elem) => Some(Ty::I64),
             Ty::List(elem) => Some(*elem),
             Ty::Map { value, .. } => Some(*value),
             _ => None,
@@ -1091,7 +1096,7 @@ fn cfg_body_supported(
             || super::jit_values::drop_symbol(ty).is_some()
             || value(ty)
             || *ty == Ty::Str
-            || matches!(ty, Ty::List(elem) if value(elem) || **elem == Ty::Str || boxed_elem(elem)
+            || matches!(ty, Ty::List(elem) if value(elem) || narrow_int(elem) || **elem == Ty::Str || boxed_elem(elem)
                 // `[[i64]]`, `[[str]]`: released by `avocet_list_drop_lists`.
                 || list_field(elem).is_some())
             || meta
@@ -1455,6 +1460,8 @@ fn cfg_body_supported(
                 _ => !receiver.pass_by_mut && op_supported(&receiver.operand),
             };
             let elem = match &recv_ty {
+                // A narrow element is passed as a word (`widen_int_types`).
+                Ty::List(elem) if narrow_int(elem) => Some(Ty::I64),
                 Ty::List(elem) => Some(elem.as_ref().clone()),
                 _ => pool_elem(&recv_ty),
             };
@@ -2560,12 +2567,18 @@ pub(super) fn word_or_list_field(ty: &Ty) -> bool {
 }
 
 /// For a list field: whether its elements are strings.
+/// An integer narrower than a word, or `u32`/`u16`/`u8`: a list stores it at its natural
+/// stride (`widen_int_types` keeps such list elements).
+pub(super) fn narrow_int(ty: &Ty) -> bool {
+    ty.is_int() && !matches!(ty, Ty::I64 | Ty::U64)
+}
+
 pub(super) fn list_field(ty: &Ty) -> Option<bool> {
     match ty {
         Ty::List(elem) => match elem.as_ref() {
             Ty::Str => Some(true),
             Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(false),
-            other if plain_word(other) => Some(false),
+            other if plain_word(other) || narrow_int(other) => Some(false),
             _ => None,
         },
         _ => None,
@@ -3752,6 +3765,7 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
         Ty::Tuple(elems) if native_tuple(meta, ty) => Some(Payload::Tuple(elems.clone())),
         Ty::List(elem) => match elem.as_ref() {
             Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
+            other if narrow_int(other) => Some(Payload::List(false)),
             Ty::Str => Some(Payload::List(true)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))

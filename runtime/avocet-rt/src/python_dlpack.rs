@@ -283,7 +283,7 @@ pub unsafe extern "C" fn avocet_py_to_dlpack(list: *mut u8, kind: i64) -> *mut u
     result_box(with_gil(|api| {
         let dtype = dtype(kind)?;
         let width = usize::from(dtype.bits / 8);
-        let values = unsafe { crate::collections::list_elems_raw(list) };
+        let values = unsafe { crate::collections::list_elem_words(list) };
         let len =
             i64::try_from(values.len()).map_err(|_| buffer_error("DLPack shape exceeds i64"))?;
         let bytes = values
@@ -428,20 +428,11 @@ pub unsafe extern "C" fn avocet_py_dlpack_to_list(value: Obj, kind: i64) -> *mut
         } else if bytes != 0 {
             unsafe { ptr::copy_nonoverlapping(address as *const u8, storage.as_mut_ptr(), bytes) };
         }
-        let list = crate::collections::avocet_par_alloc_list(len);
+        // The list stores elements at their packed width, so the tensor bytes copy as they are.
+        let list = crate::collections::avocet_par_alloc_list_layout(len, width);
         let data = unsafe { (*list.cast::<AvocetList>()).data };
-        for (idx, value) in storage.chunks_exact(width).enumerate() {
-            let bits = if width == 8 {
-                i64::from_ne_bytes(value.try_into().expect("eight byte element"))
-            } else {
-                let bits = i32::from_ne_bytes(value.try_into().expect("four byte element"));
-                if kind == PY_KIND_I32 {
-                    i64::from(bits)
-                } else {
-                    i64::from(bits as u32)
-                }
-            };
-            unsafe { data.add(idx).write(bits) };
+        if bytes != 0 {
+            unsafe { ptr::copy_nonoverlapping(storage.as_ptr(), data.cast::<u8>(), len * width) };
         }
         if let Some(trace) = trace {
             trace.finish(

@@ -2605,7 +2605,9 @@ fn run_aot(
         return ExitCode::from(2);
     }
 
-    let status = Command::new(&tmp_exe).args(args).status();
+    let mut command = Command::new(&tmp_exe);
+    add_native_search_path(&mut command);
+    let status = command.args(args).status();
     let _ = fs::remove_file(&tmp_exe);
 
     match status {

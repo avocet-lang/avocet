@@ -1,0 +1,170 @@
+//! Week 91 (FFI-5, FFI-6): lists and by-value structs cross the C ABI of the host the same way
+//! on the JIT (`test`), `run`, Debug (`build`) and Release (`build --release`), against the
+//! test library in `tests/ffi_data`.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const LISTS: &str = "299999\n18\n0.875\n3\n255 255 0 3 -4\n0\n-20002\n6100\n";
+const STRUCTS: &str = "11 18\n3 -4 8\n1.75 42 1\n1.5 2.25 3.125 7009\n255 1\n-2 -1 7 8 0\n255 3 -32768\n503 -4\n118.75 543225 31233 8231\n";
+
+fn avocet() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_avocet"))
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ffi_data")
+}
+
+fn compiler() -> Option<&'static str> {
+    let compiler = if cfg!(windows) { "gcc" } else { "cc" };
+    let found = Command::new(compiler)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !found {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_NATIVE").is_none(),
+            "missing C compiler"
+        );
+        return None;
+    }
+    Some(compiler)
+}
+
+/// Builds the `ffi_data` shared library into a fresh directory.
+fn library(compiler: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("avocet_week91_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut cc = Command::new(compiler);
+    if cfg!(windows) {
+        cc.arg("-shared")
+            .arg("-o")
+            .arg(dir.join("ffi_data.dll"))
+            .arg(format!(
+                "-Wl,--out-implib,{}",
+                dir.join("libffi_data.a").display()
+            ));
+    } else if cfg!(target_os = "macos") {
+        cc.args(["-fPIC", "-dynamiclib", "-o"])
+            .arg(dir.join("libffi_data.dylib"));
+    } else {
+        cc.args(["-fPIC", "-shared", "-o"])
+            .arg(dir.join("libffi_data.so"));
+    }
+    let built = cc.arg(fixtures().join("ffi_data.c")).output().unwrap();
+    assert!(built.status.success(), "{}", text(&built));
+    dir
+}
+
+/// `cmd` with the library directory on the dynamic library search path.
+fn with_library(mut cmd: Command, lib: &Path) -> Command {
+    let var = if cfg!(windows) {
+        "PATH"
+    } else if cfg!(target_os = "macos") {
+        "DYLD_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    let mut dirs = vec![lib.to_path_buf()];
+    if let Some(old) = std::env::var_os(var) {
+        dirs.extend(std::env::split_paths(&old));
+    }
+    cmd.env(var, std::env::join_paths(dirs).unwrap());
+    cmd
+}
+
+fn avocet_with(lib: &Path, args: &[&str], file: &Path) -> Output {
+    let mut cmd = avocet();
+    cmd.arg("-L")
+        .arg(lib)
+        .args(["-l", "ffi_data"])
+        .args(args)
+        .arg(file);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn lists_and_structs_agree_on_every_path() {
+    let Some(compiler) = compiler() else {
+        return;
+    };
+    let lib = library(compiler);
+    for (name, expected) in [("lists", LISTS), ("structs", STRUCTS)] {
+        let file = fixtures().join(format!("{name}.avo"));
+        let test = avocet_with(&lib, &["test"], &file);
+        assert!(test.status.success(), "{name} test: {}", text(&test));
+
+        let run = avocet_with(&lib, &["run"], &file);
+        assert!(run.status.success(), "{name} run: {}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{name} run");
+
+        for profile in [&[][..], &["--release"][..]] {
+            let exe = lib.join(format!(
+                "{name}{}{}",
+                if profile.is_empty() { "" } else { "_release" },
+                std::env::consts::EXE_SUFFIX
+            ));
+            let mut args = vec!["build"];
+            args.extend_from_slice(profile);
+            args.extend(["-o", exe.to_str().unwrap()]);
+            let built = avocet_with(&lib, &args, &file);
+            assert!(
+                built.status.success(),
+                "{name} build {profile:?}: {}",
+                text(&built)
+            );
+            let ran = with_library(Command::new(&exe), &lib).output().unwrap();
+            assert!(ran.status.success(), "{name} {profile:?}: {}", text(&ran));
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                expected,
+                "{name} {profile:?}"
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&lib);
+}
+
+#[test]
+fn list_and_struct_arguments_are_diagnosed() {
+    let out = avocet()
+        .args(["check", "--error-format", "ai-json"])
+        .arg(fixtures().join("diagnostics.avo"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    let has = |code: &str, needle: &str| {
+        diagnostics
+            .iter()
+            .any(|d| d["code"] == code && d["message"].as_str().is_some_and(|m| m.contains(needle)))
+    };
+    // The element type must match the C element type exactly.
+    assert!(has("E4001", "takes [i32], found '[i64]'"), "{report:#}");
+    // `T *` is a `mut` parameter: only a `let mut` list may be passed.
+    assert!(has("E2042", "'frozen'"), "{report:#}");
+    // Bitfields, fixed-length arrays and unions cannot cross by value.
+    assert!(has("E4001", "has a bitfield"), "{report:#}");
+    assert!(has("E4002", "fixed-length array field 'xs'"), "{report:#}");
+    assert!(has("E4001", "has a union member"), "{report:#}");
+    // One `mut` and one read-only use of the same list is not an alias error.
+    assert!(
+        !diagnostics.iter().any(|d| d["code"] == "E2041"),
+        "{report:#}"
+    );
+}

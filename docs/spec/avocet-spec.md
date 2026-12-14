@@ -363,7 +363,28 @@ Import C headers directly—no manual `extern "C"` wrappers required.
 - **Pinning rules (RFC-0004):** (1) arguments of a foreign call are pinned for the call and their `drop` is delayed until after it; (2) a pinned object is never FBIP-reused or freed in place — a re-entrant mutation copies it first (CoW) and the old buffer is freed at the final unpin; (3) `ffi.View<T>` is second-class (no struct field, return, or `Ok`/`Some` payload); (4) `ffi.pin` guards outlive the call until `release()`.
 - **Diverging `return` expression:** `return [expr]` may appear where a value is expected, e.g. `let p = ffi { c.getenv(k.as_c_str()) } ?? return none` — the `E6022` auto-patch emits exactly this guard.
 - **Header projection (Week 42):** `use c` scans prototypes, `typedef` chains, integer `#define`s / enumerators (`sqlite.SQLITE_ROW` folds to an `i32` literal) and `c_layout` structs (`p.field` reads a scalar or pointer field through `ffi.Ptr<S>`; pointer fields are `ffi.Ptr<T>?`). `long` / `size_t` follow the target data model (LP64 / LLP64 / ILP32). Pass `none` for an optional C pointer argument (`NULL`).
-- **Codegen & linking:** calls use the platform C ABI with no generated wrapper. `ffi.Ptr<T>?` is a raw pointer (`0` = `none`); `s.as_c_str()` is zero-copy (strings are NUL-terminated; literals point into static data). The library defaults to the header stem (`sqlite3.h` → `-lsqlite3`). A package declares its C libraries in the `[native]` table of its `Avocet.toml` ([manifest standard](manifest.md) §5): `libs` replaces the header default of that package's imports, `include-dirs` and `lib-dirs` add search paths, and `runtime-files` are copied next to built executables. These settings reach every dependent application, transitively, with each path relative to the declaring manifest and the table of the target platform merged in. `avocet build|run|test -l <lib> -L <dir>` and `-I <dir>` (or `AVOCET_C_INCLUDE_PATH`) are appended after the manifest settings; `-l` also replaces every header default. Not yet supported in codegen: variadic functions, structs passed by value, and passing Avocet lists to C.
+- **Codegen & linking:** calls use the platform C ABI with no generated wrapper. `ffi.Ptr<T>?` is a raw pointer (`0` = `none`); `s.as_c_str()` is zero-copy (strings are NUL-terminated; literals point into static data). The library defaults to the header stem (`sqlite3.h` → `-lsqlite3`). A package declares its C libraries in the `[native]` table of its `Avocet.toml` ([manifest standard](manifest.md) §5): `libs` replaces the header default of that package's imports, `include-dirs` and `lib-dirs` add search paths, and `runtime-files` are copied next to built executables. These settings reach every dependent application, transitively, with each path relative to the declaring manifest and the table of the target platform merged in. `avocet build|run|test -l <lib> -L <dir>` and `-I <dir>` (or `AVOCET_C_INCLUDE_PATH`) are appended after the manifest settings; `-l` also replaces every header default. Variadic functions are not supported in codegen.
+- **Lists (Week 91, D4):** a parameter that points to a C scalar (`bool`, a `char`-sized or wider integer, `float`, `double`) takes an Avocet list of exactly the matching element type. `const int32_t *` projects to `[i32]`, and `int32_t *` projects to `mut [i32]`, written like an Avocet `mut` parameter. A `mut [T]` argument follows the `mut` parameter rules:
+  - Only a `let mut` local can be passed (`E2042`).
+  - The same variable cannot fill two `mut` arguments (`E2041`).
+  - The list is made unique (CoW) before the call, so other references keep their old values.
+
+  The list is pinned for the call, and C receives a pointer to its elements without a copy. C may read elements within the length and, for `mut [T]`, write them, but it cannot resize the list. The caller passes the length through the API's own length parameter. Other rules:
+  - A wrong element type (`[i64]` for `const int32_t *`) is `E4001`.
+  - An empty list passes a non-null pointer that C must not dereference.
+  - Plain `char *` remains a C string (`s.as_c_str()`) and also accepts `[i8]`/`[u8]`.
+  - `void *` accepts a list of any C scalar.
+  - Lists store `i8`/`u8`/`bool`, `i16`/`u16` and `i32`/`u32`/`f32` elements at their natural size (1, 2 and 4 bytes).
+  - To keep a buffer past the call, pin it with `ffi.pin`. A later Avocet update then copies the list, and C keeps the pinned buffer.
+- **Structs by value (Week 91):** a `c_layout` struct can be passed to and returned from C by value if its fields are C scalars, pointers, or nested structs of the same kind. It is built with a struct literal of its projected name (`fd.Vec2i { x: 1, y: 2 }`), and its fields are read like record fields; pointer fields are `ffi.Ptr<T>?`. Calls follow each platform's aggregate rules:
+
+  | Platform | Rules |
+  | :--- | :--- |
+  | Windows x64 | 1-, 2-, 4- and 8-byte structs go in a register; other structs go by reference to a copy. Larger returns come back through a hidden pointer. |
+  | System V x86-64 | Eightbyte INTEGER/SSE classification. A struct goes in memory if it is over 16 bytes or registers run out. |
+  | AArch64 AAPCS64 | Homogeneous float aggregates go in `v` registers and other structs up to 16 bytes in `x` registers; larger structs go by reference. Larger returns come back through `x8`. |
+
+  A struct with a bitfield, a union member, a fixed-length array or a function pointer field, or an opaque struct, cannot be constructed (`E4002`) or passed by value (`E4001`), and the diagnostic names the field. Until Week 93, a Release build of a program that passes lists or structs to C falls back from LLVM to Cranelift.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")` returns the C prototype, the projected Avocet signature, nullability, and the paired `defer` release. `c::sqlite3.h::sqlite3_open` (and `py::numpy::mean`) is accepted as the same query.
 
 ```avocet

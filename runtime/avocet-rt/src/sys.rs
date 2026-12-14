@@ -45,18 +45,20 @@ fn new_str_list(items: &[String]) -> i64 {
     crate::core::new_list(&ptrs) as i64
 }
 
+/// A `[u8]` list, one byte per element.
 pub(crate) fn new_bytes(bytes: &[u8]) -> i64 {
-    let list = crate::collections::avocet_par_alloc_list(bytes.len());
-    let data = unsafe { (*list.cast::<crate::collections::AvocetList>()).data };
-    for (index, byte) in bytes.iter().enumerate() {
-        unsafe { data.add(index).write(i64::from(*byte)) };
+    let list = crate::collections::avocet_list_new_layout(bytes.len(), 1);
+    let l = unsafe { &mut *list.cast::<crate::collections::AvocetList>() };
+    if !bytes.is_empty() {
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), l.data.cast::<u8>(), bytes.len()) };
     }
+    l.len = bytes.len();
     list as i64
 }
 
 /// The input is a valid Avocet list whose elements have type u8.
 pub(crate) unsafe fn byte_vec(list: *const u8) -> Vec<u8> {
-    unsafe { crate::collections::list_elems_raw(list) }
+    unsafe { crate::collections::list_elem_words(list) }
         .iter()
         .map(|word| *word as u8)
         .collect()

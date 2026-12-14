@@ -27,8 +27,8 @@ pub use pystub::{
     host_python_candidates, host_python_sys_path, parse_py_stub,
 };
 pub use query::{
-    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_surface_type,
-    describe_c_symbol, describe_py_symbol,
+    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_param_type,
+    avocet_surface_type, describe_c_symbol, describe_py_symbol,
 };
 pub use resource::{ResourceRole, classify_resource_fn, is_matching_release};
 

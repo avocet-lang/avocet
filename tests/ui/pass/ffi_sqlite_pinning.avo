@@ -27,13 +27,13 @@ pub fn env_value(name: str) -> str? {
 }
 
 pub fn compress(data: [u8]) -> i64 {
-    let out: [u8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let mut out: [u8] = [0, 0, 0, 0, 0, 0, 0, 0]
     // Both buffers are pinned across the call; `out` is dropped only after `ffi_unpin`.
     let written = ffi { c.compress_into(out, data, u64(data.len)) }
     return written
 }
 
-pub fn submit_async(buf: [u8]) -> i32 {
+pub fn submit_async(buf: mut [u8]) -> i32 {
     // The C side keeps `buf` past the call: hold an explicit pin until scope exit.
     let guard = ffi.pin(buf)
     defer guard.release()

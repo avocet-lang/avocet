@@ -253,6 +253,85 @@ pub(crate) unsafe fn list_trace_id(list: *const u8) -> u64 {
         .map_or_else(|other| other, |_| next)
 }
 
+/// The element stride of `list` in bytes (`8` for null).
+///
+/// # Safety
+/// `list` must be null or a valid list.
+pub(crate) unsafe fn list_stride(list: *const u8) -> usize {
+    if list.is_null() {
+        size_of::<i64>()
+    } else {
+        unsafe { (*(list as *const AvocetList)).stride }
+    }
+}
+
+/// Reads one scalar element of `stride` bytes (1, 2, 4 or 8), zero-extended. Narrow scalar
+/// lists (`[u8]`, `[i32]`, `[f32]`, ...) store their elements at their C size (Week 91).
+///
+/// # Safety
+/// `src` must point to `stride` readable bytes.
+#[inline]
+pub(crate) unsafe fn read_elem_bits(src: *const u8, stride: usize) -> u64 {
+    unsafe {
+        match stride {
+            1 => u64::from(*src),
+            2 => u64::from(src.cast::<u16>().read_unaligned()),
+            4 => u64::from(src.cast::<u32>().read_unaligned()),
+            _ => src.cast::<u64>().read_unaligned(),
+        }
+    }
+}
+
+/// Writes the low `stride` bytes (1, 2, 4 or 8) of `bits`.
+///
+/// # Safety
+/// `dest` must point to `stride` writable bytes.
+#[inline]
+pub(crate) unsafe fn write_elem_bits(dest: *mut u8, stride: usize, bits: u64) {
+    unsafe {
+        match stride {
+            1 => *dest = bits as u8,
+            2 => dest.cast::<u16>().write_unaligned(bits as u16),
+            4 => dest.cast::<u32>().write_unaligned(bits as u32),
+            _ => dest.cast::<u64>().write_unaligned(bits),
+        }
+    }
+}
+
+/// The elements of a scalar list as zero-extended words, whatever their stride.
+///
+/// # Safety
+/// `list` must be null or a valid list whose stride is at most 8.
+pub(crate) unsafe fn list_elem_words(list: *const u8) -> Vec<i64> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    let l = unsafe { &*(list as *const AvocetList) };
+    if l.stride == size_of::<i64>() {
+        return unsafe { list_elems_raw(list) }.to_vec();
+    }
+    (0..l.len)
+        .map(|i| unsafe { read_elem_bits(l.data.cast::<u8>().add(i * l.stride), l.stride) } as i64)
+        .collect()
+}
+
+/// A new list of `stride`-byte scalar elements holding the low bytes of each word.
+pub(crate) fn list_from_words(stride: usize, words: &[i64]) -> *mut u8 {
+    let list = avocet_list_new_layout(words.len(), stride);
+    let l = unsafe { &mut *(list as *mut AvocetList) };
+    for (i, word) in words.iter().enumerate() {
+        unsafe {
+            write_elem_bits(
+                l.data.cast::<u8>().add(i * l.stride),
+                l.stride,
+                *word as u64,
+            )
+        };
+    }
+    l.len = words.len();
+    list
+}
+
 /// Returns a raw slice view of the 64-bit elements stored inside an `AvocetList`.
 ///
 /// # Safety
@@ -518,16 +597,22 @@ pub unsafe extern "C" fn avocet_list_push(list: *mut u8, val: i64) {
     let l = unsafe { &mut *(list as *mut AvocetList) };
     if l.len == l.cap {
         let new_cap = if l.cap == 0 { 4 } else { l.cap * 2 };
-        let new_layout = Layout::array::<i64>(new_cap).expect("avocet-rt: list grow overflow");
+        let new_layout = list_buffer_layout(new_cap, l.stride);
         let new_data = unsafe { alloc(new_layout) as *mut i64 };
         if new_data.is_null() {
             handle_alloc_error(new_layout);
         }
         if l.len > 0 && !l.data.is_null() {
-            unsafe { ptr::copy_nonoverlapping(l.data, new_data, l.len) };
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    l.data.cast::<u8>(),
+                    new_data.cast::<u8>(),
+                    l.len * l.stride,
+                )
+            };
         }
         if l.cap > 0 && !l.data.is_null() {
-            let old_layout = Layout::array::<i64>(l.cap).expect("valid old list layout");
+            let old_layout = list_buffer_layout(l.cap, l.stride);
             // RFC-0004 rule 2: foreign code may hold the old buffer address; park it until
             // the final unpin instead of freeing it under the callee.
             if !crate::pin::park_list_buffer_if_pinned(list, l.data, old_layout) {
@@ -538,8 +623,12 @@ pub unsafe extern "C" fn avocet_list_push(list: *mut u8, val: i64) {
         l.cap = new_cap;
     }
     unsafe {
-        *l.data.cast::<u8>().add(l.len * l.stride).cast::<i64>() = val;
-    }
+        write_elem_bits(
+            l.data.cast::<u8>().add(l.len * l.stride),
+            l.stride,
+            val as u64,
+        )
+    };
     l.len += 1;
 }
 
@@ -581,7 +670,7 @@ pub unsafe extern "C" fn avocet_list_get(list: *const u8, idx: i64) -> i64 {
     if u >= l.len {
         return 0;
     }
-    unsafe { *l.data.cast::<u8>().add(u * l.stride).cast::<i64>() }
+    unsafe { read_elem_bits(l.data.cast::<u8>().add(u * l.stride), l.stride) as i64 }
 }
 
 /// Writes `val` at `idx` in `list` (no-op on out-of-bounds/null).
@@ -600,14 +689,12 @@ pub unsafe extern "C" fn avocet_list_set(list: *mut u8, idx: i64, val: i64) {
     }
     // RFC-0004 rule 2: never overwrite bytes a foreign callee is reading — copy the pinned
     // buffer first (CoW slow path) and mutate the copy.
-    if let Some(fresh) =
-        unsafe { crate::pin::detach_list_buffer_if_pinned(list, l.data, l.len, l.cap) }
-    {
+    if let Some(fresh) = unsafe {
+        crate::pin::detach_list_buffer_if_pinned_layout(list, l.data, l.len, l.cap, l.stride)
+    } {
         l.data = fresh;
     }
-    unsafe {
-        *l.data.cast::<u8>().add(u * l.stride).cast::<i64>() = val;
-    }
+    unsafe { write_elem_bits(l.data.cast::<u8>().add(u * l.stride), l.stride, val as u64) };
 }
 
 /// Writes `val` at `idx` in `list` and returns the element it displaces, which the caller
@@ -626,17 +713,15 @@ pub unsafe extern "C" fn avocet_list_replace(list: *mut u8, idx: i64, val: i64) 
     if u >= l.len {
         return val;
     }
-    if let Some(fresh) =
-        unsafe { crate::pin::detach_list_buffer_if_pinned(list, l.data, l.len, l.cap) }
-    {
+    if let Some(fresh) = unsafe {
+        crate::pin::detach_list_buffer_if_pinned_layout(list, l.data, l.len, l.cap, l.stride)
+    } {
         l.data = fresh;
     }
-    unsafe {
-        std::mem::replace(
-            &mut *l.data.cast::<u8>().add(u * l.stride).cast::<i64>(),
-            val,
-        )
-    }
+    let slot = unsafe { l.data.cast::<u8>().add(u * l.stride) };
+    let old = unsafe { read_elem_bits(slot, l.stride) };
+    unsafe { write_elem_bits(slot, l.stride, val as u64) };
+    old as i64
 }
 
 unsafe extern "C" fn drop_list_buffer(payload: *mut u8) {

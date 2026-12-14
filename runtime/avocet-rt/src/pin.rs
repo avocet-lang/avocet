@@ -211,21 +211,8 @@ pub(crate) fn park_pinned_object(
 }
 
 /// Rule 2 for list buffers: if `list_payload` is pinned, copies its data buffer (capacity
-/// `cap` × 8 bytes) to fresh memory, parks the old buffer until the final unpin, and returns
-/// the new buffer. Returns `None` when the list is not pinned (mutate in place).
-///
-/// # Safety
-/// `list_payload` must be a live Avocet list payload whose buffer is `old_data[..cap]`.
-pub(crate) unsafe fn detach_list_buffer_if_pinned(
-    list_payload: *mut u8,
-    old_data: *mut i64,
-    len: usize,
-    cap: usize,
-) -> Option<*mut i64> {
-    unsafe { detach_list_buffer_if_pinned_layout(list_payload, old_data, len, cap, 8) }
-}
-
-/// Layout-aware pinned-buffer detach for lists with inline elements wider than one word.
+/// `cap` elements of `stride` bytes) to fresh memory, parks the old buffer until the final
+/// unpin, and returns the new buffer. Returns `None` when the list is not pinned (mutate in place).
 ///
 /// # Safety
 /// `list_payload` must own `old_data` with capacity `cap` and the given element stride.

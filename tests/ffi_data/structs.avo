@@ -1,0 +1,78 @@
+// Week 91 FFI-6: `c_layout` structs passed and returned by value. Each struct exercises a
+// different rule of the Windows x64, System V x86-64 and AAPCS64 calling conventions.
+use c "ffi_data.h" as fd
+
+fn ints() -> str {
+    let r = ffi { fd.fd_v2_add(fd.Vec2i { x: 1, y: -2 }, fd.Vec2i { x: 10, y: 20 }) }
+    return "{r.x} {r.y}"
+}
+
+fn floats() -> str {
+    let v = ffi { fd.fd_v3_scale(fd.Vec3f { x: 1.5, y: -2.0, z: 4.0 }, 2.0) }
+    return "{v.x} {v.y} {v.z}"
+}
+
+fn mixed() -> str {
+    let m = ffi { fd.fd_mixed_bump(fd.Mixed { d: 1.25, n: 41, flag: 0 }) }
+    return "{m.d} {m.n} {m.flag}"
+}
+
+fn big() -> str {
+    let a = fd.Big { a: 1.0, b: 2.0, c: 3.0, id: 7 }
+    let b = ffi { fd.fd_big_sum(a, fd.Big { a: 0.5, b: 0.25, c: 0.125, id: 9 }) }
+    return "{b.a} {b.b} {b.c} {b.id}"
+}
+
+fn tiny() -> str {
+    let t = ffi { fd.fd_tiny_swap(fd.Tiny { a: 1, b: 255 }) }
+    return "{t.a} {t.b}"
+}
+
+fn nested() -> str {
+    let r = fd.Rect { min: fd.Vec2i { x: 0, y: 1 }, max: fd.Vec2i { x: 5, y: 6 } }
+    let g = ffi { fd.fd_rect_grow(r, 2) }
+    return "{g.min.x} {g.min.y} {g.max.x} {g.max.y} {r.min.x}"
+}
+
+fn padded() -> str {
+    let p = ffi { fd.fd_padded_next(fd.Padded { tag: 254, value: 1.5, code: -32767 }) }
+    return "{p.tag} {p.value} {p.code}"
+}
+
+fn pointers() -> str {
+    let named = ffi { fd.fd_named_len(fd.Named { name: ffi { fd.fd_greeting() }, len: 3 }) }
+    let unnamed = ffi { fd.fd_named_len(fd.Named { name: none, len: 4 }) }
+    return "{named} {unnamed}"
+}
+
+fn registers() -> str {
+    let mix = ffi { fd.fd_mix_args(1, fd.Vec3f { x: 1.0, y: 2.0, z: 3.0 }, 0.5, fd.Mixed { d: 0.25, n: 10, flag: 1 }, 100) }
+    let spill = ffi { fd.fd_spill(1, 2, 3, 4, 5, fd.Vec2i { x: 1, y: 2 }, fd.Vec2i { x: 3, y: 4 }, 5) }
+    let spill16 = ffi { fd.fd_spill16(1, 2, 3, 4, 5, 6, 7, fd.Mixed { d: 0.5, n: 2, flag: 1 }, 3) }
+    let fspill = ffi { fd.fd_float_spill(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, fd.Vec3f { x: 1.0, y: 2.0, z: 3.0 }, 0.5) }
+    return "{mix} {spill} {spill16} {fspill}"
+}
+
+fn main() {
+    println(ints())
+    println(floats())
+    println(mixed())
+    println(big())
+    println(tiny())
+    println(nested())
+    println(padded())
+    println(pointers())
+    println(registers())
+}
+
+test "structs cross to C by value" {
+    assert ints() == "11 18"
+    assert floats() == "3 -4 8"
+    assert mixed() == "1.75 42 1"
+    assert big() == "1.5 2.25 3.125 7009"
+    assert tiny() == "255 1"
+    assert nested() == "-2 -1 7 8 0"
+    assert padded() == "255 3 -32768"
+    assert pointers() == "503 -4"
+    assert registers() == "118.75 543225 31233 8231"
+}

@@ -15,7 +15,13 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 - **The Elm-style acceptance example (Week 88).** [`docs/examples/elm`](docs/examples/elm) replays messages through an `App<S, M>` that stores `update` and `view`, and renders a `ui.Node<Msg>` tree as text.
 - **Type arguments inferred from the expected type (Week 89).** A generic call takes the type arguments its arguments leave open from a `let` annotation, `return`, parameter, struct field, list element, `if`/`match` branch or default, also through nested calls: `return ui.column([ui.text("a")])` in a function returning `ui.Node<Msg>` needs no `<Msg>`. Arguments inside lists, tuples and optionals bind type parameters too. The Elm example is now written without type arguments and compiles to the same instances.
 - **Native library settings in `Avocet.toml` (Week 90).** A package declares its C libraries in a `[native]` table (`libs`, `lib-dirs`, `include-dirs`, `runtime-files`, with `[native.windows]`, `[native.linux]` and `[native.macos]` tables), and every application that depends on it, directly or transitively, finds the headers and links the libraries without `-I`, `-l` or `-L`. `build` copies the runtime files next to the executable, `run` and `test` load libraries from their directories, and the language server and MCP tools search the include directories. The format is specified in [`docs/spec/manifest.md`](docs/spec/manifest.md).
+- **Lists cross to C without copying (Week 91).** A parameter that points to a C scalar takes an Avocet list of exactly the matching element type: `const int32_t *` is `[i32]` and `int32_t *` is `mut [i32]`, which follows the `mut` parameter rules (a `let mut` local, made unique before the call). The list is pinned for the call. Lists of 8-, 16- and 32-bit elements are now stored at their natural size.
+- **C structs by value (Week 91).** `c_layout` structs from a header are built with struct literals (`fd.Vec2i { x: 1, y: 2 }`), and they are passed to and returned from C by value under the Windows x64, System V x86-64 and AArch64 calling conventions. Structs with bitfields, unions, fixed-length arrays or function pointer fields are reported with the field that prevents it.
 - **The Windows executable has the Avocet icon.** `avocet.exe` embeds `assets/avocet.ico` as its application icon.
+
+### Changed
+
+- **A list passed to a non-const C pointer must be mutable (Week 91).** `int32_t *` and `unsigned char *` parameters are now `mut [T]`, so passing an immutable list (`let out: [u8]`, a `buf: [u8]` parameter) is `E2042`. Declare it `let mut` or `buf: mut [u8]`. The C function's writes are now visible only through that variable; other references keep the old values.
 
 ### Fixed
 
@@ -37,6 +43,7 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 - **More values are released natively (Week 89).** Records with enum fields (`root: Node<Msg>`) or lists of enums or records, tuples with optional, enum or record elements (`(i64, str?)`, `(Node<Msg>, i64)`, `(User, i64)`), enums holding a list of another enum or a generic enum instance (`Wrap.One(Node<Msg>)`), and `p.pts[1].x` leaked under `AVOCET_STRICT_ALLOC_AUDIT=1` or failed to compile.
 - **A list passed to a call whose result is returned stays on the heap (Week 89).** In `fn page() -> Node<Msg> { return column([]) }`, the empty list was promoted to the stack although `column` keeps it in the returned node, and reading the node crashed.
 - **`use c` in a dependency package links (Week 90).** A C function called from a module other than the entry package failed to link in workspace `run` and `build` (`LNK2001 avocet_mod_..._fn_<name>`). Workspace `test` also applies `-l` and `-L` now.
+- **`run` finds libraries in `-L` directories (Week 91).** A single-file `avocet run -L <dir>` did not add the directory to the program's library search path, so a program that needed a DLL from there exited with code 1 and no message.
 - **Release builds find LLVM in its default Windows location.** The official installer, also used by `winget install LLVM.LLVM`, does not add LLVM to `PATH`, so `--release` fell back to Cranelift. When `clang` is not on `PATH`, Avocet now also checks `%ProgramFiles%\LLVM\bin\clang.exe`.
 
 ## [0.1.0] - 2026-12-13
