@@ -104,3 +104,7 @@ avocet/
 - [RFC-0003: MIR → MLIR → CPU/WASM/GPU 백엔드 아키텍처](docs/rfcs/0003-backend-mlir-llvm.md)
 - [RFC-0004: 제로 코스트 C/Python FFI 및 메모리 Pinning 규칙](docs/rfcs/0004-zero-cost-ffi.md)
 - [RFC-0005: Avocet HAL 이기종 런타임 및 Fat Binary 아키텍처](docs/rfcs/0005-avocet-hal-runtime.md)
+
+## 라이선스
+
+Avocet은 [Apache License 2.0](LICENSE)에 따라 배포됩니다.

@@ -79,7 +79,7 @@ exclude = ["crates/avocet-codegen-mlir", "crates/avocet-ffi", "runtime/avocet-ha
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"
-license = "Apache-2.0 OR MIT"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
