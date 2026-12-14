@@ -74,6 +74,8 @@ Native builds support calls across package modules. WebAssembly builds currently
 
 Generic functions, methods with their own type parameters, and methods of generic impls are compiled once for each set of type arguments a program uses. This includes calls from other modules and packages with the caller's own types, such as `ui.text<Msg>("x")` or `mid.wrap(user)`. The defining module compiles each instance and can use its private items. An instance borrows every argument.
 
+A parameter or field with a default (`size: i64 = base_size()`, `items: [i64] = []`) may be omitted. A default is an ordinary expression with the declared type. It cannot use other parameters, `?`, or itself. It is evaluated again on every call or construction that omits the value, after the values that are given. Names in a default resolve in the declaring module, so a default of another module's function, method, struct, or struct variant may use that module's private items, and a caller's item of the same name does not replace them. Defaults of other modules work in `check`, `test`, and native builds.
+
 ### External Function Declarations
 
 Use `[pub] extern [async] fn` at the top level to record a function signature for documentation. The signature can include generic parameters, a return type, and `requires` or `ensures` clauses. End the declaration after the signature or its last contract clause, without a body or semicolon.

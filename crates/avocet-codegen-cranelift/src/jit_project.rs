@@ -224,7 +224,7 @@ pub fn native_codegen_diagnostics(
         imported_native.extend(meta.native_exports(name, mir));
         for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
             if let Some(id) = id
-                && f.sig.is_pub
+                && (f.sig.is_pub || f.sig.is_default_thunk())
             {
                 imported_fns.insert((name.to_string(), f.sig.name.clone()), id);
             }

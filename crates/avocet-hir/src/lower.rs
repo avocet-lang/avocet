@@ -141,6 +141,9 @@ pub(crate) struct Lowerer<'a> {
     /// Declared parameter defaults (`p: T = expr`) keyed by `(function name, parameter span)`;
     /// a call that omits trailing arguments gets these expressions checked in their place.
     param_defaults: HashMap<(String, ByteSpan), ast::Expr>,
+    /// Declared field defaults of this module's structs and struct variants, keyed by
+    /// `(Struct or Enum.Variant, field)`; a literal that omits the field gets it checked in place.
+    field_defaults: HashMap<(String, String), ast::Expr>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     uses_json: bool,
     uses_io_error: bool,
@@ -158,6 +161,7 @@ impl<'a> Lowerer<'a> {
             registry,
             imports: Vec::new(),
             param_defaults: HashMap::new(),
+            field_defaults: HashMap::new(),
             import_aliases: HashMap::new(),
             unresolved_imports: HashSet::new(),
             fn_sigs: Vec::new(),
@@ -398,6 +402,12 @@ impl<'a> Lowerer<'a> {
                         } else {
                             seen_fields.insert(f.name.name.clone(), f.name.span);
                         }
+                        if let Some(default) = &f.default {
+                            self.field_defaults.insert(
+                                (s.name.name.clone(), f.name.name.clone()),
+                                default.clone(),
+                            );
+                        }
                         fields.push(StructFieldMeta {
                             name: f.name.name.clone(),
                             ty: self.resolve_type(&f.ty),
@@ -442,6 +452,15 @@ impl<'a> Lowerer<'a> {
                                         self.emit_duplicate(&f.name.name, f.name.span, prev_span);
                                     } else {
                                         seen_sf.insert(f.name.name.clone(), f.name.span);
+                                    }
+                                    if let Some(default) = &f.default {
+                                        self.field_defaults.insert(
+                                            (
+                                                format!("{}.{}", e.name.name, v.name.name),
+                                                f.name.name.clone(),
+                                            ),
+                                            default.clone(),
+                                        );
                                     }
                                     metas.push(StructFieldMeta {
                                         name: f.name.name.clone(),
@@ -624,6 +643,13 @@ impl<'a> Lowerer<'a> {
         if self.uses_process_output {
             imported_structs.push(std_sys::process_output_struct());
         }
+        functions.extend(self.default_thunks(program, &impls, &structs, &enums));
+        // A default is checked at its declaration and again wherever it fills an omitted
+        // argument or field; report each problem in it once.
+        let mut reported = HashSet::new();
+        self.diagnostics.retain(|d| {
+            reported.insert((d.code.clone(), d.message.clone(), format!("{:?}", d.spans)))
+        });
         HirProgram {
             imports: self.imports.clone(),
             consts,
@@ -1280,6 +1306,158 @@ impl<'a> Lowerer<'a> {
             locals,
             contracts,
             body,
+        }
+    }
+
+    /// Synthesizes one function per declared default of this module's public functions,
+    /// methods, structs and struct variants. Another module that omits the argument or field
+    /// calls it, so the default resolves names here and runs on each call or construction.
+    fn default_thunks(
+        &mut self,
+        program: &ast::Program,
+        impls: &[HirImpl],
+        structs: &[HirStruct],
+        enums: &[HirEnum],
+    ) -> Vec<HirFn> {
+        let mut requests: Vec<DefaultThunk> = Vec::new();
+        let mut fn_idx = 0;
+        let mut impl_idx = 0;
+        for item in &program.items {
+            match item {
+                ast::Item::Fn(f) => {
+                    let sig = self.fn_sigs[fn_idx].clone();
+                    fn_idx += 1;
+                    if sig.is_pub {
+                        requests.extend(param_default_thunks(f, &sig, &sig.name, &[]));
+                    }
+                }
+                ast::Item::Impl(imp) => {
+                    let hir_imp = &impls[impl_idx];
+                    impl_idx += 1;
+                    let Some(type_name) = hir_imp.target_type.named_type_name() else {
+                        continue;
+                    };
+                    for (m, hir_m) in imp.methods.iter().zip(&hir_imp.methods) {
+                        if hir_m.sig.is_pub || hir_imp.trait_name.is_some() {
+                            let owner = format!("{type_name}${}", hir_m.sig.name);
+                            requests.extend(param_default_thunks(
+                                m,
+                                &hir_m.sig,
+                                &owner,
+                                &hir_imp.generic_params,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (decl, hir) in program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Struct(s) => Some(s),
+                _ => None,
+            })
+            .zip(structs)
+            .filter(|(_, hir)| hir.is_pub)
+        {
+            for (f, hir_f) in decl.fields.iter().zip(&hir.fields) {
+                if let Some(default) = &f.default {
+                    requests.push(DefaultThunk {
+                        name: field_default_thunk_name(&hir.name, &hir_f.name),
+                        what: "field default value",
+                        generics: hir.generic_params.clone(),
+                        bounds: Vec::new(),
+                        ty: hir_f.ty.clone(),
+                        expr: default.clone(),
+                    });
+                }
+            }
+        }
+        for (decl, hir) in program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Enum(e) => Some(e),
+                _ => None,
+            })
+            .zip(enums)
+            .filter(|(_, hir)| hir.is_pub)
+        {
+            for (v, hir_v) in decl.variants.iter().zip(&hir.variants) {
+                let (ast::EnumVariantKind::Struct(fields), HirEnumVariantKind::Struct(hir_fields)) =
+                    (&v.kind, &hir_v.kind)
+                else {
+                    continue;
+                };
+                for (f, hir_f) in fields.iter().zip(hir_fields) {
+                    if let Some(default) = &f.default {
+                        requests.push(DefaultThunk {
+                            name: field_default_thunk_name(
+                                &format!("{}.{}", hir.name, hir_v.name),
+                                &hir_f.name,
+                            ),
+                            what: "variant field default value",
+                            generics: hir.generic_params.clone(),
+                            bounds: Vec::new(),
+                            ty: hir_f.ty.clone(),
+                            expr: default.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        requests
+            .into_iter()
+            .map(|request| self.lower_default_thunk(request))
+            .collect()
+    }
+
+    fn lower_default_thunk(&mut self, request: DefaultThunk) -> HirFn {
+        // Only the type parameters the default's type mentions; the caller's expected type
+        // binds them.
+        let generic_params: Vec<String> = request
+            .generics
+            .into_iter()
+            .filter(|g| {
+                let erased = HashMap::from([(g.clone(), Ty::Error)]);
+                request.ty.substitute(&erased) != request.ty
+            })
+            .collect();
+        let generic_bounds = request
+            .bounds
+            .into_iter()
+            .filter(|(g, _)| generic_params.contains(g))
+            .collect();
+        let sig = FnSig {
+            id: FnId(self.fn_sigs.len()),
+            is_pub: false,
+            is_async: false,
+            name: request.name,
+            generic_params,
+            generic_bounds,
+            params: Vec::new(),
+            return_type: request.ty.clone(),
+            contract_texts: Vec::new(),
+            span: request.expr.span,
+        };
+        self.fn_sigs.push(sig.clone());
+        let mut ctx = BodyChecker::new(self, request.ty.clone(), false);
+        ctx.active_generic_bounds = sig.generic_bounds.clone();
+        ctx.push_scope();
+        let value = ctx.check_default(&request.expr, &request.ty, request.what);
+        ctx.pop_scope();
+        HirFn {
+            locals: ctx.locals,
+            contracts: Vec::new(),
+            body: HirBlock {
+                stmts: Vec::new(),
+                tail_expr: Some(Box::new(value)),
+                ty: request.ty,
+                span: request.expr.span,
+            },
+            sig,
         }
     }
 
@@ -3503,6 +3681,52 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
         }
 
+        // Omitted fields take their declared default, evaluated on each construction. A type of
+        // another module evaluates it there, through the function that module exports.
+        let (module, local_type) = match type_name.rsplit_once('.') {
+            Some((module, name)) => (Some(module.to_string()), name.to_string()),
+            None => (None, type_name.clone()),
+        };
+        let default_owner = match &enum_variant {
+            Some((_, variant)) => format!("{local_type}.{variant}"),
+            None => local_type,
+        };
+        for meta in &expected_fields {
+            if !meta.has_default || seen.contains_key(&meta.name) {
+                continue;
+            }
+            let ty = meta.ty.substitute(&inferred_generics);
+            let value = match &module {
+                Some(module) => default_thunk_call(
+                    module,
+                    field_default_thunk_name(&default_owner, &meta.name),
+                    ty,
+                    span,
+                ),
+                None => {
+                    let Some(default) = self
+                        .lowerer
+                        .field_defaults
+                        .get(&(default_owner.clone(), meta.name.clone()))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let what = if enum_variant.is_some() {
+                        "variant field default value"
+                    } else {
+                        "field default value"
+                    };
+                    self.check_default(&default, &ty, what)
+                }
+            };
+            lowered_fields.push(HirStructLitField {
+                name: meta.name.clone(),
+                value,
+                span,
+            });
+        }
+
         let resolved_args: Vec<Ty> = generic_params
             .iter()
             .map(|g| inferred_generics.get(g).cloned().unwrap_or(Ty::Error))
@@ -3914,6 +4138,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             args,
                             span,
                             HashMap::new(),
+                            DefaultSource::Imported {
+                                module: mod_path.clone(),
+                                owner: field.name.clone(),
+                            },
                         );
                         return HirExpr {
                             kind: HirExprKind::Call {
@@ -4814,6 +5042,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         if call_sig.params.first().is_some_and(|p| p.is_self) {
                             call_sig.params.remove(0);
                         }
+                        let defaults = match &mmeta.module {
+                            Some(module) => DefaultSource::Imported {
+                                owner: format!(
+                                    "{}${}",
+                                    name.strip_prefix(&format!("{module}.")).unwrap_or(name),
+                                    field.name
+                                ),
+                                module: module.clone(),
+                            },
+                            None => DefaultSource::Local,
+                        };
 
                         let (lowered_args, ret_ty, param_muts) = self.check_sig_call_args(
                             &call_sig,
@@ -4821,6 +5060,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             args,
                             span,
                             initial_subst,
+                            defaults,
                         );
 
                         return HirExpr {
@@ -4868,6 +5108,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 args,
                                 span,
                                 initial_subst,
+                                DefaultSource::Local,
                             );
                             return HirExpr {
                                 kind: HirExprKind::Call {
@@ -5081,6 +5322,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     args,
                     span,
                     HashMap::new(),
+                    DefaultSource::Local,
                 );
                 return HirExpr {
                     kind: HirExprKind::Call {
@@ -5186,6 +5428,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         args: &[ast::Expr],
         span: ByteSpan,
         mut subst: HashMap<String, Ty>,
+        defaults: DefaultSource,
     ) -> (Vec<HirExpr>, Ty, Vec<bool>) {
         if !explicit_generic_args.is_empty() {
             if explicit_generic_args.len() != sig.generic_params.len() {
@@ -5280,6 +5523,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         // call carries every argument into MIR and code generation.
         if args.len() >= sig.min_arity() {
             for param in sig.params.iter().skip(args.len()) {
+                // Another module's default runs in that module, through the function it exports.
+                if let DefaultSource::Imported { module, owner } = &defaults {
+                    lowered_args.push(default_thunk_call(
+                        module,
+                        format!("{owner}$default${}", param.name),
+                        param.ty.substitute(&subst),
+                        span,
+                    ));
+                    continue;
+                }
                 let Some(default) = self
                     .lowerer
                     .param_defaults
@@ -5345,6 +5598,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
     }
 
     fn check_param_default(&mut self, expr: &ast::Expr, expected: &Ty) -> HirExpr {
+        self.check_default(expr, expected, "default argument")
+    }
+
+    /// Checks a declared default in its module's scope. `what` names it in a type mismatch the
+    /// same way at its declaration and wherever it fills an omitted value, so it reports once.
+    fn check_default(&mut self, expr: &ast::Expr, expected: &Ty, what: &str) -> HirExpr {
         if self.active_defaults.contains(&expr.span) {
             self.lowerer.emit_error(
                 ErrorCode::E4003,
@@ -5366,7 +5625,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         self.active_defaults.push(expr.span);
         self.push_scope();
         let checked = self.check_expr(expr, Some(expected));
-        self.expect_assignable(expected, &checked.ty, checked.span, "default argument");
+        self.expect_assignable(expected, &checked.ty, checked.span, what);
         self.active_defaults.pop();
         self.scopes = scopes;
         self.local_consts = local_consts;
@@ -6287,5 +6546,72 @@ fn refine_block_ty(block: &mut HirBlock, ty: &Ty) {
         if block.ty == tail.ty || unify_branch_types(&block.ty, ty).as_ref() == Some(ty) {
             block.ty = tail.ty.clone();
         }
+    }
+}
+
+/// Where a call's omitted arguments take their defaults from.
+enum DefaultSource {
+    /// This module's declaration, checked in place.
+    Local,
+    /// The function `module` exports for each default of `owner` (`fn` or `Type$method`).
+    Imported { module: String, owner: String },
+}
+
+/// A default declared in this module, to be exported as a function.
+struct DefaultThunk {
+    name: String,
+    /// How a type mismatch names the default (see `check_default`).
+    what: &'static str,
+    generics: Vec<String>,
+    bounds: Vec<(String, String)>,
+    ty: Ty,
+    expr: ast::Expr,
+}
+
+fn param_default_thunks(
+    decl: &ast::FnDecl,
+    sig: &FnSig,
+    owner: &str,
+    impl_generics: &[String],
+) -> Vec<DefaultThunk> {
+    let generics: Vec<String> = impl_generics
+        .iter()
+        .chain(&sig.generic_params)
+        .cloned()
+        .collect();
+    decl.params
+        .iter()
+        .zip(&sig.params)
+        .filter_map(|(p, hir_p)| {
+            Some(DefaultThunk {
+                name: format!("{owner}$default${}", hir_p.name),
+                what: "default argument",
+                generics: generics.clone(),
+                bounds: sig.generic_bounds.clone(),
+                ty: hir_p.ty.clone(),
+                expr: p.default.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// The exported function for a field default of `owner` (`Struct` or `Enum.Variant`).
+fn field_default_thunk_name(owner: &str, field: &str) -> String {
+    format!("{}$field${field}", owner.replace('.', "$"))
+}
+
+/// A call to the function another module exports for one of its defaults.
+fn default_thunk_call(module: &str, name: String, ty: Ty, span: ByteSpan) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Call {
+            callee: HirCallee::ImportedFunction {
+                module: module.to_string(),
+                name,
+                param_muts: Vec::new(),
+            },
+            args: Vec::new(),
+        },
+        ty,
+        span,
     }
 }

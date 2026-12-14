@@ -97,7 +97,7 @@ impl CrossModuleGenerics {
                 continue;
             }
             for (fname, (is_pub, sig)) in &export.functions {
-                if *is_pub && !sig.generic_params.is_empty() {
+                if (*is_pub || sig.is_default_thunk()) && !sig.generic_params.is_empty() {
                     imported.insert((name.clone(), fname.clone()), sig.clone());
                 }
             }

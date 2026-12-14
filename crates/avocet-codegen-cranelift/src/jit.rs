@@ -699,7 +699,7 @@ impl<'a> ProgramMeta<'a> {
                     .cfg_callees
                     .get(&f.sig.name)
                     .is_some_and(|(callee, _)| *callee == id);
-                (callable && f.sig.is_pub).then(|| {
+                (callable && (f.sig.is_pub || f.sig.is_default_thunk())).then(|| {
                     (
                         format!("{module_name}.{}", f.sig.name),
                         NativeExport {

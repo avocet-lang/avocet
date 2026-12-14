@@ -73,6 +73,13 @@ pub struct FnSig {
 }
 
 impl FnSig {
+    /// Whether the compiler synthesized this function for a declared parameter or field
+    /// default (`f$default$p`, `Type$m$default$p`, `Struct$field$f`). Other modules call it
+    /// although it is not `pub`; it has no source declaration of its own.
+    pub fn is_default_thunk(&self) -> bool {
+        self.name.contains("$default$") || self.name.contains("$field$")
+    }
+
     pub fn format_signature(&self) -> String {
         let mut out = String::new();
         if self.is_pub {

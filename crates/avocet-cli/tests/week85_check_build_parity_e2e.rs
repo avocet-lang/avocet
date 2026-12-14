@@ -34,11 +34,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// `check` mismatches that a later week fixes: `(fixture, week, part of the build error)`.
-const KNOWN_MISMATCHES: &[(&str, &str, &str)] = &[(
-    "field_default_list.avo",
-    "Week 86 (GEN-2)",
-    "unsupported expression in contract clause",
-)];
+/// Week 86 fixed `field_default_list.avo` (P5); `week86_declaration_defaults_e2e` runs it.
+const KNOWN_MISMATCHES: &[(&str, &str, &str)] = &[];
 
 /// Builds `args` in Debug and in Release and returns each run's stdout.
 fn run_native(args: &[&std::ffi::OsStr], dir: &Path) -> Vec<(&'static str, String)> {

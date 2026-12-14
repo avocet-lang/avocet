@@ -164,7 +164,15 @@ impl ModuleExport {
                 if !keep_definitions {
                     f.span = z;
                 }
-                f.default = None;
+                // Importers only need to know that a default exists: they call the function
+                // the defining module exports for it.
+                if f.default.is_some() {
+                    f.default = Some(crate::hir::HirExpr {
+                        kind: crate::hir::HirExprKind::Error,
+                        ty: f.ty.clone(),
+                        span: z,
+                    });
+                }
             }
             s.invariants.clear();
         }

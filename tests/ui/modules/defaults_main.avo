@@ -1,0 +1,60 @@
+use defaults.widgets as w
+pub fn pick(n: i64 = 1) -> i64 {
+    return n
+}
+
+// Week 86 (GEN-2): omitted arguments and fields of another module's declarations take that
+// module's defaults, so `base_size()` below never replaces the one `widgets` uses.
+
+fn base_size() -> i64 {
+    return 999
+}
+
+struct Local {
+    items: [i64] = [1, 2]
+    names: [str] = ["a"]
+}
+
+fn area(s: w.Shape) -> i64 {
+    match s {
+        w.Shape.Dot => 0,
+        w.Shape.Rect { w, h } => w * h,
+    }
+}
+
+fn main() {
+    println("{pick()} {w.pick()}")
+    println(w.text("a"))
+    println(w.text("b", 3))
+    println(w.tally())
+    println(w.tally())
+    println(w.wrap(1).len())
+    println(w.wrap("x", ["y", "z"])[2])
+    let p = w.Panel {}
+    println("{p.title} {p.items.len()} {p.items[1]}")
+    let b: w.Bag<str> = w.Bag {}
+    println("{b.items.len()} {b.size}")
+    println(area(w.Shape.Rect { h: 2 }))
+    let mut c = w.Counter { n: 0 }
+    c.bump()
+    c.bump(1)
+    println(c.n)
+    let l = Local {}
+    println("{l.items.len()} {l.names[0]} {base_size()}")
+}
+
+// The strict allocation audit leaves out generic records and struct variants, which leak
+// with or without defaults until Week 87 (P8, P9); `main` covers them in native builds.
+test "defaults of another module" {
+    assert pick() == 1
+    assert w.pick() == 2
+    assert w.text("a") == "a:12:false"
+    assert w.wrap(1).len() == 1
+    let p = w.Panel { title: "x" }
+    assert p.items[0] == 10
+    let mut c = w.Counter { n: 1 }
+    c.bump()
+    assert c.n == 13
+    let l = Local {}
+    assert l.items[1] == 2
+}

@@ -1,5 +1,5 @@
-// Known check/build mismatch (P5), fixed by GEN-2 in Week 86: `check` accepts a list literal as
-// a field default, but native code generation rejects it.
+// P5, fixed in Week 86 (GEN-2): `check` accepted a list literal as a field default, but native
+// code generation rejected it. Omitted fields now take their default as an ordinary expression.
 
 struct Props {
     label: str = ""
