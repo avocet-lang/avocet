@@ -650,6 +650,12 @@ impl<'a> ProgramMeta<'a> {
         }
         for imp in impls.iter().filter(|imp| imp.generic_params.is_empty()) {
             let tname = target_type_name(&imp.target_type);
+            // A specialized impl of a generic type (`Holder<i64>`) is called on receivers that
+            // `specialize_cfg_records` typed by the instance name.
+            let key_type = match &imp.target_type {
+                Ty::Named { args, .. } if !args.is_empty() => imp.target_type.to_string(),
+                _ => tname.clone(),
+            };
             for m in imp
                 .methods
                 .iter()
@@ -660,7 +666,7 @@ impl<'a> ProgramMeta<'a> {
                     continue;
                 }
                 if let Some(&(id, ..)) = self.methods.get(&(tname.clone(), m.sig.name.clone())) {
-                    candidates.push((jit_ownership::method_key(&tname, &m.sig.name), id, m));
+                    candidates.push((jit_ownership::method_key(&key_type, &m.sig.name), id, m));
                 }
             }
         }
@@ -710,18 +716,31 @@ impl<'a> ProgramMeta<'a> {
                 })
             })
             .chain(
-                self.methods
+                mir.impls
                     .iter()
-                    .filter_map(|((tname, method), (id, ret, _))| {
+                    .filter(|imp| imp.generic_params.is_empty())
+                    .flat_map(|imp| imp.methods.iter().map(move |m| (imp, m)))
+                    .filter_map(|(imp, m)| {
+                        let tname = target_type_name(&imp.target_type);
+                        let method = &m.sig.name;
+                        let &(id, ref ret, _) =
+                            self.methods.get(&(tname.clone(), method.clone()))?;
                         // A method of a type of this module, by the key an importer calls it with.
                         let local = !tname.contains('.')
-                            && (self.struct_by_name.contains_key(tname)
-                                || self.enum_by_name.contains_key(tname));
-                        let key = jit_ownership::method_key(tname, method);
+                            && (self.struct_by_name.contains_key(&tname)
+                                || self.enum_by_name.contains_key(&tname));
+                        // A specialized impl (`Holder<i64>`) is selected by its instance name;
+                        // importers call it as `m.Holder::get$i64`, whose suffix names the instance.
+                        let key_type = match &imp.target_type {
+                            Ty::Named { args, .. } if !args.is_empty() => {
+                                imp.target_type.to_string()
+                            }
+                            _ => tname.clone(),
+                        };
                         let callable = self
                             .cfg_callees
-                            .get(&key)
-                            .is_some_and(|(callee, _)| callee == id);
+                            .get(&jit_ownership::method_key(&key_type, method))
+                            .is_some_and(|(callee, _)| *callee == id);
                         let owned = self
                             .owned_method_params
                             .get(&(tname.clone(), method.clone()))
@@ -2957,6 +2976,8 @@ fn compile_native_cfg_body<M: Module>(
 ) -> Result<(), String> {
     let mut spawn_adapters = HashMap::new();
     let mut closure_adapters = HashMap::new();
+    // Release functions of the captures the runtime does not classify (records, enums, ...).
+    let mut capture_releases: HashMap<String, FuncId> = HashMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         if let MirInst::Assign {
             place,
@@ -2981,6 +3002,16 @@ fn compile_native_cfg_body<M: Module>(
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or("closure capture has no type")?;
+            for capture in &captures {
+                if jit_values::value_kind(capture).is_none()
+                    && !capture_releases.contains_key(&capture.to_string())
+                {
+                    let release = jit_ownership::compile_value_release(
+                        module, rt_funcs, meta, capture, ptr_ty,
+                    )?;
+                    capture_releases.insert(capture.to_string(), release);
+                }
+            }
             closure_adapters.insert(
                 callee.clone(),
                 jit_values::compile_adapter(
@@ -3181,6 +3212,8 @@ fn compile_native_cfg_body<M: Module>(
     // release each element with its box scanner (`None`: no heap children).
     let mut tuple_scanners: HashMap<String, FuncRef> = HashMap::new();
     let mut list_elems: HashMap<String, (i64, Option<FuncRef>)> = HashMap::new();
+    // Lists of leaf enums: the boxes differ in size by variant, so each element is measured.
+    let mut list_enum_elems: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         let MirInst::Drop { ty, .. } = inst else {
             continue;
@@ -3195,6 +3228,24 @@ fn compile_native_cfg_body<M: Module>(
                     ty.to_string(),
                     module.declare_func_in_func(id, &mut ctx.func),
                 );
+            }
+            Ty::List(elem)
+                if matches!(elem.as_ref(), Ty::Named { .. })
+                    && meta.struct_def(elem).is_none()
+                    && jit_ownership::tagged_variants(meta, elem).is_some() =>
+            {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    list_enum_elems.entry(ty.to_string())
+                {
+                    let sizer = jit_ownership::compile_tagged_sizer(module, meta, elem, ptr_ty)?;
+                    let scan = jit_ownership::compile_tagged_scanner(
+                        module, rt_funcs, meta, elem, ptr_ty,
+                    )?;
+                    entry.insert((
+                        module.declare_func_in_func(sizer, &mut ctx.func),
+                        scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                    ));
+                }
             }
             Ty::List(elem) if !list_elems.contains_key(&ty.to_string()) => {
                 let layout = match elem.as_ref() {
@@ -3320,6 +3371,10 @@ fn compile_native_cfg_body<M: Module>(
     let mut callee_refs: HashMap<String, FuncRef> = HashMap::new();
     let mut core_refs: HashMap<&'static str, FuncRef> = HashMap::new();
     let mut callback_bridges = HashMap::new();
+    let capture_release_refs: HashMap<_, _> = capture_releases
+        .into_iter()
+        .map(|(ty, id)| (ty, module.declare_func_in_func(id, &mut ctx.func)))
+        .collect();
     let closure_refs: HashMap<_, _> = closure_adapters
         .into_iter()
         .map(|(name, id)| (name, module.declare_func_in_func(id, &mut ctx.func)))
@@ -3353,7 +3408,9 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_tensor_drop",
         "avocet_list_drop_optional_str_lists",
         "avocet_list_drop_str_pairs",
+        "avocet_list_drop_sized",
         "avocet_closure_new",
+        "avocet_closure_set_release",
         "avocet_closure_entry",
         "avocet_closure_drop",
         "avocet_task_scope_enter",
@@ -3887,6 +3944,17 @@ fn compile_native_cfg_body<M: Module>(
                 builder.ins().call(rt.list_drop_boxed, &[val, size, scan]);
                 return;
             }
+            if let Some(&(sizer, scan)) = list_enum_elems.get(&ty.to_string()) {
+                let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                let scan = match scan {
+                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
+                    None => builder.ins().iconst(ptr_ty, 0),
+                };
+                builder
+                    .ins()
+                    .call(core_refs["avocet_list_drop_sized"], &[val, sizer, scan]);
+                return;
+            }
             // `[[i64]]` / `[[str]]`: each inner list loses the outer list's reference.
             if let Ty::List(elem) = ty
                 && let Ty::List(inner) = elem.as_ref()
@@ -4133,8 +4201,13 @@ fn compile_native_cfg_body<M: Module>(
                     3,
                 ));
                 for (index, (word, ty)) in args.iter().enumerate() {
-                    let kind =
-                        jit_values::value_kind(ty).ok_or("unsupported closure capture type")?;
+                    let kind = match jit_values::value_kind(ty) {
+                        Some(kind) => kind,
+                        None if capture_release_refs.contains_key(&ty.to_string()) => {
+                            avocet_rt::ValueKind::Released
+                        }
+                        None => return Err("unsupported closure capture type".into()),
+                    };
                     let word = float_to_word(builder, *word);
                     if avocet_mir::needs_rc(ty) {
                         builder.ins().call(rt.dup, &[word]);
@@ -4151,7 +4224,20 @@ fn compile_native_cfg_body<M: Module>(
                 let call = builder
                     .ins()
                     .call(core_refs["avocet_closure_new"], &[code, ptr, count]);
-                return Ok(builder.inst_results(call)[0]);
+                let closure = builder.inst_results(call)[0];
+                for (index, (_, ty)) in args.iter().enumerate() {
+                    if jit_values::value_kind(ty).is_none() {
+                        let release = builder
+                            .ins()
+                            .func_addr(ptr_ty, capture_release_refs[&ty.to_string()]);
+                        let index = builder.ins().iconst(types::I64, index as i64);
+                        builder.ins().call(
+                            core_refs["avocet_closure_set_release"],
+                            &[closure, index, release],
+                        );
+                    }
+                }
+                return Ok(closure);
             }
             if callee == "value.__invoke" || callback_bridges.contains_key(callee) {
                 let [(closure, Ty::Fn { params, ret }), rest @ ..] = args else {
@@ -5598,6 +5684,35 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.switch_to_block(done_bb);
                                 }
                                 token
+                            }
+                            // A struct variant owns its field values, stored in declaration
+                            // order after the tag like a tuple variant's payload.
+                            MirRvalue::StructInit {
+                                type_name, fields, ..
+                            } if jit_ownership::struct_variant(meta, type_name).is_some() => {
+                                let (tag, _, slots) =
+                                    jit_ownership::struct_variant(meta, type_name)
+                                        .ok_or("unknown struct variant")?;
+                                let tag = builder.ins().iconst(types::I64, tag);
+                                let arity = builder.ins().iconst(types::I64, slots.len() as i64);
+                                let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
+                                let boxed = builder.inst_results(call)[0];
+                                for (field, op) in fields {
+                                    let slot =
+                                        slots.iter().position(|s| s.name == *field).ok_or_else(
+                                            || format!("unknown field '{type_name}.{field}'"),
+                                        )?;
+                                    let (value, _) = eval_op(
+                                        &mut builder,
+                                        op,
+                                        &mut local_strings,
+                                        &local_vars,
+                                        &temp_vars,
+                                    )?;
+                                    let offset = ((1 + slot) * 8) as i32;
+                                    builder.ins().store(MemFlags::new(), value, boxed, offset);
+                                }
+                                boxed
                             }
                             MirRvalue::StructInit {
                                 type_name, fields, ..

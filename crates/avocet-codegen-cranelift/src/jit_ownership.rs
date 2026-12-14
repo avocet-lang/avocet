@@ -827,9 +827,12 @@ pub(super) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
         }
     }
 
+    // Another module's generic records (`m.Bag<str>`) are specialized here too: their
+    // imported definitions already spell field types the way this module does.
     let templates: HashMap<_, _> = program
         .structs
         .iter()
+        .chain(&program.imported_structs)
         .filter(|s| !s.generic_params.is_empty())
         .map(|s| (s.name.clone(), s.clone()))
         .collect();
@@ -1063,9 +1066,13 @@ fn cfg_body_supported(
         _ => None,
     };
     // List elements that are heap boxes released by `avocet_list_drop_boxed`: tuples and
-    // records of values and strings, and the 16-byte boxes of optionals and results.
+    // records of values and strings, and the 16-byte boxes of optionals and results; and leaf
+    // enum boxes, whose sizes differ by variant (`avocet_list_drop_sized`).
     let boxed_elem = |ty: &Ty| {
         native_tuple(ty)
+            || matches!(ty, Ty::Named { .. })
+                && meta.struct_def(ty).is_none()
+                && tagged_variants(meta, ty).is_some()
             || matches!(ty, Ty::Optional(_) | Ty::Result { .. })
                 && !super::jit_ffi::is_niche_optional(ty)
                 && tagged_variants(meta, ty).is_some()
@@ -1299,9 +1306,10 @@ fn cfg_body_supported(
             return callees.contains_key(target)
                 && args.iter().all(|arg| {
                     !arg.pass_by_mut
-                        && operand_ty(&arg.operand)
-                            .and_then(|ty| super::jit_values::value_kind(&ty))
-                            .is_some()
+                        && operand_ty(&arg.operand).is_some_and(|ty| {
+                            super::jit_values::value_kind(&ty).is_some()
+                                || released_capture(meta, &ty)
+                        })
                 });
         }
         if callee == "value.__map_get" {
@@ -1501,6 +1509,23 @@ fn cfg_body_supported(
             if cfg.params.iter().any(|p| p.is_mut && p.local == *id && !value(&p.ty)))
     };
     let struct_supported = |name: &str, fields: &[(String, MirOperand)]| {
+        // A struct variant (`Shape.Rect { w: 1, h: 2 }`) builds a tagged box that owns the
+        // field values, as a record does.
+        if let Some((_, def, slots)) = struct_variant(meta, name) {
+            return fields.len() == slots.len()
+                && fields.iter().all(|(field, op)| {
+                    op_supported(op)
+                        && slots.iter().find(|s| s.name == *field).is_some_and(|slot| {
+                            match operand_ty(op) {
+                                Some(actual) if enum_type_param(def, &slot.ty) => {
+                                    leaf_payload(&actual)
+                                }
+                                Some(actual) => actual == slot.ty,
+                                None => false,
+                            }
+                        })
+                });
+        }
         meta.struct_by_name.get(name).is_some_and(|&id| {
             native_invariants(&meta.structs[id])
                 && fields.len() == meta.structs[id].fields.len()
@@ -1953,7 +1978,11 @@ fn cfg_body_supported(
                     }
                     MirRvalue::StackStructInit {
                         type_name, fields, ..
-                    } => allow_stack && struct_supported(type_name, fields),
+                    } => {
+                        allow_stack
+                            && struct_variant(meta, type_name).is_none()
+                            && struct_supported(type_name, fields)
+                    }
                     MirRvalue::MapInit(entries) => entries.iter().all(|(k, v)| op_supported(k) && op_supported(v)),
                     MirRvalue::ListInit(items) => items.iter().all(op_supported),
                     MirRvalue::StackListInit(items) => {
@@ -3164,8 +3193,9 @@ pub(super) fn enum_type_param(def: &avocet_hir::HirEnum, ty: &Ty) -> bool {
     matches!(ty, Ty::Named { name, args } if args.is_empty() && def.generic_params.contains(name))
 }
 
-/// An enum whose variants are unit or tuple variants of scalars, `str` and its own type
-/// parameters. A generic one is native only in instances that bind each parameter to a
+/// An enum whose variants are unit, tuple or struct variants of scalars, `str` and its own
+/// type parameters. A struct variant's box stores its fields in declaration order, as a tuple
+/// variant stores its elements. A generic one is native only in instances that bind each parameter to a
 /// scalar or `str` (see [`leaf_enum_instance`]).
 pub(super) fn leaf_enum<'a>(meta: &ProgramMeta<'a>, name: &str) -> Option<&'a avocet_hir::HirEnum> {
     let def = meta.enums.get(*meta.enum_by_name.get(name)?)?;
@@ -3174,13 +3204,37 @@ pub(super) fn leaf_enum<'a>(meta: &ProgramMeta<'a>, name: &str) -> Option<&'a av
         avocet_hir::HirEnumVariantKind::Tuple(tys) => tys
             .iter()
             .all(|t| boxed_payload(meta, t) || enum_type_param(def, t)),
-        avocet_hir::HirEnumVariantKind::Struct(_) => false,
+        avocet_hir::HirEnumVariantKind::Struct(fields) => fields
+            .iter()
+            .all(|f| boxed_payload(meta, &f.ty) || enum_type_param(def, &f.ty)),
     });
     leaf.then_some(def)
 }
 
 /// The payload types of each variant of the enum type `ty` (`Maybe<str>`: `[str]` and `[]`),
 /// with its type arguments substituted, if every payload is a scalar or a `str`.
+/// The tag and fields of the struct variant `Enum.Variant` of a leaf enum (see [`leaf_enum`]).
+pub(super) fn struct_variant<'a>(
+    meta: &ProgramMeta<'a>,
+    type_name: &str,
+) -> Option<(
+    i64,
+    &'a avocet_hir::HirEnum,
+    &'a [avocet_hir::HirStructField],
+)> {
+    let (enum_name, variant) = type_name.rsplit_once('.')?;
+    let def = leaf_enum(meta, enum_name)?;
+    def.variants
+        .iter()
+        .enumerate()
+        .find_map(|(tag, v)| match &v.kind {
+            avocet_hir::HirEnumVariantKind::Struct(fields) if v.name == variant => {
+                Some((tag as i64, def, fields.as_slice()))
+            }
+            _ => None,
+        })
+}
+
 pub(super) fn leaf_enum_instance(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Vec<Vec<Ty>>> {
     let Ty::Named { name, args } = ty else {
         return None;
@@ -3202,7 +3256,11 @@ pub(super) fn leaf_enum_instance(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Vec<
                 let tys: Vec<Ty> = tys.iter().map(|t| t.substitute(&subst)).collect();
                 tys.iter().all(|t| boxed_payload(meta, t)).then_some(tys)
             }
-            _ => Some(Vec::new()),
+            avocet_hir::HirEnumVariantKind::Struct(fields) => {
+                let tys: Vec<Ty> = fields.iter().map(|f| f.ty.substitute(&subst)).collect();
+                tys.iter().all(|t| boxed_payload(meta, t)).then_some(tys)
+            }
+            avocet_hir::HirEnumVariantKind::Unit => Some(Vec::new()),
         })
         .collect()
 }
@@ -3293,6 +3351,167 @@ pub(super) fn emit_tagged_size(
         size = builder.ins().select(is_variant, variant_size, size);
     }
     size
+}
+
+/// A boxed value a closure captures and releases through a compiled function (see
+/// [`compile_value_release`]): a native record, tuple, leaf enum, `T?` or `Result<T, E>` box,
+/// or a list of them.
+pub(super) fn released_capture(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
+    let boxed = |ty: &Ty| {
+        native_tuple(ty)
+            || !super::jit_ffi::is_niche_optional(ty) && tagged_variants(meta, ty).is_some()
+            || matches!(ty, Ty::Named { args, .. } if args.is_empty())
+                && meta
+                    .struct_def(ty)
+                    .is_some_and(|s| native_record(meta, s, 0))
+    };
+    match ty {
+        Ty::List(elem) => boxed(elem),
+        _ => boxed(ty),
+    }
+}
+
+/// Compiles `fn(value)`, which releases one reference to `value` of the
+/// [`released_capture`] type `ty` as a `drop` of it would.
+pub(super) fn compile_value_release<M: Module>(
+    module: &mut M,
+    rt: &RtFuncs,
+    meta: &ProgramMeta<'_>,
+    ty: &Ty,
+    ptr_ty: Type,
+) -> Result<FuncId, String> {
+    // The box size, `None` for an enum measured per value, and its child scanner.
+    let layout = |module: &mut M, ty: &Ty| -> Result<(Option<i64>, Option<FuncId>), String> {
+        if let Ty::Tuple(tys) = ty {
+            let scan = if tuple_needs_scanner(tys) {
+                Some(compile_tuple_scanner(module, rt, tys, ptr_ty)?)
+            } else {
+                None
+            };
+            let size = avocet_hir::ValueLayouts::new(meta.structs)
+                .record_layout(ty)
+                .map_or(tys.len() * 8, |layout| layout.size);
+            return Ok((Some(size as i64), scan));
+        }
+        if tagged_variants(meta, ty).is_some() {
+            let scan = compile_tagged_scanner(module, rt, meta, ty, ptr_ty)?;
+            let size = matches!(ty, Ty::Optional(_) | Ty::Result { .. }).then_some(16);
+            return Ok((size, scan));
+        }
+        let def = meta
+            .struct_def(ty)
+            .ok_or_else(|| format!("unsupported captured value {ty}"))?;
+        let scan = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
+            Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.0)
+        } else {
+            None
+        };
+        Ok((Some(meta.struct_payload_size(&def.name) as i64), scan))
+    };
+    let (elem, (size, scan)) = match ty {
+        Ty::List(elem) => (Some(elem.as_ref()), layout(module, elem)?),
+        _ => (None, layout(module, ty)?),
+    };
+    let sizer = match (elem, size) {
+        (Some(elem), None) => Some(compile_tagged_sizer(module, meta, elem, ptr_ty)?),
+        _ => None,
+    };
+    let variants = tagged_variants(meta, ty);
+
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_ty));
+    let id = module
+        .declare_anonymous_function(&sig)
+        .map_err(|e| e.to_string())?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
+    let sizer = sizer.map(|id| module.declare_func_in_func(id, &mut ctx.func));
+    let list_drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
+    let list_drop_sized = avocet_rt::core_fn_index("avocet_list_drop_sized")
+        .map(|index| module.declare_func_in_func(rt.core[index], &mut ctx.func))
+        .ok_or("runtime symbol 'avocet_list_drop_sized' is not in CORE_FNS")?;
+    let drop = module.declare_func_in_func(rt.drop, &mut ctx.func);
+    let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut ctx.func);
+    let mut builder_ctx = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    let value = builder.block_params(entry)[0];
+    let scan_addr = |builder: &mut FunctionBuilder<'_>| match scan {
+        Some(scan) => builder.ins().func_addr(ptr_ty, scan),
+        None => builder.ins().iconst(ptr_ty, 0),
+    };
+    if elem.is_some() {
+        let scan = scan_addr(&mut builder);
+        match (sizer, size) {
+            (Some(sizer), _) => {
+                let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                builder.ins().call(list_drop_sized, &[value, sizer, scan]);
+            }
+            (None, size) => {
+                let size = builder.ins().iconst(types::I64, size.unwrap_or(16));
+                builder.ins().call(list_drop_boxed, &[value, size, scan]);
+            }
+        }
+    } else {
+        let size = match (size, &variants) {
+            (Some(size), _) => builder.ins().iconst(types::I64, size),
+            (None, Some(variants)) => emit_tagged_size(&mut builder, variants, true, value),
+            (None, None) => return Err(format!("unsized captured value {ty}")),
+        };
+        let align = builder.ins().iconst(types::I64, 8);
+        if scan.is_some() {
+            let scan = scan_addr(&mut builder);
+            builder
+                .ins()
+                .call(drop_deferred, &[value, size, align, scan]);
+        } else {
+            builder.ins().call(drop, &[value, size, align]);
+        }
+    }
+    builder.ins().return_(&[]);
+    builder.seal_all_blocks();
+    builder.finalize();
+    module
+        .define_function(id, &mut ctx)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Compiles `fn(box) -> size` for the boxes of the leaf enum `ty`, whose sizes differ by
+/// variant: `avocet_list_drop_sized` measures each element of a `[ty]` with it.
+pub(super) fn compile_tagged_sizer<M: Module>(
+    module: &mut M,
+    meta: &ProgramMeta<'_>,
+    ty: &Ty,
+    ptr_ty: Type,
+) -> Result<FuncId, String> {
+    let variants =
+        tagged_variants(meta, ty).ok_or_else(|| format!("unsupported tagged type {ty}"))?;
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_ty));
+    sig.returns.push(AbiParam::new(types::I64));
+    let id = module
+        .declare_anonymous_function(&sig)
+        .map_err(|e| e.to_string())?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let mut builder_ctx = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    let value = builder.block_params(entry)[0];
+    let size = emit_tagged_size(&mut builder, &variants, true, value);
+    builder.ins().return_(&[size]);
+    builder.seal_all_blocks();
+    builder.finalize();
+    module
+        .define_function(id, &mut ctx)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 /// Compiles the child scanner that releases the heap payloads of a tagged box of type `ty`

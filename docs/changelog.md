@@ -703,6 +703,24 @@
   - 엄격 할당 감사에서 제네릭 레코드(`Bag<i64>`)와 구조체 variant 값은 기본값 사용 여부와 관계없이 누수한다(P8·P9, Week 87). 예제의 해당 부분은 네이티브 빌드 출력으로만 검증했다.
   - 작업 공간 Release는 계속 Cranelift로 폴백한다(P11, Week 93~94).
 
+### [0.1.1] — Week 87: 함수 값 ABI 확장 (FN-1, FN-3)
+
+- **주요 구현:**
+  - 함수 값의 인자·반환 타입 확장(FN-1, P2). 간접 호출은 인자를 빌려 넘기고 어댑터가 `owned` 매개변수에 참조를 더하므로, 한 워드 힙 값은 레이아웃과 관계없이 직접 호출과 같은 규칙을 따른다. `u64`를 뺀 정수, 부동소수점, `bool`, `str`, 리스트, 맵, 튜플, `T?`, `Result<T, E>`, 레코드, enum, 제네릭 인스턴스, 함수 값과 두 워드 `Id<T>`를 받는다.
+  - 레코드·enum·튜플·옵션·`Result`와 그 리스트의 캡처. 런타임 클로저 슬롯에 `Released` 종류를 두고, JIT가 타입마다 만든 해제 함수를 `avocet_closure_set_release`로 등록해 클로저가 해제될 때 호출한다.
+  - 함수 값의 출처 확장(FN-3). `ident<i64>`는 새 AST 노드(`Instantiate`)로 파싱하고, HIR이 `|$0, ...| ident<i64>($0, ...)` 람다로 바꾼다. `<`가 이름에 붙어 있고 `>` 뒤에서 식이 끝날 때만 이 형태로 읽으므로 비교식은 그대로다. 튜플 variant 생성자와 다른 모듈의 공개 함수를 값으로 쓰면 MIR 외부화 단계가 인자를 그대로 넘기는 함수를 만든다.
+  - payload가 있는 enum 리스트의 해제(P8). variant마다 상자 크기가 다르므로 런타임에 원소별 크기 함수를 받는 `avocet_list_drop_sized`를 추가했다. 구조체 variant 값은 탈출 분석이 스택으로 옮겨 해제되지 않았으므로 스택 승격에서 제외하고, 네이티브 경로에서 태그 상자로 만든다.
+  - 제네릭 레코드 인스턴스의 네이티브 경로(P9). 특수화한 impl의 메서드를 인스턴스 이름(`Holder<i64>::get$i64`)으로 등록하고, 다른 모듈의 제네릭 레코드도 특수화 대상에 넣고, 인스턴스 메서드를 다른 모듈에 내보낸다.
+  - 작업 공간 AOT 빌드가 `value.__closure$…`를 다른 모듈 함수로 가져오려다 링크에 실패하던 기존 결함(0.1.0에서 재현)을 고쳤다.
+- **대상:** `avocet-parser` (`Instantiate`), `avocet-hir` 호출 검사, `avocet-mir` 외부화·탈출 분석, `avocet-codegen-cranelift` `jit_values`·`jit_ownership`·JIT·AOT, `avocet-rt` 클로저·리스트 해제, `tests/ui/pass/function_values_abi.avo`, `tests/ui/modules/fnvalues*`, 명세
+- **WASI 측정:** `wasm32-wasip2`는 검사기가 반복문으로 펼치는 리스트 고차 메서드만 빌드한다. 함수 값을 만들거나 호출하면 `unsupported wasm32-wasip2 operations`로 빌드에 실패한다. 함수 표 하강은 0.1.1 범위 밖으로 두고 명세에 기록했으며, `check` 단계 진단은 FN-4에서 다룬다.
+- **완료 기준·검증:** P2 재현 예제와 타입별·출처별 픽스처(단일 모듈, 다른 모듈, 의존 패키지)가 `test`(엄격 할당 감사), `run`, Debug, Release에서 직접 호출과 같은 출력을 낸다. Release는 함수 값·enum 리스트를 쓰는 본문에서 경고와 함께 Cranelift로 폴백한다(P11). Week 86 예제의 엄격 감사 제외를 없애고 제네릭 레코드·구조체 variant 단언을 되돌렸다. Windows x86_64에서 `cargo nextest run --workspace` 446/446, `AVOCET_TEST_REQUIRE_LLVM=1`로 Release·벤치마크 테스트 10/10 통과.
+- **남은 제한:**
+  - `u64` 인자·반환과 `Id<T>` 캡처는 아직 함수 값에 쓸 수 없다(FN-1).
+  - payload가 enum인 enum(`Node<Msg>`)은 네이티브 경로 밖이다(P12, Week 88 FN-2).
+  - `T`를 `T?`에 암시적으로 넣은 값을 읽으면 중단되는 기존 결함을 발견했다(P13). 픽스처는 `Some(...)`을 쓴다.
+  - 구조체 필드에 저장한 함수 값의 호출은 Week 88 FN-2 범위다.
+
 ---
 
 #### Week 54 검증과 CoW 측정

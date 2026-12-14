@@ -73,7 +73,8 @@ pub struct CoreFnDesc {
 unsafe impl Sync for CoreFnDesc {}
 
 use crate::collections::{
-    avocet_list_drop_optional_str_lists, avocet_list_drop_str_pairs, avocet_optional_str_drop,
+    avocet_list_drop_optional_str_lists, avocet_list_drop_sized, avocet_list_drop_str_pairs,
+    avocet_optional_str_drop,
 };
 use crate::promote::avocet_promote_list;
 use crate::python::{avocet_py_error_drop, avocet_py_object_drop};
@@ -86,8 +87,8 @@ use crate::task::{
 };
 use crate::values::{
     avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
-    avocet_invoke_i64_callback, avocet_map_copy, avocet_map_drop, avocet_map_get,
-    avocet_map_insert, avocet_map_len, avocet_map_new,
+    avocet_closure_set_release, avocet_invoke_i64_callback, avocet_map_copy, avocet_map_drop,
+    avocet_map_get, avocet_map_insert, avocet_map_len, avocet_map_new,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -142,6 +143,7 @@ core_fns! {
     avocet_tensor_matmul(I64, I64) -> I64;
     avocet_list_drop_optional_str_lists(I64);
     avocet_list_drop_str_pairs(I64);
+    avocet_list_drop_sized(I64, I64, I64);
     avocet_optional_str_drop(I64);
     #[cfg(not(target_family = "wasm"))]
     avocet_db_drop(I64);
@@ -226,6 +228,7 @@ core_fns! {
     avocet_map_len(I64) -> I64;
     avocet_map_drop(I64);
     avocet_closure_new(I64, I64, I64) -> I64;
+    avocet_closure_set_release(I64, I64, I64);
     avocet_closure_entry(I64) -> I64;
     avocet_closure_capture(I64, I64) -> I64;
     avocet_closure_drop(I64);

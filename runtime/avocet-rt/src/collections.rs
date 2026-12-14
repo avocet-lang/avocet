@@ -856,6 +856,61 @@ pub unsafe extern "C" fn avocet_list_drop_boxed(
     }
 }
 
+/// Returns the byte size of the heap box `elem`, a list element whose size depends on its
+/// value (an enum box is one tag word and one word per payload of its variant).
+pub type ElemSizeFn = unsafe extern "C" fn(elem: *mut u8) -> usize;
+
+/// Drops a Perceus heap list whose elements are heap boxes of varying size, such as enum boxes
+/// of variants with different payload counts. Like [`avocet_list_drop_boxed`], but each
+/// element's size comes from `elem_size`.
+///
+/// # Safety
+/// `list` must be null or a valid pointer returned by [`avocet_list_new`] whose elements are
+/// all live Avocet payloads that `elem_size` measures and `elem_scan` can release.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_drop_sized(
+    list: *mut u8,
+    elem_size: ElemSizeFn,
+    elem_scan: Option<crate::deferred::ChildScanFn>,
+) {
+    if list.is_null() {
+        return;
+    }
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
+    match hdr.drop_ref() {
+        crate::header::DropAction::Alive => {}
+        crate::header::DropAction::Free if hdr.is_pinned() => {
+            crate::pin::park_pinned_object(
+                list,
+                size_of::<AvocetList>(),
+                align_of::<AvocetList>(),
+                Some(drop_list_buffer),
+            );
+        }
+        crate::header::DropAction::Free => {
+            let l = unsafe { &*(list as *const AvocetList) };
+            for i in 0..l.len {
+                unsafe {
+                    let elem = *l.data.add(i) as *mut u8;
+                    if !elem.is_null() {
+                        crate::deferred::avocet_enqueue_deferred_child(
+                            elem,
+                            elem_size(elem),
+                            8,
+                            elem_scan,
+                        );
+                    }
+                }
+            }
+            unsafe {
+                drop_list_buffer(list);
+                crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
+            }
+            crate::deferred::avocet_drain_deferred(usize::MAX);
+        }
+    }
+}
+
 unsafe extern "C" fn drop_str_pair(payload: *mut u8) {
     let fields = payload.cast::<*mut u8>();
     unsafe {

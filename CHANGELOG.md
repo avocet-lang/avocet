@@ -7,6 +7,11 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md`](docs/milestone.md#다음-패치-릴리스-v011).
 
+### Added
+
+- **More kinds of function values (Week 87).** A generic function with explicit type arguments (`ident<i64>`, `ui.text<Msg>`), another module's public function (`ui.double`) and a tuple variant constructor (`Msg.Set` as `fn(i64) -> Msg`) can be passed, stored and called like a function or a lambda.
+- **The Windows executable has the Avocet icon.** `avocet.exe` embeds `assets/avocet.ico` as its application icon.
+
 ### Fixed
 
 - **Generic functions and methods of other modules and packages run (Week 85).** Calls such as `ui.text<Msg>("x")` passed `check` but failed to link in `run` and `build` (`LNK2001 ..._fn_text`) and failed in `test` (`unresolved cross-module call`). The defining module now compiles an instance for each set of type arguments its callers use, including the callers' own records and enums.
@@ -15,6 +20,9 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 - **Defaults of other modules' functions, methods and fields can be omitted (Week 86).** `ui.text("a")` for `pub fn text(s: str, size: i64 = base_size())` failed `check` with `E4003`. The default now runs in the module that declares it, so it can use that module's private items, and it is evaluated on every call or construction.
 - **Field defaults accept any expression (Week 86).** `items: [i64] = [1, 2]` passed `check` but failed native builds (`unsupported expression in contract clause`).
 - **Editors accept omitted fields of another module's struct (Week 86).** The language server reported `E4009` for `ui.Panel {}` even when every omitted field had a default.
+- **Function values take and return records, enums and other value types (Week 87).** Calling a `fn(State, Msg) -> State` value failed `check` with `E4017` and `run` with `indirect closure calls are not yet supported`. Parameters and returns can now be any value type except `u64`, and an indirect call follows the ownership rules of a direct call. Lambdas can also capture records, enums, tuples, optionals, results and lists of them.
+- **Lists of payload enums, generic records and struct variants are released (Week 87).** `[Msg.Rename("r"), Msg.Inc]`, a `Holder<i64>` passed to a method and a `Shape.Rect { w: 1, h: 2 }` value leaked under `AVOCET_STRICT_ALLOC_AUDIT=1`, also when the types come from another module.
+- **Workspace builds with lambdas link (Week 87).** A lambda or function value in a multi-module program failed to link in `build` and `run` (`LNK2001 ..._fn___closure$...`).
 - **Release builds find LLVM in its default Windows location.** The official installer, also used by `winget install LLVM.LLVM`, does not add LLVM to `PATH`, so `--release` fell back to Cranelift. When `clang` is not on `PATH`, Avocet now also checks `%ProgramFiles%\LLVM\bin\clang.exe`.
 
 ## [0.1.0] - 2026-12-13

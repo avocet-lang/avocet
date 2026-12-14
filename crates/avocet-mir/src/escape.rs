@@ -125,6 +125,17 @@ fn promote_non_escaping_in_body(
                     continue;
                 };
                 match rvalue {
+                    // An enum struct variant (`Shape.Rect { .. }`, typed `Shape`) is a tagged box,
+                    // not a record: it stays on the heap.
+                    MirRvalue::StructInit { type_name, .. }
+                        if var_types
+                            .get(&dst_key)
+                            .and_then(Ty::named_type_name)
+                            .and_then(|enum_name| type_name.strip_prefix(enum_name))
+                            .is_some_and(|rest| rest.starts_with('.')) =>
+                    {
+                        non_promotable.insert(dst_key);
+                    }
                     MirRvalue::StructInit { fields, .. } => {
                         alloc_roots.insert(dst_key);
                         let ops: Vec<MirOperand> =

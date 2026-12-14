@@ -1814,6 +1814,17 @@ impl<'a> Parser<'a> {
                     let path = expr_to_path(&lhs)?;
                     return Some(self.parse_struct_lit_body(path, generic_args));
                 }
+                // `ident<i64>` without a call: the instantiated function as a value.
+                if !self.check(&TokenKind::LParen) || self.current().leading_newline {
+                    let span = lhs.span.merge(self.tokens[self.pos - 1].span);
+                    return Some(Expr {
+                        kind: ExprKind::Instantiate {
+                            base: Box::new(lhs),
+                            generic_args,
+                        },
+                        span,
+                    });
+                }
                 let open = self.expect(&TokenKind::LParen, ErrorCode::E1020)?;
                 let mut args = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
@@ -1964,6 +1975,24 @@ impl<'a> Parser<'a> {
                             return false;
                         }
                         let after = self.tokens.get(self.pos + offset + 1);
+                        // `ident<i64>` ending an expression is a function value: a
+                        // comparison chain could not end there.
+                        let ends_value = |tok: Option<&Token>| {
+                            tok.is_none_or(|tok| {
+                                tok.leading_newline
+                                    || matches!(
+                                        tok.kind,
+                                        TokenKind::RParen
+                                            | TokenKind::RBracket
+                                            | TokenKind::RBrace
+                                            | TokenKind::Comma
+                                            | TokenKind::Eof
+                                    )
+                            })
+                        };
+                        if adjacent && ends_value(after) {
+                            return true;
+                        }
                         return match after {
                             Some(tok) if tok.leading_newline => false,
                             Some(tok) if tok.kind == TokenKind::LParen => true,

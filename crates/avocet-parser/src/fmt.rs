@@ -947,6 +947,17 @@ impl Formatter<'_> {
                 }
                 self.push_char(')');
             }
+            ExprKind::Instantiate { base, generic_args } => {
+                self.fmt_expr(base);
+                self.push_char('<');
+                for (i, g) in generic_args.iter().enumerate() {
+                    if i > 0 {
+                        self.push(", ");
+                    }
+                    self.fmt_type(g);
+                }
+                self.push_char('>');
+            }
             ExprKind::Field { base, field } => {
                 let need_parens = expr_prec(base) < 90;
                 if need_parens {
@@ -1305,6 +1316,7 @@ const fn expr_prec(expr: &Expr) -> u8 {
         ExprKind::Lambda { .. } => 5,
         ExprKind::Unary { .. } => 80,
         ExprKind::Call { .. }
+        | ExprKind::Instantiate { .. }
         | ExprKind::Field { .. }
         | ExprKind::Index { .. }
         | ExprKind::Try(_) => 90,

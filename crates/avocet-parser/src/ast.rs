@@ -461,6 +461,11 @@ pub enum ExprKind {
         generic_args: Vec<TypeExpr>,
         args: Vec<Expr>,
     },
+    /// A generic function with explicit type arguments used as a value: `ident<i64>`.
+    Instantiate {
+        base: Box<Expr>,
+        generic_args: Vec<TypeExpr>,
+    },
     Field {
         base: Box<Expr>,
         field: Ident,

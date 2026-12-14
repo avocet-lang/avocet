@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use avocet_hir::{FnId, FnSig, HirParam, LocalInfo, Ty};
+use avocet_hir::{BindingOrigin, FnId, FnSig, HirParam, LocalId, LocalInfo, Ty};
 
 use crate::{
     MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt,
@@ -155,6 +155,9 @@ impl Outliner {
                     return;
                 }
                 match callee {
+                    // A called variant constructor stays a constructor.
+                    MirCallee::Dynamic(receiver)
+                        if matches!(receiver.kind, MirExprKind::EnumVariant { .. }) => {}
                     MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
                         self.expr(receiver, locals, cfg)
                     }
@@ -190,6 +193,32 @@ impl Outliner {
                             .collect(),
                     };
                 }
+            }
+            // A tuple variant constructor (`Msg.Set`) or another module's function (`ui.text`)
+            // used as a value: a function that forwards its arguments to it.
+            MirExprKind::EnumVariant { .. } | MirExprKind::ConstRef { .. }
+                if matches!(expr.ty, Ty::Fn { .. }) =>
+            {
+                let callee = match &expr.kind {
+                    MirExprKind::ConstRef { name, .. } => {
+                        let Some((module, name)) = name.rsplit_once('.') else {
+                            return;
+                        };
+                        MirCallee::ImportedFunction {
+                            module: module.into(),
+                            name: name.into(),
+                        }
+                    }
+                    _ => MirCallee::Dynamic(Box::new(expr.clone())),
+                };
+                let target = self.outline_forwarder(callee, &expr.ty, expr.span, locals, cfg);
+                expr.kind = MirExprKind::Call {
+                    callee: MirCallee::ImportedFunction {
+                        module: "value".into(),
+                        name: format!("__closure${target}"),
+                    },
+                    args: Vec::new(),
+                };
             }
             MirExprKind::FnRef(id) if self.value_targets.contains_key(id) => {
                 expr.kind = MirExprKind::Call {
@@ -274,6 +303,94 @@ impl Outliner {
             }
             _ => {}
         }
+    }
+
+    /// Adds `fn $closure$N(a0, ...) -> R { callee(a0, ...) }` for the function type `ty` and
+    /// returns its name.
+    fn outline_forwarder(
+        &mut self,
+        callee: MirCallee,
+        ty: &Ty,
+        span: avocet_diag::ByteSpan,
+        locals: &[LocalInfo],
+        cfg: &crate::MirCfgBody,
+    ) -> String {
+        let Ty::Fn { params, ret } = ty else {
+            unreachable!("forwarders are made for function values");
+        };
+        let mut function_locals = locals.to_vec();
+        let mut function_params = Vec::with_capacity(params.len());
+        let mut args = Vec::with_capacity(params.len());
+        for (index, ty) in params.iter().enumerate() {
+            let local_id = LocalId(function_locals.len());
+            let name = format!("${index}");
+            function_locals.push(LocalInfo {
+                id: local_id,
+                name: name.clone(),
+                is_mut: false,
+                ty: ty.clone(),
+                decl_span: span,
+                origin: BindingOrigin::Param {
+                    insert_mut_at: span.start,
+                },
+            });
+            function_params.push(HirParam {
+                local_id,
+                name,
+                is_mut: false,
+                is_self: false,
+                ty: ty.clone(),
+                has_default: false,
+                span,
+                insert_mut_at: span.start,
+            });
+            let expr = MirExpr {
+                kind: MirExprKind::Local(local_id),
+                ty: ty.clone(),
+                span,
+            };
+            args.push(MirCallArg {
+                span,
+                expr,
+                pass_by_mut: false,
+            });
+        }
+        let call = MirExpr {
+            kind: MirExprKind::Call { callee, args },
+            ty: ret.as_ref().clone(),
+            span,
+        };
+        let body = MirBlock {
+            stmts: Vec::new(),
+            tail_expr: Some(Box::new(call)),
+            ty: ret.as_ref().clone(),
+            span,
+        };
+        keep_used_locals(&body, &mut function_locals, &function_params);
+        let id = self.first + self.outlined.len();
+        let name = format!("$closure${id}");
+        let mut cfg = cfg.clone();
+        cfg.name.clone_from(&name);
+        self.outlined.push(MirFn {
+            sig: FnSig {
+                id: FnId(id),
+                is_pub: false,
+                is_async: false,
+                name: name.clone(),
+                generic_params: Vec::new(),
+                generic_bounds: Vec::new(),
+                params: function_params,
+                return_type: ret.as_ref().clone(),
+                contract_texts: Vec::new(),
+                span,
+            },
+            locals: function_locals,
+            contracts: Vec::new(),
+            body,
+            cfg,
+            async_sm: None,
+        });
+        name
     }
 
     fn outline(

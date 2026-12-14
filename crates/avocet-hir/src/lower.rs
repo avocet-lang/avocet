@@ -2616,6 +2616,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 generic_args,
                 args,
             } => self.check_call(callee, generic_args, args, expect_ty, expr.span),
+            ast::ExprKind::Instantiate { base, generic_args } => {
+                self.check_instantiate(base, generic_args, expr.span)
+            }
             ast::ExprKind::Field { base, field } => {
                 self.check_field_access(base, field, expect_ty, expr.span)
             }
@@ -5632,6 +5635,111 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         self.async_depth = async_depth;
         self.in_ensures = in_ensures;
         checked
+    }
+
+    /// The signature of the generic function `base` names: a function of this module or a
+    /// public one of an imported module (`ui.text`).
+    fn generic_fn_sig(&self, base: &ast::Expr) -> Option<FnSig> {
+        match &base.kind {
+            ast::ExprKind::Ident(id) if self.lookup_local(&id.name).is_none() => {
+                let fn_id = self.lowerer.fn_map.get(&id.name)?;
+                Some(self.lowerer.fn_sigs[fn_id.0].clone())
+            }
+            ast::ExprKind::Field { base, field } => {
+                let ast::ExprKind::Ident(module) = &base.kind else {
+                    return None;
+                };
+                if self.lookup_local(&module.name).is_some() {
+                    return None;
+                }
+                let (mod_path, _) = self.lowerer.import_aliases.get(&module.name)?;
+                let export = self.lowerer.registry?.get(mod_path)?;
+                export
+                    .functions
+                    .get(&field.name)
+                    .map(|(_, sig)| sig.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// `ident<i64>` as a value: the lambda `|a0, ...| ident<i64>(a0, ...)`, whose parameter
+    /// types are the function's with the type arguments substituted. Calling it checks
+    /// visibility and bounds as a direct call does.
+    fn check_instantiate(
+        &mut self,
+        base: &ast::Expr,
+        generic_args: &[ast::TypeExpr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let error = HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        };
+        let Some(sig) = self.generic_fn_sig(base) else {
+            self.lowerer.emit_error(
+                ErrorCode::E4001,
+                "Only a generic function can take type arguments as a value.".to_string(),
+                base.span,
+                "expected the name of a generic function",
+            );
+            return error;
+        };
+        if sig.generic_params.len() != generic_args.len() {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "Expected {} type argument(s), found {}.",
+                    sig.generic_params.len(),
+                    generic_args.len()
+                ),
+                span,
+                format!("expected {} type argument(s)", sig.generic_params.len()),
+            );
+            return error;
+        }
+        let subst: HashMap<String, Ty> = sig
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(generic_args.iter().map(|t| self.lowerer.resolve_type(t)))
+            .collect();
+        let fn_ty = Ty::Fn {
+            params: sig.params.iter().map(|p| p.ty.substitute(&subst)).collect(),
+            ret: Box::new(sig.return_type.substitute(&subst)),
+        };
+        // `$` keeps the parameter names apart from every name a program can spell.
+        let names: Vec<ast::Ident> = (0..sig.params.len())
+            .map(|i| ast::Ident {
+                name: format!("${i}"),
+                span,
+            })
+            .collect();
+        let params: Vec<ast::LambdaParam> = names
+            .iter()
+            .map(|name| ast::LambdaParam {
+                name: name.clone(),
+                is_mut: false,
+                ty: None,
+                span,
+            })
+            .collect();
+        let body = ast::Expr {
+            kind: ast::ExprKind::Call {
+                callee: Box::new(base.clone()),
+                generic_args: generic_args.to_vec(),
+                args: names
+                    .into_iter()
+                    .map(|name| ast::Expr {
+                        kind: ast::ExprKind::Ident(name),
+                        span,
+                    })
+                    .collect(),
+            },
+            span,
+        };
+        self.check_lambda(&params, &body, Some(&fn_ty), span)
     }
 
     fn check_lambda(

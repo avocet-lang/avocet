@@ -1516,6 +1516,8 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
                 && !(module == "std.process" && name == "run")
                 && module != avocet_ffi::PY_BUILTIN_MODULE
                 && !module.starts_with(avocet_ffi::PY_MODULE_PREFIX)
+                // `value.__closure$f` builds a function value of this module's `f`.
+                && module != "value"
             {
                 let params: Vec<(Ty, bool)> = args
                     .iter()

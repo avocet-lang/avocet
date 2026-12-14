@@ -87,8 +87,9 @@ MulExpr        = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } ;
 
 UnaryExpr      = ( "not" | "-" | "await" ) UnaryExpr | TryExpr ;
 TryExpr        = PostfixExpr [ "?" ] ;                  (* 에러/None 즉시 전파 *)
-PostfixExpr    = PrimaryExpr { CallSuffix | IndexSuffix | FieldSuffix } ;
-CallSuffix     = "(" [ ArgList ] ")" ;
+PostfixExpr    = PrimaryExpr { CallSuffix | InstSuffix | IndexSuffix | FieldSuffix } ;
+CallSuffix     = [ GenericArgs ] "(" [ ArgList ] ")" ;   (* `text<Msg>("x")` *)
+InstSuffix     = GenericArgs ;                          (* `ident<i64>`: 제네릭 함수 값. `<`가 이름에 붙고 `>` 뒤에서 식이 끝날 때만 *)
 IndexSuffix    = "[" Expr "]" ;
 FieldSuffix    = "." IDENT ;
 

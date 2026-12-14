@@ -19,6 +19,9 @@ pub enum ValueKind {
     Closure = 5,
     PythonObject = 6,
     PythonError = 7,
+    /// A heap value the code generator releases with a typed function: a closure capture
+    /// registered through [`avocet_closure_set_release`]. The slot itself does nothing.
+    Released = 8,
 }
 
 #[repr(C)]
@@ -50,7 +53,7 @@ impl Drop for Slot {
         let ptr = self.word as *mut u8;
         unsafe {
             match self.kind {
-                ValueKind::Scalar => {}
+                ValueKind::Scalar | ValueKind::Released => {}
                 ValueKind::String => {
                     avocet_str_drop(ptr);
                 }
@@ -173,9 +176,22 @@ pub unsafe extern "C" fn avocet_map_copy(map: *const u8) -> *mut u8 {
     .cast()
 }
 
+/// Releases one reference to a heap value of a type the runtime does not classify itself.
+pub type ReleaseFn = unsafe extern "C" fn(value: *mut u8);
+
 struct Closure {
     entry: usize,
     captures: Vec<Slot>,
+    /// The release functions of the `Released` captures, by capture index.
+    releases: Vec<(usize, ReleaseFn)>,
+}
+
+impl Drop for Closure {
+    fn drop(&mut self) {
+        for &(index, release) in &self.releases {
+            unsafe { release(self.captures[index].word as *mut u8) };
+        }
+    }
 }
 
 /// Takes ownership of each capture word from the initialized `(word, kind)` array.
@@ -190,7 +206,30 @@ pub unsafe extern "C" fn avocet_closure_new(
         let slot = unsafe { slots.add(index * 2).cast::<Slot>().read() };
         captures.push(slot);
     }
-    alloc_typed(Closure { entry, captures }).as_ptr().cast()
+    alloc_typed(Closure {
+        entry,
+        captures,
+        releases: Vec::new(),
+    })
+    .as_ptr()
+    .cast()
+}
+
+/// Makes `release` release capture `index` of the new closure `closure` when it is freed. The
+/// capture must have been stored with [`ValueKind::Released`].
+///
+/// # Safety
+/// `closure` must come from [`avocet_closure_new`] and not be shared yet; `release` must
+/// release a value of the capture's type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_closure_set_release(
+    closure: *mut u8,
+    index: usize,
+    release: ReleaseFn,
+) {
+    let closure = unsafe { &mut *closure.cast::<Closure>() };
+    debug_assert_eq!(closure.captures[index].kind, ValueKind::Released);
+    closure.releases.push((index, release));
 }
 
 #[unsafe(no_mangle)]

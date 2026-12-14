@@ -43,8 +43,6 @@ fn main() {
     println("{l.items.len()} {l.names[0]} {base_size()}")
 }
 
-// The strict allocation audit leaves out generic records and struct variants, which leak
-// with or without defaults until Week 87 (P8, P9); `main` covers them in native builds.
 test "defaults of another module" {
     assert pick() == 1
     assert w.pick() == 2
@@ -57,4 +55,8 @@ test "defaults of another module" {
     assert c.n == 13
     let l = Local {}
     assert l.items[1] == 2
+    let b: w.Bag<str> = w.Bag {}
+    assert b.items.len() == 0
+    assert b.size == 12
+    assert area(w.Shape.Rect { h: 2 }) == 24
 }

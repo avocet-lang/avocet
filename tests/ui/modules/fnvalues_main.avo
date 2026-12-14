@@ -1,0 +1,59 @@
+use fnvalues.ui as ui
+
+// Week 87 (FN-3): another module's public functions, its generic instantiated with this
+// module's type (`ui.text<Msg>`) and its variant constructors as function values; its
+// generic records and enum lists on the native ownership path (P8, P9).
+
+enum Msg {
+    Inc
+    Set(i64)
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+fn total(f: fn(ui.Event) -> i64, es: [ui.Event]) -> i64 {
+    let mut sum = 0
+    for e in es {
+        sum = sum + f(e)
+    }
+    return sum
+}
+
+fn render(f: fn(Msg, str) -> [Msg], m: Msg) -> i64 {
+    return f(m, "ab").len()
+}
+
+fn key(f: fn(str) -> ui.Event, s: str) -> ui.Event {
+    return f(s)
+}
+
+test "function values of another module" {
+    assert apply(ui.double, 4) == ui.double(4)
+    assert total(ui.weight, ui.events()) == 5
+    assert render(ui.text<Msg>, Msg.Set(1)) == ui.text<Msg>(Msg.Set(1), "ab").len()
+    assert ui.weight(key(ui.Event.Key, "abc")) == 3
+    let d = ui.double
+    assert d(5) == 10
+}
+
+test "generic records and enum lists of another module" {
+    let a = ui.Holder { value: 5, label: "a" }
+    assert a.get() == 5
+    let b = ui.Holder { value: "s", label: "b" }
+    assert b.get() == "s"
+    let mut es = ui.events()
+    es.push(ui.Event.Key("zz"))
+    assert es.len() == 4
+    assert total(ui.weight, es) == 7
+}
+
+fn main() {
+    println(apply(ui.double, 4))
+    println(total(ui.weight, ui.events()))
+    println(render(ui.text<Msg>, Msg.Inc))
+    println(ui.weight(key(ui.Event.Key, "abc")))
+    let b = ui.Holder { value: "s", label: "b" }
+    println(b.get())
+}
