@@ -1,0 +1,6 @@
+[package]
+name = "counter"
+version = "0.1.1"
+
+[dependencies]
+ui = { path = "../ui" }

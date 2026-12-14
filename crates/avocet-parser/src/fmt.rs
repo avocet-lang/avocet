@@ -626,7 +626,15 @@ impl Formatter<'_> {
                     }
                     self.fmt_type(e);
                 }
+                if elems.len() == 1 {
+                    self.push_char(',');
+                }
                 self.push_char(')');
+            }
+            TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Fn { .. }) => {
+                self.push_char('(');
+                self.fmt_type(inner);
+                self.push(")?");
             }
             TypeKind::Optional(inner) => {
                 self.fmt_type(inner);

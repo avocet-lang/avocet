@@ -57,6 +57,10 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
     if is_str_pair_list(ty) {
         return Some("avocet_list_drop_str_pairs");
     }
+    if matches!(ty, Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { .. }) && value_kind(elem).is_some())
+    {
+        return Some("avocet_list_drop_closures");
+    }
     if ty.named_type_name() == Some(avocet_hir::ty::TENSOR) {
         return Some("avocet_tensor_drop");
     }

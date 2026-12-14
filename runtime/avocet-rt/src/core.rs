@@ -73,8 +73,8 @@ pub struct CoreFnDesc {
 unsafe impl Sync for CoreFnDesc {}
 
 use crate::collections::{
-    avocet_list_drop_optional_str_lists, avocet_list_drop_sized, avocet_list_drop_str_pairs,
-    avocet_optional_str_drop,
+    avocet_list_drop_closures, avocet_list_drop_optional_str_lists, avocet_list_drop_sized,
+    avocet_list_drop_str_pairs, avocet_optional_str_drop,
 };
 use crate::promote::avocet_promote_list;
 use crate::python::{avocet_py_error_drop, avocet_py_object_drop};
@@ -144,6 +144,7 @@ core_fns! {
     avocet_list_drop_optional_str_lists(I64);
     avocet_list_drop_str_pairs(I64);
     avocet_list_drop_sized(I64, I64, I64);
+    avocet_list_drop_closures(I64);
     avocet_optional_str_drop(I64);
     #[cfg(not(target_family = "wasm"))]
     avocet_db_drop(I64);

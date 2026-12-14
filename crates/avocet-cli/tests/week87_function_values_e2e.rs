@@ -6,7 +6,6 @@
 //! - Functions, instantiated generics (`ident<i64>`, `ui.text<Msg>`), lambdas with captures and
 //!   tuple variant constructors become function values, also from another module or package.
 //! - Lists of payload enums and generic record instances are released natively (P8, P9).
-//! - `wasm32-wasip2` builds report function values as unsupported operations.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -170,31 +169,4 @@ fn main() {
     ) {
         assert_eq!(stdout, "2\n2\n3\n1\n", "{backend}");
     }
-}
-
-/// `wasm32-wasip2` lowers the list methods the checker expands into loops, but not function
-/// values: a build that makes or calls one names the unsupported operation.
-#[test]
-fn wasi_builds_report_function_values_as_unsupported() {
-    let dir = scratch("wasi");
-    let source = dir.join("apply.avo");
-    write(
-        &source,
-        "fn inc(x: i64) -> i64 {\n    return x + 1\n}\n\nfn apply(f: fn(i64) -> i64, x: i64) -> i64 {\n    return f(x)\n}\n\nfn main() {\n    println([1, 2].map(|x| x + 1).len())\n    println(apply(inc, 1))\n}\n",
-    );
-    let build = avocet()
-        .arg("build")
-        .arg("--target")
-        .arg("wasm32-wasip2")
-        .arg("-o")
-        .arg(dir.join("apply.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!build.status.success(), "{}", text(&build));
-    assert!(
-        text(&build).contains("unsupported wasm32-wasip2 operations"),
-        "{}",
-        text(&build)
-    );
 }

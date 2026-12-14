@@ -117,7 +117,7 @@ Feature Freeze와 RC 배포는 [Week 83·84 게이트 기록](reports/week83-rc-
 
 #### 0.1.0 검토 결과
 
-Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P0은 외부 요청에 없었으며 재현 과정에서 발견했다. P8·P9는 Week 85의 엄격 할당 감사에서, P10은 Week 85 검증 중에 발견한 기존 결함이다. P11은 Week 85 이후 Windows에 LLVM을 설치해 Release 경로를 확인하면서 기록했다. P12·P13은 Week 87 검증 중에 발견한 기존 결함이다. P0은 Week 85에서, P4·P5는 Week 86에서, P2·P8·P9는 Week 87에서 해결했다([완료 기록](changelog.md)).
+Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P0은 외부 요청에 없었으며 재현 과정에서 발견했다. P8·P9는 Week 85의 엄격 할당 감사에서, P10은 Week 85 검증 중에 발견한 기존 결함이다. P11은 Week 85 이후 Windows에 LLVM을 설치해 Release 경로를 확인하면서 기록했다. P12·P13은 Week 87 검증 중에 발견한 기존 결함이다. P0은 Week 85에서, P4·P5는 Week 86에서, P2·P8·P9는 Week 87에서, P3·P12·P13은 Week 88에서 해결했다([완료 기록](changelog.md)).
 
 | ID | 현상 | 원인 | 계획 항목 |
 | :--- | :--- | :--- | :--- |
@@ -134,7 +134,7 @@ Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P
 | P10 | 다른 모듈의 트레이트 제약 제네릭 함수(`fn first_name<T: Named>(x: T)`)에 그 트레이트를 구현한 타입을 넘기면, 정의 모듈의 타입이든 호출 모듈의 타입이든 `check`가 `E4014`로 거부한다. | 제약의 트레이트 이름과 다른 모듈의 구현 기록이 서로 다르게 한정된다. | GEN-4 |
 | P11 | Release 빌드는 대부분 경고와 함께 Cranelift로 빌드된다. `tests/ui/pass`에서 `main`이 있는 픽스처 중 LLVM으로 빌드되는 것은 1개이고, 여러 모듈로 된 작업 공간은 항상 폴백한다. | 네이티브 LLVM 경로가 `i64`·`u64`·`f32`·`bool`·`str`·`unit`, 타입 인자 없는 레코드, `[i64]`만 받고, 문자열 보간·enum variant·스택 레코드 등 여러 연산의 하강이 없다. 작업 공간 빌드는 Cranelift 모듈 ABI로만 링크한다. | LLVM-1~4 |
 | P12 | payload가 enum인 enum(`Node<Msg>`의 `Button(str, M)`)을 쓰는 본문이 트리 방출기로 컴파일되어 엄격 할당 감사에서 누수한다. Week 86 패키지 예제의 `ui.Node<Msg>`가 여기에 해당한다. | 네이티브 enum 경로(`leaf_enum`)가 payload로 스칼라·`str`·리스트·튜플·레코드만 받는다. | FN-2 |
-| P13 | `let o: str? = "o"`, `return "x"`(반환 타입 `str?`)처럼 `T`를 `T?` 자리에 암시적으로 넣은 값을 `??`나 `match`로 읽으면 JIT와 네이티브 실행 파일이 잘못된 포인터로 중단된다. `i64?`도 같다. `Some("o")`로 쓰면 동작한다. 0.1.0에서도 재현된다. | MIR이 암시적 변환에 `Some` 상자를 만들지 않고 값을 그대로 저장한다. | 미정 |
+| P13 | `let o: str? = "o"`, `return "x"`(반환 타입 `str?`)처럼 `T`를 `T?` 자리에 암시적으로 넣은 값을 `??`나 `match`로 읽으면 JIT와 네이티브 실행 파일이 잘못된 포인터로 중단된다. `i64?`도 같다. `Some("o")`로 쓰면 동작한다. 0.1.0에서도 재현된다. | MIR이 암시적 변환에 `Some` 상자를 만들지 않고 값을 그대로 저장한다. | Week 88 |
 
 #### 일급 함수 계약 (FN)
 
@@ -145,7 +145,7 @@ Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P
 | FN-3 함수 값의 출처 | 일반 함수, 명시 타입 인자를 붙인 제네릭 함수(`ident<i64>`), 다른 모듈의 공개 함수(`ui.text<Msg>`), 캡처가 있는 람다, 튜플 variant 생성자(`Msg.Set`을 `fn(i64) -> Msg`로 사용)를 함수 값으로 쓸 수 있다. 메서드 참조는 범위 밖이다. | 출처별로 함수 값을 만들어 같은 고차 함수에 전달하고 결과를 비교한다. 다른 패키지의 공개 함수도 확인한다. |
 | FN-4 진단 | 지원하지 않는 타깃이나 조합의 `E4017`은 일반 문구 대신 해당 타입, 위치, 타깃을 표시한다. 코드 생성 오류의 `cross-module call` 오표기를 제거한다. 함수 값의 동등 비교와 출력은 `check`에서 거부한다. | 진단 스냅샷과 AI-JSON `patches`를 검증한다. |
 
-백엔드 범위는 Cranelift JIT, Cranelift AOT Debug, LLVM Release다. Week 87에 측정한 `wasm32-wasip2`의 범위는 다음과 같다. 검사기가 반복문으로 펼치는 리스트 고차 메서드(`xs.map(|x| x + k)`)는 빌드된다. 함수 값을 만들거나(`let f = inc`) 호출하는 프로그램은 `unsupported wasm32-wasip2 operations: builtin call to value.__closure$…`·`value.__invoke`로 빌드에 실패한다. WASM 방출기의 함수 표와 `call_indirect` 하강은 0.1.1 범위 밖으로 두고 명세에 기록했다. `check`에는 타깃 선택이 없으므로, 이 실패를 `check` 단계의 타깃 진단으로 옮기는 작업은 FN-4에서 다룬다.
+백엔드 범위는 Cranelift JIT, Cranelift AOT Debug, LLVM Release다. Week 87에 측정한 `wasm32-wasip2`의 범위는 다음과 같다. 검사기가 반복문으로 펼치는 리스트 고차 메서드(`xs.map(|x| x + k)`)는 빌드된다. 함수 값을 만들거나(`let f = inc`) 호출하는 프로그램은 `unsupported wasm32-wasip2 operations: builtin call to value.__closure$…`·`value.__invoke`로 빌드에 실패한다. WASM 방출기의 함수 표와 `call_indirect` 하강은 0.1.1 범위 밖으로 두고 명세에 기록했다. `check`에는 타깃 선택이 없으므로, Week 88부터 `build --target wasm32-wasip2`가 방출 전 검사 단계에서 함수 값을 만들거나 호출하는 위치마다 `E4017`을 보고한다(FN-4).
 
 Week 87 이후 FN-1에 남은 범위는 두 가지다. `u64` 인자·반환은 `u64` 바인딩이 네이티브 소유권 경로 밖에 있어 함수 값으로 쓸 수 없다. 두 워드 값 `Id<T>`는 인자·반환으로 쓸 수 있지만, 캡처 슬롯이 한 워드여서 캡처할 수 없다.
 
@@ -202,7 +202,6 @@ Week 87 이후 FN-1에 남은 범위는 두 가지다. `u64` 인자·반환은 `
 
 | 주차 | 핵심 주제 | 주요 구현 과제 | 대상 크레이트/경로 | 주간 완료 기준 (Exit Criteria) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Week 88** | 함수 값 저장과 필드 호출 | • D1 명세 반영과 이름 충돌 진단<br>• FN-2 레코드·enum·컬렉션에 함수 값 저장<br>• FN-4 진단 정비<br>• Elm 구조 수용 예제의 Avocet 부분 | 값 레이아웃, Cranelift·LLVM 레코드 경로, `avocet-hir` 필드 호출, 진단 | P3 재현 예제와 `App<S, M>` 예제가 세 경로에서 실행된다. 수용 예제는 타입 인자를 명시한 형태로 실행된다. |
 | **Week 89** | 기대 타입 기반 추론 | • GEN-3 기대 타입 전달과 중첩 호출 추론<br>• GEN-4 리스트·튜플·옵션 인자 추론과 진단, 모듈 간 트레이트 제약(P10) | `avocet-hir` 타입 검사, LSP 호버, MCP | P1 재현 예제가 통과한다. 수용 예제에서 `<Msg>`를 제거한 형태가 명시 형태와 같은 인스턴스와 출력을 낸다. |
 | **Week 90** | 네이티브 라이브러리 의존성 | • NAT-0 매니페스트 표준안 작성(구현 전)<br>• NAT-1~4 매니페스트(`runtime-files` 포함), 전파, 실행 시 탐색, 도구 연동<br>• D2 명세 반영 | `avocet-pkg`, `avocet-cli` 빌드·링커, LSP, MCP | C 라이브러리를 감싼 패키지를 의존하는 앱이 Windows·Linux·macOS에서 플래그 없이 `check`·`test`·`run`·`build`를 통과한다. |
 | **Week 91** | C FFI 데이터 전달 | • D4 명세 반영<br>• FFI-5 리스트 전달<br>• FFI-6 값으로 전달하는 구조체와 세 플랫폼 ABI | `avocet-ffi` 헤더 투영, `jit_ffi`, LLVM 호출 규약 | 테스트용 C 라이브러리로 리스트 읽기·쓰기와 구조체 인자·반환 왕복이 세 경로와 세 ABI에서 일치한다. |

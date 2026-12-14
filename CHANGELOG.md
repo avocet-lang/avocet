@@ -10,6 +10,9 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 ### Added
 
 - **More kinds of function values (Week 87).** A generic function with explicit type arguments (`ident<i64>`, `ui.text<Msg>`), another module's public function (`ui.double`) and a tuple variant constructor (`Msg.Set` as `fn(i64) -> Msg`) can be passed, stored and called like a function or a lambda.
+- **Function values in records, enums and collections (Week 88).** Record fields (also of generic records such as `App<S, M> { update: fn(S, M) -> S }`), enum payloads, list elements, map values, tuples and optionals hold function values, which are called as `app.update(s, m)` or `(app.update)(s, m)`. A method named like a function value field of its type is `E4004`.
+- **Parenthesized types (Week 88).** `(T)` groups a type, as `(x)` groups an expression, so an optional function value is written `(fn(i64) -> i64)?`. A one-element tuple type is `(T,)`; `(T)` used to mean a one-element tuple.
+- **The Elm-style acceptance example (Week 88).** [`docs/examples/elm`](docs/examples/elm) replays messages through an `App<S, M>` that stores `update` and `view`, and renders a `ui.Node<Msg>` tree as text.
 - **The Windows executable has the Avocet icon.** `avocet.exe` embeds `assets/avocet.ico` as its application icon.
 
 ### Fixed
@@ -23,6 +26,10 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 - **Function values take and return records, enums and other value types (Week 87).** Calling a `fn(State, Msg) -> State` value failed `check` with `E4017` and `run` with `indirect closure calls are not yet supported`. Parameters and returns can now be any value type except `u64`, and an indirect call follows the ownership rules of a direct call. Lambdas can also capture records, enums, tuples, optionals, results and lists of them.
 - **Lists of payload enums, generic records and struct variants are released (Week 87).** `[Msg.Rename("r"), Msg.Inc]`, a `Holder<i64>` passed to a method and a `Shape.Rect { w: 1, h: 2 }` value leaked under `AVOCET_STRICT_ALLOC_AUDIT=1`, also when the types come from another module.
 - **Workspace builds with lambdas link (Week 87).** A lambda or function value in a multi-module program failed to link in `build` and `run` (`LNK2001 ..._fn___closure$...`).
+- **Calling a function value stored in a struct field works (Week 88).** `c.step(1)` for `step: fn(i64) -> i64` failed with `E4017` and `unresolved cross-module call 'value.__closure$step'`.
+- **Enums with enum payloads run natively (Week 88).** `Wrap.One(Msg.Set(4))`, a `Node<Msg>` with `Button(str, M)` and a `Row([Node<M>])` tree leaked under `AVOCET_STRICT_ALLOC_AUDIT=1`.
+- **A `T` value in a `T?` slot is wrapped in `Some` (Week 88).** `let o: str? = "o"`, `return "x"` from a `str?` function and similar code passed `check` but crashed when the value was read.
+- **`E4017` names what native code does not support (Week 88).** The message shows the value type or operation, its location and the target instead of a generic sentence, and adds a review patch to AI-JSON. A `wasm32-wasip2` build reports each function value at its source span instead of `unsupported wasm32-wasip2 operations`.
 - **Release builds find LLVM in its default Windows location.** The official installer, also used by `winget install LLVM.LLVM`, does not add LLVM to `PATH`, so `--release` fell back to Cranelift. When `clang` is not on `PATH`, Avocet now also checks `%ProgramFiles%\LLVM\bin\clang.exe`.
 
 ## [0.1.0] - 2026-12-13

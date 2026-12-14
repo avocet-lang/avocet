@@ -1471,6 +1471,16 @@ fn run_build_dispatch(
                         .join("wasm32-wasip2")
                         .join(format!("{}.wasm", entry_pkg.name))
                 });
+                let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(
+                    &entry_mod.source,
+                    &entry_mod.mir,
+                );
+                if !target_diagnostics.is_empty() {
+                    return emit_report(
+                        &AiJsonReport::from_diagnostics(target_diagnostics),
+                        error_format,
+                    );
+                }
                 return emit_wasm_artifacts(
                     &entry_mod.module.path,
                     &entry_mod.mir,
@@ -1912,6 +1922,18 @@ fn run_wasm_build(
         Ok(m) => m,
         Err(code) => return code,
     };
+    // Target diagnostics at source spans, before the emitter runs (FN-4).
+    let source = match load_source(path) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(&source, &mir);
+    if !target_diagnostics.is_empty() {
+        return emit_report(
+            &AiJsonReport::from_diagnostics(target_diagnostics),
+            error_format,
+        );
+    }
     let output_path = output
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_wasm_output(path));

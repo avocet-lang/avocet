@@ -380,8 +380,14 @@ impl fmt::Display for Ty {
                     }
                     write!(f, "{elem}")?;
                 }
+                // `(T,)`: `(T)` is `T` in parentheses.
+                if elems.len() == 1 {
+                    f.write_str(",")?;
+                }
                 f.write_str(")")
             }
+            // `(fn(i64) -> i64)?`: `fn(i64) -> i64?` returns an optional.
+            Self::Optional(inner) if matches!(**inner, Self::Fn { .. }) => write!(f, "({inner})?"),
             Self::Optional(inner) => write!(f, "{inner}?"),
             Self::Result { ok, err } => write!(f, "Result<{ok}, {err}>"),
             Self::Fn { params, ret } => {

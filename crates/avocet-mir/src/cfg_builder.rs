@@ -1350,10 +1350,7 @@ impl<'a> CfgFnBuilder<'a> {
                         let op = self.lower_expr(inner);
                         if self.ctx.native_tasks
                             && matches!(inner.ty, Ty::Fn { .. })
-                            && !matches!(
-                                inner.kind,
-                                MirExprKind::EnumVariant { .. } | MirExprKind::Field { .. }
-                            )
+                            && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
                         {
                             (
                                 "value.__invoke".into(),

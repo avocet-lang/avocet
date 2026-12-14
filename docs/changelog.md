@@ -721,6 +721,23 @@
   - `T`를 `T?`에 암시적으로 넣은 값을 읽으면 중단되는 기존 결함을 발견했다(P13). 픽스처는 `Some(...)`을 쓴다.
   - 구조체 필드에 저장한 함수 값의 호출은 Week 88 FN-2 범위다.
 
+### [0.1.1] — Week 88: 함수 값 저장과 필드 호출 (FN-2, FN-4, D1, P12, P13)
+
+- **주요 구현:**
+  - 함수 값 저장(FN-2, P3). 레코드 필드(제네릭 레코드 포함), enum 페이로드, 튜플 원소의 함수 값과 함수 값 리스트를 네이티브 경로가 만들고 읽고 해제한다. 소유 값의 스캐너가 `avocet_closure_drop`이나 새 런타임 함수 `avocet_list_drop_closures`로 해제한다. FBIP 재사용도 함수 값 필드를 해제한다. 맵 값과 `T?`는 기존 경로로 동작한다.
+  - 필드 호출(D1). `app.update(s, m)`은 MIR에서 필드를 피연산자로 하는 `value.__invoke`로 내려간다. 이전에는 필드 호출을 `"app.update"` 이름의 호출로 남겨 네이티브 경로가 거부했다. `(app.update)(s, m)`도 같은 형태다. 같은 타입의 메서드(제네릭 `impl`·트레이트 구현과 트레이트의 메서드 포함)가 함수 값 필드와 같은 이름이면 메서드 선언에 `E4004`를 보고한다.
+  - 괄호 타입. `(x)`가 식을 묶듯 `(T)`는 타입을 묶고, 원소 하나인 튜플은 `(T,)`로 쓴다. 옵션 함수 값은 `(fn(i64) -> i64)?`다. 타입 표시와 포매터도 이 표기를 쓴다.
+  - enum 페이로드를 갖는 enum(P12). 다른 leaf enum을 payload로 갖는 enum, enum 타입 인자로 인스턴스화한 제네릭 enum(`Node<Msg>`의 `Button(str, M)`), 자기 자신의 리스트를 갖는 variant(`Row([Node<M>])`)를 네이티브 경로에서 처리한다. 자기 리스트는 같은 스캐너와 크기 함수로 `avocet_list_drop_sized`가 해제한다. 자기 참조 enum의 분류가 끝나도록 분류 중인 enum을 추적한다.
+  - 암시적 `T?` 변환(P13). `T?`를 기대하는 상수, 필드 기본값, 함수 꼬리 식, `let`, `return`, 대입, 맵 값, 튜플·구조체 리터럴, 호출 인자, 기본 인자, 분기의 `T` 값을 HIR이 `Some`으로 감싼다. 이전에는 타입 검사만 통과하고 값을 감싸지 않아 읽을 때 중단됐다.
+  - 진단 정비(FN-4). 네이티브 경로가 본문을 거부한 첫 바인딩이나 연산을 기록해, `E4017`이 값의 타입·위치·타깃(`x86_64-pc-windows-msvc` 등)을 표시하고 AI-JSON 검토 패치를 붙인다. `test`의 컴파일 실패도 같은 문구를 쓰고, 함수 값 연산에 `cross-module call` 문구를 더 이상 쓰지 않는다. `wasm32-wasip2` 빌드는 방출 전에 함수 값을 만들거나 호출하는 위치마다 `E4017`을 보고한다. 함수 값과 그것을 담은 값의 동등 비교·출력은 이미 `check`가 거부함을 테스트로 고정했다.
+  - Elm 구조 수용 예제의 Avocet 부분([`docs/examples/elm`](examples/elm)). `ui` 패키지는 `Node<M>`, 기본 인자가 있는 생성 함수, 필드 기본값이 있는 `Style`, `render`를 공개한다. `counter` 패키지는 `App<S, M>`에 `update`·`view`를 저장하고 메시지 열을 재생해 최종 상태와 트리 텍스트를 출력한다. 타입 인자는 명시한다.
+- **대상:** `avocet-parser` 타입 파서·포매터, `avocet-hir` 선택형 변환·이름 충돌 진단·타입 표시, `avocet-mir` 필드 호출 하강·WASI 진단, `avocet-codegen-cranelift` `jit_ownership`·`jit_values`·`jit_project`·JIT, `avocet-rt` 리스트 해제, 픽스처 3개, 예제, 명세와 EBNF
+- **완료 기준·검증:** P3 재현 예제, `App<S, M>` 저장·복사·교체·호출, 리스트 핸들러 순회, enum·튜플·옵션 저장 픽스처와 P12·P13 픽스처, 수용 예제가 `test`(엄격 할당 감사), `run`, Debug, Release에서 같은 출력을 낸다. Release는 Cranelift로 폴백한다(P11). P13으로 `str?` 함수가 `str`을 반환하던 FFI MIR 스냅샷이 `Some`을 포함하도록 바뀌었다. Windows x86_64에서 `cargo nextest run --workspace` 454/454, `AVOCET_TEST_REQUIRE_LLVM=1`로 Release·벤치마크 테스트 10/10 통과.
+- **남은 제한:**
+  - 옵션 원소를 갖는 튜플(`(i64, str?)`)은 `Some`을 명시해도 네이티브 경로 밖이어서 엄격 할당 감사에서 누수한다.
+  - 다른 enum의 리스트(자기 리스트 제외)와 제네릭 enum 인스턴스를 payload로 갖는 enum은 네이티브 경로 밖이다.
+  - `check`에는 타깃 선택이 없으므로 WASI 진단은 `build --target wasm32-wasip2`의 검사 단계에서 보고한다.
+
 ---
 
 #### Week 54 검증과 CoW 측정

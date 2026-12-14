@@ -1257,16 +1257,26 @@ impl<'a> Parser<'a> {
             TokenKind::LParen => {
                 let open = self.bump();
                 let mut elems = Vec::new();
+                let mut trailing_comma = false;
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     elems.push(self.parse_type());
-                    if self.eat(&TokenKind::Comma).is_none() {
+                    trailing_comma = self.eat(&TokenKind::Comma).is_some();
+                    if !trailing_comma {
                         break;
                     }
                 }
                 let close = self.expect_closing(&TokenKind::RParen, open.span, "'('");
-                TypeExpr {
-                    kind: TypeKind::Tuple(elems),
-                    span: start.merge(close),
+                // `(T)` groups a type, as `(x)` groups an expression; `(T,)` is a one-element
+                // tuple. Grouping writes `(fn(i64) -> i64)?`, an optional function value.
+                if elems.len() == 1 && !trailing_comma {
+                    let mut inner = elems.pop().expect("one element");
+                    inner.span = start.merge(close);
+                    inner
+                } else {
+                    TypeExpr {
+                        kind: TypeKind::Tuple(elems),
+                        span: start.merge(close),
+                    }
                 }
             }
             TokenKind::Fn => {

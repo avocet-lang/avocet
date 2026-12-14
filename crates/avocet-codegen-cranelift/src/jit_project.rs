@@ -169,14 +169,7 @@ pub fn native_codegen_diagnostics(
                 && (super::jit_task::uses_task_closures(cfg)
                     || super::jit_values::requires_native(cfg))
             {
-                diagnostics.push(
-                    Diagnostic::builder(
-                        ErrorCode::E4017,
-                        "This body uses a task, map, callable value, JSON, or network operation unavailable in native code.",
-                    )
-                    .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true))
-                    .build(),
-                );
+                diagnostics.push(unsupported_body(source, cfg, span));
                 continue;
             }
             if !strict_memory || async_spans.contains(&span) {
@@ -457,4 +450,61 @@ pub(crate) fn project_consts(
         }
     }
     Ok(consts)
+}
+
+/// The host target native code generation compiles for, such as `x86_64-pc-windows-msvc`.
+pub(crate) fn host_target() -> String {
+    cranelift_native::builder().map_or_else(|_| "host".to_string(), |isa| isa.triple().to_string())
+}
+
+/// `E4017` for a body whose operation the native ownership path does not support yet: what it
+/// is, where it is and the target (FN-4).
+pub(crate) fn unsupported_body(
+    source: &avocet_diag::SourceFile,
+    cfg: &avocet_mir::MirCfgBody,
+    body_span: avocet_diag::ByteSpan,
+) -> avocet_diag::Diagnostic {
+    use avocet_diag::{Diagnostic, ErrorCode, SpanRole};
+    let target = host_target();
+    let Some(rejection) = super::jit_ownership::rejection(cfg) else {
+        return Diagnostic::builder(
+            ErrorCode::E4017,
+            format!("This body uses a task, map, callable value, JSON, or network operation that native code for '{target}' does not support yet."),
+        )
+        .with_span(source.diagnostic_span(body_span, SpanRole::Primary, None, true))
+        .with_patch(unsupported_patch())
+        .build();
+    };
+    let message = format!(
+        "Native code for '{target}' does not support {} in this body yet.",
+        rejection.what
+    );
+    match rejection.span {
+        Some(span) if span != body_span => Diagnostic::builder(ErrorCode::E4017, message)
+            .with_span(source.diagnostic_span(
+                span,
+                SpanRole::Primary,
+                Some("not supported by native code generation".to_string()),
+                true,
+            ))
+            .with_span(source.diagnostic_span(
+                body_span,
+                SpanRole::Secondary,
+                Some("in this body".to_string()),
+                false,
+            ))
+            .with_patch(unsupported_patch())
+            .build(),
+        _ => Diagnostic::builder(ErrorCode::E4017, message)
+            .with_span(source.diagnostic_span(body_span, SpanRole::Primary, None, true))
+            .with_patch(unsupported_patch())
+            .build(),
+    }
+}
+
+fn unsupported_patch() -> avocet_diag::Patch {
+    avocet_diag::Patch::review_unsupported_operation(
+        "Review the unsupported operation",
+        "Native code generation does not support this operation or value type yet. Use a supported value type for the binding, or move the operation into a helper whose types native code supports.",
+    )
 }

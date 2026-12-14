@@ -536,11 +536,27 @@ impl<'a> Lowerer<'a> {
                 let impl_generics: Vec<String> =
                     imp.generic_params.iter().map(|g| g.name.clone()).collect();
                 if let Some(type_name) = target_type.named_type_name().map(str::to_string) {
+                    // D1: `a.f(x)` names either a method or a function value field of `a`,
+                    // never both. A trait implementation also brings the trait's methods.
+                    let mut method_names: Vec<(String, ByteSpan)> = imp
+                        .methods
+                        .iter()
+                        .map(|m| (m.name.name.clone(), m.name.span))
+                        .collect();
                     if let Some(tpath) = &imp.trait_path {
                         let canonical_trait = self.canonicalize_trait_path_name(tpath);
+                        for tm in self
+                            .lookup_trait_methods(&canonical_trait)
+                            .unwrap_or_default()
+                        {
+                            if !method_names.iter().any(|(n, _)| *n == tm.name) {
+                                method_names.push((tm.name.clone(), tpath.span));
+                            }
+                        }
                         self.trait_impls
                             .insert((type_name.clone(), canonical_trait));
                     }
+                    self.check_field_method_clash(&type_name, &method_names);
                     for (idx, m) in imp.methods.iter().enumerate() {
                         let sig = self.build_fn_sig(FnId(idx), m);
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
@@ -578,8 +594,9 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Const(c) => {
                     let expected_ty = self.resolve_type(&c.ty);
                     let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                    let value = ctx.check_expr(&c.value, Some(&expected_ty));
+                    let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
                     ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
+                    coerce_optional(&mut value, &expected_ty);
                     ctx.validate_const_expr(&value);
                     consts.push(HirConst {
                         is_pub: c.is_pub,
@@ -1115,8 +1132,9 @@ impl<'a> Lowerer<'a> {
             let field_ty = self.resolve_type(&f.ty);
             let default = f.default.as_ref().map(|expr| {
                 let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                let checked = ctx.check_expr(expr, Some(&field_ty));
+                let mut checked = ctx.check_expr(expr, Some(&field_ty));
                 ctx.expect_assignable(&field_ty, &checked.ty, checked.span, "field default value");
+                coerce_optional(&mut checked, &field_ty);
                 checked
             });
             hir_fields.push(HirStructField {
@@ -1178,13 +1196,14 @@ impl<'a> Lowerer<'a> {
                         let field_ty = self.resolve_type(&f.ty);
                         let default = f.default.as_ref().map(|expr| {
                             let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                            let checked = ctx.check_expr(expr, Some(&field_ty));
+                            let mut checked = ctx.check_expr(expr, Some(&field_ty));
                             ctx.expect_assignable(
                                 &field_ty,
                                 &checked.ty,
                                 checked.span,
                                 "variant field default value",
                             );
+                            coerce_optional(&mut checked, &field_ty);
                             checked
                         });
                         hir_fields.push(HirStructField {
@@ -1279,12 +1298,14 @@ impl<'a> Lowerer<'a> {
         } else {
             Some(sig.return_type.clone())
         };
-        let body = ctx.check_block(&f.body, expected_body_ty.as_ref());
+        let mut body = ctx.check_block(&f.body, expected_body_ty.as_ref());
 
         // Check implicit tail return value against function return type
-        if let Some(tail) = &body.tail_expr {
+        if let Some(tail) = body.tail_expr.as_deref_mut() {
             if sig.return_type != Ty::Unit && !expr_always_returns(tail) {
                 ctx.expect_assignable(&sig.return_type, &tail.ty, tail.span, "return value");
+                coerce_optional(tail, &sig.return_type);
+                body.ty = tail.ty.clone();
             }
         } else if sig.return_type != Ty::Unit && !block_always_returns(&body) {
             ctx.lowerer.emit_error(
@@ -1726,6 +1747,44 @@ impl<'a> Lowerer<'a> {
         None
     }
 
+    /// Reports a method of the struct `type_name` named like one of its function value fields
+    /// (design decision D1).
+    fn check_field_method_clash(&mut self, type_name: &str, methods: &[(String, ByteSpan)]) {
+        let Some(&sid) = self.struct_map.get(type_name) else {
+            return;
+        };
+        let fields = self.structs[sid.0].fields.clone();
+        for (name, span) in methods {
+            let Some(field) = fields
+                .iter()
+                .find(|f| f.name == *name && matches!(f.ty, Ty::Fn { .. }))
+            else {
+                continue;
+            };
+            self.diagnostics.push(
+                Diagnostic::builder(
+                    ErrorCode::E4004,
+                    format!(
+                        "Method '{name}' of '{type_name}' has the name of its function value field '{name}'."
+                    ),
+                )
+                .with_span(self.source.diagnostic_span(
+                    *span,
+                    SpanRole::Primary,
+                    Some(format!("rename the method or the field: 'value.{name}(...)' calls the field")),
+                    true,
+                ))
+                .with_span(self.source.diagnostic_span(
+                    field.span,
+                    SpanRole::Secondary,
+                    Some(format!("field '{name}: {}' is declared here", field.ty)),
+                    false,
+                ))
+                .build(),
+            );
+        }
+    }
+
     fn emit_duplicate(&mut self, name: &str, span: ByteSpan, prev_span: ByteSpan) {
         self.diagnostics.push(
             Diagnostic::builder(
@@ -2030,9 +2089,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         out: &mut Vec<HirStmt>,
     ) {
         let annotated = l.ty.as_ref().map(|t| self.lowerer.resolve_type(t));
-        let value = self.check_expr(&l.value, annotated.as_ref());
+        let mut value = self.check_expr(&l.value, annotated.as_ref());
         let ty = if let Some(ann) = annotated {
             self.expect_assignable(&ann, &value.ty, value.span, "variable initializer");
+            coerce_optional(&mut value, &ann);
             ann
         } else {
             value.ty.clone()
@@ -2091,9 +2151,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         match stmt {
             ast::Stmt::Let(l) => {
                 let annotated = l.ty.as_ref().map(|t| self.lowerer.resolve_type(t));
-                let value = self.check_expr(&l.value, annotated.as_ref());
+                let mut value = self.check_expr(&l.value, annotated.as_ref());
                 let final_ty = if let Some(ann) = annotated {
                     self.expect_assignable(&ann, &value.ty, value.span, "variable initializer");
+                    coerce_optional(&mut value, &ann);
                     ann
                 } else {
                     value.ty.clone()
@@ -2166,6 +2227,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 "return statement",
                             );
                         }
+                        let mut checked = checked;
+                        coerce_optional(&mut checked, &expected);
                         Some(checked)
                     }
                     None => {
@@ -2254,10 +2317,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Assign(a) => {
                 let target = self.check_expr(&a.target, None);
-                let value = self.check_expr(&a.value, Some(&target.ty));
+                let mut value = self.check_expr(&a.value, Some(&target.ty));
                 match a.op {
                     ast::AssignOp::Assign => {
                         self.expect_assignable(&target.ty, &value.ty, value.span, "assignment");
+                        coerce_optional(&mut value, &target.ty);
                         // `let mut r = Ok(1)` then `r = Err("x")`: the binding learns its
                         // error type here, so it is released with the layout it holds.
                         if let HirExprKind::Local(id) = &target.kind
@@ -2462,9 +2526,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else if !k.ty.is_error() {
                         inferred_key = Some(k.ty.clone());
                     }
-                    let v = self.check_expr(&entry.value, inferred_val.as_ref());
+                    let mut v = self.check_expr(&entry.value, inferred_val.as_ref());
                     if let Some(exp_v) = &inferred_val {
                         self.expect_assignable(exp_v, &v.ty, v.span, "map value");
+                        coerce_optional(&mut v, exp_v);
                     } else if !v.ty.is_error() {
                         inferred_val = Some(v.ty.clone());
                     }
@@ -2492,7 +2557,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         Some(Ty::Tuple(ts)) => ts.get(i),
                         _ => None,
                     };
-                    let checked = self.check_expr(e, elem_expect);
+                    let mut checked = self.check_expr(e, elem_expect);
+                    if let Some(expected) = elem_expect
+                        && expected.is_assignable_from(&checked.ty)
+                    {
+                        coerce_optional(&mut checked, expected);
+                    }
                     tys.push(checked.ty.clone());
                     lowered.push(checked);
                 }
@@ -3647,6 +3717,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     checked.span,
                     &format!("field '{}' of '{}'", f.name.name, type_name),
                 );
+                let mut checked = checked;
+                coerce_optional(&mut checked, &final_expected);
                 lowered_fields.push(HirStructLitField {
                     name: f.name.name.clone(),
                     value: checked,
@@ -5374,9 +5446,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
                 for (i, arg) in args.iter().enumerate() {
                     let expected = params.get(i);
-                    let checked = self.check_expr(arg, expected);
+                    let mut checked = self.check_expr(arg, expected);
                     if let Some(exp) = expected {
                         self.expect_assignable(exp, &checked.ty, checked.span, "call argument");
+                        coerce_optional(&mut checked, exp);
                     }
                     lowered_args.push(checked);
                 }
@@ -5501,7 +5574,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Some(s.erase_params(&unbound))
                 }
             });
-            let checked = self.check_expr(arg, hint_ty.as_ref());
+            let mut checked = self.check_expr(arg, hint_ty.as_ref());
             if let Some(raw_pt) = raw_param_ty {
                 if !sig.generic_params.is_empty() {
                     Ty::infer_generic_bindings(
@@ -5518,6 +5591,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     checked.span,
                     &format!("argument {} to '{}'", i + 1, sig.name),
                 );
+                coerce_optional(&mut checked, &expected_ty);
             }
             lowered_args.push(checked);
         }
@@ -5627,8 +5701,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let in_ensures = std::mem::take(&mut self.in_ensures);
         self.active_defaults.push(expr.span);
         self.push_scope();
-        let checked = self.check_expr(expr, Some(expected));
+        let mut checked = self.check_expr(expr, Some(expected));
         self.expect_assignable(expected, &checked.ty, checked.span, what);
+        coerce_optional(&mut checked, expected);
         self.active_defaults.pop();
         self.scopes = scopes;
         self.local_consts = local_consts;
@@ -6315,12 +6390,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 .is_some_and(|n| generics.iter().any(|g| g == n));
             let checked = self.check_expr(arg, (!open).then_some(&hint));
             Ty::infer_generic_bindings(param, &checked.ty, &generics, &mut bindings);
-            self.expect_assignable(
-                &param.substitute(&bindings),
-                &checked.ty,
-                checked.span,
-                "call argument",
-            );
+            let expected = param.substitute(&bindings);
+            self.expect_assignable(&expected, &checked.ty, checked.span, "call argument");
+            let mut checked = checked;
+            coerce_optional(&mut checked, &expected);
             lowered.push(checked);
         }
         let ret_args: Vec<Ty> = generics
@@ -6628,6 +6701,9 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     {
         return;
     }
+    let widened = !matches!(expr.ty, Ty::Optional(_)) && matches!(ty, Ty::Optional(_));
+    let plain_ty = expr.ty.clone();
+    let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
     match &mut expr.kind {
         HirExprKind::Block(block) => refine_block_ty(block, ty),
@@ -6644,7 +6720,32 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 refine_branch_ty(&mut arm.body, ty);
             }
         }
+        // A plain value in a `T?` slot is boxed as `Some(value)` (P13).
+        _ if widened && !diverges => {
+            let span = expr.span;
+            let mut value = std::mem::replace(
+                expr,
+                HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: ty.clone(),
+                    span,
+                },
+            );
+            value.ty = plain_ty;
+            expr.kind = HirExprKind::Call {
+                callee: HirCallee::BuiltinSome,
+                args: vec![value],
+            };
+        }
         _ => {}
+    }
+}
+
+/// Boxes `expr` as `Some(expr)` when it is a plain `T` given where `expected` is `T?`,
+/// through the branches of an `if`, `match` or block (P13).
+fn coerce_optional(expr: &mut HirExpr, expected: &Ty) {
+    if matches!(expected, Ty::Optional(_)) && !matches!(expr.ty, Ty::Optional(_)) {
+        refine_branch_ty(expr, expected);
     }
 }
 

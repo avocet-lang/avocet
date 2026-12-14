@@ -1480,6 +1480,12 @@ pub(crate) fn compile_and_run_tests(
 
 /// The diagnostic of a test whose body code generation rejected: `E4017` at the test.
 fn test_compile_failure(source: &SourceFile, test: &MirTest, err: &str) -> avocet_diag::Diagnostic {
+    // A body the native ownership path rejected names what it rejected (FN-4).
+    if jit_ownership::rejection(&test.cfg).is_some() {
+        let mut diagnostic = jit_project::unsupported_body(source, &test.cfg, test.span);
+        diagnostic.message = diagnostic.message.replace("in this body", "in this test");
+        return diagnostic;
+    }
     avocet_diag::Diagnostic::builder(
         avocet_diag::ErrorCode::E4017,
         format!("Native code generation does not support this test yet: {err}."),
@@ -3409,6 +3415,7 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_list_drop_optional_str_lists",
         "avocet_list_drop_str_pairs",
         "avocet_list_drop_sized",
+        "avocet_list_drop_closures",
         "avocet_closure_new",
         "avocet_closure_set_release",
         "avocet_closure_entry",
@@ -10151,6 +10158,18 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 }
                 let Some(&func_ref) = self.imported_fn_refs.get(&(module.clone(), name.clone()))
                 else {
+                    // Function values are only built and called on the native ownership path.
+                    if module == "value" {
+                        return Err(match jit_values::closure_target(&format!("{module}.{name}")) {
+                            Some(target) if target.starts_with('$') => {
+                                "a lambda value needs the native ownership path".to_string()
+                            }
+                            Some(target) => format!(
+                                "the function value '{target}' needs the native ownership path"
+                            ),
+                            None => "a call through a function value needs the native ownership path".to_string(),
+                        });
+                    }
                     return Err(format!(
                         "unresolved cross-module call '{module}.{name}' in Cranelift codegen"
                     ));

@@ -1,0 +1,92 @@
+// Week 88 (P12): enums whose payloads are other enums, generic enums instantiated with an enum
+// (`Node<Msg>` with `Button(str, M)`) and enums holding lists of themselves, built, matched and
+// released on the native path.
+
+enum Msg {
+    Inc
+    Set(i64)
+    Say(str)
+}
+
+enum Wrap {
+    Empty
+    One(Msg)
+    Pair(Msg, Msg)
+}
+
+enum Node<M> {
+    Text(str)
+    Button(str, M)
+    Row([Node<M>])
+}
+
+fn weight(m: Msg) -> i64 {
+    return match m {
+        Msg.Inc => 1,
+        Msg.Set(k) => k,
+        Msg.Say(s) => s.len(),
+    }
+}
+
+fn unwrap(w: Wrap) -> i64 {
+    return match w {
+        Wrap.Empty => 0,
+        Wrap.One(m) => weight(m),
+        Wrap.Pair(a, b) => weight(a) + weight(b),
+    }
+}
+
+fn count(n: Node<Msg>) -> i64 {
+    return match n {
+        Node.Text(t) => t.len(),
+        Node.Button(_, m) => weight(m),
+        Node.Row(kids) => {
+            let mut total = 0
+            for k in kids {
+                total += count(k)
+            }
+            total
+        },
+    }
+}
+
+fn tree() -> Node<Msg> {
+    let leaf: Node<Msg> = Node.Button("x", Msg.Say("abc"))
+    return Node.Row([Node.Text("ab"), Node.Row([leaf, Node.Button("y", Msg.Set(5))]), Node.Button("z", Msg.Inc)])
+}
+
+test "enum payloads" {
+    let ws = [Wrap.Empty, Wrap.One(Msg.Set(4)), Wrap.Pair(Msg.Say("hi"), Msg.Inc)]
+    let mut total = 0
+    for w in ws {
+        total += unwrap(w)
+    }
+    assert total == 7
+    let nested = match Wrap.One(Msg.Say("four")) {
+        Wrap.One(Msg.Say(s)) => s,
+        _ => "",
+    }
+    assert nested == "four"
+}
+
+test "generic enum instance" {
+    let b: Node<Msg> = Node.Button("go", Msg.Set(7))
+    let xs: [Node<Msg>] = [b, Node.Text("t")]
+    let mut total = 0
+    for x in xs {
+        total += count(x)
+    }
+    assert total == 8
+}
+
+test "self lists" {
+    let t = tree()
+    let copy = t
+    assert count(t) == 2 + 3 + 5 + 1
+    assert count(copy) == 11
+}
+
+fn main() {
+    println("wrap={unwrap(Wrap.Pair(Msg.Set(40), Msg.Inc))}")
+    println("tree={count(tree())}")
+}

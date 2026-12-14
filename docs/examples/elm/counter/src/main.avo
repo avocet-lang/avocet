@@ -1,0 +1,79 @@
+// The Elm architecture without a screen: `App<S, M>` stores the `update` and `view` functions,
+// a fixed message sequence is replayed through `update`, and the last view is rendered as text.
+
+use ui
+
+enum Msg {
+    Inc
+    Add(i64)
+    Rename(str)
+    Reset
+}
+
+struct Model {
+    count: i64
+    name: str
+}
+
+struct App<S, M> {
+    init: S
+    update: fn(S, M) -> S
+    view: fn(S) -> ui.Node<M>
+}
+
+fn update(model: Model, msg: Msg) -> Model {
+    return match msg {
+        Msg.Inc => Model { count: model.count + 1, name: model.name },
+        Msg.Add(k) => Model { count: model.count + k, name: model.name },
+        Msg.Rename(name) => Model { count: model.count, name: name },
+        Msg.Reset => Model { count: 0, name: model.name },
+    }
+}
+
+fn view(model: Model) -> ui.Node<Msg> {
+    return ui.column<Msg>([
+        ui.text<Msg>("{model.name}: {model.count}"),
+        ui.button<Msg>("+1", Msg.Inc),
+        ui.button<Msg>("+5", Msg.Add(5), ui.Style { padding: 1 }),
+        ui.button<Msg>("reset", Msg.Reset, ui.Style { marker: "!" }),
+    ])
+}
+
+// Replays `msgs` through the stored `update`, as an event loop would.
+fn replay<S, M>(app: App<S, M>, msgs: [M]) -> S {
+    let mut state = app.init
+    for msg in msgs {
+        state = app.update(state, msg)
+    }
+    return state
+}
+
+fn counter_app() -> App<Model, Msg> {
+    return App<Model, Msg> { init: Model { count: 0, name: "clicks" }, update: update, view: view }
+}
+
+fn messages() -> [Msg] {
+    return [Msg.Inc, Msg.Add(5), Msg.Inc, Msg.Rename("total"), Msg.Reset, Msg.Add(41), Msg.Inc]
+}
+
+test "replay" {
+    let app = counter_app()
+    let model = replay<Model, Msg>(app, messages())
+    assert model.count == 42
+    assert model.name == "total"
+    let tree = (app.view)(model)
+    assert ui.buttons<Msg>(tree) == 3
+}
+
+test "render" {
+    let app = counter_app()
+    let text = ui.render<Msg>(app.view(app.init))
+    assert text == "column\n  clicks: 0\n  [*+1*]\n  [* +5 *]\n  [!reset!]\n"
+}
+
+fn main() {
+    let app = counter_app()
+    let model = replay<Model, Msg>(app, messages())
+    println("model: {model.name} = {model.count}")
+    print(ui.render<Msg>(app.view(model)))
+}

@@ -79,7 +79,8 @@ fn env_value(name: str) -> str? {
     raw = _t2
     _t3 = ffi.c_str_view(raw)
     _t4 = .to_owned(_t3)
-    _ret = _t4
+    _t5 = Some(_t4)
+    _ret = _t5
     StorageDead(raw)
     return _ret
 }

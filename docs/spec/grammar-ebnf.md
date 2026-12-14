@@ -50,7 +50,8 @@ ImplDecl       = "impl" [ GenericParams ] [ Path "for" ] Type
 Type           = Path [ GenericArgs ]
  | "[" Type "]"                    (* 동적 슬라이스/리스트 *)
  | "{" Type ":" Type "}"           (* 딕셔너리/맵 *)
- | "(" [ TypeList ] ")"            (* 튜플 *)
+ | "(" [ Type "," [ TypeList [ "," ] ] ] ")"  (* 튜플: `()`, `(T,)`, `(A, B)` *)
+ | "(" Type ")"                    (* 묶음: `(fn(i64) -> i64)?` *)
  | "fn" "(" [ TypeList ] ")" [ "->" Type ]
  | Type "?" ;                      (* Option<Type> 축약 문법 *)
 

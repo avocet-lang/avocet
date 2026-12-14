@@ -1,0 +1,170 @@
+// Week 88 (FN-2, D1, P3): function values stored in record fields (also of a generic record),
+// enum payloads, list elements, map values, tuples and optionals, taken out and called.
+// A field holding a function value is called as `app.update(s, m)` or `(app.update)(s, m)`.
+
+enum Msg {
+    Inc
+    Add(i64)
+    Say(str)
+}
+
+struct State {
+    count: i64
+    log: str
+}
+
+// The P3 repro: a non-generic record with a function value field.
+struct Counter {
+    step: fn(i64) -> i64
+    n: i64
+}
+
+struct App<S, M> {
+    update: fn(S, M) -> S
+    init: S
+}
+
+struct Bus {
+    handlers: [fn(i64) -> i64]
+    name: str
+}
+
+enum Handler {
+    Idle
+    Run(fn(i64) -> i64)
+    Named { label: str, run: fn(i64) -> i64 }
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn double(x: i64) -> i64 {
+    return x * 2
+}
+
+fn update(s: State, m: Msg) -> State {
+    return match m {
+        Msg.Inc => State { count: s.count + 1, log: s.log },
+        Msg.Add(k) => State { count: s.count + k, log: s.log },
+        Msg.Say(t) => State { count: s.count, log: "{s.log}{t}" },
+    }
+}
+
+fn messages() -> [Msg] {
+    return [Msg.Inc, Msg.Add(3), Msg.Say("hi"), Msg.Inc, Msg.Say("!")]
+}
+
+fn replay(app: App<State, Msg>, msgs: [Msg]) -> State {
+    let mut s = app.init
+    for m in msgs {
+        s = app.update(s, m)
+    }
+    return s
+}
+
+fn apply(h: Handler, x: i64) -> i64 {
+    return match h {
+        Handler.Idle => x,
+        Handler.Run(f) => f(x),
+        Handler.Named { label, run } => run(x) + label.len(),
+    }
+}
+
+fn run_all(bus: Bus, start: i64) -> i64 {
+    let mut acc = start
+    for h in bus.handlers {
+        acc = h(acc)
+    }
+    return acc
+}
+
+fn pick(flag: bool) -> (fn(i64) -> i64)? {
+    if flag {
+        return inc
+    }
+    return none
+}
+
+test "record field call" {
+    let c = Counter { step: inc, n: 1 }
+    assert c.step(c.n) == 2
+    assert (c.step)(5) == 6
+}
+
+test "store copy replace call" {
+    let suffix = "abc"
+    let mut c = Counter { step: |x: i64| x + suffix.len(), n: 1 }
+    let saved = c
+    c.step = double
+    assert c.step(4) == 8
+    assert saved.step(4) == 7
+    let app = App<State, Msg> { update: update, init: State { count: 0, log: "" } }
+    let copy = app
+    let mut other = app
+    other.update = |s: State, m: Msg| State { count: s.count - 1, log: s.log }
+    assert replay(copy, messages()).count == 5
+    assert replay(other, messages()).count == -5
+    assert (app.update)(app.init, Msg.Say("x")).log == "x"
+}
+
+test "generic record replay" {
+    let app = App<State, Msg> { update: update, init: State { count: 0, log: "" } }
+    let s = replay(app, messages())
+    assert s.count == 5
+    assert s.log == "hi!"
+}
+
+test "list of handlers" {
+    let k = 10
+    let mut fs = [inc, double, |x: i64| x + k]
+    fs.push(inc)
+    let mut acc = 1
+    for f in fs {
+        acc = f(acc)
+    }
+    assert acc == 15
+    assert fs[1](21) == 42
+    let bus = Bus { handlers: fs, name: "bus" }
+    assert run_all(bus, 0) == 13
+}
+
+test "enum payload" {
+    let hs = [Handler.Idle, Handler.Run(double), Handler.Named { label: "ab", run: inc }]
+    let mut acc = 0
+    for h in hs {
+        acc = acc + apply(h, 3)
+    }
+    assert acc == 3 + 6 + 6
+}
+
+test "map tuple optional" {
+    let ops = {"inc": inc, "double": double}
+    assert (ops["double"])(4) == 8
+    let t = (inc, 3)
+    assert t.0(t.1) == 4
+    let r = match pick(true) {
+        Some(f) => f(5),
+        none => 0,
+    }
+    assert r == 6
+    let missing = match pick(false) {
+        Some(f) => f(0),
+        none => -1,
+    }
+    assert missing == -1
+}
+
+fn main() {
+    let app = App<State, Msg> { update: update, init: State { count: 0, log: "" } }
+    let s = replay(app, messages())
+    println("count={s.count} log={s.log}")
+    let c = Counter { step: double, n: 21 }
+    println("step={c.step(c.n)}")
+    let hs = [Handler.Idle, Handler.Run(double), Handler.Named { label: "ab", run: inc }]
+    let mut acc = 0
+    for h in hs {
+        acc = acc + apply(h, 3)
+    }
+    println("handlers={acc}")
+}
