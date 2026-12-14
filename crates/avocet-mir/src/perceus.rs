@@ -133,7 +133,11 @@ pub(crate) fn run_perceus_with_imports(
     for f in &mut program.functions {
         initialize_param_ownership(
             &mut f.cfg,
-            !f.sig.name.starts_with('$') && may_promote(&f.contracts),
+            // Cross-module generic instances keep borrowing: callers lowered before the
+            // instance existed assumed so (see `cross_module`).
+            !f.sig.name.starts_with('$')
+                && !crate::cross_module::is_cross_module_instance(&f.sig.name)
+                && may_promote(&f.contracts),
         );
         callee_ownership.insert(
             f.cfg.name.clone(),
@@ -142,7 +146,11 @@ pub(crate) fn run_perceus_with_imports(
     }
     for imp in &mut program.impls {
         for m in &mut imp.methods {
-            initialize_param_ownership(&mut m.cfg, may_promote(&m.contracts));
+            initialize_param_ownership(
+                &mut m.cfg,
+                !crate::cross_module::is_cross_module_instance(&m.sig.name)
+                    && may_promote(&m.contracts),
+            );
             let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
             callee_ownership.insert(m.cfg.name.clone(), modes.clone());
             // Also index by `.method` shorthand emitted in `MirRvalue::Call`

@@ -672,6 +672,22 @@
 - **대상:** MLIR WASM emitter, WASI 런타임, Wasmtime 회귀
 - **완료 기준·검증:** `cargo test -p avocet-codegen-mlir` 및 `cargo test -p avocet-cli --test wasm_cli_e2e` 통과. Node에서 Core WASM의 ID ABI·리스트 경로를 실행하고, Wasmtime CLI에서 중첩 레코드·옵션 ID·ID 리스트·사용자 함수 왕복 그래프 fixture를 구동해 네이티브 출력과 일치함을 확인
 
+### [0.0.85] — Week 85: check·실행 일치 게이트와 모듈 간 단형화 (`v0.1.1`)
+
+- **주요 구현:**
+  - 모듈 간 제네릭 인스턴스화(GEN-1). 호출하는 모듈은 다른 모듈의 제네릭 함수·메서드 호출을 `name$<인코딩된 타입 인자>` 인스턴스 이름으로 바꾸고 요청을 기록한다. 드라이버는 모든 모듈의 HIR을 먼저 만든 뒤, 새 요청이 없을 때까지 MIR 하강을 반복한다(최대 16회). 정의 모듈은 요청받은 인스턴스를 단형화해 내보내고, 인스턴스가 쓰는 다른 모듈의 타입 정의를 한정 이름으로 받는다.
+  - 인스턴스의 매개변수는 소유권 승격 없이 `Borrowed`로 고정한다. 호출하는 모듈이 인스턴스보다 먼저 하강되어도 알 수 없는 호출 대상의 기본 가정과 같으므로 호출 규약이 일치한다.
+  - 메서드 단형화. 자체 타입 매개변수가 있는 메서드와 제네릭 impl의 메서드를 수신자 타입 인자별로 특수화한다. 제네릭 impl의 특수화는 별도의 구체 impl에 둔다.
+  - `check`를 통과한 UI 픽스처가 Debug·Release 오브젝트로 빌드되는지 검사하는 회귀 스위트와, 다음 주차에 고칠 불일치를 고정하는 목록(`KNOWN_MISMATCHES`)을 추가했다.
+  - 제품 버전을 `0.1.1`로 올리고 `v0.1.1` 계획을 [마일스톤](milestone.md#다음-패치-릴리스-v011)에 기록했다.
+- **대상:** `avocet-mir` 단형화·`cross_module`·Perceus, `avocet-cli` 워크스페이스 드라이버, `tests/ui/modules/generics*`, `tests/ui/pass/generic_methods.avo`, `tests/ui/parity`
+- **완료 기준·검증:** 다른 모듈과 의존 패키지(앱 → 중간 패키지 → 정의 패키지)의 제네릭 함수·메서드를 호출측 레코드·enum으로 인스턴스화한 예제가 `test`(엄격 할당 감사 포함), Debug, Release에서 같은 출력을 낸다. 0.1.0 바이너리는 같은 예제에서 링크에 실패한다. `impl<T>`의 `Holder<f64>.get()`은 0.1.0에서 Cranelift 검증 오류로 실패했으나 이제 실행된다. `tests/ui/pass`에서 `check`를 통과한 픽스처는 모두 Debug·Release 오브젝트로 빌드된다. Windows x86_64에서 `cargo nextest run --workspace` 436/436 통과.
+- **남은 제한:**
+  - 워크스페이스 Release는 기존대로 Cranelift로 폴백하므로 LLVM 경로의 모듈 간 인스턴스는 검증하지 않았다.
+  - 필드 기본값 식(P5)의 불일치는 Week 86 GEN-2에서 해결한다.
+  - 다른 모듈의 트레이트 제약 제네릭 함수는 `check`가 `E4014`로 거부한다(P10). Week 89 GEN-4에서 해결한다.
+  - 엄격 할당 감사에서 두 가지 기존 누수를 확인했고, 제네릭과는 무관하다. payload가 있는 enum을 원소로 갖는 리스트(`[Msg.Rename("r")]`)는 원소를 해제하지 않는다. 타입 인자가 있는 레코드(`Holder<i64>`)를 메서드에 넘기는 본문은 Perceus 경로 밖의 트리 방출기로 컴파일된다(`W4019`).
+
 ---
 
 #### Week 54 검증과 CoW 측정

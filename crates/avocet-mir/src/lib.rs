@@ -6,6 +6,7 @@ pub mod async_lower;
 pub mod cfg;
 mod cfg_builder;
 pub mod codegen_support;
+pub mod cross_module;
 pub mod escape;
 pub mod fbip;
 pub mod ffi_safety;
@@ -29,6 +30,7 @@ pub use async_lower::{
     run_async_and_task_scope_pass, ty_contains_task_capability,
 };
 pub use cfg::*;
+pub use cross_module::{CrossModuleGenerics, GenericInstance};
 pub use escape::{
     MAX_STACK_LIST_ELEMS, RELEASE_MAX_STACK_LIST_ELEMS, run_escape_analysis_pass,
     run_escape_analysis_pass_with_limit,
@@ -73,7 +75,14 @@ impl MirResult {
 /// Lowers typed HIR to MIR and runs MVS exclusive mutable access (`E2041`)
 /// and immutability (`E2042`) checks.
 pub fn lower_and_check(source: &SourceFile, hir: &HirProgram) -> MirResult {
-    lower_with_imports(source, hir, &std::collections::HashMap::new(), false)
+    lower_with_imports(
+        source,
+        hir,
+        &std::collections::HashMap::new(),
+        false,
+        &CrossModuleGenerics::default(),
+    )
+    .0
 }
 
 fn lower_with_imports(
@@ -81,14 +90,30 @@ fn lower_with_imports(
     hir: &HirProgram,
     imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
     for_codegen: bool,
-) -> MirResult {
+    generics: &CrossModuleGenerics,
+) -> (MirResult, Vec<GenericInstance>) {
+    // Instances of this module's generics may use other modules' types.
+    let with_foreign;
+    let hir = if generics.instances.is_empty() {
+        hir
+    } else {
+        let mut extended = hir.clone();
+        generics.add_foreign_types(&mut extended.imported_structs, &mut extended.imported_enums);
+        with_foreign = extended;
+        &with_foreign
+    };
     let mut builder = mvs::MirBuilder::new(source, hir);
     let mut program = builder.lower_and_verify(hir);
     inline::run_hot_inlining_pass(source, &mut program, true);
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
     ffi_safety::run_ffi_safety_pass(source, &program, &mut builder.diagnostics);
     kernel_safety::run_kernel_safety_pass(source, &program, &mut builder.diagnostics);
-    monomorphize_with_cfgs(source, &mut program);
+    let roots = cross_module::instance_roots(&program, generics);
+    monomorphize_with_cfgs(source, &mut program, &roots);
+    let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
+    if !requests.is_empty() && !for_codegen {
+        rebuild_cfgs(source, &mut program, false);
+    }
     if for_codegen {
         task_outline::outline_tasks(&mut program);
         rebuild_cfgs(source, &mut program, true);
@@ -103,19 +128,28 @@ fn lower_with_imports(
     promote::run_atomic_promotion_pass(&mut program);
     escape::run_escape_analysis_pass(&mut program);
     uniqueness::run_make_unique_pass(&mut program);
-    MirResult {
-        program,
-        diagnostics: builder.diagnostics,
-    }
+    (
+        MirResult {
+            program,
+            diagnostics: builder.diagnostics,
+        },
+        requests,
+    )
 }
 
 /// Specializes generic calls, then rebuilds every CFG body from its tree body so callers name
 /// the specializations and each specialization is analysed with its concrete types.
 /// Programs without generic calls are left untouched.
-fn monomorphize_with_cfgs(source: &SourceFile, program: &mut MirProgram) {
-    let before = program.functions.len();
-    let mono = monomorph::monomorphize_program(program);
-    if mono.functions.len() == before {
+fn monomorphize_with_cfgs(
+    source: &SourceFile,
+    program: &mut MirProgram,
+    roots: &[cross_module::InstanceRoot],
+) {
+    let count =
+        |p: &MirProgram| p.functions.len() + p.impls.iter().map(|i| i.methods.len()).sum::<usize>();
+    let before = count(program);
+    let mono = monomorph::monomorphize_with_roots(program, roots);
+    if count(&mono) == before {
         return;
     }
     *program = mono;
@@ -163,9 +197,21 @@ pub fn lower_module_for_codegen(
     hir: &HirProgram,
     imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
 ) -> MirResult {
-    let mut result = lower_with_imports(source, hir, imported_modes, true);
+    lower_module_with_generics(source, hir, imported_modes, &CrossModuleGenerics::default()).0
+}
+
+/// [`lower_module_for_codegen`] for a module of a multi-module program: calls to other modules'
+/// generic functions name concrete instances, returned for the driver to request from their
+/// modules, and `generics.instances` of this module's own generics are exported.
+pub fn lower_module_with_generics(
+    source: &SourceFile,
+    hir: &HirProgram,
+    imported_modes: &std::collections::HashMap<String, Vec<ParamOwnership>>,
+    generics: &CrossModuleGenerics,
+) -> (MirResult, Vec<GenericInstance>) {
+    let (mut result, requests) = lower_with_imports(source, hir, imported_modes, true, generics);
     codegen_support::run_codegen_support_pass(source, &result.program, &mut result.diagnostics);
-    result
+    (result, requests)
 }
 
 #[cfg(test)]

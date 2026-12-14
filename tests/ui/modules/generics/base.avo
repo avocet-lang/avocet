@@ -1,0 +1,40 @@
+pub struct Pair<A, B> {
+    pub first: A
+    pub second: B
+}
+
+fn doubled(n: i64) -> i64 {
+    return n * 2
+}
+
+fn repeat<T>(x: T) -> [T] {
+    return [x, x]
+}
+
+pub fn ident<T>(x: T) -> T {
+    return x
+}
+
+pub fn pair<A, B>(a: A, b: B) -> Pair<A, B> {
+    return Pair { first: a, second: b }
+}
+
+// Calls a private function and a private generic function of this module.
+pub fn twice<T>(x: T) -> [T] {
+    let _n = doubled(1)
+    return repeat(x)
+}
+
+pub fn count<T>(xs: [T]) -> i64 {
+    return xs.len()
+}
+
+pub struct Counter {
+    pub n: i64
+}
+
+impl Counter {
+    pub fn wrap<T>(self, x: T) -> [T] {
+        return [x]
+    }
+}

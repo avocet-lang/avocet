@@ -72,6 +72,8 @@ If the first segment of a `use` path matches a dependency package name available
 
 Native builds support calls across package modules. WebAssembly builds currently report a lowering error for those calls.
 
+Generic functions, methods with their own type parameters, and methods of generic impls are compiled once for each set of type arguments a program uses. This includes calls from other modules and packages with the caller's own types, such as `ui.text<Msg>("x")` or `mid.wrap(user)`. The defining module compiles each instance and can use its private items. An instance borrows every argument.
+
 ### External Function Declarations
 
 Use `[pub] extern [async] fn` at the top level to record a function signature for documentation. The signature can include generic parameters, a return type, and `requires` or `ensures` clauses. End the declaration after the signature or its last contract clause, without a body or semicolon.

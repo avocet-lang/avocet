@@ -1,0 +1,12 @@
+// Known check/build mismatch (P5), fixed by GEN-2 in Week 86: `check` accepts a list literal as
+// a field default, but native code generation rejects it.
+
+struct Props {
+    label: str = ""
+    items: [i64] = [1, 2]
+}
+
+fn main() {
+    let p = Props {}
+    println(p.items.len())
+}

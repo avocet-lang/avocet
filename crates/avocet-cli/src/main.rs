@@ -944,41 +944,47 @@ fn compile_workspace_to_mir(
     }
 
     let mut exports = std::collections::HashMap::<String, avocet_hir::ModuleExport>::new();
-    let mut mir_programs = Vec::with_capacity(inputs.len());
-    let mut imported_modes = std::collections::HashMap::new();
+    let mut hirs = Vec::with_capacity(inputs.len());
     for input in &inputs {
-        let src = &input.source;
-        let module_name = &input.module.name;
         let hir = input.lower(&mut exports);
         diagnostics.extend(hir.diagnostics);
-        let mir_res = avocet_mir::lower_module_for_codegen(src, &hir.program, &imported_modes);
-        for f in &mir_res.program.functions {
-            if f.sig.is_pub && f.sig.generic_params.is_empty() {
-                imported_modes.insert(
-                    format!("{module_name}.{}", f.sig.name),
-                    f.cfg.params.iter().map(|p| p.ownership).collect(),
-                );
-            }
-        }
-        for imp in &mir_res.program.impls {
-            let Some(name) = imp.target_type.named_type_name() else {
-                continue;
-            };
-            if !imp.generic_params.is_empty() || name.contains('.') {
-                continue;
-            }
-            for method in &imp.methods {
-                if method.sig.is_pub && method.sig.generic_params.is_empty() {
-                    imported_modes.insert(
-                        format!("{module_name}.{name}::{}", method.sig.name),
-                        method.cfg.params.iter().map(|p| p.ownership).collect(),
-                    );
-                }
-            }
-        }
-        diagnostics.extend(mir_res.diagnostics);
-        mir_programs.push(mir_res.program);
+        hirs.push(hir.program);
     }
+    let hir_diagnostics = diagnostics;
+
+    // A module that calls another module's generic function requests a concrete instance of it,
+    // which the defining module (lowered earlier) exports. Lower again until no module requests
+    // an instance it was not lowered with. Instances can request further instances, so the
+    // round count is bounded to stop runaway polymorphic recursion.
+    const MAX_GENERIC_ROUNDS: usize = 16;
+    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
+    let mut round = 0;
+    let (mut diagnostics, mut mir_programs) = loop {
+        round += 1;
+        let (diagnostics, programs, requests) =
+            lower_workspace_mir(&inputs, &hirs, &exports, &instances);
+        let fresh: Vec<_> = requests
+            .into_iter()
+            .filter(|r| !instances.contains(r))
+            .collect();
+        if fresh.is_empty() {
+            let mut all = hir_diagnostics;
+            all.extend(diagnostics);
+            break (all, programs);
+        }
+        if round == MAX_GENERIC_ROUNDS {
+            eprintln!(
+                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
+                fresh[0].module, fresh[0].template
+            );
+            return Err(ExitCode::from(2));
+        }
+        for r in fresh {
+            if !instances.contains(&r) {
+                instances.push(r);
+            }
+        }
+    };
 
     // `avocet test`: errors inside test blocks fail those tests alone.
     let mut isolated = None;
@@ -1032,6 +1038,65 @@ fn compile_workspace_to_mir(
         modules,
         isolated,
     })
+}
+
+/// Lowers every module of a workspace to MIR in dependency order, exporting the requested
+/// generic `instances` from their defining modules. Returns the diagnostics, the programs and
+/// the instances the modules' calls need.
+fn lower_workspace_mir(
+    inputs: &[workspace_modules::WorkspaceModule<'_>],
+    hirs: &[avocet_hir::HirProgram],
+    exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
+    instances: &[avocet_mir::GenericInstance],
+) -> (
+    Vec<avocet_diag::Diagnostic>,
+    Vec<avocet_mir::MirProgram>,
+    Vec<avocet_mir::GenericInstance>,
+) {
+    let mut diagnostics = Vec::new();
+    let mut requests = Vec::new();
+    let mut mir_programs = Vec::with_capacity(inputs.len());
+    let mut imported_modes = std::collections::HashMap::new();
+    for (input, hir) in inputs.iter().zip(hirs) {
+        let src = &input.source;
+        let module_name = &input.module.name;
+        let own: Vec<_> = instances
+            .iter()
+            .filter(|i| i.module == *module_name)
+            .cloned()
+            .collect();
+        let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own);
+        let (mir_res, needed) =
+            avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
+        requests.extend(needed);
+        for f in &mir_res.program.functions {
+            if f.sig.is_pub && f.sig.generic_params.is_empty() {
+                imported_modes.insert(
+                    format!("{module_name}.{}", f.sig.name),
+                    f.cfg.params.iter().map(|p| p.ownership).collect(),
+                );
+            }
+        }
+        for imp in &mir_res.program.impls {
+            let Some(name) = imp.target_type.named_type_name() else {
+                continue;
+            };
+            if !imp.generic_params.is_empty() || name.contains('.') {
+                continue;
+            }
+            for method in &imp.methods {
+                if method.sig.is_pub && method.sig.generic_params.is_empty() {
+                    imported_modes.insert(
+                        format!("{module_name}.{name}::{}", method.sig.name),
+                        method.cfg.params.iter().map(|p| p.ownership).collect(),
+                    );
+                }
+            }
+        }
+        diagnostics.extend(mir_res.diagnostics);
+        mir_programs.push(mir_res.program);
+    }
+    (diagnostics, mir_programs, requests)
 }
 
 fn run_check_dispatch(

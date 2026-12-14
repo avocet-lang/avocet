@@ -3,7 +3,15 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Completed weekly work is recorded in [`docs/changelog.md`](docs/changelog.md), and active release gates are tracked in [`docs/milestone.md`](docs/milestone.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - Unreleased
+
+Release 0.1.1 (Weeks 85–93) is in progress. The plan is in [`docs/milestone.md`](docs/milestone.md#다음-패치-릴리스-v011).
+
+### Fixed
+
+- **Generic functions and methods of other modules and packages run (Week 85).** Calls such as `ui.text<Msg>("x")` passed `check` but failed to link in `run` and `build` (`LNK2001 ..._fn_text`) and failed in `test` (`unresolved cross-module call`). The defining module now compiles an instance for each set of type arguments its callers use, including the callers' own records and enums.
+- **Methods with their own type parameters compile (Week 85).** `c.wrap("a")` for `fn wrap<T>(self, x: T) -> [T]` passed `check` but failed code generation (`unresolved method 'Counter.wrap'`).
+- **Methods of generic impls compile for each receiver type (Week 85).** `Holder { value: 2.5 }.get()` for `impl<T> Holder<T>` failed Cranelift verification.
 
 ## [0.1.0] - 2026-12-13
 
