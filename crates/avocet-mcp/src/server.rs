@@ -329,6 +329,7 @@ impl McpServer {
                         vfile,
                         Vec::new(),
                         errors,
+                        Vec::new(),
                     );
                 }
             };
@@ -401,6 +402,7 @@ impl McpServer {
             &mut self.file_deps,
             vfile,
             resolved,
+            Vec::new(),
             Vec::new(),
         )
     }
@@ -1003,6 +1005,10 @@ impl McpServer {
         if let Ok(cwd) = std::env::current_dir() {
             dirs.push(cwd);
         }
+        let plans = self.open_native_plans();
+        for plan in &plans {
+            dirs.extend(plan.include_dirs.iter().map(|d| d.value.clone()));
+        }
         let path = avocet_ffi::resolve_header(header_name, None, &dirs).ok_or_else(|| {
             format!(
                 "C header '{header_name}' not found next to open files, in the working directory, or on AVOCET_C_INCLUDE_PATH"
@@ -1013,6 +1019,7 @@ impl McpServer {
         let alias =
             avocet_parser::foreign_default_alias(avocet_parser::ForeignLang::C, header_name);
         let resolved = path.to_string_lossy().replace('\\', "/");
+        let link = native_link_libraries(&plans, header_name, &path);
         match avocet_ffi::describe_c_symbol(&header, symbol, &alias) {
             Some(info) => Ok(json!({
                 "query": query,
@@ -1021,6 +1028,7 @@ impl McpServer {
                 "resolved_path": resolved,
                 "import": format!("use c \"{header_name}\" as {alias}"),
                 "symbol": info,
+                "link": link,
             })),
             None => {
                 let sym = symbol.unwrap_or_default();
@@ -1041,6 +1049,31 @@ impl McpServer {
                 }))
             }
         }
+    }
+
+    /// The host `[native]` settings of the workspaces of the open files (NAT-4); a workspace
+    /// whose settings are invalid is left out.
+    fn open_native_plans(&self) -> Vec<avocet_pkg::NativePlan> {
+        let root = self
+            .workspace_root
+            .clone()
+            .or_else(|| std::env::current_dir().ok());
+        let mut manifests: Vec<PathBuf> = Vec::new();
+        for key in self.files.keys() {
+            let path = root
+                .as_ref()
+                .map_or_else(|| PathBuf::from(key), |root| root.join(key));
+            if let Ok(manifest) = avocet_pkg::discover_manifest(&path)
+                && !manifests.contains(&manifest)
+            {
+                manifests.push(manifest);
+            }
+        }
+        manifests
+            .iter()
+            .filter_map(|m| avocet_pkg::resolve_workspace_offline(m).ok())
+            .filter_map(|w| w.native_plan(avocet_pkg::TargetOs::host()).ok())
+            .collect()
     }
 
     /// RFC-0004 §4 `avocet_query_symbol("py:<module>:<symbol>")` (also `py:numpy.mean`,
@@ -1305,4 +1338,34 @@ fn tool_definitions() -> Value {
             }
         ]
     })
+}
+
+/// The libraries a build links for `use c "header"` (NAT-4): every `[native] libs` entry
+/// with its package, then the library the header implies unless the package whose
+/// `include-dirs` hold the header declares `libs`.
+fn native_link_libraries(
+    plans: &[avocet_pkg::NativePlan],
+    header_name: &str,
+    header_path: &Path,
+) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut replaced = false;
+    for plan in plans {
+        for lib in &plan.libs {
+            let entry = json!({ "library": lib.value, "package": lib.package });
+            if !out.contains(&entry) {
+                out.push(entry);
+            }
+        }
+        replaced |= plan.include_dirs.iter().any(|d| {
+            header_path.starts_with(&d.value) && plan.replaces_header_libs.contains(&d.package)
+        });
+    }
+    if !replaced && let Some(lib) = avocet_ffi::default_link_library(header_name) {
+        let implied = json!({ "library": lib, "package": Value::Null, "implied_by_header": true });
+        if !out.iter().any(|e| e["library"] == implied["library"]) {
+            out.push(implied);
+        }
+    }
+    out
 }

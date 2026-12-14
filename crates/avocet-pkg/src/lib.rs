@@ -11,6 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod native;
+
+pub use native::{NativeItem, NativePlan, NativeSpec, NativeTable, TargetOs};
+
 pub const MANIFEST_FILE: &str = "Avocet.toml";
 pub const LOCKFILE_NAME: &str = "Avocet.lock";
 pub const LOCKFILE_VERSION: u32 = 1;
@@ -21,6 +25,8 @@ pub struct Manifest {
     pub package: Option<PackageMeta>,
     pub workspace: Option<WorkspaceMeta>,
     pub dependencies: BTreeMap<String, DependencySpec>,
+    /// `[native]` and its platform tables (NAT-1).
+    pub native: NativeSpec,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +158,8 @@ pub struct ResolvedPackage {
     pub checksum: String,
     pub dependencies: Vec<String>,
     pub is_workspace_member: bool,
+    /// The package's `[native]` tables, as written.
+    pub native: NativeSpec,
 }
 
 /// Topologically ordered workspace/project package graph.
@@ -518,6 +526,7 @@ impl Manifest {
             Workspace,
             Dependencies,
             DependencySubtable(String),
+            Native(Option<TargetOs>),
         }
 
         let mut manifest = Manifest::default();
@@ -549,6 +558,12 @@ impl Manifest {
                         }
                         manifest.dependencies.entry(dep_name.clone()).or_default();
                         Section::DependencySubtable(dep_name)
+                    }
+                    h if NativeSpec::section(h).is_some() => {
+                        let os = NativeSpec::section(h)
+                            .unwrap()
+                            .map_err(|e| format!("line {}: {e}", idx + 1))?;
+                        Section::Native(os)
                     }
                     other => {
                         return Err(format!("line {}: unsupported section '[{other}]'", idx + 1));
@@ -608,6 +623,17 @@ impl Manifest {
                     let spec = manifest.dependencies.entry(dep_name.clone()).or_default();
                     apply_dep_field(spec, key, val_raw)?;
                 }
+                Section::Native(os) => {
+                    let table = match os {
+                        Some(os) => format!("native.{}", os.table_name()),
+                        None => "native".to_string(),
+                    };
+                    manifest
+                        .native
+                        .table_mut(*os)
+                        .apply(&table, key, val_raw)
+                        .map_err(|e| format!("line {}: {e}", idx + 1))?;
+                }
             }
         }
 
@@ -624,6 +650,11 @@ impl Manifest {
                     ));
                 }
             }
+        }
+        if manifest.package.is_none() && !manifest.native.is_empty() {
+            return Err(
+                "[native] describes a package and requires a `[package]` section".to_string(),
+            );
         }
         if manifest.package.is_none() && manifest.workspace.is_none() {
             return Err("manifest must define `[package]` and/or `[workspace]`".to_string());
@@ -674,6 +705,7 @@ impl Manifest {
                 let _ = writeln!(out, "{name} = {}", spec.format_toml_inline());
             }
         }
+        self.native.write_toml(&mut out);
         out
     }
 }
@@ -739,6 +771,7 @@ pub fn init_package(dir: &Path, name: Option<&str>, is_lib: bool) -> Result<Path
         }),
         workspace: None,
         dependencies: BTreeMap::new(),
+        native: NativeSpec::default(),
     };
     fs::write(&manifest_path, manifest.to_toml_string())
         .map_err(|e| format!("failed to write '{}': {e}", manifest_path.display()))?;
@@ -1083,6 +1116,7 @@ fn resolve_workspace_with(
         checksum: String,
         dep_names: Vec<String>,
         is_workspace_member: bool,
+        native: NativeSpec,
     }
 
     struct ResolverState {
@@ -1164,6 +1198,7 @@ fn resolve_workspace_with(
                     checksum,
                     dep_names: Vec::new(),
                     is_workspace_member,
+                    native: manifest.native.clone(),
                 },
             );
 
@@ -1302,6 +1337,7 @@ fn resolve_workspace_with(
                 checksum: pkg.checksum,
                 dependencies: pkg.dep_names,
                 is_workspace_member: pkg.is_workspace_member,
+                native: pkg.native,
             });
         }
     }

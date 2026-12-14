@@ -56,6 +56,9 @@ pub struct BuildOptions {
 struct NativeLibs {
     libs: Vec<String>,
     dirs: Vec<PathBuf>,
+    /// The build ships `[native] runtime-files` beside the executable, so on Linux and macOS
+    /// it searches its own directory for libraries.
+    origin_rpath: bool,
 }
 
 impl NativeLibs {
@@ -74,7 +77,16 @@ impl NativeLibs {
         Self {
             libs,
             dirs: opts.ffi.lib_dirs.clone(),
+            origin_rpath: !opts.ffi.runtime_files.is_empty(),
         }
+    }
+
+    /// `-Wl,-rpath,...` naming the executable's own directory, when it needs one.
+    fn rpath_arg(&self, macos: bool) -> Option<String> {
+        self.origin_rpath.then(|| {
+            let origin = if macos { "@executable_path" } else { "$ORIGIN" };
+            format!("-Wl,-rpath,{origin}")
+        })
     }
 
     /// `-L dir -l lib` arguments for a `cc`-style driver.
@@ -85,6 +97,7 @@ impl NativeLibs {
             .map(|d| format!("-L{}", d.display()))
             .collect();
         args.extend(self.libs.iter().map(|l| format!("-l{l}")));
+        args.extend(self.rpath_arg(cfg!(target_os = "macos")));
         args
     }
 }
@@ -514,6 +527,11 @@ fn main() {
     }
     for lib in &native.libs {
         cmd.arg("-l").arg(lib);
+    }
+    if cfg!(unix)
+        && let Some(rpath) = native.rpath_arg(cfg!(target_os = "macos"))
+    {
+        cmd.arg("-C").arg(format!("link-arg={rpath}"));
     }
     cmd.arg("-o").arg(output_path).arg(&shim_path);
 

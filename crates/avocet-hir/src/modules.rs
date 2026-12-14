@@ -260,6 +260,9 @@ pub struct ModuleRegistry {
     pub modules: HashMap<String, ModuleExport>,
     import_names: HashMap<String, String>,
     import_errors: HashMap<String, String>,
+    /// Directories searched for `use c "header.h"` after the importing file's directory: a
+    /// package's `[native] include-dirs` and `-I` (NAT-4).
+    pub c_include_dirs: Vec<std::path::PathBuf>,
 }
 
 impl ModuleRegistry {

@@ -101,6 +101,7 @@ fn sqlite_example_runs_in_jit_and_as_native_binary_without_wrappers() {
     let ffi = FfiLinkOptions {
         libs: Some(vec![lib]),
         lib_dirs: Vec::new(),
+        ..Default::default()
     };
 
     // 1. Cranelift JIT (`avocet test`): the library is loaded with `libloading`.
@@ -137,6 +138,7 @@ fn missing_native_library_is_a_clear_jit_error() {
     let ffi = FfiLinkOptions {
         libs: Some(vec!["avocet_no_such_library_42".to_string()]),
         lib_dirs: Vec::new(),
+        ..Default::default()
     };
     let err = run_tests_with_ffi(&source, &mir, None, &ffi).unwrap_err();
     assert!(

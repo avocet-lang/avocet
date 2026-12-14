@@ -756,6 +756,23 @@
   - 서로의 리스트를 payload로 갖는 enum 인스턴스는 네이티브 해제 대상에서 제외한다.
   - 힙 값을 반환하는 호출에 넘긴 리스트는, 호출된 함수가 그 리스트를 보관하지 않아도 결과가 프레임을 떠나면 힙에 둔다.
 
+### [0.1.1] — Week 90: 네이티브 라이브러리 의존성 (NAT-0~4, D2, P6)
+
+- **주요 구현:**
+  - 매니페스트 표준(NAT-0). [`docs/spec/manifest.md`](spec/manifest.md)·[한국어](spec/manifest.ko.md)에 `Avocet.toml`의 TOML 부분집합, `[package]`·`[workspace]`·`[dependencies]`, `[native]` 키와 플랫폼 표, 병합·경로·전파·실행 규칙, 오류 표를 정리했다. 문서의 모든 `toml` 예제를 파서 테스트가 읽는다.
+  - `[native]` 표(NAT-1). `libs`·`lib-dirs`·`include-dirs`·`runtime-files`와 `[native.windows]`·`[native.linux]`·`[native.macos]`를 읽고 쓴다. 대상 플랫폼은 `build --target`의 트리플로, 그 밖의 명령은 호스트로 정하며 wasm 대상에는 적용하지 않는다. 경로는 선언한 매니페스트 기준이고, 작업 공간 밖 의존 패키지는 자기 디렉터리를 벗어날 수 없으며, 대상 플랫폼의 경로만 존재를 검사한다. `[package]` 없는 `[native]`, 알 수 없는 키, 잘못된 라이브러리 이름은 오류다.
+  - 전파(NAT-2). 해석한 의존 그래프 전체에서 의존하는 패키지부터 설정을 모으고 중복은 첫 위치를 남긴다. 패키지의 `libs`는 그 패키지 `use c` 헤더의 기본 라이브러리를 대체한다. `-l`·`-L`·`-I`는 매니페스트 설정 뒤에 붙고 같은 항목은 CLI 위치가 이긴다. 두 패키지의 같은 이름 `runtime-files`가 내용이 다르면 두 패키지를 밝혀 오류로 처리한다.
+  - 실행 시 탐색(NAT-3). `build`는 `runtime-files`를 산출물 디렉터리에 복사하고, Linux·macOS에서는 `$ORIGIN`·`@executable_path` rpath를 넣는다. `run`은 `lib-dirs`와 `runtime-files` 디렉터리를 `PATH`·`LD_LIBRARY_PATH`·`DYLD_LIBRARY_PATH` 앞에 더해 실행한다. JIT(`test`)는 같은 디렉터리에서 라이브러리를 읽고, Windows에서는 읽은 DLL의 의존 DLL을 그 DLL의 디렉터리에서 찾는다. 작업 공간 `test`가 이제 `-l`·`-L`도 적용한다.
+  - 도구 연동(NAT-4). `check`, LSP, MCP가 `include-dirs`로 `use c` 헤더를 찾는다. MCP `avocet_query_symbol("c:...")`은 링크할 라이브러리와 출처 패키지를 `link`로 보여 준다. 링크·로드 실패 시 `build`·`run`·`test`가 라이브러리와 출처 패키지, 라이브러리 디렉터리를 `note`로 출력한다. 잠금 파일 형식은 바뀌지 않았다.
+  - 기존 결함 수정. 의존 패키지 모듈의 `use c` 호출을 작업 공간 AOT가 다른 모듈 함수로도 선언해 `LNK2001 avocet_mod_..._fn_<C 함수>`로 링크에 실패했다. C 함수와 `ffi` 내장 함수는 모듈 간 import에서 제외한다.
+  - D2를 명세 FFI 절과 패키지 표에 반영했다. `[native]`를 쓰는 작업 공간은 빌드 캐시를 쓰지 않는다.
+- **대상:** `avocet-pkg` 매니페스트·`native` 모듈, `avocet-hir` 모듈 레지스트리, `avocet-codegen-cranelift` FFI 링크 옵션·JIT 로더·링커·AOT import, `avocet-cli`, `avocet-mcp` db·`avocet_query_symbol`, `avocet-lsp`, 명세
+- **완료 기준·검증:** gcc로 만든 C 라이브러리(`mathx.h` 헤더, 이름이 다른 `mathximpl` 라이브러리, Windows DLL)를 감싼 `mathx-sys` ← `mathx` ← `calc` 작업 공간이 플래그 없이 `check`, `test`(엄격 할당 감사), `run`, Debug·Release `build`를 통과하고, 빌드한 실행 파일이 `PATH` 변경 없이 복사된 DLL로 실행된다. CLI 중복·실패 노트, 런타임 파일 충돌, 의존 패키지 밖 경로 오류, LSP·MCP 헤더 탐색과 `link` 보고를 테스트로 고정했다. Windows x86_64에서 `cargo nextest run --workspace` 475/475(`AVOCET_TEST_REQUIRE_NATIVE=1`), `AVOCET_TEST_REQUIRE_LLVM=1`로 Release·벤치마크 테스트 10/10 통과.
+- **남은 제한:**
+  - Linux·macOS 경로(rpath, `LD_LIBRARY_PATH`·`DYLD_LIBRARY_PATH`, `.so`·`.dylib` 이름)는 이 환경에서 실행하지 못했다. 종료 기준의 세 플랫폼 확인은 CI(Week 94)로 넘긴다.
+  - Linux·macOS의 JIT는 읽은 라이브러리의 의존 라이브러리를 그 라이브러리의 rpath와 시스템 경로에서만 찾는다.
+  - LSP·MCP는 호스트 플랫폼의 표를 쓰고, 잘못된 항목은 건너뛴다. 매니페스트 오류는 명령줄 도구만 보고한다.
+
 ---
 
 #### Week 54 검증과 CoW 측정

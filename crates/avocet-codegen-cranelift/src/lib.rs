@@ -142,7 +142,17 @@ pub fn run_project_tests_with_stdout(
     filter: Option<&str>,
     show_stdout: bool,
 ) -> Result<TestRunReport, String> {
-    jit::compile_and_run_project_tests(modules, filter, &FfiLinkOptions::default(), show_stdout)
+    run_project_tests_with_ffi_and_stdout(modules, filter, &FfiLinkOptions::default(), show_stdout)
+}
+
+/// Runs project tests with native libraries loaded as `ffi` describes.
+pub fn run_project_tests_with_ffi_and_stdout(
+    modules: &[(String, &SourceFile, &MirProgram)],
+    filter: Option<&str>,
+    ffi: &FfiLinkOptions,
+    show_stdout: bool,
+) -> Result<TestRunReport, String> {
+    jit::compile_and_run_project_tests(modules, filter, ffi, show_stdout)
 }
 
 /// Compiles `mir` via `cranelift-object` into a native relocatable `.o` / `.obj` artifact.

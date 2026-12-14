@@ -50,13 +50,149 @@ fn ffi_config() -> &'static FfiCliConfig {
     FFI_CONFIG.get_or_init(FfiCliConfig::default)
 }
 
-/// HIR lowering with the `-I` C include directories applied.
-fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
-    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_config().include_dirs)
+/// The `[native]` settings of the workspace being compiled (Week 90, NAT-2): set by
+/// `compile_workspace_to_mir`, empty for a single file.
+static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex::new(None);
+
+/// `build --target`, which picks the `[native]` platform table.
+static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn native_plan() -> pkg::NativePlan {
+    NATIVE_PLAN
+        .lock()
+        .map(|plan| plan.clone().unwrap_or_default())
+        .unwrap_or_default()
 }
 
+/// Appends `cli` to `manifest`, dropping manifest entries the command line repeats: the
+/// command line's position wins.
+fn merge_with_cli<T: Clone + PartialEq>(manifest: Vec<T>, cli: &[T]) -> Vec<T> {
+    let mut out: Vec<T> = manifest.into_iter().filter(|m| !cli.contains(m)).collect();
+    out.extend(cli.iter().cloned());
+    out
+}
+
+/// `use c` header search directories: the manifests' `include-dirs`, then `-I`.
+fn ffi_include_dirs() -> Vec<PathBuf> {
+    let manifest = native_plan()
+        .include_dirs
+        .into_iter()
+        .map(|d| d.value)
+        .collect();
+    merge_with_cli(manifest, &ffi_config().include_dirs)
+}
+
+/// HIR lowering with the `-I` C include directories applied.
+fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
+    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_include_dirs())
+}
+
+/// The link settings: the manifests' `[native]` tables followed by `-l` and `-L`.
 fn ffi_link_options() -> avocet_codegen_cranelift::FfiLinkOptions {
-    ffi_config().link.clone()
+    let cli = &ffi_config().link;
+    let plan = native_plan();
+    let manifest_libs: Vec<String> = plan.libs.iter().map(|l| l.value.clone()).collect();
+    let manifest_dirs = plan.lib_dirs.iter().map(|d| d.value.clone()).collect();
+    let libs = cli
+        .libs
+        .as_ref()
+        .map(|cli_libs| merge_with_cli(manifest_libs.clone(), cli_libs));
+    avocet_codegen_cranelift::FfiLinkOptions {
+        extra_libs: if libs.is_some() {
+            Vec::new()
+        } else {
+            manifest_libs
+        },
+        libs,
+        lib_dirs: merge_with_cli(manifest_dirs, &cli.lib_dirs),
+        runtime_dirs: plan.runtime_dirs(),
+        runtime_files: plan.runtime_files.iter().map(|f| f.value.clone()).collect(),
+    }
+}
+
+/// Lets a program started by `run` find the workspace's native libraries (NAT-3).
+fn add_native_search_path(cmd: &mut Command) {
+    let opts = ffi_link_options();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+    let var = if cfg!(windows) {
+        "PATH"
+    } else if cfg!(target_os = "macos") {
+        "DYLD_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    if let Some(old) = std::env::var_os(var) {
+        dirs.extend(std::env::split_paths(&old));
+    }
+    if let Ok(joined) = std::env::join_paths(dirs) {
+        cmd.env(var, joined);
+    }
+}
+
+/// Copies the `[native] runtime-files` next to a built executable (NAT-3).
+fn copy_runtime_files(output: &Path) -> Result<(), String> {
+    let dir = output.parent().unwrap_or(Path::new("."));
+    for file in native_plan().runtime_files {
+        let Some(name) = file.value.file_name() else {
+            continue;
+        };
+        let dest = dir.join(name);
+        if dest == file.value || fs::read(&dest).ok() == fs::read(&file.value).ok() {
+            continue;
+        }
+        fs::copy(&file.value, &dest).map_err(|err| {
+            format!(
+                "cannot copy runtime file '{}' of package '{}' to '{}': {err}",
+                file.value.display(),
+                file.package,
+                dest.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// After a failed link or load, names the native libraries and where they came from (NAT-4).
+fn native_failure_note() {
+    let opts = ffi_link_options();
+    let plan = native_plan();
+    if plan.libs.is_empty() && opts.libs.is_none() && opts.lib_dirs.is_empty() {
+        return;
+    }
+    let cli_libs = ffi_config().link.libs.as_deref().unwrap_or_default();
+    let mut libs: Vec<String> = plan
+        .libs
+        .iter()
+        .filter(|l| !cli_libs.contains(&l.value))
+        .map(|l| format!("{} ({})", l.value, l.package))
+        .collect();
+    libs.extend(cli_libs.iter().map(|l| format!("{l} (--link)")));
+    let dirs: Vec<String> = opts
+        .lib_dirs
+        .iter()
+        .map(|d| d.display().to_string())
+        .collect();
+    eprintln!(
+        "note: native libraries: {}; library directories: {}",
+        if libs.is_empty() {
+            "(header defaults)".to_string()
+        } else {
+            libs.join(", ")
+        },
+        if dirs.is_empty() {
+            "(none)".to_string()
+        } else {
+            dirs.join(", ")
+        }
+    );
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -362,8 +498,16 @@ fn main() -> ExitCode {
         link: avocet_codegen_cranelift::FfiLinkOptions {
             libs: (!cli.link.is_empty()).then(|| cli.link.clone()),
             lib_dirs: cli.lib_dirs.clone(),
+            ..Default::default()
         },
     });
+    if let Commands::Build {
+        target: Some(target),
+        ..
+    } = &cli.command
+    {
+        let _ = BUILD_TARGET.set(target.clone());
+    }
 
     match cli.command {
         Commands::Spec => {
@@ -931,6 +1075,25 @@ fn compile_workspace_to_mir(
         WorkspaceInput::Siblings(_, workspace) => workspace.clone(),
     };
 
+    // NAT-1..2: the `[native]` settings of the target platform; wasm has none.
+    let target = BUILD_TARGET.get().map(String::as_str);
+    let plan = if is_wasm_target(target) {
+        pkg::NativePlan::default()
+    } else {
+        let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
+        match workspace.native_plan(os) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    };
+    let replaces_header_libs = plan.replaces_header_libs.clone();
+    if let Ok(mut slot) = NATIVE_PLAN.lock() {
+        *slot = Some(plan);
+    }
+
     let mut inputs = workspace_modules::load(&workspace)?;
     let mut diagnostics: Vec<_> = inputs
         .iter_mut()
@@ -1020,6 +1183,17 @@ fn compile_workspace_to_mir(
             "{}",
             AiJsonReport::from_diagnostics(diagnostics).format_human()
         );
+    }
+
+    // A package's `[native] libs` replace the libraries its `use c` headers imply.
+    for (input, mir) in inputs.iter().zip(mir_programs.iter_mut()) {
+        if replaces_header_libs.contains(&input.package.name) {
+            for import in &mut mir.imports {
+                if let Some(foreign) = &mut import.foreign {
+                    foreign.link = None;
+                }
+            }
+        }
     }
 
     let modules = inputs
@@ -1175,9 +1349,10 @@ fn run_test_dispatch(
                 .map(|m| (m.module.name.clone(), &m.source, &m.mir))
                 .collect();
             let isolated = compiled.isolated.take();
-            match avocet_codegen_cranelift::run_project_tests_with_stdout(
+            match avocet_codegen_cranelift::run_project_tests_with_ffi_and_stdout(
                 &jit_inputs,
                 filter,
+                &ffi_link_options(),
                 matches!(error_format, ErrorFormat::Human),
             ) {
                 Ok(mut test_report) => {
@@ -1190,6 +1365,7 @@ fn run_test_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: Cranelift JIT failed: {err}");
+                    native_failure_note();
                     ExitCode::from(2)
                 }
             }
@@ -1267,7 +1443,11 @@ fn workspace_build_cache(
         return None;
     };
     let workspace = pkg::resolve_workspace(manifest_path).ok()?;
-    if workspace.packages.iter().any(package_uses_ffi) {
+    if workspace
+        .packages
+        .iter()
+        .any(|p| !p.native.is_empty() || package_uses_ffi(p))
+    {
         return None;
     }
     let entry = workspace.select_entry_package(package).ok()?;
@@ -1540,6 +1720,10 @@ fn run_build_dispatch(
             );
             match build {
                 Ok((report, release_note)) => {
+                    if !emit_obj && let Err(err) = copy_runtime_files(&report.output_path) {
+                        eprintln!("error: {err}");
+                        return ExitCode::from(2);
+                    }
                     if let Some(cached) = &cache {
                         write_build_cache(&report.output_path, &cached.fingerprint);
                     }
@@ -1567,6 +1751,7 @@ fn run_build_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: workspace AOT build failed: {err}");
+                    native_failure_note();
                     ExitCode::from(2)
                 }
             }
@@ -1631,10 +1816,13 @@ fn run_aot_dispatch(
                 None,
             ) {
                 eprintln!("error: workspace AOT build failed: {err}");
+                native_failure_note();
                 return ExitCode::from(2);
             }
 
-            let status = Command::new(&tmp_exe).args(args).status();
+            let mut command = Command::new(&tmp_exe);
+            add_native_search_path(&mut command);
+            let status = command.args(args).status();
             let _ = fs::remove_file(&tmp_exe);
 
             match status {

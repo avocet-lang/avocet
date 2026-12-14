@@ -37,6 +37,15 @@ pub struct FfiLinkOptions {
     pub libs: Option<Vec<String>>,
     /// Extra library search directories (`-L`), also searched by the JIT loader.
     pub lib_dirs: Vec<PathBuf>,
+    /// Libraries linked before the per-import defaults: the `[native] libs` of the packages
+    /// being built (NAT-2). Ignored when `libs` is set.
+    pub extra_libs: Vec<String>,
+    /// More directories the JIT loads native libraries from: those of the `[native]
+    /// runtime-files` (NAT-3).
+    pub runtime_dirs: Vec<PathBuf>,
+    /// Files a build copies beside its output. On Linux and macOS the executable then also
+    /// searches its own directory for libraries.
+    pub runtime_files: Vec<PathBuf>,
 }
 
 impl FfiLinkOptions {
@@ -46,7 +55,7 @@ impl FfiLinkOptions {
         if let Some(libs) = &self.libs {
             return libs.clone();
         }
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<String> = self.extra_libs.clone();
         for import in &mir.imports {
             if let Some(f) = &import.foreign
                 && !f.functions.is_empty()
@@ -169,26 +178,28 @@ pub(crate) fn load_foreign_symbols(
     if !has_foreign_calls(mir) {
         return Ok(LoadedLibraries { _libs: libs });
     }
+    let mut dirs: Vec<&PathBuf> = Vec::new();
+    for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
     for name in opts.libraries_for(mir) {
         let file = libloading::library_filename(&name);
-        let mut candidates: Vec<PathBuf> = opts.lib_dirs.iter().map(|d| d.join(&file)).collect();
+        let mut candidates: Vec<PathBuf> = dirs.iter().map(|d| d.join(&file)).collect();
         candidates.push(PathBuf::from(&file));
         if !cfg!(windows) {
             // `-lfoo` conventionally resolves `libfoo.so` / `libfoo.dylib`.
             let prefixed = libloading::library_filename(format!("lib{name}"));
-            candidates.extend(opts.lib_dirs.iter().map(|d| d.join(&prefixed)));
+            candidates.extend(dirs.iter().map(|d| d.join(&prefixed)));
             candidates.push(PathBuf::from(prefixed));
         }
-        let loaded = candidates
-            .iter()
-            // SAFETY: loading a user-requested native library runs its initializers, exactly
-            // as linking it into an executable would.
-            .find_map(|c| unsafe { libloading::Library::new(c) }.ok());
+        let loaded = candidates.iter().find_map(|c| load_library(c));
         match loaded {
             Some(lib) => libs.push(lib),
             None => {
                 return Err(format!(
-                    "cannot load native library '{name}' for `use c` (tried {}); pass --link / -L",
+                    "cannot load native library '{name}' for `use c` (tried {}); declare it in the package's `[native]` table or pass --link / -L",
                     candidates
                         .iter()
                         .map(|c| c.display().to_string())
@@ -215,6 +226,23 @@ pub(crate) fn load_foreign_symbols(
         }
     }
     Ok(LoadedLibraries { _libs: libs })
+}
+
+/// Loads one native library. On Windows a library given by path also has the libraries it
+/// depends on searched in its own directory, as for an executable beside its DLLs.
+#[allow(unsafe_code)]
+fn load_library(path: &std::path::Path) -> Option<libloading::Library> {
+    #[cfg(windows)]
+    if path.is_absolute() {
+        use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
+        // SAFETY: loading a user-requested native library runs its initializers, exactly as
+        // linking it into an executable would.
+        return unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
+            .ok()
+            .map(Into::into);
+    }
+    // SAFETY: as above.
+    unsafe { libloading::Library::new(path) }.ok()
 }
 
 /// `ffi.Ptr<T>?` is represented by the raw pointer (null-pointer niche, `0` = `none`), and

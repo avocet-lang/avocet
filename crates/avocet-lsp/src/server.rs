@@ -592,6 +592,7 @@ impl LspServer {
             vfile,
             resolved,
             Vec::new(),
+            Vec::new(),
         )
     }
 
