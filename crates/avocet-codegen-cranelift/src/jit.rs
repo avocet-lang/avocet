@@ -1737,11 +1737,56 @@ pub(crate) fn compile_and_run_project_tests(
     let mut ctx = jit_mod.make_context();
     let mut test_func_ids: Vec<(String, FuncId)> = Vec::new();
     let mut native_tests: Vec<Result<bool, avocet_diag::Diagnostic>> = Vec::new();
-    // Modules arrive dependencies first, so each sees the native exports of what it imports.
-    let mut native_exports = HashMap::new();
     let project_types: Vec<_> = (0..project.len())
         .map(|i| jit_project::project_types(i, &project))
         .collect();
+    // Every module sees the native exports of every other one, also of modules compiled after
+    // it: an instance a dependency compiles for its caller's type calls the caller's methods
+    // back (`lib.first_name$app_2eUser` calls `app.User::name`). Selection only grows with
+    // more native imports, so it is repeated until no module's exports change.
+    let mut native_exports: HashMap<String, NativeExport> = HashMap::new();
+    for _ in 0..=project.len() {
+        let mut next = HashMap::new();
+        for (m_idx, (decl, mir)) in declared_modules.iter().zip(mono_mirs.iter()).enumerate() {
+            let (structs, enums) = &project_types[m_idx];
+            let mut meta = ProgramMeta {
+                gpu_sites: HashMap::new(),
+                structs,
+                struct_by_name: index_by_name(structs.iter().map(|s| s.name.as_str())),
+                enums,
+                enum_by_name: index_by_name(enums.iter().map(|e| e.name.as_str())),
+                methods: decl.methods.clone(),
+                imported_fns: all_exported_fns.clone(),
+                fn_ids: decl.fn_ids.clone(),
+                unique_fbip_fns: HashMap::new(),
+                foreign_fns: declare_foreign_fns(&mut jit_mod, mir, ptr_ty)?,
+                owned_cfg_fns: HashSet::new(),
+                cfg_callees: HashMap::new(),
+                owned_params: Vec::new(),
+                owned_method_params: HashMap::new(),
+                imported_native: native_exports.clone(),
+                owned_imports: &mir.owned_imports,
+            };
+            jit_project::add_foreign_methods(
+                &jit_project::foreign_methods(m_idx, &project),
+                |f| {
+                    all_method_ids
+                        .get(&(f.module, f.imp_idx, f.meth_idx))
+                        .copied()
+                },
+                &mut meta.methods,
+                &mut meta.owned_method_params,
+            );
+            meta.select_owned_cfg(&mir.functions, &mir.impls);
+            next.extend(meta.native_exports(decl.mod_name, mir));
+        }
+        let stable = next.len() == native_exports.len()
+            && next.keys().all(|k| native_exports.contains_key(k));
+        native_exports = next;
+        if stable {
+            break;
+        }
+    }
 
     // Pass 2: Compile every module's functions, impl methods, and selected tests.
     for (m_idx, (decl, mir)) in declared_modules
@@ -1780,7 +1825,6 @@ pub(crate) fn compile_and_run_project_tests(
             &mut meta.owned_method_params,
         );
         meta.select_owned_cfg(&mir.functions, &mir.impls);
-        native_exports.extend(meta.native_exports(decl.mod_name, mir));
 
         for (idx, f) in mir.functions.iter().enumerate() {
             let Some(func_id) = meta.fn_ids[idx] else {
@@ -3229,7 +3273,8 @@ fn compile_native_cfg_body<M: Module>(
                 if jit_ownership::tuple_needs_scanner(elems)
                     && !tuple_scanners.contains_key(&ty.to_string()) =>
             {
-                let id = jit_ownership::compile_tuple_scanner(module, rt_funcs, elems, ptr_ty)?;
+                let id =
+                    jit_ownership::compile_tuple_scanner(module, rt_funcs, meta, elems, ptr_ty)?;
                 tuple_scanners.insert(
                     ty.to_string(),
                     module.declare_func_in_func(id, &mut ctx.func),
@@ -3258,7 +3303,7 @@ fn compile_native_cfg_body<M: Module>(
                     Ty::Tuple(tys) => {
                         let scan = if jit_ownership::tuple_needs_scanner(tys) {
                             Some(jit_ownership::compile_tuple_scanner(
-                                module, rt_funcs, tys, ptr_ty,
+                                module, rt_funcs, meta, tys, ptr_ty,
                             )?)
                         } else {
                             None
@@ -3536,7 +3581,7 @@ fn compile_native_cfg_body<M: Module>(
         } else if let Ty::Tuple(tys) = &elem {
             let scan = if jit_ownership::tuple_needs_scanner(tys) {
                 Some(jit_ownership::compile_tuple_scanner(
-                    module, rt_funcs, tys, ptr_ty,
+                    module, rt_funcs, meta, tys, ptr_ty,
                 )?)
             } else {
                 None
@@ -3724,13 +3769,28 @@ fn compile_native_cfg_body<M: Module>(
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
-            let (var, _, ty) = match base {
+            // `p.pts[i]`: load each record on the field path from the root binding.
+            let mut path = Vec::new();
+            let mut root = base;
+            while let MirPlace::Field { base, field } = root {
+                path.push(field.as_str());
+                root = base.as_ref();
+            }
+            let (var, _, ty) = match root {
                 MirPlace::Local { id, .. } => &local_vars[&id.0],
                 MirPlace::Temp(id) => &temp_vars[&id.0],
                 _ => return Err("unsupported CFG list base".to_string()),
             };
-            let list = builder.use_var(*var);
-            index_list(builder, list, ty, index, local_vars, temp_vars)
+            let mut list = builder.use_var(*var);
+            let mut list_ty = ty.clone();
+            for step in path.into_iter().rev() {
+                let (offset, fty) = meta
+                    .record_slot(&list_ty, step)
+                    .ok_or_else(|| format!("unknown field '{step}' in CFG list base"))?;
+                list = load_layout_value(&mut *builder, list, offset as i32, &fty);
+                list_ty = fty.clone();
+            }
+            index_list(builder, list, &list_ty, index, local_vars, temp_vars)
         };
 
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.

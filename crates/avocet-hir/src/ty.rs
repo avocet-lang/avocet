@@ -337,6 +337,23 @@ impl Ty {
         self.substitute(&mapping)
     }
 
+    /// Whether this type mentions the type parameter `param` (`M` in `Node<M>`).
+    pub fn mentions_param(&self, param: &str) -> bool {
+        match self {
+            Self::Named { name, args } => {
+                (args.is_empty() && name == param) || args.iter().any(|a| a.mentions_param(param))
+            }
+            Self::List(inner) | Self::Optional(inner) => inner.mentions_param(param),
+            Self::Map { key, value } => key.mentions_param(param) || value.mentions_param(param),
+            Self::Tuple(elems) => elems.iter().any(|e| e.mentions_param(param)),
+            Self::Result { ok, err } => ok.mentions_param(param) || err.mentions_param(param),
+            Self::Fn { params, ret } => {
+                params.iter().any(|p| p.mentions_param(param)) || ret.mentions_param(param)
+            }
+            _ => false,
+        }
+    }
+
     /// Returns `true` when this type mentions [`Ty::Error`] anywhere.
     pub fn contains_error(&self) -> bool {
         match self {

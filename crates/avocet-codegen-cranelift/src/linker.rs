@@ -16,6 +16,27 @@ use crate::jit::jit_ffi::FfiLinkOptions;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// The callees of every call in `mir`'s bodies.
+fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
+    mir.functions
+        .iter()
+        .chain(mir.impls.iter().flat_map(|imp| imp.methods.iter()))
+        .map(|f| &f.cfg)
+        .chain(mir.tests.iter().map(|t| &t.cfg))
+        .flat_map(|cfg| cfg.blocks.iter().flat_map(|bb| bb.insts.iter()))
+        .filter_map(|inst| match inst {
+            avocet_mir::MirInst::Assign {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            }
+            | avocet_mir::MirInst::Eval {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            } => Some(callee.as_str()),
+            _ => None,
+        })
+}
+
 /// Configuration for building a native executable or relocatable object file.
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
@@ -258,25 +279,66 @@ pub(crate) fn build_project_native(
     let mut total_obj_bytes = 0usize;
     let mut total_compile_ms = 0.0f64;
 
+    let compile =
+        |mod_name: &String,
+         mir: &MirProgram,
+         native_exports: &std::collections::HashMap<String, crate::jit::NativeExport>| {
+            let is_entry = *mod_name == entry_module;
+            compile_module_object(
+                mod_name,
+                mir,
+                modules,
+                is_entry,
+                &ObjectOptions {
+                    module_name: base_name.clone(),
+                    require_main: is_entry && !opts.emit_object_only,
+                    emit_c_main: is_entry && prefer_direct_cc,
+                    target_triple: opts.target_triple.clone(),
+                },
+                fat,
+                native_exports,
+            )
+        };
     // Modules arrive dependencies first, so each sees the native exports of what it imports.
     let mut native_exports = std::collections::HashMap::new();
+    let mut objects = Vec::with_capacity(modules.len());
+    let mut seen = Vec::with_capacity(modules.len());
     for (mod_name, mir) in modules {
-        let is_entry = mod_name == entry_module;
-        let obj = compile_module_object(
-            mod_name,
-            mir,
-            modules,
-            is_entry,
-            &ObjectOptions {
-                module_name: base_name.clone(),
-                require_main: is_entry && !opts.emit_object_only,
-                emit_c_main: is_entry && prefer_direct_cc,
-                target_triple: opts.target_triple.clone(),
-            },
-            fat,
-            &native_exports,
-        )?;
+        let obj = compile(mod_name, mir, &native_exports)?;
+        seen.push(
+            native_exports
+                .keys()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>(),
+        );
         native_exports.extend(obj.native_exports.clone());
+        objects.push(obj);
+    }
+    // An instance a dependency compiles for its caller's type calls the caller's methods back
+    // (`lib.first_name$app_2eUser` calls `app.User::name`): such a module is compiled again
+    // with the exports of the modules after it, until no module calls one it did not see.
+    for _ in 0..modules.len() {
+        let mut changed = false;
+        for (i, (mod_name, mir)) in modules.iter().enumerate() {
+            let unseen = mir_callees(mir)
+                .any(|callee| native_exports.contains_key(callee) && !seen[i].contains(callee));
+            if !unseen {
+                continue;
+            }
+            let obj = compile(mod_name, mir, &native_exports)?;
+            seen[i] = native_exports.keys().cloned().collect();
+            for (name, export) in &obj.native_exports {
+                changed |= !native_exports.contains_key(name);
+                native_exports.insert(name.clone(), export.clone());
+            }
+            objects[i] = obj;
+        }
+        if !changed {
+            break;
+        }
+    }
+    for ((mod_name, _), obj) in modules.iter().zip(objects) {
+        let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
         total_compile_ms += obj.compile_ms;
 

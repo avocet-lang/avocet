@@ -138,6 +138,37 @@ test "keeps both branch values" {
     assert_eq!(response["tests"]["passed"], 1, "{response}");
 }
 
+/// GEN-4: MCP reports an uninferred type parameter by name with the patch `check` gives, and
+/// accepts the call once the expected type binds it.
+#[test]
+fn uninferred_type_parameters_carry_an_explicit_type_argument_patch() {
+    let mut server = McpServer::new();
+    let file = "infer.avo";
+    let decls = "enum Node<M> {\n    Text(str)\n}\n\nenum Msg {\n    Inc\n}\n\nfn text<M>(s: str) -> Node<M> {\n    return Node.Text(s)\n}\n\n";
+    let check = server
+        .tool_check(json!({
+            "files": [{"path": file, "content": format!("{decls}fn main() {{\n    let a = text(\"x\")\n}}\n")}],
+            "include_patches": true
+        }))
+        .unwrap();
+    let diag = &check["diagnostics"][0];
+    assert_eq!(diag["code"], "E4001", "{check}");
+    assert_eq!(
+        diag["message"],
+        "Cannot infer type parameter 'M' of 'text' from the arguments or the expected type."
+    );
+    let patch = &diag["patches"][0];
+    assert_eq!(patch["strategy"], "explicit_type_arguments", "{check}");
+    assert_eq!(patch["edits"][0]["replacement"], "text<M>", "{check}");
+
+    let check = server
+        .tool_check(json!({
+            "files": [{"path": file, "content": format!("{decls}fn main() {{\n    let a: Node<Msg> = text(\"x\")\n}}\n")}]
+        }))
+        .unwrap();
+    assert_eq!(check["status"], "ok", "{check}");
+}
+
 #[test]
 fn self_healing_loop_completes_within_2_iterations_and_under_10ms() {
     let mut server = McpServer::new();

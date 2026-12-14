@@ -48,7 +48,7 @@ pub fn render<M>(node: Node<M>, depth: i64 = 0) -> str {
         Node.Column(children) => {
             let mut out = "{indent(depth)}column\n"
             for child in children {
-                out = "{out}{render<M>(child, depth + 1)}"
+                out = "{out}{render(child, depth + 1)}"
             }
             out
         },
@@ -63,7 +63,7 @@ pub fn buttons<M>(node: Node<M>) -> i64 {
         Node.Column(children) => {
             let mut total = 0
             for child in children {
-                total += buttons<M>(child)
+                total += buttons(child)
             }
             total
         },

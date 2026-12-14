@@ -31,11 +31,11 @@ fn update(model: Model, msg: Msg) -> Model {
 }
 
 fn view(model: Model) -> ui.Node<Msg> {
-    return ui.column<Msg>([
-        ui.text<Msg>("{model.name}: {model.count}"),
-        ui.button<Msg>("+1", Msg.Inc),
-        ui.button<Msg>("+5", Msg.Add(5), ui.Style { padding: 1 }),
-        ui.button<Msg>("reset", Msg.Reset, ui.Style { marker: "!" }),
+    return ui.column([
+        ui.text("{model.name}: {model.count}"),
+        ui.button("+1", Msg.Inc),
+        ui.button("+5", Msg.Add(5), ui.Style { padding: 1 }),
+        ui.button("reset", Msg.Reset, ui.Style { marker: "!" }),
     ])
 }
 
@@ -49,7 +49,7 @@ fn replay<S, M>(app: App<S, M>, msgs: [M]) -> S {
 }
 
 fn counter_app() -> App<Model, Msg> {
-    return App<Model, Msg> { init: Model { count: 0, name: "clicks" }, update: update, view: view }
+    return App { init: Model { count: 0, name: "clicks" }, update: update, view: view }
 }
 
 fn messages() -> [Msg] {
@@ -58,22 +58,22 @@ fn messages() -> [Msg] {
 
 test "replay" {
     let app = counter_app()
-    let model = replay<Model, Msg>(app, messages())
+    let model = replay(app, messages())
     assert model.count == 42
     assert model.name == "total"
     let tree = (app.view)(model)
-    assert ui.buttons<Msg>(tree) == 3
+    assert ui.buttons(tree) == 3
 }
 
 test "render" {
     let app = counter_app()
-    let text = ui.render<Msg>(app.view(app.init))
+    let text = ui.render(app.view(app.init))
     assert text == "column\n  clicks: 0\n  [*+1*]\n  [* +5 *]\n  [!reset!]\n"
 }
 
 fn main() {
     let app = counter_app()
-    let model = replay<Model, Msg>(app, messages())
+    let model = replay(app, messages())
     println("model: {model.name} = {model.count}")
-    print(ui.render<Msg>(app.view(model)))
+    print(ui.render(app.view(model)))
 }

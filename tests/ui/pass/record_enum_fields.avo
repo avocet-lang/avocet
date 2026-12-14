@@ -1,0 +1,165 @@
+// Records with enum fields and lists of enums or records, tuples with optional, enum or record
+// elements, and enums with lists of other enums or generic enum instances as payloads are
+// released natively.
+enum Msg {
+    Inc
+    Say(str)
+}
+
+enum Node<M> {
+    Text(str)
+    Button(str, M)
+}
+
+struct A {
+    m: Msg
+}
+
+struct B {
+    root: Node<Msg>
+    kids: [Node<Msg>]
+}
+
+struct Item {
+    name: str
+    tags: [str]
+}
+
+struct Cart {
+    items: [Item]
+    owner: str
+}
+
+struct Pt {
+    x: i64
+}
+
+struct Path {
+    pts: [Pt]
+}
+
+fn label(n: Node<Msg>) -> str {
+    return match n {
+        Node.Text(s) => s,
+        Node.Button(s, _) => s,
+    }
+}
+
+test "enum fields" {
+    let a = A { m: Msg.Say("x") }
+    let r = match a.m {
+        Msg.Say(s) => s.len(),
+        _ => 0,
+    }
+    assert r == 1
+    let b = B { root: Node.Text("y"), kids: [Node.Button("ok", Msg.Inc), Node.Text("z")] }
+    assert label(b.root) == "y"
+    assert b.kids.len() == 2
+}
+
+test "record lists" {
+    let c = Cart { items: [Item { name: "a", tags: ["t"] }, Item { name: "b", tags: [] }], owner: "o" }
+    let mut n = 0
+    for it in c.items {
+        n += it.name.len() + it.tags.len()
+    }
+    assert n == 3
+    let p = Path { pts: [Pt { x: 1 }, Pt { x: 2 }] }
+    assert p.pts[1].x == 2
+}
+
+test "optional tuple elements" {
+    let a: (i64, str?) = (1, none)
+    let b: (i64?, str) = (Some(2), "x")
+    let c: (i64?, i64) = (none, 3)
+    let d = (Some("p"), 4)
+    let e: (i64, str?) = (1, "z")
+    assert (a.1 ?? "n") == "n"
+    assert (b.0 ?? 0) == 2
+    assert (c.0 ?? 7) == 7
+    assert (d.0 ?? "") == "p"
+    assert (e.1 ?? "") == "z"
+}
+
+fn pairs() -> [(Node<Msg>, i64)] {
+    return [(Node.Text("a"), 1), (Node.Button("b", Msg.Inc), 2)]
+}
+
+test "tuple enum elements" {
+    let t: (Node<Msg>, i64) = (Node.Text("ab"), 1)
+    let (n, k) = t
+    assert label(n) == "ab"
+    assert k == 1
+    let mut s = ""
+    for p in pairs() {
+        s = s + label(p.0)
+    }
+    assert s == "ab"
+}
+
+enum Batch {
+    Many([Msg])
+}
+
+enum Wrap {
+    One(Node<Msg>)
+}
+
+enum Pair<A> {
+    Two(A, Node<A>)
+}
+
+fn make_user(name: str) -> (Item, i64) {
+    return (Item { name: name, tags: ["a"] }, name.len())
+}
+
+fn says(b: Batch) -> str {
+    return match b {
+        Batch.Many(ms) => {
+            let mut s = ""
+            for m in ms {
+                s = s + match m {
+                    Msg.Say(t) => t,
+                    Msg.Inc => "+",
+                }
+            }
+            s
+        }
+    }
+}
+
+fn unwrap(w: Wrap) -> str {
+    return match w {
+        Wrap.One(n) => label(n),
+    }
+}
+
+test "tuple record elements" {
+    let (u, n) = make_user("bob")
+    assert u.name == "bob"
+    assert n == 3
+    let users = [make_user("x"), make_user("yy")]
+    assert users[1].0.name == "yy"
+    assert users[0].0.tags.len() == 1
+}
+
+test "enum payloads of other enums" {
+    assert says(Batch.Many([Msg.Say("a"), Msg.Inc, Msg.Say("b")])) == "a+b"
+    assert unwrap(Wrap.One(Node.Button("go", Msg.Say("q")))) == "go"
+    let p: Pair<Msg> = Pair.Two(Msg.Say("s"), Node.Button("b", Msg.Say("q")))
+    let n = match p {
+        Pair.Two(Msg.Say(s), Node.Button(l, _)) => s.len() + l.len(),
+        _ => 0,
+    }
+    assert n == 2
+}
+
+fn main() {
+    let b = B { root: Node.Button("go", Msg.Inc), kids: [Node.Text("k")] }
+    let p = Path { pts: [Pt { x: 4 }, Pt { x: 5 }] }
+    let t: (i64, str?) = (6, none)
+    println("root={label(b.root)} kids={b.kids.len()} x={p.pts[1].x} t={t.1 ?? "none"}")
+    let (u, n) = make_user("bob")
+    let w = Wrap.One(Node.Button("go", Msg.Say("q")))
+    println("user={u.name}:{n} says={says(Batch.Many([Msg.Say("a"), Msg.Inc]))} wrap={unwrap(w)}")
+}

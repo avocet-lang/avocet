@@ -1,0 +1,119 @@
+// GEN-3/GEN-4: type parameters inferred from the expected type and from list, tuple and
+// optional arguments. Every call below leaves out its type arguments.
+enum Node<M> {
+    Text(str)
+    Button(str, M)
+    Column([Node<M>])
+}
+
+enum Msg {
+    Inc
+}
+
+struct View {
+    root: Node<Msg>
+}
+
+struct Page {
+    root: Node<Msg> = text("home")
+    extra: [Node<Msg>] = [text("a")]
+}
+
+fn text<M>(s: str) -> Node<M> {
+    return Node.Text(s)
+}
+
+fn button<M>(label: str, msg: M) -> Node<M> {
+    return Node.Button(label, msg)
+}
+
+fn column<M>(kids: [Node<M>]) -> Node<M> {
+    return Node.Column(kids)
+}
+
+fn empty<T>() -> [T] {
+    return []
+}
+
+fn nothing<T>() -> T? {
+    return none
+}
+
+fn first<T>(xs: [T]) -> T? {
+    return xs.get(0)
+}
+
+fn left<A, B>(p: (A, B)) -> A {
+    return p.0
+}
+
+fn or_else<T>(o: T?, d: T) -> T {
+    return o ?? d
+}
+
+fn size(n: Node<Msg>) -> i64 {
+    return match n {
+        Node.Text(s) => s.len(),
+        Node.Button(s, _) => s.len() + 10,
+        Node.Column(kids) => kids.len() * 100,
+    }
+}
+
+fn show(n: Node<Msg> = text("dflt"), xs: [i64] = empty()) -> i64 {
+    return size(n) + xs.len()
+}
+
+// `return`, nested calls and a sibling that fixes the element type.
+fn page() -> Node<Msg> {
+    return column([text("a"), button("b", Msg.Inc)])
+}
+
+// `if` branches.
+fn pick(flag: bool) -> Node<Msg> {
+    if flag { text("abc") } else { column([]) }
+}
+
+test "let, field, list and argument positions" {
+    let n: Node<Msg> = text("x")
+    let v = View { root: text("yy") }
+    let xs: [Node<Msg>] = [text("a"), text("b")]
+    assert size(n) == 1
+    assert size(v.root) == 2
+    assert xs.len() == 2
+    assert size(text("zzz")) == 3
+}
+
+test "return, if and match positions" {
+    assert size(page()) == 200
+    assert size(pick(true)) == 3
+    assert size(pick(false)) == 0
+    let m: Node<Msg> = match 1 {
+        1 => text("q"),
+        _ => column([]),
+    }
+    assert size(m) == 1
+}
+
+test "default positions" {
+    let p = Page {}
+    assert size(p.root) == 4
+    assert p.extra.len() == 1
+    assert show() == 4
+    let ys: [str] = empty()
+    assert ys.len() == 0
+    let o: i64? = nothing()
+    assert (o ?? 9) == 9
+}
+
+test "list, tuple and optional arguments" {
+    assert first([1, 2]) == Some(1)
+    assert left((3, "a")) == 3
+    assert or_else(Some(3), 4) == 3
+    assert or_else(none, 4) == 4
+    assert size(left((text("ab"), 1))) == 2
+}
+
+fn main() {
+    println("page={size(page())} pick={size(pick(true))} show={show()}")
+    println("first={first([5, 6]) ?? 0} left={left((7, "x"))} or={or_else(none, 8)}")
+}

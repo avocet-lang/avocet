@@ -59,168 +59,191 @@ pub fn native_codegen_diagnostics(
     // machine code are generated for these IDs.
     let mut ids = (0..).map(FuncId::from_u32);
     let mut imported_fns = HashMap::new();
-    let mut imported_native = HashMap::new();
     let mut method_ids = HashMap::new();
+    let mut fn_id_cache: HashMap<(usize, usize), FuncId> = HashMap::new();
     let mut diagnostics = Vec::new();
-    for (index, ((name, source, _), mir)) in modules.iter().zip(&prepared).enumerate() {
-        let (structs, enums) = project_types(index, &project);
-        let mut methods = HashMap::new();
-        let mut owned_method_params = HashMap::new();
-        add_foreign_methods(
-            &foreign_methods(index, &project),
-            |method| {
-                method_ids
-                    .get(&(method.module, method.imp_idx, method.meth_idx))
-                    .copied()
-            },
-            &mut methods,
-            &mut owned_method_params,
-        );
-        let mut method_bodies = Vec::new();
-        for (imp_idx, imp) in mir.impls.iter().enumerate() {
-            if !imp.generic_params.is_empty() {
-                continue;
-            }
-            let ty = target_type_name(&imp.target_type);
-            for (meth_idx, method) in imp.methods.iter().enumerate() {
-                if method.sig.generic_params.is_empty() {
-                    let id = ids.next().unwrap();
-                    method_ids.insert((index, imp_idx, meth_idx), id);
-                    methods.insert(
-                        (ty.clone(), method.sig.name.clone()),
-                        (id, method.sig.return_type.clone(), false),
-                    );
-                    method_bodies.push((method, id));
+    // Each module sees the native exports of every other one, as the JIT does: a round runs
+    // with the exports the previous one found, until they no longer change.
+    let mut seen_native: HashMap<String, crate::jit::NativeExport> = HashMap::new();
+    for _ in 0..=modules.len() {
+        diagnostics.clear();
+        let mut imported_native = seen_native.clone();
+        for (index, ((name, source, _), mir)) in modules.iter().zip(&prepared).enumerate() {
+            let (structs, enums) = project_types(index, &project);
+            let mut methods = HashMap::new();
+            let mut owned_method_params = HashMap::new();
+            add_foreign_methods(
+                &foreign_methods(index, &project),
+                |method| {
+                    method_ids
+                        .get(&(method.module, method.imp_idx, method.meth_idx))
+                        .copied()
+                },
+                &mut methods,
+                &mut owned_method_params,
+            );
+            let mut method_bodies = Vec::new();
+            for (imp_idx, imp) in mir.impls.iter().enumerate() {
+                if !imp.generic_params.is_empty() {
+                    continue;
+                }
+                let ty = target_type_name(&imp.target_type);
+                for (meth_idx, method) in imp.methods.iter().enumerate() {
+                    if method.sig.generic_params.is_empty() {
+                        let id = *method_ids
+                            .entry((index, imp_idx, meth_idx))
+                            .or_insert_with(|| ids.next().unwrap());
+                        methods.insert(
+                            (ty.clone(), method.sig.name.clone()),
+                            (id, method.sig.return_type.clone(), false),
+                        );
+                        method_bodies.push((method, id));
+                    }
                 }
             }
-        }
-        let fn_ids = mir
-            .functions
-            .iter()
-            .map(|f| f.sig.generic_params.is_empty().then(|| ids.next().unwrap()))
-            .collect();
-        let mut meta = ProgramMeta {
-            gpu_sites: HashMap::new(),
-            structs: &structs,
-            struct_by_name: structs
+            let fn_ids = mir
+                .functions
                 .iter()
                 .enumerate()
-                .map(|(i, s)| (s.name.clone(), i))
-                .collect(),
-            enums: &enums,
-            enum_by_name: enums
+                .map(|(i, f)| {
+                    f.sig.generic_params.is_empty().then(|| {
+                        *fn_id_cache
+                            .entry((index, i))
+                            .or_insert_with(|| ids.next().unwrap())
+                    })
+                })
+                .collect();
+            let mut meta = ProgramMeta {
+                gpu_sites: HashMap::new(),
+                structs: &structs,
+                struct_by_name: structs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (s.name.clone(), i))
+                    .collect(),
+                enums: &enums,
+                enum_by_name: enums
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (e.name.clone(), i))
+                    .collect(),
+                methods,
+                imported_fns: imported_fns.clone(),
+                fn_ids,
+                unique_fbip_fns: HashMap::new(),
+                foreign_fns: HashMap::new(),
+                owned_cfg_fns: HashSet::new(),
+                cfg_callees: HashMap::new(),
+                owned_params: Vec::new(),
+                owned_method_params,
+                imported_native: imported_native.clone(),
+                owned_imports: &mir.owned_imports,
+            };
+            meta.select_owned_cfg(&mir.functions, &mir.impls);
+            let mut async_spans = HashSet::new();
+            for (f, id) in mir
+                .functions
                 .iter()
-                .enumerate()
-                .map(|(i, e)| (e.name.clone(), i))
-                .collect(),
-            methods,
-            imported_fns: imported_fns.clone(),
-            fn_ids,
-            unique_fbip_fns: HashMap::new(),
-            foreign_fns: HashMap::new(),
-            owned_cfg_fns: HashSet::new(),
-            cfg_callees: HashMap::new(),
-            owned_params: Vec::new(),
-            owned_method_params,
-            imported_native: imported_native.clone(),
-            owned_imports: &mir.owned_imports,
-        };
-        meta.select_owned_cfg(&mir.functions, &mir.impls);
-        let mut async_spans = HashSet::new();
-        for (f, id) in mir
-            .functions
-            .iter()
-            .zip(&meta.fn_ids)
-            .filter_map(|(f, id)| Some((f, (*id)?)))
-            .chain(method_bodies.iter().copied())
-        {
-            if f.sig.is_async && !meta.owned_cfg_fns.contains(&id) && async_spans.insert(f.sig.span)
+                .zip(&meta.fn_ids)
+                .filter_map(|(f, id)| Some((f, (*id)?)))
+                .chain(method_bodies.iter().copied())
             {
-                diagnostics.push(Diagnostic::builder(
+                if f.sig.is_async
+                    && !meta.owned_cfg_fns.contains(&id)
+                    && async_spans.insert(f.sig.span)
+                {
+                    diagnostics.push(Diagnostic::builder(
                     ErrorCode::E4017,
                     "This async body uses an operation or call unavailable in a native poll frame.",
                 ).with_span(source.diagnostic_span(f.sig.span, SpanRole::Primary, None, true)).build());
+                }
             }
-        }
-        let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
-        let bodies = mir
-            .functions
-            .iter()
-            .zip(&meta.fn_ids)
-            .filter_map(|(f, id)| Some((f, (*id)?)))
-            .chain(method_bodies)
-            .filter(|(f, id)| {
-                !meta.owned_cfg_fns.contains(id)
-                    && !(native_ids.contains(id)
-                        && (super::use_fbip_cfg_path(f)
-                            || super::contracted_fbip_general(f).is_some()
-                            || super::jit_ownership::par_kernel_fn(f)))
-            })
-            .map(|(f, _)| (&f.cfg, f.sig.span))
-            .chain(
-                mir.tests
-                    .iter()
-                    .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
-                    .map(|test| (&test.cfg, test.span)),
-            );
-        let mut reported = HashSet::new();
-        for (cfg, span) in bodies {
-            if !async_spans.contains(&span)
-                && (super::jit_task::uses_task_closures(cfg)
-                    || super::jit_values::requires_native(cfg))
-            {
-                diagnostics.push(unsupported_body(source, cfg, span));
-                continue;
-            }
-            if !strict_memory || async_spans.contains(&span) {
-                continue;
-            }
-            use super::jit_ownership::passes_str_literal;
-            use avocet_mir::needs_rc;
-            let heap = needs_rc(&cfg.return_type)
-                || cfg.params.iter().any(|p| needs_rc(&p.ty))
-                || cfg.locals.iter().any(|l| needs_rc(&l.ty))
-                || cfg.temps.iter().any(|t| needs_rc(&t.ty))
-                || passes_str_literal(cfg);
-            if !heap || !reported.insert(span) {
-                continue;
-            }
-            let u64_binding = cfg.return_type == Ty::U64
-                || cfg.params.iter().any(|p| p.ty == Ty::U64)
-                || cfg.locals.iter().any(|l| l.ty == Ty::U64);
-            let (code, message) = if u64_binding {
-                (ErrorCode::E4017, "Strict allocation auditing cannot track heap values in a body with u64 bindings.".to_string())
-            } else {
-                (
-                    ErrorCode::W4019,
-                    format!(
-                        "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
-                        cfg.name
-                    ),
-                )
-            };
-            let diagnostic = Diagnostic::builder(code, message);
-            let diagnostic = if u64_binding {
-                diagnostic.with_patch(Patch::review_unsupported_operation(
+            let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
+            let bodies = mir
+                .functions
+                .iter()
+                .zip(&meta.fn_ids)
+                .filter_map(|(f, id)| Some((f, (*id)?)))
+                .chain(method_bodies)
+                .filter(|(f, id)| {
+                    !meta.owned_cfg_fns.contains(id)
+                        && !(native_ids.contains(id)
+                            && (super::use_fbip_cfg_path(f)
+                                || super::contracted_fbip_general(f).is_some()
+                                || super::jit_ownership::par_kernel_fn(f)))
+                })
+                .map(|(f, _)| (&f.cfg, f.sig.span))
+                .chain(
+                    mir.tests
+                        .iter()
+                        .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
+                        .map(|test| (&test.cfg, test.span)),
+                );
+            let mut reported = HashSet::new();
+            for (cfg, span) in bodies {
+                if !async_spans.contains(&span)
+                    && (super::jit_task::uses_task_closures(cfg)
+                        || super::jit_values::requires_native(cfg))
+                {
+                    diagnostics.push(unsupported_body(source, cfg, span));
+                    continue;
+                }
+                if !strict_memory || async_spans.contains(&span) {
+                    continue;
+                }
+                use super::jit_ownership::passes_str_literal;
+                use avocet_mir::needs_rc;
+                let heap = needs_rc(&cfg.return_type)
+                    || cfg.params.iter().any(|p| needs_rc(&p.ty))
+                    || cfg.locals.iter().any(|l| needs_rc(&l.ty))
+                    || cfg.temps.iter().any(|t| needs_rc(&t.ty))
+                    || passes_str_literal(cfg);
+                if !heap || !reported.insert(span) {
+                    continue;
+                }
+                let u64_binding = cfg.return_type == Ty::U64
+                    || cfg.params.iter().any(|p| p.ty == Ty::U64)
+                    || cfg.locals.iter().any(|l| l.ty == Ty::U64);
+                let (code, message) = if u64_binding {
+                    (ErrorCode::E4017, "Strict allocation auditing cannot track heap values in a body with u64 bindings.".to_string())
+                } else {
+                    (
+                        ErrorCode::W4019,
+                        format!(
+                            "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
+                            cfg.name
+                        ),
+                    )
+                };
+                let diagnostic = Diagnostic::builder(code, message);
+                let diagnostic = if u64_binding {
+                    diagnostic.with_patch(Patch::review_unsupported_operation(
                     "Review the unsigned calculation boundary",
                     "Consider isolating u64 arithmetic in a function that handles only scalars so heap values can stay in code covered by the strict allocation audit. Keep the unsigned range and overflow behavior.",
                 ))
-            } else {
-                diagnostic
-            };
-            diagnostics.push(
-                diagnostic
-                    .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true))
-                    .build(),
-            );
-        }
-        imported_native.extend(meta.native_exports(name, mir));
-        for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
-            if let Some(id) = id
-                && (f.sig.is_pub || f.sig.is_default_thunk())
-            {
-                imported_fns.insert((name.to_string(), f.sig.name.clone()), id);
+                } else {
+                    diagnostic
+                };
+                diagnostics.push(
+                    diagnostic
+                        .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true))
+                        .build(),
+                );
             }
+            imported_native.extend(meta.native_exports(name, mir));
+            for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
+                if let Some(id) = id
+                    && (f.sig.is_pub || f.sig.is_default_thunk())
+                {
+                    imported_fns.insert((name.to_string(), f.sig.name.clone()), id);
+                }
+            }
+        }
+        let stable = imported_native.len() == seen_native.len()
+            && imported_native.keys().all(|k| seen_native.contains_key(k));
+        seen_native = imported_native;
+        if stable {
+            break;
         }
     }
     diagnostics

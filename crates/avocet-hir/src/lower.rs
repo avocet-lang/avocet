@@ -2473,10 +2473,28 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Some(Ty::List(inner)) if !inner.is_error() => Some(inner.as_ref()),
                     _ => None,
                 };
+                // A partial hint (`[Node<_>]` while an enclosing call's `M` is open) guides the
+                // elements without fixing their type; the first complete element type does
+                // (GEN-4).
+                let partial_hint = elem_expect.filter(|t| t.contains_error()).cloned();
                 let mut lowered = Vec::with_capacity(elems.len());
-                let mut inferred_elem: Option<Ty> = elem_expect.cloned();
+                let mut inferred_elem: Option<Ty> =
+                    elem_expect.filter(|t| !t.contains_error()).cloned();
+                // Elements that failed under the partial hint, with the diagnostics they added:
+                // they are checked again once a sibling decides the element type.
+                let mut retry: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
                 for e in elems {
-                    let mut checked = self.check_expr(e, inferred_elem.as_ref());
+                    let before = self.lowerer.diagnostics.len();
+                    let hint = inferred_elem.clone().or_else(|| partial_hint.clone());
+                    let mut checked = self.check_expr(e, hint.as_ref());
+                    if inferred_elem.is_none()
+                        && checked.ty.contains_error()
+                        && self.lowerer.diagnostics.len() > before
+                    {
+                        retry.push((lowered.len(), before..self.lowerer.diagnostics.len()));
+                        lowered.push(checked);
+                        continue;
+                    }
                     if let Some(expected_elem) = &inferred_elem {
                         self.expect_assignable(
                             expected_elem,
@@ -2496,12 +2514,29 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 span: e.span,
                             };
                         }
-                    } else if !checked.ty.is_error() {
+                    } else if !checked.ty.contains_error()
+                        || !checked.ty.is_error() && partial_hint.is_none()
+                    {
                         inferred_elem = Some(checked.ty.clone());
                     }
                     lowered.push(checked);
                 }
-                let ty = Ty::List(Box::new(inferred_elem.unwrap_or(Ty::Error)));
+                if let Some(elem_ty) = inferred_elem.clone().filter(|t| !t.contains_error())
+                    && !retry.is_empty()
+                {
+                    for (_, range) in retry.iter().rev() {
+                        self.lowerer.diagnostics.drain(range.clone());
+                    }
+                    for (index, _) in retry {
+                        let mut checked = self.check_expr(&elems[index], Some(&elem_ty));
+                        self.expect_assignable(&elem_ty, &checked.ty, checked.span, "list element");
+                        coerce_optional(&mut checked, &elem_ty);
+                        lowered[index] = checked;
+                    }
+                }
+                let ty = Ty::List(Box::new(
+                    inferred_elem.or(partial_hint).unwrap_or(Ty::Error),
+                ));
                 HirExpr {
                     kind: HirExprKind::ListLit(lowered),
                     ty,
@@ -3139,7 +3174,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 .record_definition(field.span, None, variant.span);
             let (enum_ty, _) = self.enum_instance(&emeta.name, expect_ty, false);
             let ty = match &variant.kind {
-                EnumVariantMetaKind::Unit => enum_ty,
+                EnumVariantMetaKind::Unit => {
+                    // `Node.Empty` with nothing that binds `M`.
+                    if let Ty::Named { args, .. } = &enum_ty
+                        && args.iter().any(Ty::is_error)
+                    {
+                        let generics = self.enum_generic_params(&emeta.name);
+                        let bound: HashMap<String, Ty> = generics
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .filter(|(_, ty)| !ty.is_error())
+                            .collect();
+                        self.report_uninferred_type_params(&emeta.name, &generics, &bound, span);
+                    }
+                    enum_ty
+                }
                 EnumVariantMetaKind::Tuple(params) => {
                     let (open_ty, subst) = self.enum_instance(&emeta.name, None, true);
                     Ty::Fn {
@@ -3672,6 +3722,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
         let mut seen: HashMap<String, ByteSpan> = HashMap::new();
         let mut lowered_fields = Vec::with_capacity(fields.len());
+        let errors_before = self.error_count();
         let mut inferred_generics =
             self.seed_generic_args(&type_name, &generic_params, generic_args, expect_ty, span);
 
@@ -3691,15 +3742,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let expected_field_ty = if generic_params.is_empty() {
                     Some(meta.ty.clone())
                 } else {
-                    let sub = meta.ty.substitute(&inferred_generics);
-                    if sub
-                        .named_type_name()
-                        .is_some_and(|n| generic_params.iter().any(|g| g == n))
-                    {
-                        None
-                    } else {
-                        Some(sub)
+                    // Parameters no field has bound yet are left open (`[<error>]`), so `[]`
+                    // does not bind `T` to itself.
+                    let mut hint = inferred_generics.clone();
+                    for g in &generic_params {
+                        hint.entry(g.clone()).or_insert(Ty::Error);
                     }
+                    let sub = meta.ty.substitute(&hint);
+                    (!sub.is_error()).then_some(sub)
                 };
                 let checked = self.check_expr(&f.value, expected_field_ty.as_ref());
                 if !generic_params.is_empty() {
@@ -3754,6 +3804,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     format!("missing required field '{}: {}'", meta.name, ty_disp),
                 );
             }
+        }
+        if self.error_count() == errors_before {
+            let local = type_name
+                .rsplit('.')
+                .next()
+                .unwrap_or(&type_name)
+                .to_string();
+            self.report_uninferred_type_params(&local, &generic_params, &inferred_generics, span);
         }
 
         // Omitted fields take their declared default, evaluated on each construction. A type of
@@ -4217,6 +4275,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 module: mod_path.clone(),
                                 owner: field.name.clone(),
                             },
+                            expect_ty,
+                            callee.span,
                         );
                         return HirExpr {
                             kind: HirExprKind::Call {
@@ -5136,6 +5196,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             span,
                             initial_subst,
                             defaults,
+                            expect_ty,
+                            field.span,
                         );
 
                         return HirExpr {
@@ -5184,6 +5246,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 span,
                                 initial_subst,
                                 DefaultSource::Local,
+                                expect_ty,
+                                field.span,
                             );
                             return HirExpr {
                                 kind: HirExprKind::Call {
@@ -5398,6 +5462,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     span,
                     HashMap::new(),
                     DefaultSource::Local,
+                    expect_ty,
+                    id.span,
                 );
                 return HirExpr {
                     kind: HirExprKind::Call {
@@ -5497,6 +5563,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_sig_call_args(
         &mut self,
         sig: &FnSig,
@@ -5505,6 +5572,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         span: ByteSpan,
         mut subst: HashMap<String, Ty>,
         defaults: DefaultSource,
+        expect_ty: Option<&Ty>,
+        callee_span: ByteSpan,
     ) -> (Vec<HirExpr>, Ty, Vec<bool>) {
         if !explicit_generic_args.is_empty() {
             if explicit_generic_args.len() != sig.generic_params.len() {
@@ -5552,11 +5621,37 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             );
         }
 
+        // GEN-3: the type the call's context expects binds the type parameters its return type
+        // mentions (`let n: Node<Msg> = text("x")`). These bindings guide the argument hints, so
+        // they reach nested calls (`column([text("a")])`), and fill the parameters the
+        // arguments leave open; a parameter an argument binds keeps the argument's type.
+        let mut expected_subst: HashMap<String, Ty> = HashMap::new();
+        if let Some(expected) = expect_ty
+            && !sig.generic_params.is_empty()
+            && !expected.contains_error()
+        {
+            let open: Vec<String> = sig
+                .generic_params
+                .iter()
+                .filter(|g| !subst.contains_key(*g))
+                .cloned()
+                .collect();
+            // A `T?` slot also accepts a plain `T` (P13).
+            let expected = match (expected, &sig.return_type) {
+                (Ty::Optional(inner), ret) if !matches!(ret, Ty::Optional(_)) => inner.as_ref(),
+                _ => expected,
+            };
+            Ty::infer_generic_bindings(&sig.return_type, expected, &open, &mut expected_subst);
+        }
+
+        let errors_before = self.error_count();
         let mut lowered_args = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let raw_param_ty = sig.params.get(i).map(|p| &p.ty);
             let hint_ty = raw_param_ty.and_then(|pt| {
-                let s = pt.substitute(&subst);
+                let mut hint_subst = expected_subst.clone();
+                hint_subst.extend(subst.iter().map(|(k, v)| (k.clone(), v.clone())));
+                let s = pt.substitute(&hint_subst);
                 if s.named_type_name()
                     .is_some_and(|n| sig.generic_params.iter().any(|g| g == n))
                 {
@@ -5568,7 +5663,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     let unbound: Vec<String> = sig
                         .generic_params
                         .iter()
-                        .filter(|g| !subst.contains_key(*g))
+                        .filter(|g| !hint_subst.contains_key(*g))
                         .cloned()
                         .collect();
                     Some(s.erase_params(&unbound))
@@ -5594,6 +5689,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 coerce_optional(&mut checked, &expected_ty);
             }
             lowered_args.push(checked);
+        }
+
+        for (param, ty) in expected_subst {
+            subst.entry(param).or_insert(ty);
+        }
+        // The reported parameters become error types, so uses of the result do not report again.
+        // An argument that failed to check was reported already, so its open parameters are not.
+        let args_ok = self.error_count() == errors_before;
+        for param in self.report_uninferred_params(sig, &subst, args_ok, callee_span) {
+            subst.insert(param, Ty::Error);
         }
 
         // Omitted trailing arguments take the declared parameter default, checked here so the
@@ -5633,6 +5738,23 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
         // Verify generic trait bounds (`E4014: trait_bound_unsatisfied`)
         for (param_name, req_trait) in &sig.generic_bounds {
+            // P10: another module's bound names its trait as that module does (`Named`); the
+            // implementations this module sees record it qualified (`lib.Named`).
+            let qualified;
+            let req_trait = match &defaults {
+                DefaultSource::Imported { module, .. }
+                    if !req_trait.contains('.')
+                        && !std_json::is_trait(req_trait)
+                        && self
+                            .lowerer
+                            .lookup_trait_methods(&format!("{module}.{req_trait}"))
+                            .is_some() =>
+                {
+                    qualified = format!("{module}.{req_trait}");
+                    &qualified
+                }
+                _ => req_trait,
+            };
             if let Some(concrete_ty) = subst.get(param_name)
                 && !concrete_ty.is_error()
             {
@@ -5672,6 +5794,112 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let ret_ty = sig.return_type.substitute(&subst);
         let param_muts = sig.params.iter().map(|p| p.is_mut).collect();
         (lowered_args, ret_ty, param_muts)
+    }
+
+    /// GEN-4: a type parameter of the return type that neither the arguments nor the expected
+    /// type determine is reported by name, with a patch that writes the type arguments.
+    fn report_uninferred_params(
+        &mut self,
+        sig: &FnSig,
+        subst: &HashMap<String, Ty>,
+        args_ok: bool,
+        callee_span: ByteSpan,
+    ) -> Vec<String> {
+        let open: Vec<String> = sig
+            .generic_params
+            .iter()
+            .filter(|g| !subst.contains_key(*g) && sig.return_type.mentions_param(g))
+            .cloned()
+            .collect();
+        if open.is_empty() || !args_ok {
+            return open;
+        }
+        let names = open
+            .iter()
+            .map(|g| format!("'{g}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let written = sig
+            .generic_params
+            .iter()
+            .map(|g| subst.get(g).map_or_else(|| g.clone(), Ty::to_string))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = self.lowerer.source;
+        let callee = source.slice(callee_span).trim().to_string();
+        let mut builder = Diagnostic::builder(
+            ErrorCode::E4001,
+            format!(
+                "Cannot infer type parameter {names} of '{}' from the arguments or the expected type.",
+                sig.name
+            ),
+        )
+        .with_span(source.diagnostic_span(
+            callee_span,
+            SpanRole::Primary,
+            Some(format!("write the type arguments: '{callee}<{written}>'")),
+            true,
+        ));
+        if !callee.is_empty() {
+            builder = builder.with_patch(avocet_diag::Patch {
+                patch_id: "p1".to_string(),
+                title: format!("Write the type arguments of '{}'", sig.name),
+                strategy: "explicit_type_arguments".to_string(),
+                confidence: 0.6,
+                safe_auto_apply: false,
+                hint: Some(format!(
+                    "Replace {names} with the type the call should produce, or give the result an annotated type such as 'let x: T = ...'."
+                )),
+                edits: vec![source.text_edit(callee_span, format!("{callee}<{written}>"))],
+            });
+        }
+        self.lowerer.diagnostics.push(builder.build());
+        open
+    }
+
+    /// `Node.Text("x")` with nothing that binds `M`: the value would have type
+    /// `Node<<error>>`, so the parameter is reported by name.
+    fn report_uninferred_type_params(
+        &mut self,
+        type_name: &str,
+        generics: &[String],
+        bindings: &HashMap<String, Ty>,
+        span: ByteSpan,
+    ) {
+        let open: Vec<&String> = generics
+            .iter()
+            .filter(|g| !bindings.contains_key(*g))
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let names = open
+            .iter()
+            .map(|g| format!("'{g}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let local = type_name.rsplit('.').next().unwrap_or(type_name);
+        let written = generics
+            .iter()
+            .map(|g| bindings.get(g).map_or_else(|| g.clone(), Ty::to_string))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.lowerer.emit_error(
+            ErrorCode::E4001,
+            format!(
+                "Cannot infer type parameter {names} of '{local}' from the arguments or the expected type."
+            ),
+            span,
+            format!("give the value an annotated type such as 'let x: {local}<{written}> = ...'"),
+        );
+    }
+
+    fn error_count(&self) -> usize {
+        self.lowerer
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == avocet_diag::Severity::Error)
+            .count()
     }
 
     fn check_param_default(&mut self, expr: &ast::Expr, expected: &Ty) -> HirExpr {
@@ -6378,6 +6606,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 format!("expected {} argument(s)", params.len()),
             );
         }
+        let errors_before = self.error_count();
         let mut lowered = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let Some(param) = params.get(i) else {
@@ -6395,6 +6624,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             let mut checked = checked;
             coerce_optional(&mut checked, &expected);
             lowered.push(checked);
+        }
+        if self.error_count() == errors_before {
+            self.report_uninferred_type_params(enum_name, &generics, &bindings, callee.span);
         }
         let ret_args: Vec<Ty> = generics
             .iter()

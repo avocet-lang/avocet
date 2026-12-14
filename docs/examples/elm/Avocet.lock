@@ -7,12 +7,12 @@ lockfile_version = 1
 name = "counter"
 version = "0.1.1"
 source = "path:counter"
-checksum = "sha256:86881a6b05249d09bebf26bad2d7c1fd09809cd08ebe8628629ccc696f5b0a6d"
+checksum = "sha256:b5ac2ea7e8ef1ecc655718c34e6af401b7ba10be0eb971d5524de72984d20817"
 dependencies = ["ui"]
 
 [[package]]
 name = "ui"
 version = "0.1.1"
 source = "path:ui"
-checksum = "sha256:55965da30f801f79cf765bbb98d8e2af0e0c242ec8900bf6b6ebfcc79e684f57"
+checksum = "sha256:8b9bdcb5e384dd7acf7e969be4518a223648211fbd483f1d4a98f87c048fa56b"
 dependencies = []
