@@ -3540,7 +3540,6 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// The place a contract operand names: a parameter, `result`, or a field path from one.
     /// Field `index` of the record whose invariant is being lowered, read as
     /// [`Self::lower_place_read`] reads a field.
     fn invariant_field(
@@ -3576,18 +3575,27 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// The condition of the struct `invariant` of `struct_name` written `text`, over the
-    /// record `record` (Week 97), or `None` when it has no lowering here.
+    /// record `record` of type `record_ty` (Week 97), or `None` when it has no lowering here.
     fn lower_invariant(
         &mut self,
         struct_name: &str,
         text: &str,
-        record: MlirValue,
+        (record, record_ty): (MlirValue, Ty),
         ops: &mut Vec<MlirOp>,
     ) -> Option<MlirValue> {
-        let def = self.value_layouts.struct_def(struct_name)?;
-        if !def.generic_params.is_empty() {
+        // A generic struct's record is an instance such as `Checked<str>`, which MIR names
+        // either way.
+        let Ty::Named { name, .. } = &record_ty else {
+            return None;
+        };
+        let base = name.split_once('<').map_or(name.as_str(), |(base, _)| base);
+        if base != struct_name.split_once('<').map_or(struct_name, |(base, _)| base) {
             return None;
         }
+        let def = self
+            .value_layouts
+            .struct_def(name)
+            .or_else(|| self.value_layouts.struct_def(base))?;
         let condition = def
             .invariants
             .iter()
@@ -3597,16 +3605,13 @@ impl<'a> FnLowerer<'a> {
             })?
             .condition
             .clone();
-        let record_ty = Ty::Named {
-            name: struct_name.to_string(),
-            args: Vec::new(),
-        };
         self.invariant_record = Some((record, record_ty));
         let value = self.lower_hir_condition(&condition, ops);
         self.invariant_record = None;
         value
     }
 
+    /// The place a contract operand names: a parameter, `result`, or a field path from one.
     fn hir_contract_place(&self, expr: &HirExpr) -> Option<MirPlace> {
         match &expr.kind {
             HirExprKind::Local(id) => {
@@ -4422,20 +4427,27 @@ fn lower_cfg_body(
                     // assignment, or the binding `target` names (Week 97).
                     let invariant = match kind {
                         ContractCheckKind::Invariant { struct_name, .. } if native_release => {
-                            let record = match (operand, target) {
-                                (Some(operand), _) => {
-                                    Some(lowerer.lower_operand(operand, &mut ops).0)
+                            let place = match (operand, target) {
+                                (Some(MirOperand::Place(place)), _) => Some(place.clone()),
+                                (None, Some(name)) if name == "_ret" => Some(MirPlace::ReturnSlot),
+                                (None, Some(name)) => {
+                                    lowerer.name_to_local.get(name).map(|&id| MirPlace::Local {
+                                        id: avocet_hir::LocalId(id),
+                                        name: name.clone(),
+                                    })
                                 }
-                                (None, Some(name)) => (if name == "_ret" {
-                                    Some(SlotKey::ReturnSlot)
-                                } else {
-                                    lowerer.name_to_local.get(name).copied().map(SlotKey::Local)
-                                })
-                                .map(|key| lowerer.read_slot_key(key, &mut ops).0),
                                 _ => None,
                             };
-                            record.and_then(|record| {
-                                lowerer.lower_invariant(struct_name, condition, record, &mut ops)
+                            // The record's type carries the arguments of a generic struct.
+                            place.and_then(|place| {
+                                let record_ty = lowerer.place_avo_ty(&place)?;
+                                let record = lowerer.lower_place_read(&place, &mut ops).0;
+                                lowerer.lower_invariant(
+                                    struct_name,
+                                    condition,
+                                    (record, record_ty),
+                                    &mut ops,
+                                )
                             })
                         }
                         _ => None,
