@@ -380,3 +380,71 @@ fn increment_head_mir_executed_on_avocet_rt_has_zero_malloc_free_when_rc_is_1() 
         ));
     }
 }
+
+/// A builtin method spells its receiver inside the callee (`c.name.len()` is the call
+/// `"c.name.len"` with no arguments). FBIP must count that as a read of `c`, or it recycles
+/// `c` for a later same-type record while the call still reads it (a use-after-free).
+#[test]
+fn fbip_does_not_reuse_a_value_read_later_by_a_receiver_method() {
+    let src = SourceFile::new(
+        "fbip_receiver_reuse.avo",
+        r#"
+struct Cell {
+    name: str
+    hits: [i64]
+}
+fn read_after(i: i64) -> i64 {
+    let c = Cell { name: "a {i}", hits: [i] }
+    let z = Cell { name: "bb {i}", hits: [i, i] }
+    return c.name.len() + z.hits.len()
+}
+fn read_before(i: i64) -> i64 {
+    let c = Cell { name: "a {i}", hits: [i] }
+    let n = c.name.len()
+    let z = Cell { name: "bb {i}", hits: [i, i] }
+    return n + z.hits.len()
+}
+"#
+        .to_string(),
+    );
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    let cfg = |name: &str| {
+        &mir.program
+            .functions
+            .iter()
+            .find(|f| f.sig.name == name)
+            .unwrap_or_else(|| panic!("missing fn {name}"))
+            .cfg
+    };
+
+    let after = cfg("read_after");
+    assert_eq!(
+        after.rc_stats().reuse_sites,
+        0,
+        "{}",
+        mir.program.dump_cfg()
+    );
+    assert!(
+        !after.blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(
+            i,
+            MirInst::Assign {
+                rvalue: MirRvalue::DropReuse { .. },
+                ..
+            }
+        )),
+        "{}",
+        mir.program.dump_cfg()
+    );
+    // Once the receiver read is done, `c` is dead and its cell is still reused for `z`.
+    assert_eq!(
+        cfg("read_before").rc_stats().reuse_sites,
+        1,
+        "{}",
+        mir.program.dump_cfg()
+    );
+}
