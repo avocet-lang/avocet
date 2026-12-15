@@ -8,7 +8,16 @@ use std::{
     process::{Command, Output},
 };
 
-const LISTS: &str = "299999\n18\n0.875\n3\n255 255 0 3 -4\n0\n-20002\n6100\n";
+const LISTS: &str = "\
+read_back() = 299999
+literal() = 18
+floats() = 0.875
+bools() = 3
+write_back() = 255 255 0 3 -4
+empty_is_not_null() = 0
+copy_on_write() = -20002
+pinned_update_copies() = 6100
+";
 const STRUCTS: &str = "11 18\n3 -4 8\n1.75 42 1\n1.5 2.25 3.125 7009\n255 1\n-2 -1 7 8 0\n255 3 -32768\n503 -4\n118.75 543225 31233 8231\n";
 
 fn avocet() -> Command {
