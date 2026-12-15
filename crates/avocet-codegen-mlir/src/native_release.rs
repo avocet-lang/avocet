@@ -803,6 +803,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
                 }
                 "avocet.drop_value" => string_attr(attrs, "layout").is_some(),
+                "avocet.reuse_release" => string_attr(attrs, "fields").is_some(),
                 "avocet.propagate_try" => {
                     matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                         && attrs.iter().any(|(key, _)| key == "optional")

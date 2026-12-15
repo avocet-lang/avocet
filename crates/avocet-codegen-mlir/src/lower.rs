@@ -1314,6 +1314,75 @@ impl<'a> FnLowerer<'a> {
         self.value_layouts.field_offset(record, index).ok()
     }
 
+    /// Releases the heap fields of the record `old` that `token` reuses and that the reusing
+    /// `alloc_at` does not keep, as Cranelift's `DropReuse` does (Week 97). Without it, a
+    /// unique record reused in place leaks the fields it held.
+    fn release_reused_fields(
+        &mut self,
+        cfg: &MirCfgBody,
+        token: &MirPlace,
+        old: &MirPlace,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let Some(record) = self.place_avo_ty(old) else {
+            return;
+        };
+        let Ty::Named { name, .. } = &record else {
+            return;
+        };
+        let (Some(names), Ok(types)) = (
+            self.struct_fields.get(name),
+            self.value_layouts.record_field_types(&record),
+        ) else {
+            return;
+        };
+        let preserved: HashSet<&str> = cfg
+            .blocks
+            .iter()
+            .flat_map(|bb| &bb.insts)
+            .filter_map(|inst| match inst {
+                MirInst::Assign {
+                    rvalue:
+                        MirRvalue::AllocAt {
+                            token: Some(MirOperand::Place(t)),
+                            preserved_fields,
+                            ..
+                        },
+                    ..
+                } if t == token => Some(preserved_fields),
+                _ => None,
+            })
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        let mut fields = Vec::new();
+        for (index, ((field, _), ty)) in names.iter().zip(&types).enumerate() {
+            if !avocet_mir::needs_rc(ty) || preserved.contains(field.as_str()) {
+                continue;
+            }
+            let (Ok(offset), Some(layout)) = (
+                self.value_layouts.field_offset(&record, index),
+                release_layout(self.value_layouts, self.enum_defs, ty),
+            ) else {
+                return;
+            };
+            fields.push((offset, layout));
+        }
+        if fields.is_empty() {
+            return;
+        }
+        let (tok, tok_ty) = self.lower_place_read(token, ops);
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.reuse_release".to_string(),
+            result: None,
+            operands: vec![(tok, tok_ty)],
+            attrs: vec![(
+                "fields".to_string(),
+                MlirAttr::Str(serde_json::to_string(&fields).unwrap_or_default()),
+            )],
+        });
+    }
+
     fn record_layout_attrs(&self, record: &Ty) -> Vec<(String, MlirAttr)> {
         let Ok(layout) = self.value_layouts.record_layout(record) else {
             return Vec::new();
@@ -4553,6 +4622,9 @@ fn lower_cfg_body(
                         &mut ops,
                     );
                     lowerer.write_place_with(place, val, val_ty, Displaced::Release, &mut ops);
+                    if native_release && let MirRvalue::DropReuse { place: old, .. } = rvalue {
+                        lowerer.release_reused_fields(cfg, place, old, &mut ops);
+                    }
                 }
                 MirInst::CompoundAssign {
                     place, op, operand, ..

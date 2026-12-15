@@ -1627,7 +1627,8 @@ impl LlvmIrEmitter {
                     let tmp = self.fresh("drop");
                     if let Some(symbol) = match ty {
                         MlirType::AvocetStr => Some("avocet_str_drop"),
-                        // A list of scalars at any stride frees its buffer (Week 95).
+                        // A list of scalars at any stride, `[Id<T>]` included (Week 97), frees
+                        // its buffer (Week 95).
                         MlirType::MemRefDyn(elem) | MlirType::TensorDyn(elem)
                             if matches!(
                                 **elem,
@@ -1636,6 +1637,7 @@ impl LlvmIrEmitter {
                                     | MlirType::I16
                                     | MlirType::I32
                                     | MlirType::I64
+                                    | MlirType::I128
                                     | MlirType::F32
                                     | MlirType::F64
                             ) =>
@@ -2451,6 +2453,35 @@ impl LlvmIrEmitter {
                         {
                             let v = self.resolve_val(value, remap);
                             self.emit_drop_value(out, &v, layout);
+                        }
+                    }
+                    // A reused record releases the heap fields its new value does not keep
+                    // (Week 97); a null token reuses nothing.
+                    "avocet.reuse_release" => {
+                        let fields = string_attr(attrs, "fields")
+                            .and_then(|f| serde_json::from_str::<Vec<(usize, String)>>(f).ok());
+                        if let ([(token, _)], Some(fields)) = (operands.as_slice(), fields) {
+                            let tok = self.resolve_val(token, remap);
+                            let reused = self.fresh("reused");
+                            let id = self.tmp_seq;
+                            self.tmp_seq += 1;
+                            let (release, done) =
+                                (format!("reuse_release_{id}"), format!("reuse_done_{id}"));
+                            let _ = writeln!(
+                                out,
+                                "  {reused} = icmp ne ptr {tok}, null\n  br i1 {reused}, label %{release}, label %{done}\n{release}:"
+                            );
+                            for (offset, layout) in &fields {
+                                let (slot, child) =
+                                    (self.fresh("reuse_slot"), self.fresh("reuse_old"));
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {tok}, i64 {offset}\n  {child} = load ptr, ptr {slot}, align 8"
+                                );
+                                self.emit_drop_value(out, &child, layout);
+                            }
+                            let _ = writeln!(out, "  br label %{done}\n{done}:");
+                            *cur_label = done;
                         }
                     }
                     "avocet.str_method" => {
