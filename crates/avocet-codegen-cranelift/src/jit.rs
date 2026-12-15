@@ -62,11 +62,7 @@ pub(crate) fn is_native_builtin_import(module: &str, name: &str) -> bool {
         )
 }
 
-/// The program Cranelift compiles: generic instances are monomorphized, and CFG bindings of
-/// every integer width are typed `i64`. Both translators compute integers of every width as
-/// signed 64-bit words, so the native path can treat them as `i64`. A reference to a
-/// constant whose value is an integer, `f64`, `bool` or string becomes that literal.
-/// The constants of `mir` whose value is an integer, `f64`, `bool` or string, as literals.
+/// The constants of `mir` that can be inlined into the CFG as literals.
 pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::MirOperand> {
     eval_consts(mir)
         .map(|values| {
@@ -80,6 +76,9 @@ pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::Mi
                         }
                         (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
                             avocet_mir::MirOperand::ConstFloat(format!("{f:?}"))
+                        }
+                        (ConstVal::F32(f), Ty::F32) if f.is_finite() => {
+                            avocet_mir::MirOperand::ConstFloat32(format!("{f:?}"))
                         }
                         (ConstVal::Str(s), Ty::Str) => avocet_mir::MirOperand::ConstStr(s.clone()),
                         _ => return None,
@@ -127,6 +126,7 @@ pub(crate) fn inline_imported_consts(
     }
 }
 
+/// Monomorphizes generic instances and normalizes CFG integer bindings to 64-bit words.
 pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
     let mut mir = monomorphize_program(raw);
     jit_ownership::specialize_cfg_records(&mut mir);
@@ -145,16 +145,6 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
     );
     let literals = const_literals(&mir);
     let structs = mir.structs.clone();
-    let params: HashMap<String, Vec<Ty>> = mir
-        .functions
-        .iter()
-        .map(|f| {
-            (
-                f.cfg.name.clone(),
-                f.cfg.params.iter().map(|p| p.ty.clone()).collect(),
-            )
-        })
-        .collect();
     let bodies = mir
         .functions
         .iter_mut()
@@ -165,7 +155,6 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
         jit_ownership::resolve_shadowed_receivers(cfg);
-        jit_ownership::type_f32_literals(cfg, &structs, &params);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef(name) = op
                 && let Some(literal) = literals.get(name.as_str())
@@ -2732,9 +2721,14 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                     builder.ins().iconst(types::I64, parse_int_literal(s)?),
                     Ty::I64,
                 )),
-                MirOperand::ConstFloat(s) => {
-                    Ok((builder.ins().f64const(parse_float_literal(s)?), Ty::F64))
-                }
+                MirOperand::ConstFloat(s) => Ok((
+                    builder.ins().f64const(parse_float_literal::<f64>(s)?),
+                    Ty::F64,
+                )),
+                MirOperand::ConstFloat32(s) => Ok((
+                    builder.ins().f32const(parse_float_literal::<f32>(s)?),
+                    Ty::F32,
+                )),
                 MirOperand::ConstBool(b) => {
                     Ok((builder.ins().iconst(types::I64, i64::from(*b)), Ty::Bool))
                 }
@@ -2903,6 +2897,7 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
             MirOperand::Place(p) => place_ok(p),
             MirOperand::ConstInt(_)
             | MirOperand::ConstFloat(_)
+            | MirOperand::ConstFloat32(_)
             | MirOperand::ConstStr(_)
             | MirOperand::ConstBool(_)
             | MirOperand::ConstNone
@@ -2921,7 +2916,7 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
                         .replace('_', "")
                         .parse::<i64>()
                         .is_ok_and(|n| n != 0 && n != -1),
-                    MirOperand::ConstFloat(_) => true,
+                    MirOperand::ConstFloat(_) | MirOperand::ConstFloat32(_) => true,
                     _ => false,
                 };
                 let op_ok = match op {
@@ -4024,9 +4019,14 @@ fn compile_native_cfg_body<M: Module>(
                     builder.ins().iconst(types::I64, parse_int_literal(s)?),
                     Ty::I64,
                 )),
-                MirOperand::ConstFloat(s) => {
-                    Ok((builder.ins().f64const(parse_float_literal(s)?), Ty::F64))
-                }
+                MirOperand::ConstFloat(s) => Ok((
+                    builder.ins().f64const(parse_float_literal::<f64>(s)?),
+                    Ty::F64,
+                )),
+                MirOperand::ConstFloat32(s) => Ok((
+                    builder.ins().f32const(parse_float_literal::<f32>(s)?),
+                    Ty::F32,
+                )),
                 MirOperand::ConstBool(b) => {
                     Ok((builder.ins().iconst(types::I64, i64::from(*b)), Ty::Bool))
                 }
@@ -5014,10 +5014,23 @@ fn compile_native_cfg_body<M: Module>(
                     .call(core_refs["avocet_task_scope_enter"], &[]);
                 builder.inst_results(call)[0]
             });
-            let values: Vec<Value> = scope
+            let mut values: Vec<Value> = scope
                 .into_iter()
                 .chain(args.iter().map(|(value, _)| *value))
                 .collect();
+            // `none` for an `Id<T>?` parameter is evaluated as a word; the callee takes the
+            // zero `i128` handle (Week 97).
+            let sig = builder.func.dfg.ext_funcs[callee_ref].signature;
+            let params: Vec<Type> = builder.func.dfg.signatures[sig]
+                .params
+                .iter()
+                .map(|p| p.value_type)
+                .collect();
+            for (value, param) in values.iter_mut().zip(params) {
+                if param == types::I128 && builder.func.dfg.value_type(*value) == types::I64 {
+                    *value = builder.ins().uextend(types::I128, *value);
+                }
+            }
             if !is_aot {
                 let site = traps.register_call_site(span);
                 let site = builder.ins().iconst(types::I64, i64::from(site));
@@ -6561,7 +6574,10 @@ fn emit_invariant_condition(
             builder.ins().iconst(types::I64, parse_int_literal(s)?),
             Ty::I64,
         ),
-        HirExprKind::FloatLit(s) => (builder.ins().f64const(parse_float_literal(s)?), Ty::F64),
+        HirExprKind::FloatLit(s) => (
+            builder.ins().f64const(parse_float_literal::<f64>(s)?),
+            Ty::F64,
+        ),
         HirExprKind::BoolLit(b) => (builder.ins().iconst(types::I64, i64::from(*b)), Ty::Bool),
         HirExprKind::StringLit(s) => (strings.emit_static_string(builder, ptr_ty, s)?, Ty::Str),
         HirExprKind::Unary { op, operand } => {
@@ -8997,11 +9013,16 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 Ok(self.builder.ins().iconst(types::I64, n))
             }
             MirExprKind::FloatLit(raw) => {
-                let f = parse_float_literal(raw)?;
                 if expr.ty == Ty::F32 {
-                    Ok(self.builder.ins().f32const(f as f32))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f32const(parse_float_literal::<f32>(raw)?))
                 } else {
-                    Ok(self.builder.ins().f64const(f))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f64const(parse_float_literal::<f64>(raw)?))
                 }
             }
             MirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
@@ -9665,7 +9686,7 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 Ok(acc)
             }
             HirPatternKind::FloatLit(raw) => {
-                let f = parse_float_literal(raw)?;
+                let f = parse_float_literal::<f64>(raw)?;
                 let c = self.builder.ins().f64const(f);
                 let eq = self.builder.ins().fcmp(FloatCC::Equal, val, c);
                 Ok(self.builder.ins().uextend(types::I64, eq))
@@ -11455,11 +11476,16 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 Ok(self.builder.ins().iconst(types::I64, n))
             }
             HirExprKind::FloatLit(raw) => {
-                let f = parse_float_literal(raw)?;
                 if expr.ty == Ty::F32 {
-                    Ok(self.builder.ins().f32const(f as f32))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f32const(parse_float_literal::<f32>(raw)?))
                 } else {
-                    Ok(self.builder.ins().f64const(f))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f64const(parse_float_literal::<f64>(raw)?))
                 }
             }
             HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
@@ -11621,11 +11647,10 @@ fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<Co
     match &expr.kind {
         HirExprKind::IntLit(raw) => Ok(ConstVal::Int(parse_int_literal(raw)?)),
         HirExprKind::FloatLit(raw) => {
-            let f = parse_float_literal(raw)?;
             if expr.ty == Ty::F32 {
-                Ok(ConstVal::F32(f as f32))
+                Ok(ConstVal::F32(parse_float_literal(raw)?))
             } else {
-                Ok(ConstVal::F64(f))
+                Ok(ConstVal::F64(parse_float_literal(raw)?))
             }
         }
         HirExprKind::BoolLit(b) => Ok(ConstVal::Int(i64::from(*b))),
@@ -11734,10 +11759,12 @@ pub(crate) fn parse_int_literal(raw: &str) -> Result<i64, String> {
     }
 }
 
-fn parse_float_literal(raw: &str) -> Result<f64, String> {
+fn parse_float_literal<F: std::str::FromStr<Err = std::num::ParseFloatError>>(
+    raw: &str,
+) -> Result<F, String> {
     let cleaned = raw.replace('_', "");
     cleaned
-        .parse::<f64>()
+        .parse()
         .map_err(|e| format!("invalid float literal '{raw}': {e}"))
 }
 

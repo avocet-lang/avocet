@@ -133,7 +133,20 @@ pub(crate) fn llvm_size_for_ty(ty: &MlirType) -> usize {
     }
 }
 
-fn llvm_abi_ty(ty: &MlirType) -> Cow<'static, str> {
+/// The LLVM type of a Cranelift `i128` (an arena `Id`) argument or result (Week 97). With
+/// LLVM ABI extensions Cranelift passes it on Windows x64 as two consecutive words, where
+/// LLVM's own `i128` goes by reference and returns in `xmm0`; elsewhere LLVM's `i128`
+/// follows the rules Cranelift does (a SysV register pair or the stack, an AArch64 even
+/// register pair except on Apple targets).
+pub(crate) fn clif_i128_ty() -> &'static str {
+    if host_llvm_triple() == "x86_64-pc-windows-msvc" {
+        "{ i64, i64 }"
+    } else {
+        "i128"
+    }
+}
+
+pub(crate) fn llvm_abi_ty(ty: &MlirType) -> Cow<'static, str> {
     if *ty == MlirType::I128 {
         Cow::Borrowed("{ i64, i64 }")
     } else {
@@ -141,7 +154,7 @@ fn llvm_abi_ty(ty: &MlirType) -> Cow<'static, str> {
     }
 }
 
-fn emit_abi_unpack_i128(out: &mut String, result: &str, pair: &str) {
+pub(crate) fn emit_abi_unpack_i128(out: &mut String, result: &str, pair: &str) {
     let _ = writeln!(
         out,
         "  %{}.lo = extractvalue {{ i64, i64 }} {pair}, 0",
@@ -178,7 +191,7 @@ fn emit_abi_unpack_i128(out: &mut String, result: &str, pair: &str) {
     );
 }
 
-fn emit_abi_pack_i128(out: &mut String, pair: &str, value: &str) {
+pub(crate) fn emit_abi_pack_i128(out: &mut String, pair: &str, value: &str) {
     let id = LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let lo = format!("%abi_lo_{id}");
     let hi_wide = format!("%abi_hi_wide_{id}");
@@ -918,6 +931,8 @@ pub(crate) fn str_method_sig(
 const DIVISION_BY_ZERO_TRAP: i64 = 3020 << 32;
 /// `AotTrapKind::IntegerOverflow.with_id(0)`: `E3021` without a source location.
 const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
+/// `AotTrapKind::Invariant`: `E3014`, a struct invariant that does not hold.
+const INVARIANT_TRAP: i64 = 3014 << 32;
 
 /// The numeric conversion a `call_builtin` performs (`f64(n)`, `u8(x)`), as Cranelift's
 /// `emit_numeric_conversion` does it: `u64` converts like `i64`, without a range check
@@ -1574,7 +1589,7 @@ impl LlvmIrEmitter {
                 }
                 MlirOp::AvocetAssume { cond, .. } => {
                     if self.executable {
-                        self.emit_runtime_check(out, cond, cur_label, remap);
+                        self.emit_runtime_check(out, cond, 1, cur_label, remap);
                     }
                     self.decls
                         .insert("declare void @llvm.assume(i1)".to_string());
@@ -1582,8 +1597,18 @@ impl LlvmIrEmitter {
                     let _ = writeln!(out, "  call void @llvm.assume(i1 {c})");
                     self.assume_count += 1;
                 }
-                MlirOp::AvocetAssert { cond, .. } => {
-                    self.emit_runtime_check(out, cond, cur_label, remap);
+                MlirOp::AvocetAssert {
+                    cond,
+                    contract_kind,
+                    ..
+                } => {
+                    // A struct invariant raises `E3014`, as Cranelift's check does (Week 97).
+                    let trap = if contract_kind.starts_with("invariant:") {
+                        INVARIANT_TRAP | 1
+                    } else {
+                        1
+                    };
+                    self.emit_runtime_check(out, cond, trap, cur_label, remap);
                 }
                 MlirOp::AvocetDup { value, .. } => {
                     self.decls
@@ -1695,9 +1720,16 @@ impl LlvmIrEmitter {
                         format_llvm_sym(callee)
                     };
                     let mut arg_strs = Vec::with_capacity(args.len());
-                    for (v, ty) in args {
+                    let param_tys = self.fn_sigs.get(callee).map(|(p, _)| p.clone());
+                    for (index, (v, ty)) in args.iter().enumerate() {
                         let value = self.resolve_val(v, remap);
-                        if *ty == MlirType::I128 {
+                        let param = param_tys.as_ref().and_then(|p| p.get(index));
+                        if *ty != MlirType::I128
+                            && param.is_some_and(|p| p == "{ i64, i64 }")
+                        {
+                            // `none` for an `Id<T>?` parameter: the zero handle (Week 97).
+                            arg_strs.push("{ i64, i64 } zeroinitializer".to_string());
+                        } else if *ty == MlirType::I128 {
                             let pair = self.fresh("abi_arg");
                             emit_abi_pack_i128(out, &pair, &value);
                             arg_strs.push(format!("{{ i64, i64 }} {pair}"));
@@ -2134,6 +2166,44 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.pool_new" if self.executable => {
+                        if let (Some((res, _)), [(cap, _)]) = (result, operands.as_slice()) {
+                            let cap = self.resolve_val(cap, remap);
+                            let layout = string_attr(attrs, "elem_layout").unwrap_or("w");
+                            self.emit_pool_new(out, res, &cap, layout);
+                        }
+                    }
+                    "avocet.id_part" if self.executable => {
+                        if let (Some((res, _)), [(id, _)]) = (result, operands.as_slice()) {
+                            let id = self.resolve_val(id, remap);
+                            let shift = if string_attr(attrs, "field") == Some("generation") {
+                                32
+                            } else {
+                                0
+                            };
+                            let (high, word) = (self.fresh("id_shift"), self.fresh("id_word"));
+                            let _ = writeln!(
+                                out,
+                                "  {high} = lshr i128 {id}, {shift}\n  {word} = trunc i128 {high} to i64\n  {} = and i64 {word}, 4294967295",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    op if self.executable && op.starts_with("avocet.pool.") => {
+                        let resolved: Vec<(String, MlirType)> = operands
+                            .iter()
+                            .map(|(v, ty)| (self.resolve_val(v, remap), ty.clone()))
+                            .collect();
+                        let result = result.as_ref().map(|(r, t)| (r, t));
+                        self.emit_pool_op(
+                            out,
+                            &op["avocet.pool.".len()..],
+                            result,
+                            &resolved,
+                            attrs,
+                            cur_label,
+                        );
+                    }
                     "avocet.map_len" if self.executable => {
                         if let (Some((res, _)), [(map, _)]) = (result, operands.as_slice()) {
                             self.decls.insert("declare i64 @avocet_map_len(ptr)".into());
@@ -2319,10 +2389,12 @@ impl LlvmIrEmitter {
                         }
                     }
                     "avocet.try_is_ok" if self.executable => {
-                        if let (Some((res, _)), [(value, _)]) = (result, operands.as_slice()) {
+                        if let (Some((res, _)), [(value, ty)]) = (result, operands.as_slice()) {
                             let v = self.resolve_val(value, remap);
                             let res = format_llvm_val(res);
-                            if bool_attr(attrs, "optional") {
+                            if *ty == MlirType::I128 {
+                                let _ = writeln!(out, "  {res} = icmp ne i128 {v}, 0");
+                            } else if bool_attr(attrs, "optional") {
                                 let _ = writeln!(out, "  {res} = icmp ne ptr {v}, null");
                             } else {
                                 let tag = self.fresh("tag");
@@ -2548,6 +2620,20 @@ impl LlvmIrEmitter {
                             let value = self.resolve_val(value, remap);
                             self.emit_list_push_inline(out, &list, &value, cur_label);
                         }
+                        // An `Id<T>` element: its 16 bytes (Week 97).
+                        [(list, _), (value, MlirType::I128)] if self.executable => {
+                            self.decls.insert(
+                                "declare void @avocet_list_push_bytes(ptr, ptr, i64)".into(),
+                            );
+                            let list = self.resolve_val(list, remap);
+                            let value = self.resolve_val(value, remap);
+                            let slot = self.fresh("push_id");
+                            let _ = writeln!(self.entry_allocas, "  {slot} = alloca i128, align 8");
+                            let _ = writeln!(
+                                out,
+                                "  store i128 {value}, ptr {slot}, align 8\n  call void @avocet_list_push_bytes(ptr {list}, ptr {slot}, i64 16)"
+                            );
+                        }
                         // A narrow or boxed element: the runtime stores the low `stride`
                         // bytes of the value's word (Week 95).
                         [(list, _), (value, ty)] if self.executable => {
@@ -2659,6 +2745,17 @@ impl LlvmIrEmitter {
                             .insert("declare void @avocet_aot_trap(i64) noreturn".to_string());
                         let _ = writeln!(out, "  call void @avocet_aot_trap(i64 9001)");
                         self.bounds_trap_count += 1;
+                    }
+                    // An `Id<T>` slot holds its 16-byte `i128`, `none` (0) until assigned
+                    // (Week 97).
+                    "avocet.alloca" if string_attr(attrs, "ty") == Some("i128") => {
+                        if let Some((res, _)) = result {
+                            let slot = format_llvm_val(res);
+                            let _ = writeln!(
+                                out,
+                                "  {slot} = alloca i128, align 8\n  store i128 0, ptr {slot}, align 8"
+                            );
+                        }
                     }
                     "avocet.alloca" => {
                         if let Some((res, _)) = result {
@@ -2853,20 +2950,44 @@ impl LlvmIrEmitter {
                                 })
                                 .unwrap_or_default();
                             let mut call_args = vec![format!("i64 {word}")];
+                            let pair = clif_i128_ty() != "i128";
                             for (index, (arg, ty)) in args.iter().enumerate() {
                                 let value = self.resolve_val(arg, remap);
+                                // An `Id<T>` passes as Cranelift's `i128` (Week 97).
+                                if *ty == MlirType::I128 {
+                                    let w = if pair {
+                                        let w = self.fresh("invoke_id");
+                                        emit_abi_pack_i128(out, &w, &value);
+                                        w
+                                    } else {
+                                        value
+                                    };
+                                    call_args.push(format!("{} {w}", clif_i128_ty()));
+                                    continue;
+                                }
                                 let signed = exts.get(index).is_some_and(|e| e == "s");
                                 let w = self.emit_to_word(out, &value, ty, signed);
                                 call_args.push(format!("{} {w}", clif_word_ty(ty)));
                             }
-                            let ret_word = clif_word_ty(rty);
+                            let ret_word = if *rty == MlirType::I128 {
+                                clif_i128_ty()
+                            } else {
+                                clif_word_ty(rty)
+                            };
                             let raw = self.fresh("invoke");
                             let _ = writeln!(
                                 out,
                                 "  {raw} = call {ret_word} {fp}({})",
                                 call_args.join(", ")
                             );
-                            self.emit_from_word(out, &format_llvm_val(res), &raw, rty);
+                            let res = format_llvm_val(res);
+                            if *rty != MlirType::I128 {
+                                self.emit_from_word(out, &res, &raw, rty);
+                            } else if pair {
+                                emit_abi_unpack_i128(out, &res, &raw);
+                            } else {
+                                let _ = writeln!(out, "  {res} = or i128 {raw}, 0");
+                            }
                         }
                     }
                     // An enum box: the tag, then one word per payload (Week 94).
@@ -3776,6 +3897,229 @@ impl LlvmIrEmitter {
         symbol
     }
 
+    /// `Pool.new` / `Pool.with_capacity(cap)` (Week 97): a pool owning its values, released as
+    /// Cranelift's `avocet_arena_new_owned` pools release them (kind 0 for plain words, 1
+    /// for strings, 2 for boxes of a size with the scanner of their children). A negative
+    /// capacity requests no pre-allocation.
+    fn emit_pool_new(&mut self, out: &mut String, res: &MlirValue, cap: &str, layout: &str) {
+        let (kind, size, scan) = match layout {
+            "w" => (0, 0, "null".to_string()),
+            "s" => (1, 0, "null".to_string()),
+            _ => {
+                let rel = parse_release(layout);
+                let mut defs = HashMap::new();
+                if let Some(rel) = &rel {
+                    collect_release_defs(rel, &mut defs);
+                }
+                match rel {
+                    Some(Release::Def(id, def)) => {
+                        let size = match def.as_ref() {
+                            BoxDef::Record(size, _) => *size,
+                            _ => 16,
+                        };
+                        (2, size, self.release_scanner(layout, id, &defs))
+                    }
+                    _ => (0, 0, "null".to_string()),
+                }
+            }
+        };
+        self.decls
+            .insert("declare ptr @avocet_arena_new_owned(i64, i64, i64, ptr)".into());
+        let (negative, capacity) = (self.fresh("pool_neg"), self.fresh("pool_cap"));
+        let _ = writeln!(
+            out,
+            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {} = call ptr @avocet_arena_new_owned(i64 {capacity}, i64 {kind}, i64 {size}, ptr {scan})",
+            format_llvm_val(res)
+        );
+    }
+
+    /// `pool.method(...)` as Cranelift's native `ArenaOp`s lower it (Week 97). An `Id` is an
+    /// `i128` with the pool token in its high word and the packed index in its low word; the
+    /// pool owns one reference to each value (`elem_layout`): `insert` and `set` take one,
+    /// `set` releases the value it replaces, `get` boxes a fresh reference and `remove`
+    /// moves the pool's reference into its box.
+    fn emit_pool_op(
+        &mut self,
+        out: &mut String,
+        method: &str,
+        result: Option<(&MlirValue, &MlirType)>,
+        operands: &[(String, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        cur_label: &mut String,
+    ) {
+        let Some((res, res_ty)) = result else {
+            return;
+        };
+        let rc = bool_attr(attrs, "elem_rc");
+        let layout = string_attr(attrs, "elem_layout").unwrap_or("w").to_string();
+        let pool = operands[0].0.clone();
+        let res = format_llvm_val(res);
+        let call = |this: &mut Self, out: &mut String, ret: &str, symbol: &str, args: &str| {
+            let params = args
+                .split(", ")
+                .map(|arg| arg.split(' ').next().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(", ");
+            this.decls
+                .insert(format!("declare {ret} @{symbol}({params})"));
+            if ret == "void" {
+                let _ = writeln!(out, "  call void @{symbol}({args})");
+                return String::new();
+            }
+            let value = this.fresh("arena");
+            let _ = writeln!(out, "  {value} = call {ret} @{symbol}({args})");
+            value
+        };
+        let split = |this: &mut Self, out: &mut String, id: &str| {
+            let (high, pool_id, raw) = (this.fresh("id_hi"), this.fresh("id_pool"), this.fresh("id_raw"));
+            let _ = writeln!(
+                out,
+                "  {raw} = trunc i128 {id} to i64\n  {high} = lshr i128 {id}, 64\n  {pool_id} = trunc i128 {high} to i64"
+            );
+            (pool_id, raw)
+        };
+        // A runtime `i64` flag or count as the result's type.
+        let set_word = |out: &mut String, word: &str| {
+            let line = if *res_ty == MlirType::I1 {
+                format!("{res} = icmp ne i64 {word}, 0")
+            } else {
+                format!("{res} = add i64 {word}, 0")
+            };
+            let _ = writeln!(out, "  {line}");
+        };
+        let dup = |this: &mut Self, out: &mut String, word: &str| {
+            this.decls.insert("declare void @avocet_dup(ptr)".into());
+            let ptr = this.fresh("arena_ptr");
+            let _ = writeln!(out, "  {ptr} = inttoptr i64 {word} to ptr\n  call void @avocet_dup(ptr {ptr})");
+        };
+        let label = |this: &mut Self, name: &str| {
+            let id = this.tmp_seq;
+            this.tmp_seq += 1;
+            format!("pool_{name}_{id}")
+        };
+        match method {
+            "insert" => {
+                let (value, ty) = &operands[1];
+                let word = self.emit_bits_word(out, value, ty);
+                if rc {
+                    dup(self, out, &word);
+                }
+                let slot = self.fresh("pool_out");
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                let raw = call(self, out, "i64", "avocet_arena_insert", &format!("ptr {pool}, i64 {word}, ptr {slot}"));
+                let (pool_id, wide_pool, wide_raw, high) = (
+                    self.fresh("pool_id"),
+                    self.fresh("pool_wide"),
+                    self.fresh("raw_wide"),
+                    self.fresh("pool_high"),
+                );
+                let _ = writeln!(
+                    out,
+                    "  {pool_id} = load i64, ptr {slot}, align 8\n  {wide_pool} = zext i64 {pool_id} to i128\n  {high} = shl i128 {wide_pool}, 64\n  {wide_raw} = zext i64 {raw} to i128\n  {res} = or i128 {high}, {wide_raw}"
+                );
+            }
+            "set" => {
+                let (pool_id, raw) = split(self, out, &operands[1].0);
+                let (value, ty) = &operands[2];
+                let word = self.emit_bits_word(out, value, ty);
+                let ids = format!("ptr {pool}, i64 {pool_id}, i64 {raw}");
+                if !rc {
+                    let live = call(self, out, "i64", "avocet_arena_set", &format!("{ids}, i64 {word}"));
+                    set_word(out, &live);
+                    return;
+                }
+                let live = call(self, out, "i64", "avocet_arena_contains", &ids);
+                dup(self, out, &word);
+                let old = call(self, out, "i64", "avocet_arena_replace", &format!("{ids}, i64 {word}"));
+                // A stale handle hands `value` back; a pool that does not own its values (one
+                // from Cranelift's tree code) keeps the old value's reference.
+                let owns = call(self, out, "i64", "avocet_arena_owns", &format!("ptr {pool}"));
+                let (owned, stale, release, old_ptr) = (
+                    self.fresh("owned"),
+                    self.fresh("stale"),
+                    self.fresh("release"),
+                    self.fresh("old"),
+                );
+                let (drop_label, done) = (label(self, "release"), label(self, "set_done"));
+                let _ = writeln!(
+                    out,
+                    "  {owned} = icmp ne i64 {owns}, 0\n  {stale} = icmp eq i64 {live}, 0\n  {release} = or i1 {owned}, {stale}\n  br i1 {release}, label %{drop_label}, label %{done}\n{drop_label}:\n  {old_ptr} = inttoptr i64 {old} to ptr"
+                );
+                self.emit_drop_value(out, &old_ptr, &layout);
+                let _ = writeln!(out, "  br label %{done}\n{done}:");
+                *cur_label = done;
+                set_word(out, &live);
+            }
+            "get" | "remove" => {
+                let (pool_id, raw) = split(self, out, &operands[1].0);
+                let slot = self.fresh("pool_val");
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                let symbol = format!("avocet_arena_{method}");
+                let live = call(
+                    self,
+                    out,
+                    "i64",
+                    &symbol,
+                    &format!("ptr {pool}, i64 {pool_id}, i64 {raw}, ptr {slot}"),
+                );
+                let (word, found) = (self.fresh("pool_word"), self.fresh("found"));
+                let (some, join) = (label(self, "some"), label(self, "join"));
+                let entry = cur_label.clone();
+                let _ = writeln!(
+                    out,
+                    "  {word} = load i64, ptr {slot}, align 8\n  {found} = icmp ne i64 {live}, 0\n  br i1 {found}, label %{some}, label %{join}\n{some}:"
+                );
+                let mut last = some.clone();
+                if rc && method == "get" {
+                    dup(self, out, &word);
+                } else if rc {
+                    // `remove` moves the value out of a pool that owns it and shares it with
+                    // one that does not.
+                    let owns = call(self, out, "i64", "avocet_arena_owns", &format!("ptr {pool}"));
+                    let owned = self.fresh("owned");
+                    let (share, boxed) = (label(self, "share"), label(self, "boxed"));
+                    let _ = writeln!(
+                        out,
+                        "  {owned} = icmp ne i64 {owns}, 0\n  br i1 {owned}, label %{boxed}, label %{share}\n{share}:"
+                    );
+                    dup(self, out, &word);
+                    let _ = writeln!(out, "  br label %{boxed}\n{boxed}:");
+                    last = boxed;
+                }
+                let boxed_value = call(self, out, "ptr", "avocet_tagged_new1", &format!("i64 1, i64 {word}"));
+                let _ = writeln!(
+                    out,
+                    "  br label %{join}\n{join}:\n  {res} = phi ptr [ null, %{entry} ], [ {boxed_value}, %{last} ]"
+                );
+                *cur_label = join;
+            }
+            "contains" => {
+                let (pool_id, raw) = split(self, out, &operands[1].0);
+                let live = call(self, out, "i64", "avocet_arena_contains", &format!("ptr {pool}, i64 {pool_id}, i64 {raw}"));
+                set_word(out, &live);
+            }
+            "len" => {
+                let len = call(self, out, "i64", "avocet_arena_len", &format!("ptr {pool}"));
+                set_word(out, &len);
+            }
+            "is_empty" => {
+                let len = call(self, out, "i64", "avocet_arena_len", &format!("ptr {pool}"));
+                let empty = self.fresh("empty");
+                let _ = writeln!(out, "  {empty} = icmp eq i64 {len}, 0");
+                let line = if *res_ty == MlirType::I1 {
+                    format!("{res} = or i1 {empty}, false")
+                } else {
+                    format!("{res} = zext i1 {empty} to i64")
+                };
+                let _ = writeln!(out, "  {line}");
+            }
+            _ => {
+                call(self, out, "void", "avocet_arena_clear", &format!("ptr {pool}"));
+                set_word(out, "0");
+            }
+        }
+    }
+
     /// Releases one reference to `value`, of release layout `layout`
     /// (`lower::release_layout`), as Cranelift's native path does: a box goes to the deferred
     /// free list with the scanner of its children, so deep structures release in O(1) stack.
@@ -3824,6 +4168,7 @@ impl LlvmIrEmitter {
             Release::Str => Some("avocet_str_drop"),
             Release::List => Some("avocet_list_drop"),
             Release::StrList => Some("avocet_list_drop_str"),
+            Release::Pool => Some("avocet_arena_drop"),
             _ => None,
         };
         if let Some(symbol) = direct {
@@ -4230,6 +4575,7 @@ entry:
         &mut self,
         out: &mut String,
         cond: &MlirValue,
+        trap: i64,
         cur_label: &mut String,
         remap: &HashMap<String, String>,
     ) {
@@ -4242,7 +4588,7 @@ entry:
         let fail = format!("assert_fail_{id}");
         let _ = writeln!(
             out,
-            "  br i1 {c}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_aot_trap(i64 1)\n  unreachable\n{ok}:"
+            "  br i1 {c}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
@@ -4726,6 +5072,8 @@ enum Release {
     Lists(bool),
     /// A map (Week 97).
     Map,
+    /// A `std.arena.Pool`, which releases the values it owns (Week 97).
+    Pool,
     Boxes(Box<Release>),
     Def(usize, Box<BoxDef>),
     Ref(usize),
@@ -4808,6 +5156,7 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'N' => Release::Lists(false),
                 b'M' => Release::Lists(true),
                 b'H' => Release::Map,
+                b'P' => Release::Pool,
                 b'^' => Release::Ref(usize::try_from(self.num()?).ok()?),
                 b'B' => {
                     self.eat(b'(')?;

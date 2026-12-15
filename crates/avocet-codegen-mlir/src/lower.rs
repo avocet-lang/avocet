@@ -124,7 +124,7 @@ pub(crate) struct CRecordBox {
 /// record or tuple, `O#n(K)` a `T?` box (`none` is null), `X#n(K;K)` a `Result` box (tag
 /// 0 is `Ok`) and `E#n(K,...|...)` an enum box with one payload word per field and variant.
 /// `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
-/// words, `M` a list of lists of strings and `H` a map (Week 97).
+/// words, `M` a list of lists of strings, `H` a map and `P` a `std.arena.Pool` (Week 97).
 pub(crate) fn release_layout(
     layouts: &ValueLayouts<'_>,
     enums: &EnumDefs,
@@ -174,6 +174,8 @@ fn release_kind(
             return Some("C".into());
         }
         Ty::Map { .. } => return Some("H".into()),
+        // A pool releases the values it owns itself (Week 97).
+        Ty::Named { name, .. } if name == "std.arena.Pool" => return Some("P".into()),
         // `avocet_list_drop_lists` releases each inner list, as Cranelift's native path does.
         Ty::List(elem) if matches!(elem.as_ref(), Ty::List(inner) if **inner == Ty::Str) => {
             return Some("M".into());
@@ -247,14 +249,11 @@ fn release_kind(
     layout
 }
 
-/// Whether a function value of this signature passes each argument and its result in one
-/// machine word, as Cranelift's closure adapters do: not `u64` and not an `std.arena.Id`.
+/// Whether a function value of this signature passes each argument and its result as
+/// Cranelift's closure adapters do: in one machine word, or an `std.arena.Id` as an `i128`
+/// (Week 97); not `u64`.
 pub(crate) fn fn_value_words(params: &[Ty], ret: &Ty) -> bool {
-    let word = |ty: &Ty| {
-        !matches!(ty, Ty::U64)
-            && !matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-            && !matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"))
-    };
+    let word = |ty: &Ty| !matches!(ty, Ty::U64);
     params.iter().all(word) && word(ret)
 }
 
@@ -423,6 +422,14 @@ fn lower_mir_with_externs(
 }
 
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
+/// The element type of a `std.arena.Pool<T>`.
+fn pool_elem(ty: &Ty) -> Option<&Ty> {
+    match ty {
+        Ty::Named { name, args } if name == "std.arena.Pool" => args.first(),
+        _ => None,
+    }
+}
+
 /// The runtime `ValueKind` a map slot of type `ty` drops itself with, as Cranelift's
 /// `value_kind` gives it; `None` for a value a native map literal does not hold.
 fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
@@ -784,6 +791,7 @@ impl<'a> FnLowerer<'a> {
             MirOperand::Place(place) => this.place_avo_ty(place),
             MirOperand::ConstInt(_) => Some(Ty::I64),
             MirOperand::ConstFloat(_) => Some(Ty::F64),
+            MirOperand::ConstFloat32(_) => Some(Ty::F32),
             MirOperand::ConstBool(_) => Some(Ty::Bool),
             _ => None,
         };
@@ -1432,7 +1440,7 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::I32);
                 }
-                if self.wasm
+                if (self.wasm || self.native_release)
                     && field == "len"
                     && self
                         .place_avo_ty(base)
@@ -1448,6 +1456,22 @@ impl<'a> FnLowerer<'a> {
                     return (res, MlirType::I64);
                 }
                 let res = self.fresh_val();
+                // `id.index` / `id.generation`: the low word of an `Id<T>` packs
+                // `(generation << 32) | index` (Week 97).
+                if self.native_release
+                    && matches!(field.as_str(), "index" | "generation")
+                    && self
+                        .place_avo_ty(base)
+                        .is_some_and(|ty| ty.named_type_name() == Some("std.arena.Id"))
+                {
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.id_part".to_string(),
+                        result: Some((res.clone(), MlirType::I64)),
+                        operands: vec![(base_v, base_ty)],
+                        attrs: vec![("field".to_string(), MlirAttr::Str(field.clone()))],
+                    });
+                    return (res, MlirType::I64);
+                }
                 // A map's entry count (Week 97).
                 if field == "len" && matches!(self.place_avo_ty(base), Some(Ty::Map { .. })) {
                     ops.push(MlirOp::AvocetGeneric {
@@ -1773,6 +1797,16 @@ impl<'a> FnLowerer<'a> {
             return val;
         }
         let res = self.fresh_val();
+        // The only object value an `Id<T>?` slot or field takes is `none`, its zero handle
+        // (Week 97): a pointer-wide `none` would leave the high word unset.
+        if self.native_release && *to == MlirType::I128 && *from == MlirType::AvocetObj {
+            ops.push(MlirOp::ConstInt {
+                result: res.clone(),
+                value: 0,
+                ty: MlirType::I128,
+            });
+            return res;
+        }
         ops.push(MlirOp::AvocetGeneric {
             op_name: "avocet.cast".to_string(),
             result: Some((res.clone(), to.clone())),
@@ -1844,6 +1878,11 @@ impl<'a> FnLowerer<'a> {
                 let v = self.coerce_type(value, &ty, &to, ops);
                 (v, to)
             }
+            // `none` for an `Id<T>?` field (Week 97).
+            Some(MlirType::I128) if self.native_release && ty == MlirType::AvocetObj => {
+                let v = self.coerce_type(value, &ty, &MlirType::I128, ops);
+                (v, MlirType::I128)
+            }
             _ => (value, ty),
         }
     }
@@ -1903,9 +1942,9 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::I64)
             }
-            MirOperand::ConstFloat(raw) => {
+            MirOperand::ConstFloat(raw) | MirOperand::ConstFloat32(raw) => {
                 let res = self.fresh_val();
-                let ty = if expected == Some(&MlirType::F32) {
+                let ty = if matches!(op, MirOperand::ConstFloat32(_)) {
                     MlirType::F32
                 } else {
                     MlirType::F64
@@ -2573,6 +2612,7 @@ impl<'a> FnLowerer<'a> {
                             .map_or_else(|| "?".to_string(), |ty| ty.to_string()),
                         MirOperand::ConstInt(_)
                         | MirOperand::ConstFloat(_)
+                        | MirOperand::ConstFloat32(_)
                         | MirOperand::ConstBool(_)
                         | MirOperand::ConstStr(_) => "const".to_string(),
                         _ => "?".to_string(),
@@ -2637,11 +2677,15 @@ impl<'a> FnLowerer<'a> {
             }
             MirRvalue::UnwrapTry(op) => {
                 let (v, ty) = self.lower_operand(op, ops);
-                // `ffi.Ptr?` uses the null niche: the pointer is its own payload (Week 97).
+                // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload
+                // (Week 97).
                 if self.native_release
                     && let MirOperand::Place(place) = op
                     && let Some(Ty::Optional(inner)) = self.place_avo_ty(place)
-                    && inner.named_type_name() == Some(avocet_ffi::FFI_PTR)
+                    && matches!(
+                        inner.named_type_name(),
+                        Some(avocet_ffi::FFI_PTR | "std.arena.Id")
+                    )
                 {
                     return (v, ty);
                 }
@@ -2795,6 +2839,16 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, res_ty);
                 }
+                // `Some(x)` of a zero-niche optional (`Id<T>?`, `ffi.Ptr<T>?`) is `x` itself, as
+                // in Cranelift (Week 97).
+                if self.native_release
+                    && callee == "Some"
+                    && let [arg] = args.as_slice()
+                    && matches!(expected_avo_ty, Some(Ty::Optional(inner))
+                        if matches!(inner.named_type_name(), Some(avocet_ffi::FFI_PTR | "std.arena.Id")))
+                {
+                    return self.lower_operand(&arg.operand, ops);
+                }
                 // C calls and the callback built-ins (Week 95).
                 if self.native_release
                     && let Some(value) = self.lower_native_ffi_call(callee, args, expected_ty, ops)
@@ -2902,6 +2956,78 @@ impl<'a> FnLowerer<'a> {
                         attrs: vec![("method".into(), MlirAttr::Str(method.to_string()))],
                     });
                     return (res, res_ty);
+                }
+                // `Pool.new` / `Pool.with_capacity` on the native path: a pool that owns one
+                // reference to each value and releases it as the element's layout says (Week 97).
+                if self.native_release
+                    && matches!(
+                        callee.as_str(),
+                        "std.arena.Pool.new" | "std.arena.Pool.with_capacity"
+                    )
+                    && let Some(elem) = expected_avo_ty.and_then(pool_elem)
+                {
+                    let cap = match args.first() {
+                        Some(arg) => self.lower_operand(&arg.operand, ops),
+                        None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
+                    };
+                    let attrs = release_layout(self.value_layouts, self.enum_defs, elem)
+                        .map(|layout| vec![("elem_layout".to_string(), MlirAttr::Str(layout))])
+                        .unwrap_or_default();
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.pool_new".into(),
+                        result: Some((res.clone(), MlirType::AvocetObj)),
+                        operands: vec![cap],
+                        attrs,
+                    });
+                    return (res, MlirType::AvocetObj);
+                }
+                // `std.arena.Pool<T>` methods as Cranelift's `ArenaOp`s lower them (Week 97).
+                if self.native_release
+                    && !self.fn_ret_tys.contains_key(callee)
+                    && let Some((receiver, method, method_args)) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && matches!(
+                        method,
+                        "insert" | "get" | "set" | "remove" | "contains" | "len" | "is_empty" | "clear"
+                    )
+                    && let Some(ty) = self.place_avo_ty(&receiver)
+                    && let Some(elem) = pool_elem(&ty).cloned()
+                {
+                    let elem_ty = ty_to_mlir(&elem);
+                    let mut operands = Vec::with_capacity(method_args.len() + 1);
+                    for (i, arg) in method_args.iter().enumerate() {
+                        let (value, value_ty) = self.lower_operand(&arg.operand, ops);
+                        // The value argument of `insert(v)` and `set(id, v)`.
+                        let is_value = (method, i) == ("insert", 0) || (method, i) == ("set", 1);
+                        operands.push(if is_value {
+                            (self.coerce_type(value, &value_ty, &elem_ty, ops), elem_ty.clone())
+                        } else {
+                            (value, value_ty)
+                        });
+                    }
+                    let pool = if matches!(method, "insert" | "set" | "remove" | "clear") {
+                        self.lower_wasm_make_unique(&receiver, &ty, ops)
+                    } else {
+                        self.lower_place_read(&receiver, ops)
+                    };
+                    operands.insert(0, pool);
+                    let mut attrs = vec![(
+                        "elem_rc".to_string(),
+                        MlirAttr::Bool(avocet_mir::needs_rc(&elem)),
+                    )];
+                    if let Some(layout) = release_layout(self.value_layouts, self.enum_defs, &elem) {
+                        attrs.push(("elem_layout".to_string(), MlirAttr::Str(layout)));
+                    }
+                    let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: format!("avocet.pool.{method}"),
+                        result: Some((res.clone(), result_ty.clone())),
+                        operands,
+                        attrs,
+                    });
+                    return (res, result_ty);
                 }
                 if self.wasm
                     && let Some((receiver, method, method_args)) =
@@ -3261,6 +3387,36 @@ impl<'a> FnLowerer<'a> {
                         lhs,
                         rhs,
                         ty: fty,
+                    });
+                } else if self.native_release
+                    && (lty == MlirType::I128 || rty == MlirType::I128)
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                {
+                    // `Id<T>` and `Id<T>?` compare as `i128` words; `none` is 0 (Week 97).
+                    let mut word = |value: MlirValue, ty: &MlirType, ops: &mut Vec<MlirOp>| {
+                        if *ty == MlirType::I128 {
+                            return value;
+                        }
+                        let zero = self.fresh_val();
+                        ops.push(MlirOp::ConstInt {
+                            result: zero.clone(),
+                            value: 0,
+                            ty: MlirType::I128,
+                        });
+                        zero
+                    };
+                    let lhs = word(lv, &lty, ops);
+                    let rhs = word(rv, &rty, ops);
+                    ops.push(MlirOp::CmpI {
+                        result: res.clone(),
+                        pred: if matches!(op, BinaryOp::Eq) {
+                            CmpIPred::Eq
+                        } else {
+                            CmpIPred::Ne
+                        },
+                        lhs,
+                        rhs,
+                        ty: MlirType::I128,
                     });
                 } else if matches!(
                     lty,

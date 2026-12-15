@@ -10,7 +10,7 @@ use avocet_mir::{MirProgram, ParamOwnership};
 
 use crate::dialect::{ArithIntBinOp, MlirAttr, MlirModule, MlirOp, MlirType, MlirValue};
 use crate::llvm_lower::{
-    builtin_name, emit_llvm_module, host_llvm_triple, native_user_symbol, string_attr,
+    builtin_name, clif_i128_ty, emit_llvm_module, host_llvm_triple, native_user_symbol, string_attr,
     verify_llvm_ir,
 };
 use crate::{ContractOptStats, MlirLowerOptions, verify_mlir_module};
@@ -222,6 +222,13 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {
             true
         }
+        // An arena handle: an `i128` LLVM keeps inside its functions (`none` is 0), and a
+        // pool of values it can release (Week 97).
+        Ty::Named { name, .. } if name == "std.arena.Id" => true,
+        Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id") => true,
+        Ty::Named { name, args } if name == "std.arena.Pool" => {
+            args.first().is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_layout(ctx, elem))
+        }
         Ty::Named { name, .. }
             if name.starts_with("std.arena.")
                 || name.starts_with("ffi.")
@@ -231,6 +238,15 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         }
         _ => crate::lower::release_layout(&ctx.layouts, &ctx.enums, ty).is_some_and(|k| k != "w"),
     }
+}
+
+/// Whether a pool can release values of type `elem` as Cranelift's `avocet_arena_new_owned`
+/// pools do: plain words, strings and record, tuple, optional or `Result` boxes.
+fn pool_elem_layout(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
+    crate::lower::release_layout(&ctx.layouts, &ctx.enums, elem)
+        .is_some_and(|layout| layout == "w" || layout == "s" || layout.starts_with(['R', 'O', 'X']))
+        // `get` boxes its result: an element with a niche optional has none.
+        && !elem.named_type_name().is_some_and(|name| name.starts_with("ffi."))
 }
 
 /// Why `function` cannot be emitted by LLVM because of a type, if it cannot.
@@ -483,7 +499,8 @@ fn prepare(
     verify_mlir_module(&module)?;
 
     // A body stays in LLVM while its operations lower and each callee is emitted by LLVM or
-    // reachable through a Cranelift symbol of the shared word ABI. Dropping one body can strand
+    // reachable through a Cranelift symbol of the shared word ABI (an arena `Id` as
+    // Cranelift's `i128`, Week 97). Dropping one body can strand
     // its callers, so repeat until nothing changes.
     loop {
         let mut rejected = Vec::new();
@@ -515,7 +532,7 @@ fn prepare(
                         });
                         let callable = !uncallable.contains(&callee)
                             && (target.is_some_and(|f| !f.blocks.is_empty())
-                                || (abi.get(&callee).is_some_and(word_abi)
+                                || (abi.contains_key(&callee)
                                     && !replaces_heap
                                     && import_ok.get(&callee).copied().unwrap_or(true)));
                         if callable {
@@ -568,12 +585,6 @@ fn prepare(
         abi,
         owned,
     })
-}
-
-/// Whether every value of `abi` is a word, `f32` or `f64` (no 128-bit arena IDs).
-fn word_abi(abi: &CraneliftAbi) -> bool {
-    let word = |ty: &Ty| crate::ty_to_mlir(ty) != MlirType::I128;
-    abi.params.iter().all(|(ty, _)| word(ty)) && word(&abi.ret)
 }
 
 fn collect_callees(ops: &[MlirOp], out: &mut Vec<String>) {
@@ -771,7 +782,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     matches!(operands.as_slice(), [(_, ty)] if box_payload(ty))
                 }
                 "avocet.try_is_ok" => {
-                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                    // An `Id<T>?` is its handle, `none` 0 (Week 97).
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj | MlirType::I128)])
                         && attrs.iter().any(|(key, _)| key == "optional")
                 }
                 "avocet.unwrap_try" => {
@@ -798,9 +810,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             box_payload(ty) || int_bits(ty).is_some() || is_scalar_list(ty)
                         })
                 }
-                "avocet.invoke" => operands
-                    .iter()
-                    .all(|(_, ty)| box_payload(ty) || int_bits(ty).is_some() || is_scalar_list(ty)),
+                // An `Id<T>` argument or result is Cranelift's `i128` (Week 97).
+                "avocet.invoke" => operands.iter().all(|(_, ty)| {
+                    box_payload(ty)
+                        || int_bits(ty).is_some()
+                        || is_scalar_list(ty)
+                        || *ty == MlirType::I128
+                }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
                         && operands.iter().all(|(_, ty)| box_payload(ty))
@@ -904,6 +920,17 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     word_list || boxed_list || scalar_list
                 }
                 "avocet.map_len" => matches!(operands.as_slice(), [(_, MlirType::AvocetObj)]),
+                // `std.arena` pools and handles (Week 97).
+                "avocet.pool_new" => {
+                    matches!(operands.as_slice(), [(_, MlirType::I64)])
+                        && string_attr(attrs, "elem_layout").is_some()
+                }
+                "avocet.id_part" => matches!(operands.as_slice(), [(_, MlirType::I128)]),
+                op if op.starts_with("avocet.pool.") => pool_method_supported(
+                    &op["avocet.pool.".len()..],
+                    operands,
+                    result.as_ref().map(|(_, ty)| ty),
+                ) && string_attr(attrs, "elem_layout").is_some(),
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
                     ["key_kind", "value_kind"]
@@ -965,6 +992,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // the low `stride` bytes of the word (Week 95).
                 "avocet.list_push" => match operands.as_slice() {
                     [(_, list_ty), (_, MlirType::I64)] if is_word_list(list_ty) => true,
+                    // An `Id<T>` element: its 16 bytes (Week 97).
+                    [(_, list_ty), (_, MlirType::I128)] => {
+                        is_scalar_list(list_ty)
+                            && attrs.iter().any(|(key, attr)| {
+                                key == "stride" && matches!(attr, MlirAttr::Int(16))
+                            })
+                    }
                     [(_, list_ty), (_, value)] => {
                         let stride = attrs.iter().find_map(|(key, attr)| match attr {
                             MlirAttr::Int(v) if key == "stride" => Some(*v),
@@ -999,7 +1033,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     // `avocet_cow_record` copies `cow_words` 8-byte words and dups the words
                     // of `cow_mask`: a record or tuple whose layout aligns to words (Week 97).
                     // `avocet_cow_map` copies a shared map (Week 97).
-                    Some("map") => matches!(operands.as_slice(), [(_, MlirType::AvocetObj)]),
+                    Some("map" | "pool") => {
+                        matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                    }
                     Some("record" | "tuple") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                             && attrs
@@ -1066,6 +1102,25 @@ fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, Ml
     })
 }
 
+/// Whether LLVM lowers `pool.method(...)` with these operands and result: the pool, then an
+/// `Id` and a value word as the method takes them (Week 97).
+fn pool_method_supported(method: &str, operands: &[(MlirValue, MlirType)], result: Option<&MlirType>) -> bool {
+    let word = |ty: &MlirType| box_payload(ty) && *ty != MlirType::I128;
+    let flag = matches!(result, Some(MlirType::I1 | MlirType::I64));
+    match (method, operands) {
+        ("insert", [(_, MlirType::AvocetObj), (_, value)]) => {
+            word(value) && result == Some(&MlirType::I128)
+        }
+        ("get" | "remove", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => {
+            result == Some(&MlirType::AvocetObj)
+        }
+        ("set", [(_, MlirType::AvocetObj), (_, MlirType::I128), (_, value)]) => word(value) && flag,
+        ("contains", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => flag,
+        ("len" | "is_empty" | "clear", [(_, MlirType::AvocetObj)]) => flag,
+        _ => false,
+    }
+}
+
 /// A value a `[tag, payload]` box slot holds in a native Release build.
 fn box_payload(ty: &MlirType) -> bool {
     matches!(
@@ -1094,9 +1149,10 @@ fn int_bits(ty: &MlirType) -> Option<u32> {
 /// A list of scalars stored at their natural size (`[i32]`, `[u8]`, `[f64]`, `[bool]`):
 /// the runtime reads and writes its elements by bytes and releases it like `[i64]`.
 fn is_scalar_list(ty: &MlirType) -> bool {
+    // `[Id<T>]` stores 16-byte handles (Week 97).
     matches!(ty, MlirType::MemRefDyn(elem) | MlirType::TensorDyn(elem)
         if matches!(**elem, MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32
-            | MlirType::I64 | MlirType::F32 | MlirType::F64))
+            | MlirType::I64 | MlirType::F32 | MlirType::F64 | MlirType::I128))
 }
 
 fn is_word_list(ty: &MlirType) -> bool {
@@ -1167,19 +1223,33 @@ fn clif_ty(ty: &Ty) -> &'static str {
     match ty {
         Ty::F32 => "float",
         Ty::F64 => "double",
+        // An arena handle is Cranelift's `i128` (Week 97).
+        Ty::Named { name, .. } if name == "std.arena.Id" => clif_i128_ty(),
+        Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id") => clif_i128_ty(),
         _ => "i64",
     }
 }
 
+/// Whether a Cranelift `i128` crosses as the `{ i64, i64 }` LLVM bodies take it.
+fn i128_word_pair() -> bool {
+    clif_i128_ty() == "{ i64, i64 }"
+}
+
 /// The LLVM type of an MLIR parameter or return value as the LLVM emitter declares it.
 fn native_ty(ty: &MlirType) -> String {
-    crate::mlir_ty_to_llvm_ir(ty).into_owned()
+    crate::llvm_lower::llvm_abi_ty(ty).into_owned()
 }
 
 /// Converts `value`, a Cranelift word of Avocet type `ty`, to the LLVM type `native`.
 fn word_to_native(ir: &mut String, tmp: &str, value: &str, native: &str) -> String {
     match native {
         "i64" | "float" | "double" => value.to_string(),
+        // An `Id`: LLVM bodies take an `i128` as two words (`llvm_abi_ty`).
+        "{ i64, i64 }" if i128_word_pair() => value.to_string(),
+        "{ i64, i64 }" => {
+            crate::llvm_lower::emit_abi_pack_i128(ir, tmp, value);
+            tmp.to_string()
+        }
         "ptr" => {
             let _ = writeln!(ir, "  {tmp} = inttoptr i64 {value} to ptr");
             tmp.to_string()
@@ -1199,6 +1269,11 @@ fn word_to_native(ir: &mut String, tmp: &str, value: &str, native: &str) -> Stri
 fn native_to_word(ir: &mut String, tmp: &str, value: &str, native: &str, ty: &Ty) -> String {
     match native {
         "i64" | "float" | "double" => value.to_string(),
+        "{ i64, i64 }" if i128_word_pair() => value.to_string(),
+        "{ i64, i64 }" => {
+            crate::llvm_lower::emit_abi_unpack_i128(ir, tmp, value);
+            tmp.to_string()
+        }
         "ptr" => {
             let _ = writeln!(ir, "  {tmp} = ptrtoint ptr {value} to i64");
             tmp.to_string()
