@@ -106,6 +106,64 @@ fn sibling_modules_run_the_same_in_debug_and_release() {
 }
 
 #[test]
+fn sibling_module_calls_preserve_float_literal_width() {
+    let dir = scratch("float_width");
+    let entry = dir.join("main.avo");
+    fs::write(
+        dir.join("sample.avo"),
+        r#"pub struct Sample {
+    pub value: f32
+}
+
+pub fn make(value: f32) -> Sample {
+    return Sample { value: value }
+}
+
+pub fn wide(value: f64) -> f64 {
+    return value
+}
+"#,
+    )
+    .unwrap();
+    let source = r#"use sample
+
+pub fn main() -> i32 {
+    let result = sample.make(1.0000000596046448)
+    let wide = sample.wide(1.0000000596046448)
+    if result.value == 1.0000001192092896 and wide == 1.0000000596046448 {
+        return 0
+    }
+    return 1
+}
+"#;
+    fs::write(&entry, source).unwrap();
+    for (profile, run) in run_native(&[entry.as_os_str()], &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+    }
+
+    fs::write(
+        &entry,
+        source.replace(
+            "sample.make(1.0000000596046448)",
+            "sample.make(f64(1.0000000596046448))",
+        ),
+    )
+    .unwrap();
+    let rejected = avocet()
+        .args(["run", "--error-format", "ai-json"])
+        .arg(&entry)
+        .output()
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1), "{}", text(&rejected));
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let diag = &report["diagnostics"][0];
+    assert_eq!(diag["code"], "E4001", "{report}");
+    assert_eq!(diag["spans"][0]["line"], 4, "{report}");
+    assert_eq!(diag["spans"][0]["col_start"], 30, "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_use_without_a_module_file_is_e4002() {
     let dir = scratch("missing");
     let source = dir.join("main.avo");

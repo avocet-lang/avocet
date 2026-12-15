@@ -30,6 +30,10 @@ pub(crate) fn parse_float_literal(raw: &str) -> f64 {
     cleaned.parse::<f64>().unwrap_or(0.0)
 }
 
+pub(crate) fn parse_f32_literal(raw: &str) -> f32 {
+    raw.replace('_', "").parse().unwrap_or(0.0)
+}
+
 // ---------------------------------------------------------------------------------------------
 // PTX
 // ---------------------------------------------------------------------------------------------
@@ -223,11 +227,10 @@ fn emit_ptx_kernel(out: &mut String, k: &GpuKernel) -> Result<(), String> {
             MlirOp::ConstFloat { result, raw, ty } => {
                 let t = scalar_of(ty)?;
                 let r = regs.bind(result, RegClass::of(t));
-                let v = parse_float_literal(raw);
                 let lit = if t == GpuScalar::F32 {
-                    format!("0f{:08X}", (v as f32).to_bits())
+                    format!("0f{:08X}", parse_f32_literal(raw).to_bits())
                 } else {
-                    format!("0d{:016X}", v.to_bits())
+                    format!("0d{:016X}", parse_float_literal(raw).to_bits())
                 };
                 let _ = writeln!(body, "\tmov.{} \t{r}, {lit};", ptx_ty(t));
             }
@@ -500,12 +503,11 @@ fn emit_nvvm_kernel(out: &mut String, k: &GpuKernel) -> Result<(), String> {
             }
             MlirOp::ConstFloat { result, raw, ty } => {
                 let t = scalar_of(ty)?;
-                let v = parse_float_literal(raw);
                 // LLVM IR spells float constants as the hex bits of the (rounded) double.
                 let bits = if t == GpuScalar::F32 {
-                    f64::from(v as f32).to_bits()
+                    f64::from(parse_f32_literal(raw)).to_bits()
                 } else {
-                    v.to_bits()
+                    parse_float_literal(raw).to_bits()
                 };
                 consts.insert(result.0.clone(), format!("0x{bits:016X}"));
             }

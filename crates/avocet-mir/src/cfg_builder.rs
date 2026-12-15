@@ -1002,6 +1002,7 @@ impl<'a> CfgFnBuilder<'a> {
         }
         match &expr.kind {
             MirExprKind::IntLit(v) => MirOperand::ConstInt(v.clone()),
+            MirExprKind::FloatLit(v) if expr.ty == Ty::F32 => MirOperand::ConstFloat32(v.clone()),
             MirExprKind::FloatLit(v) => MirOperand::ConstFloat(v.clone()),
             MirExprKind::StringLit(v) => MirOperand::ConstStr(v.clone()),
             MirExprKind::BoolLit(b) => MirOperand::ConstBool(*b),
@@ -1096,10 +1097,16 @@ impl<'a> CfgFnBuilder<'a> {
                         if fields.iter().any(|f| f.name == field.name) {
                             continue;
                         }
-                        let constant = match field.default.as_ref().map(|d| &d.kind) {
-                            Some(HirExprKind::IntLit(raw)) => MirOperand::ConstInt(raw.clone()),
-                            Some(HirExprKind::FloatLit(raw)) => MirOperand::ConstFloat(raw.clone()),
-                            Some(HirExprKind::BoolLit(b)) => MirOperand::ConstBool(*b),
+                        let Some(default) = &field.default else {
+                            continue;
+                        };
+                        let constant = match &default.kind {
+                            HirExprKind::IntLit(raw) => MirOperand::ConstInt(raw.clone()),
+                            HirExprKind::FloatLit(raw) if default.ty == Ty::F32 => {
+                                MirOperand::ConstFloat32(raw.clone())
+                            }
+                            HirExprKind::FloatLit(raw) => MirOperand::ConstFloat(raw.clone()),
+                            HirExprKind::BoolLit(b) => MirOperand::ConstBool(*b),
                             _ => continue,
                         };
                         lowered_fields.push((field.name.clone(), constant));

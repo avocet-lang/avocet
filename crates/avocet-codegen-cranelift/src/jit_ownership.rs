@@ -338,236 +338,6 @@ pub(super) fn numeric_cast(callee: &str) -> Option<Ty> {
     }
 }
 
-/// Wraps every float literal that `cfg` uses as an `f32` in an `f32(...)` conversion, so the
-/// native path sees typed operands. The tree translator also rounds an `f32` literal from its
-/// `f64` value, so the result is the same. `params` maps a function name to its parameter types.
-pub(super) fn type_f32_literals(
-    cfg: &mut avocet_mir::MirCfgBody,
-    structs: &[HirStruct],
-    params: &HashMap<String, Vec<Ty>>,
-) {
-    let f32_ty = Ty::F32;
-    let uses_f32 = |ty: &Ty| ty.to_string().contains("f32");
-    if !cfg
-        .locals
-        .iter()
-        .map(|l| &l.ty)
-        .chain(cfg.temps.iter().map(|t| &t.ty))
-        .any(uses_f32)
-        && !uses_f32(&cfg.return_type)
-    {
-        return;
-    }
-    let struct_field = |name: &str, field: &str| {
-        structs
-            .iter()
-            .find(|s| s.name == name)
-            .and_then(|s| s.fields.iter().find(|f| f.name == field))
-            .map(|f| f.ty.clone())
-    };
-    let mut temps = std::mem::take(&mut cfg.temps);
-    let locals: HashMap<usize, Ty> = cfg.locals.iter().map(|l| (l.id.0, l.ty.clone())).collect();
-    let return_type = cfg.return_type.clone();
-    // Locals by name, for receivers CFG MIR names in a callee (`xs.push`); a shadowed name
-    // whose bindings differ in type is left untyped.
-    let mut locals_named: HashMap<String, Option<Ty>> = HashMap::new();
-    for l in &cfg.locals {
-        locals_named
-            .entry(l.name.clone())
-            .and_modify(|t| {
-                if t.as_ref() != Some(&l.ty) {
-                    *t = None;
-                }
-            })
-            .or_insert_with(|| Some(l.ty.clone()));
-    }
-    fn cfg_locals_named(named: &HashMap<String, Option<Ty>>, name: &str) -> Option<Ty> {
-        named.get(name).cloned().flatten()
-    }
-    fn place_ty(
-        place: &MirPlace,
-        locals: &HashMap<usize, Ty>,
-        temps: &[avocet_mir::MirTempInfo],
-        return_type: &Ty,
-        struct_field: &dyn Fn(&str, &str) -> Option<Ty>,
-    ) -> Option<Ty> {
-        match place {
-            MirPlace::Local { id, .. } => locals.get(&id.0).cloned(),
-            MirPlace::Temp(id) => temps.get(id.0).map(|t| t.ty.clone()),
-            MirPlace::ReturnSlot => Some(return_type.clone()),
-            MirPlace::Field { base, field } => {
-                match place_ty(base, locals, temps, return_type, struct_field)? {
-                    Ty::Named { name, .. } => struct_field(&name, field),
-                    Ty::Tuple(tys) => field
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|i| tys.get(i).cloned()),
-                    _ => None,
-                }
-            }
-            MirPlace::Index { base, .. } => {
-                match place_ty(base, locals, temps, return_type, struct_field)? {
-                    Ty::List(elem) => Some(*elem),
-                    _ => None,
-                }
-            }
-        }
-    }
-    for bb in &mut cfg.blocks {
-        let mut out = Vec::with_capacity(bb.insts.len());
-        for mut inst in std::mem::take(&mut bb.insts) {
-            // `(operand, expected type)` pairs of this instruction.
-            let mut wrap: Vec<(&mut MirOperand, Ty)> = Vec::new();
-            let ty_of = |place: &MirPlace, temps: &[avocet_mir::MirTempInfo]| {
-                place_ty(place, &locals, temps, &return_type, &struct_field)
-            };
-            let operand_ty = |op: &MirOperand, temps: &[avocet_mir::MirTempInfo]| match op {
-                MirOperand::Place(p) => ty_of(p, temps),
-                _ => None,
-            };
-            let span;
-            match &mut inst {
-                MirInst::Assign {
-                    place,
-                    rvalue,
-                    span: s,
-                } => {
-                    span = *s;
-                    let dest = ty_of(place, &temps);
-                    match rvalue {
-                        MirRvalue::Use(op) | MirRvalue::Unary { operand: op, .. } => {
-                            if let Some(d) = dest {
-                                wrap.push((op, d));
-                            }
-                        }
-                        MirRvalue::Binary { left, right, .. } => {
-                            // `a ?? 1.0` reads the fallback as the optional's payload.
-                            let payload = |t: Option<Ty>| match t {
-                                Some(Ty::Optional(inner)) => Some(*inner),
-                                other => other,
-                            };
-                            let lt = payload(operand_ty(left, &temps));
-                            let rt = payload(operand_ty(right, &temps));
-                            if let Some(t) = rt.or(dest.clone()) {
-                                wrap.push((left, t));
-                            }
-                            if let Some(t) = lt.or(dest) {
-                                wrap.push((right, t));
-                            }
-                        }
-                        MirRvalue::Call { callee, args } => {
-                            let expected: Vec<Ty> = match (callee.as_str(), dest) {
-                                ("Some", Some(Ty::Optional(inner))) => vec![*inner],
-                                ("Ok", Some(Ty::Result { ok, .. })) => vec![*ok],
-                                ("Err", Some(Ty::Result { err, .. })) => vec![*err],
-                                (name, _) => params.get(name).cloned().unwrap_or_default(),
-                            };
-                            for (arg, t) in args.iter_mut().zip(expected) {
-                                wrap.push((&mut arg.operand, t));
-                            }
-                        }
-                        MirRvalue::StructInit {
-                            type_name, fields, ..
-                        }
-                        | MirRvalue::StackStructInit {
-                            type_name, fields, ..
-                        }
-                        | MirRvalue::AllocAt {
-                            type_name, fields, ..
-                        } => {
-                            for (name, op) in fields.iter_mut() {
-                                if let Some(t) = struct_field(type_name, name) {
-                                    wrap.push((op, t));
-                                }
-                            }
-                        }
-                        MirRvalue::ListInit(ops) | MirRvalue::StackListInit(ops) => {
-                            if let Some(Ty::List(elem)) = dest {
-                                for op in ops.iter_mut() {
-                                    wrap.push((op, elem.as_ref().clone()));
-                                }
-                            }
-                        }
-                        MirRvalue::TupleInit(ops) => {
-                            if let Some(Ty::Tuple(tys)) = dest {
-                                for (op, t) in ops.iter_mut().zip(tys) {
-                                    wrap.push((op, t));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                MirInst::Eval {
-                    rvalue: MirRvalue::Call { callee, args },
-                    span: s,
-                } => {
-                    span = *s;
-                    // `xs.push(1.0)` pushes an element of the receiver list, which CFG MIR
-                    // names in the callee.
-                    let push_elem = callee.strip_suffix(".push").and_then(|recv| {
-                        cfg_locals_named(&locals_named, recv).and_then(|ty| match ty {
-                            Ty::List(elem) => Some(*elem),
-                            _ => None,
-                        })
-                    });
-                    if let Some(elem) = push_elem {
-                        if let [arg] = args.as_mut_slice() {
-                            wrap.push((&mut arg.operand, elem));
-                        }
-                    } else {
-                        let expected = params.get(callee.as_str()).cloned().unwrap_or_default();
-                        for (arg, t) in args.iter_mut().zip(expected) {
-                            wrap.push((&mut arg.operand, t));
-                        }
-                    }
-                }
-                MirInst::CompoundAssign {
-                    place,
-                    operand,
-                    span: s,
-                    ..
-                } => {
-                    span = *s;
-                    if let Some(t) = ty_of(place, &temps) {
-                        wrap.push((operand, t));
-                    }
-                }
-                _ => {
-                    out.push(inst);
-                    continue;
-                }
-            }
-            for (op, expected) in wrap {
-                if expected != f32_ty || !matches!(op, MirOperand::ConstFloat(_)) {
-                    continue;
-                }
-                let id = avocet_mir::TempId(temps.len());
-                temps.push(avocet_mir::MirTempInfo {
-                    id,
-                    ty: Ty::F32,
-                    stack_promoted: false,
-                });
-                let literal = std::mem::replace(op, MirOperand::Place(MirPlace::Temp(id)));
-                out.push(MirInst::Assign {
-                    place: MirPlace::Temp(id),
-                    rvalue: MirRvalue::Call {
-                        callee: "f32".to_string(),
-                        args: vec![avocet_mir::MirCfgArg {
-                            operand: literal,
-                            pass_by_mut: false,
-                        }],
-                    },
-                    span,
-                });
-            }
-            out.push(inst);
-        }
-        bb.insts = out;
-    }
-    cfg.temps = temps;
-}
-
 /// Calls `f` on every operand of an instruction or terminator of `cfg` (not on the index
 /// operands inside places).
 pub(super) fn for_each_operand_mut(
@@ -696,7 +466,9 @@ pub(super) fn par_kernel_fn(f: &MirFn) -> bool {
             previous.is_some() || args.iter().all(|arg| match &arg.operand {
                 MirOperand::Place(MirPlace::Temp(t)) => Some(*t) == lambda,
                 MirOperand::Place(place) => is_param(place),
-                MirOperand::ConstInt(_) | MirOperand::ConstFloat(_) => true,
+                MirOperand::ConstInt(_)
+                | MirOperand::ConstFloat(_)
+                | MirOperand::ConstFloat32(_) => true,
                 _ => false,
             })
         }
@@ -995,6 +767,7 @@ fn cfg_body_supported(
             MirOperand::Place(place) => place_supported(place),
             MirOperand::ConstInt(_)
             | MirOperand::ConstFloat(_)
+            | MirOperand::ConstFloat32(_)
             | MirOperand::ConstBool(_)
             | MirOperand::ConstStr(_)
             | MirOperand::ConstNone
@@ -1065,6 +838,7 @@ fn cfg_body_supported(
         MirOperand::Place(place) => binding_ty(place),
         MirOperand::ConstInt(_) => Some(Ty::I64),
         MirOperand::ConstFloat(_) => Some(Ty::F64),
+        MirOperand::ConstFloat32(_) => Some(Ty::F32),
         MirOperand::ConstBool(_) => Some(Ty::Bool),
         MirOperand::ConstStr(_) => Some(Ty::Str),
         MirOperand::ConstUnit => Some(Ty::Unit),
