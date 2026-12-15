@@ -930,11 +930,9 @@ impl<'a> FnLowerer<'a> {
                     _ => return None,
                 }
             } else if let avocet_ffi::CType::Named(_) = ct {
-                // A `c_layout` struct by value (Week 96), on a host with a C ABI that
-                // `avocet-abi` describes (native Release builds target the host).
-                if avocet_ffi::avocet_abi::Target::host().is_none()
-                    || !matches!(&ty, Some(Ty::Named { name, .. }) if name.starts_with("c:"))
-                {
+                // A `c_layout` struct by value (Week 96), passed as `avocet-abi` plans it for
+                // the target, as Cranelift does.
+                if !matches!(&ty, Some(Ty::Named { name, .. }) if name.starts_with("c:")) {
                     return None;
                 }
                 "struct"
@@ -976,9 +974,7 @@ impl<'a> FnLowerer<'a> {
             avocet_ffi::CType::Bool
             | avocet_ffi::CType::Char { .. }
             | avocet_ffi::CType::Int { .. } => Some(MlirType::I64),
-            avocet_ffi::CType::Named(_) if avocet_ffi::avocet_abi::Target::host().is_some() => {
-                Some(MlirType::AvocetObj)
-            }
+            avocet_ffi::CType::Named(_) => Some(MlirType::AvocetObj),
             // An `ffi.Ptr<T>` (or `ffi.Ptr<T>?`, null for `none`) result (Week 96).
             ref ct if ct.is_pointer() => Some(MlirType::AvocetObj),
             _ => return None,
