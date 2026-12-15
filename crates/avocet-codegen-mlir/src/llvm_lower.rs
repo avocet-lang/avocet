@@ -121,7 +121,7 @@ fn llvm_align_for_ty(ty: &MlirType) -> usize {
     }
 }
 
-fn llvm_size_for_ty(ty: &MlirType) -> usize {
+pub(crate) fn llvm_size_for_ty(ty: &MlirType) -> usize {
     match ty {
         MlirType::I1 | MlirType::I8 => 1,
         MlirType::I16 => 2,
@@ -916,6 +916,62 @@ pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<&str> 
     })
 }
 
+/// The LLVM type of a C scalar with its extension attribute (`signext`, `zeroext` or none),
+/// as Cranelift's `clif_c_type` classifies it; `None` for `void` and by-value structs.
+fn c_llvm_ty(ct: &avocet_ffi::CType) -> Option<(&'static str, &'static str)> {
+    use avocet_ffi::CType;
+    Some(match ct {
+        CType::Bool
+        | CType::Char {
+            signed: Some(false),
+        } => ("i8", "zeroext"),
+        CType::Char { .. } => ("i8", "signext"),
+        CType::Int { bits: 8, signed } => ("i8", if *signed { "signext" } else { "zeroext" }),
+        CType::Int { bits: 16, signed } => ("i16", if *signed { "signext" } else { "zeroext" }),
+        CType::Int { bits: 32, .. } => ("i32", ""),
+        CType::Int { .. } => ("i64", ""),
+        CType::Float => ("float", ""),
+        CType::Double => ("double", ""),
+        CType::Ptr { .. } | CType::Fn(_) => ("ptr", ""),
+        CType::Unknown(k) if k == "fn_ptr" => ("ptr", ""),
+        _ => return None,
+    })
+}
+
+/// ` signext` after a parameter type, or nothing.
+fn c_ext_suffix(ext: &str) -> String {
+    if ext.is_empty() {
+        String::new()
+    } else {
+        format!(" {ext}")
+    }
+}
+
+fn c_signed(ct: &avocet_ffi::CType) -> bool {
+    matches!(
+        ct,
+        avocet_ffi::CType::Int { signed: true, .. }
+            | avocet_ffi::CType::Char {
+                signed: None | Some(true)
+            }
+    )
+}
+
+/// The adapter of a closure of the function `target` (Week 95), defined by
+/// `native_release::native_release_ir`.
+pub(crate) fn closure_adapter_symbol(target: &str) -> String {
+    format_llvm_sym(&format!("avocet.closure.{target}"))
+}
+
+/// The LLVM type of a Cranelift word of a value of MLIR type `ty`.
+fn clif_word_ty(ty: &MlirType) -> &'static str {
+    match ty {
+        MlirType::F64 => "double",
+        MlirType::F32 => "float",
+        _ => "i64",
+    }
+}
+
 pub(crate) fn native_user_symbol(name: &str) -> String {
     format_llvm_sym(&format!("avocet_native_{name}"))
 }
@@ -1467,8 +1523,18 @@ impl LlvmIrEmitter {
                     let tmp = self.fresh("drop");
                     if let Some(symbol) = match ty {
                         MlirType::AvocetStr => Some("avocet_str_drop"),
+                        // A list of scalars at any stride frees its buffer (Week 95).
                         MlirType::MemRefDyn(elem) | MlirType::TensorDyn(elem)
-                            if **elem == MlirType::I64 =>
+                            if matches!(
+                                **elem,
+                                MlirType::I1
+                                    | MlirType::I8
+                                    | MlirType::I16
+                                    | MlirType::I32
+                                    | MlirType::I64
+                                    | MlirType::F32
+                                    | MlirType::F64
+                            ) =>
                         {
                             Some("avocet_list_drop")
                         }
@@ -2224,16 +2290,24 @@ impl LlvmIrEmitter {
                             self.emit_string(out, res, value);
                         }
                     }
-                    // A stack-promoted `[i64]` literal: a list object in the frame with a static
-                    // header (no drop releases it) and its elements inline, as Cranelift builds it.
+                    // A stack-promoted list literal: a list object in the frame with a static
+                    // header (no drop releases it) and its elements inline at their `stride`, as
+                    // Cranelift builds it.
                     "avocet.stack_list" if self.executable => {
                         if let Some((res, _)) = result {
                             let n = operands.len() as i64;
+                            let stride = attrs
+                                .iter()
+                                .find_map(|(key, value)| match value {
+                                    MlirAttr::Int(v) if key == "stride" => Some(*v),
+                                    _ => None,
+                                })
+                                .unwrap_or(8);
                             let stack = self.fresh("stack_list");
                             let _ = writeln!(
                                 self.entry_allocas,
                                 "  {stack} = alloca [{} x i8], align 8",
-                                48 + 8 * n
+                                48 + stride * n
                             );
                             let header = avocet_rt::ObjHeader::new_static_const().load_raw();
                             let list = format_llvm_val(res);
@@ -2246,7 +2320,7 @@ impl LlvmIrEmitter {
                                 (0, n.to_string()),
                                 (8, n.to_string()),
                                 (24, "0".to_string()),
-                                (32, "8".to_string()),
+                                (32, stride.to_string()),
                             ] {
                                 let slot = self.fresh("stack_field");
                                 let _ = writeln!(
@@ -2264,9 +2338,10 @@ impl LlvmIrEmitter {
                                 let slot = self.fresh("stack_elem");
                                 let _ = writeln!(
                                     out,
-                                    "  {slot} = getelementptr i8, ptr {data}, i64 {}\n  store {} {v}, ptr {slot}, align 8",
-                                    8 * i,
-                                    mlir_ty_to_llvm_ir(ty)
+                                    "  {slot} = getelementptr i8, ptr {data}, i64 {}\n  store {} {v}, ptr {slot}, align {}",
+                                    stride * i as i64,
+                                    mlir_ty_to_llvm_ir(ty),
+                                    stride.min(8)
                                 );
                             }
                         }
@@ -2286,15 +2361,33 @@ impl LlvmIrEmitter {
                         let (res, _) = result.as_ref().expect("verified list allocation");
                         self.emit_list_init(out, res, operands, attrs, remap);
                     }
-                    "avocet.list_push" => {
-                        if let [(list, _), (value, MlirType::I64)] = operands.as_slice() {
+                    "avocet.list_push" => match operands.as_slice() {
+                        [(list, list_ty), (value, MlirType::I64)]
+                            if !self.executable
+                                || matches!(list_ty, MlirType::TensorDyn(e) | MlirType::MemRefDyn(e)
+                                    if **e == MlirType::I64) =>
+                        {
                             self.decls
                                 .insert("declare void @avocet_list_push(ptr, i64)".into());
                             let list = self.resolve_val(list, remap);
                             let value = self.resolve_val(value, remap);
                             self.emit_list_push_inline(out, &list, &value, cur_label);
                         }
-                    }
+                        // A narrow or boxed element: the runtime stores the low `stride`
+                        // bytes of the value's word (Week 95).
+                        [(list, _), (value, ty)] if self.executable => {
+                            self.decls
+                                .insert("declare void @avocet_list_push(ptr, i64)".into());
+                            let list = self.resolve_val(list, remap);
+                            let value = self.resolve_val(value, remap);
+                            let word = self.emit_bits_word(out, &value, ty);
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_list_push(ptr {list}, i64 {word})"
+                            );
+                        }
+                        _ => {}
+                    },
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {
                         if let (Some((res, _)), [(operand, _)]) = (result, operands.as_slice()) {
                             self.decls.insert("declare i64 @avocet_str_len(ptr)".into());
@@ -2302,6 +2395,30 @@ impl LlvmIrEmitter {
                             let _ = writeln!(
                                 out,
                                 "  {} = call i64 @avocet_str_len(ptr {value})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    // A narrowing integer conversion (a literal stored in an `i32` element):
+                    // the low bits, as Cranelift's `ireduce` keeps them (Week 95).
+                    "avocet.cast" if self.executable => {
+                        if let (Some((res, to)), [(value, from)]) = (result, operands.as_slice()) {
+                            let v = self.resolve_val(value, remap);
+                            let (from_ir, to_ir) =
+                                (mlir_ty_to_llvm_ir(from), mlir_ty_to_llvm_ir(to));
+                            let widen = llvm_size_for_ty(to) > llvm_size_for_ty(from);
+                            let op = if from_ir == to_ir {
+                                "bitcast"
+                            } else if !widen {
+                                "trunc"
+                            } else if bool_attr(attrs, "signed") {
+                                "sext"
+                            } else {
+                                "zext"
+                            };
+                            let _ = writeln!(
+                                out,
+                                "  {} = {op} {from_ir} {v} to {to_ir}",
                                 format_llvm_val(res)
                             );
                         }
@@ -2405,6 +2522,157 @@ impl LlvmIrEmitter {
                             let t = self.resolve_val(tok, remap);
                             let _ =
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
+                        }
+                    }
+                    // A closure (Week 95): `(word, kind)` slots the runtime takes ownership of,
+                    // the adapter of the target as entry, and a release function for each
+                    // capture the runtime does not classify, as Cranelift builds it.
+                    "avocet.closure_new" if self.executable => {
+                        if let Some((res, _)) = result {
+                            let target = string_attr(attrs, "target").unwrap_or_default();
+                            let list = |key: &str| -> Vec<String> {
+                                attrs
+                                    .iter()
+                                    .find_map(|(name, value)| match value {
+                                        MlirAttr::StrArray(items) if name == key => {
+                                            Some(items.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or_default()
+                            };
+                            let (kinds, layouts) = (list("kinds"), list("layouts"));
+                            let slots = self.fresh("closure_slots");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slots} = alloca [{} x i64], align 8",
+                                2 * operands.len().max(1)
+                            );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let value = self.resolve_val(operand, remap);
+                                let word = self.emit_bits_word(out, &value, ty);
+                                let slot = self.fresh("closure_slot");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {word}, ptr {slot}, align 8",
+                                    16 * index
+                                );
+                                let kind_slot = self.fresh("closure_kind");
+                                let _ = writeln!(
+                                    out,
+                                    "  {kind_slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {}, ptr {kind_slot}, align 8",
+                                    16 * index + 8,
+                                    kinds.get(index).map_or("0", String::as_str)
+                                );
+                            }
+                            self.decls
+                                .insert("declare ptr @avocet_closure_new(i64, ptr, i64)".into());
+                            let entry = self.fresh("closure_entry");
+                            let closure = format_llvm_val(res);
+                            let _ = writeln!(
+                                out,
+                                "  {entry} = ptrtoint ptr {} to i64\n  {closure} = call ptr @avocet_closure_new(i64 {entry}, ptr {slots}, i64 {})",
+                                closure_adapter_symbol(target),
+                                operands.len()
+                            );
+                            let released = avocet_rt::ValueKind::Released as i64;
+                            for (index, kind) in kinds.iter().enumerate() {
+                                if *kind != released.to_string() {
+                                    continue;
+                                }
+                                let layout = layouts.get(index).cloned().unwrap_or_default();
+                                let release = self.release_fn(&layout);
+                                self.decls.insert(
+                                    "declare void @avocet_closure_set_release(ptr, i64, ptr)"
+                                        .into(),
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_closure_set_release(ptr {closure}, i64 {index}, ptr {release})"
+                                );
+                            }
+                        }
+                    }
+                    // `ffi.callback(f)` (Week 95). A call after `release()` traps with
+                    // `E3022`; the trap carries no source id here.
+                    "avocet.callback_new" if self.executable => {
+                        if let (Some((res, _)), [(closure, _)]) = (result, operands.as_slice()) {
+                            self.decls
+                                .insert("declare i64 @avocet_callback_new(ptr, i64)".into());
+                            let closure = self.resolve_val(closure, remap);
+                            let trap = avocet_rt::aot::AotTrapKind::CallbackReleased.with_id(0);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call i64 @avocet_callback_new(ptr {closure}, i64 {trap})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.callback_poll" if self.executable => {
+                        if let Some((res, _)) = result {
+                            self.decls
+                                .insert("declare i64 @avocet_callback_poll()".into());
+                            let _ = writeln!(
+                                out,
+                                "  {} = call i64 @avocet_callback_poll()",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.callback_release" if self.executable => {
+                        if let [(handle, _)] = operands.as_slice() {
+                            self.decls
+                                .insert("declare void @avocet_callback_release(i64)".into());
+                            let handle = self.resolve_val(handle, remap);
+                            let _ =
+                                writeln!(out, "  call void @avocet_callback_release(i64 {handle})");
+                        }
+                    }
+                    // `avocet.c_call` pins its list arguments for the call.
+                    "avocet.ffi_pin" | "avocet.ffi_unpin" if self.executable => {}
+                    "avocet.c_call" if self.executable => {
+                        self.emit_c_call(out, result, operands, attrs, remap);
+                    }
+                    // A call through a function value: the closure's entry takes the closure
+                    // and the arguments as words (`f32`/`f64` as floats) and returns a word.
+                    "avocet.invoke" if self.executable => {
+                        if let (Some((res, rty)), Some(((closure, _), args))) =
+                            (result, operands.split_first())
+                        {
+                            let closure = self.resolve_val(closure, remap);
+                            self.decls
+                                .insert("declare i64 @avocet_closure_entry(ptr)".into());
+                            let entry = self.fresh("entry");
+                            let fp = self.fresh("entry_fn");
+                            let word = self.fresh("closure_word");
+                            let _ = writeln!(
+                                out,
+                                "  {entry} = call i64 @avocet_closure_entry(ptr {closure})\n  {fp} = inttoptr i64 {entry} to ptr\n  {word} = ptrtoint ptr {closure} to i64"
+                            );
+                            let exts = attrs
+                                .iter()
+                                .find_map(|(name, value)| match value {
+                                    MlirAttr::StrArray(items) if name == "exts" => {
+                                        Some(items.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            let mut call_args = vec![format!("i64 {word}")];
+                            for (index, (arg, ty)) in args.iter().enumerate() {
+                                let value = self.resolve_val(arg, remap);
+                                let signed = exts.get(index).is_some_and(|e| e == "s");
+                                let w = self.emit_to_word(out, &value, ty, signed);
+                                call_args.push(format!("{} {w}", clif_word_ty(ty)));
+                            }
+                            let ret_word = clif_word_ty(rty);
+                            let raw = self.fresh("invoke");
+                            let _ = writeln!(
+                                out,
+                                "  {raw} = call {ret_word} {fp}({})",
+                                call_args.join(", ")
+                            );
+                            self.emit_from_word(out, &format_llvm_val(res), &raw, rty);
                         }
                     }
                     // An enum box: the tag, then one word per payload (Week 94).
@@ -2677,6 +2945,405 @@ impl LlvmIrEmitter {
         }
     }
 
+    /// A value as the 64 bits Cranelift's `float_to_word` stores in a slot: a float's bits
+    /// (an `f32`'s zero-extended), any other value as [`Self::emit_to_word`] gives it.
+    fn emit_bits_word(&mut self, out: &mut String, value: &str, ty: &MlirType) -> String {
+        let w = self.fresh("bits");
+        match ty {
+            MlirType::F64 => {
+                let _ = writeln!(out, "  {w} = bitcast double {value} to i64");
+                w
+            }
+            MlirType::F32 => {
+                let narrow = self.fresh("bits32");
+                let _ = writeln!(
+                    out,
+                    "  {narrow} = bitcast float {value} to i32\n  {w} = zext i32 {narrow} to i64"
+                );
+                w
+            }
+            _ => self.emit_to_word(out, value, ty, true),
+        }
+    }
+
+    /// A C call (Week 95), as Cranelift's `emit_native_c_call` makes it: scalars converted to
+    /// their C types, a list as its pinned element buffer, a function value as the synchronous
+    /// trampoline with the closure as user data, an `ffi.Callback` as the retained trampoline
+    /// with its handle, and `none` as null pointers.
+    fn emit_c_call(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        use avocet_ffi::CType;
+        let Some(sig) = string_attr(attrs, "sig")
+            .and_then(|s| serde_json::from_str::<avocet_ffi::CFnSig>(s).ok())
+        else {
+            return;
+        };
+        let kinds = attrs
+            .iter()
+            .find_map(|(name, value)| match value {
+                MlirAttr::StrArray(items) if name == "kinds" => Some(items.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let context = |ct: &CType| match ct {
+            CType::Fn(cb) => cb.user_data.zip(cb.context).map(|(_, c)| c as usize),
+            _ => None,
+        };
+        let contexts: Vec<usize> = sig.params.iter().filter_map(|p| context(&p.ty)).collect();
+        let visible = (0..sig.params.len()).filter(|k| !contexts.contains(k));
+        let mut args: Vec<String> = vec!["ptr null".into(); sig.params.len()];
+        let mut pinned = Vec::new();
+        let mut values = operands.iter();
+        for (k, kind) in visible.zip(&kinds) {
+            let ct = &sig.params[k].ty;
+            if kind == "none" {
+                continue;
+            }
+            let Some((value, ty)) = values.next() else {
+                return;
+            };
+            let v = self.resolve_val(value, remap);
+            match (kind.as_str(), ct) {
+                ("fn" | "callback", CType::Fn(cb)) => {
+                    let retained = kind == "callback";
+                    let trampoline = self.callback_trampoline(cb, retained);
+                    args[k] = format!("ptr {trampoline}");
+                    let data = if retained {
+                        let data = self.fresh("cb_handle");
+                        let _ = writeln!(out, "  {data} = inttoptr i64 {v} to ptr");
+                        data
+                    } else {
+                        v
+                    };
+                    if let Some(c) = context(ct) {
+                        args[c] = format!("ptr {data}");
+                    }
+                }
+                ("list", _) => {
+                    // RFC-0004 rule 1: the buffer stays put until the call returns.
+                    self.decls
+                        .insert("declare void @avocet_pin_enter(ptr)".into());
+                    let field = self.fresh("c_list_data_ptr");
+                    let data = self.fresh("c_list_data");
+                    let missing = self.fresh("c_list_empty");
+                    let buffer = self.fresh("c_list_buffer");
+                    let _ = writeln!(
+                        out,
+                        "  call void @avocet_pin_enter(ptr {v})\n  {field} = getelementptr i8, ptr {v}, i64 16\n  {data} = load ptr, ptr {field}, align 8\n  {missing} = icmp eq ptr {data}, null\n  {buffer} = select i1 {missing}, ptr {v}, ptr {data}"
+                    );
+                    args[k] = format!("ptr {buffer}");
+                    pinned.push(v);
+                }
+                ("scalar", _) => {
+                    let Some((target, ext)) = c_llvm_ty(ct) else {
+                        return;
+                    };
+                    let from = mlir_ty_to_llvm_ir(ty);
+                    let converted = self.emit_c_scalar(out, &v, &from, target, ext == "signext");
+                    args[k] = format!("{target}{} {converted}", c_ext_suffix(ext));
+                }
+                _ => return,
+            }
+        }
+        let params: Vec<String> = sig
+            .params
+            .iter()
+            .map(|p| match c_llvm_ty(&p.ty) {
+                Some((ty, ext)) => format!("{ty}{}", c_ext_suffix(ext)),
+                None => "ptr".into(),
+            })
+            .collect();
+        let (ret_ty, ret_ext) = c_llvm_ty(&sig.ret).unwrap_or(("void", ""));
+        let ret_attr = if ret_ext.is_empty() {
+            String::new()
+        } else {
+            format!("{ret_ext} ")
+        };
+        self.decls.insert(format!(
+            "declare {ret_attr}{ret_ty} @{}({})",
+            sig.name,
+            params.join(", ")
+        ));
+        let call = format!("call {ret_attr}{ret_ty} @{}({})", sig.name, args.join(", "));
+        let raw = self.fresh("c_ret");
+        if ret_ty == "void" {
+            let _ = writeln!(out, "  {call}");
+        } else {
+            let _ = writeln!(out, "  {raw} = {call}");
+        }
+        if !pinned.is_empty() {
+            self.decls
+                .insert("declare zeroext i1 @avocet_pin_exit(ptr)".into());
+        }
+        for list in pinned.iter().rev() {
+            let _ = writeln!(out, "  call zeroext i1 @avocet_pin_exit(ptr {list})");
+        }
+        if let Some((res, rty)) = result {
+            let res = format_llvm_val(res);
+            let to = mlir_ty_to_llvm_ir(rty);
+            if ret_ty == "void" {
+                let _ = writeln!(out, "  {res} = add i64 0, 0");
+                return;
+            }
+            let signed = match &sig.ret {
+                CType::Int { signed, .. } => *signed,
+                CType::Char { signed } => signed.unwrap_or(true),
+                _ => false,
+            };
+            let converted = self.emit_c_scalar(out, &raw, ret_ty, &to, signed);
+            let _ = writeln!(
+                out,
+                "  {res} = select i1 true, {to} {converted}, {to} {converted}"
+            );
+        }
+    }
+
+    /// Converts the scalar `value` of LLVM type `from` to `to`: integers truncated or
+    /// extended by `signed`, floats rounded or widened.
+    fn emit_c_scalar(
+        &mut self,
+        out: &mut String,
+        value: &str,
+        from: &str,
+        to: &str,
+        signed: bool,
+    ) -> String {
+        let bits = |ty: &str| ty.strip_prefix('i').and_then(|b| b.parse::<u32>().ok());
+        let op = match (from, to, bits(from), bits(to)) {
+            _ if from == to => return value.to_string(),
+            ("double", "float", ..) => "fptrunc",
+            ("float", "double", ..) => "fpext",
+            (.., Some(f), Some(t)) if f > t => "trunc",
+            (.., Some(_), Some(_)) if signed => "sext",
+            (.., Some(_), Some(_)) => "zext",
+            _ => return value.to_string(),
+        };
+        let converted = self.fresh("c_conv");
+        let _ = writeln!(out, "  {converted} = {op} {from} {value} to {to}");
+        converted
+    }
+
+    /// The C function with the signature of `callback` that C calls (Week 95), as Cranelift's
+    /// `compile_trampoline`: it stores its arguments as words and runs the closure through
+    /// `avocet_callback_sync` (the user data is the closure) or, when `retained`,
+    /// `avocet_callback_dispatch` (the user data is an `ffi.Callback` handle).
+    fn callback_trampoline(&mut self, callback: &avocet_ffi::CFnPtr, retained: bool) -> String {
+        let shape = serde_json::to_string(callback).unwrap_or_default();
+        let key = format!("callback:{retained}:{shape}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let symbol = format!("@avocet.callback.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        let replay = self.callback_replay(callback);
+        let user_data = callback.user_data.unwrap_or(0) as usize;
+        let count = callback.params.len().saturating_sub(1);
+        let mut params = Vec::new();
+        let mut body = format!(
+            "  %args = alloca [{} x i64], align 8\n  %ret = alloca i64, align 8\n  store i64 0, ptr %ret, align 8\n",
+            count.max(1)
+        );
+        let mut word = 0;
+        for (i, ct) in callback.params.iter().enumerate() {
+            let (ty, ext) = c_llvm_ty(ct).unwrap_or(("ptr", ""));
+            params.push(format!("{ty}{} %p{i}", c_ext_suffix(ext)));
+            if i == user_data {
+                continue;
+            }
+            let _ = writeln!(
+                body,
+                "  %slot{word} = getelementptr i8, ptr %args, i64 {}",
+                word * 8
+            );
+            match ty {
+                "float" | "double" | "i64" => {
+                    let _ = writeln!(body, "  store {ty} %p{i}, ptr %slot{word}, align 8");
+                }
+                "ptr" => {
+                    let _ = writeln!(
+                        body,
+                        "  %w{word} = ptrtoint ptr %p{i} to i64\n  store i64 %w{word}, ptr %slot{word}, align 8"
+                    );
+                }
+                narrow => {
+                    let ext = if c_signed(ct) { "sext" } else { "zext" };
+                    let _ = writeln!(
+                        body,
+                        "  %w{word} = {ext} {narrow} %p{i} to i64\n  store i64 %w{word}, ptr %slot{word}, align 8"
+                    );
+                }
+            }
+            word += 1;
+        }
+        let ret = c_llvm_ty(&callback.ret);
+        if retained {
+            self.decls.insert(
+                "declare void @avocet_callback_dispatch(i64, ptr, ptr, i64, ptr, i64)".into(),
+            );
+            let _ = writeln!(
+                body,
+                "  %handle = ptrtoint ptr %p{user_data} to i64\n  call void @avocet_callback_dispatch(i64 %handle, ptr {replay}, ptr %args, i64 {count}, ptr %ret, i64 {})",
+                i64::from(ret.is_some())
+            );
+        } else {
+            self.decls
+                .insert("declare void @avocet_callback_sync(ptr, ptr, ptr, ptr)".into());
+            let _ = writeln!(
+                body,
+                "  call void @avocet_callback_sync(ptr %p{user_data}, ptr {replay}, ptr %args, ptr %ret)"
+            );
+        }
+        let ret_decl = match ret {
+            None => {
+                body.push_str("  ret void\n");
+                "void".to_string()
+            }
+            Some((ty @ ("float" | "double" | "ptr" | "i64"), ext)) => {
+                let _ = writeln!(body, "  %r = load {ty}, ptr %ret, align 8\n  ret {ty} %r");
+                format!(
+                    "{}{ty}",
+                    if ext.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{ext} ")
+                    }
+                )
+            }
+            Some((narrow, ext)) => {
+                let _ = writeln!(
+                    body,
+                    "  %w = load i64, ptr %ret, align 8\n  %r = trunc i64 %w to {narrow}\n  ret {narrow} %r"
+                );
+                format!(
+                    "{}{narrow}",
+                    if ext.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{ext} ")
+                    }
+                )
+            }
+        };
+        self.globals.push(format!(
+            "define internal {ret_decl} {symbol}({}) {{\nentry:\n{body}}}",
+            params.join(", ")
+        ));
+        symbol
+    }
+
+    /// `replay(closure, args, ret)` of `callback` (Week 95): calls the closure with the
+    /// argument words at `args` and stores its result word at `ret`.
+    fn callback_replay(&mut self, callback: &avocet_ffi::CFnPtr) -> String {
+        let shape = serde_json::to_string(callback).unwrap_or_default();
+        let key = format!("replay:{shape}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let symbol = format!("@avocet.replay.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        self.decls
+            .insert("declare i64 @avocet_closure_entry(ptr)".into());
+        let user_data = callback.user_data.unwrap_or(0) as usize;
+        let word_ty = |ct: &avocet_ffi::CType| match ct {
+            avocet_ffi::CType::Float => "float",
+            avocet_ffi::CType::Double => "double",
+            _ => "i64",
+        };
+        let mut body = String::from(
+            "  %entry_word = call i64 @avocet_closure_entry(ptr %closure)\n  %fp = inttoptr i64 %entry_word to ptr\n  %c = ptrtoint ptr %closure to i64\n",
+        );
+        let mut call_args = vec!["i64 %c".to_string()];
+        let words = callback
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != user_data);
+        for (word, (_, ct)) in words.enumerate() {
+            let ty = word_ty(ct);
+            let _ = writeln!(
+                body,
+                "  %slot{word} = getelementptr i8, ptr %args, i64 {}\n  %a{word} = load {ty}, ptr %slot{word}, align 8",
+                word * 8
+            );
+            call_args.push(format!("{ty} %a{word}"));
+        }
+        let ret = word_ty(&callback.ret);
+        let _ = writeln!(
+            body,
+            "  %r = call {ret} %fp({})\n  store {ret} %r, ptr %ret, align 8\n  ret void",
+            call_args.join(", ")
+        );
+        self.globals.push(format!(
+            "define internal void {symbol}(ptr %closure, ptr %args, ptr %ret) {{\nentry:\n{body}}}"
+        ));
+        symbol
+    }
+
+    /// A value as a Cranelift word argument: pointers and integers as `i64` (narrow ones
+    /// extended by `signed`), `f32` and `f64` as they are.
+    fn emit_to_word(
+        &mut self,
+        out: &mut String,
+        value: &str,
+        ty: &MlirType,
+        signed: bool,
+    ) -> String {
+        let ir = mlir_ty_to_llvm_ir(ty);
+        let w = self.fresh("word");
+        match ir.as_ref() {
+            "i64" => return value.to_string(),
+            "ptr" => {
+                let _ = writeln!(out, "  {w} = ptrtoint ptr {value} to i64");
+            }
+            "double" => return value.to_string(),
+            "float" => return value.to_string(),
+            "i1" => {
+                let _ = writeln!(out, "  {w} = zext i1 {value} to i64");
+            }
+            narrow => {
+                let ext = if signed { "sext" } else { "zext" };
+                let _ = writeln!(out, "  {w} = {ext} {narrow} {value} to i64");
+            }
+        }
+        w
+    }
+
+    /// The inverse of [`Self::emit_to_word`] into `result`.
+    fn emit_from_word(&mut self, out: &mut String, result: &str, word: &str, ty: &MlirType) {
+        let ir = mlir_ty_to_llvm_ir(ty);
+        let _ = match ir.as_ref() {
+            "i64" | "double" | "float" => {
+                writeln!(out, "  {result} = select i1 true, {ir} {word}, {ir} {word}")
+            }
+            "ptr" => writeln!(out, "  {result} = inttoptr i64 {word} to ptr"),
+            "i1" => writeln!(out, "  {result} = icmp ne i64 {word}, 0"),
+            narrow => writeln!(out, "  {result} = trunc i64 {word} to {narrow}"),
+        };
+    }
+
+    /// A function releasing one reference to a value of release layout `layout`, for a
+    /// closure capture the runtime does not classify (Week 95).
+    fn release_fn(&mut self, layout: &str) -> String {
+        let key = format!("release:{layout}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let symbol = format!("@avocet.release.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        let mut body = String::new();
+        self.emit_drop_value(&mut body, "%p", layout);
+        self.globals.push(format!(
+            "define internal void {symbol}(ptr %p) {{\nentry:\n{body}  ret void\n}}"
+        ));
+        symbol
+    }
+
     /// Releases one reference to `value`, of release layout `layout`
     /// (`lower::release_layout`), as Cranelift's native path does: a box goes to the deferred
     /// free list with the scanner of its children, so deep structures release in O(1) stack.
@@ -2702,6 +3369,16 @@ impl LlvmIrEmitter {
     ) {
         let direct = match rel {
             Release::Word => return,
+            Release::Closure | Release::ClosureList => {
+                let symbol = if matches!(rel, Release::Closure) {
+                    "avocet_closure_drop"
+                } else {
+                    "avocet_list_drop_closures"
+                };
+                self.decls.insert(format!("declare void @{symbol}(ptr)"));
+                let _ = writeln!(out, "  call void @{symbol}(ptr {value})");
+                return;
+            }
             Release::Str => Some("avocet_str_drop"),
             Release::List => Some("avocet_list_drop"),
             Release::StrList => Some("avocet_list_drop_str"),
@@ -3601,6 +4278,8 @@ enum Release {
     Str,
     List,
     StrList,
+    Closure,
+    ClosureList,
     Boxes(Box<Release>),
     Def(usize, Box<BoxDef>),
     Ref(usize),
@@ -3678,6 +4357,8 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b's' => Release::Str,
                 b'l' => Release::List,
                 b'L' => Release::StrList,
+                b'c' => Release::Closure,
+                b'C' => Release::ClosureList,
                 b'^' => Release::Ref(usize::try_from(self.num()?).ok()?),
                 b'B' => {
                     self.eat(b'(')?;

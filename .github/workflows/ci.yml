@@ -87,7 +87,7 @@ jobs:
           brew install llvm@19
           echo "AVOCET_LLVM_CLANG=$(brew --prefix llvm@19)/bin/clang" >> "$GITHUB_ENV"
 
-      - name: Require C libraries and LLVM Release builds (Weeks 90-94)
+      - name: Require C libraries and LLVM Release builds (Weeks 90-95)
         env:
           AVOCET_TEST_REQUIRE_NATIVE: "1"
           AVOCET_TEST_REQUIRE_LLVM: "1"
@@ -95,7 +95,8 @@ jobs:
         run: |
           cargo test -p avocet-cli --test week90_native_deps_e2e --test week91_ffi_data_e2e \
             --test week92_ffi_callbacks_e2e --test week93_llvm_values_e2e \
-            --test week94_llvm_workspace_e2e --test remediation_r3_modules_e2e
+            --test week94_llvm_workspace_e2e --test week95_llvm_closures_ffi_e2e \
+            --test remediation_r3_modules_e2e
 
       - name: Build avocet CLI and run Python prototype regression parity
         run: |

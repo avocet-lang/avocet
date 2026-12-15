@@ -844,6 +844,30 @@
   - 여러 impl에 같은 이름의 메서드가 있거나 매개변수 모드가 다른 메서드는 Cranelift에 남는다. 구조체 variant 생성과 좁은 필드가 있는 레코드의 copy-on-write는 하강하지 않는다.
   - CI 단계는 로컬에서 Windows와 Linux(WSL)로만 확인했다. macOS 러너의 Homebrew LLVM과 Windows 러너의 `gcc`로 통과하는지는 CI 실행으로 확인해야 한다.
 
+### [0.1.1] — Week 95: 함수 값·제네릭 enum·좁은 리스트와 C 호출·콜백의 LLVM 하강 (LLVM-1·2 일부, LLVM-4)
+
+- **주요 구현:**
+  - LLVM-1 함수 값. `value.__closure$f(…)`는 캡처를 워드와 `ValueKind`로 저장하는 `avocet_closure_new`로, 힙 캡처는 `dup`하고 해제 배치(`c`, 리스트는 `C`)의 해제 함수를 등록한다. 클로저 진입점은 대상 함수마다 만드는 어댑터(`avocet.closure.<함수>`)이며 Cranelift 클로저 ABI(클로저 워드 + 워드 인자)를 따른다. `value.__invoke`는 `avocet_closure_entry`로 간접 호출한다.
+  - LLVM-1 제네릭 enum 인스턴스. variant 생성은 기대 타입의 타입 인자로 페이로드 타입을 치환하고, 자기 자신의 리스트를 담는 재귀(`Column([Node<M>])`)를 허용한다. 단위 variant는 타입 인자와 무관하게 태그만 담는다.
+  - LLVM-1 좁은 스칼라 리스트. `[i8]`~`[i32]`·`[u8]`~`[u32]`·`[f32]`·`[bool]`의 스택 리터럴(원소 크기 stride), 원소 읽기, push(`avocet_list_push`), 해제(`avocet_list_drop`)를 하강한다. 네이티브 MIR은 좁은 정수 바인딩을 `i64`로 넓히므로 원소 읽기에서 원소 타입의 부호대로 확장하고, 넓히는 `avocet.cast`는 `signed` 속성으로 `sext`/`zext`를 고른다.
+  - LLVM-2 연산. 박스 원소 리스트의 copy-on-write(`avocet_cow_list`)와 push, 네이티브 원소 쓰기의 범위 밖 인덱스 무시(Cranelift의 `avocet_list_set`과 같다. 증명된 인덱스는 인라인 저장 유지)를 하강한다.
+  - C 호출과 콜백. `avocet.c_call`은 C 시그니처를 받아 스칼라를 C 타입으로 바꾸고(`signext`·`zeroext` 포함), 리스트를 고정한 채 원소 버퍼를 넘기며, 함수 값은 동기 트램펄린과 클로저, `ffi.Callback`은 보관 트램펄린과 핸들, `none`은 null로 넘긴다. 트램펄린과 replay 함수는 콜백 C 타입마다 LLVM으로 만든다. `ffi.callback`·`ffi.poll_callbacks`·`cb.release()`도 런타임 호출로 하강한다.
+  - LLVM-4 요약. 빌드 요약에 LLVM이 전부 컴파일한 모듈 수 `llvm-modules=i/m`을 추가했다. 폴백 목록은 Week 95 테스트가 콜백 픽스처별로 고정한다.
+  - CI의 LLVM 필수 단계에 Week 95 테스트를 추가했다.
+- **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`, `scf_memref_lower`), `avocet-cli` 빌드 요약, `tests/llvm_values/closures_lists.avo`, CI, 명세
+- **완료 기준·검증:**
+  - [Elm 수용 예제](examples/elm)의 Release가 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 출력이 Debug와 같다(Week 94는 12/22). [픽스처](../tests/llvm_values/closures_lists.avo)는 15/15 함수가 LLVM이고 Debug와 출력이 같다. 콜백 픽스처는 `sync` 7/9, `retained` 6/6, `released` 3/3 함수가 LLVM이고, 해제 후 호출은 `E3022`로 끝난다([테스트](../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)).
+  - Week 91~95 테스트가 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다.
+  - Windows x86_64에서 `cargo nextest run --workspace` 496/496 통과. `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
+  - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 260개(80.7%, Week 94는 221개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 Week 94와 같은 `remediation_r4_async_poll`(비동기)과 `std_env_io`다.
+  - 혼합 빌드로 새로 드러난 차이를 고쳤다. LLVM 원소 쓰기가 범위 밖 인덱스에서 트랩하던 문제(Cranelift는 무시한다)와 좁은 원소 리스트를 일반 `avocet_drop`으로 해제해 버퍼가 새던 문제(3백만 회 반복 95 MB)다. `simd_benchmarks_e2e`는 SIMD 커널만 Cranelift에 남는 혼합 빌드를 허용하도록 고쳤다.
+  - 누수는 반복 실행의 최대 작업 집합으로 확인했다. 클로저·제네릭 enum·좁은 리스트 push·함수 값 리스트를 3백만 회 반복한 프로그램이 Debug 5.2 MB, Release 5.7 MB에 머문다. 동기 콜백과 C 리스트 전달을 백만 회 반복해도 두 빌드 모두 5.9 MB다.
+- **남은 제한:**
+  - 구조체 값 전달과 `ffi.Ptr`·`ffi.View`·`ffi.PinGuard` 값은 Cranelift에 남는다. 사용자 결정에 따라 공통 값 배치 위의 백엔드 독립 C ABI 분류 계층으로 새 Week 96에서 다루며, 세 ABI 구현과 CI 검증 전까지 Cranelift 폴백을 유지한다. 맵, 중첩 리스트, `Id<T>`·`Pool<T>`, 힙 값 필드 쓰기, 계약 불변식, 제네릭 레코드 메서드도 Week 96으로 넘겼다. 배포 주차는 Week 97이 된다.
+  - LLVM 함수의 `ffi.callback`은 해제 후 호출 트랩에 소스 위치를 담지 않는다(`trap_id=0`).
+  - 보관 콜백을 만들 때마다 런타임의 트랩 표(`callback.rs`의 `traps`)에 항목이 남아 해제 후에도 줄지 않는다. Debug와 Release 모두 백만 회 생성에 약 58 MB로, Week 92부터 있던 런타임 동작이다.
+  - CI는 이번 주차에 실행하지 않았다. 세 플랫폼 통과는 Week 96에서 확인한다.
+
 ---
 
 #### Week 54 검증과 CoW 측정

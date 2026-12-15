@@ -2610,6 +2610,12 @@ fn build_with_profile(
             Ok((releases, tool)) => {
                 let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_symbols.len()).sum();
                 let total: usize = releases.iter().map(|(_, r)| r.total_fns()).sum();
+                // LLVM-4 (Week 95): a module is an LLVM module when LLVM compiles all of it.
+                let llvm_mods = releases
+                    .iter()
+                    .filter(|(_, r)| r.cranelift_fns.is_empty())
+                    .count();
+                let mods = releases.len();
                 if !left.is_empty() {
                     eprintln!(
                         "warning: LLVM Release leaves {} of {total} functions to Cranelift: {}",
@@ -2670,7 +2676,7 @@ fn build_with_profile(
                 return Ok((
                     report,
                     format!(
-                        "{summary} [LLVM -O3: {tool}, cfg-bce={eliminated}/{checks}, llvm-fns={llvm_fns}/{total}]"
+                        "{summary} [LLVM -O3: {tool}, cfg-bce={eliminated}/{checks}, llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}]"
                     ),
                 ));
             }
