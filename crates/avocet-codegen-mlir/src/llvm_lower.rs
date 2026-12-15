@@ -846,12 +846,22 @@ fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
             "declare ptr @avocet_cow_pool(ptr)".to_string(),
             "@avocet_cow_pool(ptr $v)".to_string(),
         ),
+        // A record without heap fields, copied by its size (Week 97).
+        _ if attr("cow_bytes").is_some() => (
+            "declare ptr @avocet_cow_bytes(ptr, i64, i64)".to_string(),
+            format!(
+                "@avocet_cow_bytes(ptr $v, i64 {}, i64 {})",
+                int("size"),
+                int("align")
+            ),
+        ),
+        // A record or tuple in its native layout of words (Week 97).
         _ => (
             "declare ptr @avocet_cow_record(ptr, i64, i64)".to_string(),
             format!(
                 "@avocet_cow_record(ptr $v, i64 {}, i64 {})",
-                int("words"),
-                int("heap_mask")
+                int("cow_words"),
+                int("cow_mask")
             ),
         ),
     }
@@ -2108,6 +2118,22 @@ impl LlvmIrEmitter {
                             let list = self.resolve_val(list, remap);
                             let index = self.resolve_val(index, remap);
                             let value = self.resolve_val(value, remap);
+                            // The list takes the owned element and returns the one it
+                            // displaces, released here (Week 97).
+                            if let Some(layout) = string_attr(attrs, "release") {
+                                self.decls.insert(
+                                    "declare i64 @avocet_list_replace(ptr, i64, i64)".into(),
+                                );
+                                let word = self.fresh("elem");
+                                let old = self.fresh("displaced");
+                                let old_ptr = self.fresh("displaced");
+                                let _ = writeln!(
+                                    out,
+                                    "  {word} = ptrtoint ptr {value} to i64\n  {old} = call i64 @avocet_list_replace(ptr {list}, i64 {index}, i64 {word})\n  {old_ptr} = inttoptr i64 {old} to ptr"
+                                );
+                                self.emit_drop_value(out, &old_ptr, layout);
+                                continue;
+                            }
                             if *ty == MlirType::I64 {
                                 self.decls
                                     .insert("declare void @avocet_list_set(ptr, i64, i64)".into());
@@ -2918,10 +2944,18 @@ impl LlvmIrEmitter {
                                 "field_ptr_{}",
                                 LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
                             );
-                            let _ = writeln!(
-                                out,
-                                "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}\n  store {lty} {value}, ptr %{ptr}, align {align}"
-                            );
+                            let _ =
+                                writeln!(out, "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}");
+                            let displaced = string_attr(attrs, "release").map(|layout| {
+                                let old = self.fresh("displaced");
+                                let _ = writeln!(out, "  {old} = load ptr, ptr %{ptr}, align 8");
+                                (old, layout)
+                            });
+                            let _ =
+                                writeln!(out, "  store {lty} {value}, ptr %{ptr}, align {align}");
+                            if let Some((old, layout)) = displaced {
+                                self.emit_drop_value(out, &old, layout);
+                            }
                         }
                     }
                     "avocet.trap" => {

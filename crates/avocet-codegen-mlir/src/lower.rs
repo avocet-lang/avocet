@@ -132,6 +132,18 @@ pub(crate) fn release_layout(
     release_kind(layouts, enums, ty, &mut Vec::new(), &mut 0)
 }
 
+/// What a write to a heap field does with the value the field held (Week 97).
+#[derive(Clone, Copy)]
+enum Displaced {
+    /// Not known: LLVM does not lower the write.
+    Unknown,
+    /// The field takes an owned reference and releases the displaced value (a MIR assignment).
+    Release,
+    /// The field gets back the value `make_unique` made of it, which already took over
+    /// the displaced reference.
+    Kept,
+}
+
 /// Whether `ty` is a plain word with nothing to release.
 fn release_word(ty: &Ty) -> bool {
     !avocet_mir::needs_rc(ty) && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. })
@@ -482,6 +494,9 @@ struct FnLowerer<'a> {
     /// `requires`/`ensures` conditions of the function by source span, for conditions the
     /// textual contract lowering cannot express (Week 93).
     contracts: Vec<(ByteSpan, HirExpr)>,
+    /// The record whose struct `invariant` is being lowered: there, local `i` of the condition
+    /// names field `i` (Week 97).
+    invariant_record: Option<(MlirValue, Ty)>,
     /// The Avocet return type, for `result.field` in an `ensures` condition.
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
@@ -706,6 +721,7 @@ impl<'a> FnLowerer<'a> {
             extra_blocks: Vec::new(),
             par_unsupported: Vec::new(),
             contracts: Vec::new(),
+            invariant_record: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
             foreign: ForeignSigs::new(),
@@ -1045,13 +1061,28 @@ impl<'a> FnLowerer<'a> {
                         }),
                 );
                 if let Ok(field_types) = self.value_layouts.record_field_types(ty) {
-                    let rc_offsets = field_types
+                    let rc: Vec<usize> = field_types
                         .iter()
                         .enumerate()
                         .filter(|(_, field_ty)| avocet_mir::needs_rc(field_ty))
-                        .filter_map(|(index, _)| layout.field_offsets.get(index))
-                        .map(usize::to_string)
+                        .filter_map(|(index, _)| layout.field_offsets.get(index).copied())
                         .collect();
+                    // `avocet_cow_record` copies whole words and dups the words of a mask:
+                    // the native layout in words, when its size and heap fields align to them
+                    // (Week 97).
+                    let words = layout.size / 8;
+                    if layout.size % 8 == 0
+                        && (1..=64).contains(&words)
+                        && rc.iter().all(|offset| offset % 8 == 0)
+                    {
+                        let mask = rc.iter().fold(0u64, |m, offset| m | (1 << (offset / 8)));
+                        attrs.push(("cow_words".into(), MlirAttr::Int(words as i64)));
+                        attrs.push(("cow_mask".into(), MlirAttr::Int(mask as i64)));
+                    } else if rc.is_empty() {
+                        // No heap field: copied by its size (`avocet_cow_bytes`).
+                        attrs.push(("cow_bytes".into(), MlirAttr::Bool(true)));
+                    }
+                    let rc_offsets = rc.iter().map(usize::to_string).collect();
                     attrs.push(("rc_offsets".into(), MlirAttr::StrArray(rc_offsets)));
                 }
             }
@@ -1100,12 +1131,24 @@ impl<'a> FnLowerer<'a> {
             avocet_hir::HirEnumVariantKind::Tuple(tys) => {
                 tys.iter().map(|ty| ty.substitute(&mapping)).collect()
             }
-            avocet_hir::HirEnumVariantKind::Struct(_) => return None,
+            // A struct variant's fields in declaration order (Week 97).
+            avocet_hir::HirEnumVariantKind::Struct(fields) => fields
+                .iter()
+                .map(|field| field.ty.substitute(&mapping))
+                .collect(),
         };
+        // A function value is a box too; the enum's release layout says whether its
+        // signature passes in words (Week 97).
         let leaf = |ty: &Ty| {
             matches!(
                 ty,
-                Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::List(_) | Ty::Named { .. }
+                Ty::I64
+                    | Ty::F64
+                    | Ty::Bool
+                    | Ty::Str
+                    | Ty::List(_)
+                    | Ty::Named { .. }
+                    | Ty::Fn { .. }
             )
         };
         let enum_ty = Ty::Named {
@@ -1119,6 +1162,20 @@ impl<'a> FnLowerer<'a> {
             .match_indices('^')
             .all(|(at, _)| layout[..at].ends_with("B("));
         (tys.len() == arity && tys.iter().all(leaf) && self_list_only).then_some((tag as i64, tys))
+    }
+
+    /// The field names of the struct variant `Enum.Variant`, in declaration order.
+    fn struct_variant_fields(&self, name: &str) -> Option<Vec<String>> {
+        let (enum_name, variant) = name.rsplit_once('.')?;
+        let def = self.enum_defs.get(enum_name)?;
+        def.variants
+            .iter()
+            .find_map(|v| match &v.kind {
+                avocet_hir::HirEnumVariantKind::Struct(fields) if v.name == variant => {
+                    Some(fields.iter().map(|f| f.name.clone()).collect())
+                }
+                _ => None,
+            })
     }
 
     /// The captures of a native closure, as Cranelift stores them: each capture's type, its
@@ -1449,6 +1506,18 @@ impl<'a> FnLowerer<'a> {
         val_ty: MlirType,
         ops: &mut Vec<MlirOp>,
     ) {
+        self.write_place_with(place, val, val_ty, Displaced::Unknown, ops);
+    }
+
+    /// [`Self::write_place`], saying what becomes of the value a heap field holds.
+    fn write_place_with(
+        &mut self,
+        place: &MirPlace,
+        val: MlirValue,
+        val_ty: MlirType,
+        displaced: Displaced,
+        ops: &mut Vec<MlirOp>,
+    ) {
         // The stored value has the place's Avocet type, so its signedness widens it.
         let signed = self.place_avo_ty(place).and_then(|ty| int_signed(&ty));
         match place {
@@ -1466,6 +1535,27 @@ impl<'a> FnLowerer<'a> {
                     && let Some(offset) = self.field_offset(&base_avo_ty, field)
                 {
                     attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
+                }
+                // A heap field takes the owned value and releases the one it displaces
+                // (Week 97), as Cranelift's native path does.
+                if self.native_release
+                    && let Some(base_avo_ty) = self.place_avo_ty(base)
+                    && let Some(field_ty) = self.field_avo_ty(&base_avo_ty, field)
+                    && avocet_mir::needs_rc(&field_ty)
+                {
+                    match displaced {
+                        Displaced::Release => {
+                            if let Some(layout) =
+                                release_layout(self.value_layouts, self.enum_defs, &field_ty)
+                            {
+                                attrs.push(("release".to_string(), MlirAttr::Str(layout)));
+                            }
+                        }
+                        Displaced::Kept => {
+                            attrs.push(("writeback".to_string(), MlirAttr::Bool(true)));
+                        }
+                        Displaced::Unknown => {}
+                    }
                 }
                 let (val, val_ty) = match self.place_avo_ty(base) {
                     Some(base_avo_ty) => {
@@ -1504,6 +1594,26 @@ impl<'a> FnLowerer<'a> {
                         ]
                     })
                     .unwrap_or_default();
+                // A heap element is replaced as a heap field is (Week 97).
+                let mut attrs = attrs;
+                if self.native_release
+                    && let Some(Ty::List(element)) = self.place_avo_ty(base)
+                    && avocet_mir::needs_rc(&element)
+                {
+                    match displaced {
+                        Displaced::Release => {
+                            if let Some(layout) =
+                                release_layout(self.value_layouts, self.enum_defs, &element)
+                            {
+                                attrs.push(("release".to_string(), MlirAttr::Str(layout)));
+                            }
+                        }
+                        Displaced::Kept => {
+                            attrs.push(("writeback".to_string(), MlirAttr::Bool(true)));
+                        }
+                        Displaced::Unknown => {}
+                    }
+                }
                 ops.push(MlirOp::AvocetBoundsCheck {
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
@@ -1577,6 +1687,24 @@ impl<'a> FnLowerer<'a> {
     /// A native Release field value converted to the scalar type of field `name` of
     /// `record_ty`, which LLVM stores at its own width: an `i64` or `f64` constant for an
     /// `i32` or `f32` field would overwrite the next field (Week 96).
+    /// The type of `field` of a value of type `record`, with its type arguments applied.
+    fn field_avo_ty(&self, record: &Ty, field: &str) -> Option<Ty> {
+        let index = match record {
+            Ty::Tuple(_) => field.parse::<usize>().ok()?,
+            Ty::Named { name, .. } => self
+                .struct_fields
+                .get(name)?
+                .iter()
+                .position(|(n, _)| n == field)?,
+            _ => return None,
+        };
+        self.value_layouts
+            .record_field_types(record)
+            .ok()?
+            .into_iter()
+            .nth(index)
+    }
+
     fn coerce_to_field(
         &mut self,
         record_ty: &Ty,
@@ -2048,6 +2176,34 @@ impl<'a> FnLowerer<'a> {
                     result_ty: res_ty.clone(),
                 });
                 (res, res_ty)
+            }
+            // A struct variant owns its field values, stored after the tag in declaration order
+            // like a tuple variant's payload, as Cranelift's native path builds it (Week 97).
+            MirRvalue::StructInit {
+                type_name, fields, ..
+            } if self.native_release
+                && let Some((tag, _)) =
+                    self.native_enum_variant(type_name, fields.len(), expected_avo_ty)
+                && let Some(order) = self.struct_variant_fields(type_name) =>
+            {
+                let mut operands = Vec::with_capacity(order.len());
+                for name in &order {
+                    let Some((_, op)) = fields.iter().find(|(field, _)| field == name) else {
+                        continue;
+                    };
+                    operands.push(self.lower_operand(op, ops));
+                }
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.enum_new".into(),
+                    result: Some((res.clone(), MlirType::AvocetObj)),
+                    operands,
+                    attrs: vec![
+                        ("variant".into(), MlirAttr::Str(type_name.clone())),
+                        ("tag".into(), MlirAttr::Int(tag)),
+                    ],
+                });
+                (res, MlirType::AvocetObj)
             }
             MirRvalue::StructInit {
                 type_name, fields, ..
@@ -2698,7 +2854,30 @@ impl<'a> FnLowerer<'a> {
                         return None;
                     };
                     let ty = self.place_avo_ty(receiver)?;
-                    Some(format!("{}.{name}", ty.named_type_name()?))
+                    // Monomorphization names a method of a generic type's instance by itself
+                    // (`.get__i64` on `Holder<i64>`), as it names its body (Week 97).
+                    if matches!(&ty, Ty::Named { name, args } if !args.is_empty() || name.contains('<'))
+                        && self.fn_ret_tys.contains_key(name)
+                    {
+                        return Some(name.to_string());
+                    }
+                    let type_name = ty.named_type_name()?;
+                    let qualified = format!("{type_name}.{name}");
+                    if self.fn_ret_tys.contains_key(&qualified) {
+                        return Some(qualified);
+                    }
+                    // A trait method is named `<Gauge as Describe>.describe`: the one trait
+                    // implementation of the type with this method (Week 97).
+                    let prefix = format!("<{type_name} as ");
+                    let suffix = format!(">.{name}");
+                    let mut impls = self
+                        .fn_ret_tys
+                        .keys()
+                        .filter(|key| key.starts_with(&prefix) && key.ends_with(&suffix));
+                    match (impls.next(), impls.next()) {
+                        (Some(only), None) => Some(only.clone()),
+                        _ => Some(qualified),
+                    }
                 });
                 let callee = method_target.as_ref().unwrap_or(callee);
                 let local_call = self.fn_ret_tys.contains_key(callee);
@@ -3118,6 +3297,9 @@ impl<'a> FnLowerer<'a> {
                 });
                 Some((res, MlirType::I1))
             }
+            HirExprKind::Local(id) if self.invariant_record.is_some() => {
+                self.invariant_field(id.0, ops)
+            }
             HirExprKind::Local(_) | HirExprKind::ResultRef | HirExprKind::Field { .. } => {
                 let place = self.hir_contract_place(expr)?;
                 if let MirPlace::Field { base, field } = &place {
@@ -3204,6 +3386,72 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// The place a contract operand names: a parameter, `result`, or a field path from one.
+    /// Field `index` of the record whose invariant is being lowered, read as
+    /// [`Self::lower_place_read`] reads a field.
+    fn invariant_field(
+        &mut self,
+        index: usize,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        let (record_v, record_ty) = self.invariant_record.clone()?;
+        let Ty::Named { name, .. } = &record_ty else {
+            return None;
+        };
+        let field = self.struct_fields.get(name)?.get(index)?.0.clone();
+        let field_avo = self.field_avo_ty(&record_ty, &field)?;
+        let offset = self.field_offset(&record_ty, &field)?;
+        let field_ty = ty_to_mlir(&field_avo);
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.field_get".to_string(),
+            result: Some((res.clone(), field_ty.clone())),
+            operands: vec![(record_v, MlirType::AvocetObj)],
+            attrs: vec![
+                ("offset".to_string(), MlirAttr::Int(offset as i64)),
+                ("field".to_string(), MlirAttr::Str(field)),
+            ],
+        });
+        if matches!(field_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+            && let Some(signed) = int_signed(&field_avo)
+        {
+            let wide = self.coerce_int(res, &field_ty, &MlirType::I64, Some(signed), ops);
+            return Some((wide, MlirType::I64));
+        }
+        Some((res, field_ty))
+    }
+
+    /// The condition of the struct `invariant` of `struct_name` written `text`, over the
+    /// record `record` (Week 97), or `None` when it has no lowering here.
+    fn lower_invariant(
+        &mut self,
+        struct_name: &str,
+        text: &str,
+        record: MlirValue,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<MlirValue> {
+        let def = self.value_layouts.struct_def(struct_name)?;
+        if !def.generic_params.is_empty() {
+            return None;
+        }
+        let condition = def
+            .invariants
+            .iter()
+            .find(|inv| {
+                let raw = inv.raw_text.trim();
+                raw.strip_prefix("invariant").unwrap_or(raw).trim() == text.trim()
+            })?
+            .condition
+            .clone();
+        let record_ty = Ty::Named {
+            name: struct_name.to_string(),
+            args: Vec::new(),
+        };
+        self.invariant_record = Some((record, record_ty));
+        let value = self.lower_hir_condition(&condition, ops);
+        self.invariant_record = None;
+        value
+    }
+
     fn hir_contract_place(&self, expr: &HirExpr) -> Option<MirPlace> {
         match &expr.kind {
             HirExprKind::Local(id) => {
@@ -3956,7 +4204,7 @@ fn lower_cfg_body(
                         *span,
                         &mut ops,
                     );
-                    lowerer.write_place(place, val, val_ty, &mut ops);
+                    lowerer.write_place_with(place, val, val_ty, Displaced::Release, &mut ops);
                 }
                 MirInst::CompoundAssign {
                     place, op, operand, ..
@@ -3977,23 +4225,71 @@ fn lower_cfg_body(
                         lowerer.place_avo_ty(place).and_then(|ty| int_signed(&ty)),
                         lowerer.operand_signed(operand),
                     ];
-                    let (next_v, next_ty) = lowerer.lower_binop(
+                    let (mut next_v, next_ty) = lowerer.lower_binop(
                         bin_op,
                         (cur_v, cur_ty),
                         (rhs_v, rhs_ty),
                         signs,
                         &mut ops,
                     );
+                    // A narrow field keeps its declared type, so the backend checks the
+                    // result's range (E3021), as Cranelift's native path does (Week 97).
+                    if lowerer.native_release
+                        && next_ty == MlirType::I64
+                        && let MirPlace::Field { base, field } = place
+                        && let Some(base_ty) = lowerer.place_avo_ty(base)
+                        && let Some(field_ty) = lowerer.field_avo_ty(&base_ty, field)
+                        && field_ty.narrow_int_range().is_some()
+                    {
+                        let checked = lowerer.fresh_val();
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.call_builtin".to_string(),
+                            result: Some((checked.clone(), MlirType::I64)),
+                            operands: vec![(next_v, MlirType::I64)],
+                            attrs: vec![(
+                                "callee".to_string(),
+                                MlirAttr::Str(field_ty.to_string()),
+                            )],
+                        });
+                        next_v = checked;
+                    }
                     lowerer.write_place(place, next_v, next_ty, &mut ops);
                 }
                 MirInst::ContractCheck {
                     kind,
                     condition,
                     operand,
+                    target,
                     span,
                     ..
                 } => {
-                    let cond_v = if (wasm || native_release)
+                    // A struct invariant checks the record `operand` holds after a field
+                    // assignment, or the binding `target` names (Week 97).
+                    let invariant = match kind {
+                        ContractCheckKind::Invariant { struct_name, .. } if native_release => {
+                            let record = match (operand, target) {
+                                (Some(operand), _) => {
+                                    Some(lowerer.lower_operand(operand, &mut ops).0)
+                                }
+                                (None, Some(name)) => (if name == "_ret" {
+                                    Some(SlotKey::ReturnSlot)
+                                } else {
+                                    lowerer.name_to_local.get(name).copied().map(SlotKey::Local)
+                                })
+                                .map(|key| lowerer.read_slot_key(key, &mut ops).0),
+                                _ => None,
+                            };
+                            record.and_then(|record| {
+                                lowerer.lower_invariant(struct_name, condition, record, &mut ops)
+                            })
+                        }
+                        _ => None,
+                    };
+                    let cond_v = if let Some(value) = invariant {
+                        value
+                    } else if (wasm
+                        || native_release
+                            && !matches!(kind, ContractCheckKind::Invariant { .. }))
                         && let Some(operand) = operand
                     {
                         let (value, ty) = lowerer.lower_operand(operand, &mut ops);
@@ -4119,7 +4415,7 @@ fn lower_cfg_body(
                         operands: vec![(v, mty.clone())],
                         attrs,
                     });
-                    lowerer.write_place(place, res, mty, &mut ops);
+                    lowerer.write_place_with(place, res, mty, Displaced::Kept, &mut ops);
                 }
                 MirInst::PromoteAtomic {
                     place, promote_fn, ..

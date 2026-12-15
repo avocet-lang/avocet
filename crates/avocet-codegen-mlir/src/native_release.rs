@@ -881,21 +881,46 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 == Some(crate::llvm_lower::llvm_size_for_ty(elem) as i64));
                     word_list || boxed_list || scalar_list
                 }
+                // An element of a list of heap values: replaced and released, or written back
+                // after `make_unique` (Week 97). Scalar lists store through memrefs.
+                "avocet.index_set" => {
+                    matches!(
+                        operands.as_slice(),
+                        [(_, MlirType::AvocetList), (_, MlirType::I64), (_, value)]
+                            if crate::llvm_lower::mlir_ty_to_llvm_ir(value) == "ptr"
+                    ) && attrs.iter().any(|(key, value)| {
+                        key == "stride" && matches!(value, MlirAttr::Int(8))
+                    }) && (string_attr(attrs, "release").is_some()
+                        || attrs.iter().any(|(key, _)| key == "writeback"))
+                }
                 // Without the layout attributes LLVM would read and write at offset 0.
                 "avocet.field_get" => attrs.iter().any(|(key, _)| key == "offset"),
-                // A scalar store; a heap field would need its old value released.
+                // A scalar store, or a heap value whose field releases the value it displaces
+                // through its release layout, or gets back what `make_unique` made of it
+                // (Week 97).
                 "avocet.field_set" => {
                     attrs.iter().any(|(key, _)| key == "offset")
-                        && matches!(
-                            operands.as_slice(),
+                        && match operands.as_slice() {
                             [
                                 (_, MlirType::AvocetObj),
                                 (
                                     _,
-                                    MlirType::I64 | MlirType::F64 | MlirType::F32 | MlirType::I1
-                                )
-                            ]
-                        )
+                                    MlirType::I64
+                                    | MlirType::I32
+                                    | MlirType::I16
+                                    | MlirType::I8
+                                    | MlirType::F64
+                                    | MlirType::F32
+                                    | MlirType::I1,
+                                ),
+                            ] => true,
+                            [(_, MlirType::AvocetObj), (_, value)] => {
+                                (string_attr(attrs, "release").is_some()
+                                    || attrs.iter().any(|(key, _)| key == "writeback"))
+                                    && crate::llvm_lower::mlir_ty_to_llvm_ir(value) == "ptr"
+                            }
+                            _ => false,
+                        }
                 }
                 "avocet.alloc_struct" | "avocet.stack_struct" => (0..operands.len()).all(|index| {
                     let key = format!("field_offset_{index}");
@@ -934,22 +959,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         }),
                         _ => false,
                     },
-                    // `avocet_cow_record` copies `words` 8-byte words and dups the words of
-                    // `heap_mask`: only a record laid out one field per word (Week 94).
-                    Some("record") => {
-                        let int = |key: &str| {
-                            attrs.iter().find_map(|(name, value)| match value {
-                                MlirAttr::Int(v) if name == key => Some(*v),
-                                _ => None,
-                            })
-                        };
+                    // `avocet_cow_record` copies `cow_words` 8-byte words and dups the words
+                    // of `cow_mask`: a record or tuple whose layout aligns to words (Week 97).
+                    Some("record" | "tuple") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
-                            && int("words").is_some_and(|words| {
-                                words > 0
-                                    && int("size") == Some(words * 8)
-                                    && (0..words)
-                                        .all(|i| int(&format!("field_offset_{i}")) == Some(i * 8))
-                            })
+                            && attrs
+                                .iter()
+                                .any(|(key, _)| key == "cow_words" || key == "cow_bytes")
                     }
                     _ => false,
                 },
