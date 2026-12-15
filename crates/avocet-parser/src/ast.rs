@@ -461,6 +461,11 @@ pub enum ExprKind {
         generic_args: Vec<TypeExpr>,
         args: Vec<Expr>,
     },
+    /// A named call argument `name: value`; only `ffi.callback(f, user_data: N)` takes one.
+    NamedArg {
+        name: Ident,
+        value: Box<Expr>,
+    },
     /// A generic function with explicit type arguments used as a value: `ident<i64>`.
     Instantiate {
         base: Box<Expr>,

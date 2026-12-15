@@ -1,0 +1,9 @@
+[package]
+name = "device"
+version = "0.1.1"
+
+# Build the C library into `build/` first; see `native/device.c`.
+[native]
+libs = ["elm_device"]
+include-dirs = ["include"]
+lib-dirs = ["build"]

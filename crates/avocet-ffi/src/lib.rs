@@ -19,16 +19,16 @@ pub mod query;
 pub mod resource;
 
 pub use cheader::{
-    CField, CFnSig, CHeader, CParam, CStruct, CTarget, CType, default_link_library, load_c_header,
-    parse_c_header, parse_c_header_for, resolve_header,
+    CField, CFnPtr, CFnSig, CHeader, CParam, CStruct, CTarget, CType, CallbackBinding,
+    default_link_library, load_c_header, parse_c_header, parse_c_header_for, resolve_header,
 };
 pub use pystub::{
     PyFnSig, PyFunction, PyParam, PyParamKind, PyStubFile, PyStubSet, PySymbol, PyType,
     host_python_candidates, host_python_sys_path, parse_py_stub,
 };
 pub use query::{
-    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_param_type,
-    avocet_surface_type, describe_c_symbol, describe_py_symbol,
+    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_callback_type,
+    avocet_param_type, avocet_surface_type, describe_c_symbol, describe_py_symbol,
 };
 pub use resource::{ResourceRole, classify_resource_fn, is_matching_release};
 
@@ -38,6 +38,8 @@ pub const FFI_PTR: &str = "ffi.Ptr";
 pub const FFI_VIEW: &str = "ffi.View";
 /// `ffi.PinGuard<T>`: explicit long-lived pin (`ffi.pin(buf)`), released via `defer g.release()`.
 pub const FFI_PIN_GUARD: &str = "ffi.PinGuard";
+/// `ffi.Callback<F>`: a function value C may keep and call until `release()` (FFI-8).
+pub const FFI_CALLBACK: &str = "ffi.Callback";
 /// `ffi.CStr`: NUL-terminated C string borrowed from an Avocet `str` (`s.as_c_str()`).
 pub const FFI_CSTR: &str = "ffi.CStr";
 

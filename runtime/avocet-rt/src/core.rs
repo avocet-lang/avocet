@@ -72,6 +72,10 @@ pub struct CoreFnDesc {
 // SAFETY: `addr` is the address of a `fn` item; it is never dereferenced as data.
 unsafe impl Sync for CoreFnDesc {}
 
+use crate::callback::{
+    avocet_callback_dispatch, avocet_callback_new, avocet_callback_poll, avocet_callback_release,
+    avocet_callback_sync,
+};
 use crate::collections::{
     avocet_list_drop_closures, avocet_list_drop_optional_str_lists, avocet_list_drop_sized,
     avocet_list_drop_str_pairs, avocet_optional_str_drop,
@@ -87,8 +91,8 @@ use crate::task::{
 };
 use crate::values::{
     avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
-    avocet_closure_set_release, avocet_invoke_i64_callback, avocet_map_copy, avocet_map_drop,
-    avocet_map_get, avocet_map_insert, avocet_map_len, avocet_map_new,
+    avocet_closure_set_release, avocet_map_copy, avocet_map_drop, avocet_map_get,
+    avocet_map_insert, avocet_map_len, avocet_map_new,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -219,7 +223,11 @@ core_fns! {
     avocet_http_body_bytes(I64) -> I64;
     avocet_http_headers(I64) -> I64;
     avocet_http_respond_bytes(I64, I64, I64, I64) -> I64;
-    avocet_invoke_i64_callback(I64, I64, I64) -> I64;
+    avocet_callback_new(I64, I64) -> I64;
+    avocet_callback_release(I64);
+    avocet_callback_sync(I64, I64, I64, I64);
+    avocet_callback_dispatch(I64, I64, I64, I64, I64, I64);
+    avocet_callback_poll() -> I64;
     avocet_py_error_drop(I64);
     avocet_py_object_drop(I64);
     avocet_map_new(I64, I64) -> I64;

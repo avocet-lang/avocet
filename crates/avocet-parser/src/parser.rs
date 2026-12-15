@@ -1775,6 +1775,30 @@ impl<'a> Parser<'a> {
         Some(entry)
     }
 
+    /// One call argument: an expression, or a named argument `name: value`.
+    fn parse_call_arg(&mut self) -> Expr {
+        let TokenKind::Ident(name) = self.peek_kind().clone() else {
+            return self.parse_expr();
+        };
+        if !matches!(self.peek_offset_kind(1), TokenKind::Colon) {
+            return self.parse_expr();
+        }
+        let name_tok = self.bump();
+        self.bump();
+        let value = self.parse_expr();
+        let span = name_tok.span.merge(value.span);
+        Expr {
+            kind: ExprKind::NamedArg {
+                name: Ident {
+                    name,
+                    span: name_tok.span,
+                },
+                value: Box::new(value),
+            },
+            span,
+        }
+    }
+
     fn try_parse_postfix(&mut self, lhs: Expr) -> Option<Expr> {
         match self.peek_kind() {
             TokenKind::LParen if !self.current().leading_newline => {
@@ -1782,7 +1806,7 @@ impl<'a> Parser<'a> {
                 let mut args = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     let before = self.pos;
-                    args.push(self.parse_expr());
+                    args.push(self.parse_call_arg());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
                     }
@@ -1839,7 +1863,7 @@ impl<'a> Parser<'a> {
                 let mut args = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     let before = self.pos;
-                    args.push(self.parse_expr());
+                    args.push(self.parse_call_arg());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
                     }

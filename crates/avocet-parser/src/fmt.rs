@@ -955,6 +955,11 @@ impl Formatter<'_> {
                 }
                 self.push_char(')');
             }
+            ExprKind::NamedArg { name, value } => {
+                self.push(&name.name);
+                self.push(": ");
+                self.fmt_expr(value);
+            }
             ExprKind::Instantiate { base, generic_args } => {
                 self.fmt_expr(base);
                 self.push_char('<');

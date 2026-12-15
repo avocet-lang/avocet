@@ -1862,6 +1862,8 @@ struct BodyChecker<'a, 'b> {
     /// Nesting depth of `async fn` bodies and `async { }` blocks; `await` needs it above 0.
     async_depth: usize,
     active_defaults: Vec<ByteSpan>,
+    /// `let cb = ffi.callback(f, user_data: N)` locals with their `N` (FFI-7).
+    callback_user_data: HashMap<LocalId, u32>,
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
@@ -1876,6 +1878,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             local_consts: Vec::new(),
             async_depth: 0,
             active_defaults: Vec::new(),
+            callback_user_data: HashMap::new(),
         }
     }
 
@@ -2192,6 +2195,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         insert_mut_at: l.name.span.start,
                     },
                 );
+                if let HirExprKind::Call {
+                    callee: HirCallee::ImportedFunction { module, name, .. },
+                    args,
+                } = &value.kind
+                    && module == avocet_ffi::FFI_BUILTIN_MODULE
+                    && name == "callback"
+                    && let Some(HirExprKind::IntLit(raw)) = args.get(1).map(|a| &a.kind)
+                    && let Ok(index) = raw.parse()
+                {
+                    self.callback_user_data.insert(local_id, index);
+                }
                 HirStmt::Let {
                     local_id,
                     value,
@@ -2747,6 +2761,18 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             } => self.check_call(callee, generic_args, args, expect_ty, expr.span),
             ast::ExprKind::Instantiate { base, generic_args } => {
                 self.check_instantiate(base, generic_args, expr.span)
+            }
+            ast::ExprKind::NamedArg { name, value } => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Named argument '{}' is not accepted here; only 'ffi.callback(f, user_data: N)' takes a named argument.",
+                        name.name
+                    ),
+                    name.span,
+                    "pass the argument by position",
+                );
+                self.check_expr(value, expect_ty)
             }
             ast::ExprKind::Field { base, field } => {
                 self.check_field_access(base, field, expect_ty, expr.span)

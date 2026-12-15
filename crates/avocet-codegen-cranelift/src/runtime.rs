@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
-    build_division_by_zero, build_integer_overflow, build_invariant_violation,
-    build_postcondition_violation, build_precondition_violation,
+    build_callback_released, build_division_by_zero, build_integer_overflow,
+    build_invariant_violation, build_postcondition_violation, build_precondition_violation,
 };
 
 thread_local! {
@@ -91,6 +91,8 @@ pub(crate) enum TrapEntry {
     },
     /// Integer `/` or `%` (or `/=`) with a zero divisor; `span` covers the divisor.
     DivisionByZero { span: ByteSpan },
+    /// C called an `ffi.callback(...)` registered at `span` after its release (FFI-8).
+    CallbackReleased { span: ByteSpan },
     /// Arithmetic on a sized integer type (`u8`, `i32`, …) whose result left its range;
     /// `span` covers the operation.
     IntegerOverflow { span: ByteSpan, ty: String },
@@ -120,6 +122,7 @@ impl TrapTable {
             TrapEntry::DivisionByZero { .. } => AotTrapKind::DivisionByZero.with_id(id),
             TrapEntry::IntegerOverflow { .. } => AotTrapKind::IntegerOverflow.with_id(id),
             TrapEntry::Invariant { .. } => AotTrapKind::Invariant.with_id(id),
+            TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
         }
     }
@@ -196,6 +199,13 @@ impl TrapTable {
         id
     }
 
+    pub(crate) fn register_callback_released(&mut self, span: ByteSpan) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::CallbackReleased { span });
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
     pub(crate) fn register_integer_overflow(&mut self, span: ByteSpan, ty: String) -> u32 {
         let id = self.traps.len() as u32;
         self.traps.push(TrapEntry::IntegerOverflow { span, ty });
@@ -267,6 +277,7 @@ impl TrapTable {
                 message,
             } => build_assertion_violation(source, test_name, *assert_span, message.as_deref()),
             TrapEntry::DivisionByZero { span } => build_division_by_zero(source, *span),
+            TrapEntry::CallbackReleased { span } => build_callback_released(source, *span),
             TrapEntry::IntegerOverflow { span, ty } => build_integer_overflow(source, *span, ty),
             TrapEntry::Invariant {
                 type_name,

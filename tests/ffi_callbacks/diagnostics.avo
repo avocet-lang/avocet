@@ -1,0 +1,32 @@
+// Week 92 FFI-7, FFI-8 and FFI-9 diagnostics.
+use c "diagnostics.h" as dx
+
+fn take(x: i32) -> i32 {
+    return x
+}
+
+fn both(a: ffi.Ptr<u8>?, b: ffi.Ptr<u8>?) {
+}
+
+fn count(n: i64) {
+}
+
+fn seen(x: i32) {
+}
+
+fn main() {
+    ffi { dx.dx_no_context(take) }
+    ffi { dx.dx_ambiguous(both) }
+    ffi { dx.dx_ambiguous(ffi.callback(both, user_data: 5)) }
+    ffi { dx.dx_size(count) }
+    ffi { dx.dx_printf("%d".as_c_str(), 1) }
+    let leaked = ffi.callback(seen)
+    ffi { dx.dx_ok(leaked) }
+    println(ffi { dx.dx_ref(1) })
+    println(ffi { dx.dx_scoped(1) })
+    println(add(x: 1))
+}
+
+fn add(x: i64) -> i64 {
+    return x
+}

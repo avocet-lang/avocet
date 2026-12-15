@@ -10,8 +10,8 @@ use std::path::Path;
 
 use avocet_diag::{ByteSpan, ErrorCode};
 use avocet_ffi::{
-    C_MODULE_PREFIX, CHeader, CType, FFI_BUILTIN_MODULE, FFI_CSTR, FFI_PIN_GUARD, FFI_PTR,
-    FFI_VIEW, PY_ERROR, PY_MODULE_PREFIX, PY_OBJECT,
+    C_MODULE_PREFIX, CHeader, CType, FFI_BUILTIN_MODULE, FFI_CALLBACK, FFI_CSTR, FFI_PIN_GUARD,
+    FFI_PTR, FFI_VIEW, PY_ERROR, PY_MODULE_PREFIX, PY_OBJECT,
 };
 use avocet_parser as ast;
 
@@ -120,8 +120,47 @@ fn project_c_type(module: &str, ct: &CType, is_return: bool) -> Ty {
             name: format!("{module}.{n}"),
             args: Vec::new(),
         },
-        CType::Array { .. } | CType::Unknown(_) => Ty::Error,
+        CType::Array { .. } | CType::Fn(_) | CType::Unknown(_) => Ty::Error,
     }
+}
+
+/// FFI-7: the Avocet function type that the C callback `callback` takes, whose parameter
+/// `user_data` receives the user data. C pointers become `ffi.Ptr<T>?`; `Err` names a C type
+/// that cannot cross into an Avocet function (`size_t` and other `u64`, structs, arrays).
+fn callback_fn_ty(
+    module: &str,
+    callback: &avocet_ffi::CFnPtr,
+    user_data: usize,
+) -> Result<Ty, String> {
+    let word = |ct: &CType, is_ret: bool| {
+        let ty = project_c_type(module, ct, true);
+        let ok = match &ty {
+            Ty::U64 => false,
+            Ty::Unit => is_ret,
+            t if t.is_int() => true,
+            Ty::Bool | Ty::F32 | Ty::F64 => true,
+            Ty::Optional(inner) => is_ffi_ptr(inner),
+            _ => false,
+        };
+        if ok {
+            Ok(ty)
+        } else {
+            Err(format!(
+                "its C type '{}' cannot cross into an Avocet function",
+                ct.to_c_string()
+            ))
+        }
+    };
+    let mut params = Vec::new();
+    for (i, ct) in callback.params.iter().enumerate() {
+        if i != user_data {
+            params.push(word(ct, false)?);
+        }
+    }
+    Ok(Ty::Fn {
+        params,
+        ret: Box::new(word(&callback.ret, true)?),
+    })
 }
 
 impl Lowerer<'_> {
@@ -339,12 +378,24 @@ impl Lowerer<'_> {
                 }
             }
             "CStr" if args.is_empty() => ffi_ty(FFI_CSTR, Vec::new()),
+            "Callback" if args.len() == 1 && matches!(args[0], Ty::Fn { .. }) => {
+                ffi_ty(FFI_CALLBACK, args.to_vec())
+            }
+            "Callback" => {
+                self.emit_error(
+                    ErrorCode::E4003,
+                    "'ffi.Callback' expects one function type argument.".to_string(),
+                    span,
+                    "write 'ffi.Callback<fn(i32) -> i32>'",
+                );
+                Ty::Error
+            }
             _ => {
                 self.emit_error(
                     ErrorCode::E4002,
                     format!("Undefined type '{full_name}' in the built-in 'ffi' namespace."),
                     span,
-                    "available: ffi.Ptr<T>, ffi.View<T>, ffi.PinGuard<T>, ffi.CStr",
+                    "available: ffi.Ptr<T>, ffi.View<T>, ffi.PinGuard<T>, ffi.CStr, ffi.Callback<F>",
                 );
                 Ty::Error
             }
@@ -437,6 +488,9 @@ impl BodyChecker<'_, '_> {
         args: &[ast::Expr],
         span: ByteSpan,
     ) -> HirExpr {
+        if field.name == "callback" {
+            return self.check_ffi_callback(field, args, span);
+        }
         let lowered: Vec<HirExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
         let expect_arity = |this: &mut Self, n: usize| {
             if lowered.len() != n {
@@ -484,12 +538,18 @@ impl BodyChecker<'_, '_> {
                 expect_arity(self, 1);
                 (Ty::Bool, vec![false])
             }
+            // `ffi.poll_callbacks()`: runs the calls other threads queued for this thread's
+            // callbacks (D3) and returns how many ran.
+            "poll_callbacks" => {
+                expect_arity(self, 0);
+                (Ty::I64, Vec::new())
+            }
             other => {
                 self.lowerer.emit_error(
                     ErrorCode::E4008,
                     format!("Unknown function 'ffi.{other}' in the built-in 'ffi' namespace."),
                     field.span,
-                    "available: ffi.addr_of, ffi.c_str_view, ffi.pin, ffi.is_null",
+                    "available: ffi.addr_of, ffi.c_str_view, ffi.pin, ffi.is_null, ffi.callback, ffi.poll_callbacks",
                 );
                 (Ty::Error, vec![false; lowered.len()])
             }
@@ -500,6 +560,61 @@ impl BodyChecker<'_, '_> {
                     module: FFI_BUILTIN_MODULE.to_string(),
                     name: field.name.clone(),
                     param_muts,
+                },
+                args: lowered,
+            },
+            ty: ret,
+            span,
+        }
+    }
+
+    /// `ffi.callback(f)` / `ffi.callback(f, user_data: N)`: an `ffi.Callback<F>` that C may keep
+    /// and call until `release()` (FFI-8). Written directly as a C call argument it is a
+    /// synchronous callback instead (see [`Self::check_callback_arg`]).
+    fn check_ffi_callback(
+        &mut self,
+        field: &ast::Ident,
+        args: &[ast::Expr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let Some((f, rest)) = args.split_first() else {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                "'ffi.callback' expects a function.",
+                span,
+                "write 'ffi.callback(f)'",
+            );
+            return Self::ffi_error_expr(span);
+        };
+        let user_data = self.callback_user_data_arg(rest);
+        let func = self.check_expr(f, None);
+        let ret = match &func.ty {
+            Ty::Fn { .. } => ffi_ty(FFI_CALLBACK, vec![func.ty.clone()]),
+            Ty::Error => Ty::Error,
+            other => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!("'ffi.callback' expects a function, found '{other}'."),
+                    func.span,
+                    "pass a function or a lambda",
+                );
+                Ty::Error
+            }
+        };
+        let mut lowered = vec![func];
+        if let Some(index) = user_data {
+            lowered.push(HirExpr {
+                kind: HirExprKind::IntLit(index.to_string()),
+                ty: Ty::I64,
+                span,
+            });
+        }
+        HirExpr {
+            kind: HirExprKind::Call {
+                callee: HirCallee::ImportedFunction {
+                    module: FFI_BUILTIN_MODULE.to_string(),
+                    name: field.name.clone(),
+                    param_muts: vec![false; lowered.len()],
                 },
                 args: lowered,
             },
@@ -528,99 +643,113 @@ impl BodyChecker<'_, '_> {
                     p.ty = self.lowerer.canonical_c_type(module, &p.ty);
                 }
                 used.ret = self.lowerer.canonical_c_type(module, &used.ret);
-                self.lowerer
-                    .foreign_used
-                    .entry(module.to_string())
-                    .or_default()
-                    .insert(sig.name.clone(), used);
-                if sig.is_i64_callback_bridge() && args.len() == 2 {
-                    let callback_type = Ty::Fn {
-                        params: vec![Ty::I64],
-                        ret: Box::new(Ty::I64),
-                    };
-                    let callback = self.check_expr(&args[0], Some(&callback_type));
-                    self.expect_assignable(
-                        &callback_type,
-                        &callback.ty,
-                        callback.span,
-                        "C callback",
+                // FFI-7: the `void *` that passes a callback's user data is not an argument.
+                let contexts: Vec<usize> = (0..sig.params.len())
+                    .filter(|&i| matches!(sig.params[i].ty, CType::Fn(_)))
+                    .filter_map(|i| sig.callback_context(i))
+                    .collect();
+                let visible: Vec<usize> = (0..sig.params.len())
+                    .filter(|i| !contexts.contains(i))
+                    .collect();
+                // FFI-9: variadic C functions stay outside the FFI.
+                if sig.variadic {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "C function '{}' is variadic; Avocet cannot call C functions that take '...'.",
+                            field.name
+                        ),
+                        field.span,
+                        format!(
+                            "C prototype: {}; wrap it in a C function with fixed parameters",
+                            sig.to_c_string()
+                        ),
                     );
-                    let value = self.check_expr(&args[1], Some(&Ty::I64));
-                    self.expect_assignable(&Ty::I64, &value.ty, value.span, "C callback argument");
-                    lowered.extend([callback, value]);
+                }
+                let arity_ok = if sig.variadic {
+                    args.len() >= visible.len()
                 } else {
-                    let arity_ok = if sig.variadic {
-                        args.len() >= sig.params.len()
-                    } else {
-                        args.len() == sig.params.len()
-                    };
-                    if !arity_ok {
-                        self.lowerer.emit_error(
-                            ErrorCode::E4003,
-                            format!(
-                                "C function '{}' expects {}{} argument(s), found {}.",
-                                field.name,
-                                if sig.variadic { "at least " } else { "" },
-                                sig.params.len(),
-                                args.len()
-                            ),
-                            span,
-                            format!("C prototype: {}", sig.to_c_string()),
-                        );
+                    args.len() == visible.len()
+                };
+                if !arity_ok {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        format!(
+                            "C function '{}' expects {}{} argument(s), found {}.",
+                            field.name,
+                            if sig.variadic { "at least " } else { "" },
+                            visible.len(),
+                            args.len()
+                        ),
+                        span,
+                        format!("C prototype: {}", sig.to_c_string()),
+                    );
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    let index = visible.get(i).copied();
+                    let param = index.and_then(|k| sig.params.get(k));
+                    if let (Some(k), Some(CType::Fn(callback))) = (index, param.map(|p| &p.ty)) {
+                        let (checked, binding) =
+                            self.check_callback_arg(module, &sig, k, callback, arg, i);
+                        if let Some(binding) = binding
+                            && let CType::Fn(used_fn) = &mut used.params[k].ty
+                        {
+                            used_fn.user_data = Some(binding.user_data as u32);
+                            used_fn.context = Some(binding.context as u32);
+                        }
+                        param_muts.push(false);
+                        lowered.push(checked);
+                        continue;
                     }
-                    for (i, arg) in args.iter().enumerate() {
-                        let param = sig.params.get(i);
-                        let expected = param.map(|p| {
-                            self.lowerer
-                                .c_value_ty(module, &p.ty, false)
-                                .unwrap_or_else(|reason| {
-                                    self.lowerer.emit_error(
-                                        ErrorCode::E4001,
-                                        format!(
-                                            "Argument {} to C function '{}' cannot be passed by value: {reason}.",
-                                            i + 1,
-                                            field.name
-                                        ),
-                                        arg.span,
-                                        "by-value C structs need a c_layout of scalars, pointers and nested c_layout structs",
-                                    );
-                                    Ty::Error
-                                })
-                        });
-                        // A list literal for a list parameter takes the C element type.
-                        let list_hint = param
-                            .and_then(|p| p.ty.list_param())
-                            .filter(|_| matches!(arg.kind, ast::ExprKind::ListLit(_)))
-                            .map(|(elem, _)| {
-                                Ty::List(Box::new(project_c_type(module, elem, false)))
-                            });
-                        let hint = list_hint
-                            .as_ref()
-                            .or(expected.as_ref())
-                            .filter(|t| !t.is_error());
-                        let checked = self.check_expr(arg, hint);
-                        let mut is_mut = false;
-                        if let (Some(p), Some(exp)) = (param, &expected) {
-                            if p.ty.is_pointer()
-                                && let Ty::List(elem) = &checked.ty
-                            {
-                                is_mut = self.check_c_list_arg(
-                                    module,
-                                    &p.ty,
-                                    elem,
-                                    checked.span,
-                                    i,
-                                    &field.name,
+                    let expected = param.map(|p| {
+                        self.lowerer
+                            .c_value_ty(module, &p.ty, false)
+                            .unwrap_or_else(|reason| {
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4001,
+                                    format!(
+                                        "Argument {} to C function '{}' cannot be passed by value: {reason}.",
+                                        i + 1,
+                                        field.name
+                                    ),
+                                    arg.span,
+                                    "by-value C structs need a c_layout of scalars, pointers and nested c_layout structs",
                                 );
-                            } else if p.ty.is_pointer() {
-                                if !is_c_pointer_compatible(&checked.ty) {
-                                    let label = if checked.ty == Ty::Str {
-                                        "Avocet 'str' is not NUL-terminated; pass 's.as_c_str()'"
-                                            .to_string()
-                                    } else {
-                                        format!("expected a C pointer for '{}'", p.ty.to_c_string())
-                                    };
-                                    self.lowerer.emit_error(
+                                Ty::Error
+                            })
+                    });
+                    // A list literal for a list parameter takes the C element type.
+                    let list_hint = param
+                        .and_then(|p| p.ty.list_param())
+                        .filter(|_| matches!(arg.kind, ast::ExprKind::ListLit(_)))
+                        .map(|(elem, _)| Ty::List(Box::new(project_c_type(module, elem, false))));
+                    let hint = list_hint
+                        .as_ref()
+                        .or(expected.as_ref())
+                        .filter(|t| !t.is_error());
+                    let checked = self.check_expr(arg, hint);
+                    let mut is_mut = false;
+                    if let (Some(p), Some(exp)) = (param, &expected) {
+                        if p.ty.is_pointer()
+                            && let Ty::List(elem) = &checked.ty
+                        {
+                            is_mut = self.check_c_list_arg(
+                                module,
+                                &p.ty,
+                                elem,
+                                checked.span,
+                                i,
+                                &field.name,
+                            );
+                        } else if p.ty.is_pointer() {
+                            if !is_c_pointer_compatible(&checked.ty) {
+                                let label = if checked.ty == Ty::Str {
+                                    "Avocet 'str' is not NUL-terminated; pass 's.as_c_str()'"
+                                        .to_string()
+                                } else {
+                                    format!("expected a C pointer for '{}'", p.ty.to_c_string())
+                                };
+                                self.lowerer.emit_error(
                                     ErrorCode::E4001,
                                     format!(
                                         "Argument {} to C function '{}' must be a pointer ('{}'), found '{}'.",
@@ -632,20 +761,20 @@ impl BodyChecker<'_, '_> {
                                     checked.span,
                                     label,
                                 );
-                                }
-                            } else if !exp.is_error() {
-                                self.expect_assignable(
-                                    exp,
-                                    &checked.ty,
-                                    checked.span,
-                                    &format!("argument {} to C function '{}'", i + 1, field.name),
-                                );
                             }
+                        } else if !exp.is_error() {
+                            self.expect_assignable(
+                                exp,
+                                &checked.ty,
+                                checked.span,
+                                &format!("argument {} to C function '{}'", i + 1, field.name),
+                            );
                         }
-                        param_muts.push(is_mut);
-                        lowered.push(checked);
                     }
+                    param_muts.push(is_mut);
+                    lowered.push(checked);
                 }
+                self.record_foreign_use(module, used, span);
                 self.lowerer
                     .c_value_ty(module, &sig.ret, true)
                     .unwrap_or_else(|reason| {
@@ -662,7 +791,21 @@ impl BodyChecker<'_, '_> {
                     })
             }
             None => {
-                if header_known {
+                let cpp = header
+                    .and_then(|h| h.cpp_functions.get(&field.name))
+                    .cloned();
+                if let Some(reason) = cpp {
+                    // FFI-9: a C++ declaration is not "undefined"; say why it cannot be called.
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "C function '{}' uses the C++ ABI ({reason}); Avocet calls only C functions.",
+                            field.name
+                        ),
+                        field.span,
+                        "wrap it in an 'extern \"C\"' function with C parameter types",
+                    );
+                } else if header_known {
                     let header_name = module.trim_start_matches(C_MODULE_PREFIX);
                     self.lowerer.emit_error(
                         ErrorCode::E4002,
@@ -698,6 +841,180 @@ impl BodyChecker<'_, '_> {
             ty: ret,
             span,
         }
+    }
+
+    /// Records the prototype a call uses. Every call of one C function must give each callback
+    /// its user data in the same parameter, since one prototype is declared per function.
+    fn record_foreign_use(&mut self, module: &str, used: avocet_ffi::CFnSig, span: ByteSpan) {
+        let entry = self
+            .lowerer
+            .foreign_used
+            .entry(module.to_string())
+            .or_default();
+        if let Some(previous) = entry.get(&used.name) {
+            let differs = previous.params.iter().zip(&used.params).any(|(a, b)| {
+                matches!((&a.ty, &b.ty), (CType::Fn(a), CType::Fn(b))
+                    if a.user_data.is_some() && b.user_data.is_some() && a.user_data != b.user_data)
+            });
+            if differs {
+                let name = used.name.clone();
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "C function '{name}' passes a callback's user data in another parameter than at its other calls."
+                    ),
+                    span,
+                    "use the same 'user_data' index at every call",
+                );
+                return;
+            }
+            // Keep the bindings of earlier calls that passed `none` here.
+            let mut merged = used;
+            for (b, a) in merged.params.iter_mut().zip(&previous.params) {
+                if let (CType::Fn(b), CType::Fn(a)) = (&mut b.ty, &a.ty)
+                    && b.user_data.is_none()
+                {
+                    b.user_data = a.user_data;
+                    b.context = a.context;
+                }
+            }
+            entry.insert(merged.name.clone(), merged);
+        } else {
+            entry.insert(used.name.clone(), used);
+        }
+    }
+
+    /// FFI-7/FFI-8: checks the argument of the callback parameter `param` of `sig`. A function
+    /// value (or `ffi.callback(f, ..)` written in the call) is a synchronous callback; an
+    /// `ffi.Callback<F>` keeps its function until `release()`. `none` passes `NULL`. Returns
+    /// the lowered argument and how the callback receives its user data.
+    fn check_callback_arg(
+        &mut self,
+        module: &str,
+        sig: &avocet_ffi::CFnSig,
+        param: usize,
+        callback: &avocet_ffi::CFnPtr,
+        arg: &ast::Expr,
+        index: usize,
+    ) -> (HirExpr, Option<avocet_ffi::CallbackBinding>) {
+        let fn_name = sig.name.clone();
+        let mut explicit = None;
+        let mut target = arg;
+        if let Some((inner, user_data)) = self.inline_ffi_callback(arg) {
+            target = inner;
+            explicit = user_data;
+        } else if let ast::ExprKind::Ident(only) = &arg.kind
+            && let Some(local) = self.lookup_local(&only.name)
+        {
+            explicit = self.callback_user_data.get(&local.id).copied();
+        }
+        let binding = sig.callback_binding(param, explicit);
+        let expected = binding
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|b| callback_fn_ty(module, callback, b.user_data));
+        let expected = match expected {
+            Ok(ty) => ty,
+            Err(reason) => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "Argument {} to C function '{fn_name}' cannot take an Avocet function: {reason}.",
+                        index + 1
+                    ),
+                    arg.span,
+                    format!("C callback type '{}'", callback.to_c_string()),
+                );
+                return (self.check_expr(target, None), None);
+            }
+        };
+        if matches!(target.kind, ast::ExprKind::NoneLit) {
+            let mut none = self.check_expr(target, None);
+            none.ty = Ty::Optional(Box::new(expected));
+            return (none, binding.ok());
+        }
+        let checked = self.check_expr(target, Some(&expected));
+        let given = match &checked.ty {
+            Ty::Named { name, args } if name == FFI_CALLBACK && args.len() == 1 => {
+                Some(args[0].clone())
+            }
+            ty @ Ty::Fn { .. } => Some(ty.clone()),
+            Ty::Error => None,
+            other => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    format!(
+                        "Argument {} to C function '{fn_name}' takes a function '{expected}', found '{other}'.",
+                        index + 1
+                    ),
+                    checked.span,
+                    format!("C callback type '{}'", callback.to_c_string()),
+                );
+                None
+            }
+        };
+        if let Some(given) = given {
+            self.expect_assignable(
+                &expected,
+                &given,
+                checked.span,
+                &format!("callback argument {} to C function '{fn_name}'", index + 1),
+            );
+        }
+        (checked, binding.ok())
+    }
+
+    /// `ffi.callback(f)` or `ffi.callback(f, user_data: N)` written as a C call argument:
+    /// `f` and the explicit user data index.
+    fn inline_ffi_callback<'e>(
+        &mut self,
+        arg: &'e ast::Expr,
+    ) -> Option<(&'e ast::Expr, Option<u32>)> {
+        let ast::ExprKind::Call { callee, args, .. } = &arg.kind else {
+            return None;
+        };
+        let ast::ExprKind::Field { base, field } = &callee.kind else {
+            return None;
+        };
+        let (head, segments) = super::py::flatten_field_path(base)?;
+        if field.name != "callback"
+            || head.name != "ffi"
+            || !segments.is_empty()
+            || self.lookup_local("ffi").is_some()
+        {
+            return None;
+        }
+        let (f, rest) = args.split_first()?;
+        Some((f, self.callback_user_data_arg(rest)))
+    }
+
+    /// The `user_data: N` argument of `ffi.callback`; anything else is `E4003`.
+    fn callback_user_data_arg(&mut self, rest: &[ast::Expr]) -> Option<u32> {
+        let mut found = None;
+        for extra in rest {
+            match &extra.kind {
+                ast::ExprKind::NamedArg { name, value } if name.name == "user_data" => {
+                    match &value.kind {
+                        ast::ExprKind::IntLit(raw) if raw.parse::<u32>().is_ok() => {
+                            found = raw.parse::<u32>().ok();
+                        }
+                        _ => self.lowerer.emit_error(
+                            ErrorCode::E4001,
+                            "'user_data' takes the index of a callback parameter as an integer literal.",
+                            value.span,
+                            "write 'user_data: 0'",
+                        ),
+                    }
+                }
+                _ => self.lowerer.emit_error(
+                    ErrorCode::E4003,
+                    "'ffi.callback' takes a function and an optional 'user_data: N'.",
+                    extra.span,
+                    "write 'ffi.callback(f)' or 'ffi.callback(f, user_data: 0)'",
+                ),
+            }
+        }
+        found
     }
 
     /// FFI-5: checks a list passed to the C pointer parameter `cty` and returns whether C may
@@ -771,6 +1088,9 @@ impl BodyChecker<'_, '_> {
             }
             (Ty::Named { name, args }, "len") if name == FFI_VIEW && args.len() == 1 => {
                 Some((Vec::new(), Ty::I64, false))
+            }
+            (Ty::Named { name, .. }, "release") if name == FFI_CALLBACK => {
+                Some((Vec::new(), Ty::Unit, false))
             }
             (Ty::Named { name, .. }, "release") if name == FFI_PIN_GUARD => {
                 Some((Vec::new(), Ty::Unit, false))

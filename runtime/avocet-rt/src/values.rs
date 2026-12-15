@@ -249,35 +249,26 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
     }
 }
 
-type I64Callback = unsafe extern "C" fn(*const u8, i64) -> i64;
-type I64CallbackBridge = unsafe extern "C" fn(I64Callback, *const u8, i64) -> i64;
-
-/// Runs a C function that may synchronously reenter Avocet. `bridge` must follow the
-/// declared ABI and must neither retain the callback/context nor use them on another thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_invoke_i64_callback(
-    bridge: I64CallbackBridge,
-    closure: *const u8,
-    arg: i64,
-) -> i64 {
-    unsafe extern "C" fn invoke(raw: *const u8, arg: i64) -> i64 {
-        let address = unsafe { avocet_closure_entry(raw) };
-        let entry: I64Callback = unsafe { std::mem::transmute(address) };
-        unsafe { entry(raw, arg) }
-    }
+/// Pins (`enter`) or unpins the strings and lists `closure` captured, for the duration of a
+/// synchronous C callback (RFC-0004 rule 1).
+///
+/// # Safety
+/// `closure` must be a live closure from [`avocet_closure_new`].
+pub(crate) unsafe fn pin_closure_captures(closure: *const u8, enter: bool) {
     let captures = &unsafe { &*closure.cast::<Closure>() }.captures;
-    let pinned = |slot: &Slot| {
+    let pinned = |slot: &&Slot| {
         matches!(
             slot.kind,
             ValueKind::String | ValueKind::List | ValueKind::StringList
         )
     };
-    for slot in captures.iter().filter(|slot| pinned(slot)) {
-        unsafe { crate::pin::avocet_pin_enter(slot.word as *mut u8) };
+    if enter {
+        for slot in captures.iter().filter(pinned) {
+            unsafe { crate::pin::avocet_pin_enter(slot.word as *mut u8) };
+        }
+    } else {
+        for slot in captures.iter().rev().filter(pinned) {
+            unsafe { crate::pin::avocet_pin_exit(slot.word as *mut u8) };
+        }
     }
-    let result = unsafe { bridge(invoke, closure, arg) };
-    for slot in captures.iter().rev().filter(|slot| pinned(slot)) {
-        unsafe { crate::pin::avocet_pin_exit(slot.word as *mut u8) };
-    }
-    result
 }

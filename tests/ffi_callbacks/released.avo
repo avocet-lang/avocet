@@ -1,0 +1,21 @@
+// Week 92 FFI-8: C calling a callback after its `release()` traps with E3022 instead of
+// running a freed function.
+use c "ffi_callbacks.h" as fc
+
+fn stale() {
+    let on_event = ffi.callback(|event: i32| println("event {event}"))
+    defer on_event.release()
+    ffi { fc.fc_set_handler(on_event) }
+    ffi { fc.fc_fire(1) }
+}
+
+test "a released callback traps" {
+    stale()
+    ffi { fc.fc_fire(2) }
+}
+
+fn main() {
+    stale()
+    ffi { fc.fc_fire(2) }
+    println("unreachable")
+}

@@ -1288,13 +1288,26 @@ fn cfg_body_supported(
         }
     };
     let call_supported = |callee: &str, args: &[avocet_mir::MirCfgArg], discarded: bool| {
-        if callee.starts_with(avocet_ffi::C_MODULE_PREFIX)
-            && let [callback, value] = args
-            && matches!(operand_ty(&callback.operand), Some(Ty::Fn { params, ret }) if params == [Ty::I64] && *ret == Ty::I64)
-        {
-            return arg_supported(callback)
-                && arg_supported(value)
-                && operand_ty(&value.operand) == Some(Ty::I64);
+        let ffi_args: Vec<Option<Ty>> = args
+            .iter()
+            .map(|a| {
+                (!matches!(a.operand, MirOperand::ConstNone))
+                    .then(|| operand_ty(&a.operand))
+                    .flatten()
+                    .or_else(|| (!matches!(a.operand, MirOperand::ConstNone)).then_some(Ty::Error))
+            })
+            .collect();
+        if let Some(ok) = super::jit_ffi::native_ffi_call(&meta.foreign_fns, callee, &ffi_args) {
+            // A `mut` argument is a list local that C writes in place (D4).
+            return ok
+                && args.iter().all(|a| {
+                    if a.pass_by_mut {
+                        matches!(a.operand, MirOperand::Place(MirPlace::Local { .. }))
+                            && matches!(operand_ty(&a.operand), Some(Ty::List(_)))
+                    } else {
+                        matches!(a.operand, MirOperand::ConstNone) || op_supported(&a.operand)
+                    }
+                });
         }
         if super::jit_py::module_call(callee).is_some() {
             return args.iter().all(|arg| {
@@ -1614,7 +1627,10 @@ fn cfg_body_supported(
                         .get(struct_name)
                         .is_some_and(|&id| native_invariants(&meta.structs[id]))
             }
-            MirInst::Drop { place, .. } | MirInst::Dup { place, .. } => place_supported(place),
+            MirInst::Drop { place, .. }
+            | MirInst::Dup { place, .. }
+            | MirInst::FfiPin { place, .. }
+            | MirInst::FfiUnpin { place, .. } => place_supported(place),
             MirInst::PromoteAtomic { place, ty, .. } =>
                 place_supported(place) && super::jit_task::promotable(meta, ty, 0),
             // MVS copy-on-write of a record, tuple, list or pool binding before an update writes
@@ -2539,6 +2555,12 @@ pub(super) fn arena_id(ty: &Ty) -> bool {
 pub(super) fn plain_word(ty: &Ty) -> bool {
     time_value(ty)
         || arena_id(ty)
+        // C pointers (`none` is null) and `ffi.Callback` handles (FFI-8) are raw words.
+        || matches!(
+            ty.named_type_name(),
+            Some(avocet_ffi::FFI_PTR | avocet_ffi::FFI_CALLBACK | avocet_ffi::FFI_VIEW)
+        )
+        || matches!(ty, Ty::Optional(inner) if inner.named_type_name() == Some(avocet_ffi::FFI_PTR))
         || matches!(ty, Ty::Optional(inner) if arena_id(inner))
         || matches!(ty.named_type_name(), Some("TaskScope" | "TaskHandle"))
 }

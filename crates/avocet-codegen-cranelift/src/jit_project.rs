@@ -131,7 +131,7 @@ pub fn native_codegen_diagnostics(
                 imported_fns: imported_fns.clone(),
                 fn_ids,
                 unique_fbip_fns: HashMap::new(),
-                foreign_fns: HashMap::new(),
+                foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
                 owned_params: Vec::new(),

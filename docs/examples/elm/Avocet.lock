@@ -7,8 +7,15 @@ lockfile_version = 1
 name = "counter"
 version = "0.1.1"
 source = "path:counter"
-checksum = "sha256:b5ac2ea7e8ef1ecc655718c34e6af401b7ba10be0eb971d5524de72984d20817"
-dependencies = ["ui"]
+checksum = "sha256:7e2e35af6965044d186064b4b0fae4b1f58d8511803f65264b3ea9049d10da27"
+dependencies = ["device", "ui"]
+
+[[package]]
+name = "device"
+version = "0.1.1"
+source = "path:device"
+checksum = "sha256:0879c9155e6de511f743e12dc506bc153b868165c7ae6dae12fb4ec9624ac429"
+dependencies = []
 
 [[package]]
 name = "ui"

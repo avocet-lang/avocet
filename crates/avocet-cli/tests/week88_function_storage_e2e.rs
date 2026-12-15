@@ -113,21 +113,8 @@ fn plain_values_convert_to_optionals_in_every_backend() {
     }
 }
 
-#[test]
-fn elm_acceptance_example_runs_in_every_backend() {
-    let manifest = repo().join("docs/examples/elm/Avocet.toml");
-    let dir = scratch("elm");
-    for (backend, stdout) in every_backend(
-        &["--manifest-path".as_ref(), manifest.as_os_str()],
-        &dir,
-        "2 passed; 0 failed",
-    ) {
-        assert_eq!(
-            stdout, "model: total = 42\ncolumn\n  total: 42\n  [*+1*]\n  [* +5 *]\n  [!reset!]\n",
-            "{backend}"
-        );
-    }
-}
+// The Elm acceptance example links a C library since Week 92; `week92_ffi_callbacks_e2e`
+// builds it and runs the example in every backend.
 
 fn check_fails(source: &str, name: &str) -> String {
     let dir = scratch(name);

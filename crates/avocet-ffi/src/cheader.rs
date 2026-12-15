@@ -49,8 +49,41 @@ pub enum CType {
         elem: Box<CType>,
         len: u64,
     },
-    /// Function pointers, unions, or anything the scanner cannot classify.
+    /// A pointer to a C function (`R (*)(P...)`), as a parameter type or typedef (FFI-7).
+    Fn(Box<CFnPtr>),
+    /// Function pointer struct members, unions, or anything the scanner cannot classify.
     Unknown(String),
+}
+
+/// The signature behind a C function pointer type. `user_data` and `context` are unset in a
+/// scanned header; the HIR fills them in the prototypes the program calls, once it has decided
+/// which callback parameter receives the user data and which parameter of the called function
+/// passes it (see [`CFnSig::callbacks`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CFnPtr {
+    pub params: Vec<CType>,
+    pub ret: CType,
+    pub variadic: bool,
+    /// The callback parameter that receives the user data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data: Option<u32>,
+    /// The parameter of the called C function that passes the user data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u32>,
+}
+
+impl CFnPtr {
+    /// Renders the pointer type in C syntax, e.g. `int32_t (*)(void*, int32_t)`.
+    pub fn to_c_string(&self) -> String {
+        let mut params: Vec<String> = self.params.iter().map(CType::to_c_string).collect();
+        if self.variadic {
+            params.push("...".to_string());
+        }
+        if params.is_empty() {
+            params.push("void".to_string());
+        }
+        format!("{} (*)({})", self.ret.to_c_string(), params.join(", "))
+    }
 }
 
 impl CType {
@@ -78,10 +111,15 @@ impl CType {
     }
 
     /// Returns `true` for pointer-sized values passed in an integer register: data pointers
-    /// and function pointers (`Unknown("fn_ptr")`).
+    /// and function pointers.
     pub fn is_pointer_like(&self) -> bool {
-        matches!(self, Self::Ptr { .. })
-            || matches!(self, Self::Unknown(k) if matches!(k.as_str(), "fn_ptr" | "i64_context_callback"))
+        matches!(self, Self::Ptr { .. } | Self::Fn(_))
+            || matches!(self, Self::Unknown(k) if k == "fn_ptr")
+    }
+
+    /// Returns `true` for `void *` (`const` or not): the C type of callback user data.
+    pub fn is_void_ptr(&self) -> bool {
+        matches!(self, Self::Ptr { pointee, .. } if **pointee == Self::Void)
     }
 
     /// Renders the type back in C syntax (used by MCP / diagnostics context symbols).
@@ -108,6 +146,7 @@ impl CType {
                 }
             }
             Self::Array { elem, len } => format!("{}[{len}]", elem.to_c_string()),
+            Self::Fn(f) => f.to_c_string(),
             Self::Unknown(raw) => raw.clone(),
         }
     }
@@ -194,28 +233,85 @@ pub struct CFnSig {
 }
 
 impl CFnSig {
-    /// A synchronous callback, followed by its opaque context and one signed word.
-    pub fn is_i64_callback_bridge(&self) -> bool {
-        let [callback, context, value] = self.params.as_slice() else {
-            return false;
+    /// FFI-7: every function pointer parameter with the `void *` parameter that passes its user
+    /// data and the callback parameter that receives it. The user data is passed by the `void *`
+    /// parameter right after the callback, else right before it. The callback receives it in its
+    /// first parameter if that is a `void *`, else in its last; when both are, `explicit` must
+    /// name the parameter (`ffi.callback(f, user_data: N)`). `Err` says why a callback cannot
+    /// take an Avocet function.
+    pub fn callback_context(&self, param: usize) -> Option<usize> {
+        let is_context = |i: usize| self.params.get(i).is_some_and(|p| p.ty.is_void_ptr());
+        if is_context(param + 1) {
+            Some(param + 1)
+        } else if param > 0 && is_context(param - 1) {
+            Some(param - 1)
+        } else {
+            None
+        }
+    }
+
+    /// The callback binding of parameter `param`; see [`Self::callback_context`].
+    pub fn callback_binding(
+        &self,
+        param: usize,
+        explicit: Option<u32>,
+    ) -> Result<CallbackBinding, String> {
+        let Some(CParam {
+            ty: CType::Fn(callback),
+            name,
+        }) = self.params.get(param)
+        else {
+            return Err(format!("parameter {} is not a function pointer", param + 1));
         };
-        !self.variadic
-            && matches!(&callback.ty, CType::Unknown(kind) if kind == "i64_context_callback")
-            && matches!(&context.ty, CType::Ptr { pointee, .. } if **pointee == CType::Void)
-            && matches!(
-                value.ty,
-                CType::Int {
-                    bits: 64,
-                    signed: true
+        let label = name
+            .as_deref()
+            .map_or_else(|| format!("parameter {}", param + 1), |n| format!("'{n}'"));
+        let Some(context) = self.callback_context(param) else {
+            return Err(format!(
+                "C function '{}' has no 'void *' user-data parameter next to its callback {label}",
+                self.name
+            ));
+        };
+        if callback.variadic {
+            return Err(format!("the callback {label} is variadic"));
+        }
+        let ends = callback.params.len();
+        let first = ends > 0 && callback.params[0].is_void_ptr();
+        let last = ends > 1 && callback.params[ends - 1].is_void_ptr();
+        let user_data = match explicit {
+            Some(index) => {
+                let i = index as usize;
+                if i >= ends {
+                    return Err(format!(
+                        "the callback {label} has {ends} parameter(s); user_data: {i} names none (it counts from 0)"
+                    ));
                 }
-            )
-            && matches!(
-                self.ret,
-                CType::Int {
-                    bits: 64,
-                    signed: true
+                if !callback.params[i].is_void_ptr() {
+                    return Err(format!(
+                        "parameter {i} of the callback {label} is not a 'void *' (user_data counts from 0)"
+                    ));
                 }
-            )
+                i
+            }
+            None if first && last => {
+                return Err(format!(
+                    "the callback {label} has 'void *' first and last parameters; choose the one that receives the user data with 'ffi.callback(f, user_data: 0)' or 'ffi.callback(f, user_data: {})'",
+                    ends - 1
+                ));
+            }
+            None if first => 0,
+            None if last => ends - 1,
+            None => {
+                return Err(format!(
+                    "the callback {label} has no first or last 'void *' parameter to receive the user data"
+                ));
+            }
+        };
+        Ok(CallbackBinding {
+            param,
+            context,
+            user_data,
+        })
     }
 
     /// Renders the prototype in C syntax, e.g. `int sqlite3_open(const char* filename, sqlite3** ppDb)`.
@@ -241,6 +337,17 @@ impl CFnSig {
             params.join(", ")
         )
     }
+}
+
+/// How one callback parameter of a C function receives an Avocet function (FFI-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallbackBinding {
+    /// The function pointer parameter.
+    pub param: usize,
+    /// The `void *` parameter of the C function that passes the user data.
+    pub context: usize,
+    /// The callback parameter that receives the user data.
+    pub user_data: usize,
 }
 
 /// One field of a `c_layout` struct.
@@ -303,6 +410,11 @@ pub struct CHeader {
     /// `a union member`).
     #[serde(default)]
     pub unsupported_structs: BTreeMap<String, String>,
+    /// FFI-9: functions declared with the C++ ABI, with the construct that shows it (`a
+    /// namespace`, `extern "C++"`, `a template`, `a reference parameter`). Avocet calls only C
+    /// functions, so `check` diagnoses these instead of reporting them undefined.
+    #[serde(default)]
+    pub cpp_functions: BTreeMap<String, String>,
     /// Data model the layouts and `long` widths were computed for.
     #[serde(default)]
     pub target: CTarget,
@@ -359,7 +471,7 @@ impl CHeader {
                         field.name
                     ));
                 }
-                CType::Unknown(_) => {
+                CType::Unknown(_) | CType::Fn(_) => {
                     return Err(format!(
                         "C struct '{name}' has the function pointer field '{}'",
                         field.name
@@ -396,6 +508,7 @@ impl CHeader {
             CType::Float => Some((4, 4)),
             CType::Double => Some((8, 8)),
             CType::Ptr { .. } => Some((ptr, ptr)),
+            CType::Fn(_) => Some((ptr, ptr)),
             CType::Unknown(k) if k == "fn_ptr" => Some((ptr, ptr)),
             CType::Unknown(_) => None,
             CType::Array { elem, len } => {
@@ -523,14 +636,53 @@ fn project_header(cleaned: &str, defines: &[String], target: CTarget) -> CHeader
         process_define(line, &mut header);
     }
 
-    // Split into top-level declarations at `;` (brace depth 0). Aggregate bodies are parsed
-    // into `c_layout` structs / enumerators and replaced by a body marker token.
+    project_decls(&tokens, &mut header);
+
+    for line in defines {
+        process_define(line, &mut header);
+    }
+    header
+}
+
+/// Splits `tokens` into top-level declarations at `;` (brace depth 0). Aggregate bodies are
+/// parsed into `c_layout` structs / enumerators and replaced by a body marker token.
+fn project_decls(tokens: &[Tok], header: &mut CHeader) {
     let mut decl: Vec<Tok> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let tok = &tokens[i];
+        let cpp = match (tok, tokens.get(i + 1)) {
+            (Tok::Ident(s), Some(Tok::Str(lang))) if s == "extern" && lang == "C++" => {
+                Some(("extern \"C++\"", i + 2))
+            }
+            (Tok::Ident(s), _) if s == "namespace" && decl.is_empty() => {
+                let open = tokens[i..].iter().position(|t| *t == Tok::Punct('{'));
+                Some(("a namespace", open.map_or(tokens.len(), |k| i + k)))
+            }
+            _ => None,
+        };
+        if let Some((reason, start)) = cpp {
+            // FFI-9: a C++ block or declaration. Its functions are recorded, never callable.
+            let end = cpp_block_end(tokens, start);
+            let body = if matches!(tokens.get(start), Some(Tok::Punct('{'))) {
+                &tokens[start + 1..end.saturating_sub(1).max(start + 1)]
+            } else {
+                &tokens[start..end]
+            };
+            let mut inner = CHeader {
+                target: header.target,
+                ..CHeader::default()
+            };
+            project_decls(body, &mut inner);
+            for name in inner.functions.into_keys() {
+                header.cpp_functions.insert(name, reason.to_string());
+            }
+            header.cpp_functions.extend(inner.cpp_functions);
+            i = end;
+            continue;
+        }
         match tok {
-            Tok::Ident(s) if s == "extern" && matches!(tokens.get(i + 1), Some(Tok::Str)) => {
+            Tok::Ident(s) if s == "extern" && matches!(tokens.get(i + 1), Some(Tok::Str(_))) => {
                 // `extern "C" {` or `extern "C" decl;`
                 i += 2;
                 if matches!(tokens.get(i), Some(Tok::Punct('{'))) {
@@ -554,7 +706,7 @@ fn project_header(cleaned: &str, defines: &[String], target: CTarget) -> CHeader
                     break;
                 }
                 let body = &tokens[start..i - 1];
-                let marker = process_aggregate_body(&decl, body, &mut header);
+                let marker = process_aggregate_body(&decl, body, header);
                 decl.push(Tok::Ident(marker));
                 continue;
             }
@@ -565,18 +717,34 @@ fn project_header(cleaned: &str, defines: &[String], target: CTarget) -> CHeader
                 continue;
             }
             Tok::Punct(';') => {
-                process_decl(&decl, &mut header);
+                process_decl(&decl, header);
                 decl.clear();
             }
             _ => decl.push(tok.clone()),
         }
         i += 1;
     }
+}
 
-    for line in defines {
-        process_define(line, &mut header);
+/// The index after a C++ block that starts at `start`: past its matching `}` when it opens
+/// with `{`, otherwise past the single declaration's `;`.
+fn cpp_block_end(tokens: &[Tok], start: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, tok) in tokens.iter().enumerate().skip(start) {
+        match tok {
+            Tok::Punct('{') => depth += 1,
+            Tok::Punct('}') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    // `class X { ... };` and `namespace` blocks end here; a trailing `;` is empty.
+                    return k + 1;
+                }
+            }
+            Tok::Punct(';') if depth == 0 => return k + 1,
+            _ => {}
+        }
     }
-    header
+    tokens.len()
 }
 
 const BODY_MARKER: &str = "__body__";
@@ -587,7 +755,7 @@ enum Tok {
     Ident(String),
     Punct(char),
     Ellipsis,
-    Str,
+    Str(String),
     Number(String),
 }
 
@@ -700,14 +868,15 @@ fn tokenize(src: &str) -> Vec<Tok> {
             out.push(Tok::Number(chars[start..i].iter().collect()));
         } else if c == '"' {
             i += 1;
+            let start = i;
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' {
                     i += 1;
                 }
                 i += 1;
             }
+            out.push(Tok::Str(chars[start..i.min(chars.len())].iter().collect()));
             i += 1;
-            out.push(Tok::Str);
         } else if c == '\'' {
             // Character literal: keep its value as a number.
             let start = i + 1;
@@ -1049,6 +1218,23 @@ fn process_decl(decl: &[Tok], header: &mut CHeader) {
     let Some(rparen) = matching_paren(decl, lparen) else {
         return;
     };
+    // FFI-9: templates and reference parameters belong to the C++ ABI.
+    let cpp = if decl
+        .iter()
+        .any(|t| matches!(t, Tok::Ident(s) if s == "template"))
+    {
+        Some("a template")
+    } else if decl.contains(&Tok::Punct('&')) {
+        Some("a C++ reference")
+    } else {
+        None
+    };
+    if let Some(reason) = cpp {
+        header
+            .cpp_functions
+            .insert(name.clone(), reason.to_string());
+        return;
+    }
     let ret_tokens = &decl[..lparen - 1];
     if ret_tokens.is_empty() {
         return; // K&R implicit int / macro invocation, not an API prototype
@@ -1089,9 +1275,8 @@ fn process_typedef(rest: &[Tok], header: &mut CHeader) {
         _ => None,
     }) {
         header.types.insert(name.clone());
-        header
-            .typedefs
-            .insert(name, CType::Unknown("fn_ptr".to_string()));
+        let ty = parse_fn_ptr(rest, header).unwrap_or_else(|| CType::Unknown("fn_ptr".to_string()));
+        header.typedefs.insert(name, ty);
         return;
     }
     if rest.contains(&Tok::Punct('(')) {
@@ -1385,6 +1570,47 @@ fn split_top_level_commas(toks: &[Tok]) -> Vec<Vec<Tok>> {
     groups
 }
 
+/// `R (*name)(P...)`, the name optional: the function pointer type, or `None` for a declarator
+/// the scanner cannot classify (a pointer to a function pointer, a function returning one).
+fn parse_fn_ptr(group: &[Tok], header: &CHeader) -> Option<CType> {
+    let star = group
+        .windows(2)
+        .position(|w| w == [Tok::Punct('('), Tok::Punct('*')])?;
+    let mut close = star + 2;
+    if matches!(group.get(close), Some(Tok::Ident(_))) {
+        close += 1;
+    }
+    if group.get(close) != Some(&Tok::Punct(')'))
+        || group.get(close + 1) != Some(&Tok::Punct('('))
+        || matching_paren(group, close + 1) != Some(group.len() - 1)
+    {
+        return None;
+    }
+    let ret = parse_type_tokens(&group[..star], header);
+    let mut params = Vec::new();
+    let mut variadic = false;
+    for param in split_top_level_commas(&group[close + 2..group.len() - 1]) {
+        if param.is_empty() {
+            continue;
+        }
+        if param == [Tok::Ellipsis] {
+            variadic = true;
+            continue;
+        }
+        if param.len() == 1 && param[0] == Tok::Ident("void".to_string()) {
+            continue;
+        }
+        params.push(parse_param(&param, header).ty);
+    }
+    Some(CType::Fn(Box::new(CFnPtr {
+        params,
+        ret,
+        variadic,
+        user_data: None,
+        context: None,
+    })))
+}
+
 fn parse_param(group: &[Tok], header: &CHeader) -> CParam {
     let group = strip_attribute_groups(group);
     if group.contains(&Tok::Punct('(')) {
@@ -1393,45 +1619,9 @@ fn parse_param(group: &[Tok], header: &CHeader) -> CParam {
             [Tok::Punct('('), Tok::Punct('*'), Tok::Ident(n)] => Some(n.clone()),
             _ => None,
         });
-        let mut kind = "fn_ptr";
-        if let Some(start) = group.windows(4).position(|w| {
-            matches!(
-                w,
-                [
-                    Tok::Punct('('),
-                    Tok::Punct('*'),
-                    Tok::Ident(_),
-                    Tok::Punct(')')
-                ]
-            )
-        }) && group.get(start + 4) == Some(&Tok::Punct('('))
-            && group.last() == Some(&Tok::Punct(')'))
-            && matches!(
-                parse_type_tokens(&group[..start], header),
-                CType::Int {
-                    bits: 64,
-                    signed: true
-                }
-            )
-        {
-            let params = split_top_level_commas(&group[start + 5..group.len() - 1]);
-            if let [context, value] = params.as_slice()
-                && matches!(parse_param(context, header).ty, CType::Ptr { pointee, .. } if *pointee == CType::Void)
-                && matches!(
-                    parse_param(value, header).ty,
-                    CType::Int {
-                        bits: 64,
-                        signed: true
-                    }
-                )
-            {
-                kind = "i64_context_callback";
-            }
-        }
-        return CParam {
-            name,
-            ty: CType::Unknown(kind.to_string()),
-        };
+        let ty =
+            parse_fn_ptr(&group, header).unwrap_or_else(|| CType::Unknown("fn_ptr".to_string()));
+        return CParam { name, ty };
     }
     // Arrays decay to pointers: `char buf[]` / `int v[4]`.
     let mut toks: Vec<Tok> = Vec::with_capacity(group.len());
@@ -1701,8 +1891,88 @@ unsigned long long counter(unsigned char buf[16]);
 
         let exec = h.function("sqlite3_exec").unwrap();
         assert_eq!(exec.params.len(), 5);
-        assert_eq!(exec.params[2].ty, CType::Unknown("fn_ptr".to_string()));
+        assert_eq!(
+            exec.params[2].ty.to_c_string(),
+            "int32_t (*)(void*, int32_t, char**, char**)"
+        );
         assert_eq!(exec.params[2].name.as_deref(), Some("callback"));
+        // FFI-7: the `void *` after the callback passes the user data, which the callback
+        // receives in its first parameter.
+        assert_eq!(
+            exec.callback_binding(2, None),
+            Ok(CallbackBinding {
+                param: 2,
+                context: 3,
+                user_data: 0
+            })
+        );
+    }
+
+    #[test]
+    fn records_cpp_declarations_apart_from_c_functions() {
+        let h = parse_c_header(
+            r#"namespace ui { int scoped(int x); namespace inner { int deep(void); } }
+int by_ref(int &x);
+extern "C++" { int cpp_block(int x); }
+extern "C++" int cpp_one(int x);
+template <typename T> T ident(T x);
+extern "C" { int plain(int x); }
+int after(int x);"#,
+        );
+        let reason = |name: &str| h.cpp_functions.get(name).map(String::as_str);
+        assert_eq!(reason("scoped"), Some("a namespace"));
+        assert_eq!(reason("deep"), Some("a namespace"));
+        assert_eq!(reason("by_ref"), Some("a C++ reference"));
+        assert_eq!(reason("cpp_block"), Some("extern \"C++\""));
+        assert_eq!(reason("cpp_one"), Some("extern \"C++\""));
+        assert_eq!(reason("ident"), Some("a template"));
+        let c: Vec<&str> = h.functions.keys().map(String::as_str).collect();
+        assert_eq!(c, ["after", "plain"]);
+    }
+
+    #[test]
+    fn binds_callback_user_data_before_or_after_and_first_or_last() {
+        let h = parse_c_header(
+            "typedef int32_t (*fd_cb)(int32_t x, void *ud);
+             void after(fd_cb cb, void *ud);
+             void before(void *ud, int32_t (*cb)(void *ud, int32_t x));
+             void both(void (*cb)(void *a, int32_t n, void *b), void *ud);
+             void lonely(void (*cb)(int32_t n), void *ud);
+             void nocontext(int32_t (*cb)(void *ud, int32_t x), int32_t n);",
+        );
+        let bind = |f: &str, explicit| {
+            h.function(f)
+                .unwrap()
+                .callback_binding(
+                    h.function(f)
+                        .unwrap()
+                        .params
+                        .iter()
+                        .position(|p| matches!(p.ty, CType::Fn(_)))
+                        .unwrap(),
+                    explicit,
+                )
+                .map(|b| (b.param, b.context, b.user_data))
+        };
+        assert_eq!(bind("after", None), Ok((0, 1, 1)));
+        assert_eq!(bind("before", None), Ok((1, 0, 0)));
+        assert!(bind("both", None).unwrap_err().contains("user_data: 2"));
+        assert_eq!(bind("both", Some(2)), Ok((0, 1, 2)));
+        assert!(
+            bind("both", Some(1))
+                .unwrap_err()
+                .contains("is not a 'void *'")
+        );
+        assert!(
+            bind("lonely", None)
+                .unwrap_err()
+                .contains("no first or last 'void *'")
+        );
+        assert!(
+            bind("nocontext", None)
+                .unwrap_err()
+                .contains("no 'void *' user-data parameter")
+        );
     }
 
     #[test]
@@ -1724,8 +1994,10 @@ unsigned long long counter(unsigned char buf[16]);
         assert_eq!(h.constant("SQLITE_API"), None);
         assert_eq!(h.constant("SQLITE_TRANSIENT"), None);
         assert_eq!(
-            h.typedefs.get("sqlite3_destructor_type"),
-            Some(&CType::Unknown("fn_ptr".to_string()))
+            h.typedefs
+                .get("sqlite3_destructor_type")
+                .map(CType::to_c_string),
+            Some("void (*)(void*)".to_string())
         );
         assert!(!h.typedefs.contains_key("sqlite3"), "identity typedef");
     }

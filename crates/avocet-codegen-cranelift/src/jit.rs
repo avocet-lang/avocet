@@ -172,7 +172,7 @@ mod jit_py;
 #[path = "jit_sys.rs"]
 mod jit_sys;
 pub(crate) use jit_ffi::{
-    FfiLinkOptions, ForeignFn, ForeignFnTable, declare_foreign_fns, load_foreign_symbols,
+    FfiLinkOptions, ForeignFnTable, declare_foreign_fns, load_foreign_symbols,
 };
 
 use crate::TestOutcome;
@@ -2022,6 +2022,8 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     );
     jit_builder.symbol("avocet_rt_trap", avocet_rt_trap as *const u8);
     jit_builder.symbol("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
+    // FFI-8: callback traps raised inside the runtime reach the running test.
+    avocet_rt::callback::set_trap_hooks(avocet_rt_trap, avocet_rt_has_trap);
 
     // Perceus `avocet-rt` core allocator & RC / FBIP symbols
     jit_builder.symbol("avocet_alloc", avocet_alloc as *const u8);
@@ -3487,7 +3489,7 @@ fn compile_native_cfg_body<M: Module>(
     }
     let mut callee_refs: HashMap<String, FuncRef> = HashMap::new();
     let mut core_refs: HashMap<&'static str, FuncRef> = HashMap::new();
-    let mut callback_bridges = HashMap::new();
+    let mut c_refs: HashMap<String, jit_ffi::ForeignRef> = HashMap::new();
     let capture_release_refs: HashMap<_, _> = capture_releases
         .into_iter()
         .map(|(ty, id)| (ty, module.declare_func_in_func(id, &mut ctx.func)))
@@ -3510,7 +3512,6 @@ fn compile_native_cfg_body<M: Module>(
         .collect();
     for symbol in [
         "avocet_py_object_drop",
-        "avocet_invoke_i64_callback",
         "avocet_py_error_drop",
         "avocet_map_new",
         "avocet_map_insert",
@@ -3531,6 +3532,9 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_closure_set_release",
         "avocet_closure_entry",
         "avocet_closure_drop",
+        "avocet_callback_new",
+        "avocet_callback_poll",
+        "avocet_callback_release",
         "avocet_task_scope_enter",
         "avocet_task_scope_close",
         "avocet_task_scope_cancel",
@@ -3569,16 +3573,16 @@ fn compile_native_cfg_body<M: Module>(
             continue;
         };
         let (normalized, _) = jit_ownership::native_call_parts(cfg, meta, callee, args);
-        if args.len() == 2
-            && let Some((namespace, name)) = avocet_ffi::split_foreign_callee(callee)
+        if let Some((namespace, name)) = avocet_ffi::split_foreign_callee(callee)
             && let Some(foreign) = meta
                 .foreign_fns
                 .get(&(namespace.to_string(), name.to_string()))
-            && foreign.sig.is_i64_callback_bridge()
         {
-            callback_bridges.insert(
+            let one = HashMap::from([((namespace.to_string(), name.to_string()), foreign.clone())]);
+            let refs = jit_ffi::foreign_refs(module, &mut ctx.func, &one);
+            c_refs.insert(
                 callee.clone(),
-                module.declare_func_in_func(foreign.id, &mut ctx.func),
+                refs.into_values().next().expect("one import"),
             );
             continue;
         }
@@ -4220,6 +4224,81 @@ fn compile_native_cfg_body<M: Module>(
                              result_ty: &Ty,
                              span: ByteSpan|
          -> Result<Value, String> {
+            // FFI-7/FFI-8: C calls with callbacks and the callback built-ins.
+            let ffi_call = if let Some(foreign) = c_refs.get(callee) {
+                let value = jit_ffi::emit_native_c_call(
+                    builder,
+                    ptr_ty,
+                    foreign,
+                    args,
+                    (rt.pin_enter, rt.pin_exit),
+                )?;
+                Some((value, !foreign.1.callbacks.is_empty()))
+            } else {
+                match callee {
+                    "ffi.callback" => {
+                        let id = traps.register_callback_released(span);
+                        let operand = if is_aot {
+                            traps.aot_operand(id)
+                        } else {
+                            i64::from(id)
+                        };
+                        let operand = builder.ins().iconst(types::I64, operand);
+                        let call = builder
+                            .ins()
+                            .call(core_refs["avocet_callback_new"], &[args[0].0, operand]);
+                        Some((builder.inst_results(call)[0], false))
+                    }
+                    "ffi.c_str_view" => Some((args[0].0, false)),
+                    "ffi.is_null" => {
+                        let null = builder.ins().icmp_imm(IntCC::Equal, args[0].0, 0);
+                        Some((builder.ins().uextend(types::I64, null), false))
+                    }
+                    ".to_owned" | ".len"
+                        if args.first().is_some_and(|(_, ty)| {
+                            ty.named_type_name() == Some(avocet_ffi::FFI_VIEW)
+                        }) =>
+                    {
+                        let f = if callee == ".len" {
+                            rt.c_strlen
+                        } else {
+                            rt.str_from_c
+                        };
+                        let call = builder.ins().call(f, &[args[0].0]);
+                        Some((builder.inst_results(call)[0], false))
+                    }
+                    "ffi.poll_callbacks" => {
+                        let call = builder.ins().call(core_refs["avocet_callback_poll"], &[]);
+                        Some((builder.inst_results(call)[0], true))
+                    }
+                    ".release"
+                        if args.first().is_some_and(|(_, ty)| {
+                            ty.named_type_name() == Some(avocet_ffi::FFI_CALLBACK)
+                        }) =>
+                    {
+                        builder
+                            .ins()
+                            .call(core_refs["avocet_callback_release"], &[args[0].0]);
+                        Some((builder.ins().iconst(types::I64, 0), true))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((value, may_trap)) = ffi_call {
+                if may_trap && !is_aot {
+                    let trapped = builder.ins().call(rt.has_trap, &[]);
+                    let trapped = builder.inst_results(trapped)[0];
+                    let abort = builder.create_block();
+                    builder.set_cold_block(abort);
+                    let resume = builder.create_block();
+                    builder.ins().brif(trapped, abort, &[], resume, &[]);
+                    builder.switch_to_block(abort);
+                    let zero = zero_value(builder, ret_clif_ty);
+                    builder.ins().return_(&[zero]);
+                    builder.switch_to_block(resume);
+                }
+                return Ok(value);
+            }
             if let Some((module, path)) = jit_py::module_call(callee) {
                 let attr = path.strip_prefix('.');
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -4372,17 +4451,11 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 return Ok(closure);
             }
-            if callee == "value.__invoke" || callback_bridges.contains_key(callee) {
+            if callee == "value.__invoke" {
                 let [(closure, Ty::Fn { params, ret }), rest @ ..] = args else {
                     return Err("invalid closure invocation".into());
                 };
-                let call = if let Some(&bridge) = callback_bridges.get(callee) {
-                    let address = builder.ins().func_addr(ptr_ty, bridge);
-                    builder.ins().call(
-                        core_refs["avocet_invoke_i64_callback"],
-                        &[address, *closure, rest[0].0],
-                    )
-                } else {
+                let call = {
                     let entry = builder
                         .ins()
                         .call(core_refs["avocet_closure_entry"], &[*closure]);
@@ -5234,6 +5307,9 @@ fn compile_native_cfg_body<M: Module>(
                         }
                         builder.def_var(dst, result);
                     }
+                    // RFC-0004 rule 1: the native C call pins its list arguments itself, after
+                    // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.
+                    MirInst::FfiPin { .. } | MirInst::FfiUnpin { .. } => {}
                     MirInst::PromoteAtomic { place, ty, .. } => {
                         let (val, _) = eval_place(&mut builder, place, &local_vars, &temp_vars)?;
                         jit_task::promote_capture(
@@ -5302,8 +5378,12 @@ fn compile_native_cfg_body<M: Module>(
                                 &temp_vars,
                             )?);
                         }
-                        let spills =
-                            spill_mut_args(&mut builder, &args, &mut values, &local_vars, ptr_ty)?;
+                        // C writes a `mut` list in place; it is not passed by address.
+                        let spills = if c_refs.contains_key(callee.as_str()) {
+                            Vec::new()
+                        } else {
+                            spill_mut_args(&mut builder, &args, &mut values, &local_vars, ptr_ty)?
+                        };
                         emit_call(
                             &mut builder,
                             &mut local_strings,
@@ -5683,13 +5763,18 @@ fn compile_native_cfg_body<M: Module>(
                                         &temp_vars,
                                     )?);
                                 }
-                                let spills = spill_mut_args(
-                                    &mut builder,
-                                    &args,
-                                    &mut values,
-                                    &local_vars,
-                                    ptr_ty,
-                                )?;
+                                // C writes a `mut` list in place; it is not passed by address.
+                                let spills = if c_refs.contains_key(callee.as_str()) {
+                                    Vec::new()
+                                } else {
+                                    spill_mut_args(
+                                        &mut builder,
+                                        &args,
+                                        &mut values,
+                                        &local_vars,
+                                        ptr_ty,
+                                    )?
+                                };
                                 let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                     .unwrap_or(Ty::Unit);
                                 let result = emit_call(
@@ -6061,9 +6146,22 @@ fn compile_native_cfg_body<M: Module>(
                                     } else {
                                         value
                                     };
+                                    // A sized integer element (`bytes[0]` of a `[u8]`) prints as its i64 value.
+                                    let value = if ty.is_int()
+                                        && ty != Ty::U64
+                                        && builder.func.dfg.value_type(value) != types::I64
+                                    {
+                                        if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+                                            builder.ins().sextend(types::I64, value)
+                                        } else {
+                                            builder.ins().uextend(types::I64, value)
+                                        }
+                                    } else {
+                                        value
+                                    };
                                     let conversion = match ty {
                                         Ty::Str => None,
-                                        Ty::I64 => Some(rt.str_from_i64),
+                                        ty if ty.is_int() && ty != Ty::U64 => Some(rt.str_from_i64),
                                         Ty::F64 | Ty::F32 => Some(rt.str_from_f64),
                                         Ty::Bool => Some(rt.str_from_bool),
                                         _ => {
@@ -6823,19 +6921,7 @@ pub(crate) fn compile_tree_fn<M: Module>(
         .iter()
         .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
         .collect();
-    let local_foreign_refs: HashMap<(String, String), (FuncRef, ForeignFn)> = meta
-        .foreign_fns
-        .iter()
-        .map(|(k, foreign)| {
-            (
-                k.clone(),
-                (
-                    module.declare_func_in_func(foreign.id, &mut ctx.func),
-                    foreign.clone(),
-                ),
-            )
-        })
-        .collect();
+    let local_foreign_refs = jit_ffi::foreign_refs(module, &mut ctx.func, &meta.foreign_fns);
     let local_unique_fbip_refs: HashMap<usize, FuncRef> = meta
         .unique_fbip_fns
         .iter()
@@ -7121,19 +7207,7 @@ fn compile_test_body(
         .iter()
         .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
         .collect();
-    let local_foreign_refs: HashMap<(String, String), (FuncRef, ForeignFn)> = meta
-        .foreign_fns
-        .iter()
-        .map(|(k, foreign)| {
-            (
-                k.clone(),
-                (
-                    module.declare_func_in_func(foreign.id, &mut ctx.func),
-                    foreign.clone(),
-                ),
-            )
-        })
-        .collect();
+    let local_foreign_refs = jit_ffi::foreign_refs(module, &mut ctx.func, &meta.foreign_fns);
     let local_unique_fbip_refs: HashMap<usize, FuncRef> = meta
         .unique_fbip_fns
         .iter()
@@ -7720,7 +7794,7 @@ struct FnTranslator<'a, 'b, 'c> {
     method_refs: HashMap<(String, String), (FuncRef, Ty, bool)>,
     imported_fn_refs: HashMap<(String, String), FuncRef>,
     /// RFC-0004 `use c` functions: `(module, name) -> (FuncRef, C prototype)` (Week 42).
-    foreign_fn_refs: HashMap<(String, String), (FuncRef, ForeignFn)>,
+    foreign_fn_refs: HashMap<(String, String), jit_ffi::ForeignRef>,
     meta: &'c ProgramMeta<'c>,
     rt: LocalRtRefs,
     /// Per-function refs to `avocet_rt::CORE_FNS` (Week 49 `std.core` / `std.collections`).

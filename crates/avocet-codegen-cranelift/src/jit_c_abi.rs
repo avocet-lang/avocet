@@ -46,6 +46,19 @@ impl CAbi {
             _ => None,
         }
     }
+
+    /// The C calling convention of the host, for checks that compile nothing.
+    pub(crate) fn host() -> Option<Self> {
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            Some(Self::Win64)
+        } else if cfg!(target_arch = "x86_64") {
+            Some(Self::SysV64)
+        } else if cfg!(target_arch = "aarch64") {
+            Some(Self::Aapcs64)
+        } else {
+            None
+        }
+    }
 }
 
 /// A C struct with its members at their C offsets, and the Avocet record it converts to.
