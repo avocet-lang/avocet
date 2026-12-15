@@ -271,8 +271,17 @@ pub(crate) fn compile_to_object(
                 tname.replace('.', "_"),
                 m.sig.name
             );
+            // A mixed Release build imports the methods LLVM defines and exports the others.
+            let from_llvm = opts.llvm_symbols.contains(&symbol);
+            let linkage = if from_llvm {
+                Linkage::Import
+            } else if opts.llvm_symbols.is_empty() {
+                Linkage::Local
+            } else {
+                Linkage::Export
+            };
             let id = module
-                .declare_function(&symbol, Linkage::Local, &sig)
+                .declare_function(&symbol, linkage, &sig)
                 .map_err(|e| {
                     format!("failed to declare AOT method '{tname}.{}': {e}", m.sig.name)
                 })?;
@@ -281,7 +290,9 @@ pub(crate) fn compile_to_object(
                 (tname.clone(), m.sig.name.clone()),
                 (id, m.sig.return_type.clone(), is_mut_self),
             );
-            method_entries.push((id, m));
+            if !from_llvm {
+                method_entries.push((id, m));
+            }
         }
     }
 
@@ -512,7 +523,8 @@ pub(crate) fn compile_module_object(
     let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
     let mut main_fn_entry: Option<(FuncId, &MirFn)> = None;
     let mut self_exported: HashMap<String, FuncId> = HashMap::new();
-    for f in &mir.functions {
+    let mut llvm_fns: HashSet<usize> = HashSet::new();
+    for (f_idx, f) in mir.functions.iter().enumerate() {
         if !f.sig.generic_params.is_empty() {
             fn_ids.push(None);
             continue;
@@ -525,14 +537,24 @@ pub(crate) fn compile_module_object(
         sig.returns
             .push(AbiParam::new(clif_val_ty(&f.sig.return_type)));
         let symbol = format!("avocet_mod_{safe_mod}_fn_{}", f.sig.name);
+        // A mixed Release build (Week 94) imports the functions the module's LLVM object defines.
+        let from_llvm = opts.llvm_symbols.contains(&symbol);
+        let linkage = if from_llvm {
+            Linkage::Import
+        } else {
+            Linkage::Export
+        };
         let id = module
-            .declare_function(&symbol, Linkage::Export, &sig)
+            .declare_function(&symbol, linkage, &sig)
             .map_err(|e| {
                 format!(
                     "failed to declare AOT module fn '{module_name}.{}': {e}",
                     f.sig.name
                 )
             })?;
+        if from_llvm {
+            llvm_fns.insert(f_idx);
+        }
         self_exported.insert(f.sig.name.clone(), id);
         if is_entry && f.sig.name == "main" {
             if !f.sig.params.is_empty() {
@@ -551,6 +573,7 @@ pub(crate) fn compile_module_object(
 
     // Declare all concrete impl methods locally with module-scoped symbols.
     let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
+    let mut llvm_methods: HashSet<FuncId> = HashSet::new();
     let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
         let tname = target_type_name(&imp.target_type);
@@ -570,9 +593,16 @@ pub(crate) fn compile_module_object(
                 safe_symbol_segment(&tname),
                 m.sig.name
             );
-            // Exported: modules that use this module's types call its methods.
+            // Exported: modules that use this module's types call its methods. A mixed Release
+            // build imports the methods the module's LLVM object defines.
+            let from_llvm = opts.llvm_symbols.contains(&symbol);
+            let linkage = if from_llvm {
+                Linkage::Import
+            } else {
+                Linkage::Export
+            };
             let id = module
-                .declare_function(&symbol, Linkage::Export, &sig)
+                .declare_function(&symbol, linkage, &sig)
                 .map_err(|e| {
                     format!(
                         "failed to declare AOT method '{module_name}::{tname}.{}': {e}",
@@ -584,6 +614,9 @@ pub(crate) fn compile_module_object(
                 (tname.clone(), m.sig.name.clone()),
                 (id, m.sig.return_type.clone(), is_mut_self),
             );
+            if from_llvm {
+                llvm_methods.insert(id);
+            }
             method_entries.push((id, m));
         }
     }
@@ -680,6 +713,9 @@ pub(crate) fn compile_module_object(
         let Some(func_id) = meta.fn_ids[idx] else {
             continue;
         };
+        if llvm_fns.contains(&idx) {
+            continue;
+        }
         let mut fn_imports = HashMap::new();
         collect_imported_calls_in_block(&f.body, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
@@ -717,6 +753,9 @@ pub(crate) fn compile_module_object(
     }
 
     for (func_id, m) in method_entries {
+        if llvm_methods.contains(&func_id) {
+            continue;
+        }
         compile_user_fn(
             &mut module,
             &mut ctx,

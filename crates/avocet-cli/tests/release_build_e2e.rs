@@ -294,11 +294,11 @@ pub fn main() {
         "expected Release MLIR->LLVM summary in build output, got:\n{build_stdout}"
     );
 
-    // The Release IR holds the functions LLVM compiles: `withdraw` uses `old` and `main`
-    // builds an enum, so Cranelift compiles those two (Week 93).
+    // The Release IR holds the functions LLVM compiles: `withdraw` uses `old`, so Cranelift
+    // compiles it (Week 93); `main` builds an enum, which LLVM lowers since Week 94.
     let ll = fs::read_to_string(&ll_path).expect("expected emitted .ll file");
     if build_stdout.contains("[LLVM -O3:") {
-        assert!(build_stdout.contains("llvm-fns=2/4"), "{build_stdout}");
+        assert!(build_stdout.contains("llvm-fns=3/4"), "{build_stdout}");
         assert!(
             ll.contains("define internal ptr @avocet_native_increment_head(ptr %arg0)"),
             "{ll}"

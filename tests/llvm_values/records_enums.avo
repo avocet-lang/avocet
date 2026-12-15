@@ -1,0 +1,100 @@
+// Week 94: records, enums and lists of one-word values compile to LLVM in Release: enum
+// constructors, copy-on-write of a shared record, stack records, `[str]` and record lists,
+// field writes, and a binding a second `match` shadows.
+
+enum Shape {
+    Circle(i64)
+    Rect(i64, i64)
+    Named(str, i64)
+    Empty
+}
+
+struct Tag {
+    name: str
+    weight: i64
+}
+
+struct Pair {
+    left: Tag
+    right: Tag
+}
+
+fn make(n: i64) -> Shape {
+    if n == 0 {
+        return Shape.Empty
+    }
+    if n == 1 {
+        return Shape.Circle(n * 3)
+    }
+    if n == 2 {
+        return Shape.Named("nm{n}", n)
+    }
+    return Shape.Rect(n, n + 1)
+}
+
+fn area(s: Shape) -> i64 {
+    return match s {
+        Shape.Circle(r) => r * r * 3
+        Shape.Rect(w, h) => w * h
+        Shape.Named(t, k) => t.len() + k
+        Shape.Empty => 0
+    }
+}
+
+fn heavier(t: Tag) -> Tag {
+    let mut u = t
+    u.weight += 10
+    return u
+}
+
+fn names() -> str {
+    let words = ["ab", "cde", "f"]
+    let mut out = ""
+    for w in words {
+        out = out + w
+    }
+    return "{out}:{words.len()}:{words[1]}"
+}
+
+fn pairs(n: i64) -> i64 {
+    let mut total = 0
+    let mut i = 0
+    while i < n {
+        let p = Pair { left: Tag { name: "l{i}", weight: i }, right: Tag { name: "r", weight: 2 } }
+        let tags = [p.left, p.right]
+        for t in tags {
+            total += t.name.len() + t.weight
+        }
+        i += 1
+    }
+    return total
+}
+
+fn shadowed() -> i64 {
+    let a = Shape.Named("xyz", 4)
+    let b = Shape.Rect(2, 5)
+    let x = match a {
+        Shape.Named(t, k) => t.len() * 10 + k
+        _ => 0
+    }
+    let y = match b {
+        Shape.Named(t, k) => t.len() + k
+        Shape.Rect(w, h) => w * h
+        _ => 1
+    }
+    return x * 100 + y
+}
+
+pub fn main() {
+    let mut total = 0
+    for i in [0, 1, 2, 3, 4] {
+        total += area(make(i))
+    }
+    println("area {total}")
+    let t = Tag { name: "t", weight: 1 }
+    let u = heavier(t)
+    println("tags {t.weight} {u.weight} {u.name}")
+    println(names())
+    println("pairs {pairs(1000)}")
+    println("shadowed {shadowed()}")
+}

@@ -989,7 +989,7 @@ pub(crate) fn host_llvm_triple() -> &'static str {
 struct LlvmIrEmitter {
     decls: BTreeSet<String>,
     globals: Vec<String>,
-    /// Destructor of each box layout (`lower::boxed_drop_layout`) emitted so far.
+    /// Scanners and sizers of the release layouts (`lower::release_layout`) emitted so far.
     dtors: HashMap<String, String>,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
@@ -1364,7 +1364,10 @@ impl LlvmIrEmitter {
                             );
                             let size = llvm_size_for_ty(elem_ty).max(1);
                             let slot = self.fresh("list_load");
-                            let _ = writeln!(out, "  {slot} = alloca {ety}, align {align}");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {ety}, align {align}"
+                            );
                             let _ = writeln!(
                                 out,
                                 "  call void @avocet_list_get_bytes(ptr {m}, i64 {iv}, ptr {slot}, i64 {size})"
@@ -1413,7 +1416,10 @@ impl LlvmIrEmitter {
                             );
                             let size = llvm_size_for_ty(elem_ty).max(1);
                             let slot = self.fresh("list_store");
-                            let _ = writeln!(out, "  {slot} = alloca {ety}, align {align}");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {ety}, align {align}"
+                            );
                             let _ = writeln!(out, "  store {ety} {v}, ptr {slot}, align {align}");
                             let _ = writeln!(
                                 out,
@@ -1952,7 +1958,10 @@ impl LlvmIrEmitter {
                                 size
                             };
                             let slot = self.fresh("list_get");
-                            let _ = writeln!(out, "  {slot} = alloca {ty_ir}, align {align}");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {ty_ir}, align {align}"
+                            );
                             let _ = writeln!(
                                 out,
                                 "  call void @avocet_list_get_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
@@ -1990,7 +1999,10 @@ impl LlvmIrEmitter {
                                 size
                             };
                             let slot = self.fresh("list_set");
-                            let _ = writeln!(out, "  {slot} = alloca {ty_ir}, align {align}");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {ty_ir}, align {align}"
+                            );
                             let _ =
                                 writeln!(out, "  store {ty_ir} {value}, ptr {slot}, align {align}");
                             let _ = writeln!(
@@ -2247,13 +2259,14 @@ impl LlvmIrEmitter {
                                 out,
                                 "  {slot} = getelementptr i8, ptr {list}, i64 16\n  store ptr {data}, ptr {slot}, align 8"
                             );
-                            for (i, (value, _)) in operands.iter().enumerate() {
+                            for (i, (value, ty)) in operands.iter().enumerate() {
                                 let v = self.resolve_val(value, remap);
                                 let slot = self.fresh("stack_elem");
                                 let _ = writeln!(
                                     out,
-                                    "  {slot} = getelementptr i8, ptr {data}, i64 {}\n  store i64 {v}, ptr {slot}, align 8",
-                                    8 * i
+                                    "  {slot} = getelementptr i8, ptr {data}, i64 {}\n  store {} {v}, ptr {slot}, align 8",
+                                    8 * i,
+                                    mlir_ty_to_llvm_ir(ty)
                                 );
                             }
                         }
@@ -2289,6 +2302,20 @@ impl LlvmIrEmitter {
                             let _ = writeln!(
                                 out,
                                 "  {} = call i64 @avocet_str_len(ptr {value})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    // Every list object keeps its length in its first word (Week 94).
+                    "avocet.len"
+                        if self.executable
+                            && matches!(operands.as_slice(), [(_, MlirType::AvocetList)]) =>
+                    {
+                        if let (Some((res, _)), [(operand, _)]) = (result, operands.as_slice()) {
+                            let value = self.resolve_val(operand, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = load i64, ptr {value}, align 8",
                                 format_llvm_val(res)
                             );
                         }
@@ -2341,6 +2368,15 @@ impl LlvmIrEmitter {
                         if let Some((res, _)) = result {
                             let _ =
                                 writeln!(out, "  {} = alloca ptr, align 8", format_llvm_val(res));
+                            // A slot starts null, as a Cranelift variable starts 0: MIR may
+                            // release a binding before a path assigns it (Week 94).
+                            if self.executable {
+                                let _ = writeln!(
+                                    out,
+                                    "  store ptr null, ptr {}, align 8",
+                                    format_llvm_val(res)
+                                );
+                            }
                         }
                     }
                     "avocet.load" => {
@@ -2369,6 +2405,67 @@ impl LlvmIrEmitter {
                             let t = self.resolve_val(tok, remap);
                             let _ =
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
+                        }
+                    }
+                    // An enum box: the tag, then one word per payload (Week 94).
+                    "avocet.enum_new" | "avocet.enum_variant" if self.executable => {
+                        if let Some((res, _)) = result {
+                            self.decls
+                                .insert("declare ptr @avocet_tagged_alloc(i64, i64)".to_string());
+                            let boxed = format_llvm_val(res);
+                            let _ = writeln!(
+                                out,
+                                "  {boxed} = call ptr @avocet_tagged_alloc(i64 {}, i64 {})",
+                                generic_int_attr(attrs, "tag"),
+                                operands.len()
+                            );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let mut value = self.resolve_val(operand, remap);
+                                let mut lty = mlir_ty_to_llvm_ir(ty).to_string();
+                                if lty == "i1" {
+                                    let word = self.fresh("word");
+                                    let _ = writeln!(out, "  {word} = zext i1 {value} to i64");
+                                    value = word;
+                                    lty = "i64".into();
+                                }
+                                let slot = self.fresh("payload");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {boxed}, i64 {}\n  store {lty} {value}, ptr {slot}, align 8",
+                                    (index + 1) * 8
+                                );
+                            }
+                        }
+                    }
+                    // A stack-promoted record: a frame object with a static header, so a dup or
+                    // drop of it does nothing, as Cranelift's `stack_object` builds it (Week 94).
+                    "avocet.stack_struct" if self.executable => {
+                        if let Some((res, _)) = result {
+                            let size = generic_int_attr(attrs, "size").max(1);
+                            let stack = self.fresh("stack_record");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {stack} = alloca [{} x i8], align 8",
+                                size + 8
+                            );
+                            let header = avocet_rt::ObjHeader::new_static_const().load_raw();
+                            let record = format_llvm_val(res);
+                            let _ = writeln!(
+                                out,
+                                "  store i64 {header}, ptr {stack}, align 8\n  {record} = getelementptr i8, ptr {stack}, i64 8"
+                            );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let offset =
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"));
+                                let value = self.resolve_val(operand, remap);
+                                let slot = self.fresh("record_field");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {record}, i64 {offset}\n  store {} {value}, ptr {slot}, align {}",
+                                    mlir_ty_to_llvm_ir(ty),
+                                    llvm_align_for_ty(ty)
+                                );
+                            }
                         }
                     }
                     // A tuple is a heap record that owns its elements, as Cranelift builds it.
@@ -2580,85 +2677,251 @@ impl LlvmIrEmitter {
         }
     }
 
-    /// Releases one reference to the box `value` with drop layout `layout`
-    /// (`lower::boxed_drop_layout`), releasing its heap children when it is freed.
+    /// Releases one reference to `value`, of release layout `layout`
+    /// (`lower::release_layout`), as Cranelift's native path does: a box goes to the deferred
+    /// free list with the scanner of its children, so deep structures release in O(1) stack.
     fn emit_drop_value(&mut self, out: &mut String, value: &str, layout: &str) {
-        let size = match layout.split(':').collect::<Vec<_>>().as_slice() {
-            ["tup", size, _] => size.parse::<i64>().unwrap_or(8),
-            _ => 16,
+        let Some(rel) = parse_release(layout) else {
+            return;
         };
-        let dtor = self.layout_dtor(layout);
-        self.decls
-            .insert("declare i1 @avocet_drop_with_dtor(ptr, i64, i64, ptr)".into());
-        let tmp = self.fresh("drop");
-        let _ = writeln!(
-            out,
-            "  {tmp} = call i1 @avocet_drop_with_dtor(ptr {value}, i64 {size}, i64 8, ptr {dtor})"
-        );
+        let mut defs = HashMap::new();
+        collect_release_defs(&rel, &mut defs);
+        self.emit_release(out, value, &rel, layout, &defs, false);
     }
 
-    /// The destructor of a box with drop layout `layout`, or `null` when no child is a heap
-    /// value. It releases the string and list children, by variant tag for a `Result`.
-    fn layout_dtor(&mut self, layout: &str) -> String {
-        if let Some(symbol) = self.dtors.get(layout) {
+    /// Releases `value` of kind `rel`. In a scanner (`child`), a box child is enqueued on the
+    /// deferred free list instead of being drained there.
+    fn emit_release(
+        &mut self,
+        out: &mut String,
+        value: &str,
+        rel: &Release,
+        layout: &str,
+        defs: &HashMap<usize, BoxDef>,
+        child: bool,
+    ) {
+        let direct = match rel {
+            Release::Word => return,
+            Release::Str => Some("avocet_str_drop"),
+            Release::List => Some("avocet_list_drop"),
+            Release::StrList => Some("avocet_list_drop_str"),
+            _ => None,
+        };
+        if let Some(symbol) = direct {
+            self.decls.insert(format!("declare i1 @{symbol}(ptr)"));
+            let tmp = self.fresh("drop");
+            let _ = writeln!(out, "  {tmp} = call i1 @{symbol}(ptr {value})");
+            return;
+        }
+        if let Release::Boxes(elem) = rel {
+            let Some(id) = elem.box_id() else {
+                return;
+            };
+            let scan = self.release_scanner(layout, id, defs);
+            match self.fixed_box_size(&defs[&id]) {
+                Some(size) => {
+                    self.decls
+                        .insert("declare i1 @avocet_list_drop_boxed(ptr, i64, ptr)".into());
+                    let tmp = self.fresh("drop");
+                    let _ = writeln!(
+                        out,
+                        "  {tmp} = call i1 @avocet_list_drop_boxed(ptr {value}, i64 {size}, ptr {scan})"
+                    );
+                }
+                None => {
+                    let sizer = self.release_sizer(layout, id, defs);
+                    self.decls
+                        .insert("declare void @avocet_list_drop_sized(ptr, ptr, ptr)".into());
+                    let _ = writeln!(
+                        out,
+                        "  call void @avocet_list_drop_sized(ptr {value}, ptr {sizer}, ptr {scan})"
+                    );
+                }
+            }
+            return;
+        }
+        let Some(id) = rel.box_id() else {
+            return;
+        };
+        let scan = self.release_scanner(layout, id, defs);
+        let size = match self.fixed_box_size(&defs[&id]) {
+            Some(size) => size.to_string(),
+            None => {
+                let sizer = self.release_sizer(layout, id, defs);
+                let size = self.fresh("size");
+                let _ = writeln!(out, "  {size} = call i64 {sizer}(ptr {value})");
+                size
+            }
+        };
+        if child {
+            self.decls
+                .insert("declare void @avocet_enqueue_deferred_child(ptr, i64, i64, ptr)".into());
+            let _ = writeln!(
+                out,
+                "  call void @avocet_enqueue_deferred_child(ptr {value}, i64 {size}, i64 8, ptr {scan})"
+            );
+        } else {
+            self.decls
+                .insert("declare i1 @avocet_drop_deferred(ptr, i64, i64, ptr)".into());
+            let tmp = self.fresh("drop");
+            let _ = writeln!(
+                out,
+                "  {tmp} = call i1 @avocet_drop_deferred(ptr {value}, i64 {size}, i64 8, ptr {scan})"
+            );
+        }
+    }
+
+    /// The byte size of every box of `def`, or `None` for an enum whose variants differ.
+    fn fixed_box_size(&self, def: &BoxDef) -> Option<i64> {
+        match def {
+            BoxDef::Record(size, _) => Some(*size),
+            BoxDef::Opt(_) | BoxDef::Res(..) => Some(16),
+            BoxDef::Enum(variants) => {
+                let sizes: std::collections::HashSet<usize> =
+                    variants.iter().map(Vec::len).collect();
+                (sizes.len() <= 1).then(|| (1 + variants.first().map_or(0, Vec::len)) as i64 * 8)
+            }
+        }
+    }
+
+    /// `i64 (ptr)`: the size of an enum box of definition `id`, by its tag (8 for null).
+    fn release_sizer(&mut self, layout: &str, id: usize, defs: &HashMap<usize, BoxDef>) -> String {
+        let key = format!("size:{id}:{layout}");
+        if let Some(symbol) = self.dtors.get(&key) {
             return symbol.clone();
         }
-        let drop_child = |k: char, slot: &str, body: &mut String, n: &mut usize| {
-            let symbol = match k {
-                's' => "avocet_str_drop",
-                'l' => "avocet_list_drop",
-                _ => return,
-            };
-            *n += 1;
+        let symbol = format!("@avocet.sizer.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        let mut body = String::from(
+            "  %null = icmp eq ptr %p, null
+  br i1 %null, label %none, label %some
+none:
+  ret i64 8
+some:
+  %tag = load i64, ptr %p, align 8
+",
+        );
+        let mut size = "8".to_string();
+        if let Some(BoxDef::Enum(variants)) = defs.get(&id) {
+            for (tag, payloads) in variants.iter().enumerate() {
+                let _ = writeln!(
+                    body,
+                    "  %is{tag} = icmp eq i64 %tag, {tag}
+  %s{tag} = select i1 %is{tag}, i64 {}, i64 {size}",
+                    (1 + payloads.len()) * 8
+                );
+                size = format!("%s{tag}");
+            }
+        }
+        self.globals.push(format!(
+            "define internal i64 {symbol}(ptr %p) {{
+entry:
+{body}  ret i64 {size}
+}}"
+        ));
+        symbol
+    }
+
+    /// `void (ptr)`: the deferred scanner releasing the children of a box of definition `id`,
+    /// or `null` when it has none.
+    fn release_scanner(
+        &mut self,
+        layout: &str,
+        id: usize,
+        defs: &HashMap<usize, BoxDef>,
+    ) -> String {
+        let key = format!("scan:{id}:{layout}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let def = defs[&id].clone();
+        let children: Vec<&Release> = match &def {
+            BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
+            BoxDef::Opt(r) => vec![r],
+            BoxDef::Res(ok, err) => vec![ok, err],
+            BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+        };
+        let any = children.iter().any(|r| !matches!(r, Release::Word));
+        if !any {
+            self.dtors.insert(key, "null".into());
+            return "null".into();
+        }
+        let symbol = format!("@avocet.scan.{}", self.dtors.len());
+        // Registered first: a recursive type's scanner refers to itself.
+        self.dtors.insert(key, symbol.clone());
+        let mut body = String::new();
+        let release_at = |this: &mut Self, body: &mut String, rel: &Release, offset: i64| {
+            if matches!(rel, Release::Word) {
+                return;
+            }
+            let slot = this.fresh("slot");
+            let child = this.fresh("child");
             let _ = writeln!(
                 body,
-                "  %c{n} = getelementptr i8, ptr %p, i64 {slot}\n  %v{n} = load ptr, ptr %c{n}, align 8\n  %d{n} = call i1 @{symbol}(ptr %v{n})"
+                "  {slot} = getelementptr i8, ptr %p, i64 {offset}
+  {child} = load ptr, ptr {slot}, align 8"
             );
+            this.emit_release(body, &child, rel, layout, defs, true);
         };
-        let mut body = String::new();
-        let mut n = 0;
-        let parts: Vec<&str> = layout.split(':').collect();
-        match parts.as_slice() {
-            ["opt", k] => drop_child(k.chars().next().unwrap_or('w'), "8", &mut body, &mut n),
-            ["res", ok, err] => {
-                let (ok, err) = (
-                    ok.chars().next().unwrap_or('w'),
-                    err.chars().next().unwrap_or('w'),
+        match &def {
+            BoxDef::Record(_, fields) => {
+                for (rel, offset) in fields {
+                    release_at(self, &mut body, rel, *offset);
+                }
+            }
+            BoxDef::Opt(rel) => release_at(self, &mut body, rel, 8),
+            BoxDef::Res(ok, err) => {
+                body.push_str(
+                    "  %tag = load i64, ptr %p, align 8
+  %is_ok = icmp eq i64 %tag, 0
+  br i1 %is_ok, label %ok, label %err
+ok:
+",
                 );
-                if ok != 'w' || err != 'w' {
-                    let _ = writeln!(
-                        body,
-                        "  %tag = load i64, ptr %p, align 8\n  %is_ok = icmp eq i64 %tag, 0\n  br i1 %is_ok, label %ok, label %err\nok:"
-                    );
-                    drop_child(ok, "8", &mut body, &mut n);
-                    let _ = writeln!(body, "  br label %done\nerr:");
-                    drop_child(err, "8", &mut body, &mut n);
-                    let _ = writeln!(body, "  br label %done\ndone:");
-                    n += 1;
-                }
+                release_at(self, &mut body, ok, 8);
+                body.push_str(
+                    "  br label %done
+err:
+",
+                );
+                release_at(self, &mut body, err, 8);
+                body.push_str(
+                    "  br label %done
+done:
+",
+                );
             }
-            ["tup", _, fields] => {
-                for field in fields.split(',').filter(|f| !f.is_empty()) {
-                    if let Some((k, offset)) = field.split_once('@') {
-                        drop_child(k.chars().next().unwrap_or('w'), offset, &mut body, &mut n);
+            BoxDef::Enum(variants) => {
+                body.push_str(
+                    "  %tag = load i64, ptr %p, align 8
+",
+                );
+                let cases: Vec<String> = (0..variants.len())
+                    .map(|tag| format!("i64 {tag}, label %v{tag}"))
+                    .collect();
+                let _ = writeln!(body, "  switch i64 %tag, label %done [{}]", cases.join(" "));
+                for (tag, payloads) in variants.iter().enumerate() {
+                    let _ = writeln!(body, "v{tag}:");
+                    for (index, rel) in payloads.iter().enumerate() {
+                        release_at(self, &mut body, rel, 8 * (1 + index as i64));
                     }
+                    body.push_str(
+                        "  br label %done
+",
+                    );
                 }
+                body.push_str(
+                    "done:
+",
+                );
             }
-            _ => {}
         }
-        let symbol = if n == 0 {
-            "null".to_string()
-        } else {
-            self.decls.insert("declare i1 @avocet_str_drop(ptr)".into());
-            self.decls
-                .insert("declare i1 @avocet_list_drop(ptr)".into());
-            let symbol = format!("@avocet.dtor.{}", self.dtors.len());
-            self.globals.push(format!(
-                "define internal void {symbol}(ptr %p) {{\nentry:\n{body}  ret void\n}}"
-            ));
-            symbol
-        };
-        self.dtors.insert(layout.to_string(), symbol.clone());
+        self.globals.push(format!(
+            "define internal void {symbol}(ptr %p) {{
+entry:
+{body}  ret void
+}}"
+        ));
         symbol
     }
 
@@ -2939,7 +3202,10 @@ impl LlvmIrEmitter {
             let ir_ty = mlir_ty_to_llvm_ir(ty);
             let align = llvm_align_for_ty(ty);
             let slot = self.fresh("list_value");
-            let _ = writeln!(out, "  {slot} = alloca {ir_ty}, align {align}");
+            let _ = writeln!(
+                self.entry_allocas,
+                "  {slot} = alloca {ir_ty}, align {align}"
+            );
             let _ = writeln!(out, "  store {ir_ty} {value}, ptr {slot}, align {align}");
             let _ = writeln!(
                 out,
@@ -3162,6 +3428,7 @@ fn is_llvm_terminator(line: &str) -> bool {
     line.starts_with("ret ")
         || line == "ret void"
         || line.starts_with("br ")
+        || line.starts_with("switch ")
         || line == "unreachable"
 }
 
@@ -3325,4 +3592,161 @@ fn llvm_zero_literal(lty: &str) -> &'static str {
         "i1" => "false",
         _ => "0",
     }
+}
+
+/// One value kind of a release layout (`lower::release_layout`).
+#[derive(Clone, Debug)]
+enum Release {
+    Word,
+    Str,
+    List,
+    StrList,
+    Boxes(Box<Release>),
+    Def(usize, Box<BoxDef>),
+    Ref(usize),
+}
+
+/// A box definition of a release layout; payload words follow an 8-byte tag except in records.
+#[derive(Clone, Debug)]
+enum BoxDef {
+    Record(i64, Vec<(Release, i64)>),
+    Opt(Release),
+    Res(Release, Release),
+    Enum(Vec<Vec<Release>>),
+}
+
+impl Release {
+    fn box_id(&self) -> Option<usize> {
+        match self {
+            Release::Def(id, _) | Release::Ref(id) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+fn collect_release_defs(rel: &Release, defs: &mut HashMap<usize, BoxDef>) {
+    match rel {
+        Release::Boxes(elem) => collect_release_defs(elem, defs),
+        Release::Def(id, def) => {
+            defs.insert(*id, def.as_ref().clone());
+            let children: Vec<&Release> = match def.as_ref() {
+                BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
+                BoxDef::Opt(r) => vec![r],
+                BoxDef::Res(ok, err) => vec![ok, err],
+                BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+            };
+            for child in children {
+                collect_release_defs(child, defs);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parses a release layout; `None` when it is malformed.
+fn parse_release(layout: &str) -> Option<Release> {
+    struct Parser<'s> {
+        s: &'s [u8],
+        i: usize,
+    }
+    impl Parser<'_> {
+        fn eat(&mut self, c: u8) -> Option<()> {
+            (self.s.get(self.i) == Some(&c)).then(|| self.i += 1)
+        }
+        fn peek(&self) -> Option<u8> {
+            self.s.get(self.i).copied()
+        }
+        fn num(&mut self) -> Option<i64> {
+            let start = self.i;
+            while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                self.i += 1;
+            }
+            std::str::from_utf8(&self.s[start..self.i])
+                .ok()?
+                .parse()
+                .ok()
+        }
+        fn id(&mut self) -> Option<usize> {
+            self.eat(b'#')?;
+            usize::try_from(self.num()?).ok()
+        }
+        fn rel(&mut self) -> Option<Release> {
+            let c = self.peek()?;
+            self.i += 1;
+            Some(match c {
+                b'w' => Release::Word,
+                b's' => Release::Str,
+                b'l' => Release::List,
+                b'L' => Release::StrList,
+                b'^' => Release::Ref(usize::try_from(self.num()?).ok()?),
+                b'B' => {
+                    self.eat(b'(')?;
+                    let elem = self.rel()?;
+                    self.eat(b')')?;
+                    Release::Boxes(Box::new(elem))
+                }
+                b'R' => {
+                    let id = self.id()?;
+                    self.eat(b'(')?;
+                    let size = self.num()?;
+                    self.eat(b';')?;
+                    let mut fields = Vec::new();
+                    while self.peek() != Some(b')') {
+                        let rel = self.rel()?;
+                        self.eat(b'@')?;
+                        fields.push((rel, self.num()?));
+                        if self.peek() == Some(b',') {
+                            self.i += 1;
+                        }
+                    }
+                    self.eat(b')')?;
+                    Release::Def(id, Box::new(BoxDef::Record(size, fields)))
+                }
+                b'O' => {
+                    let id = self.id()?;
+                    self.eat(b'(')?;
+                    let inner = self.rel()?;
+                    self.eat(b')')?;
+                    Release::Def(id, Box::new(BoxDef::Opt(inner)))
+                }
+                b'X' => {
+                    let id = self.id()?;
+                    self.eat(b'(')?;
+                    let ok = self.rel()?;
+                    self.eat(b';')?;
+                    let err = self.rel()?;
+                    self.eat(b')')?;
+                    Release::Def(id, Box::new(BoxDef::Res(ok, err)))
+                }
+                b'E' => {
+                    let id = self.id()?;
+                    self.eat(b'(')?;
+                    let mut variants = vec![Vec::new()];
+                    loop {
+                        match self.peek()? {
+                            b')' => break,
+                            b'|' => {
+                                self.i += 1;
+                                variants.push(Vec::new());
+                            }
+                            b',' => self.i += 1,
+                            _ => {
+                                let rel = self.rel()?;
+                                variants.last_mut()?.push(rel);
+                            }
+                        }
+                    }
+                    self.eat(b')')?;
+                    Release::Def(id, Box::new(BoxDef::Enum(variants)))
+                }
+                _ => return None,
+            })
+        }
+    }
+    let mut parser = Parser {
+        s: layout.as_bytes(),
+        i: 0,
+    };
+    let rel = parser.rel()?;
+    (parser.i == layout.len()).then_some(rel)
 }

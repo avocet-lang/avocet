@@ -3,7 +3,7 @@
 //! Links Cranelift `cranelift-object` `.o`/`.obj` artifacts statically with `avocet-rt`
 //! into standalone native executables on Linux, macOS, and Windows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -303,82 +303,74 @@ fn create_output_dir(output: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Compiles a multi-module/multi-package project into per-module relocatable `.o`/`.obj` files
-/// and statically links all of them together with `avocet-rt` into a single native executable.
-pub(crate) fn build_project_native(
+/// The LLVM part of a mixed Release workspace build (Week 94): per module, the module ABI
+/// symbols (`avocet_mod_<mod>_fn_<name>`) its LLVM object defines, and the LLVM objects.
+pub struct LlvmModules {
+    pub symbols: HashMap<String, HashSet<String>>,
+    pub objects: Vec<Vec<u8>>,
+    pub compile_ms: f64,
+}
+
+/// The functions each module's Cranelift object offers to native bodies of other modules
+/// (`module.fn` spelling), as a Cranelift-only workspace build computes them.
+pub fn project_native_exports(
+    modules: &[(String, &MirProgram)],
+    entry_module: &str,
+    opts: &BuildOptions,
+) -> Result<HashMap<String, crate::jit::NativeExport>, String> {
+    let objects = compile_project_objects(modules, entry_module, opts, None, None, false)?;
+    Ok(objects
+        .into_iter()
+        .flat_map(|obj| obj.native_exports)
+        .collect())
+}
+
+/// Compiles every module of a project to a Cranelift object, importing the functions named in
+/// `llvm` instead of compiling them.
+fn compile_project_objects(
     modules: &[(String, &MirProgram)],
     entry_module: &str,
     opts: &BuildOptions,
     fat: Option<&avocet_hal::FatBinary>,
-) -> Result<BuildReport, String> {
-    let total_start = Instant::now();
-
-    if let Some(parent) = opts.output_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create output directory '{}': {e}",
-                parent.display()
-            )
-        })?;
-    }
-
-    if !modules.iter().any(|(name, _)| name == entry_module) {
-        return Err(format!(
-            "entry module '{entry_module}' not found in project build graph"
-        ));
-    }
-
-    let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
-    let rt = find_rt_artifacts()?;
-    let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+    llvm: Option<&HashMap<String, HashSet<String>>>,
+    emit_c_main: bool,
+) -> Result<Vec<crate::aot::AotObjectArtifact>, String> {
     let base_name = opts
         .output_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("avocet_pkg")
         .to_string();
-
-    let pid = std::process::id();
-    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
-    let mut tmp_objs: Vec<PathBuf> = Vec::with_capacity(modules.len());
-    let mut total_obj_bytes = 0usize;
-    let mut total_compile_ms = 0.0f64;
-
-    let compile =
-        |mod_name: &String,
-         mir: &MirProgram,
-         native_exports: &std::collections::HashMap<String, crate::jit::NativeExport>| {
-            let is_entry = *mod_name == entry_module;
-            compile_module_object(
-                mod_name,
-                mir,
-                modules,
-                is_entry,
-                &ObjectOptions {
-                    module_name: base_name.clone(),
-                    require_main: is_entry && !opts.emit_object_only,
-                    emit_c_main: is_entry && prefer_direct_cc,
-                    target_triple: opts.target_triple.clone(),
-                    llvm_symbols: HashSet::new(),
-                },
-                fat,
-                native_exports,
-            )
-        };
+    let compile = |mod_name: &String,
+                   mir: &MirProgram,
+                   native_exports: &HashMap<String, crate::jit::NativeExport>| {
+        let is_entry = *mod_name == entry_module;
+        compile_module_object(
+            mod_name,
+            mir,
+            modules,
+            is_entry,
+            &ObjectOptions {
+                module_name: base_name.clone(),
+                require_main: is_entry && !opts.emit_object_only,
+                emit_c_main: is_entry && emit_c_main,
+                target_triple: opts.target_triple.clone(),
+                llvm_symbols: llvm
+                    .and_then(|symbols| symbols.get(mod_name))
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            fat,
+            native_exports,
+        )
+    };
     // Modules arrive dependencies first, so each sees the native exports of what it imports.
-    let mut native_exports = std::collections::HashMap::new();
+    let mut native_exports = HashMap::new();
     let mut objects = Vec::with_capacity(modules.len());
     let mut seen = Vec::with_capacity(modules.len());
     for (mod_name, mir) in modules {
         let obj = compile(mod_name, mir, &native_exports)?;
-        seen.push(
-            native_exports
-                .keys()
-                .cloned()
-                .collect::<std::collections::HashSet<_>>(),
-        );
+        seen.push(native_exports.keys().cloned().collect::<HashSet<_>>());
         native_exports.extend(obj.native_exports.clone());
         objects.push(obj);
     }
@@ -405,6 +397,56 @@ pub(crate) fn build_project_native(
             break;
         }
     }
+    Ok(objects)
+}
+
+/// Compiles a multi-module/multi-package project into per-module relocatable `.o`/`.obj` files
+/// and statically links all of them together with `avocet-rt` into a single native executable.
+/// `llvm` adds the LLVM objects of a mixed Release build and the functions they define.
+pub(crate) fn build_project_native(
+    modules: &[(String, &MirProgram)],
+    entry_module: &str,
+    opts: &BuildOptions,
+    fat: Option<&avocet_hal::FatBinary>,
+    llvm: Option<LlvmModules>,
+) -> Result<BuildReport, String> {
+    let total_start = Instant::now();
+
+    if let Some(parent) = opts.output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create output directory '{}': {e}",
+                parent.display()
+            )
+        })?;
+    }
+
+    if !modules.iter().any(|(name, _)| name == entry_module) {
+        return Err(format!(
+            "entry module '{entry_module}' not found in project build graph"
+        ));
+    }
+
+    let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
+    let rt = find_rt_artifacts()?;
+    let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+
+    let pid = std::process::id();
+    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let mut tmp_objs: Vec<PathBuf> = Vec::with_capacity(modules.len());
+    let mut total_obj_bytes = 0usize;
+    let mut total_compile_ms = 0.0f64;
+
+    let objects = compile_project_objects(
+        modules,
+        entry_module,
+        opts,
+        fat,
+        llvm.as_ref().map(|l| &l.symbols),
+        prefer_direct_cc,
+    )?;
     for ((mod_name, _), obj) in modules.iter().zip(objects) {
         let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
@@ -433,6 +475,28 @@ pub(crate) fn build_project_native(
             )
         })?;
         tmp_objs.push(tmp_obj);
+    }
+
+    if let Some(llvm) = &llvm {
+        if opts.emit_object_only {
+            return Err(
+                "an object file holds one backend's code; build an executable instead".into(),
+            );
+        }
+        total_compile_ms += llvm.compile_ms;
+        for (k, object) in llvm.objects.iter().enumerate() {
+            total_obj_bytes += object.len();
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_obj =
+                std::env::temp_dir().join(format!("avocet_pkg_llvm{k}_{pid}_{seq}.{obj_ext}"));
+            fs::write(&tmp_obj, object).map_err(|e| {
+                format!(
+                    "failed to write temporary object '{}': {e}",
+                    tmp_obj.display()
+                )
+            })?;
+            tmp_objs.push(tmp_obj);
+        }
     }
 
     if opts.emit_object_only {

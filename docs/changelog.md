@@ -824,6 +824,26 @@
   - 레코드·enum과 제네릭 인스턴스, `[i64]` 외 리스트, 맵, 함수 값, 메서드, `Id<T>`·`Pool<T>`, Week 91 C ABI와 Week 92 콜백의 LLVM 하강은 Week 94로 넘겼다. 작업 공간은 여전히 전체 폴백한다.
   - LLVM 함수의 trap은 원본 위치 없이 같은 메시지를 내며 trap 번호가 Cranelift와 다르다. 문자열 보간과 계약 조건은 `u64`와 형식 지정자를 하강하지 않는다. `--emit-obj`는 Cranelift를 쓴다.
 
+### [0.1.1] — Week 94: 작업 공간 LLVM 빌드와 레코드·enum·리스트 (LLVM-1·2 일부, LLVM-3, LLVM-4 일부)
+
+- **주요 구현:**
+  - LLVM-3 작업 공간 혼합 링크. 작업 공간 Release는 모듈마다 LLVM 오브젝트를 만들고, LLVM 함수와 메서드를 Cranelift 모듈 ABI 심볼(`avocet_mod_<모듈>_fn_<이름>`, `avocet_mod_<모듈>_impl_…`)로 내보낸다. 다른 모듈의 함수·메서드 호출은 시그니처만 가진 외부 선언으로 하강해 같은 심볼을 부른다. 소유권 규약을 지키기 위해 소유 힙 인자를 받는 공개 함수·메서드는 Cranelift 호출자가 참조를 더하는 `native_exports`에 있을 때만 LLVM으로 만든다. Cranelift는 LLVM 심볼을 가져오고 나머지 모듈 오브젝트를 만들며, 모든 오브젝트를 한 실행 파일로 링크한다. 경고는 함수를 `모듈.함수`로 표시하고 `--emit-llvm-ir`는 모듈별 IR을 이어 쓴다.
+  - LLVM-1 값 타입. 레코드·enum·옵션·`Result` 상자와 `[str]`·`[f64]`·상자 리스트를 받는다. 해제는 배치 문자열(`lower::release_layout`)에서 Cranelift와 같은 지연 해제 스캐너(`avocet.scan.N`)와 variant별 크기 함수(`avocet.sizer.N`)를 만들어 `avocet_drop_deferred`로 한다. 재귀 enum은 역참조로 같은 스캐너를 다시 쓴다. 메서드도 ABI 항목을 받아 LLVM으로 만든다.
+  - LLVM-2 연산. 튜플 variant와 단위 variant 생성(`avocet_tagged_alloc`, 힙 페이로드 `dup`), 한 필드가 한 워드인 레코드의 copy-on-write(`avocet_cow_record`), 스택 레코드(정적 헤더), 스칼라 필드 쓰기, 한 워드 원소 리스트의 리터럴·스택 리터럴·원소 읽기·길이를 하강한다.
+  - 혼합 빌드에서 드러난 네이티브 Release 하강 결함을 고쳤다. 다른 모듈 레코드의 필드 오프셋을 몰라 0으로 읽던 문제(이제 오프셋이 없으면 LLVM으로 만들지 않는다), 리터럴의 필드 순서가 선언과 다를 때 다른 오프셋에 쓰던 문제, 아직 대입되지 않은 지역 슬롯을 해제하던 문제(슬롯을 null로 시작), 반복문 안의 리스트 임시 `alloca`가 스택을 늘리던 문제다.
+  - CI의 세 플랫폼 `check-and-test` 작업에 LLVM을 설치하고 Week 90~94 테스트를 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 실행하는 단계를 추가했다.
+- **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`), `avocet-codegen-cranelift` AOT 오브젝트·링커, `avocet-cli` 빌드 드라이버, `tests/llvm_values/records_enums.avo`, CI, 명세
+- **완료 기준·검증:**
+  - [작업 공간 탐침](../tests/workspaces/remediation_r2_modules/app/src/main.avo)이 8/8 함수를 LLVM으로 빌드하고 Debug와 같은 `15890000`을 출력한다. 레코드·enum 픽스처는 7/7 함수가 LLVM이고 Debug와 출력이 같다([테스트](../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 이 두 테스트와 Week 93 테스트, 모듈 테스트가 Windows와 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. Windows x86_64에서 `cargo nextest run --workspace` 493/493 통과.
+  - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 221개(68.6%, Week 93은 154개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 `remediation_r4_async_poll`(비동기)과 `std_env_io`(`std.env.args`, `std.io.eprint`)다.
+  - 실행 파일에는 엄격 할당 감사가 없으므로 누수는 반복 실행의 최대 작업 집합으로 확인했다. enum 생성·레코드 copy-on-write·스택 레코드를 3백만 회 반복한 프로그램과 `remediation_r2_nested`(백만 회)가 Release와 Debug 모두 약 5 MB에 머문다.
+  - [Elm 수용 예제](examples/elm)의 Release는 22개 함수 중 12개가 LLVM이고 출력이 Debug와 같다. 나머지는 함수 값, 제네릭 enum·레코드 인스턴스(`Node<Msg>`, `App<Model, Msg>`), 형 변환, 메모리 참조 길이 때문에 Cranelift에 남는다.
+  - Cranelift에 남은 함수의 주요 사유: 힙 값 필드 쓰기 12, 계약 불변식 5, 리스트 copy-on-write 5, 형 변환 4, 비동기 4, 함수 값, 제네릭 enum 생성(`Node.Button` 등), 맵, 중첩 리스트, `std.arena`.
+- **남은 제한:**
+  - 제네릭 enum·레코드 인스턴스와 그 메서드, 함수 값, 맵, 중첩 리스트, `Id<T>`·`Pool<T>`, 힙 값 필드 쓰기, Week 91 C ABI와 Week 92 콜백의 LLVM 하강은 새 Week 95로 넘겼다. 배포 주차는 Week 96이 된다.
+  - 여러 impl에 같은 이름의 메서드가 있거나 매개변수 모드가 다른 메서드는 Cranelift에 남는다. 구조체 variant 생성과 좁은 필드가 있는 레코드의 copy-on-write는 하강하지 않는다.
+  - CI 단계는 로컬에서 Windows와 Linux(WSL)로만 확인했다. macOS 러너의 Homebrew LLVM과 Windows 러너의 `gcc`로 통과하는지는 CI 실행으로 확인해야 한다.
+
 ---
 
 #### Week 54 검증과 CoW 측정

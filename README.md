@@ -16,7 +16,7 @@ Avocet은 **C의 실행 속도**, **Python의 간결한 문법**, **Rust의 메�
 
 ## 현재 지원 범위
 
-- Debug는 Cranelift AOT를 사용합니다. Release는 LLVM이 지원하는 함수를 `clang -O3` 또는 `llc -O3`로, 나머지 함수를 Cranelift로 컴파일해 런타임과 함께 하나의 실행 파일로 링크하고, Cranelift에 남긴 함수를 경고로 알립니다. LLVM 도구가 없거나 지원하는 함수가 없으면 경고와 함께 Cranelift를 사용합니다. `--emit-llvm-ir`로 IR을 저장할 수 있습니다. Windows에서는 `winget install LLVM.LLVM`으로 설치하면 PATH에 없어도 기본 설치 경로의 `clang`을 찾습니다. 다른 위치의 도구는 `AVOCET_LLVM_CLANG`으로 지정합니다.
+- Debug는 Cranelift AOT를 사용합니다. Release는 LLVM이 지원하는 함수를 `clang -O3` 또는 `llc -O3`로, 나머지 함수를 Cranelift로 컴파일해 런타임과 함께 하나의 실행 파일로 링크하고, Cranelift에 남긴 함수를 경고로 알립니다. 작업 공간은 모듈마다 LLVM 오브젝트를 만들어 함께 링크합니다. LLVM 도구가 없거나 지원하는 함수가 없으면 경고와 함께 Cranelift를 사용합니다. `--emit-llvm-ir`로 IR을 저장할 수 있습니다. Windows에서는 `winget install LLVM.LLVM`으로 설치하면 PATH에 없어도 기본 설치 경로의 `clang`을 찾습니다. 다른 위치의 도구는 `AVOCET_LLVM_CLANG`으로 지정합니다.
 - `avocet build --target=wasm32-wasip2`는 코어 `.wasm`, WASI Preview 2 `.component.wasm`, `.wit`를 생성합니다. 컴포넌트에서 스칼라·문자열·리스트·레코드·열거형을 WIT로 교환할 수 있고, `print`·`println`, `std.fs`·`std.path`·`std.time`을 사용할 수 있습니다. 파일 접근은 호스트가 열어 준 디렉터리로 제한됩니다. [WASM 백엔드](crates/avocet-codegen-mlir/README.md#webassembly와-wasi) · [마일스톤](docs/milestone.md)
 - `v0.1.0-beta.4`부터 일반 코드 경로의 Perceus 메모리 회수, `task.scope` 구조적 동시성, 맵과 클로저 값이 네이티브 코드에서 실행됩니다. 아직 실행되지 않는 네이티브 구문은 `check`가 `E4017`로 보고합니다. [현재 명세](docs/spec/avocet-spec.ko.md) · [beta.4 릴리스 검증 보고서](docs/reports/phase4a-v0.1.0-beta.4.md#5-known-limitations) · [보완 항목 일정](docs/milestone.md#보완-항목-배치표)
 

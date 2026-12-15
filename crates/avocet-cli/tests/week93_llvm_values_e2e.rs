@@ -203,15 +203,16 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
 fn mixed_release_links_llvm_and_cranelift_functions_and_keeps_mut_writes() {
     let dir = scratch("mixed");
     let source = dir.join("mixed.avo");
-    // `clif_flip` and `clif_part` hold a `[str]`, which LLVM does not lower yet, so Cranelift
-    // compiles them; `llvm_bump` and `main` are LLVM functions calling across the boundary.
+    // `clif_flip` and `clif_part` hold a `[[i64]]`, which LLVM does not lower yet, so
+    // Cranelift compiles them; `llvm_bump` and `main` are LLVM functions calling across the
+    // boundary.
     fs::write(
         &source,
         r#"fn clif_flip(flag: mut bool, s: mut str, n: mut i64) {
-    let names = ["k"]
+    let grid = [[1]]
     flag = not flag
     s = s + "!"
-    n += names.len()
+    n += grid.len()
 }
 
 fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
@@ -220,10 +221,10 @@ fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
 }
 
 fn clif_part() -> str {
-    let names = ["k", "j"]
+    let grid = [[1], [2]]
     let mut f = true
     let mut s = "x"
-    let mut n = names.len()
+    let mut n = grid.len()
     llvm_bump(f, s, n)
     return "{f} {s} {n}"
 }
@@ -249,8 +250,8 @@ pub fn main() {
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert!(
             stderr.contains("warning: LLVM Release leaves 2 of 4 functions to Cranelift:")
-                && stderr.contains("'clif_flip' (value of type '[str]')")
-                && stderr.contains("'clif_part' (value of type '[str]')"),
+                && stderr.contains("'clif_flip' (value of type '[[i64]]')")
+                && stderr.contains("'clif_part' (value of type '[[i64]]')"),
             "{}",
             text(&build)
         );

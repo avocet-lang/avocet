@@ -1,0 +1,145 @@
+//! Week 94 (LLVM-1, LLVM-2, LLVM-3): Release builds compile the functions of every module of a
+//! workspace with LLVM, and records, enums and lists of one-word values.
+//!
+//! - Each module of a workspace gets its own LLVM object; the functions LLVM compiles call
+//!   functions and methods of other modules through the module ABI, and all objects link into
+//!   one executable with the Cranelift objects.
+//! - Enum constructors, copy-on-write of a shared record, stack records, field writes, `[str]`
+//!   and record lists, and a binding a second `match` shadows compile to LLVM: the
+//!   `tests/llvm_values/records_enums.avo` fixture builds with no function left to Cranelift and
+//!   prints what the Debug build prints.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn avocet() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_avocet"))
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("avocet_week94_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn exe(dir: &Path, name: &str) -> PathBuf {
+    dir.join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    })
+}
+
+/// Builds `args` in Debug, or in Release with `--release`, and returns the build output.
+fn build(args: &[&std::ffi::OsStr], release: bool, dest: &Path) -> Output {
+    let mut cmd = avocet();
+    cmd.arg("build");
+    if release {
+        cmd.arg("--release");
+    }
+    let out = cmd.arg("-o").arg(dest).args(args).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    out
+}
+
+/// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
+fn used_llvm(out: &Output) -> bool {
+    if stdout(out).contains("[LLVM -O3:") {
+        return true;
+    }
+    assert!(
+        std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+        "{}",
+        text(out)
+    );
+    false
+}
+
+fn run(path: &Path) -> Output {
+    let out = Command::new(path).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    out
+}
+
+/// `(k, n)` of the `llvm-fns=k/n` build summary.
+fn llvm_fns(out: &Output) -> (usize, usize) {
+    let summary = stdout(out);
+    let counts = summary
+        .split("llvm-fns=")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| panic!("{}", text(out)));
+    let (k, n) = counts.split_once('/').unwrap();
+    (k.parse().unwrap(), n.parse().unwrap())
+}
+
+#[test]
+fn workspace_release_compiles_every_module_with_llvm_and_matches_debug() {
+    let dir = scratch("workspace");
+    let manifest = repo().join("tests/workspaces/remediation_r2_modules/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let debug_exe = exe(&dir, "ws_debug");
+    build(&args, false, &debug_exe);
+    let expected = stdout(&run(&debug_exe));
+    assert_eq!(expected, "15890000\n");
+
+    let release_exe = exe(&dir, "ws_release");
+    let ir = dir.join("ws.ll");
+    let mut release_args = args.to_vec();
+    release_args.extend(["--emit-llvm-ir".as_ref(), ir.as_os_str()]);
+    let out = build(&release_args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("leaves"), "{}", text(&out));
+        assert_eq!(llvm_fns(&out), (8, 8), "{}", text(&out));
+        // Each module's LLVM IR, with the module ABI symbols it exports and imports.
+        let ir = fs::read_to_string(&ir).unwrap();
+        assert!(ir.contains("; ---- module geo ----"), "{ir}");
+        assert!(ir.contains("; ---- module app ----"), "{ir}");
+        assert!(ir.contains("avocet_mod_67656f_fn_label"), "{ir}");
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_and_enum_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    let dir = scratch("records");
+    let source = repo().join("tests/llvm_values/records_enums.avo");
+    let args = [source.as_os_str()];
+    let expected = "area 64\ntags 1 11 t\nabcdef:3:cde\npairs 506390\nshadowed 3410\n";
+    let debug_exe = exe(&dir, "re_debug");
+    build(&args, false, &debug_exe);
+    assert_eq!(stdout(&run(&debug_exe)), expected);
+
+    let release_exe = exe(&dir, "re_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("leaves"), "{}", text(&out));
+        assert_eq!(llvm_fns(&out), (7, 7), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

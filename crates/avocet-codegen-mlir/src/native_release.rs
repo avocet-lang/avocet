@@ -45,49 +45,189 @@ impl NativeRelease {
     }
 }
 
-fn supported_ty(ty: &Ty) -> bool {
-    // A box of words, strings and `[i64]` lists (Week 93), as `lower::boxed_drop_layout`.
-    let payload = |ty: &Ty| {
-        !matches!(ty, Ty::Optional(_) | Ty::Result { .. } | Ty::Tuple(_)) && supported_ty(ty)
-    };
+/// One module of a workspace Release build (Week 94). Its functions are exported under the
+/// Cranelift module ABI (`avocet_mod_<module>_fn_<name>`), and its calls to other modules'
+/// functions go to those symbols.
+pub struct WorkspaceModule<'a> {
+    /// The module's name, as `module.fn` call spellings write it.
+    pub name: &'a str,
+    /// Every module of the program, this one included, prepared as Cranelift compiles them.
+    pub project: &'a [(String, &'a MirProgram)],
+    /// The `module.fn` spellings Cranelift callers in other modules call with the native
+    /// convention: they hand an `owned` heap argument over to the callee.
+    pub native_exports: &'a HashSet<String>,
+}
+
+/// The `avocet_mod_<module>_fn_<name>` symbol of a module function (hex-encoded module name).
+fn module_fn_symbol(module: &str, name: &str) -> String {
+    let segment: String = module.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("avocet_mod_{segment}_fn_{name}")
+}
+
+/// The name Cranelift gives the target type of an impl in method symbols.
+fn impl_type_name(ty: &Ty) -> String {
     match ty {
-        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Named { .. }) => {
-            return payload(inner);
-        }
-        Ty::Result { ok, err } => return payload(ok) && payload(err),
-        Ty::Tuple(elems) if !elems.is_empty() => return elems.iter().all(payload),
-        _ => {}
+        Ty::Named { name, .. } => name.clone(),
+        other => other.to_string(),
     }
-    matches!(
-        ty,
+}
+
+/// The Cranelift symbol of method `m_idx` of impl `imp_idx` (`avocet_impl_...`, or
+/// `avocet_mod_<module>_impl_...` in a workspace).
+fn method_symbol(
+    module: Option<&str>,
+    imp_idx: usize,
+    m_idx: usize,
+    ty: &str,
+    name: &str,
+) -> String {
+    match module {
+        Some(module) => {
+            let segment: String = module.bytes().map(|b| format!("{b:02x}")).collect();
+            let ty = ty.replace(['.', '-'], "_");
+            format!("avocet_mod_{segment}_impl_{imp_idx}_{m_idx}_{ty}_{name}")
+        }
+        None => format!(
+            "avocet_impl_{imp_idx}_{m_idx}_{}_{name}",
+            ty.replace('.', "_")
+        ),
+    }
+}
+
+/// Whether `function` consumes a heap argument (an `owned` reference-counted parameter).
+fn takes_owned_heap(function: &avocet_mir::MirFn) -> bool {
+    function
+        .cfg
+        .params
+        .iter()
+        .any(|p| p.ownership == ParamOwnership::Owned && avocet_mir::needs_rc(&p.ty))
+}
+
+/// The other modules' concrete functions `program` calls, by call spelling.
+fn imported_fns<'a>(
+    program: &MirProgram,
+    module: &WorkspaceModule<'a>,
+) -> Vec<(String, String, &'a avocet_mir::MirFn)> {
+    let mut callees = HashSet::new();
+    let bodies = program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|imp| &imp.methods));
+    for function in bodies {
+        for block in &function.cfg.blocks {
+            for inst in &block.insts {
+                if let avocet_mir::MirInst::Assign {
+                    rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                    ..
+                }
+                | avocet_mir::MirInst::Eval {
+                    rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                    ..
+                } = inst
+                {
+                    callees.insert(callee.clone());
+                }
+            }
+        }
+    }
+    let mut imports = Vec::new();
+    for callee in callees {
+        // The longest module name that prefixes the spelling (`geo.shapes.area`).
+        let target = module
+            .project
+            .iter()
+            .filter(|(name, _)| name != module.name)
+            .filter_map(|(name, mir)| {
+                let rest = callee.strip_prefix(name.as_str())?.strip_prefix('.')?;
+                let function = mir
+                    .functions
+                    .iter()
+                    .find(|f| f.sig.name == rest && f.sig.generic_params.is_empty())?;
+                Some((name, function))
+            })
+            .max_by_key(|(name, _)| name.len());
+        if let Some((name, function)) = target {
+            imports.push((callee, module_fn_symbol(name, &function.sig.name), function));
+            continue;
+        }
+        // A method of another module's type: `module.Type::method`.
+        let Some((qualified, method)) = callee.split_once("::") else {
+            continue;
+        };
+        let target = module
+            .project
+            .iter()
+            .filter(|(name, _)| name != module.name)
+            .filter_map(|(name, mir)| {
+                let ty = qualified.strip_prefix(name.as_str())?.strip_prefix('.')?;
+                mir.impls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, imp)| {
+                        imp.generic_params.is_empty() && impl_type_name(&imp.target_type) == ty
+                    })
+                    .find_map(|(imp_idx, imp)| {
+                        let (m_idx, m) = imp.methods.iter().enumerate().find(|(_, m)| {
+                            m.sig.name == method && m.sig.generic_params.is_empty()
+                        })?;
+                        Some((name, ty, imp_idx, m_idx, m))
+                    })
+            })
+            .max_by_key(|(name, ..)| name.len());
+        if let Some((name, ty, imp_idx, m_idx, m)) = target {
+            let symbol = method_symbol(Some(name), imp_idx, m_idx, ty, method);
+            imports.push((callee.clone(), symbol, m));
+        }
+    }
+    imports.sort_by(|a, b| a.0.cmp(&b.0));
+    imports
+}
+
+/// The record and enum definitions a program's types refer to.
+struct TypeCtx<'a> {
+    layouts: avocet_hir::ValueLayouts<'a>,
+    enums: crate::lower::EnumDefs,
+}
+
+/// Whether LLVM can hold a value of type `ty`: a scalar, or a heap value it can release as
+/// Cranelift lays it out (`lower::release_layout`, Week 94).
+fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
+    match ty {
         Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::F32
-            | Ty::F64
-            | Ty::Bool
-            | Ty::Str
-            | Ty::Unit
-    ) || matches!(ty, Ty::List(elem) if **elem == Ty::I64)
-        || matches!(ty, Ty::Named { args, .. } if args.is_empty())
-        || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
+        | Ty::I16
+        | Ty::I32
+        | Ty::I64
+        | Ty::U8
+        | Ty::U16
+        | Ty::U32
+        | Ty::U64
+        | Ty::F32
+        | Ty::F64
+        | Ty::Bool
+        | Ty::Str
+        | Ty::Unit => true,
+        Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => true,
+        Ty::Named { name, .. }
+            if name.starts_with("std.arena.")
+                || name.starts_with("ffi.")
+                || matches!(name.as_str(), "TaskHandle" | "TaskScope") =>
+        {
+            false
+        }
+        _ => crate::lower::release_layout(&ctx.layouts, &ctx.enums, ty).is_some_and(|k| k != "w"),
+    }
 }
 
 /// Why `function` cannot be emitted by LLVM because of a type, if it cannot.
-fn unsupported_types(function: &avocet_mir::MirFn) -> Option<String> {
+fn unsupported_types(ctx: &TypeCtx<'_>, function: &avocet_mir::MirFn) -> Option<String> {
     let cfg = &function.cfg;
     if function.sig.is_async {
         return Some("async function".into());
     }
-    if !supported_ty(&cfg.return_type) {
+    if !supported_ty(ctx, &cfg.return_type) {
         return Some(format!("return type '{}'", cfg.return_type));
     }
-    if let Some(p) = cfg.params.iter().find(|p| !supported_ty(&p.ty)) {
+    if let Some(p) = cfg.params.iter().find(|p| !supported_ty(ctx, &p.ty)) {
         let mode = if p.ownership == ParamOwnership::MutRef {
             "mut "
         } else {
@@ -99,7 +239,7 @@ fn unsupported_types(function: &avocet_mir::MirFn) -> Option<String> {
         .iter()
         .map(|l| &l.ty)
         .chain(cfg.temps.iter().map(|t| &t.ty))
-        .find(|ty| !supported_ty(ty))
+        .find(|ty| !supported_ty(ctx, ty))
         .map(|ty| format!("value of type '{ty}'"))
 }
 
@@ -110,6 +250,38 @@ pub fn prepare_native_release(
     program: &MirProgram,
     options: &MlirLowerOptions,
 ) -> Result<NativeRelease, String> {
+    prepare(program, options, None)
+}
+
+/// [`prepare_native_release`] for one module of a workspace (Week 94).
+pub fn prepare_native_release_module(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+    module: &WorkspaceModule<'_>,
+) -> Result<NativeRelease, String> {
+    prepare(program, options, Some(module))
+}
+
+fn prepare(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+    workspace: Option<&WorkspaceModule<'_>>,
+) -> Result<NativeRelease, String> {
+    let all_structs: Vec<_> = program
+        .structs
+        .iter()
+        .chain(program.imported_structs.iter())
+        .cloned()
+        .collect();
+    let ctx = TypeCtx {
+        layouts: avocet_hir::ValueLayouts::new(&all_structs),
+        enums: program
+            .enums
+            .iter()
+            .chain(program.imported_enums.iter())
+            .map(|e| (e.name.clone(), e.clone()))
+            .collect(),
+    };
     let mut abi = HashMap::new();
     let mut cranelift_fns = Vec::new();
     let mut keep_body = HashSet::new();
@@ -120,10 +292,14 @@ pub fn prepare_native_release(
             generic.insert(function.cfg.name.clone());
             continue;
         }
+        let symbol = match workspace {
+            Some(module) => module_fn_symbol(module.name, &function.sig.name),
+            None => format!("avocet_fn_{}_{}", function.sig.id.0, function.sig.name),
+        };
         abi.insert(
             function.cfg.name.clone(),
             CraneliftAbi {
-                symbol: format!("avocet_fn_{}_{}", function.sig.id.0, function.sig.name),
+                symbol,
                 params: function
                     .sig
                     .params
@@ -133,23 +309,128 @@ pub fn prepare_native_release(
                 ret: function.sig.return_type.clone(),
             },
         );
-        match unsupported_types(function) {
+        // A Cranelift caller in another module hands an `owned` argument over only to a
+        // function it calls with the native convention.
+        let exported = function.sig.is_pub || function.sig.is_default_thunk();
+        let stranded_owned = workspace.is_some_and(|module| {
+            exported
+                && takes_owned_heap(function)
+                && !module
+                    .native_exports
+                    .contains(&format!("{}.{}", module.name, function.sig.name))
+        });
+        let reason = unsupported_types(&ctx, function).or_else(|| {
+            stranded_owned.then(|| {
+                "owned parameter that callers in other modules do not hand over".to_string()
+            })
+        });
+        match reason {
             Some(reason) => cranelift_fns.push((function.cfg.name.clone(), reason)),
             None => {
                 keep_body.insert(function.cfg.name.clone());
             }
         }
     }
-    for method in program.impls.iter().flat_map(|imp| &imp.methods) {
-        if method.sig.generic_params.is_empty() {
+    // Methods (Week 94) follow functions, under Cranelift's method symbols. A name two impls
+    // share cannot select one body, and Perceus gives every `.m(...)` call the parameter modes
+    // of the first method named `m`: LLVM calls only a method with those modes.
+    let mut call_modes: HashMap<&str, Vec<ParamOwnership>> = HashMap::new();
+    let mut name_count: HashMap<&str, usize> = HashMap::new();
+    for imp in &program.impls {
+        for m in &imp.methods {
+            call_modes
+                .entry(m.sig.name.as_str())
+                .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
+            *name_count.entry(m.cfg.name.as_str()).or_default() += 1;
+        }
+    }
+    let mut uncallable = HashSet::new();
+    for (imp_idx, imp) in program.impls.iter().enumerate() {
+        for (m_idx, method) in imp.methods.iter().enumerate() {
+            if !imp.generic_params.is_empty() || !method.sig.generic_params.is_empty() {
+                generic.insert(method.cfg.name.clone());
+                continue;
+            }
             methods.insert(method.cfg.name.clone());
-            cranelift_fns.push((method.cfg.name.clone(), "method".into()));
-        } else {
-            generic.insert(method.cfg.name.clone());
+            if name_count[method.cfg.name.as_str()] > 1 {
+                cranelift_fns.push((
+                    method.cfg.name.clone(),
+                    "method name shared by several impls".into(),
+                ));
+                continue;
+            }
+            let ty = impl_type_name(&imp.target_type);
+            let modes: Vec<_> = method.cfg.params.iter().map(|p| p.ownership).collect();
+            if call_modes.get(method.sig.name.as_str()) != Some(&modes) {
+                uncallable.insert(method.cfg.name.clone());
+            }
+            abi.insert(
+                method.cfg.name.clone(),
+                CraneliftAbi {
+                    symbol: method_symbol(
+                        workspace.map(|m| m.name),
+                        imp_idx,
+                        m_idx,
+                        &ty,
+                        &method.sig.name,
+                    ),
+                    params: method
+                        .sig
+                        .params
+                        .iter()
+                        .map(|p| (p.ty.clone(), p.is_mut))
+                        .collect(),
+                    ret: method.sig.return_type.clone(),
+                },
+            );
+            let stranded_owned = workspace.is_some_and(|module| {
+                takes_owned_heap(method)
+                    && !module
+                        .native_exports
+                        .contains(&format!("{}.{ty}::{}", module.name, method.sig.name))
+            });
+            let reason = unsupported_types(&ctx, method).or_else(|| {
+                stranded_owned.then(|| {
+                    "owned parameter that callers in other modules do not hand over".to_string()
+                })
+            });
+            match reason {
+                Some(reason) => cranelift_fns.push((method.cfg.name.clone(), reason)),
+                None => {
+                    keep_body.insert(method.cfg.name.clone());
+                }
+            }
         }
     }
 
-    let mut module = crate::lower::lower_mir_for_native_release(program, options);
+    // Calls to other modules' functions go to their module ABI symbols. One that consumes a
+    // heap argument is callable only where Perceus hands the argument over (`owned_imports`).
+    let imports = workspace.map_or_else(Vec::new, |module| imported_fns(program, module));
+    let mut import_ok = HashMap::new();
+    for (spelling, symbol, function) in &imports {
+        abi.insert(
+            spelling.clone(),
+            CraneliftAbi {
+                symbol: symbol.clone(),
+                params: function
+                    .sig
+                    .params
+                    .iter()
+                    .map(|p| (p.ty.clone(), p.is_mut))
+                    .collect(),
+                ret: function.sig.return_type.clone(),
+            },
+        );
+        import_ok.insert(
+            spelling.clone(),
+            !takes_owned_heap(function) || program.owned_imports.contains(spelling),
+        );
+    }
+    let externs: Vec<_> = imports
+        .iter()
+        .map(|(spelling, _, function)| (spelling.clone(), &function.cfg))
+        .collect();
+    let mut module = crate::lower::lower_mir_for_native_release(program, options, &externs);
     verify_mlir_module(&module)?;
     module.functions.retain(|f| !generic.contains(&f.name));
     for func in &mut module.functions {
@@ -217,8 +498,11 @@ pub fn prepare_native_release(
                                         && native_ty(&p.ty) == "ptr"
                                 })
                         });
-                        let callable = target.is_some_and(|f| !f.blocks.is_empty())
-                            || (abi.get(&callee).is_some_and(word_abi) && !replaces_heap);
+                        let callable = !uncallable.contains(&callee)
+                            && (target.is_some_and(|f| !f.blocks.is_empty())
+                                || (abi.get(&callee).is_some_and(word_abi)
+                                    && !replaces_heap
+                                    && import_ok.get(&callee).copied().unwrap_or(true)));
                         if callable {
                             Ok(())
                         } else {
@@ -237,7 +521,7 @@ pub fn prepare_native_release(
             if let Some(func) = module.functions.iter_mut().find(|f| f.name == name) {
                 func.blocks.clear();
             }
-            if abi.contains_key(&name) {
+            if abi.contains_key(&name) && !import_ok.contains_key(&name) {
                 cranelift_fns.push((name, reason));
             }
         }
@@ -307,9 +591,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 payload_align,
                 ..
             } => {
-                *ty == MlirType::AvocetStr
-                    || is_word_list(ty)
-                    || (*ty == MlirType::AvocetObj && *payload_size > 0 && *payload_align > 0)
+                // Boxes are released through `avocet.drop_value` and their layout (Week 94).
+                let _ = (payload_size, payload_align);
+                *ty == MlirType::AvocetStr || is_word_list(ty)
             }
             MlirOp::AvocetDropReuse { .. } | MlirOp::AvocetAllocAt { .. } => true,
             MlirOp::MemRefDim { memref_ty, .. } => is_word_list(memref_ty),
@@ -374,7 +658,35 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         )]
                     )
                 }
-                "avocet.len" => matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]),
+                // An element of a list of one-word values, read as `avocet_list_get_bytes`
+                // copies it; MIR dups a heap element it keeps (Week 94).
+                "avocet.index_get" => {
+                    let int = |key: &str| {
+                        attrs.iter().find_map(|(name, value)| match value {
+                            MlirAttr::Int(v) if name == key => Some(*v),
+                            _ => None,
+                        })
+                    };
+                    matches!(
+                        operands.as_slice(),
+                        [(_, MlirType::AvocetList), (_, MlirType::I64)]
+                    ) && int("stride") == Some(8)
+                        && int("elem_size") == Some(8)
+                        && result.as_ref().is_some_and(|(_, ty)| {
+                            matches!(
+                                ty,
+                                MlirType::I64
+                                    | MlirType::F64
+                                    | MlirType::AvocetStr
+                                    | MlirType::AvocetObj
+                                    | MlirType::AvocetList
+                            )
+                        })
+                }
+                "avocet.len" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetStr | MlirType::AvocetList)]
+                ),
                 "avocet.str_interp" => str_interp_supported(operands, attrs),
                 "avocet.call_builtin"
                     if matches!(builtin_name(attrs), Some("Some" | "Ok" | "Err")) =>
@@ -403,10 +715,29 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             .is_some_and(|(_, ty)| *ty == MlirType::AvocetObj)
                 }
                 "avocet.tuple" => operands.iter().all(|(_, ty)| box_payload(ty)),
+                "avocet.enum_new" | "avocet.enum_variant" => {
+                    attrs.iter().any(|(key, _)| key == "tag")
+                        && operands.iter().all(|(_, ty)| box_payload(ty))
+                }
                 "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
+                // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`
+                // and lists of boxes, each element stored as one word.
                 "avocet.stack_list" => {
-                    result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
-                        && operands.iter().all(|(_, ty)| *ty == MlirType::I64)
+                    let words = result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
+                        && operands.iter().all(|(_, ty)| *ty == MlirType::I64);
+                    let boxed = result
+                        .as_ref()
+                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetList)
+                        && operands.iter().all(|(_, ty)| {
+                            matches!(
+                                ty,
+                                MlirType::F64
+                                    | MlirType::AvocetStr
+                                    | MlirType::AvocetObj
+                                    | MlirType::AvocetList
+                            )
+                        });
+                    (words || boxed)
                         && attrs.iter().any(|(key, value)| {
                             key == "stride" && matches!(value, MlirAttr::Int(8))
                         })
@@ -441,18 +772,77 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && result.as_ref().is_some_and(|(_, ty)| scalar(ty))
                 }
                 "avocet.alloc_list" => {
-                    result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
-                        && operands.iter().all(|(_, ty)| *ty == MlirType::I64)
+                    let word_list = result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
+                        && operands.iter().all(|(_, ty)| *ty == MlirType::I64);
+                    // A list of one-word values (`[str]`, `[f64]`, lists of boxes): the list
+                    // takes the elements MIR moves into it, as Cranelift's list literal does.
+                    let int = |key: &str| {
+                        attrs.iter().find_map(|(name, value)| match value {
+                            MlirAttr::Int(v) if name == key => Some(*v),
+                            _ => None,
+                        })
+                    };
+                    let boxed_list = result
+                        .as_ref()
+                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetList)
+                        && int("stride") == Some(8)
+                        && int("elem_size") == Some(8)
+                        && operands.iter().all(|(_, ty)| {
+                            matches!(
+                                ty,
+                                MlirType::AvocetStr
+                                    | MlirType::AvocetObj
+                                    | MlirType::AvocetList
+                                    | MlirType::F64
+                            )
+                        });
+                    word_list || boxed_list
                 }
-                "avocet.alloc_struct" | "avocet.field_get" => true,
+                // Without the layout attributes LLVM would read and write at offset 0.
+                "avocet.field_get" => attrs.iter().any(|(key, _)| key == "offset"),
+                // A scalar store; a heap field would need its old value released.
+                "avocet.field_set" => {
+                    attrs.iter().any(|(key, _)| key == "offset")
+                        && matches!(
+                            operands.as_slice(),
+                            [
+                                (_, MlirType::AvocetObj),
+                                (
+                                    _,
+                                    MlirType::I64 | MlirType::F64 | MlirType::F32 | MlirType::I1
+                                )
+                            ]
+                        )
+                }
+                "avocet.alloc_struct" | "avocet.stack_struct" => (0..operands.len()).all(|index| {
+                    let key = format!("field_offset_{index}");
+                    attrs.iter().any(|(k, _)| *k == key)
+                }),
                 "avocet.list_push" => matches!(
                     operands.as_slice(),
                     [(_, list_ty), (_, MlirType::I64)] if is_word_list(list_ty)
                 ),
-                "avocet.make_unique" => {
-                    string_attr(attrs, "kind") == Some("list")
-                        && matches!(operands.as_slice(), [(_, ty)] if is_word_list(ty))
-                }
+                "avocet.make_unique" => match string_attr(attrs, "kind") {
+                    Some("list") => matches!(operands.as_slice(), [(_, ty)] if is_word_list(ty)),
+                    // `avocet_cow_record` copies `words` 8-byte words and dups the words of
+                    // `heap_mask`: only a record laid out one field per word (Week 94).
+                    Some("record") => {
+                        let int = |key: &str| {
+                            attrs.iter().find_map(|(name, value)| match value {
+                                MlirAttr::Int(v) if name == key => Some(*v),
+                                _ => None,
+                            })
+                        };
+                        matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                            && int("words").is_some_and(|words| {
+                                words > 0
+                                    && int("size") == Some(words * 8)
+                                    && (0..words)
+                                        .all(|i| int(&format!("field_offset_{i}")) == Some(i * 8))
+                            })
+                    }
+                    _ => false,
+                },
                 _ => return Err(builtin_name(attrs).unwrap_or(op_name).to_string()),
             },
             _ => false,
@@ -515,7 +905,13 @@ fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, Ml
 fn box_payload(ty: &MlirType) -> bool {
     matches!(
         ty,
-        MlirType::I64 | MlirType::I1 | MlirType::F64 | MlirType::F32 | MlirType::AvocetStr
+        MlirType::I64
+            | MlirType::I1
+            | MlirType::F64
+            | MlirType::F32
+            | MlirType::AvocetStr
+            | MlirType::AvocetObj
+            | MlirType::AvocetList
     ) || is_word_list(ty)
 }
 

@@ -45,7 +45,7 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | 람다 | `\|a, b\| a + b`, `\|\| expr`, `\|x\| { ... }` | 양방향 타입 추론 지원 |
 | 함수 값 | `fn(State, Msg) -> State`; `update`, `ident<i64>`, `ui.text<Msg>`, `Msg.Set`, `\|x\| x + k` | 함수, 타입 인자를 명시한 제네릭 함수, 다른 모듈의 공개 함수, 튜플 variant 생성자, 람다를 값으로 쓴다. 인자·반환·캡처에는 `u64`를 제외한 모든 값 타입을 쓸 수 있고, 간접 호출의 소유권 규칙은 직접 호출과 같다. 레코드(제네릭 레코드 포함), enum 페이로드, 리스트, 맵, 튜플, 옵션에 함수 값을 저장할 수 있다. 필드에 저장한 함수 값은 `app.update(s, m)`이나 `(app.update)(s, m)`으로 호출한다. 같은 타입에서 함수 값 필드와 이름이 같은 메서드는 `E4004`다. 함수 값은 동등 비교와 출력을 지원하지 않는다 |
 | 모듈·가시성 | `use std.http` / `use std.json as j` | 모듈 간 접근에는 `pub`이 필요하다(`E4011`). CLI에 `.avo` 경로를 직접 넘기면 `use geo.shapes`는 진입 파일 디렉터리를 기준으로 `geo/shapes.avo`를 찾는다. 현재 매니페스트 빌드에서 `use geo`는 의존 패키지의 진입 모듈을 가리킨다. 다른 모듈의 타입은 모듈 이름이나 별칭으로 한정한다(`sh.Box`, `sh.Shape.Dot(p)`). 해석할 수 없는 `use`는 `E4002`다 |
-| 빌드·실행 | `avocet build [--release]` / `avocet run [--release] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. Release는 하강할 수 있는 호스트 함수를 MLIR과 LLVM `-O3`로, 나머지 함수를 Cranelift로 컴파일해 하나의 실행 파일로 링크한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 `llvm-fns=k/n`을 보고한다. 하강할 수 있는 함수가 없으면 경고와 함께 프로그램 전체를 Cranelift로 빌드한다. |
+| 빌드·실행 | `avocet build [--release]` / `avocet run [--release] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. Release는 하강할 수 있는 호스트 함수를 MLIR과 LLVM `-O3`로, 나머지 함수를 Cranelift로 컴파일해 하나의 실행 파일로 링크한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 `llvm-fns=k/n`을 보고한다. 하강할 수 있는 함수가 없으면 경고와 함께 프로그램 전체를 Cranelift로 빌드한다. 작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고, LLVM 함수는 다른 모듈의 함수와 메서드를 모듈 ABI로 호출한다. 경고는 Cranelift에 남긴 함수를 `모듈.함수`로 표시한다. |
 | 진입점 | `pub fn main()` / `pub fn main() -> i32` | 매개변수 없음: 인자는 `std.env.args()`로 읽는다. 반환한 `i32`가 종료 코드이며, `std.process.exit(code)`로 일찍 끝낼 수 있다 |
 | API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
 | 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬·Git 의존성, 멀티 패키지 워크스페이스, `[native]` C 라이브러리 설정([매니페스트 표준](manifest.ko.md)) 지원 |
@@ -370,7 +370,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   - 보관 콜백은 만든 스레드에서만 실행한다. 그 스레드에서 호출하면 바로 실행한다. 다른 C 스레드에서 호출하면 인자를 복사해 만든 스레드의 큐에 넣는다. `ffi.poll_callbacks()`는 큐의 호출을 도착 순서대로 실행하고 실행한 개수(`i64`)를 반환한다. `release()`는 그 콜백의 대기 중인 호출을 먼저 실행한다.
   - 다른 스레드에서 호출한 `void` 콜백은 C에 바로 반환한다. 값을 반환하는 콜백은 만든 스레드가 큐를 비워 결과가 나올 때까지 호출한 C 스레드를 막는다. 만든 스레드가 큐를 비우지 않고 그 C 스레드를 기다리거나(join, 그 스레드가 쥔 잠금 대기) 이미 종료했으면 두 스레드가 교착 상태에 빠진다.
   - 콜백 안의 trap은 C 프레임을 거쳐 되감지 않는다. 빌드한 프로그램은 trap을 보고하고 바로 종료 코드 101로 끝난다. `test`에서는 콜백이 C에 0을 반환하고, C 함수가 Avocet으로 반환한 뒤 trap을 보고한다.
-  - 제한: 콜백은 구조체 값이나 `uint64_t`·`size_t`를 받거나 반환할 수 없다. Week 94 전까지 Release 빌드는 콜백을 만들거나 넘기는 함수를 LLVM 대신 Cranelift로 컴파일한다.
+  - 제한: 콜백은 구조체 값이나 `uint64_t`·`size_t`를 받거나 반환할 수 없다. Week 95 전까지 Release 빌드는 콜백을 만들거나 넘기는 함수를 LLVM 대신 Cranelift로 컴파일한다.
 - **Python 콜백:** Python에는 일반 변환 인자를 전달하며 Avocet 클로저의 소유권을 넘기는 경로는 제공하지 않는다.
 - **리소스 해제 경고 (`W6030`):** C 리소스 생성 함수(`*_open`, `*_create`, `malloc`)는 반드시 `defer ffi { ... }`와 짝지어야 한다.
 - **비동기·장기 포인터:** 호출 경계를 넘어 포인터가 유지될 때는 `let guard = ffi.pin(buf)` (`ffi.PinGuard<T>`)를 사용한다. 해제는 `defer guard.release()`로 한다 (누락 시 `W6030`).
@@ -398,7 +398,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   | System V x86-64 | 8바이트 단위로 INTEGER·SSE를 분류한다. 16바이트를 넘거나 레지스터가 부족하면 메모리로 넘긴다. |
   | AArch64 AAPCS64 | 동질 부동소수점 집합체는 `v` 레지스터로, 그 밖의 16바이트 이하 구조체는 `x` 레지스터로, 더 큰 구조체는 주소로 넘긴다. 큰 반환값은 `x8`로 받는다. |
 
-  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 94 전까지 Release 빌드는 C에 리스트나 구조체를 넘기는 함수를 LLVM 대신 Cranelift로 컴파일한다.
+  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95 전까지 Release 빌드는 C에 리스트나 구조체를 넘기는 함수를 LLVM 대신 Cranelift로 컴파일한다.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")`은 C 원형, 투영된 Avocet 시그니처(리스트·구조체·콜백 포함, 숨은 사용자 데이터 매개변수 제외), null 가능 여부, 짝을 이루는 `defer` 해제 함수를 반환한다. 가변 인자 함수에는 `unsupported` 사유가 붙고, C++ 선언은 사유와 함께 `cpp_function`으로 답한다. `c::sqlite3.h::sqlite3_open`(`py::numpy::mean`도)도 같은 조회로 받는다.
 
 ### 7.2. Python FFI (`use py`)

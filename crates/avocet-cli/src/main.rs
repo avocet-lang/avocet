@@ -2416,6 +2416,7 @@ fn build_source_with_profile(
     build_with_profile(
         path,
         mir,
+        None,
         opts,
         release,
         emit_llvm_ir,
@@ -2433,22 +2434,71 @@ fn build_project_with_profile(
     gpu: GpuBuild,
     emit_llvm_ir: Option<&Path>,
 ) -> ProfileBuild {
-    let restriction = if modules.len() != 1 {
-        Some("multi-module linking uses the Cranelift module ABI")
-    } else if gpu.enabled() {
-        Some("GPU fat builds use the Cranelift host wrapper")
-    } else {
-        None
-    };
-    build_with_profile(path, mir, opts, release, emit_llvm_ir, restriction, || {
-        gpu.build_project(modules, entry, opts)
-    })
+    let restriction = gpu
+        .enabled()
+        .then_some("GPU fat builds use the Cranelift host wrapper");
+    // Week 94: each module of a workspace gets its own LLVM object.
+    let workspace = (modules.len() != 1).then_some((modules, entry));
+    build_with_profile(
+        path,
+        mir,
+        workspace,
+        opts,
+        release,
+        emit_llvm_ir,
+        restriction,
+        || gpu.build_project(modules, entry, opts),
+    )
+}
+
+/// The modules of a workspace build and its entry module.
+type WorkspaceModules<'a> = (&'a [(String, &'a avocet_mir::MirProgram)], &'a str);
+
+/// Prepares each module of a workspace for a mixed Release build (Week 94).
+#[cfg(feature = "mlir")]
+fn prepare_workspace_release(
+    (modules, entry): WorkspaceModules<'_>,
+    build: &BuildOptions,
+) -> Result<Vec<(Option<String>, avocet_codegen_mlir::NativeRelease)>, String> {
+    let prepared: Vec<(String, avocet_mir::MirProgram)> = modules
+        .iter()
+        .map(|(name, mir)| {
+            let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
+            (name.clone(), native)
+        })
+        .collect();
+    let project: Vec<(String, &avocet_mir::MirProgram)> = prepared
+        .iter()
+        .map(|(name, mir)| (name.clone(), mir))
+        .collect();
+    let native_exports: std::collections::HashSet<String> =
+        avocet_codegen_cranelift::project_native_exports(modules, entry, build)?
+            .into_keys()
+            .collect();
+    prepared
+        .iter()
+        .map(|(name, mir)| {
+            let opts = avocet_codegen_mlir::MlirLowerOptions {
+                module_name: name.clone(),
+                include_tests: false,
+            };
+            let module = avocet_codegen_mlir::WorkspaceModule {
+                name,
+                project: &project,
+                native_exports: &native_exports,
+            };
+            avocet_codegen_mlir::prepare_native_release_module(mir, &opts, &module)
+                .map(|release| (Some(name.clone()), release))
+        })
+        .collect()
 }
 
 #[cfg(feature = "mlir")]
+#[allow(clippy::too_many_arguments)]
 fn build_with_profile(
     path: &Path,
     mir: &avocet_mir::MirProgram,
+    workspace: Option<WorkspaceModules<'_>>,
     build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
@@ -2512,9 +2562,12 @@ fn build_with_profile(
                 .as_ref()
                 .map(|_| "explicit native targets use Cranelift"))
             .map_or_else(
-                || {
-                    let native = avocet_codegen_cranelift::prepare_native_mir(mir);
-                    llvm::prepare_native_release(&native, &opts)
+                || match workspace {
+                    Some(workspace) => prepare_workspace_release(workspace, build),
+                    None => {
+                        let native = avocet_codegen_cranelift::prepare_native_mir(mir);
+                        llvm::prepare_native_release(&native, &opts).map(|r| vec![(None, r)])
+                    }
                 },
                 |reason| Err(reason.into()),
             )
@@ -2524,44 +2577,100 @@ fn build_with_profile(
                     .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
             });
         // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
-        // entry point, and the two objects are linked together.
-        let selection = selection.and_then(|(release, tool)| {
-            if release.llvm_symbols.is_empty() {
+        // entry point, and the objects are linked together. A workspace (Week 94) has one LLVM
+        // object per module that has an LLVM function.
+        let left: Vec<(String, String)> = selection
+            .as_ref()
+            .map(|(releases, _)| {
+                releases
+                    .iter()
+                    .flat_map(|(module, release)| {
+                        release.cranelift_fns.iter().map(move |(name, reason)| {
+                            let name = match module {
+                                Some(module) => format!("{module}.{name}"),
+                                None => name.clone(),
+                            };
+                            (name, reason.clone())
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selection = selection.and_then(|(releases, tool)| {
+            if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
                 Err(format!(
                     "no function has an executable LLVM lowering ({})",
-                    describe_cranelift_fns(&release.cranelift_fns)
+                    describe_cranelift_fns(&left)
                 ))
             } else {
-                Ok((release, tool))
+                Ok((releases, tool))
             }
         });
         match selection {
-            Ok((release, tool)) => {
-                if !release.cranelift_fns.is_empty() {
+            Ok((releases, tool)) => {
+                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_symbols.len()).sum();
+                let total: usize = releases.iter().map(|(_, r)| r.total_fns()).sum();
+                if !left.is_empty() {
                     eprintln!(
-                        "warning: LLVM Release leaves {} of {} functions to Cranelift: {}",
-                        release.cranelift_fns.len(),
-                        release.total_fns(),
-                        describe_cranelift_fns(&release.cranelift_fns)
+                        "warning: LLVM Release leaves {} of {total} functions to Cranelift: {}",
+                        left.len(),
+                        describe_cranelift_fns(&left)
                     );
                 }
-                let symbols = release.llvm_symbols.iter().cloned().collect();
-                let report =
-                    avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
+                let (eliminated, checks) = releases.iter().fold((0, 0), |(e, t), (_, r)| {
+                    (
+                        e + r.checks.eliminated_bounds_checks,
+                        t + r.checks.total_bounds_checks,
+                    )
+                });
+                let report = match workspace {
+                    None => {
+                        let release = &releases[0].1;
+                        let symbols = release.llvm_symbols.iter().cloned().collect();
+                        avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
+                            let start = Instant::now();
+                            let ir = llvm::native_release_ir(release)?;
+                            write_ir(&ir)?;
+                            let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
+                            Ok((object, start.elapsed().as_secs_f64() * 1000.0))
+                        })?
+                    }
+                    Some((modules, entry)) => {
                         let start = Instant::now();
-                        let ir = llvm::native_release_ir(&release)?;
-                        write_ir(&ir)?;
-                        let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
-                        Ok((object, start.elapsed().as_secs_f64() * 1000.0))
-                    })?;
+                        let mut llvm_modules = avocet_codegen_cranelift::LlvmModules {
+                            symbols: std::collections::HashMap::new(),
+                            objects: Vec::new(),
+                            compile_ms: 0.0,
+                        };
+                        let mut all_ir = String::new();
+                        for (module, release) in &releases {
+                            if release.llvm_symbols.is_empty() {
+                                continue;
+                            }
+                            let module = module.clone().unwrap_or_default();
+                            let ir = llvm::native_release_ir(release)?;
+                            all_ir.push_str(&format!("; ---- module {module} ----\n{ir}\n"));
+                            llvm_modules
+                                .objects
+                                .push(llvm::compile_llvm_ir_with(&tool, &ir)?);
+                            llvm_modules
+                                .symbols
+                                .insert(module, release.llvm_symbols.iter().cloned().collect());
+                        }
+                        write_ir(&all_ir)?;
+                        llvm_modules.compile_ms = start.elapsed().as_secs_f64() * 1000.0;
+                        avocet_codegen_cranelift::build_mixed_project(
+                            modules,
+                            entry,
+                            build,
+                            llvm_modules,
+                        )?
+                    }
+                };
                 return Ok((
                     report,
                     format!(
-                        "{summary} [LLVM -O3: {tool}, cfg-bce={}/{}, llvm-fns={}/{}]",
-                        release.checks.eliminated_bounds_checks,
-                        release.checks.total_bounds_checks,
-                        release.llvm_symbols.len(),
-                        release.total_fns()
+                        "{summary} [LLVM -O3: {tool}, cfg-bce={eliminated}/{checks}, llvm-fns={llvm_fns}/{total}]"
                     ),
                 ));
             }
@@ -2589,9 +2698,11 @@ fn describe_cranelift_fns(fns: &[(String, String)]) -> String {
 }
 
 #[cfg(not(feature = "mlir"))]
+#[allow(clippy::too_many_arguments)]
 fn build_with_profile(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
+    _workspace: Option<WorkspaceModules<'_>>,
     _build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
