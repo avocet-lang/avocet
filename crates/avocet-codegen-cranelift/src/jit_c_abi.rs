@@ -2,189 +2,23 @@
 //!
 //! A `c_layout` struct is an Avocet record (`c:point.h.Point`) on the Avocet side. At a foreign
 //! call its fields are copied into a stack buffer in the C layout, and the buffer is passed as
-//! the target ABI passes an aggregate of that layout:
-//!
-//! - **Windows x64**: a struct of 1, 2, 4 or 8 bytes travels as an integer of that size (in a
-//!   register or stack slot, also when its members are floats); any other size is passed as a
-//!   pointer to a caller-owned copy. Results of 1, 2, 4 or 8 bytes come back in `rax`; other
-//!   results are written through a hidden result pointer (first argument).
-//! - **System V x86-64**: a struct of at most 16 bytes is split into eightbytes, each `SSE`
-//!   when it holds only `float`/`double` members and `INTEGER` otherwise, and passed in the
-//!   next free registers of those classes. If they do not all fit, or the struct is larger
-//!   than 16 bytes (`MEMORY`), it is copied onto the stack. Results follow the same classes
-//!   (`rax`/`rdx`, `xmm0`/`xmm1`); `MEMORY` results use a hidden pointer in `rdi`.
-//! - **AArch64 AAPCS64**: a homogeneous floating-point aggregate (1–4 members of one float
-//!   type) uses consecutive `v` registers; another struct of at most 16 bytes uses one or two
-//!   `x` registers; a struct that does not fit in the registers left goes on the stack, and
-//!   no register of that class is used after it;
-//!   larger structs are passed as a pointer to a caller-owned copy. Results use the same
-//!   registers, and larger results a hidden pointer in `x8`.
-//!
-//! Structs with an alignment above 8 bytes do not occur: members are C scalars, pointers and
-//! nested structs of those.
+//! the target ABI passes an aggregate of that layout. Since Week 96 the calling convention rules
+//! (Windows x64, System V AMD64, AArch64 AAPCS64) live in `avocet-abi`, shared with the LLVM
+//! backend: this module only lowers their [`avocet_abi::CallPlan`] to Cranelift types.
 
-use std::collections::HashMap;
-
-use avocet_ffi::{CFnSig, CStruct, CType};
+use avocet_ffi::avocet_abi::{ArgClass, Ext, Piece, RetClass, Scalar, Target};
+use avocet_ffi::{CFnSig, CStruct};
+pub(crate) use avocet_ffi::{CPart, CRecord};
 use cranelift_codegen::ir::{AbiParam, ArgumentExtension, ArgumentPurpose, Signature, Type, types};
 use cranelift_codegen::isa::{CallConv, TargetIsa};
 
-/// The C calling convention of the compilation target, for by-value structs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CAbi {
-    Win64,
-    SysV64,
-    Aapcs64,
-}
-
-impl CAbi {
-    pub(crate) fn of(isa: &dyn TargetIsa) -> Option<Self> {
-        match (isa.name(), isa.default_call_conv()) {
-            (_, CallConv::WindowsFastcall) => Some(Self::Win64),
-            ("x64", _) => Some(Self::SysV64),
-            ("aarch64", _) => Some(Self::Aapcs64),
-            _ => None,
-        }
-    }
-
-    /// The C calling convention of the host, for checks that compile nothing.
-    pub(crate) fn host() -> Option<Self> {
-        if cfg!(all(windows, target_arch = "x86_64")) {
-            Some(Self::Win64)
-        } else if cfg!(target_arch = "x86_64") {
-            Some(Self::SysV64)
-        } else if cfg!(target_arch = "aarch64") {
-            Some(Self::Aapcs64)
-        } else {
-            None
-        }
-    }
-}
-
-/// A C struct with its members at their C offsets, and the Avocet record it converts to.
-#[derive(Clone, Debug)]
-pub(crate) struct CRecord {
-    /// The Avocet record name (`c:point.h.Point`); field `i` of the record is member `i`.
-    pub(crate) name: String,
-    pub(crate) size: u64,
-    pub(crate) fields: Vec<(u64, CPart)>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum CPart {
-    Scalar(CType),
-    Nested(CRecord),
-}
-
-impl CRecord {
-    fn build(
-        module: &str,
-        tag: &str,
-        structs: &HashMap<&str, &CStruct>,
-        depth: usize,
-    ) -> Result<Self, String> {
-        let layout = structs
-            .get(tag)
-            .filter(|_| depth <= 16)
-            .ok_or_else(|| format!("C struct '{tag}' has no c_layout"))?;
-        let fields = layout
-            .fields
-            .iter()
-            .map(|f| {
-                Ok((
-                    f.offset,
-                    match &f.ty {
-                        CType::Named(inner) => {
-                            CPart::Nested(Self::build(module, inner, structs, depth + 1)?)
-                        }
-                        other => CPart::Scalar(other.clone()),
-                    },
-                ))
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Self {
-            name: format!("{module}.{}", layout.name),
-            size: layout.size,
-            fields,
-        })
-    }
-
-    /// Bytes of the stack buffer that holds the C copy: the size rounded up to whole words,
-    /// so that every register-sized load of an eightbyte stays inside it.
-    pub(crate) fn buffer_size(&self) -> u32 {
-        u32::try_from(self.size.div_ceil(8) * 8).unwrap_or(u32::MAX)
-    }
-
-    /// Every scalar member with its offset from the start of the outermost struct.
-    fn leaves(&self, base: u64, out: &mut Vec<(u64, CType)>) {
-        for (offset, part) in &self.fields {
-            match part {
-                CPart::Scalar(ty) => out.push((base + offset, ty.clone())),
-                CPart::Nested(inner) => inner.leaves(base + offset, out),
-            }
-        }
-    }
-
-    fn scalar_leaves(&self) -> Vec<(u64, CType)> {
-        let mut out = Vec::new();
-        self.leaves(0, &mut out);
-        out
-    }
-
-    /// The element type and offsets of a homogeneous floating-point aggregate (AAPCS64).
-    fn hfa(&self) -> Option<(Type, Vec<i32>)> {
-        let leaves = self.scalar_leaves();
-        let ty = match leaves.first()?.1 {
-            CType::Float => types::F32,
-            CType::Double => types::F64,
-            _ => return None,
-        };
-        let same = leaves.iter().all(|(_, t)| match t {
-            CType::Float => ty == types::F32,
-            CType::Double => ty == types::F64,
-            _ => false,
-        });
-        (same && leaves.len() <= 4).then(|| (ty, leaves.iter().map(|(o, _)| *o as i32).collect()))
-    }
-
-    /// System V eightbyte classes (`F64` for `SSE`, `I64` for `INTEGER`); `None` is `MEMORY`.
-    fn sysv_eightbytes(&self) -> Option<Vec<(Type, i32)>> {
-        if self.size > 16 {
-            return None;
-        }
-        let words = self.size.div_ceil(8) as usize;
-        let mut float_only = vec![true; words];
-        for (offset, ty) in self.scalar_leaves() {
-            if !matches!(ty, CType::Float | CType::Double) {
-                float_only[(offset / 8) as usize] = false;
-            }
-        }
-        Some(
-            float_only
-                .into_iter()
-                .enumerate()
-                .map(|(i, sse)| (if sse { types::F64 } else { types::I64 }, (i * 8) as i32))
-                .collect(),
-        )
-    }
-
-    /// Whole words of the struct, each in an integer register (AAPCS64, at most 16 bytes).
-    fn words(&self) -> Vec<(Type, i32)> {
-        (0..self.size.div_ceil(8))
-            .map(|i| (types::I64, (i * 8) as i32))
-            .collect()
-    }
-
-    /// The integer that carries a Windows x64 struct of 1, 2, 4 or 8 bytes.
-    fn win64_integer(&self) -> Option<Vec<(Type, i32)>> {
-        let ty = match self.size {
-            1 => types::I8,
-            2 => types::I16,
-            4 => types::I32,
-            8 => types::I64,
-            _ => return None,
-        };
-        Some(vec![(ty, 0)])
+/// The C calling convention of a Cranelift target.
+pub(crate) fn target_of(isa: &dyn TargetIsa) -> Option<Target> {
+    match (isa.name(), isa.default_call_conv()) {
+        (_, CallConv::WindowsFastcall) => Some(Target::Win64),
+        ("x64", _) => Some(Target::SysV64),
+        ("aarch64", _) => Some(Target::Aapcs64),
+        _ => None,
     }
 }
 
@@ -228,180 +62,81 @@ pub(crate) struct CallPlan {
     pub(crate) ret: RetPlan,
 }
 
-/// Argument registers of each class left for by-value structs.
-struct RegisterUse {
-    abi: Option<CAbi>,
-    ints: usize,
-    floats: usize,
-}
-
-impl RegisterUse {
-    fn limits(&self) -> (usize, usize) {
-        match self.abi {
-            Some(CAbi::SysV64) => (6, 8),
-            _ => (8, 8),
-        }
-    }
-
-    fn scalar(&mut self, ty: Type) {
-        if ty.is_float() {
-            self.floats += 1;
-        } else {
-            self.ints += 1;
-        }
-    }
-
-    fn pass(&mut self, record: &CRecord) -> Result<StructPass, String> {
-        let (max_ints, max_floats) = self.limits();
-        Ok(match self.abi {
-            Some(CAbi::Win64) => match record.win64_integer() {
-                Some(chunks) => StructPass::Regs {
-                    pad: 0,
-                    pad_ty: types::I64,
-                    chunks,
-                },
-                None => StructPass::Indirect,
-            },
-            Some(CAbi::SysV64) => match record.sysv_eightbytes() {
-                Some(chunks) => {
-                    let floats = chunks.iter().filter(|(t, _)| t.is_float()).count();
-                    let ints = chunks.len() - floats;
-                    if self.ints + ints <= max_ints && self.floats + floats <= max_floats {
-                        self.ints += ints;
-                        self.floats += floats;
-                        StructPass::Regs {
-                            pad: 0,
-                            pad_ty: types::I64,
-                            chunks,
-                        }
-                    } else {
-                        StructPass::Stack
-                    }
-                }
-                None => StructPass::Stack,
-            },
-            Some(CAbi::Aapcs64) => {
-                if let Some((ty, offsets)) = record.hfa() {
-                    if self.floats + offsets.len() <= max_floats {
-                        self.floats += offsets.len();
-                        let chunks = offsets.into_iter().map(|o| (ty, o)).collect();
-                        StructPass::Regs {
-                            pad: 0,
-                            pad_ty: types::F64,
-                            chunks,
-                        }
-                    } else {
-                        // The HFA goes on the stack as a whole, and so does every later
-                        // floating-point argument. Its words travel as `f64` stack arguments,
-                        // which copy their bits unchanged.
-                        let pad = max_floats.saturating_sub(self.floats);
-                        self.floats = max_floats;
-                        let chunks = record.words().into_iter().map(|(_, o)| (types::F64, o));
-                        StructPass::Regs {
-                            pad,
-                            pad_ty: types::F64,
-                            chunks: chunks.collect(),
-                        }
-                    }
-                } else if record.size > 16 {
-                    self.ints += 1;
-                    StructPass::Indirect
-                } else {
-                    let chunks = record.words();
-                    if self.ints + chunks.len() <= max_ints {
-                        self.ints += chunks.len();
-                        StructPass::Regs {
-                            pad: 0,
-                            pad_ty: types::I64,
-                            chunks,
-                        }
-                    } else {
-                        // The whole struct goes on the stack, and so does every later integer
-                        // argument: the unused registers are filled first.
-                        let pad = max_ints.saturating_sub(self.ints);
-                        self.ints = max_ints;
-                        StructPass::Regs {
-                            pad,
-                            pad_ty: types::I64,
-                            chunks,
-                        }
-                    }
-                }
-            }
-            None => {
-                return Err(format!(
-                    "C struct '{}' cannot be passed by value on this target",
-                    record.name
-                ));
-            }
-        })
+/// The Cranelift type of a machine scalar.
+pub(crate) fn clif_scalar(scalar: Scalar, ptr_ty: Type) -> Type {
+    match scalar {
+        Scalar::I8 => types::I8,
+        Scalar::I16 => types::I16,
+        Scalar::I32 => types::I32,
+        Scalar::I64 => types::I64,
+        Scalar::F32 => types::F32,
+        Scalar::F64 => types::F64,
+        Scalar::Ptr => ptr_ty,
     }
 }
 
-/// The register pieces of a struct result, or `None` when it is returned through memory.
-fn ret_chunks(abi: CAbi, record: &CRecord) -> Option<Vec<(Type, i32)>> {
-    match abi {
-        CAbi::Win64 => record.win64_integer(),
-        CAbi::SysV64 => record.sysv_eightbytes(),
-        CAbi::Aapcs64 => match record.hfa() {
-            Some((ty, offsets)) => Some(offsets.into_iter().map(|o| (ty, o)).collect()),
-            None => (record.size <= 16).then(|| record.words()),
-        },
+pub(crate) fn clif_ext(ext: Ext) -> ArgumentExtension {
+    match ext {
+        Ext::None => ArgumentExtension::None,
+        Ext::Sext => ArgumentExtension::Sext,
+        Ext::Zext => ArgumentExtension::Uext,
     }
+}
+
+fn chunks(pieces: &[Piece], ptr_ty: Type) -> Vec<(Type, i32)> {
+    pieces
+        .iter()
+        .map(|p| (clif_scalar(p.scalar, ptr_ty), p.offset as i32))
+        .collect()
 }
 
 /// Plans the call of `sig`, a function of the `use c` import `module` whose by-value structs
-/// are `structs`. `scalar` gives the Cranelift type of every other parameter and result.
+/// are `structs`, with the shared `avocet-abi` rules for `target`.
 pub(crate) fn plan_call(
-    abi: Option<CAbi>,
+    target: Option<Target>,
     module: &str,
     sig: &CFnSig,
     structs: &[CStruct],
-    scalar: impl Fn(&CType) -> Result<Option<(Type, ArgumentExtension)>, String>,
+    ptr_ty: Type,
 ) -> Result<CallPlan, String> {
-    let by_tag: HashMap<&str, &CStruct> = structs.iter().map(|s| (s.name.as_str(), s)).collect();
-    let record = |tag: &str| CRecord::build(module, tag, &by_tag, 0);
-    let ret = match &sig.ret {
-        CType::Named(tag) => {
-            let record = record(tag)?;
-            let abi = abi.ok_or_else(|| {
-                format!(
-                    "C struct '{}' cannot be returned by value on this target",
-                    record.name
-                )
-            })?;
-            match ret_chunks(abi, &record) {
-                Some(chunks) => RetPlan::Regs(record, chunks),
-                None => RetPlan::Sret(record),
+    let call = avocet_ffi::plan_c_call(target, module, sig, structs)?;
+    let params = call
+        .plan
+        .params
+        .iter()
+        .zip(call.params)
+        .map(|(class, record)| match (class, record) {
+            (ArgClass::Direct(scalar, ext), _) => {
+                ArgPlan::Scalar(clif_scalar(*scalar, ptr_ty), clif_ext(*ext))
             }
+            (class, Some(record)) => ArgPlan::Struct(
+                record,
+                match class {
+                    ArgClass::Expand {
+                        pad,
+                        pad_scalar,
+                        pieces,
+                    } => StructPass::Regs {
+                        pad: *pad,
+                        pad_ty: clif_scalar(*pad_scalar, ptr_ty),
+                        chunks: chunks(pieces, ptr_ty),
+                    },
+                    ArgClass::Indirect => StructPass::Indirect,
+                    ArgClass::Memory | ArgClass::Direct(..) => StructPass::Stack,
+                },
+            ),
+            (_, None) => unreachable!("only C structs are classified as aggregates"),
+        })
+        .collect();
+    let ret = match (call.plan.ret, call.ret) {
+        (RetClass::Void, _) => RetPlan::Void,
+        (RetClass::Direct(scalar, ext), _) => {
+            RetPlan::Scalar(clif_scalar(scalar, ptr_ty), clif_ext(ext))
         }
-        other => match scalar(other)? {
-            None => RetPlan::Void,
-            Some((ty, ext)) => RetPlan::Scalar(ty, ext),
-        },
+        (RetClass::Expand(pieces), Some(record)) => RetPlan::Regs(record, chunks(&pieces, ptr_ty)),
+        (RetClass::Indirect, Some(record)) => RetPlan::Sret(record),
+        (_, None) => unreachable!("only C structs are classified as aggregates"),
     };
-    // The hidden result pointer takes the first integer register on x86-64.
-    let sret_reg = matches!(ret, RetPlan::Sret(_)) && abi == Some(CAbi::SysV64);
-    let mut regs = RegisterUse {
-        abi,
-        ints: usize::from(sret_reg),
-        floats: 0,
-    };
-    let mut params = Vec::with_capacity(sig.params.len());
-    for p in &sig.params {
-        params.push(match &p.ty {
-            CType::Named(tag) => {
-                let record = record(tag)?;
-                let pass = regs.pass(&record)?;
-                ArgPlan::Struct(record, pass)
-            }
-            other => {
-                let (ty, ext) = scalar(other)?.ok_or("'void' parameter")?;
-                regs.scalar(ty);
-                ArgPlan::Scalar(ty, ext)
-            }
-        });
-    }
     Ok(CallPlan { params, ret })
 }
 
@@ -435,7 +170,7 @@ impl CallPlan {
                 ArgPlan::Struct(_, StructPass::Indirect) => out.params.push(AbiParam::new(ptr_ty)),
                 ArgPlan::Struct(record, StructPass::Stack) => out.params.push(AbiParam::special(
                     ptr_ty,
-                    ArgumentPurpose::StructArgument(record.buffer_size()),
+                    ArgumentPurpose::StructArgument(buffer_size(record)),
                 )),
             }
         }
@@ -450,10 +185,15 @@ impl CallPlan {
     }
 }
 
+/// Bytes of the stack buffer that holds the C copy of `record`.
+pub(crate) fn buffer_size(record: &CRecord) -> u32 {
+    u32::try_from(record.buffer_size()).unwrap_or(u32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avocet_ffi::{CField, CParam};
+    use avocet_ffi::{CField, CParam, CType};
 
     fn st(name: &str, fields: &[(&str, CType, u64)], size: u64, align: u64) -> CStruct {
         CStruct {
@@ -471,17 +211,42 @@ mod tests {
         }
     }
 
-    fn i32_ty() -> CType {
-        CType::Int {
-            bits: 32,
-            signed: true,
+    fn sig(params: &[&str], ret: &str) -> CFnSig {
+        let ty = |p: &str| match p {
+            "i64" => CType::Int {
+                bits: 64,
+                signed: true,
+            },
+            "f64" => CType::Double,
+            _ => CType::Named(p.into()),
+        };
+        CFnSig {
+            name: "f".into(),
+            params: params
+                .iter()
+                .map(|p| CParam {
+                    name: None,
+                    ty: ty(p),
+                })
+                .collect(),
+            ret: ty(ret),
+            variadic: false,
         }
     }
 
     fn structs() -> Vec<CStruct> {
+        let i32_ty = CType::Int {
+            bits: 32,
+            signed: true,
+        };
         vec![
-            st("I2", &[("a", i32_ty(), 0), ("b", i32_ty(), 4)], 8, 4),
-            st("Mix", &[("d", CType::Double, 0), ("n", i32_ty(), 8)], 16, 8),
+            st(
+                "I2",
+                &[("a", i32_ty.clone(), 0), ("b", i32_ty.clone(), 4)],
+                8,
+                4,
+            ),
+            st("Mix", &[("d", CType::Double, 0), ("n", i32_ty, 8)], 16, 8),
             st(
                 "F3",
                 &[
@@ -492,146 +257,58 @@ mod tests {
                 12,
                 4,
             ),
-            st(
-                "Big",
-                &[
-                    ("a", CType::Double, 0),
-                    ("b", CType::Double, 8),
-                    ("c", CType::Double, 16),
-                    (
-                        "id",
-                        CType::Int {
-                            bits: 64,
-                            signed: true,
-                        },
-                        24,
-                    ),
-                ],
-                32,
-                8,
-            ),
         ]
     }
 
-    fn plan(abi: CAbi, params: &[&str], ret: &str) -> CallPlan {
-        let named = |n: &str| CType::Named(n.into());
-        let sig = CFnSig {
-            name: "f".into(),
-            params: params
-                .iter()
-                .map(|p| CParam {
-                    name: None,
-                    ty: match *p {
-                        "i64" => CType::Int {
-                            bits: 64,
-                            signed: true,
-                        },
-                        "f64" => CType::Double,
-                        _ => named(p),
-                    },
-                })
-                .collect(),
-            ret: named(ret),
-            variadic: false,
-        };
-        plan_call(Some(abi), "c:t.h", &sig, &structs(), |ct| {
-            let ty = if *ct == CType::Double {
-                types::F64
-            } else {
-                types::I64
-            };
-            Ok(Some((ty, ArgumentExtension::None)))
-        })
-        .unwrap()
-    }
-
-    fn chunks(p: &ArgPlan) -> Vec<Type> {
-        match p {
-            ArgPlan::Struct(_, StructPass::Regs { chunks, .. }) => {
-                chunks.iter().map(|(t, _)| *t).collect()
+    /// The Cranelift lowering keeps every piece, pad and pointer of the shared plan.
+    #[test]
+    fn lowers_the_shared_classification() {
+        let targets = [Target::Win64, Target::SysV64, Target::Aapcs64];
+        let sig = sig(
+            &[
+                "i64", "i64", "i64", "i64", "i64", "i64", "i64", "Mix", "F3", "I2", "f64",
+            ],
+            "F3",
+        );
+        for target in targets {
+            let shared = avocet_ffi::plan_c_call(Some(target), "c:t.h", &sig, &structs())
+                .unwrap()
+                .plan;
+            let plan = plan_call(Some(target), "c:t.h", &sig, &structs(), types::I64).unwrap();
+            for (class, arg) in shared.params.iter().zip(&plan.params) {
+                match (class, arg) {
+                    (ArgClass::Direct(s, _), ArgPlan::Scalar(ty, _)) => {
+                        assert_eq!(clif_scalar(*s, types::I64), *ty);
+                    }
+                    (
+                        ArgClass::Expand { pad, pieces, .. },
+                        ArgPlan::Struct(
+                            _,
+                            StructPass::Regs {
+                                pad: p, chunks: c, ..
+                            },
+                        ),
+                    ) => {
+                        assert_eq!((pad, pieces.len()), (p, c.len()));
+                        assert!(pieces.iter().zip(c).all(|(x, y)| x.offset as i32 == y.1));
+                    }
+                    (ArgClass::Indirect, ArgPlan::Struct(_, StructPass::Indirect))
+                    | (ArgClass::Memory, ArgPlan::Struct(_, StructPass::Stack)) => {}
+                    other => panic!("{target:?}: {other:?}"),
+                }
             }
-            other => panic!("not in registers: {other:?}"),
+            match (&shared.ret, &plan.ret) {
+                (RetClass::Indirect, RetPlan::Sret(_)) => {}
+                (RetClass::Expand(p), RetPlan::Regs(_, c)) => assert_eq!(p.len(), c.len()),
+                other => panic!("{target:?}: {other:?}"),
+            }
         }
     }
 
     #[test]
-    fn windows_x64_passes_power_of_two_sizes_as_integers() {
-        let p = plan(CAbi::Win64, &["I2", "F3", "Mix"], "F3");
-        assert_eq!(chunks(&p.params[0]), vec![types::I64]);
-        assert!(matches!(
-            p.params[1],
-            ArgPlan::Struct(_, StructPass::Indirect)
-        ));
-        assert!(matches!(
-            p.params[2],
-            ArgPlan::Struct(_, StructPass::Indirect)
-        ));
-        assert!(matches!(p.ret, RetPlan::Sret(_)));
-        assert!(matches!(
-            plan(CAbi::Win64, &[], "I2").ret,
-            RetPlan::Regs(..)
-        ));
-    }
-
-    #[test]
-    fn system_v_classifies_eightbytes_and_spills_whole_structs() {
-        let p = plan(CAbi::SysV64, &["Mix", "F3", "Big"], "Mix");
-        assert_eq!(chunks(&p.params[0]), vec![types::F64, types::I64]);
-        assert_eq!(chunks(&p.params[1]), vec![types::F64, types::F64]);
-        assert!(matches!(p.params[2], ArgPlan::Struct(_, StructPass::Stack)));
-        assert!(matches!(p.ret, RetPlan::Regs(..)));
-        assert!(matches!(
-            plan(CAbi::SysV64, &[], "Big").ret,
-            RetPlan::Sret(_)
-        ));
-        // Five integer arguments leave one register: the first `I2` takes it, and the
-        // second goes on the stack as a whole.
-        let p = plan(
-            CAbi::SysV64,
-            &["i64", "i64", "i64", "i64", "i64", "I2", "I2"],
-            "I2",
-        );
-        assert!(matches!(
-            p.params[5],
-            ArgPlan::Struct(_, StructPass::Regs { .. })
-        ));
-        assert!(matches!(p.params[6], ArgPlan::Struct(_, StructPass::Stack)));
-    }
-
-    #[test]
-    fn aapcs64_uses_v_registers_for_hfas_and_pads_exhausted_x_registers() {
-        let p = plan(CAbi::Aapcs64, &["F3", "Mix", "Big"], "F3");
-        assert_eq!(chunks(&p.params[0]), vec![types::F32; 3]);
-        assert_eq!(chunks(&p.params[1]), vec![types::I64, types::I64]);
-        assert!(matches!(
-            p.params[2],
-            ArgPlan::Struct(_, StructPass::Indirect)
-        ));
-        assert!(matches!(p.ret, RetPlan::Regs(..)));
-        assert!(matches!(
-            plan(CAbi::Aapcs64, &[], "Big").ret,
-            RetPlan::Sret(_)
-        ));
-        let p = plan(
-            CAbi::Aapcs64,
-            &["i64", "i64", "i64", "i64", "i64", "i64", "i64", "Mix"],
-            "I2",
-        );
-        assert!(matches!(
-            p.params[7],
-            ArgPlan::Struct(_, StructPass::Regs { pad: 1, .. })
-        ));
-        // Six doubles leave two `v` registers for a three-member HFA: it goes on the stack
-        // as two words after two unused `f64` arguments.
-        let p = plan(
-            CAbi::Aapcs64,
-            &["f64", "f64", "f64", "f64", "f64", "f64", "F3", "f64"],
-            "I2",
-        );
-        assert!(matches!(
-            &p.params[6],
-            ArgPlan::Struct(_, StructPass::Regs { pad: 2, pad_ty, chunks })
-                if *pad_ty == types::F64 && chunks.len() == 2
-        ));
+    fn struct_arguments_need_a_known_target() {
+        let err =
+            plan_call(None, "c:t.h", &sig(&["I2"], "i64"), &structs(), types::I64).unwrap_err();
+        assert!(err.contains("cannot be passed by value"), "{err}");
     }
 }

@@ -211,6 +211,13 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => true,
         // A callback handle word (Week 95).
         Ty::Named { name, .. } if name == avocet_ffi::FFI_CALLBACK => true,
+        // A C struct record (`c:point.h.Point`): a box that is never released, as in Cranelift.
+        Ty::Named { name, .. } if name.starts_with("c:") => true,
+        // A raw C pointer, null for `none` (Week 96).
+        Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR => true,
+        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {
+            true
+        }
         Ty::Named { name, .. }
             if name.starts_with("std.arena.")
                 || name.starts_with("ffi.")
@@ -708,13 +715,22 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         })
                 }
                 // Narrowing keeps the low bits; widening needs the source's signedness.
-                "avocet.cast" => matches!(
-                    (operands.as_slice(), result),
-                    ([(_, from)], Some((_, to)))
-                        if int_bits(from).zip(int_bits(to)).is_some_and(|(f, t)| {
-                            t <= f || attrs.iter().any(|(key, _)| key == "signed")
-                        })
-                ),
+                "avocet.cast" => {
+                    matches!(
+                        (operands.as_slice(), result),
+                        ([(_, from)], Some((_, to)))
+                            if int_bits(from).zip(int_bits(to)).is_some_and(|(f, t)| {
+                                t <= f || attrs.iter().any(|(key, _)| key == "signed")
+                            })
+                    ) || matches!(
+                        // A float field value (Week 96).
+                        (operands.as_slice(), result),
+                        (
+                            [(_, MlirType::F32 | MlirType::F64)],
+                            Some((_, MlirType::F32 | MlirType::F64))
+                        )
+                    )
+                }
                 // C calls and the callback built-ins (Week 95); `lower` admits only the
                 // arguments they lower.
                 "avocet.c_call" => attrs.iter().any(|(key, _)| key == "sig"),

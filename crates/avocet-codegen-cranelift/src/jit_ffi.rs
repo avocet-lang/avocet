@@ -21,7 +21,10 @@ use avocet_ffi::{
     CFnPtr, CFnSig, CType, FFI_BUILTIN_MODULE, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW,
 };
 
-use super::jit_c_abi::{ArgPlan, CAbi, CPart, CRecord, CallPlan, RetPlan, StructPass, plan_call};
+use super::jit_c_abi::{
+    ArgPlan, CPart, CRecord, CallPlan, RetPlan, StructPass, buffer_size, clif_ext, clif_scalar,
+    plan_call, target_of,
+};
 use avocet_hir::{HirPattern, Ty};
 use avocet_mir::{MirCallArg, MirCallee, MirExpr, MirExprKind, MirProgram};
 use cranelift_codegen::ir::condcodes::IntCC;
@@ -146,29 +149,7 @@ pub(crate) fn has_foreign_calls(mir: &MirProgram) -> bool {
 
 /// `(Cranelift type, extension)` of a C scalar or pointer; `None` for `void`.
 fn clif_c_type(ct: &CType, ptr_ty: Type) -> Result<Option<(Type, ArgumentExtension)>, String> {
-    use ArgumentExtension::{None as NoExt, Sext, Uext};
-    Ok(Some(match ct {
-        CType::Void => return Ok(None),
-        CType::Bool => (types::I8, Uext),
-        CType::Char {
-            signed: Some(false),
-        } => (types::I8, Uext),
-        CType::Char { .. } => (types::I8, Sext),
-        CType::Int { bits: 8, signed } => (types::I8, if *signed { Sext } else { Uext }),
-        CType::Int { bits: 16, signed } => (types::I16, if *signed { Sext } else { Uext }),
-        CType::Int { bits: 32, .. } => (types::I32, NoExt),
-        CType::Int { .. } => (types::I64, NoExt),
-        CType::Float => (types::F32, NoExt),
-        CType::Double => (types::F64, NoExt),
-        CType::Ptr { .. } | CType::Fn(_) => (ptr_ty, NoExt),
-        CType::Unknown(k) if k == "fn_ptr" => (ptr_ty, NoExt),
-        other => {
-            return Err(format!(
-                "C type '{}' cannot cross the FFI boundary by value yet (pass a pointer)",
-                other.to_c_string()
-            ));
-        }
-    }))
+    Ok(avocet_ffi::c_scalar(ct)?.map(|(scalar, ext)| (clif_scalar(scalar, ptr_ty), clif_ext(ext))))
 }
 
 /// Plans the calls of `sig`, a function of the `use c` import `foreign`, for the target of
@@ -186,11 +167,11 @@ fn c_call_plan<M: Module>(
         ));
     }
     plan_call(
-        CAbi::of(module.isa()),
+        target_of(module.isa()),
         &foreign.module,
         sig,
         &foreign.structs,
-        |ct| clif_c_type(ct, ptr_ty),
+        ptr_ty,
     )
     .map_err(|e| format!("C function '{}': {e}", sig.name))
 }
@@ -208,9 +189,13 @@ pub(crate) fn plan_foreign_fns(
             continue;
         };
         for sig in foreign.functions.iter().filter(|sig| !sig.variadic) {
-            let Ok(plan) = plan_call(CAbi::host(), &foreign.module, sig, &foreign.structs, |ct| {
-                clif_c_type(ct, types::I64)
-            }) else {
+            let Ok(plan) = plan_call(
+                avocet_ffi::avocet_abi::Target::host(),
+                &foreign.module,
+                sig,
+                &foreign.structs,
+                types::I64,
+            ) else {
                 continue;
             };
             let callbacks = sig
@@ -989,7 +974,7 @@ impl FnTranslator<'_, '_, '_> {
     fn c_struct_buffer(&mut self, record: &CRecord) -> Value {
         let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
-            record.buffer_size(),
+            buffer_size(record),
             4,
         ));
         let ptr_ty = self.ptr_ty;

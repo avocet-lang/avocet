@@ -1,6 +1,6 @@
 # 주차별 변경 이력
 
-이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. Week 84(`0.1.0` 배포)까지의 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다. `0.1.0` 이후 주차는 `0.0.<주차>` 식별자를 쓰지 않고, 해당 주차가 속한 배포 버전으로 적는다. Week 85–95는 모두 `0.1.1`이다.
+이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. Week 84(`0.1.0` 배포)까지의 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다. `0.1.0` 이후 주차는 `0.0.<주차>` 식별자를 쓰지 않고, 해당 주차가 속한 배포 버전으로 적는다. Week 85–96은 모두 `0.1.1`이다.
 
 실제 배포 이력과 릴리스별 상세 변경은 저장소 루트의 [CHANGELOG](../CHANGELOG.md)와 [릴리스 검증 보고서](reports/)를 참고한다. 현재 개발 버전은 `0.1.1`이다.
 
@@ -867,6 +867,31 @@
   - LLVM 함수의 `ffi.callback`은 해제 후 호출 트랩에 소스 위치를 담지 않는다(`trap_id=0`).
   - 보관 콜백을 만들 때마다 런타임의 트랩 표(`callback.rs`의 `traps`)에 항목이 남아 해제 후에도 줄지 않는다. Debug와 Release 모두 백만 회 생성에 약 58 MB로, Week 92부터 있던 런타임 동작이다.
   - CI는 이번 주차에 실행하지 않았다. 세 플랫폼 통과는 Week 96에서 확인한다.
+
+### [0.1.1] — Week 96: 공통 C ABI 분류 계층과 구조체 값·`ffi.Ptr`의 LLVM 하강 (FFI-6, LLVM-2 일부)
+
+- **주요 구현:**
+  - 공통 C ABI 분류 계층. 사용자 결정에 따라 독립 크레이트 `avocet-abi`를 새로 만들었다. HIR·FFI·백엔드에 의존하지 않는 레이아웃 기술자(`ValueLayout`: 스칼라, 또는 오프셋별 멤버를 가진 집합체)와 분류 인터페이스 `classify(target, params, ret) -> CallPlan`을 정의한다. 결과는 인자마다 `Direct`·`Expand { pad, pieces }`·`Indirect`·`Memory`, 반환값은 `Void`·`Direct`·`Expand`·`Indirect`다. Windows x64, System V AMD64, AArch64 AAPCS64 규칙은 Week 91의 Cranelift 구현을 옮긴 것이며 이 크레이트에만 있다.
+  - `avocet-ffi`의 `cabi` 모듈이 C 타입과 `c_layout` 구조체를 레이아웃 기술자로 바꾸고, `plan_c_call`이 분류 결과와 각 구조체의 C 오프셋(`CRecord`)을 함께 돌려준다.
+  - Cranelift의 `jit_c_abi`는 공통 분류 결과를 Cranelift 타입과 `StructReturn`·`StructArgument` 인자로 바꾸는 어댑터만 남겼다. C 스칼라 타입 대응도 공통 함수(`c_scalar`)를 쓴다.
+  - LLVM 하강. `avocet.c_call`이 구조체 정의와 Avocet 레코드 배치(필드 오프셋·크기)를 속성으로 받고, `llvm_lower`가 대상 triple로 `plan_c_call`을 호출해 그 결과만 IR로 내린다. 진입 블록의 버퍼에 필드를 복사하고, 조각은 스칼라 인자로, `Memory`는 `byval`, 큰 반환값은 `sret`, 레지스터 반환은 리터럴 구조체로 받아 새 레코드 박스로 옮긴다.
+  - `ffi.Ptr<T>`와 `ffi.Ptr<T>?` 값(`none`은 null)과 C 레코드 값을 네이티브 Release가 다루는 워드로 허용하고, 포인터 반환과 `ffi.Ptr` 인자를 하강한다.
+  - 혼합 빌드로 드러난 Week 94 결함을 고쳤다. LLVM 레코드 생성·필드 쓰기가 값의 폭(`i64`·`f64`)으로 좁은 필드를 써서 다음 필드를 덮어쓰고 `f32` 필드가 깨졌으며, 좁은 필드 읽기가 좁은 폭으로 남아 `u8`·`u32` 산술이 거짓 오버플로(`E3021`)를 냈다. 필드 값을 필드 타입으로 바꿔 쓰고, 읽을 때 필드의 부호대로 `i64`로 넓힌다. 좁은 정수 필드의 문자열 보간과 `f32`↔`f64` 변환도 하강한다.
+  - CI의 LLVM 필수 단계에 Week 96 테스트를 추가했다.
+- **대상:** 새 `avocet-abi`, `avocet-ffi`(`cabi`), `avocet-codegen-cranelift`(`jit_c_abi`, `jit_ffi`), `avocet-codegen-mlir`(`lower`, `llvm_lower`, `native_release`), `tests/llvm_values/narrow_records.avo`, CI, 명세
+- **완료 기준·검증:**
+  - [`tests/ffi_data` 구조체 픽스처](../tests/ffi_data/structs.avo)가 세 ABI에서 10/10 함수, 1/1 모듈을 LLVM으로 빌드하고 Debug와 출력이 같다. Windows x64는 Windows에서, System V AMD64는 WSL(Linux, clang 21)에서 실행했다. AArch64는 WSL에서 avocet과 런타임을 `aarch64-unknown-linux-gnu`로 교차 빌드한 뒤 `qemu-aarch64`에서 avocet을 실행해 빌드하고(`AVOCET_CC=aarch64-linux-gnu-gcc`) 결과를 `qemu-aarch64`로 실행했다([테스트](../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs)).
+  - 두 백엔드가 같은 분류 결과를 쓰는지 단위 테스트로 확인한다. Cranelift(`jit_c_abi::tests::lowers_the_shared_classification`)는 세 ABI에서 공통 결과의 조각·패딩·포인터를 그대로 유지하는지, LLVM(`llvm_lower::c_abi_tests`)은 같은 결과에서 세 ABI의 선언 타입이 나오는지 검사한다. 규칙 자체는 `avocet-abi` 단위 테스트 6개가 검사한다.
+  - [Elm 수용 예제](examples/elm)의 Release가 Windows, WSL(Linux x86_64), AArch64(qemu)에서 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 Debug와 출력이 같다.
+  - 콜백 픽스처 `sync`는 8/9 함수가 LLVM이다(Week 95는 7/9). `ffi.Ptr` 매개변수 함수가 LLVM으로 옮겨 가고 `ffi.View`를 쓰는 `print_word`만 남는다. Week 95 테스트의 폴백 목록을 이에 맞췄다.
+  - Windows x86_64에서 `cargo nextest run --workspace` 505/505 통과. Week 90~96 테스트가 WSL에서 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
+  - `tests/ui/pass`의 실행 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 함수 322개 중 260개가 LLVM이다(Week 95와 같다. 이 픽스처들에는 C 구조체 호출이 없다). 41개 모두 출력과 종료 코드가 Debug와 같다.
+  - C 구조체 호출을 백만 회, 3백만 회 반복하면 Debug와 Release의 최대 RSS가 모두 241 MB, 710 MB로 같다. 아래 남은 제한의 기존 누수이며 LLVM 하강이 더한 것은 없다.
+- **남은 제한:**
+  - C 구조체 레코드(`c:<header>.<Name>`)는 참조 카운트 대상이 아니어서 구조체 리터럴과 C가 돌려준 구조체의 박스를 해제하지 않는다. 호출당 약 235바이트가 남으며 Week 91부터 Cranelift에도 있던 동작이다. 새 Week 97에서 고친다.
+  - `ffi.View`·`ffi.PinGuard` 값과 `ffi.Ptr` 옵션의 `??`는 Cranelift에 남는다. Week 95에서 넘긴 LLVM-1·2 범위(맵, 중첩 리스트, `Id<T>`·`Pool<T>`, 힙 값 필드 쓰기, 계약 불변식, 구조체 variant, 제네릭 레코드 메서드)는 사용자가 정한 순서(C ABI 먼저)에 따라 새 Week 97로 넘겼다. 배포 주차는 Week 98이 된다.
+  - LLVM Release는 `--target`으로 지정한 교차 타깃에서 여전히 Cranelift를 쓴다. AArch64 검증은 위처럼 AArch64 avocet을 qemu에서 실행해 호스트 빌드로 했다.
+  - 사용자 결정에 따라 CI는 실행하지 않았고 Cranelift 폴백도 유지한다. 세 플랫폼 CI 통과를 확인한 뒤 폴백을 제거한다.
 
 ---
 

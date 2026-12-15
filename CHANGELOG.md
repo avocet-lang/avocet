@@ -5,7 +5,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [0.1.1] - Unreleased
 
-Release 0.1.1 (Weeks 85–97) is in progress. The plan is in [`docs/milestone.md`](docs/milestone.md#다음-패치-릴리스-v011).
+Release 0.1.1 (Weeks 85–98) is in progress. The plan is in [`docs/milestone.md`](docs/milestone.md#다음-패치-릴리스-v011).
 
 ### Added
 
@@ -28,6 +28,7 @@ Release 0.1.1 (Weeks 85–97) is in progress. The plan is in [`docs/milestone.md
 - **Release builds use LLVM function by function (Week 93).** A single-file `--release` build used to fall back to Cranelift as a whole when any function used a type or operation the LLVM path lacked. It now compiles every function it can lower with LLVM `-O3` and the rest with Cranelift, and links both into one executable. The warning names each function left to Cranelift and why, and the summary reports `llvm-fns=k/n`. Sized integers, `f64` and `f32` with casts, `/` and `%`, string interpolation and methods, contracts, `mut` parameters, optionals, `Result` with `?` and tuples now compile to LLVM; in the runnable `tests/ui/pass` programs, 154 of 317 functions do.
 - **Workspace Release builds use LLVM too (Week 94).** A workspace `--release` build used to fall back to Cranelift for every module. Each module now gets its own LLVM object; LLVM functions call other modules' functions and methods through the module ABI, and the warning names functions left to Cranelift as `module.function`. Records, enums, methods and lists of strings, floats and records now compile to LLVM as well; in the runnable `tests/ui/pass` programs, 221 of 322 functions do.
 - **Function values, generic enums and C calls compile with LLVM (Week 95).** Release builds now compile functions that create or call function values, build generic enum variants, use lists of 8-, 16- and 32-bit integers, `f32` or `bool`, push to lists, call C functions with scalars and lists, and create, pass, poll and release callbacks with LLVM. Every module of the Elm acceptance example compiles with LLVM. The summary also reports `llvm-modules=i/m`, the modules LLVM compiled entirely. Functions that pass C structs by value or hold `ffi.Ptr` values still use Cranelift.
+- **C structs by value and `ffi.Ptr` values compile with LLVM (Week 96).** Release builds now compile functions that pass C structs to C or get them back by value, and functions that hold `ffi.Ptr` values, with LLVM under the Windows x64, System V AMD64 and AArch64 calling conventions. Both backends now take the calling convention rules from one place, the new `avocet-abi` crate, so a struct crosses C the same way in Debug and Release builds. Functions that hold `ffi.View` or `ffi.PinGuard` values still use Cranelift.
 
 ### Fixed
 
@@ -52,6 +53,7 @@ Release 0.1.1 (Weeks 85–97) is in progress. The plan is in [`docs/milestone.md
 - **`run` finds libraries in `-L` directories (Week 91).** A single-file `avocet run -L <dir>` did not add the directory to the program's library search path, so a program that needed a DLL from there exited with code 1 and no message.
 - **Variadic and C++ functions are reported by `check` (Week 92).** Calling a variadic C function passed `check` and failed code generation; it is now `E4001`. A C++ declaration (in a `namespace` or `extern "C++"`, a template, or a reference parameter) was misread or called with the C ABI; it is now `E4001` naming the C++ construct. `avocet_query_symbol` reports both, and shows callback parameters as Avocet function types.
 - **Release builds find LLVM in its default Windows location.** The official installer, also used by `winget install LLVM.LLVM`, does not add LLVM to `PATH`, so `--release` fell back to Cranelift. When `clang` is not on `PATH`, Avocet now also checks `%ProgramFiles%\LLVM\bin\clang.exe`.
+- **Narrow record fields keep their values in Release builds (Week 96).** In a function compiled with LLVM, a record field of type `i8`–`i32`, `u8`–`u32` or `f32` was written at the width of the value stored in it, so a field set from a constant overwrote the next field and an `f32` field read back as garbage, and arithmetic on `u8` and `u32` fields could stop with a false integer overflow (`E3021`). Fields are now written at their own width and read by their signedness.
 
 ## [0.1.0] - 2026-12-13
 

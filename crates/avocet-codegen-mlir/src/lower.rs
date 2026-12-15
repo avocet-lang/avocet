@@ -98,7 +98,24 @@ pub(crate) fn lower_mir_for_native_release(
 pub(crate) type EnumDefs = HashMap<String, avocet_hir::HirEnum>;
 
 /// C prototypes by their call spelling (`c:device.h.dev_listen`).
-type ForeignSigs = HashMap<String, avocet_ffi::CFnSig>;
+/// C functions by their call spelling (`c:device.h.dev_listen`), each with its import's module
+/// and `c_layout` structs.
+type ForeignSigs = HashMap<
+    String,
+    (
+        avocet_ffi::CFnSig,
+        std::sync::Arc<(String, Vec<avocet_ffi::CStruct>)>,
+    ),
+>;
+
+/// The Avocet box of a C struct record (Week 96): its size and alignment, and the
+/// `(offset, size)` of each field. A nested struct field holds the pointer to its own box.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CRecordBox {
+    pub(crate) size: u64,
+    pub(crate) align: u64,
+    pub(crate) fields: Vec<(u64, u64)>,
+}
 
 /// How a native Release build releases a value of type `ty` (Week 94), as Cranelift lays it
 /// out, or `None` when it cannot. `w` is a plain word, `s` a string, `l` a list of words,
@@ -291,10 +308,13 @@ fn lower_mir_with_externs(
         .iter()
         .filter_map(|import| import.foreign.as_ref())
         .flat_map(|foreign| {
-            foreign
-                .functions
-                .iter()
-                .map(move |sig| (format!("{}.{}", foreign.module, sig.name), sig.clone()))
+            let structs = std::sync::Arc::new((foreign.module.clone(), foreign.structs.clone()));
+            foreign.functions.iter().map(move |sig| {
+                (
+                    format!("{}.{}", foreign.module, sig.name),
+                    (sig.clone(), structs.clone()),
+                )
+            })
         })
         .collect();
 
@@ -776,7 +796,7 @@ impl<'a> FnLowerer<'a> {
             }
             _ => {}
         }
-        let sig = self.foreign.get(callee)?.clone();
+        let (sig, c_module) = self.foreign.get(callee)?.clone();
         if sig.variadic {
             return None;
         }
@@ -802,10 +822,24 @@ impl<'a> FnLowerer<'a> {
                     _ if is_callback(&ty) => "callback",
                     _ => return None,
                 }
+            } else if let avocet_ffi::CType::Named(_) = ct {
+                // A `c_layout` struct by value (Week 96), on a host with a C ABI that
+                // `avocet-abi` describes (native Release builds target the host).
+                if avocet_ffi::avocet_abi::Target::host().is_none()
+                    || !matches!(&ty, Some(Ty::Named { name, .. }) if name.starts_with("c:"))
+                {
+                    return None;
+                }
+                "struct"
             } else if ct.is_pointer() {
                 match &ty {
                     _ if matches!(arg.operand, MirOperand::ConstNone) => "none",
                     Some(Ty::List(_)) => "list",
+                    // A raw C pointer, null for `none` (Week 96).
+                    Some(Ty::Named { name, .. }) if name == avocet_ffi::FFI_PTR => "ptr",
+                    Some(Ty::Optional(inner)) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {
+                        "ptr"
+                    }
                     _ => return None,
                 }
             } else {
@@ -835,8 +869,45 @@ impl<'a> FnLowerer<'a> {
             avocet_ffi::CType::Bool
             | avocet_ffi::CType::Char { .. }
             | avocet_ffi::CType::Int { .. } => Some(MlirType::I64),
+            avocet_ffi::CType::Named(_) if avocet_ffi::avocet_abi::Target::host().is_some() => {
+                Some(MlirType::AvocetObj)
+            }
+            // An `ffi.Ptr<T>` (or `ffi.Ptr<T>?`, null for `none`) result (Week 96).
+            ref ct if ct.is_pointer() => Some(MlirType::AvocetObj),
             _ => return None,
         };
+        // By-value structs: the `c_layout` structs, which LLVM plans for its target with
+        // `avocet-abi`, and the Avocet boxes their fields are copied from and to.
+        let mut struct_attrs = Vec::new();
+        let tags: Vec<&str> = sig
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain([&sig.ret])
+            .filter_map(|ct| match ct {
+                avocet_ffi::CType::Named(tag) => Some(tag.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !tags.is_empty() {
+            let (module, structs) = c_module.as_ref();
+            let mut boxes = std::collections::BTreeMap::new();
+            for tag in tags {
+                let record = avocet_ffi::CRecord::build(module, tag, structs).ok()?;
+                self.c_record_boxes(&record, &mut boxes)?;
+            }
+            struct_attrs = vec![
+                ("module".to_string(), MlirAttr::Str(module.clone())),
+                (
+                    "structs".to_string(),
+                    MlirAttr::Str(serde_json::to_string(structs).ok()?),
+                ),
+                (
+                    "records".to_string(),
+                    MlirAttr::Str(serde_json::to_string(&boxes).ok()?),
+                ),
+            ];
+        }
         let mut operands = Vec::new();
         for (arg, kind) in args.iter().zip(&kinds) {
             if kind != "none" {
@@ -854,7 +925,10 @@ impl<'a> FnLowerer<'a> {
                     MlirAttr::Str(serde_json::to_string(&sig).ok()?),
                 ),
                 ("kinds".into(), MlirAttr::StrArray(kinds)),
-            ],
+            ]
+            .into_iter()
+            .chain(struct_attrs)
+            .collect(),
         });
         Some(match res {
             Some((value, ty)) => {
@@ -864,6 +938,48 @@ impl<'a> FnLowerer<'a> {
             }
             None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
         })
+    }
+
+    /// Adds the Avocet box of the C struct record `record` and of its nested structs to `out`.
+    fn c_record_boxes(
+        &self,
+        record: &avocet_ffi::CRecord,
+        out: &mut std::collections::BTreeMap<String, CRecordBox>,
+    ) -> Option<()> {
+        if out.contains_key(&record.name) {
+            return Some(());
+        }
+        let ty = Ty::Named {
+            name: record.name.clone(),
+            args: Vec::new(),
+        };
+        let layout = self.value_layouts.record_layout(&ty).ok()?;
+        let field_tys = self.value_layouts.record_field_types(&ty).ok()?;
+        if field_tys.len() != record.fields.len() {
+            return None;
+        }
+        let mut fields = Vec::with_capacity(field_tys.len());
+        for (((_, part), field_ty), offset) in record
+            .fields
+            .iter()
+            .zip(&field_tys)
+            .zip(&layout.field_offsets)
+        {
+            if let avocet_ffi::CPart::Nested(inner) = part {
+                self.c_record_boxes(inner, out)?;
+            }
+            let size = self.value_layouts.memory_layout(field_ty).ok()?.size;
+            fields.push((*offset as u64, size as u64));
+        }
+        out.insert(
+            record.name.clone(),
+            CRecordBox {
+                size: layout.size as u64,
+                align: layout.align as u64,
+                fields,
+            },
+        );
+        Some(())
     }
 
     /// The element `stride` of `avocet.list_push`, which native LLVM needs to push anything
@@ -1236,6 +1352,15 @@ impl<'a> FnLowerer<'a> {
                     operands: vec![(base_v, base_ty)],
                     attrs,
                 });
+                // A narrow integer field reads into a word by its signedness, as a list
+                // element does: native MIR computes with `i64` bindings (Week 96).
+                if self.native_release
+                    && matches!(field_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                    && let Some(signed) = self.place_avo_ty(place).and_then(|t| int_signed(&t))
+                {
+                    let wide = self.coerce_int(res, &field_ty, &MlirType::I64, Some(signed), ops);
+                    return (wide, MlirType::I64);
+                }
                 (res, field_ty)
             }
             MirPlace::Index { base, index } => {
@@ -1342,6 +1467,12 @@ impl<'a> FnLowerer<'a> {
                 {
                     attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
                 }
+                let (val, val_ty) = match self.place_avo_ty(base) {
+                    Some(base_avo_ty) => {
+                        self.coerce_to_field(&base_avo_ty, field, val, val_ty, ops)
+                    }
+                    None => (val, val_ty),
+                };
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.field_set".to_string(),
                     result: None,
@@ -1441,6 +1572,54 @@ impl<'a> FnLowerer<'a> {
             attrs: Vec::new(),
         });
         res
+    }
+
+    /// A native Release field value converted to the scalar type of field `name` of
+    /// `record_ty`, which LLVM stores at its own width: an `i64` or `f64` constant for an
+    /// `i32` or `f32` field would overwrite the next field (Week 96).
+    fn coerce_to_field(
+        &mut self,
+        record_ty: &Ty,
+        name: &str,
+        value: MlirValue,
+        ty: MlirType,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let Ty::Named { name: record, .. } = record_ty else {
+            return (value, ty);
+        };
+        let field = self
+            .struct_fields
+            .get(record)
+            .and_then(|fields| fields.iter().find(|(n, _)| n == name))
+            .map(|(_, t)| ty_to_mlir(t));
+        match field {
+            Some(
+                to @ (MlirType::I1
+                | MlirType::I8
+                | MlirType::I16
+                | MlirType::I32
+                | MlirType::I64
+                | MlirType::F32
+                | MlirType::F64),
+            ) if self.native_release
+                && to != ty
+                && matches!(
+                    ty,
+                    MlirType::I1
+                        | MlirType::I8
+                        | MlirType::I16
+                        | MlirType::I32
+                        | MlirType::I64
+                        | MlirType::F32
+                        | MlirType::F64
+                ) =>
+            {
+                let v = self.coerce_type(value, &ty, &to, ops);
+                (v, to)
+            }
+            _ => (value, ty),
+        }
     }
 
     /// [`Self::coerce_type`] for an integer whose signedness may be known: the cast records it
@@ -1832,15 +2011,16 @@ impl<'a> FnLowerer<'a> {
                     let (tv, tty) = self.lower_operand(t, ops);
                     self.coerce_type(tv, &tty, &MlirType::AvocetReuseToken, ops)
                 });
-                let mut lowered_fields = Vec::with_capacity(fields.len());
-                for (fname, fop) in fields {
-                    let (fv, fty) = self.lower_operand(fop, ops);
-                    lowered_fields.push((fname.clone(), fv, fty));
-                }
                 let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
                     name: type_name.clone(),
                     args: Vec::new(),
                 });
+                let mut lowered_fields = Vec::with_capacity(fields.len());
+                for (fname, fop) in fields {
+                    let (fv, fty) = self.lower_operand(fop, ops);
+                    let (fv, fty) = self.coerce_to_field(&record_ty, fname, fv, fty, ops);
+                    lowered_fields.push((fname.clone(), fv, fty));
+                }
                 // A reused cell keeps its preserved fields, so `fields` may skip some: key each
                 // `field_offset_<i>` by the position in `fields`, not by the record field index.
                 let mut layout_attrs: Vec<(String, MlirAttr)> = self
@@ -1872,17 +2052,18 @@ impl<'a> FnLowerer<'a> {
             MirRvalue::StructInit {
                 type_name, fields, ..
             } => {
-                let mut operands = Vec::with_capacity(fields.len());
-                let mut names = Vec::with_capacity(fields.len());
-                for (fname, fop) in fields {
-                    names.push(fname.clone());
-                    operands.push(self.lower_operand(fop, ops));
-                }
-                let res = self.fresh_val();
                 let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
                     name: type_name.clone(),
                     args: Vec::new(),
                 });
+                let mut operands = Vec::with_capacity(fields.len());
+                let mut names = Vec::with_capacity(fields.len());
+                for (fname, fop) in fields {
+                    names.push(fname.clone());
+                    let (fv, fty) = self.lower_operand(fop, ops);
+                    operands.push(self.coerce_to_field(&record_ty, fname, fv, fty, ops));
+                }
+                let res = self.fresh_val();
                 let mut attrs = vec![
                     ("ty".to_string(), MlirAttr::Str(type_name.clone())),
                     ("fields".to_string(), MlirAttr::StrArray(names.clone())),
@@ -2045,6 +2226,17 @@ impl<'a> FnLowerer<'a> {
                     .iter()
                     .map(|part| {
                         let value = self.lower_operand(part, ops);
+                        // A narrow integer field formats as its `i64` value (Week 96).
+                        let value = match value {
+                            (v, ty @ (MlirType::I8 | MlirType::I16 | MlirType::I32))
+                                if self.native_release =>
+                            {
+                                let signed = self.operand_signed(part);
+                                let v = self.coerce_int(v, &ty, &MlirType::I64, signed, ops);
+                                (v, MlirType::I64)
+                            }
+                            other => other,
+                        };
                         if self.wasm
                             && let MirOperand::Place(place) = part
                             && self

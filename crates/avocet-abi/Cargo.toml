@@ -1,0 +1,13 @@
+[package]
+name = "avocet-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Avocet C ABI classification shared by the code generators: layout descriptors and the Windows x64, System V AMD64 and AArch64 calling convention rules"
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

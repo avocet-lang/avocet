@@ -8,16 +8,21 @@
 //!   generics and re-exports across stub files, resolved on the host interpreter's `sys.path`.
 //! - [`query`]: MCP `avocet_query_symbol("c:<header>:<symbol>")` descriptions, which pair each C
 //!   declaration with its projected Avocet type.
+//! - [`cabi`]: C types as `avocet-abi` layouts and the planned C ABI of a C function, which
+//!   every code generator lowers to its own IR (Week 96).
 //! - [`resource`]: RFC-0004 §4 resource-pairing table (`*_open` → `*_close`, `malloc` → `free`, …)
 //!   driving the `W6030 (missing_ffi_defer)` lint.
 //! - Shared names of the built-in `ffi.*` namespace types (`ffi.Ptr<T>`, `ffi.View<T>`,
 //!   `ffi.PinGuard<T>`, `ffi.CStr`).
 
+pub mod cabi;
 pub mod cheader;
 pub mod pystub;
 pub mod query;
 pub mod resource;
 
+pub use avocet_abi;
+pub use cabi::{CCall, CPart, CRecord, c_scalar, plan_c_call};
 pub use cheader::{
     CField, CFnPtr, CFnSig, CHeader, CParam, CStruct, CTarget, CType, CallbackBinding,
     default_link_library, load_c_header, parse_c_header, parse_c_header_for, resolve_header,

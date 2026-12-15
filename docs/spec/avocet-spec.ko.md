@@ -398,7 +398,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   | System V x86-64 | 8바이트 단위로 INTEGER·SSE를 분류한다. 16바이트를 넘거나 레지스터가 부족하면 메모리로 넘긴다. |
   | AArch64 AAPCS64 | 동질 부동소수점 집합체는 `v` 레지스터로, 그 밖의 16바이트 이하 구조체는 `x` 레지스터로, 더 큰 구조체는 주소로 넘긴다. 큰 반환값은 `x8`로 받는다. |
 
-  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96 전까지 구조체를 값으로 넘기거나 `ffi.Ptr`·`ffi.View`·`ffi.PinGuard` 값을 가진 함수는 Cranelift로 컴파일한다.
+  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96부터는 구조체를 값으로 넘기거나 돌려받는 함수와 `ffi.Ptr` 값을 가진 함수도 LLVM으로 컴파일한다. 두 백엔드는 위 표의 규칙을 하나의 공통 구현(`avocet-abi`)에서 가져오므로 Debug와 Release 빌드가 구조체를 같은 방식으로 넘긴다. `ffi.View`·`ffi.PinGuard` 값을 가진 함수는 여전히 Cranelift로 컴파일한다.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")`은 C 원형, 투영된 Avocet 시그니처(리스트·구조체·콜백 포함, 숨은 사용자 데이터 매개변수 제외), null 가능 여부, 짝을 이루는 `defer` 해제 함수를 반환한다. 가변 인자 함수에는 `unsupported` 사유가 붙고, C++ 선언은 사유와 함께 `cpp_function`으로 답한다. `c::sqlite3.h::sqlite3_open`(`py::numpy::mean`도)도 같은 조회로 받는다.
 
 ### 7.2. Python FFI (`use py`)

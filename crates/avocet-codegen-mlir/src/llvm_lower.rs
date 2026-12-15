@@ -20,7 +20,7 @@
 //!      can fall back smoothly on minimal offline hosts.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -938,6 +938,66 @@ fn c_llvm_ty(ct: &avocet_ffi::CType) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// The LLVM type and natural alignment of a C ABI piece.
+fn c_piece_ty(scalar: avocet_ffi::avocet_abi::Scalar) -> (&'static str, u64) {
+    use avocet_ffi::avocet_abi::Scalar;
+    match scalar {
+        Scalar::I8 => ("i8", 1),
+        Scalar::I16 => ("i16", 2),
+        Scalar::I32 => ("i32", 4),
+        Scalar::I64 => ("i64", 8),
+        Scalar::F32 => ("float", 4),
+        Scalar::F64 => ("double", 8),
+        Scalar::Ptr => ("ptr", 8),
+    }
+}
+
+/// The LLVM parameter types of a by-value C struct passed as `class` (Week 96).
+fn c_struct_param_types(
+    class: &avocet_ffi::avocet_abi::ArgClass,
+    record: &avocet_ffi::CRecord,
+) -> String {
+    use avocet_ffi::avocet_abi::ArgClass;
+    match class {
+        ArgClass::Expand {
+            pad,
+            pad_scalar,
+            pieces,
+        } => std::iter::repeat_n(c_piece_ty(*pad_scalar).0, *pad)
+            .chain(pieces.iter().map(|p| c_piece_ty(p.scalar).0))
+            .collect::<Vec<_>>()
+            .join(", "),
+        ArgClass::Memory => format!("ptr byval([{} x i8]) align 8", record.buffer_size()),
+        ArgClass::Indirect | ArgClass::Direct(..) => "ptr".into(),
+    }
+}
+
+/// The LLVM return type of a struct result in registers: the piece, or a literal struct.
+fn c_pieces_ret_type(pieces: &[avocet_ffi::avocet_abi::Piece]) -> String {
+    match pieces {
+        [one] => c_piece_ty(one.scalar).0.to_string(),
+        _ => format!(
+            "{{ {} }}",
+            pieces
+                .iter()
+                .map(|p| c_piece_ty(p.scalar).0)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The integer type that copies a field of `size` bytes.
+fn int_of_size(size: u64) -> Option<&'static str> {
+    Some(match size {
+        1 => "i8",
+        2 => "i16",
+        4 => "i32",
+        8 => "i64",
+        _ => return None,
+    })
+}
+
 /// ` signext` after a parameter type, or nothing.
 fn c_ext_suffix(ext: &str) -> String {
     if ext.is_empty() {
@@ -1002,6 +1062,7 @@ pub(crate) fn emit_llvm_module(
 ) -> (String, usize, usize) {
     let mut emitter = LlvmIrEmitter::new(module);
     emitter.executable = executable;
+    emitter.c_abi = avocet_ffi::avocet_abi::Target::from_triple(target_triple);
     let body = emitter.emit_module(module);
     let mut full = String::new();
     let _ = writeln!(full, "; ModuleID = '{}'", module.name);
@@ -1051,6 +1112,8 @@ struct LlvmIrEmitter {
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
     executable: bool,
+    /// The C calling convention of the target triple, for by-value C structs (Week 96).
+    c_abi: Option<avocet_ffi::avocet_abi::Target>,
     fn_sigs: HashMap<String, (Vec<String>, String)>,
     tmp_seq: usize,
     assume_count: usize,
@@ -1084,6 +1147,7 @@ impl LlvmIrEmitter {
             dtors: HashMap::new(),
             entry_allocas: String::new(),
             executable: false,
+            c_abi: None,
             fn_sigs,
             tmp_seq: 0,
             assume_count: 0,
@@ -2409,6 +2473,10 @@ impl LlvmIrEmitter {
                             let widen = llvm_size_for_ty(to) > llvm_size_for_ty(from);
                             let op = if from_ir == to_ir {
                                 "bitcast"
+                            } else if (from_ir.as_ref(), to_ir.as_ref()) == ("double", "float") {
+                                "fptrunc"
+                            } else if (from_ir.as_ref(), to_ir.as_ref()) == ("float", "double") {
+                                "fpext"
                             } else if !widen {
                                 "trunc"
                             } else if bool_attr(attrs, "signed") {
@@ -2997,6 +3065,27 @@ impl LlvmIrEmitter {
         };
         let contexts: Vec<usize> = sig.params.iter().filter_map(|p| context(&p.ty)).collect();
         let visible = (0..sig.params.len()).filter(|k| !contexts.contains(k));
+        // By-value structs (Week 96): the shared `avocet-abi` plan for the target, and the
+        // Avocet boxes of the records.
+        let c_structs = match (string_attr(attrs, "module"), string_attr(attrs, "structs")) {
+            (Some(module), Some(structs)) => {
+                let Some((structs, boxes)) =
+                    serde_json::from_str::<Vec<avocet_ffi::CStruct>>(structs)
+                        .ok()
+                        .zip(string_attr(attrs, "records").and_then(|r| {
+                            serde_json::from_str::<BTreeMap<String, crate::lower::CRecordBox>>(r)
+                                .ok()
+                        }))
+                else {
+                    return;
+                };
+                let Ok(call) = avocet_ffi::plan_c_call(self.c_abi, module, &sig, &structs) else {
+                    return;
+                };
+                Some((call, boxes))
+            }
+            _ => None,
+        };
         let mut args: Vec<String> = vec!["ptr null".into(); sig.params.len()];
         let mut pinned = Vec::new();
         let mut values = operands.iter();
@@ -3040,6 +3129,23 @@ impl LlvmIrEmitter {
                     args[k] = format!("ptr {buffer}");
                     pinned.push(v);
                 }
+                ("ptr", _) => args[k] = format!("ptr {v}"),
+                ("struct", _) => {
+                    let Some((call, boxes)) = &c_structs else {
+                        return;
+                    };
+                    let (Some(record), class) = (&call.params[k], &call.plan.params[k]) else {
+                        return;
+                    };
+                    let buffer = self.c_struct_buffer(record);
+                    if self
+                        .emit_store_c_struct(out, record, boxes, &v, &buffer)
+                        .is_none()
+                    {
+                        return;
+                    }
+                    args[k] = self.emit_c_struct_arg(out, class, record, &buffer);
+                }
                 ("scalar", _) => {
                     let Some((target, ext)) = c_llvm_ty(ct) else {
                         return;
@@ -3051,15 +3157,49 @@ impl LlvmIrEmitter {
                 _ => return,
             }
         }
-        let params: Vec<String> = sig
+        let mut params: Vec<String> = sig
             .params
             .iter()
-            .map(|p| match c_llvm_ty(&p.ty) {
-                Some((ty, ext)) => format!("{ty}{}", c_ext_suffix(ext)),
-                None => "ptr".into(),
+            .enumerate()
+            .map(|(k, p)| match (c_llvm_ty(&p.ty), &c_structs) {
+                (Some((ty, ext)), _) => format!("{ty}{}", c_ext_suffix(ext)),
+                (None, Some((call, _))) => match (&call.params[k], &call.plan.params[k]) {
+                    (Some(record), class) => c_struct_param_types(class, record),
+                    (None, _) => "ptr".into(),
+                },
+                (None, None) => "ptr".into(),
             })
             .collect();
-        let (ret_ty, ret_ext) = c_llvm_ty(&sig.ret).unwrap_or(("void", ""));
+        // A struct result comes back in registers (`ret_pieces`) or through a hidden pointer
+        // to a caller buffer (`sret`).
+        use avocet_ffi::avocet_abi::RetClass;
+        let mut ret_struct = None;
+        let mut ret_pieces = Vec::new();
+        let mut ret_owned = String::new();
+        if let Some((call, _)) = &c_structs
+            && let Some(record) = &call.ret
+        {
+            let buffer = self.c_struct_buffer(record);
+            match &call.plan.ret {
+                RetClass::Expand(pieces) => {
+                    ret_pieces = pieces.clone();
+                    ret_owned = c_pieces_ret_type(pieces);
+                }
+                RetClass::Indirect => {
+                    let size = record.buffer_size();
+                    params.insert(0, format!("ptr sret([{size} x i8]) align 8"));
+                    args.insert(0, format!("ptr sret([{size} x i8]) align 8 {buffer}"));
+                    ret_owned = "void".into();
+                }
+                _ => return,
+            }
+            ret_struct = Some((record.clone(), buffer));
+        }
+        let (ret_ty, ret_ext) = if ret_struct.is_some() {
+            (ret_owned.as_str(), "")
+        } else {
+            c_llvm_ty(&sig.ret).unwrap_or(("void", ""))
+        };
         let ret_attr = if ret_ext.is_empty() {
             String::new()
         } else {
@@ -3084,6 +3224,35 @@ impl LlvmIrEmitter {
         for list in pinned.iter().rev() {
             let _ = writeln!(out, "  call zeroext i1 @avocet_pin_exit(ptr {list})");
         }
+        if let (Some((record, buffer)), Some((_, boxes))) = (&ret_struct, &c_structs) {
+            for (i, piece) in ret_pieces.iter().enumerate() {
+                let (ty, _) = c_piece_ty(piece.scalar);
+                let part = if ret_pieces.len() == 1 {
+                    raw.clone()
+                } else {
+                    let part = self.fresh("c_ret_part");
+                    let _ = writeln!(out, "  {part} = extractvalue {ret_ty} {raw}, {i}");
+                    part
+                };
+                let at = self.fresh("c_ret_at");
+                let _ = writeln!(
+                    out,
+                    "  {at} = getelementptr i8, ptr {buffer}, i64 {}\n  store {ty} {part}, ptr {at}, align 1",
+                    piece.offset
+                );
+            }
+            let Some(value) = self.emit_load_c_struct(out, record, boxes, buffer) else {
+                return;
+            };
+            if let Some((res, _)) = result {
+                let _ = writeln!(
+                    out,
+                    "  {} = select i1 true, ptr {value}, ptr {value}",
+                    format_llvm_val(res)
+                );
+            }
+            return;
+        }
         if let Some((res, rty)) = result {
             let res = format_llvm_val(res);
             let to = mlir_ty_to_llvm_ir(rty);
@@ -3101,6 +3270,135 @@ impl LlvmIrEmitter {
                 out,
                 "  {res} = select i1 true, {to} {converted}, {to} {converted}"
             );
+        }
+    }
+
+    /// A buffer for the C copy of `record` in the entry block, 16-byte aligned.
+    fn c_struct_buffer(&mut self, record: &avocet_ffi::CRecord) -> String {
+        let buffer = self.fresh("c_struct");
+        let _ = writeln!(
+            self.entry_allocas,
+            "  {buffer} = alloca [{} x i8], align 16",
+            record.buffer_size()
+        );
+        buffer
+    }
+
+    /// Copies the fields of the Avocet box `value` into `buffer` in the C layout of `record`.
+    fn emit_store_c_struct(
+        &mut self,
+        out: &mut String,
+        record: &avocet_ffi::CRecord,
+        boxes: &BTreeMap<String, crate::lower::CRecordBox>,
+        value: &str,
+        buffer: &str,
+    ) -> Option<()> {
+        let layout = boxes.get(&record.name)?;
+        for ((c_offset, part), (offset, size)) in record.fields.iter().zip(&layout.fields) {
+            let from = self.fresh("c_field_src");
+            let to = self.fresh("c_field_dst");
+            let _ = writeln!(
+                out,
+                "  {from} = getelementptr i8, ptr {value}, i64 {offset}\n  {to} = getelementptr i8, ptr {buffer}, i64 {c_offset}"
+            );
+            match part {
+                avocet_ffi::CPart::Scalar(_) => {
+                    let ty = int_of_size(*size)?;
+                    let v = self.fresh("c_field");
+                    let _ = writeln!(
+                        out,
+                        "  {v} = load {ty}, ptr {from}, align 1\n  store {ty} {v}, ptr {to}, align 1"
+                    );
+                }
+                avocet_ffi::CPart::Nested(inner) => {
+                    let child = self.fresh("c_child");
+                    let _ = writeln!(out, "  {child} = load ptr, ptr {from}, align 8");
+                    self.emit_store_c_struct(out, inner, boxes, &child, &to)?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// A new Avocet box holding the C struct `record` read from `buffer`.
+    fn emit_load_c_struct(
+        &mut self,
+        out: &mut String,
+        record: &avocet_ffi::CRecord,
+        boxes: &BTreeMap<String, crate::lower::CRecordBox>,
+        buffer: &str,
+    ) -> Option<String> {
+        let layout = boxes.get(&record.name)?;
+        self.decls
+            .insert("declare ptr @avocet_alloc(i64, i64)".to_string());
+        let value = self.fresh("c_record");
+        let _ = writeln!(
+            out,
+            "  {value} = call ptr @avocet_alloc(i64 {}, i64 8)",
+            layout.size.max(1)
+        );
+        for ((c_offset, part), (offset, size)) in record.fields.iter().zip(&layout.fields) {
+            let from = self.fresh("c_field_src");
+            let to = self.fresh("c_field_dst");
+            let _ = writeln!(
+                out,
+                "  {from} = getelementptr i8, ptr {buffer}, i64 {c_offset}\n  {to} = getelementptr i8, ptr {value}, i64 {offset}"
+            );
+            match part {
+                avocet_ffi::CPart::Scalar(_) => {
+                    let ty = int_of_size(*size)?;
+                    let v = self.fresh("c_field");
+                    let _ = writeln!(
+                        out,
+                        "  {v} = load {ty}, ptr {from}, align 1\n  store {ty} {v}, ptr {to}, align 1"
+                    );
+                }
+                avocet_ffi::CPart::Nested(inner) => {
+                    let child = self.emit_load_c_struct(out, inner, boxes, &from)?;
+                    let _ = writeln!(out, "  store ptr {child}, ptr {to}, align 8");
+                }
+            }
+        }
+        Some(value)
+    }
+
+    /// The arguments that pass the C copy `buffer` of `record` as the plan `class` says.
+    fn emit_c_struct_arg(
+        &mut self,
+        out: &mut String,
+        class: &avocet_ffi::avocet_abi::ArgClass,
+        record: &avocet_ffi::CRecord,
+        buffer: &str,
+    ) -> String {
+        use avocet_ffi::avocet_abi::ArgClass;
+        match class {
+            ArgClass::Expand {
+                pad,
+                pad_scalar,
+                pieces,
+            } => {
+                let (pad_ty, _) = c_piece_ty(*pad_scalar);
+                let zero = if pad_scalar.is_float() { "0.0" } else { "0" };
+                let mut parts = vec![format!("{pad_ty} {zero}"); *pad];
+                for piece in pieces {
+                    let (ty, align) = c_piece_ty(piece.scalar);
+                    let at = self.fresh("c_piece_at");
+                    let v = self.fresh("c_piece");
+                    let _ = writeln!(
+                        out,
+                        "  {at} = getelementptr i8, ptr {buffer}, i64 {}\n  {v} = load {ty}, ptr {at}, align {align}",
+                        piece.offset
+                    );
+                    parts.push(format!("{ty} {v}"));
+                }
+                parts.join(", ")
+            }
+            ArgClass::Indirect => format!("ptr {buffer}"),
+            ArgClass::Memory => format!(
+                "ptr byval([{} x i8]) align 8 {buffer}",
+                record.buffer_size()
+            ),
+            ArgClass::Direct(..) => format!("ptr {buffer}"),
         }
     }
 
@@ -4430,4 +4728,121 @@ fn parse_release(layout: &str) -> Option<Release> {
     };
     let rel = parser.rel()?;
     (parser.i == layout.len()).then_some(rel)
+}
+
+#[cfg(test)]
+mod c_abi_tests {
+    use super::{c_pieces_ret_type, c_struct_param_types};
+    use avocet_ffi::avocet_abi::{RetClass, Target};
+    use avocet_ffi::{CField, CFnSig, CParam, CStruct, CType};
+
+    fn st(name: &str, fields: &[CType], size: u64, align: u64) -> CStruct {
+        let mut offset: u64 = 0;
+        CStruct {
+            name: name.into(),
+            fields: fields
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| {
+                    let width = match ty {
+                        CType::Double | CType::Int { bits: 64, .. } => 8,
+                        _ => 4,
+                    };
+                    offset = offset.div_ceil(width) * width;
+                    let field = CField {
+                        name: format!("f{i}"),
+                        ty: ty.clone(),
+                        offset,
+                    };
+                    offset += width;
+                    field
+                })
+                .collect(),
+            size,
+            align,
+        }
+    }
+
+    /// The LLVM declaration of a C call lowers the shared `avocet-abi` plan, the same plan
+    /// Cranelift lowers (`jit_c_abi::tests::lowers_the_shared_classification`).
+    #[test]
+    fn struct_parameters_lower_the_shared_classification() {
+        let i32_ty = CType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let structs = vec![
+            st("I2", &[i32_ty.clone(), i32_ty.clone()], 8, 4),
+            st("Mix", &[CType::Double, i32_ty], 16, 8),
+            st("F3", &[CType::Float, CType::Float, CType::Float], 12, 4),
+            st(
+                "Big",
+                &[CType::Double, CType::Double, CType::Double, CType::Double],
+                32,
+                8,
+            ),
+        ];
+        let named = |n: &str| CParam {
+            name: None,
+            ty: CType::Named(n.into()),
+        };
+        let sig = CFnSig {
+            name: "f".into(),
+            params: ["I2", "Mix", "F3", "Big"].map(named).to_vec(),
+            ret: CType::Named("F3".into()),
+            variadic: false,
+        };
+        let lowered = |target| {
+            let call = avocet_ffi::plan_c_call(Some(target), "c:t.h", &sig, &structs).unwrap();
+            let params: Vec<String> = call
+                .plan
+                .params
+                .iter()
+                .zip(&call.params)
+                .map(|(class, record)| c_struct_param_types(class, record.as_ref().unwrap()))
+                .collect();
+            let ret = match &call.plan.ret {
+                RetClass::Expand(pieces) => c_pieces_ret_type(pieces),
+                RetClass::Indirect => "sret".into(),
+                other => panic!("{other:?}"),
+            };
+            (params, ret)
+        };
+        assert_eq!(
+            lowered(Target::Win64),
+            (
+                ["i64", "ptr", "ptr", "ptr"].map(String::from).to_vec(),
+                "sret".to_string()
+            )
+        );
+        assert_eq!(
+            lowered(Target::SysV64),
+            (
+                [
+                    "i64",
+                    "double, i64",
+                    "double, double",
+                    "ptr byval([32 x i8]) align 8"
+                ]
+                .map(String::from)
+                .to_vec(),
+                "{ double, double }".to_string()
+            )
+        );
+        assert_eq!(
+            lowered(Target::Aapcs64),
+            (
+                [
+                    "i64",
+                    "i64, i64",
+                    "float, float, float",
+                    // Four doubles are a homogeneous floating-point aggregate.
+                    "double, double, double, double"
+                ]
+                .map(String::from)
+                .to_vec(),
+                "{ float, float, float }".to_string()
+            )
+        );
+    }
 }
