@@ -50,6 +50,18 @@ mod jit_task;
 #[path = "jit_values.rs"]
 mod jit_values;
 
+/// Detects imports lowered directly by Cranelift instead of linked to a project module.
+pub(crate) fn is_native_builtin_import(module: &str, name: &str) -> bool {
+    let callee = format!("{module}.{name}");
+    jit_ownership::native_sys_call(&callee).is_some()
+        || jit_ownership::pool_ctor(&callee).is_some()
+        || jit_task::closure_call(&callee).is_some()
+        || matches!(
+            callee.as_str(),
+            "task.__await" | "task.__cancel" | "task.is_cancelled" | "task.sleep_ms"
+        )
+}
+
 /// The program Cranelift compiles: generic instances are monomorphized, and CFG bindings of
 /// every integer width are typed `i64`. Both translators compute integers of every width as
 /// signed 64-bit words, so the native path can treat them as `i64`. A reference to a

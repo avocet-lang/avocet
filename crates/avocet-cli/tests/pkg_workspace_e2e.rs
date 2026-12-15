@@ -26,6 +26,41 @@ fn write_file(path: &Path, content: &str) {
 }
 
 #[test]
+fn manifest_run_links_builtin_and_project_calls() {
+    let root = temp_workspace_dir("builtin_calls");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.avo\"\n",
+    );
+    write_file(
+        &root.join("helper.avo"),
+        "pub fn answer() -> i64 { return 42 }\n",
+    );
+    write_file(
+        &root.join("main.avo"),
+        r#"use helper
+
+fn main() {
+    std.io.eprintln(std.path.file_name("src/main.avo") ?? "missing name")
+    let pool = std.arena.Pool.new<i64>()
+    let answer = task.scope(|scope| helper.answer())
+    println(answer + pool.len)
+}
+"#,
+    );
+
+    let output = Command::new(avocet_bin())
+        .args(["run", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .expect("run package");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+    assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "main.avo");
+}
+
+#[test]
 fn pkg_init_add_lock_tree_and_determinism() {
     let root = temp_workspace_dir("init_add_lock");
     let lib_dir = root.join("geom");

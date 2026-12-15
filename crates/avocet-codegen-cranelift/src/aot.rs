@@ -1509,6 +1509,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
         MirExprKind::Call { callee, args } => {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
+                && !crate::jit::is_native_builtin_import(module, name)
                 && !matches!(
                     module.as_str(),
                     "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"
