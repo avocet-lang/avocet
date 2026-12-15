@@ -1,63 +1,165 @@
 //! Selects the optimized MLIR operations with executable host runtime lowering.
 
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 use avocet_hir::Ty;
 use avocet_mir::{MirProgram, ParamOwnership};
 
-use crate::dialect::{ArithIntBinOp, MlirModule, MlirOp, MlirType};
+use crate::dialect::{ArithIntBinOp, MlirAttr, MlirModule, MlirOp, MlirType, MlirValue};
 use crate::llvm_lower::{
     builtin_name, emit_llvm_module, host_llvm_triple, native_user_symbol, string_attr,
     verify_llvm_ir,
 };
-use crate::{ContractOptStats, MlirLowerOptions, lower_mir_to_mlir, verify_mlir_module};
+use crate::{ContractOptStats, MlirLowerOptions, verify_mlir_module};
+
+/// One function of a mixed Release build as Cranelift declares it (Week 93): its symbol, and
+/// its parameters (`mut` ones by address) and return in the Cranelift value ABI, where every
+/// value except `f32` and `f64` is an `i64` word.
+#[derive(Clone, Debug)]
+struct CraneliftAbi {
+    symbol: String,
+    params: Vec<(Ty, bool)>,
+    ret: Ty,
+}
+
+/// A host module prepared for a mixed LLVM/Cranelift Release build (Week 93). The functions
+/// with a body are emitted by LLVM; the others keep only their signature and are called in the
+/// Cranelift object, which also holds the entry point.
+pub struct NativeRelease {
+    pub module: MlirModule,
+    pub checks: ContractOptStats,
+    /// Cranelift symbols of the user functions the LLVM object defines.
+    pub llvm_symbols: Vec<String>,
+    /// User functions left to Cranelift, with the type or operation that keeps them there.
+    pub cranelift_fns: Vec<(String, String)>,
+    abi: HashMap<String, CraneliftAbi>,
+}
+
+impl NativeRelease {
+    /// The number of concrete user functions and methods.
+    pub fn total_fns(&self) -> usize {
+        self.llvm_symbols.len() + self.cranelift_fns.len()
+    }
+}
+
+fn supported_ty(ty: &Ty) -> bool {
+    // A box of words, strings and `[i64]` lists (Week 93), as `lower::boxed_drop_layout`.
+    let payload = |ty: &Ty| {
+        !matches!(ty, Ty::Optional(_) | Ty::Result { .. } | Ty::Tuple(_)) && supported_ty(ty)
+    };
+    match ty {
+        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Named { .. }) => {
+            return payload(inner);
+        }
+        Ty::Result { ok, err } => return payload(ok) && payload(err),
+        Ty::Tuple(elems) if !elems.is_empty() => return elems.iter().all(payload),
+        _ => {}
+    }
+    matches!(
+        ty,
+        Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::F32
+            | Ty::F64
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Unit
+    ) || matches!(ty, Ty::List(elem) if **elem == Ty::I64)
+        || matches!(ty, Ty::Named { args, .. } if args.is_empty())
+        || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
+}
+
+/// Why `function` cannot be emitted by LLVM because of a type, if it cannot.
+fn unsupported_types(function: &avocet_mir::MirFn) -> Option<String> {
+    let cfg = &function.cfg;
+    if function.sig.is_async {
+        return Some("async function".into());
+    }
+    if !supported_ty(&cfg.return_type) {
+        return Some(format!("return type '{}'", cfg.return_type));
+    }
+    if let Some(p) = cfg.params.iter().find(|p| !supported_ty(&p.ty)) {
+        let mode = if p.ownership == ParamOwnership::MutRef {
+            "mut "
+        } else {
+            ""
+        };
+        return Some(format!("parameter '{}: {mode}{}'", p.name, p.ty));
+    }
+    cfg.locals
+        .iter()
+        .map(|l| &l.ty)
+        .chain(cfg.temps.iter().map(|t| &t.ty))
+        .find(|ty| !supported_ty(ty))
+        .map(|ty| format!("value of type '{ty}'"))
+}
 
 /// Lowers a host module for executable LLVM emission, preserving the source CFG's loop exits
-/// and signed arithmetic. Analysis IR also offers structured loop and SIMD lowerings.
+/// and signed arithmetic. Each concrete function whose types and operations have an executable
+/// LLVM lowering keeps its body; the others are left to Cranelift (Week 93).
 pub fn prepare_native_release(
     program: &MirProgram,
     options: &MlirLowerOptions,
-) -> Result<(MlirModule, ContractOptStats), String> {
-    let supported_ty = |ty: &Ty| {
-        matches!(
-            ty,
-            Ty::I64 | Ty::U64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Unit
-        ) || matches!(ty, Ty::List(elem) if **elem == Ty::I64)
-            || matches!(ty, Ty::Named { args, .. } if args.is_empty())
-            || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
-    };
-    for function in program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|imp| &imp.methods))
-    {
-        let cfg = &function.cfg;
-        let unsupported_param = cfg.params.iter().find(|p| {
-            !supported_ty(&p.ty)
-                || (p.ownership == ParamOwnership::MutRef
-                    && !matches!(&p.ty, Ty::List(elem) if **elem == Ty::I64))
-        });
-        let unsupported_local = cfg.locals.iter().find(|l| !supported_ty(&l.ty));
-        let unsupported_temp = cfg.temps.iter().find(|t| !supported_ty(&t.ty));
-        if function.sig.is_async
-            || !function.sig.generic_params.is_empty()
-            || !supported_ty(&cfg.return_type)
-            || unsupported_param.is_some()
-            || unsupported_local.is_some()
-            || unsupported_temp.is_some()
-        {
-            return Err(format!(
-                "unsupported native LLVM types or parameters in '{}' (return={:?}, param={:?}, local={:?}, temp={:?})",
-                cfg.name,
-                cfg.return_type,
-                unsupported_param.map(|p| (&p.ty, p.ownership)),
-                unsupported_local.map(|l| &l.ty),
-                unsupported_temp.map(|t| &t.ty)
-            ));
+) -> Result<NativeRelease, String> {
+    let mut abi = HashMap::new();
+    let mut cranelift_fns = Vec::new();
+    let mut keep_body = HashSet::new();
+    let mut generic = HashSet::new();
+    let mut methods = HashSet::new();
+    for function in &program.functions {
+        if !function.sig.generic_params.is_empty() {
+            generic.insert(function.cfg.name.clone());
+            continue;
+        }
+        abi.insert(
+            function.cfg.name.clone(),
+            CraneliftAbi {
+                symbol: format!("avocet_fn_{}_{}", function.sig.id.0, function.sig.name),
+                params: function
+                    .sig
+                    .params
+                    .iter()
+                    .map(|p| (p.ty.clone(), p.is_mut))
+                    .collect(),
+                ret: function.sig.return_type.clone(),
+            },
+        );
+        match unsupported_types(function) {
+            Some(reason) => cranelift_fns.push((function.cfg.name.clone(), reason)),
+            None => {
+                keep_body.insert(function.cfg.name.clone());
+            }
         }
     }
-    let mut module = lower_mir_to_mlir(program, options);
+    for method in program.impls.iter().flat_map(|imp| &imp.methods) {
+        if method.sig.generic_params.is_empty() {
+            methods.insert(method.cfg.name.clone());
+            cranelift_fns.push((method.cfg.name.clone(), "method".into()));
+        } else {
+            generic.insert(method.cfg.name.clone());
+        }
+    }
+
+    let mut module = crate::lower::lower_mir_for_native_release(program, options);
     verify_mlir_module(&module)?;
+    module.functions.retain(|f| !generic.contains(&f.name));
+    for func in &mut module.functions {
+        // User functions and methods LLVM does not emit keep their signature for calls.
+        if (abi.contains_key(&func.name) || methods.contains(&func.name))
+            && !keep_body.contains(&func.name)
+        {
+            func.blocks.clear();
+        }
+    }
     let mut checks = ContractOptStats::default();
     for func in &mut module.functions {
         if func.blocks.is_empty() {
@@ -83,33 +185,107 @@ pub fn prepare_native_release(
     // attributes/folding as the analysis emitter so inlining hints reach the actual object.
     crate::hot_opt::run_hot_loop_opt_pass(&mut module);
     verify_mlir_module(&module)?;
-    for func in &module.functions {
-        if func.blocks.is_empty() {
-            return Err(format!("native LLVM has no body for '{}'", func.name));
+
+    // A body stays in LLVM while its operations lower and each callee is emitted by LLVM or
+    // reachable through a Cranelift symbol of the shared word ABI. Dropping one body can strand
+    // its callers, so repeat until nothing changes.
+    loop {
+        let mut rejected = Vec::new();
+        for func in module.functions.iter().filter(|f| !f.blocks.is_empty()) {
+            let reason = func
+                .blocks
+                .iter()
+                .try_for_each(|block| {
+                    check_ops(&block.ops, &module).map_err(|op| format!("operation '{op}'"))
+                })
+                .and_then(|()| {
+                    let mut callees = Vec::new();
+                    for block in &func.blocks {
+                        collect_callees(&block.ops, &mut callees);
+                    }
+                    callees.into_iter().try_for_each(|callee| {
+                        let target = module.functions.iter().find(|f| f.name == callee);
+                        // An LLVM caller holds a `mut` heap argument as the object pointer, so
+                        // it could not observe a Cranelift callee that replaces the object.
+                        let replaces_heap = target.is_some_and(|f| {
+                            f.params
+                                .iter()
+                                .zip(abi.get(&callee).map(|a| &a.params[..]).unwrap_or(&[]))
+                                .any(|(p, (_, is_mut))| {
+                                    *is_mut
+                                        && p.ty != MlirType::AvocetPtr
+                                        && native_ty(&p.ty) == "ptr"
+                                })
+                        });
+                        let callable = target.is_some_and(|f| !f.blocks.is_empty())
+                            || (abi.get(&callee).is_some_and(word_abi) && !replaces_heap);
+                        if callable {
+                            Ok(())
+                        } else {
+                            Err(format!("call to '{callee}', which Cranelift compiles"))
+                        }
+                    })
+                });
+            if let Err(reason) = reason {
+                rejected.push((func.name.clone(), reason));
+            }
         }
-        for block in &func.blocks {
-            check_ops(&block.ops, &module).map_err(|op| {
-                format!(
-                    "operation '{op}' in '{}' has no executable LLVM lowering",
-                    func.name
-                )
-            })?;
+        if rejected.is_empty() {
+            break;
+        }
+        for (name, reason) in rejected {
+            if let Some(func) = module.functions.iter_mut().find(|f| f.name == name) {
+                func.blocks.clear();
+            }
+            if abi.contains_key(&name) {
+                cranelift_fns.push((name, reason));
+            }
         }
     }
-    Ok((module, checks))
+    let llvm_symbols = module
+        .functions
+        .iter()
+        .filter(|f| !f.blocks.is_empty())
+        .filter_map(|f| abi.get(&f.name).map(|a| a.symbol.clone()))
+        .collect();
+    Ok(NativeRelease {
+        module,
+        checks,
+        llvm_symbols,
+        cranelift_fns,
+        abi,
+    })
+}
+
+/// Whether every value of `abi` is a word, `f32` or `f64` (no 128-bit arena IDs).
+fn word_abi(abi: &CraneliftAbi) -> bool {
+    let word = |ty: &Ty| crate::ty_to_mlir(ty) != MlirType::I128;
+    abi.params.iter().all(|(ty, _)| word(ty)) && word(&abi.ret)
+}
+
+fn collect_callees(ops: &[MlirOp], out: &mut Vec<String>) {
+    for op in ops {
+        match op {
+            MlirOp::FuncCall { callee, .. } => out.push(callee.clone()),
+            MlirOp::ScfIf {
+                then_ops, else_ops, ..
+            } => {
+                collect_callees(then_ops, out);
+                collect_callees(else_ops, out);
+            }
+            MlirOp::ScfFor { body_ops, .. } | MlirOp::AffineFor { body_ops, .. } => {
+                collect_callees(body_ops, out);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
-    let mut positive_constants = HashSet::new();
     for op in ops {
         let supported = match op {
-            MlirOp::ConstInt { result, value, ty } => {
-                if *ty == MlirType::I64 && *value > 0 {
-                    positive_constants.insert(result);
-                }
-                true
-            }
-            MlirOp::ConstBool { .. }
+            MlirOp::ConstInt { .. }
+            | MlirOp::ConstBool { .. }
             | MlirOp::ConstFloat { .. }
             | MlirOp::ArithFloatBin { .. }
             | MlirOp::ConstIndex { .. }
@@ -119,11 +295,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
             | MlirOp::AvocetAssume { .. }
             | MlirOp::AvocetAssert { .. }
             | MlirOp::AvocetDup { .. } => true,
-            MlirOp::CmpF { pred, .. } => *pred != crate::dialect::CmpFPred::One,
-            MlirOp::ArithIntBin { op, rhs, ty, .. } => match op {
-                ArithIntBinOp::DivSI | ArithIntBinOp::RemSI => {
-                    *ty == MlirType::I64 && positive_constants.contains(rhs)
-                }
+            MlirOp::CmpF { .. } => true,
+            // Integer `/` and `%` get Cranelift's zero-divisor check (Week 93).
+            MlirOp::ArithIntBin { op, ty, .. } => match op {
+                ArithIntBinOp::DivSI | ArithIntBinOp::RemSI => *ty == MlirType::I64,
                 _ => true,
             },
             MlirOp::AvocetDrop {
@@ -153,7 +328,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
             MlirOp::FuncCall { callee, args, .. } => module.functions.iter().any(|f| {
                 f.name == *callee
                     && args.iter().zip(&f.params).all(|((_, arg), param)| {
-                        (param.ty != MlirType::F32 && *arg != MlirType::F32) || *arg == param.ty
+                        let exact =
+                            |ty: &MlirType| matches!(ty, MlirType::F32 | MlirType::AvocetPtr);
+                        (!exact(&param.ty) && !exact(arg)) || *arg == param.ty
                     })
             }),
             MlirOp::ScfIf {
@@ -198,6 +375,71 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     )
                 }
                 "avocet.len" => matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]),
+                "avocet.str_interp" => str_interp_supported(operands, attrs),
+                "avocet.call_builtin"
+                    if matches!(builtin_name(attrs), Some("Some" | "Ok" | "Err")) =>
+                {
+                    matches!(operands.as_slice(), [(_, ty)] if box_payload(ty))
+                }
+                "avocet.try_is_ok" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && attrs.iter().any(|(key, _)| key == "optional")
+                }
+                "avocet.unwrap_try" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && string_attr(attrs, "box_layout").is_some()
+                        && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                }
+                "avocet.variant_tag" | "avocet.variant_field" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                }
+                "avocet.drop_value" => string_attr(attrs, "layout").is_some(),
+                "avocet.propagate_try" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && attrs.iter().any(|(key, _)| key == "optional")
+                        && result
+                            .as_ref()
+                            .is_some_and(|(_, ty)| *ty == MlirType::AvocetObj)
+                }
+                "avocet.tuple" => operands.iter().all(|(_, ty)| box_payload(ty)),
+                "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
+                "avocet.stack_list" => {
+                    result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
+                        && operands.iter().all(|(_, ty)| *ty == MlirType::I64)
+                        && attrs.iter().any(|(key, value)| {
+                            key == "stride" && matches!(value, MlirAttr::Int(8))
+                        })
+                }
+                "avocet.cmp_eq" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
+                ),
+                "avocet.str_method" => string_attr(attrs, "method")
+                    .and_then(crate::llvm_lower::str_method_sig)
+                    .is_some_and(|(_, params, _)| {
+                        let arg_ty = |ty: &str| {
+                            if ty == "ptr" {
+                                MlirType::AvocetStr
+                            } else {
+                                MlirType::I64
+                            }
+                        };
+                        operands.len() == params.len() + 1
+                            && operands[0].1 == MlirType::AvocetStr
+                            && operands[1..]
+                                .iter()
+                                .zip(params.iter())
+                                .all(|((_, ty), param)| *ty == arg_ty(param))
+                    }),
+                "avocet.call_builtin"
+                    if crate::llvm_lower::numeric_cast_target(attrs).is_some() =>
+                {
+                    let scalar =
+                        |ty: &MlirType| matches!(ty, MlirType::I64 | MlirType::F64 | MlirType::F32);
+                    matches!(operands.as_slice(), [(_, from)] if scalar(from))
+                        && result.as_ref().is_some_and(|(_, ty)| scalar(ty))
+                }
                 "avocet.alloc_list" => {
                     result.as_ref().is_some_and(|(_, ty)| is_word_list(ty))
                         && operands.iter().all(|(_, ty)| *ty == MlirType::I64)
@@ -216,6 +458,17 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
             _ => false,
         };
         if !supported {
+            if let MlirOp::AvocetGeneric {
+                op_name,
+                operands,
+                attrs,
+                ..
+            } = op
+            {
+                let name = builtin_name(attrs).unwrap_or(op_name);
+                let tys: Vec<String> = operands.iter().map(|(_, ty)| format!("{ty}")).collect();
+                return Err(format!("{name}({})", tys.join(", ")));
+            }
             let debug = format!("{op:?}");
             return Err(debug.split_whitespace().next().unwrap_or("unknown").into());
         }
@@ -223,46 +476,295 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether every part of a `str_interp` is a part Cranelift's native path formats: a string,
+/// a signed or narrow integer, a float or a bool, with no format specifier.
+fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, MlirAttr)]) -> bool {
+    let part_tys = attrs.iter().find_map(|(key, value)| match value {
+        MlirAttr::StrArray(tys) if key == "part_tys" => Some(tys),
+        _ => None,
+    });
+    let has_spec = attrs.iter().any(|(key, _)| key == "has_format_spec");
+    let Some(part_tys) = part_tys.filter(|tys| tys.len() == operands.len() && !has_spec) else {
+        return false;
+    };
+    operands.iter().zip(part_tys).all(|((_, ty), avo)| {
+        let known = matches!(
+            avo.as_str(),
+            "const"
+                | "str"
+                | "bool"
+                | "f32"
+                | "f64"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "u8"
+                | "u16"
+                | "u32"
+        );
+        known
+            && matches!(
+                ty,
+                MlirType::AvocetStr | MlirType::I64 | MlirType::I1 | MlirType::F32 | MlirType::F64
+            )
+    })
+}
+
+/// A value a `[tag, payload]` box slot holds in a native Release build.
+fn box_payload(ty: &MlirType) -> bool {
+    matches!(
+        ty,
+        MlirType::I64 | MlirType::I1 | MlirType::F64 | MlirType::F32 | MlirType::AvocetStr
+    ) || is_word_list(ty)
+}
+
 fn is_word_list(ty: &MlirType) -> bool {
     matches!(ty, MlirType::MemRefDyn(elem) | MlirType::TensorDyn(elem) if **elem == MlirType::I64)
 }
 
-/// Emits host LLVM IR from a module produced by [`prepare_native_release`].
-pub fn native_release_ir(
-    module: &MlirModule,
-    require_main: bool,
-    emit_c_main: bool,
-) -> Result<String, String> {
+/// Emits host LLVM IR from a module produced by [`prepare_native_release`]. Each function with a
+/// body is also exported under its Cranelift symbol with the Cranelift value ABI, and each
+/// Cranelift function it calls gets an internal shim with the LLVM signature.
+pub fn native_release_ir(release: &NativeRelease) -> Result<String, String> {
+    let module = &release.module;
     let mut ir = emit_llvm_module(module, host_llvm_triple(), None, true).0;
-    if let Some(main) = module.functions.iter().find(|f| f.name == "main") {
-        if !main.params.is_empty() {
-            return Err("'fn main()' must not take parameters in AOT build".into());
+    let mut called = Vec::new();
+    for func in module.functions.iter().filter(|f| !f.blocks.is_empty()) {
+        for block in &func.blocks {
+            collect_callees(&block.ops, &mut called);
         }
-        let symbol = native_user_symbol(&main.name);
-        ir.push_str("\ndefine i64 @avocet_user_main() {\nentry:\n");
-        match &main.return_ty {
-            None => {
-                let _ = writeln!(ir, "  call void {symbol}()");
-                ir.push_str("  ret i64 0\n}\n");
-            }
-            Some(ty) => {
-                let ty = crate::mlir_ty_to_llvm_ir(ty);
-                let _ = writeln!(ir, "  %value = call {ty} {symbol}()");
-                if ty == "i64" {
-                    ir.push_str("  ret i64 %value\n}\n");
-                } else {
-                    ir.push_str("  ret i64 0\n}\n");
-                }
-            }
+    }
+    for func in &module.functions {
+        let Some(abi) = release.abi.get(&func.name) else {
+            continue;
+        };
+        if !func.blocks.is_empty() {
+            emit_export_adapter(&mut ir, func, abi);
+        } else if called.contains(&func.name) {
+            emit_import_shim(&mut ir, func, abi);
         }
-        if emit_c_main {
-            ir.push_str(
-                "\ndefine i32 @main() {\nentry:\n  %code = call i64 @avocet_user_main()\n  %exit = trunc i64 %code to i32\n  ret i32 %exit\n}\n",
-            );
-        }
-    } else if require_main {
-        return Err("cannot build executable: no 'fn main()' entry point found (use --emit-obj for library objects)".into());
     }
     verify_llvm_ir(&ir)?;
     Ok(ir)
+}
+
+/// The LLVM type Cranelift uses for a value of type `ty`.
+fn clif_ty(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::F32 => "float",
+        Ty::F64 => "double",
+        _ => "i64",
+    }
+}
+
+/// The LLVM type of an MLIR parameter or return value as the LLVM emitter declares it.
+fn native_ty(ty: &MlirType) -> String {
+    crate::mlir_ty_to_llvm_ir(ty).into_owned()
+}
+
+/// Converts `value`, a Cranelift word of Avocet type `ty`, to the LLVM type `native`.
+fn word_to_native(ir: &mut String, tmp: &str, value: &str, native: &str) -> String {
+    match native {
+        "i64" | "float" | "double" => value.to_string(),
+        "ptr" => {
+            let _ = writeln!(ir, "  {tmp} = inttoptr i64 {value} to ptr");
+            tmp.to_string()
+        }
+        "i1" => {
+            let _ = writeln!(ir, "  {tmp} = icmp ne i64 {value}, 0");
+            tmp.to_string()
+        }
+        narrow => {
+            let _ = writeln!(ir, "  {tmp} = trunc i64 {value} to {narrow}");
+            tmp.to_string()
+        }
+    }
+}
+
+/// Converts `value` of LLVM type `native` and Avocet type `ty` to a Cranelift word.
+fn native_to_word(ir: &mut String, tmp: &str, value: &str, native: &str, ty: &Ty) -> String {
+    match native {
+        "i64" | "float" | "double" => value.to_string(),
+        "ptr" => {
+            let _ = writeln!(ir, "  {tmp} = ptrtoint ptr {value} to i64");
+            tmp.to_string()
+        }
+        narrow => {
+            let ext = if matches!(ty, Ty::I8 | Ty::I16 | Ty::I32) {
+                "sext"
+            } else {
+                "zext"
+            };
+            let _ = writeln!(ir, "  {tmp} = {ext} {narrow} {value} to i64");
+            tmp.to_string()
+        }
+    }
+}
+
+/// Whether a `mut` argument of LLVM type `native` shares its memory with a Cranelift slot.
+/// A `mut` heap value (`ptr`) is passed to an LLVM body as the object pointer itself, while
+/// Cranelift passes the address of the slot holding it.
+fn same_slot(native: &str) -> bool {
+    matches!(native, "i64" | "float" | "double")
+}
+
+/// `define <clif ret> @<symbol>(<clif params>)` calling the LLVM body of `func`.
+fn emit_export_adapter(ir: &mut String, func: &crate::MlirFunc, abi: &CraneliftAbi) {
+    let params: Vec<String> = abi
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, is_mut))| format!("{} %w{i}", if *is_mut { "ptr" } else { clif_ty(ty) }))
+        .collect();
+    let _ = writeln!(
+        ir,
+        "\ndefine {} @{}({}) {{\nentry:",
+        clif_ty(&abi.ret),
+        abi.symbol,
+        params.join(", ")
+    );
+    let mut args = Vec::new();
+    let mut copy_back = Vec::new();
+    for (i, ((ty, is_mut), param)) in abi.params.iter().zip(&func.params).enumerate() {
+        let native = native_ty(&param.ty);
+        if *is_mut {
+            if same_slot(&native) || param.ty == MlirType::AvocetPtr {
+                // The LLVM body takes the address of the caller's slot, as Cranelift does.
+                args.push(format!("ptr %w{i}"));
+            } else if native == "ptr" {
+                let _ = writeln!(ir, "  %in{i} = load ptr, ptr %w{i}");
+                args.push(format!("ptr %in{i}"));
+            } else {
+                let _ = writeln!(ir, "  %slot{i} = alloca {native}");
+                let _ = writeln!(ir, "  %in{i} = load i64, ptr %w{i}");
+                let v = word_to_native(ir, &format!("%inv{i}"), &format!("%in{i}"), &native);
+                let _ = writeln!(ir, "  store {native} {v}, ptr %slot{i}");
+                args.push(format!("ptr %slot{i}"));
+                copy_back.push((i, native, ty));
+            }
+        } else {
+            let v = word_to_native(ir, &format!("%a{i}"), &format!("%w{i}"), &native);
+            args.push(format!("{native} {v}"));
+        }
+    }
+    let symbol = native_user_symbol(&func.name);
+    let result = match &func.return_ty {
+        Some(ret) => {
+            let native = native_ty(ret);
+            let _ = writeln!(ir, "  %r = call {native} {symbol}({})", args.join(", "));
+            Some(native)
+        }
+        None => {
+            let _ = writeln!(ir, "  call void {symbol}({})", args.join(", "));
+            None
+        }
+    };
+    for (i, native, ty) in copy_back {
+        let _ = writeln!(ir, "  %out{i} = load {native}, ptr %slot{i}");
+        let w = native_to_word(ir, &format!("%outw{i}"), &format!("%out{i}"), &native, ty);
+        let _ = writeln!(ir, "  store i64 {w}, ptr %w{i}");
+    }
+    match result {
+        Some(native) => {
+            let w = native_to_word(ir, "%rw", "%r", &native, &abi.ret);
+            let _ = writeln!(ir, "  ret {} {w}\n}}", clif_ty(&abi.ret));
+        }
+        None => {
+            let _ = writeln!(ir, "  ret {} {}\n}}", clif_ty(&abi.ret), zero(&abi.ret));
+        }
+    }
+}
+
+/// An internal function with the LLVM signature of `func` calling its Cranelift symbol.
+fn emit_import_shim(ir: &mut String, func: &crate::MlirFunc, abi: &CraneliftAbi) {
+    let clif_params: Vec<&str> = abi
+        .params
+        .iter()
+        .map(|(ty, is_mut)| if *is_mut { "ptr" } else { clif_ty(ty) })
+        .collect();
+    let _ = writeln!(
+        ir,
+        "\ndeclare {} @{}({})",
+        clif_ty(&abi.ret),
+        abi.symbol,
+        clif_params.join(", ")
+    );
+    let natives: Vec<String> = func
+        .params
+        .iter()
+        .zip(&abi.params)
+        .map(|(p, (_, is_mut))| {
+            if *is_mut {
+                "ptr".to_string()
+            } else {
+                native_ty(&p.ty)
+            }
+        })
+        .collect();
+    let ret_native = func.return_ty.as_ref().map(native_ty);
+    let params: Vec<String> = natives
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("{t} %n{i}"))
+        .collect();
+    let _ = writeln!(
+        ir,
+        "define internal {} {}({}) {{\nentry:",
+        ret_native.as_deref().unwrap_or("void"),
+        native_user_symbol(&func.name),
+        params.join(", ")
+    );
+    let mut args = Vec::new();
+    let mut copy_back = Vec::new();
+    for (i, ((ty, is_mut), param)) in abi.params.iter().zip(&func.params).enumerate() {
+        let native = if param.ty == MlirType::AvocetPtr {
+            // An LLVM caller passes the address of its slot; only a `bool` slot, which LLVM
+            // writes as one byte, is copied through a word.
+            native_ty(&crate::ty_to_mlir(ty))
+        } else {
+            native_ty(&param.ty)
+        };
+        if *is_mut {
+            if same_slot(&native) || (param.ty == MlirType::AvocetPtr && native != "i1") {
+                args.push(format!("ptr %n{i}"));
+            } else {
+                let _ = writeln!(ir, "  %slot{i} = alloca i64");
+                let _ = writeln!(ir, "  %in{i} = load {native}, ptr %n{i}");
+                let w = native_to_word(ir, &format!("%inw{i}"), &format!("%in{i}"), &native, ty);
+                let _ = writeln!(ir, "  store i64 {w}, ptr %slot{i}");
+                args.push(format!("ptr %slot{i}"));
+                copy_back.push((i, native));
+            }
+        } else {
+            let w = native_to_word(ir, &format!("%a{i}"), &format!("%n{i}"), &natives[i], ty);
+            args.push(format!("{} {w}", clif_ty(ty)));
+        }
+    }
+    let _ = writeln!(
+        ir,
+        "  %r = call {} @{}({})",
+        clif_ty(&abi.ret),
+        abi.symbol,
+        args.join(", ")
+    );
+    for (i, native) in copy_back {
+        let _ = writeln!(ir, "  %out{i} = load i64, ptr %slot{i}");
+        let v = word_to_native(ir, &format!("%outv{i}"), &format!("%out{i}"), &native);
+        let _ = writeln!(ir, "  store {native} {v}, ptr %n{i}");
+    }
+    match ret_native {
+        Some(native) => {
+            let v = word_to_native(ir, "%rv", "%r", &native);
+            let _ = writeln!(ir, "  ret {native} {v}\n}}");
+        }
+        None => ir.push_str("  ret void\n}\n"),
+    }
+}
+
+fn zero(ty: &Ty) -> &'static str {
+    match ty {
+        Ty::F32 | Ty::F64 => "0.0",
+        _ => "0",
+    }
 }

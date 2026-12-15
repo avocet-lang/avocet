@@ -3,6 +3,7 @@
 //! Links Cranelift `cranelift-object` `.o`/`.obj` artifacts statically with `avocet-rt`
 //! into standalone native executables on Linux, macOS, and Windows.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -149,10 +150,41 @@ pub(crate) fn build_native(
                 require_main: !opts.emit_object_only,
                 emit_c_main,
                 target_triple: opts.target_triple.clone(),
+                llvm_symbols: HashSet::new(),
             },
             fat,
         )?;
         Ok((obj.bytes, obj.compile_ms))
+    })
+}
+
+/// A mixed Release build (Week 93): `llvm` compiles the functions named by `llvm_symbols` into
+/// an LLVM object, Cranelift compiles the rest with the entry point, and both are linked.
+pub fn build_mixed_host(
+    mir: &MirProgram,
+    opts: &BuildOptions,
+    llvm_symbols: HashSet<String>,
+    llvm: impl FnOnce() -> Result<(Vec<u8>, f64), String>,
+) -> Result<BuildReport, String> {
+    build_host_objects(mir, opts, |emit_c_main| {
+        let (llvm_object, llvm_ms) = llvm()?;
+        let obj = compile_to_object(
+            mir,
+            &ObjectOptions {
+                module_name: opts
+                    .output_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("avocet_aot")
+                    .to_string(),
+                require_main: !opts.emit_object_only,
+                emit_c_main,
+                target_triple: None,
+                llvm_symbols,
+            },
+            None,
+        )?;
+        Ok((vec![obj.bytes, llvm_object], obj.compile_ms + llvm_ms))
     })
 }
 
@@ -163,12 +195,28 @@ pub fn build_host_object(
     opts: &BuildOptions,
     compile: impl FnOnce(bool) -> Result<(Vec<u8>, f64), String>,
 ) -> Result<BuildReport, String> {
+    build_host_objects(mir, opts, |emit_c_main| {
+        compile(emit_c_main).map(|(object, ms)| (vec![object], ms))
+    })
+}
+
+/// [`build_host_object`] for several objects; only a single object can be written alone.
+fn build_host_objects(
+    mir: &MirProgram,
+    opts: &BuildOptions,
+    compile: impl FnOnce(bool) -> Result<(Vec<Vec<u8>>, f64), String>,
+) -> Result<BuildReport, String> {
     let total_start = Instant::now();
     create_output_dir(&opts.output_path)?;
 
     if opts.emit_object_only {
-        let (object, compile_ms) = compile(false)?;
-        fs::write(&opts.output_path, &object).map_err(|e| {
+        let (objects, compile_ms) = compile(false)?;
+        let [object] = objects.as_slice() else {
+            return Err(
+                "an object file holds one backend's code; build an executable instead".into(),
+            );
+        };
+        fs::write(&opts.output_path, object).map_err(|e| {
             format!(
                 "failed to write object file '{}': {e}",
                 opts.output_path.display()
@@ -193,21 +241,25 @@ pub fn build_host_object(
     let rt = find_rt_artifacts()?;
     let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
 
-    let (object, compile_ms) = compile(prefer_direct_cc)?;
+    let (objects, compile_ms) = compile(prefer_direct_cc)?;
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
-    let tmp_obj = std::env::temp_dir().join(format!("avocet_aot_{pid}_{seq}.{obj_ext}"));
-    fs::write(&tmp_obj, &object).map_err(|e| {
-        format!(
-            "failed to write temporary object '{}': {e}",
-            tmp_obj.display()
-        )
-    })?;
+    let mut obj_paths = Vec::with_capacity(objects.len());
+    for (k, object) in objects.iter().enumerate() {
+        let tmp_obj = std::env::temp_dir().join(format!("avocet_aot_{pid}_{seq}_{k}.{obj_ext}"));
+        fs::write(&tmp_obj, object).map_err(|e| {
+            format!(
+                "failed to write temporary object '{}': {e}",
+                tmp_obj.display()
+            )
+        })?;
+        obj_paths.push(tmp_obj);
+    }
+    let object_bytes = objects.iter().map(Vec::len).sum();
 
     let link_start = Instant::now();
-    let obj_paths = [tmp_obj.clone()];
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
@@ -221,13 +273,15 @@ pub fn build_host_object(
                 .to_string(),
         )
     };
-    let _ = fs::remove_file(&tmp_obj);
+    for tmp_obj in &obj_paths {
+        let _ = fs::remove_file(tmp_obj);
+    }
     let linker_used = link_result?;
     let link_ms = link_start.elapsed().as_secs_f64() * 1000.0;
 
     Ok(BuildReport {
         output_path: opts.output_path.clone(),
-        object_bytes: object.len(),
+        object_bytes,
         compile_ms,
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
@@ -307,6 +361,7 @@ pub(crate) fn build_project_native(
                     require_main: is_entry && !opts.emit_object_only,
                     emit_c_main: is_entry && prefer_direct_cc,
                     target_triple: opts.target_triple.clone(),
+                    llvm_symbols: HashSet::new(),
                 },
                 fat,
                 native_exports,
@@ -730,6 +785,7 @@ fn build_cross_native(
             require_main: true,
             emit_c_main: true,
             target_triple: Some(triple.to_string()),
+            llvm_symbols: HashSet::new(),
         },
         fat,
     )?;

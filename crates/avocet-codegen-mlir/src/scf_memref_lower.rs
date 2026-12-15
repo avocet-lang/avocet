@@ -154,6 +154,17 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
             }
         }
     }
+    // A slot whose address a call receives (a `mut` argument passed by slot, Week 93) stays an
+    // `avocet.alloca`: the callee reads and writes it through the pointer.
+    for bb in &func.blocks {
+        for op in &bb.ops {
+            if let MlirOp::FuncCall { args, .. } = op {
+                for (value, _) in args {
+                    scalar_slots.remove(&value.0);
+                }
+            }
+        }
+    }
 
     // Phase B: Lower each basic block's ops from `avocet` -> `memref` + `scf` + `arith`.
     for bb in &mut func.blocks {

@@ -1,0 +1,42 @@
+// Week 93: string interpolation, string methods and comparison, and contract conditions
+// compile to LLVM in Release.
+
+fn banner(name: str, score: f64, rank: u8, ok: bool) -> str
+    requires name.len > 0 and score >= 0.0
+    ensures result.len > name.len
+{
+    return "[{name.trim().to_upper()}] score={score} rank={rank} ok={ok}"
+}
+
+fn tidy(raw: str) -> str {
+    let t = raw.trim()
+    if t.starts_with("#") or t.contains("//") {
+        return ""
+    }
+    return t.replace("-", "_").pad_left(8, ".")
+}
+
+fn order(a: str, b: str) -> i64 {
+    if a == b {
+        return 0
+    }
+    if a < b {
+        return -1
+    }
+    return 1
+}
+
+fn checked_half(n: i64) -> i64
+    requires n % 2 == 0
+{
+    assert n >= 0, "negative input"
+    return n / 2
+}
+
+pub fn main() {
+    println(banner("  ada ", 9.5, 3, true))
+    println(tidy("  a-b "))
+    println("[{tidy("# note")}]")
+    println("{order("apple", "pear")} {order("pear", "apple")} {order("fig", "fig")}")
+    println(checked_half(42))
+}

@@ -864,8 +864,56 @@ pub(crate) fn string_attr<'a>(attrs: &'a [(String, MlirAttr)], key: &str) -> Opt
     })
 }
 
+pub(crate) fn bool_attr(attrs: &[(String, MlirAttr)], key: &str) -> bool {
+    attrs
+        .iter()
+        .any(|(name, attr)| name == key && matches!(attr, MlirAttr::Bool(true)))
+}
+
 pub(crate) fn builtin_name(attrs: &[(String, MlirAttr)]) -> Option<&str> {
     string_attr(attrs, "callee")
+}
+
+/// The runtime function of a built-in `str` method, the LLVM types of its arguments after the
+/// receiver, and its result (`i64`, `bool` returned as a word, or a fresh `ptr` string), as
+/// Cranelift's native path calls them.
+pub(crate) fn str_method_sig(
+    method: &str,
+) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+    Some(match method {
+        "len" => ("avocet_str_len", &[], "i64"),
+        "contains" => ("avocet_str_contains", &["ptr"], "bool"),
+        "starts_with" => ("avocet_str_starts_with", &["ptr"], "bool"),
+        "ends_with" => ("avocet_str_ends_with", &["ptr"], "bool"),
+        "compare" => ("avocet_str_cmp", &["ptr"], "i64"),
+        "trim" => ("avocet_str_trim", &[], "ptr"),
+        "trim_start" => ("avocet_str_trim_start", &[], "ptr"),
+        "trim_end" => ("avocet_str_trim_end", &[], "ptr"),
+        "to_upper" => ("avocet_str_to_upper", &[], "ptr"),
+        "to_lower" => ("avocet_str_to_lower", &[], "ptr"),
+        "replace" => ("avocet_str_replace", &["ptr", "ptr"], "ptr"),
+        "repeat" => ("avocet_str_repeat", &["i64"], "ptr"),
+        "slice" => ("avocet_str_slice", &["i64", "i64"], "ptr"),
+        "pad_left" => ("avocet_str_pad_left", &["i64", "ptr"], "ptr"),
+        "pad_right" => ("avocet_str_pad_right", &["i64", "ptr"], "ptr"),
+        _ => return None,
+    })
+}
+
+/// `AotTrapKind::DivisionByZero.with_id(0)`: `E3020` without a source location.
+const DIVISION_BY_ZERO_TRAP: i64 = 3020 << 32;
+/// `AotTrapKind::IntegerOverflow.with_id(0)`: `E3021` without a source location.
+const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
+
+/// The numeric conversion a `call_builtin` performs (`f64(n)`, `u8(x)`), as Cranelift's
+/// native path supports it (`u64` keeps its own conversions there).
+pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<&str> {
+    builtin_name(attrs).filter(|name| {
+        matches!(
+            *name,
+            "f64" | "f32" | "i64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
+        )
+    })
 }
 
 pub(crate) fn native_user_symbol(name: &str) -> String {
@@ -941,6 +989,11 @@ pub(crate) fn host_llvm_triple() -> &'static str {
 struct LlvmIrEmitter {
     decls: BTreeSet<String>,
     globals: Vec<String>,
+    /// Destructor of each box layout (`lower::boxed_drop_layout`) emitted so far.
+    dtors: HashMap<String, String>,
+    /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
+    /// object built in a loop reuses one frame slot.
+    entry_allocas: String,
     executable: bool,
     fn_sigs: HashMap<String, (Vec<String>, String)>,
     tmp_seq: usize,
@@ -972,6 +1025,8 @@ impl LlvmIrEmitter {
         Self {
             decls: BTreeSet::new(),
             globals: Vec::new(),
+            dtors: HashMap::new(),
+            entry_allocas: String::new(),
             executable: false,
             fn_sigs,
             tmp_seq: 0,
@@ -989,6 +1044,10 @@ impl LlvmIrEmitter {
     fn emit_module(&mut self, module: &MlirModule) -> String {
         let mut out = String::new();
         for (idx, func) in module.functions.iter().enumerate() {
+            // A Release function without a body is compiled by Cranelift (Week 93).
+            if self.executable && func.blocks.is_empty() {
+                continue;
+            }
             if idx > 0 {
                 out.push('\n');
             }
@@ -1058,6 +1117,8 @@ impl LlvmIrEmitter {
             out.push_str(" willreturn");
         }
         out.push_str(" {\n");
+        let body_start = out.len();
+        self.entry_allocas.clear();
 
         let mut value_remap: HashMap<String, String> = HashMap::new();
 
@@ -1087,6 +1148,12 @@ impl LlvmIrEmitter {
             let mut cur_label = bb.label.clone();
             self.emit_ops(out, &bb.ops, &mut cur_label, &mut value_remap);
             self.emit_terminator(out, &bb.terminator, &value_remap);
+        }
+        if !self.entry_allocas.is_empty()
+            && let Some(label_end) = out[body_start..].find('\n')
+        {
+            let allocas = std::mem::take(&mut self.entry_allocas);
+            out.insert_str(body_start + label_end + 1, &allocas);
         }
 
         out.push_str("}\n");
@@ -1156,6 +1223,14 @@ impl LlvmIrEmitter {
                     let l = self.resolve_val(lhs, remap);
                     let r = self.resolve_val(rhs, remap);
                     let ity = mlir_ty_to_llvm_ir(ty);
+                    if self.executable
+                        && *ty == MlirType::I64
+                        && matches!(op, ArithIntBinOp::DivSI | ArithIntBinOp::RemSI)
+                    {
+                        let is_rem = *op == ArithIntBinOp::RemSI;
+                        self.emit_checked_idiv(out, result, &l, &r, is_rem, cur_label);
+                        continue;
+                    }
                     let _ = writeln!(out, "  {} = {lop} {ity} {l}, {r}", format_llvm_val(result));
                 }
                 MlirOp::ArithFloatBin {
@@ -1202,6 +1277,12 @@ impl LlvmIrEmitter {
                     let l = self.resolve_val(lhs, remap);
                     let r = self.resolve_val(rhs, remap);
                     let fty = mlir_ty_to_llvm_ir(ty);
+                    // A float `!=` holds for NaN operands, as Cranelift's `fcmp ne` does.
+                    let pred = if self.executable && *pred == crate::dialect::CmpFPred::One {
+                        "une".to_string()
+                    } else {
+                        pred.to_string()
+                    };
                     let _ = writeln!(
                         out,
                         "  {} = fcmp {pred} {fty} {l}, {r}",
@@ -1918,6 +1999,176 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.call_builtin"
+                        if self.executable && numeric_cast_target(attrs).is_some() =>
+                    {
+                        if let (Some((res, res_ty)), [(value, from)]) =
+                            (result, operands.as_slice())
+                        {
+                            let v = self.resolve_val(value, remap);
+                            let callee = builtin_name(attrs).unwrap_or_default();
+                            self.emit_numeric_cast(
+                                out,
+                                (res, res_ty),
+                                (&v, from),
+                                callee,
+                                cur_label,
+                            );
+                        }
+                    }
+                    "avocet.cmp_eq"
+                        if self.executable
+                            && matches!(
+                                operands.as_slice(),
+                                [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
+                            ) =>
+                    {
+                        if let (Some((res, _)), [(left, _), (right, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let l = self.resolve_val(left, remap);
+                            let r = self.resolve_val(right, remap);
+                            let op = string_attr(attrs, "op").unwrap_or("Eq");
+                            let (symbol, pred) = match op {
+                                "Eq" => ("avocet_str_eq", "ne"),
+                                "Ne" => ("avocet_str_eq", "eq"),
+                                "Lt" => ("avocet_str_cmp", "slt"),
+                                "Le" => ("avocet_str_cmp", "sle"),
+                                "Gt" => ("avocet_str_cmp", "sgt"),
+                                _ => ("avocet_str_cmp", "sge"),
+                            };
+                            self.decls
+                                .insert(format!("declare i64 @{symbol}(ptr, ptr)"));
+                            let word = self.fresh("str_cmp");
+                            let _ = writeln!(
+                                out,
+                                "  {word} = call i64 @{symbol}(ptr {l}, ptr {r})\n  {} = icmp {pred} i64 {word}, 0",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.call_builtin"
+                        if self.executable
+                            && matches!(builtin_name(attrs), Some("Some" | "Ok" | "Err")) =>
+                    {
+                        // `Some`/`Ok`/`Err` own their argument: a `[tag, payload]` box.
+                        if let (Some((res, _)), [(value, ty)]) = (result, operands.as_slice()) {
+                            let v = self.resolve_val(value, remap);
+                            let word = self.value_to_word(out, &v, ty);
+                            let tag = i64::from(builtin_name(attrs) != Some("Ok"));
+                            self.decls
+                                .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_tagged_new1(i64 {tag}, i64 {word})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.try_is_ok" if self.executable => {
+                        if let (Some((res, _)), [(value, _)]) = (result, operands.as_slice()) {
+                            let v = self.resolve_val(value, remap);
+                            let res = format_llvm_val(res);
+                            if bool_attr(attrs, "optional") {
+                                let _ = writeln!(out, "  {res} = icmp ne ptr {v}, null");
+                            } else {
+                                let tag = self.fresh("tag");
+                                let _ = writeln!(
+                                    out,
+                                    "  {tag} = load i64, ptr {v}, align 8\n  {res} = icmp eq i64 {tag}, 0"
+                                );
+                            }
+                        }
+                    }
+                    "avocet.variant_tag" | "avocet.variant_field" | "avocet.unwrap_try"
+                        if self.executable =>
+                    {
+                        if let (Some((res, ty)), [(value, _)]) = (result, operands.as_slice()) {
+                            let v = self.resolve_val(value, remap);
+                            let offset = match op_name.as_str() {
+                                "avocet.variant_tag" => 0,
+                                "avocet.variant_field" => {
+                                    (generic_int_attr(attrs, "index") + 1) * 8
+                                }
+                                _ => 8,
+                            };
+                            self.emit_word_load(out, res, ty, &v, offset);
+                            if op_name == "avocet.unwrap_try"
+                                && let Some(layout) = string_attr(attrs, "box_layout")
+                                && bool_attr(attrs, "payload_rc")
+                            {
+                                self.decls.insert("declare void @avocet_dup(ptr)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_dup(ptr {})",
+                                    format_llvm_val(res)
+                                );
+                                self.emit_drop_value(out, &v, layout);
+                            }
+                        }
+                    }
+                    "avocet.propagate_try" if self.executable => {
+                        if let (Some((res, ty)), [(value, _)]) = (result, operands.as_slice()) {
+                            let lty = mlir_ty_to_llvm_ir(ty);
+                            let v = if bool_attr(attrs, "optional") {
+                                llvm_zero_literal(&lty).to_string()
+                            } else {
+                                self.resolve_val(value, remap)
+                            };
+                            let _ = writeln!(
+                                out,
+                                "  {} = select i1 true, {lty} {v}, {lty} {v}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.drop_value" => {
+                        if let ([(value, _)], Some(layout)) =
+                            (operands.as_slice(), string_attr(attrs, "layout"))
+                        {
+                            let v = self.resolve_val(value, remap);
+                            self.emit_drop_value(out, &v, layout);
+                        }
+                    }
+                    "avocet.str_method" => {
+                        let method = string_attr(attrs, "method").unwrap_or_default();
+                        if let (Some((res, _)), Some((symbol, params, ret))) =
+                            (result, str_method_sig(method))
+                        {
+                            let ret_ir = if ret == "bool" { "i64" } else { ret };
+                            let mut decl_params = vec!["ptr"];
+                            decl_params.extend_from_slice(params);
+                            self.decls.insert(format!(
+                                "declare {ret_ir} @{symbol}({})",
+                                decl_params.join(", ")
+                            ));
+                            let args: Vec<String> = operands
+                                .iter()
+                                .zip(&decl_params)
+                                .map(|((v, _), ty)| format!("{ty} {}", self.resolve_val(v, remap)))
+                                .collect();
+                            let res = format_llvm_val(res);
+                            if ret == "bool" {
+                                let word = self.fresh("str_word");
+                                let _ = writeln!(
+                                    out,
+                                    "  {word} = call i64 @{symbol}({})\n  {res} = icmp ne i64 {word}, 0",
+                                    args.join(", ")
+                                );
+                            } else {
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = call {ret_ir} @{symbol}({})",
+                                    args.join(", ")
+                                );
+                            }
+                        }
+                    }
+                    "avocet.str_interp" if self.executable => {
+                        if let Some((res, _)) = result {
+                            self.emit_str_interp(out, res, operands, remap);
+                        }
+                    }
                     "avocet.str_concat" => {
                         if let (Some((res, _)), [(left, _), (right, _)]) =
                             (result, operands.as_slice())
@@ -1959,6 +2210,63 @@ impl LlvmIrEmitter {
                         if let (Some((res, _)), Some(value)) = (result, string_attr(attrs, "value"))
                         {
                             self.emit_string(out, res, value);
+                        }
+                    }
+                    // A stack-promoted `[i64]` literal: a list object in the frame with a static
+                    // header (no drop releases it) and its elements inline, as Cranelift builds it.
+                    "avocet.stack_list" if self.executable => {
+                        if let Some((res, _)) = result {
+                            let n = operands.len() as i64;
+                            let stack = self.fresh("stack_list");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {stack} = alloca [{} x i8], align 8",
+                                48 + 8 * n
+                            );
+                            let header = avocet_rt::ObjHeader::new_static_const().load_raw();
+                            let list = format_llvm_val(res);
+                            let data = self.fresh("stack_data");
+                            let _ = writeln!(
+                                out,
+                                "  store i64 {header}, ptr {stack}, align 8\n  {list} = getelementptr i8, ptr {stack}, i64 8\n  {data} = getelementptr i8, ptr {stack}, i64 48"
+                            );
+                            for (offset, value) in [
+                                (0, n.to_string()),
+                                (8, n.to_string()),
+                                (24, "0".to_string()),
+                                (32, "8".to_string()),
+                            ] {
+                                let slot = self.fresh("stack_field");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {list}, i64 {offset}\n  store i64 {value}, ptr {slot}, align 8"
+                                );
+                            }
+                            let slot = self.fresh("stack_field");
+                            let _ = writeln!(
+                                out,
+                                "  {slot} = getelementptr i8, ptr {list}, i64 16\n  store ptr {data}, ptr {slot}, align 8"
+                            );
+                            for (i, (value, _)) in operands.iter().enumerate() {
+                                let v = self.resolve_val(value, remap);
+                                let slot = self.fresh("stack_elem");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {data}, i64 {}\n  store i64 {v}, ptr {slot}, align 8",
+                                    8 * i
+                                );
+                            }
+                        }
+                    }
+                    "avocet.zero" if self.executable => {
+                        if let Some((res, ty)) = result {
+                            let lty = mlir_ty_to_llvm_ir(ty);
+                            let zero = llvm_zero_literal(&lty);
+                            let _ = writeln!(
+                                out,
+                                "  {} = select i1 true, {lty} {zero}, {lty} {zero}",
+                                format_llvm_val(res)
+                            );
                         }
                     }
                     "avocet.alloc_list" => {
@@ -2061,6 +2369,31 @@ impl LlvmIrEmitter {
                             let t = self.resolve_val(tok, remap);
                             let _ =
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
+                        }
+                    }
+                    // A tuple is a heap record that owns its elements, as Cranelift builds it.
+                    "avocet.tuple" if self.executable => {
+                        if let Some((res, _)) = result {
+                            self.decls
+                                .insert("declare ptr @avocet_alloc(i64, i64)".to_string());
+                            let size = generic_int_attr(attrs, "size").max(1);
+                            let tuple = format_llvm_val(res);
+                            let _ = writeln!(
+                                out,
+                                "  {tuple} = call ptr @avocet_alloc(i64 {size}, i64 8)"
+                            );
+                            for (index, (operand, ty)) in operands.iter().enumerate() {
+                                let offset =
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"));
+                                let value = self.resolve_val(operand, remap);
+                                let lty = mlir_ty_to_llvm_ir(ty);
+                                let slot = self.fresh("tuple_field");
+                                let _ = writeln!(
+                                    out,
+                                    "  {slot} = getelementptr i8, ptr {tuple}, i64 {offset}\n  store {lty} {value}, ptr {slot}, align {}",
+                                    llvm_align_for_ty(ty)
+                                );
+                            }
                         }
                     }
                     "avocet.stack_struct" | "avocet.tuple" => {
@@ -2201,6 +2534,314 @@ impl LlvmIrEmitter {
                 | MlirOp::LinalgGeneric { .. } => {}
             }
         }
+    }
+
+    /// `value` of MLIR type `ty` as the 64-bit word Cranelift stores in a box slot.
+    fn value_to_word(&mut self, out: &mut String, value: &str, ty: &MlirType) -> String {
+        let word = self.fresh("word");
+        let line = match mlir_ty_to_llvm_ir(ty).as_ref() {
+            "ptr" => format!("{word} = ptrtoint ptr {value} to i64"),
+            "double" => format!("{word} = bitcast double {value} to i64"),
+            "float" => {
+                let bits = self.fresh("bits");
+                let _ = writeln!(out, "  {bits} = bitcast float {value} to i32");
+                format!("{word} = zext i32 {bits} to i64")
+            }
+            "i64" => return value.to_string(),
+            narrow => format!("{word} = zext {narrow} {value} to i64"),
+        };
+        let _ = writeln!(out, "  {line}");
+        word
+    }
+
+    /// Loads the box slot at `offset` of `base` into `result` of MLIR type `ty`.
+    fn emit_word_load(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        ty: &MlirType,
+        base: &str,
+        offset: i64,
+    ) {
+        let slot = self.fresh("slot");
+        let res = format_llvm_val(result);
+        let _ = writeln!(out, "  {slot} = getelementptr i8, ptr {base}, i64 {offset}");
+        match mlir_ty_to_llvm_ir(ty).as_ref() {
+            "i1" => {
+                let word = self.fresh("word");
+                let _ = writeln!(
+                    out,
+                    "  {word} = load i64, ptr {slot}, align 8\n  {res} = icmp ne i64 {word}, 0"
+                );
+            }
+            lty => {
+                let _ = writeln!(out, "  {res} = load {lty}, ptr {slot}, align 8");
+            }
+        }
+    }
+
+    /// Releases one reference to the box `value` with drop layout `layout`
+    /// (`lower::boxed_drop_layout`), releasing its heap children when it is freed.
+    fn emit_drop_value(&mut self, out: &mut String, value: &str, layout: &str) {
+        let size = match layout.split(':').collect::<Vec<_>>().as_slice() {
+            ["tup", size, _] => size.parse::<i64>().unwrap_or(8),
+            _ => 16,
+        };
+        let dtor = self.layout_dtor(layout);
+        self.decls
+            .insert("declare i1 @avocet_drop_with_dtor(ptr, i64, i64, ptr)".into());
+        let tmp = self.fresh("drop");
+        let _ = writeln!(
+            out,
+            "  {tmp} = call i1 @avocet_drop_with_dtor(ptr {value}, i64 {size}, i64 8, ptr {dtor})"
+        );
+    }
+
+    /// The destructor of a box with drop layout `layout`, or `null` when no child is a heap
+    /// value. It releases the string and list children, by variant tag for a `Result`.
+    fn layout_dtor(&mut self, layout: &str) -> String {
+        if let Some(symbol) = self.dtors.get(layout) {
+            return symbol.clone();
+        }
+        let drop_child = |k: char, slot: &str, body: &mut String, n: &mut usize| {
+            let symbol = match k {
+                's' => "avocet_str_drop",
+                'l' => "avocet_list_drop",
+                _ => return,
+            };
+            *n += 1;
+            let _ = writeln!(
+                body,
+                "  %c{n} = getelementptr i8, ptr %p, i64 {slot}\n  %v{n} = load ptr, ptr %c{n}, align 8\n  %d{n} = call i1 @{symbol}(ptr %v{n})"
+            );
+        };
+        let mut body = String::new();
+        let mut n = 0;
+        let parts: Vec<&str> = layout.split(':').collect();
+        match parts.as_slice() {
+            ["opt", k] => drop_child(k.chars().next().unwrap_or('w'), "8", &mut body, &mut n),
+            ["res", ok, err] => {
+                let (ok, err) = (
+                    ok.chars().next().unwrap_or('w'),
+                    err.chars().next().unwrap_or('w'),
+                );
+                if ok != 'w' || err != 'w' {
+                    let _ = writeln!(
+                        body,
+                        "  %tag = load i64, ptr %p, align 8\n  %is_ok = icmp eq i64 %tag, 0\n  br i1 %is_ok, label %ok, label %err\nok:"
+                    );
+                    drop_child(ok, "8", &mut body, &mut n);
+                    let _ = writeln!(body, "  br label %done\nerr:");
+                    drop_child(err, "8", &mut body, &mut n);
+                    let _ = writeln!(body, "  br label %done\ndone:");
+                    n += 1;
+                }
+            }
+            ["tup", _, fields] => {
+                for field in fields.split(',').filter(|f| !f.is_empty()) {
+                    if let Some((k, offset)) = field.split_once('@') {
+                        drop_child(k.chars().next().unwrap_or('w'), offset, &mut body, &mut n);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let symbol = if n == 0 {
+            "null".to_string()
+        } else {
+            self.decls.insert("declare i1 @avocet_str_drop(ptr)".into());
+            self.decls
+                .insert("declare i1 @avocet_list_drop(ptr)".into());
+            let symbol = format!("@avocet.dtor.{}", self.dtors.len());
+            self.globals.push(format!(
+                "define internal void {symbol}(ptr %p) {{\nentry:\n{body}  ret void\n}}"
+            ));
+            symbol
+        };
+        self.dtors.insert(layout.to_string(), symbol.clone());
+        symbol
+    }
+
+    /// String interpolation as Cranelift's native path builds it: each part is converted to a
+    /// string (`avocet_str_from_i64/f64/bool`) and appended to an accumulator that starts as
+    /// the empty (null) string; the parts are borrowed, the temporaries released.
+    fn emit_str_interp(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        operands: &[(MlirValue, MlirType)],
+        remap: &HashMap<String, String>,
+    ) {
+        self.decls
+            .insert("declare ptr @avocet_str_concat(ptr, ptr)".into());
+        self.decls.insert("declare i1 @avocet_str_drop(ptr)".into());
+        let mut acc = "null".to_string();
+        for (value, ty) in operands {
+            let v = self.resolve_val(value, remap);
+            let text = match ty {
+                MlirType::AvocetStr => None,
+                MlirType::F64 | MlirType::F32 => {
+                    self.decls
+                        .insert("declare ptr @avocet_str_from_f64(double)".into());
+                    let wide = if *ty == MlirType::F32 {
+                        let wide = self.fresh("interp_f");
+                        let _ = writeln!(out, "  {wide} = fpext float {v} to double");
+                        wide
+                    } else {
+                        v.clone()
+                    };
+                    let text = self.fresh("interp_text");
+                    let _ = writeln!(
+                        out,
+                        "  {text} = call ptr @avocet_str_from_f64(double {wide})"
+                    );
+                    Some(text)
+                }
+                MlirType::I1 => {
+                    self.decls
+                        .insert("declare ptr @avocet_str_from_bool(i64)".into());
+                    let word = self.fresh("interp_b");
+                    let text = self.fresh("interp_text");
+                    let _ = writeln!(
+                        out,
+                        "  {word} = zext i1 {v} to i64\n  {text} = call ptr @avocet_str_from_bool(i64 {word})"
+                    );
+                    Some(text)
+                }
+                _ => {
+                    self.decls
+                        .insert("declare ptr @avocet_str_from_i64(i64)".into());
+                    let text = self.fresh("interp_text");
+                    let _ = writeln!(out, "  {text} = call ptr @avocet_str_from_i64(i64 {v})");
+                    Some(text)
+                }
+            };
+            let part = text.clone().unwrap_or(v);
+            let next = self.fresh("interp_acc");
+            let _ = writeln!(
+                out,
+                "  {next} = call ptr @avocet_str_concat(ptr {acc}, ptr {part})"
+            );
+            if acc != "null" {
+                let tmp = self.fresh("interp_drop");
+                let _ = writeln!(out, "  {tmp} = call i1 @avocet_str_drop(ptr {acc})");
+            }
+            if let Some(text) = text {
+                let tmp = self.fresh("interp_drop");
+                let _ = writeln!(out, "  {tmp} = call i1 @avocet_str_drop(ptr {text})");
+            }
+            acc = next;
+        }
+        let _ = writeln!(
+            out,
+            "  {} = select i1 true, ptr {acc}, ptr {acc}",
+            format_llvm_val(result)
+        );
+    }
+
+    /// Traps with `code` (an `AotTrapKind` operand) unless the `i1` value `cond` holds.
+    fn emit_trap_unless(
+        &mut self,
+        out: &mut String,
+        cond: &str,
+        code: i64,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let ok = format!("check_ok_{id}");
+        let fail = format!("check_fail_{id}");
+        let _ = writeln!(
+            out,
+            "  br i1 {cond}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_aot_trap(i64 {code})\n  unreachable\n{ok}:"
+        );
+        *cur_label = ok;
+    }
+
+    /// Integer `/` and `%` as Cranelift computes them: a zero divisor raises `E3020`, and
+    /// `i64::MIN / -1` wraps (quotient `i64::MIN`, remainder `0`).
+    fn emit_checked_idiv(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        lhs: &str,
+        rhs: &str,
+        is_rem: bool,
+        cur_label: &mut String,
+    ) {
+        let nonzero = self.fresh("div_nonzero");
+        let _ = writeln!(out, "  {nonzero} = icmp ne i64 {rhs}, 0");
+        self.emit_trap_unless(out, &nonzero, DIVISION_BY_ZERO_TRAP, cur_label);
+        let neg1 = self.fresh("div_neg1");
+        let safe = self.fresh("div_safe");
+        let raw = self.fresh("div_raw");
+        let alt = self.fresh("div_alt");
+        let (op, alt_value) = if is_rem {
+            ("srem", "0".to_string())
+        } else {
+            ("sdiv", alt.clone())
+        };
+        let _ = writeln!(
+            out,
+            "  {neg1} = icmp eq i64 {rhs}, -1\n  {safe} = select i1 {neg1}, i64 1, i64 {rhs}\n  {raw} = {op} i64 {lhs}, {safe}"
+        );
+        if !is_rem {
+            let _ = writeln!(out, "  {alt} = sub i64 0, {lhs}");
+        }
+        let _ = writeln!(
+            out,
+            "  {} = select i1 {neg1}, i64 {alt_value}, i64 {raw}",
+            format_llvm_val(result)
+        );
+    }
+
+    /// A numeric conversion call (`f64(n)`, `u8(x)`) as Cranelift's native path computes it:
+    /// integers convert to floats exactly, floats to integers with saturation, and a sized
+    /// integer target narrower than 64 bits raises `E3021` for a value outside its range.
+    fn emit_numeric_cast(
+        &mut self,
+        out: &mut String,
+        (result, result_ty): (&MlirValue, &MlirType),
+        (value, from): (&str, &MlirType),
+        callee: &str,
+        cur_label: &mut String,
+    ) {
+        let res = format_llvm_val(result);
+        let to = mlir_ty_to_llvm_ir(result_ty);
+        let from_ir = mlir_ty_to_llvm_ir(from);
+        let converted = self.fresh("cast");
+        let line = match (from_ir.as_ref(), to.as_ref()) {
+            ("i64", "double" | "float") => format!("{converted} = sitofp i64 {value} to {to}"),
+            (src @ ("double" | "float"), "i64") => {
+                let suffix = if src == "double" { "f64" } else { "f32" };
+                let intrinsic = format!("@llvm.fptosi.sat.i64.{suffix}");
+                self.decls.insert(format!("declare i64 {intrinsic}({src})"));
+                format!("{converted} = call i64 {intrinsic}({src} {value})")
+            }
+            ("double", "float") => format!("{converted} = fptrunc double {value} to float"),
+            ("float", "double") => format!("{converted} = fpext float {value} to double"),
+            (src, _) => format!("{converted} = select i1 true, {src} {value}, {src} {value}"),
+        };
+        let _ = writeln!(out, "  {line}");
+        if let Some((min, max)) =
+            avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
+        {
+            let offset = self.fresh("cast_offset");
+            let fits = self.fresh("cast_fits");
+            let _ = writeln!(
+                out,
+                "  {offset} = add i64 {converted}, {}\n  {fits} = icmp ule i64 {offset}, {}",
+                min.wrapping_neg(),
+                max - min
+            );
+            self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+        }
+        let _ = writeln!(
+            out,
+            "  {res} = select i1 true, {to} {converted}, {to} {converted}"
+        );
     }
 
     fn emit_runtime_check(

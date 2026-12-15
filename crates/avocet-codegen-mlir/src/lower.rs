@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirLambdaParam, Ty, ValueLayouts};
+use avocet_hir::{HirContract, HirExpr, HirExprKind, HirLambdaParam, Ty, ValueLayouts};
 
 /// The 64-bit word of an integer literal (`u64` values above `i64::MAX` as their bit pattern).
 fn literal_word(raw: &str) -> i64 {
@@ -56,14 +56,73 @@ impl Default for MlirLowerOptions {
 
 /// Lowers an Avocet [`MirProgram`] into an [`MlirModule`] in the `avocet` MLIR dialect.
 pub fn lower_mir_to_mlir(program: &MirProgram, options: &MlirLowerOptions) -> MlirModule {
-    lower_mir(program, options, false)
+    lower_mir(program, options, false, false)
 }
 
 pub(crate) fn lower_mir_for_wasm(program: &MirProgram, options: &MlirLowerOptions) -> MlirModule {
-    lower_mir(program, options, true)
+    lower_mir(program, options, true, false)
 }
 
-fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> MlirModule {
+/// [`lower_mir_to_mlir`] for an executable Release build (Week 93): a `mut` parameter of any
+/// type but `[i64]` takes the address of the caller's 8-byte slot, as Cranelift's `mut` ABI
+/// does, so the callee's writes reach the caller; and the operations on a `T?`, `Result` or
+/// tuple box carry the layout its release needs (see [`boxed_drop_layout`]).
+pub(crate) fn lower_mir_for_native_release(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+) -> MlirModule {
+    lower_mir(program, options, false, true)
+}
+
+/// How a native Release build releases a box of type `ty` whose children are scalars,
+/// strings or `[i64]` lists, as Cranelift lays them out: `opt:K` for `T?` (none is null,
+/// `Some` a `[tag, payload]` box), `res:K:K` for `Result<T, E>` (tag 0 is `Ok`), and
+/// `tup:SIZE:K@OFFSET,...` for a tuple record. `K` is `w` for a plain word, `s` for a
+/// string and `l` for a `[i64]` list. `None` for any other type.
+pub(crate) fn boxed_drop_layout(layouts: &ValueLayouts<'_>, ty: &Ty) -> Option<String> {
+    fn kind(ty: &Ty) -> Option<char> {
+        match ty {
+            Ty::Str => Some('s'),
+            Ty::List(elem) if **elem == Ty::I64 => Some('l'),
+            ty if !avocet_mir::needs_rc(ty)
+                && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. }) =>
+            {
+                Some('w')
+            }
+            _ => None,
+        }
+    }
+    match ty {
+        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Named { .. }) => {
+            Some(format!("opt:{}", kind(inner)?))
+        }
+        Ty::Result { ok, err } => Some(format!("res:{}:{}", kind(ok)?, kind(err)?)),
+        Ty::Tuple(elems) if !elems.is_empty() => {
+            let layout = layouts.record_layout(ty).ok()?;
+            let mut fields = Vec::new();
+            for (elem, offset) in elems.iter().zip(&layout.field_offsets) {
+                if kind(elem)? != 'w' {
+                    fields.push(format!("{}@{offset}", kind(elem)?));
+                }
+            }
+            Some(format!("tup:{}:{}", layout.size, fields.join(",")))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a `mut` binding of type `ty` is passed as a slot address (see
+/// [`lower_mir_for_native_release`]); a `mut [i64]` keeps passing the list itself.
+fn mut_by_slot(wasm: bool, native_release: bool, ty: &Ty) -> bool {
+    wasm || (native_release && !matches!(ty, Ty::List(elem) if **elem == Ty::I64))
+}
+
+fn lower_mir(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+    wasm: bool,
+    native_release: bool,
+) -> MlirModule {
     let all_structs: Vec<_> = program
         .structs
         .iter()
@@ -74,11 +133,11 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
     // Index known function return types for typed `func.call` emission.
     let mut fn_ret_tys: HashMap<String, Option<MlirType>> = HashMap::new();
     for f in &program.functions {
-        fn_ret_tys.insert(f.cfg.name.clone(), ty_to_mlir_ret(&f.sig.return_type));
+        fn_ret_tys.insert(f.cfg.name.clone(), ty_to_mlir_ret(&f.cfg.return_type));
     }
     for imp in &program.impls {
         for m in &imp.methods {
-            let ret = ty_to_mlir_ret(&m.sig.return_type);
+            let ret = ty_to_mlir_ret(&m.cfg.return_type);
             fn_ret_tys.insert(m.cfg.name.clone(), ret);
         }
     }
@@ -116,6 +175,8 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
             &value_layouts,
             false,
             wasm,
+            native_release,
+            &f.contracts,
         ));
     }
 
@@ -129,6 +190,8 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
                 &value_layouts,
                 false,
                 wasm,
+                native_release,
+                &m.contracts,
             ));
         }
     }
@@ -143,6 +206,8 @@ fn lower_mir(program: &MirProgram, options: &MlirLowerOptions, wasm: bool) -> Ml
                 &value_layouts,
                 true,
                 wasm,
+                native_release,
+                &[],
             ));
         }
     }
@@ -233,6 +298,13 @@ struct FnLowerer<'a> {
     extra_blocks: Vec<MlirBlock>,
     /// Kernel constructs of the current `std.par` lambda that have no scalar MLIR lowering yet.
     par_unsupported: Vec<String>,
+    /// `requires`/`ensures` conditions of the function by source span, for conditions the
+    /// textual contract lowering cannot express (Week 93).
+    contracts: Vec<(ByteSpan, HirExpr)>,
+    /// The Avocet return type, for `result.field` in an `ensures` condition.
+    return_avo_ty: Ty,
+    /// See [`lower_mir_for_native_release`].
+    native_release: bool,
 }
 
 impl<'a> FnLowerer<'a> {
@@ -243,6 +315,7 @@ impl<'a> FnLowerer<'a> {
         struct_fields: &'a StructFieldTys,
         value_layouts: &'a ValueLayouts<'a>,
         wasm: bool,
+        native_release: bool,
     ) -> Self {
         let mut local_tys = HashMap::new();
         let mut avo_tys = HashMap::new();
@@ -298,13 +371,16 @@ impl<'a> FnLowerer<'a> {
                     *write_counts.entry(key).or_insert(0) += 2;
                     used_blocks.entry(key).or_default().insert(bb_idx);
                 }
-                if wasm
+                if (wasm || native_release)
                     && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
                     && let MirRvalue::Call { callee, args } = rvalue
                 {
                     for arg in args.iter().filter(|arg| arg.pass_by_mut) {
                         if let MirOperand::Place(place) = &arg.operand
                             && let Some(key) = place_root_slot(place)
+                            && avo_tys
+                                .get(&key)
+                                .is_none_or(|ty| mut_by_slot(wasm, native_release, ty))
                         {
                             *write_counts.entry(key).or_insert(0) += 2;
                             used_blocks.entry(key).or_default().insert(bb_idx);
@@ -443,6 +519,9 @@ impl<'a> FnLowerer<'a> {
             par_lambdas,
             extra_blocks: Vec::new(),
             par_unsupported: Vec::new(),
+            contracts: Vec::new(),
+            return_avo_ty: cfg.return_type.clone(),
+            native_release,
         };
 
         // Pre-reserve slot keys (actual `avocet.alloca` ops are emitted in `bb0` prologue).
@@ -612,7 +691,7 @@ impl<'a> FnLowerer<'a> {
         match place {
             MirPlace::Local { id, .. } => self.avo_tys.get(&SlotKey::Local(id.0)).cloned(),
             MirPlace::Temp(t) => self.avo_tys.get(&SlotKey::Temp(t.0)).cloned(),
-            MirPlace::ReturnSlot => None,
+            MirPlace::ReturnSlot => Some(self.return_avo_ty.clone()),
             MirPlace::Field { base, field } => match self.place_avo_ty(base)? {
                 Ty::Named { name, .. } => self
                     .struct_fields
@@ -620,6 +699,9 @@ impl<'a> FnLowerer<'a> {
                     .iter()
                     .find(|(n, _)| n == field)
                     .map(|(_, ty)| ty.clone()),
+                Ty::Tuple(elems) if self.native_release => {
+                    elems.get(field.parse::<usize>().ok()?).cloned()
+                }
                 _ => None,
             },
             MirPlace::Index { base, .. } => match self.place_avo_ty(base)? {
@@ -1247,7 +1329,21 @@ impl<'a> FnLowerer<'a> {
                     name: type_name.clone(),
                     args: Vec::new(),
                 });
-                let layout_attrs = self.record_layout_attrs(&record_ty);
+                // A reused cell keeps its preserved fields, so `fields` may skip some: key each
+                // `field_offset_<i>` by the position in `fields`, not by the record field index.
+                let mut layout_attrs: Vec<(String, MlirAttr)> = self
+                    .record_layout_attrs(&record_ty)
+                    .into_iter()
+                    .filter(|(key, _)| !key.starts_with("field_offset_"))
+                    .collect();
+                for (index, (fname, _, _)) in lowered_fields.iter().enumerate() {
+                    if let Some(offset) = self.field_offset(&record_ty, fname) {
+                        layout_attrs.push((
+                            format!("field_offset_{index}"),
+                            MlirAttr::Int(offset as i64),
+                        ));
+                    }
+                }
                 let res = self.fresh_val();
                 let res_ty = MlirType::AvocetObj;
                 ops.push(MlirOp::AvocetAllocAt {
@@ -1459,16 +1555,32 @@ impl<'a> FnLowerer<'a> {
                         }
                     })
                     .collect();
+                // The Avocet type of each part, which the MLIR type alone does not tell apart
+                // (`u64` and `Duration` are `i64` words too): native LLVM formats only the parts
+                // Cranelift's native path formats (Week 93).
+                let part_tys = parts
+                    .iter()
+                    .map(|part| match part {
+                        MirOperand::Place(place) => self
+                            .place_avo_ty(place)
+                            .map_or_else(|| "?".to_string(), |ty| ty.to_string()),
+                        MirOperand::ConstInt(_)
+                        | MirOperand::ConstFloat(_)
+                        | MirOperand::ConstBool(_)
+                        | MirOperand::ConstStr(_) => "const".to_string(),
+                        _ => "?".to_string(),
+                    })
+                    .collect();
+                let mut attrs = vec![("part_tys".to_string(), MlirAttr::StrArray(part_tys))];
+                if *has_format_spec {
+                    attrs.push(("has_format_spec".into(), MlirAttr::Bool(true)));
+                }
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.str_interp".to_string(),
                     result: Some((res.clone(), MlirType::AvocetStr)),
                     operands,
-                    attrs: if self.wasm && *has_format_spec {
-                        vec![("has_format_spec".into(), MlirAttr::Bool(true))]
-                    } else {
-                        vec![]
-                    },
+                    attrs,
                 });
                 (res, MlirType::AvocetStr)
             }
@@ -1520,11 +1632,28 @@ impl<'a> FnLowerer<'a> {
                 let (v, ty) = self.lower_operand(op, ops);
                 let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
+                // Cranelift's native path hands the box to the unwrap: a heap payload is kept
+                // and the box released, so a native Release build needs its layout.
+                let mut attrs = Vec::new();
+                if self.native_release
+                    && let MirOperand::Place(place) = op
+                    && let Some(box_ty) = self.place_avo_ty(place)
+                    && let Some(layout) = boxed_drop_layout(self.value_layouts, &box_ty)
+                {
+                    let payload_rc = match &box_ty {
+                        Ty::Optional(inner) | Ty::Result { ok: inner, .. } => {
+                            avocet_mir::needs_rc(inner)
+                        }
+                        _ => false,
+                    };
+                    attrs.push(("box_layout".to_string(), MlirAttr::Str(layout)));
+                    attrs.push(("payload_rc".to_string(), MlirAttr::Bool(payload_rc)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.unwrap_try".to_string(),
                     result: Some((res.clone(), out_ty.clone())),
                     operands: vec![(v, ty)],
-                    attrs: Vec::new(),
+                    attrs,
                 });
                 (res, out_ty)
             }
@@ -1532,11 +1661,21 @@ impl<'a> FnLowerer<'a> {
                 let (v, ty) = self.lower_operand(op, ops);
                 let out_ty = self.return_ty.clone().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
+                // Cranelift's native path returns `none` for an optional and the `Err` box
+                // itself for a `Result`.
+                let mut attrs = Vec::new();
+                if self.native_release
+                    && let MirOperand::Place(place) = op
+                    && let Some(source) = self.place_avo_ty(place)
+                {
+                    let optional = matches!(source, Ty::Optional(_));
+                    attrs.push(("optional".to_string(), MlirAttr::Bool(optional)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.propagate_try".to_string(),
                     result: Some((res.clone(), out_ty.clone())),
                     operands: vec![(v, ty)],
-                    attrs: Vec::new(),
+                    attrs,
                 });
                 (res, out_ty)
             }
@@ -1573,7 +1712,10 @@ impl<'a> FnLowerer<'a> {
                     && let [arg] = method_args
                 {
                     let value = self.lower_operand(&arg.operand, ops);
-                    let list = self.lower_place_read(&receiver, ops);
+                    // A shared list is copied before the push, as Cranelift's native path does
+                    // for `xs.push(v)` (MIR inserts `make_unique` only for a `mut` argument).
+                    let list_ty = Ty::List(elem.clone());
+                    let list = self.lower_wasm_make_unique(&receiver, &list_ty, ops);
                     if avocet_mir::needs_rc(&elem) {
                         ops.push(MlirOp::AvocetDup {
                             value: value.0.clone(),
@@ -1588,6 +1730,48 @@ impl<'a> FnLowerer<'a> {
                         attrs: vec![],
                     });
                     return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
+                }
+                // `xs.len()` on a list reads its length like the `xs.len` field (Week 93).
+                if !self.wasm
+                    && !self.fn_ret_tys.contains_key(callee)
+                    && let Some((receiver, "len", [])) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && matches!(self.place_avo_ty(&receiver), Some(Ty::List(_)))
+                {
+                    let len = MirPlace::Field {
+                        base: Box::new(receiver),
+                        field: "len".into(),
+                    };
+                    return self.lower_place_read(&len, ops);
+                }
+                // A built-in `str` method calls the runtime function Cranelift's native path
+                // calls; it borrows its arguments and returns a fresh value (Week 93).
+                if !self.wasm
+                    && !self.fn_ret_tys.contains_key(callee)
+                    && let Some((receiver, method, method_args)) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && self.place_avo_ty(&receiver) == Some(Ty::Str)
+                    && let Some((_, _, ret)) = crate::llvm_lower::str_method_sig(method)
+                {
+                    let mut operands = vec![self.lower_place_read(&receiver, ops)];
+                    operands.extend(
+                        method_args
+                            .iter()
+                            .map(|arg| self.lower_operand(&arg.operand, ops)),
+                    );
+                    let res_ty = match ret {
+                        "ptr" => MlirType::AvocetStr,
+                        "bool" => MlirType::I1,
+                        _ => MlirType::I64,
+                    };
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.str_method".into(),
+                        result: Some((res.clone(), res_ty.clone())),
+                        operands,
+                        attrs: vec![("method".into(), MlirAttr::Str(method.to_string()))],
+                    });
+                    return (res, res_ty);
                 }
                 if self.wasm
                     && let Some((receiver, method, method_args)) =
@@ -1701,7 +1885,14 @@ impl<'a> FnLowerer<'a> {
                 let lowered_args: Vec<(MlirValue, MlirType)> = args
                     .iter()
                     .map(|a| {
-                        if self.wasm && local_call && a.pass_by_mut {
+                        let by_slot = self.wasm
+                            || match &a.operand {
+                                MirOperand::Place(place) => self
+                                    .place_avo_ty(place)
+                                    .is_some_and(|ty| mut_by_slot(false, self.native_release, &ty)),
+                                _ => false,
+                            };
+                        if by_slot && local_call && a.pass_by_mut {
                             self.lower_wasm_mut_arg(a, ops)
                         } else {
                             self.lower_operand(&a.operand, ops)
@@ -1987,7 +2178,12 @@ impl<'a> FnLowerer<'a> {
     /// Lowers a contract condition string (`amount > 0`, `a.len == b.len`, `balance >= amount`, etc.)
     /// into an `i1` SSA value using concrete `arith.cmpi` when possible, or `avocet.contract_cond`
     /// as a general fallback for compound expressions.
-    fn lower_contract_condition(&mut self, expr: &str, ops: &mut Vec<MlirOp>) -> MlirValue {
+    fn lower_contract_condition(
+        &mut self,
+        expr: &str,
+        condition: Option<&HirExpr>,
+        ops: &mut Vec<MlirOp>,
+    ) -> MlirValue {
         let trimmed = expr.trim();
         let cmp_ops = [
             ("==", CmpIPred::Eq),
@@ -2025,6 +2221,11 @@ impl<'a> FnLowerer<'a> {
             }
         }
 
+        if let Some(condition) = condition
+            && let Some(value) = self.lower_hir_condition(condition, ops)
+        {
+            return value;
+        }
         let res = self.fresh_val();
         ops.push(MlirOp::AvocetGeneric {
             op_name: "avocet.contract_cond".to_string(),
@@ -2033,6 +2234,173 @@ impl<'a> FnLowerer<'a> {
             attrs: vec![("expr".to_string(), MlirAttr::Str(trimmed.to_string()))],
         });
         res
+    }
+
+    /// Lowers the typed condition of a `requires`/`ensures` clause to an `i1`, or `None` (and
+    /// no operations) when it uses a form without a lowering here: literals, parameters,
+    /// `result`, record fields, `str.len`, arithmetic, comparisons, `and`/`or`/`not` and
+    /// negation are lowered; `old(...)` and calls are not. Integer `/` and `%` keep their
+    /// zero-divisor check where the executable LLVM lowering emits them.
+    fn lower_hir_condition(&mut self, expr: &HirExpr, ops: &mut Vec<MlirOp>) -> Option<MlirValue> {
+        let mut scratch = Vec::new();
+        let saved = self.next_ssa;
+        match self.lower_hir_contract_expr(expr, &mut scratch) {
+            Some((value, MlirType::I1)) => {
+                ops.extend(scratch);
+                Some(value)
+            }
+            _ => {
+                self.next_ssa = saved;
+                None
+            }
+        }
+    }
+
+    fn lower_hir_contract_expr(
+        &mut self,
+        expr: &HirExpr,
+        ops: &mut Vec<MlirOp>,
+    ) -> Option<(MlirValue, MlirType)> {
+        // `u64` compares and divides unsigned, which the signed MLIR operations do not express.
+        if expr.ty == Ty::U64 {
+            return None;
+        }
+        match &expr.kind {
+            HirExprKind::IntLit(text) => {
+                let value = text.replace('_', "").parse::<i64>().ok()?;
+                let res = self.fresh_val();
+                ops.push(MlirOp::ConstInt {
+                    result: res.clone(),
+                    value,
+                    ty: MlirType::I64,
+                });
+                Some((res, MlirType::I64))
+            }
+            HirExprKind::FloatLit(text) => {
+                let ty = ty_to_mlir(&expr.ty);
+                if !matches!(ty, MlirType::F32 | MlirType::F64) {
+                    return None;
+                }
+                let res = self.fresh_val();
+                ops.push(MlirOp::ConstFloat {
+                    result: res.clone(),
+                    raw: text.replace('_', ""),
+                    ty: ty.clone(),
+                });
+                Some((res, ty))
+            }
+            HirExprKind::BoolLit(value) => {
+                let res = self.fresh_val();
+                ops.push(MlirOp::ConstBool {
+                    result: res.clone(),
+                    value: *value,
+                });
+                Some((res, MlirType::I1))
+            }
+            HirExprKind::Local(_) | HirExprKind::ResultRef | HirExprKind::Field { .. } => {
+                let place = self.hir_contract_place(expr)?;
+                if let MirPlace::Field { base, field } = &place {
+                    let base_ty = self.place_avo_ty(base)?;
+                    let known = if field == "len" {
+                        base_ty == Ty::Str
+                    } else {
+                        self.field_offset(&base_ty, field).is_some()
+                    };
+                    if !known {
+                        return None;
+                    }
+                }
+                let (value, ty) = self.lower_place_read(&place, ops);
+                Some((value, ty))
+            }
+            HirExprKind::Unary { op, operand } => {
+                let (value, ty) = self.lower_hir_contract_expr(operand, ops)?;
+                let (rhs_op, lhs) = match (op, &ty) {
+                    (UnaryOp::Not, MlirType::I1) => (ArithIntBinOp::XorI, (true, MlirType::I1)),
+                    (UnaryOp::Neg, MlirType::I64) => (ArithIntBinOp::SubI, (false, MlirType::I64)),
+                    _ => return None,
+                };
+                let konst = self.fresh_val();
+                ops.push(match lhs {
+                    (true, _) => MlirOp::ConstBool {
+                        result: konst.clone(),
+                        value: true,
+                    },
+                    (false, ty) => MlirOp::ConstInt {
+                        result: konst.clone(),
+                        value: 0,
+                        ty,
+                    },
+                });
+                let res = self.fresh_val();
+                let (l, r) = if rhs_op == ArithIntBinOp::XorI {
+                    (value, konst)
+                } else {
+                    (konst, value)
+                };
+                ops.push(MlirOp::ArithIntBin {
+                    result: res.clone(),
+                    op: rhs_op,
+                    lhs: l,
+                    rhs: r,
+                    ty: ty.clone(),
+                });
+                Some((res, ty))
+            }
+            HirExprKind::Binary { op, left, right } => {
+                if left.ty == Ty::U64 || right.ty == Ty::U64 {
+                    return None;
+                }
+                let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
+                let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
+                let scalar = |ty: &MlirType| {
+                    matches!(
+                        ty,
+                        MlirType::I64 | MlirType::I1 | MlirType::F32 | MlirType::F64
+                    )
+                };
+                let supported = match op {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                        lty == rty && matches!(lty, MlirType::I64 | MlirType::F32 | MlirType::F64)
+                    }
+                    BinaryOp::Mod => lty == MlirType::I64 && rty == MlirType::I64,
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge => lty == rty && (scalar(&lty) || lty == MlirType::AvocetStr),
+                    BinaryOp::And | BinaryOp::Or => lty == MlirType::I1 && rty == MlirType::I1,
+                    _ => false,
+                };
+                if !supported {
+                    return None;
+                }
+                Some(self.lower_binop(*op, lv, lty, rv, rty, ops))
+            }
+            _ => None,
+        }
+    }
+
+    /// The place a contract operand names: a parameter, `result`, or a field path from one.
+    fn hir_contract_place(&self, expr: &HirExpr) -> Option<MirPlace> {
+        match &expr.kind {
+            HirExprKind::Local(id) => {
+                let key = SlotKey::Local(id.0);
+                (self.slotted.contains_key(&key) || self.direct_ssa.contains_key(&key)).then(|| {
+                    MirPlace::Local {
+                        id: *id,
+                        name: String::new(),
+                    }
+                })
+            }
+            HirExprKind::ResultRef => self.return_ty.is_some().then_some(MirPlace::ReturnSlot),
+            HirExprKind::Field { base, field, .. } => Some(MirPlace::Field {
+                base: Box::new(self.hir_contract_place(base)?),
+                field: field.clone(),
+            }),
+            _ => None,
+        }
     }
 
     fn try_lower_simple_contract_atom(
@@ -2573,6 +2941,7 @@ fn collect_par_lambdas_in_expr(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_cfg_body(
     cfg: &MirCfgBody,
     body: Option<&MirBlock>,
@@ -2581,8 +2950,22 @@ fn lower_cfg_body(
     value_layouts: &ValueLayouts<'_>,
     is_private: bool,
     wasm: bool,
+    native_release: bool,
+    contracts: &[HirContract],
 ) -> MlirFunc {
-    let mut lowerer = FnLowerer::new(cfg, body, fn_ret_tys, struct_fields, value_layouts, wasm);
+    let mut lowerer = FnLowerer::new(
+        cfg,
+        body,
+        fn_ret_tys,
+        struct_fields,
+        value_layouts,
+        wasm,
+        native_release,
+    );
+    lowerer.contracts = contracts
+        .iter()
+        .map(|contract| (contract.span, contract.condition.clone()))
+        .collect();
 
     // Build MLIR function parameters carrying MVS ownership & `noalias` attributes.
     let mut params = Vec::with_capacity(cfg.params.len());
@@ -2605,7 +2988,8 @@ fn lower_cfg_body(
             attrs.push(("avocet.noalias".to_string(), MlirAttr::Bool(true)));
         }
         let key = SlotKey::Local(p.local.0);
-        let by_ref = wasm && p.ownership == ParamOwnership::MutRef;
+        let by_ref =
+            mut_by_slot(wasm, native_release, &p.ty) && p.ownership == ParamOwnership::MutRef;
         params.push(MlirParam {
             value: arg_val.clone(),
             ty: if by_ref {
@@ -2642,12 +3026,15 @@ fn lower_cfg_body(
         SlotKey::Temp(id) => (1u8, id),
         SlotKey::ReturnSlot => (2u8, 0),
     });
+    // A `mut` parameter passed by slot address already is the slot.
+    let by_slot_param = |p: &avocet_mir::MirCfgParam| {
+        p.ownership == ParamOwnership::MutRef && mut_by_slot(wasm, native_release, &p.ty)
+    };
     for (k, slot_val, ty) in sorted_slots {
-        if wasm
-            && cfg
-                .params
-                .iter()
-                .any(|p| SlotKey::Local(p.local.0) == k && p.ownership == ParamOwnership::MutRef)
+        if cfg
+            .params
+            .iter()
+            .any(|p| SlotKey::Local(p.local.0) == k && by_slot_param(p))
         {
             continue;
         }
@@ -2685,7 +3072,7 @@ fn lower_cfg_body(
         });
     }
     for (idx, p) in cfg.params.iter().enumerate() {
-        if wasm && p.ownership == ParamOwnership::MutRef {
+        if by_slot_param(p) {
             continue;
         }
         let key = SlotKey::Local(p.local.0);
@@ -2769,13 +3156,28 @@ fn lower_cfg_body(
                     kind,
                     condition,
                     operand,
+                    span,
                     ..
                 } => {
-                    let cond_v = if wasm && let Some(operand) = operand {
+                    let cond_v = if (wasm || native_release)
+                        && let Some(operand) = operand
+                    {
                         let (value, ty) = lowerer.lower_operand(operand, &mut ops);
                         lowerer.coerce_type(value, &ty, &MlirType::I1, &mut ops)
                     } else {
-                        lowerer.lower_contract_condition(condition, &mut ops)
+                        let typed = matches!(
+                            kind,
+                            ContractCheckKind::Requires | ContractCheckKind::Ensures
+                        )
+                        .then(|| {
+                            lowerer
+                                .contracts
+                                .iter()
+                                .find(|(at, _)| at == span)
+                                .map(|(_, condition)| condition.clone())
+                        })
+                        .flatten();
+                        lowerer.lower_contract_condition(condition, typed.as_ref(), &mut ops)
                     };
                     match kind {
                         ContractCheckKind::Requires => {
@@ -2840,6 +3242,21 @@ fn lower_cfg_body(
                         value: v,
                         ty: mty,
                         avocet_ty: ty.to_string(),
+                    });
+                }
+                MirInst::Drop { place, ty }
+                    if native_release
+                        && let Some(layout) = boxed_drop_layout(lowerer.value_layouts, ty) =>
+                {
+                    let (v, mty) = lowerer.lower_place_read(place, &mut ops);
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.drop_value".to_string(),
+                        result: None,
+                        operands: vec![(v, mty)],
+                        attrs: vec![
+                            ("layout".to_string(), MlirAttr::Str(layout)),
+                            ("ty".to_string(), MlirAttr::Str(ty.to_string())),
+                        ],
                     });
                 }
                 MirInst::Drop { place, ty } => {
@@ -2932,7 +3349,7 @@ fn lower_cfg_body(
                     op_name: "avocet.try_is_ok".to_string(),
                     result: Some((is_ok.clone(), MlirType::I1)),
                     operands: vec![(sv, sty)],
-                    attrs: if wasm {
+                    attrs: if wasm || native_release {
                         vec![("optional".into(), MlirAttr::Bool(optional))]
                     } else {
                         vec![]

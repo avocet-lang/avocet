@@ -100,6 +100,7 @@ fn beta1_debug_and_release_aot_binaries_match_with_verified_llvm_ir() {
     let debug_bin = dir.join(format!("composite_debug{exe_ext}"));
     let release_bin = dir.join(format!("composite_release{exe_ext}"));
     let ll_path = dir.join("composite_release.ll");
+    let analysis_path = dir.join("composite_debug.ll");
 
     let source = r#"
 pub struct Counter {
@@ -182,13 +183,15 @@ test "composite qa inline contracts" {
         String::from_utf8_lossy(&test_out.stderr)
     );
 
-    // 2. Debug Cranelift AOT build & execute.
+    // 2. Debug Cranelift AOT build & execute; it also writes the analysis IR.
     let dbg_build = Command::new(avocet_bin())
         .args([
             "build",
             &src_path.to_string_lossy(),
             "-o",
             &debug_bin.to_string_lossy(),
+            "--emit-llvm-ir",
+            &analysis_path.to_string_lossy(),
         ])
         .output()
         .expect("run avocet build (debug)");
@@ -228,8 +231,14 @@ test "composite qa inline contracts" {
     assert_eq!(dbg_stdout, "bal=425, cnt=20, sum=40, total=485");
     assert_eq!(rel_stdout, dbg_stdout);
 
-    // 4. Verify emitted LLVM IR contains MVS `noalias` and contract `@llvm.assume`.
+    // 4. The Release IR has contract `@llvm.assume`; the analysis IR, which covers the
+    // functions Cranelift compiles in a mixed Release build (Week 93), has MVS `noalias`.
     let ll = fs::read_to_string(&ll_path).expect("read .ll");
+    assert!(
+        ll.contains("call void @llvm.assume(i1 "),
+        "expected @llvm.assume in Release LLVM IR"
+    );
+    let ll = fs::read_to_string(&analysis_path).expect("read analysis .ll");
     assert!(ll.contains("noalias"), "expected MVS noalias in LLVM IR");
     assert!(
         ll.contains("call void @llvm.assume(i1 "),

@@ -359,7 +359,8 @@ enum Commands {
         /// Embed GPU kernels and report dispatch failures instead of falling back to the CPU.
         #[arg(long)]
         strict_gpu: bool,
-        /// Save the native LLVM IR, or analysis IR when the native build uses Cranelift.
+        /// Save the native LLVM IR of the functions LLVM compiles, or analysis IR when the whole
+        /// native build uses Cranelift.
         #[arg(long)]
         emit_llvm_ir: Option<PathBuf>,
         /// Optional path to emit WASI Component Model `.wit` interface definitions.
@@ -2501,9 +2502,9 @@ fn build_with_profile(
         Ok(())
     };
     if release {
-        let library_object = (build.emit_object_only
-            && !mir.functions.iter().any(|f| f.sig.name == "main"))
-        .then_some("library objects use the Cranelift object ABI");
+        let library_object = build
+            .emit_object_only
+            .then_some("object files use the Cranelift object ABI");
         let selection = restriction
             .or(library_object)
             .or(build
@@ -2511,7 +2512,10 @@ fn build_with_profile(
                 .as_ref()
                 .map(|_| "explicit native targets use Cranelift"))
             .map_or_else(
-                || llvm::prepare_native_release(mir, &opts),
+                || {
+                    let native = avocet_codegen_cranelift::prepare_native_mir(mir);
+                    llvm::prepare_native_release(&native, &opts)
+                },
                 |reason| Err(reason.into()),
             )
             .and_then(|prepared| {
@@ -2519,13 +2523,33 @@ fn build_with_profile(
                     .map(|tool| (prepared, tool))
                     .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
             });
+        // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
+        // entry point, and the two objects are linked together.
+        let selection = selection.and_then(|(release, tool)| {
+            if release.llvm_symbols.is_empty() {
+                Err(format!(
+                    "no function has an executable LLVM lowering ({})",
+                    describe_cranelift_fns(&release.cranelift_fns)
+                ))
+            } else {
+                Ok((release, tool))
+            }
+        });
         match selection {
-            Ok(((module, checks), tool)) => {
+            Ok((release, tool)) => {
+                if !release.cranelift_fns.is_empty() {
+                    eprintln!(
+                        "warning: LLVM Release leaves {} of {} functions to Cranelift: {}",
+                        release.cranelift_fns.len(),
+                        release.total_fns(),
+                        describe_cranelift_fns(&release.cranelift_fns)
+                    );
+                }
+                let symbols = release.llvm_symbols.iter().cloned().collect();
                 let report =
-                    avocet_codegen_cranelift::build_host_object(mir, build, |emit_c_main| {
+                    avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
                         let start = Instant::now();
-                        let ir =
-                            llvm::native_release_ir(&module, !build.emit_object_only, emit_c_main)?;
+                        let ir = llvm::native_release_ir(&release)?;
                         write_ir(&ir)?;
                         let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
                         Ok((object, start.elapsed().as_secs_f64() * 1000.0))
@@ -2533,8 +2557,11 @@ fn build_with_profile(
                 return Ok((
                     report,
                     format!(
-                        "{summary} [LLVM -O3: {tool}, cfg-bce={}/{}]",
-                        checks.eliminated_bounds_checks, checks.total_bounds_checks
+                        "{summary} [LLVM -O3: {tool}, cfg-bce={}/{}, llvm-fns={}/{}]",
+                        release.checks.eliminated_bounds_checks,
+                        release.checks.total_bounds_checks,
+                        release.llvm_symbols.len(),
+                        release.total_fns()
                     ),
                 ));
             }
@@ -2550,6 +2577,15 @@ fn build_with_profile(
         summary
     };
     Ok((fallback()?, summary))
+}
+
+/// `f (reason), g (reason)` for the functions a Release build leaves to Cranelift.
+#[cfg(feature = "mlir")]
+fn describe_cranelift_fns(fns: &[(String, String)]) -> String {
+    fns.iter()
+        .map(|(name, reason)| format!("'{name}' ({reason})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(not(feature = "mlir"))]

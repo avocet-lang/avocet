@@ -70,6 +70,10 @@ pub struct ObjectOptions {
     /// `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-gnu`,
     /// `x86_64-unknown-linux-gnu`). Uses the host ISA when `None`.
     pub target_triple: Option<String>,
+    /// A mixed Release build (Week 93): the symbols (`avocet_fn_<id>_<name>`) of the functions
+    /// an LLVM object defines. They are imported instead of compiled, and every other function
+    /// is exported so that object can call it. Empty for a Cranelift-only object.
+    pub llvm_symbols: HashSet<String>,
 }
 
 impl Default for ObjectOptions {
@@ -79,6 +83,7 @@ impl Default for ObjectOptions {
             require_main: true,
             emit_c_main: false,
             target_triple: None,
+            llvm_symbols: HashSet::new(),
         }
     }
 }
@@ -182,6 +187,7 @@ pub(crate) fn compile_to_object(
     let mut unique_fbip_fns: HashMap<usize, FuncId> = HashMap::new();
     let mut contracted_fbip = HashMap::new();
     let mut main_fn_entry: Option<(FuncId, &MirFn)> = None;
+    let mut llvm_fns: HashSet<usize> = HashSet::new();
     for (f_idx, f) in mir.functions.iter().enumerate() {
         if !f.sig.generic_params.is_empty() {
             fn_ids.push(None);
@@ -195,11 +201,23 @@ pub(crate) fn compile_to_object(
         sig.returns
             .push(AbiParam::new(clif_val_ty(&f.sig.return_type)));
         let symbol = format!("avocet_fn_{}_{}", f.sig.id.0, f.sig.name);
+        let from_llvm = opts.llvm_symbols.contains(&symbol);
+        let linkage = if from_llvm {
+            Linkage::Import
+        } else if opts.llvm_symbols.is_empty() {
+            Linkage::Local
+        } else {
+            Linkage::Export
+        };
         let id = module
-            .declare_function(&symbol, Linkage::Local, &sig)
+            .declare_function(&symbol, linkage, &sig)
             .map_err(|e| format!("failed to declare AOT function '{}': {e}", f.sig.name))?;
+        if from_llvm {
+            llvm_fns.insert(f_idx);
+        }
         let contracted_body = contracted_fbip_body(f, &mir);
-        if f.sig.name != "main"
+        if !from_llvm
+            && f.sig.name != "main"
             && (contracted_body.is_some() || use_fbip_cfg_path(f) && is_leaf_fbip_candidate(f))
         {
             let uniq_sym = format!("avocet_fn_{}_{}_unique", f.sig.id.0, f.sig.name);
@@ -296,6 +314,9 @@ pub(crate) fn compile_to_object(
         let Some(func_id) = meta.fn_ids[idx] else {
             continue;
         };
+        if llvm_fns.contains(&idx) {
+            continue;
+        }
         if let Some(&uniq_id) = unique_fbip_fns.get(&idx) {
             let (leaf_id, leaf) = contracted_fbip
                 .get(&idx)

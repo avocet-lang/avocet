@@ -25,6 +25,7 @@ Release 0.1.1 (Weeks 85–95) is in progress. The plan is in [`docs/milestone.md
 ### Changed
 
 - **A list passed to a non-const C pointer must be mutable (Week 91).** `int32_t *` and `unsigned char *` parameters are now `mut [T]`, so passing an immutable list (`let out: [u8]`, a `buf: [u8]` parameter) is `E2042`. Declare it `let mut` or `buf: mut [u8]`. The C function's writes are now visible only through that variable; other references keep the old values.
+- **Release builds use LLVM function by function (Week 93).** A single-file `--release` build used to fall back to Cranelift as a whole when any function used a type or operation the LLVM path lacked. It now compiles every function it can lower with LLVM `-O3` and the rest with Cranelift, and links both into one executable. The warning names each function left to Cranelift and why, and the summary reports `llvm-fns=k/n`. Sized integers, `f64` and `f32` with casts, `/` and `%`, string interpolation and methods, contracts, `mut` parameters, optionals, `Result` with `?` and tuples now compile to LLVM; in the runnable `tests/ui/pass` programs, 154 of 317 functions do.
 
 ### Fixed
 

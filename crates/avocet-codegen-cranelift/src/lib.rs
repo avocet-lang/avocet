@@ -10,9 +10,16 @@ mod runtime;
 pub use aot::{AotObjectArtifact, ObjectOptions};
 pub use incremental::{IncrementalBuildReport, IncrementalProject};
 pub use jit::NativeExport;
+
+/// The MIR the Cranelift object compiler works on: generics instantiated, every sized integer
+/// a 64-bit word with a range check after narrow arithmetic, and constants inlined. A Release
+/// build lowers the same MIR to LLVM so both halves of a mixed executable agree (Week 93).
+pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgram {
+    jit::prepare_program(raw)
+}
 pub use jit::jit_ffi::FfiLinkOptions;
 pub use jit::jit_project::{memory_coverage_diagnostics, native_codegen_diagnostics};
-pub use linker::{BuildOptions, BuildReport, build_host_object};
+pub use linker::{BuildOptions, BuildReport, build_host_object, build_mixed_host};
 
 use std::fmt::Write;
 

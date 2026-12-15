@@ -1,0 +1,42 @@
+// Week 93: optionals, `Result` and tuples of scalars and strings compile to LLVM in Release.
+
+fn find(xs: [i64], key: i64) -> i64? {
+    let mut i = 0
+    while i < xs.len() {
+        if xs[i] == key {
+            return Some(i)
+        }
+        i += 1
+    }
+    return none
+}
+
+fn name_of(n: i64) -> str? {
+    if n > 0 {
+        return Some("pos")
+    }
+    return none
+}
+
+fn describe(label: str?) -> str {
+    match label {
+        Some(text) => {
+            return "label {text}"
+        }
+        none => {
+            return "no label"
+        }
+    }
+}
+
+fn or_default(v: i64?) -> i64 {
+    return v ?? -1
+}
+
+pub fn main() {
+    let xs = [4, 8, 15]
+    println(or_default(find(xs, 15)))
+    println(or_default(find(xs, 3)))
+    println(describe(name_of(2)))
+    println(describe(name_of(-2)))
+}

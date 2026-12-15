@@ -48,6 +48,7 @@ pub fn add_scaled(a: i64, b: i64) -> i64 {
             require_main: false,
             emit_c_main: false,
             target_triple: None,
+            ..ObjectOptions::default()
         },
     )
     .expect("compile_object must succeed");

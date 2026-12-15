@@ -1,0 +1,50 @@
+// Week 93: `mut` parameters of every value type write back to the caller in Release.
+
+fn bump(n: mut i64, by: i64) {
+    n += by
+}
+
+fn scale(x: mut f64) {
+    x = x * 2.5
+}
+
+fn toggle(flag: mut bool) {
+    flag = not flag
+}
+
+fn grow(s: mut str, tail: str) {
+    s = s + tail
+}
+
+fn clamp(v: mut u8) {
+    if v > 100 {
+        v = 100
+    }
+}
+
+fn twice(n: mut i64) {
+    bump(n, n)
+}
+
+fn fill(xs: mut [i64], k: i64) {
+    xs.push(k)
+    xs.push(k * 2)
+}
+
+pub fn main() {
+    let mut n = 5
+    bump(n, 3)
+    twice(n)
+    let mut x = 1.5
+    scale(x)
+    let mut flag = false
+    toggle(flag)
+    let mut s = "ab"
+    grow(s, "cd")
+    grow(s, "!")
+    let mut v: u8 = 250
+    clamp(v)
+    let mut xs = [1]
+    fill(xs, 7)
+    println("{n} {x} {flag} {s} {v} {xs.len()}")
+}

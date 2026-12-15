@@ -1,0 +1,263 @@
+//! Week 93 (LLVM-1, LLVM-2): Release builds compile each supported function with LLVM.
+//!
+//! - LLVM emits every function whose types and operations it lowers; Cranelift compiles the
+//!   rest and the entry point, and both objects link into one executable. The build names the
+//!   functions left to Cranelift and reports `llvm-fns=k/n`.
+//! - Sized integers, `f64`, casts, `/` and `%`, string interpolation and methods, `mut`
+//!   parameters of every value type, contract conditions, optionals, `Result` with `?` and
+//!   tuples compile to LLVM: each `tests/llvm_values` fixture builds with no function left to
+//!   Cranelift and prints what the Debug build prints.
+//! - LLVM traps report the same runtime errors as Cranelift (`E3020`, `E3021`, contracts).
+//! - A `mut` argument keeps its writes across the LLVM/Cranelift boundary in both directions.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn avocet() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_avocet"))
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("avocet_week93_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn exe(dir: &Path, name: &str) -> PathBuf {
+    dir.join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    })
+}
+
+/// Builds `source` with `--release`; `None` when no LLVM compiler is installed and the
+/// environment does not require one.
+fn release(source: &Path, dest: &Path) -> Option<Output> {
+    let out = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(dest)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if !stdout(&out).contains("[LLVM -O3:") {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&out)
+        );
+        return None;
+    }
+    Some(out)
+}
+
+fn debug(source: &Path, dest: &Path) {
+    let out = avocet()
+        .args(["build", "-o"])
+        .arg(dest)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+fn run(path: &Path) -> Output {
+    Command::new(path).output().unwrap()
+}
+
+/// `(k, n)` of the `llvm-fns=k/n` build summary.
+fn llvm_fns(out: &Output) -> (usize, usize) {
+    let summary = stdout(out);
+    let counts = summary
+        .split("llvm-fns=")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| panic!("{}", text(out)));
+    let (k, n) = counts.split_once('/').unwrap();
+    (k.parse().unwrap(), n.parse().unwrap())
+}
+
+#[test]
+fn value_fixtures_compile_every_function_with_llvm_and_match_debug() {
+    let dir = scratch("fixtures");
+    let cases: [(&str, &str); 5] = [
+        (
+            "scalars",
+            "255\n-21007\n-12000\n65000\n209\n-209\n14\n-7\n2.5\nfalse\n",
+        ),
+        ("mut_params", "16 3.75 true abcd! 100 3\n"),
+        ("optionals", "2\n-1\nlabel pos\nno label\n"),
+        (
+            "results_tuples",
+            "ok 14\nerr not a digit: x\n42 n=21\n1.5 3\n",
+        ),
+        (
+            "strings_contracts",
+            "[ADA] score=9.5 rank=3 ok=true\n.....a_b\n[]\n-1 1 0\n21\n",
+        ),
+    ];
+    for (name, expected) in cases {
+        let source = repo().join(format!("tests/llvm_values/{name}.avo"));
+        let debug_exe = exe(&dir, &format!("{name}_debug"));
+        debug(&source, &debug_exe);
+        let debug_run = run(&debug_exe);
+        assert!(debug_run.status.success(), "{name}: {}", text(&debug_run));
+        assert_eq!(stdout(&debug_run), expected, "{name}");
+
+        let release_exe = exe(&dir, &format!("{name}_release"));
+        let Some(build) = release(&source, &release_exe) else {
+            continue;
+        };
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(!stderr.contains("to Cranelift"), "{name}: {}", text(&build));
+        let (k, n) = llvm_fns(&build);
+        assert_eq!(k, n, "{name}: {}", text(&build));
+        let release_run = run(&release_exe);
+        assert!(
+            release_run.status.success(),
+            "{name}: {}",
+            text(&release_run)
+        );
+        assert_eq!(stdout(&release_run), expected, "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
+    let dir = scratch("traps");
+    let cases = [
+        (
+            "overflow",
+            "fn add(a: u8, b: u8) -> u8 {\n    return a + b\n}\npub fn main() {\n    println(add(200, 100))\n}\n",
+            "E3021: integer overflow",
+        ),
+        (
+            "division",
+            "fn rem(a: i64, b: i64) -> i64 {\n    return a % b\n}\npub fn main() {\n    println(rem(7, 0))\n}\n",
+            "E3020: integer division by zero",
+        ),
+        (
+            "requires",
+            "fn half(n: i64, label: str) -> i64\n    requires n >= 0 and label.len > 0\n{\n    return n / 2\n}\npub fn main() {\n    println(half(-4, \"b\"))\n}\n",
+            "contract or assertion failed",
+        ),
+    ];
+    for (name, body, message) in cases {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(&source, body).unwrap();
+        let debug_exe = exe(&dir, &format!("{name}_debug"));
+        debug(&source, &debug_exe);
+        let debug_run = run(&debug_exe);
+        assert_eq!(debug_run.status.code(), Some(101), "{}", text(&debug_run));
+        assert!(
+            String::from_utf8_lossy(&debug_run.stderr).contains(message),
+            "{}",
+            text(&debug_run)
+        );
+        let release_exe = exe(&dir, &format!("{name}_release"));
+        let Some(build) = release(&source, &release_exe) else {
+            continue;
+        };
+        let (k, n) = llvm_fns(&build);
+        assert_eq!(k, n, "{name}: {}", text(&build));
+        let release_run = run(&release_exe);
+        assert_eq!(
+            release_run.status.code(),
+            Some(101),
+            "{}",
+            text(&release_run)
+        );
+        assert!(
+            String::from_utf8_lossy(&release_run.stderr).contains(message),
+            "{}",
+            text(&release_run)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mixed_release_links_llvm_and_cranelift_functions_and_keeps_mut_writes() {
+    let dir = scratch("mixed");
+    let source = dir.join("mixed.avo");
+    // `clif_flip` and `clif_part` hold a `[str]`, which LLVM does not lower yet, so Cranelift
+    // compiles them; `llvm_bump` and `main` are LLVM functions calling across the boundary.
+    fs::write(
+        &source,
+        r#"fn clif_flip(flag: mut bool, s: mut str, n: mut i64) {
+    let names = ["k"]
+    flag = not flag
+    s = s + "!"
+    n += names.len()
+}
+
+fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
+    clif_flip(flag, s, n)
+    n *= 10
+}
+
+fn clif_part() -> str {
+    let names = ["k", "j"]
+    let mut f = true
+    let mut s = "x"
+    let mut n = names.len()
+    llvm_bump(f, s, n)
+    return "{f} {s} {n}"
+}
+
+pub fn main() {
+    let mut f = false
+    let mut s = "a"
+    let mut n = 4
+    llvm_bump(f, s, n)
+    llvm_bump(f, s, n)
+    println("{f} {s} {n}")
+    println(clif_part())
+}
+"#,
+    )
+    .unwrap();
+    let expected = "false a!! 510\nfalse x! 30\n";
+    let debug_exe = exe(&dir, "mixed_debug");
+    debug(&source, &debug_exe);
+    assert_eq!(stdout(&run(&debug_exe)), expected);
+    let release_exe = exe(&dir, "mixed_release");
+    if let Some(build) = release(&source, &release_exe) {
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("warning: LLVM Release leaves 2 of 4 functions to Cranelift:")
+                && stderr.contains("'clif_flip' (value of type '[str]')")
+                && stderr.contains("'clif_part' (value of type '[str]')"),
+            "{}",
+            text(&build)
+        );
+        assert_eq!(llvm_fns(&build), (2, 4), "{}", text(&build));
+        let release_run = run(&release_exe);
+        assert!(release_run.status.success(), "{}", text(&release_run));
+        assert_eq!(stdout(&release_run), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

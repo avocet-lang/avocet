@@ -117,7 +117,7 @@ Feature Freeze와 RC 배포는 [Week 83·84 게이트 기록](reports/week83-rc-
 
 #### 0.1.0 검토 결과
 
-Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P0은 외부 요청에 없었으며 재현 과정에서 발견했다. P8·P9는 Week 85의 엄격 할당 감사에서, P10은 Week 85 검증 중에 발견한 기존 결함이다. P11은 Week 85 이후 Windows에 LLVM을 설치해 Release 경로를 확인하면서 기록했다. P12·P13은 Week 87 검증 중에 발견한 기존 결함이다. P0은 Week 85에서, P4·P5는 Week 86에서, P2·P8·P9는 Week 87에서, P3·P12·P13은 Week 88에서, P1·P10은 Week 89에서, P6은 Week 90에서 해결했다. P7은 Week 91에서 리스트 전달과 값으로 전달하는 구조체를, Week 92에서 콜백을 해결했다([완료 기록](changelog.md)).
+Windows 11 x86_64에서 `avocet 0.1.0` 릴리스 바이너리로 재현했다. P0은 외부 요청에 없었으며 재현 과정에서 발견했다. P8·P9는 Week 85의 엄격 할당 감사에서, P10은 Week 85 검증 중에 발견한 기존 결함이다. P11은 Week 85 이후 Windows에 LLVM을 설치해 Release 경로를 확인하면서 기록했다. P12·P13은 Week 87 검증 중에 발견한 기존 결함이다. P0은 Week 85에서, P4·P5는 Week 86에서, P2·P8·P9는 Week 87에서, P3·P12·P13은 Week 88에서, P1·P10은 Week 89에서, P6은 Week 90에서 해결했다. P7은 Week 91에서 리스트 전달과 값으로 전달하는 구조체를, Week 92에서 콜백을 해결했다. P11은 Week 93에서 함수 단위 혼합 빌드와 스칼라·문자열·`mut`·옵션·`Result`·튜플 하강을 마쳤고, 나머지 값 타입과 작업 공간은 Week 94에서 다룬다([완료 기록](changelog.md)).
 
 | ID | 현상 | 원인 | 계획 항목 |
 | :--- | :--- | :--- | :--- |
@@ -202,8 +202,7 @@ Week 87 이후 FN-1에 남은 범위는 두 가지다. `u64` 인자·반환은 `
 
 | 주차 | 핵심 주제 | 주요 구현 과제 | 대상 크레이트/경로 | 주간 완료 기준 (Exit Criteria) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Week 93** | LLVM 값 타입과 연산 | • LLVM-1 값 타입 확장과 런타임 ABI 연결<br>• LLVM-2 폴백 연산 하강<br>• Week 91 C ABI(리스트 전달, 세 플랫폼의 구조체 값 전달)와 Week 92 콜백(트램펄린, 콜백 표)의 LLVM 하강<br>• Week 80·82 보류 그래프 픽스처의 LLVM 실행·비교 | `avocet-codegen-mlir` 네이티브 하강, `avocet-rt` | 단일 파일 `tests/ui/pass` 실행 픽스처의 LLVM 빌드 비율과 남은 폴백 목록을 기록하고, 새 기능 픽스처의 폴백이 0건이다. |
-| **Week 94** | 작업 공간 LLVM 빌드와 게이트 | • LLVM-3 모듈별 LLVM 오브젝트와 혼합 링크<br>• LLVM-4 폴백 보고, 고정 목록, CI의 LLVM 설치<br>• Week 86~92 픽스처와 수용 예제의 LLVM 재검증<br>• Week 90 `[native]` 작업 공간 테스트, Week 91 C 데이터 전달 테스트, Week 92 콜백 테스트의 Linux·macOS(AArch64 포함) CI 실행 | `avocet-cli` 빌드 드라이버, `avocet-codegen-mlir`, CI | 수용 예제가 세 플랫폼에서 모듈 전부 LLVM으로 빌드되고 Debug와 출력이 같다. |
+| **Week 94** | 작업 공간 LLVM 빌드와 게이트 | • Week 93에서 넘긴 LLVM-1·2 범위: 레코드·enum과 제네릭 인스턴스, `[i64]` 외 리스트, 맵, 함수 값, 메서드, `Id<T>`·`Pool<T>`, Week 91 C ABI와 Week 92 콜백의 하강<br>• LLVM-3 모듈별 LLVM 오브젝트와 혼합 링크<br>• LLVM-4 폴백 보고, 고정 목록, CI의 LLVM 설치<br>• Week 86~92 픽스처와 수용 예제의 LLVM 재검증<br>• Week 90 `[native]` 작업 공간 테스트, Week 91 C 데이터 전달 테스트, Week 92 콜백 테스트의 Linux·macOS(AArch64 포함) CI 실행 | `avocet-cli` 빌드 드라이버, `avocet-codegen-mlir`, CI | 수용 예제가 세 플랫폼에서 모듈 전부 LLVM으로 빌드되고 Debug와 출력이 같다. |
 | **Week 95** | **`v0.1.1` 통합과 배포** | • 릴리스 게이트 전체 실행<br>• 명세·EBNF·진단 표·`CHANGELOG.md` 동기화<br>• 0.1.0 회귀 결과 비교 | 전체 워크스페이스, CI, `docs` | 릴리스 게이트를 모두 통과한 뒤에만 `v0.1.1` 태그와 패키지를 발행한다. 미충족 항목은 릴리스 보고서에 기록하고 배포를 보류한다. |
 
 #### `v0.1.1` 범위 밖

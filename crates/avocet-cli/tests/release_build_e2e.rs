@@ -155,7 +155,7 @@ pub fn main() {
     if llvm_used || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some() {
         assert!(llvm_used, "{optimized:?}");
         let ir = fs::read_to_string(&ir).unwrap();
-        assert!(ir.contains("define i64 @avocet_user_main()"));
+        assert!(ir.contains("define internal void @avocet_native_main()"));
         assert!(ir.contains("call ptr @avocet_cow_list("));
         // The common SCF/memref lowering expands list indexing into a bounds
         // check and a direct load, so the LLVM IR has no avocet_list_get call.
@@ -294,11 +294,17 @@ pub fn main() {
         "expected Release MLIR->LLVM summary in build output, got:\n{build_stdout}"
     );
 
-    // Verify dumped LLVM IR contains MVS `noalias` and `@llvm.assume`!
+    // The Release IR holds the functions LLVM compiles: `withdraw` uses `old` and `main`
+    // builds an enum, so Cranelift compiles those two (Week 93).
     let ll = fs::read_to_string(&ll_path).expect("expected emitted .ll file");
-    assert!(ll.contains("define i64 @withdraw(ptr noalias %arg0.ptr, i64 %arg1)"));
-    assert!(ll.contains("define ptr @increment_head(ptr noalias %arg0)"));
-    assert!(ll.contains("call void @llvm.assume(i1 "));
+    if build_stdout.contains("[LLVM -O3:") {
+        assert!(build_stdout.contains("llvm-fns=2/4"), "{build_stdout}");
+        assert!(
+            ll.contains("define internal ptr @avocet_native_increment_head(ptr %arg0)"),
+            "{ll}"
+        );
+    }
+    assert!(ll.contains("call void @llvm.assume(i1 "), "{ll}");
 
     // 2. Execute the standalone Release native binary and verify stdout!
     let run_out = Command::new(&exe_path)
@@ -328,6 +334,24 @@ pub fn main() {
             .trim(),
         "rem=650, node=42, sum=45"
     );
+
+    // 4. The analysis IR of a Debug build covers every function with MVS `noalias`.
+    let debug_out = Command::new(avocet_bin())
+        .args([
+            "build",
+            &src_path.to_string_lossy(),
+            "-o",
+            &exe_path.to_string_lossy(),
+            "--emit-llvm-ir",
+            &ll_path.to_string_lossy(),
+        ])
+        .output()
+        .expect("failed to execute avocet build --emit-llvm-ir");
+    assert!(debug_out.status.success(), "{debug_out:?}");
+    let ll = fs::read_to_string(&ll_path).expect("expected emitted .ll file");
+    assert!(ll.contains("define i64 @withdraw(ptr noalias %arg0.ptr, i64 %arg1)"));
+    assert!(ll.contains("define ptr @increment_head(ptr noalias %arg0)"));
+    assert!(ll.contains("call void @llvm.assume(i1 "));
 
     let _ = fs::remove_file(&src_path);
     let _ = fs::remove_file(&exe_path);

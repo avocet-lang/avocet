@@ -807,6 +807,23 @@
   - LLVM Release는 콜백을 쓰는 프로그램을 Cranelift로 폴백한다. LLVM 하강은 Week 93 범위다.
   - 만든 스레드가 큐를 비우지 않고 값 반환 콜백을 호출한 C 스레드를 기다리면 교착 상태가 된다. 명세에 기록했고 런타임이 감지하지는 않는다.
 
+### [0.1.1] — Week 93: LLVM 값 타입과 연산 (LLVM-1, LLVM-2 일부)
+
+- **주요 구현:**
+  - 함수 단위 혼합 빌드. LLVM이 하강할 수 있는 함수는 `@avocet_native_<이름>` 본문과 Cranelift 워드 ABI 어댑터(`avocet_fn_<id>_<이름>`)로 내보내고, Cranelift 함수 호출은 선언과 심으로 연결한다. Cranelift는 LLVM 심볼을 가져오고 나머지 함수·진입점·trap 표를 내보내며, 두 오브젝트를 한 실행 파일로 링크한다. 지원 판정은 호출 관계를 따라 고정점까지 반복한다. 두 백엔드가 같은 MIR(단형화, 크기 지정 정수 확장과 범위 검사, 상수 인라인)을 보도록 `prepare_native_mir`를 공유한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 요약에 `llvm-fns=k/n`을 출력한다. 하강할 함수가 없으면 이전처럼 전체를 Cranelift로 빌드한다.
+  - LLVM-1 값 타입. 크기 지정 정수, `f32`·`f64`, `T?`, `Result<T, E>`, 비어 있지 않은 튜플(성분은 스칼라·`str`·`[i64]`)을 받는다. 옵션·`Result`는 Cranelift와 같은 태그 상자를 쓰고, 해제는 배치별 소멸자(`avocet.dtor.N`)와 `avocet_drop_with_dtor`로 한다. `mut` 매개변수는 모든 지원 타입에서 Cranelift와 같은 8바이트 슬롯 주소로 전달하고, `mut [i64]`는 리스트 포인터를 넘긴다. 백엔드 경계를 넘는 `mut` 호출도 쓰기를 보존한다.
+  - LLVM-2 연산. 문자열 보간, 문자열 메서드(`len`, `contains`, `trim`, `replace`, `slice`, `pad_left` 등)와 비교, 형 변환(범위 검사 포함), 0 검사가 있는 `/`·`%`, 계약 조건(`requires`·`ensures`·`assert`), `Some`·`Ok`·`Err` 생성과 `?`, 튜플 생성, 스택 `[i64]` 리스트, 모든 부동소수점 비교를 하강한다. 정수 넘침과 0 나누기는 Cranelift와 같은 `E3021`·`E3020` 메시지로 끝난다.
+  - 혼합 빌드에서 드러난 네이티브 Release 하강 결함을 고쳤다. FBIP 재사용이 일부 필드만 쓸 때 다른 오프셋에 쓰던 문제, 공유 리스트에 `push`할 때 복사하지 않던 문제, 함수 반환 타입을 단형화 전 시그니처에서 읽던 문제다.
+- **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`, `scf_memref_lower`), `avocet-codegen-cranelift` AOT 오브젝트·링커, `avocet-cli` 빌드 드라이버, 명세
+- **완료 기준·검증:**
+  - 새 기능 픽스처(`tests/llvm_values`: 스칼라, `mut`, 옵션, `Result`·튜플, 문자열·계약) 5개가 모든 함수를 LLVM으로 빌드하고(폴백 0건) Debug와 같은 출력을 낸다. `E3020`·`E3021`·`requires` 위반이 Debug와 같은 메시지로 종료 코드 101을 내고, 혼합 빌드의 양방향 `mut` 호출이 Debug와 같다([테스트](../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)).
+  - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 38개가 LLVM 함수를 포함해 빌드되고(Week 85 기록 1개), 전체 함수 317개 중 154개(48.6%)가 LLVM으로 컴파일된다. 38개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 `record_enum_fields`(레코드·enum), `remediation_r4_async_poll`(비동기), `std_env_io`(`[str]`, `std.fs`)다.
+  - Cranelift에 남은 함수의 사유: `[i64]` 외 리스트 36, 레코드·enum 연산 34와 타입 22, 함수 값 23, 메서드 13, `std.arena` 8, 비동기 7, `Cranelift 함수에 mut 힙 값 전달` 3, 맵 2, 기타 표준 라이브러리 호출(`std.time.ms`, `std.io.eprint`, `std.fs.temp_dir`) 4.
+  - Week 80·82 보류 그래프 픽스처: `tests/wasm/week81-multiword-id.avo`는 1/3 함수가 LLVM이고(`Id`·`Pool`을 쓰는 2개는 Cranelift) 출력 `week81-id-ok`가 같다. `tests/benchmarks/cpu/arena_graph.avo`는 `std.arena` 때문에 전체 폴백하며 출력이 같다.
+- **남은 제한:**
+  - 레코드·enum과 제네릭 인스턴스, `[i64]` 외 리스트, 맵, 함수 값, 메서드, `Id<T>`·`Pool<T>`, Week 91 C ABI와 Week 92 콜백의 LLVM 하강은 Week 94로 넘겼다. 작업 공간은 여전히 전체 폴백한다.
+  - LLVM 함수의 trap은 원본 위치 없이 같은 메시지를 내며 trap 번호가 Cranelift와 다르다. 문자열 보간과 계약 조건은 `u64`와 형식 지정자를 하강하지 않는다. `--emit-obj`는 Cranelift를 쓴다.
+
 ---
 
 #### Week 54 검증과 CoW 측정
