@@ -1724,9 +1724,7 @@ impl LlvmIrEmitter {
                     for (index, (v, ty)) in args.iter().enumerate() {
                         let value = self.resolve_val(v, remap);
                         let param = param_tys.as_ref().and_then(|p| p.get(index));
-                        if *ty != MlirType::I128
-                            && param.is_some_and(|p| p == "{ i64, i64 }")
-                        {
+                        if *ty != MlirType::I128 && param.is_some_and(|p| p == "{ i64, i64 }") {
                             // `none` for an `Id<T>?` parameter: the zero handle (Week 97).
                             arg_strs.push("{ i64, i64 } zeroinitializer".to_string());
                         } else if *ty == MlirType::I128 {
@@ -2909,13 +2907,17 @@ impl LlvmIrEmitter {
                         if let [(buffer, _)] = operands.as_slice() {
                             let buffer = self.resolve_val(buffer, remap);
                             if op_name == "avocet.pin_enter" {
-                                self.decls.insert("declare void @avocet_pin_enter(ptr)".into());
-                                let _ = writeln!(out, "  call void @avocet_pin_enter(ptr {buffer})");
+                                self.decls
+                                    .insert("declare void @avocet_pin_enter(ptr)".into());
+                                let _ =
+                                    writeln!(out, "  call void @avocet_pin_enter(ptr {buffer})");
                             } else {
                                 self.decls
                                     .insert("declare zeroext i1 @avocet_pin_exit(ptr)".into());
-                                let _ =
-                                    writeln!(out, "  call zeroext i1 @avocet_pin_exit(ptr {buffer})");
+                                let _ = writeln!(
+                                    out,
+                                    "  call zeroext i1 @avocet_pin_exit(ptr {buffer})"
+                                );
                             }
                         }
                     }
@@ -3165,8 +3167,10 @@ impl LlvmIrEmitter {
                                 "field_ptr_{}",
                                 LLVM_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
                             );
-                            let _ =
-                                writeln!(out, "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}");
+                            let _ = writeln!(
+                                out,
+                                "  %{ptr} = getelementptr i8, ptr {base}, i64 {offset}"
+                            );
                             let displaced = string_attr(attrs, "release").map(|layout| {
                                 let old = self.fresh("displaced");
                                 let _ = writeln!(out, "  {old} = load ptr, ptr %{ptr}, align 8");
@@ -3971,7 +3975,11 @@ impl LlvmIrEmitter {
             value
         };
         let split = |this: &mut Self, out: &mut String, id: &str| {
-            let (high, pool_id, raw) = (this.fresh("id_hi"), this.fresh("id_pool"), this.fresh("id_raw"));
+            let (high, pool_id, raw) = (
+                this.fresh("id_hi"),
+                this.fresh("id_pool"),
+                this.fresh("id_raw"),
+            );
             let _ = writeln!(
                 out,
                 "  {raw} = trunc i128 {id} to i64\n  {high} = lshr i128 {id}, 64\n  {pool_id} = trunc i128 {high} to i64"
@@ -3990,7 +3998,10 @@ impl LlvmIrEmitter {
         let dup = |this: &mut Self, out: &mut String, word: &str| {
             this.decls.insert("declare void @avocet_dup(ptr)".into());
             let ptr = this.fresh("arena_ptr");
-            let _ = writeln!(out, "  {ptr} = inttoptr i64 {word} to ptr\n  call void @avocet_dup(ptr {ptr})");
+            let _ = writeln!(
+                out,
+                "  {ptr} = inttoptr i64 {word} to ptr\n  call void @avocet_dup(ptr {ptr})"
+            );
         };
         let label = |this: &mut Self, name: &str| {
             let id = this.tmp_seq;
@@ -4006,7 +4017,13 @@ impl LlvmIrEmitter {
                 }
                 let slot = self.fresh("pool_out");
                 let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
-                let raw = call(self, out, "i64", "avocet_arena_insert", &format!("ptr {pool}, i64 {word}, ptr {slot}"));
+                let raw = call(
+                    self,
+                    out,
+                    "i64",
+                    "avocet_arena_insert",
+                    &format!("ptr {pool}, i64 {word}, ptr {slot}"),
+                );
                 let (pool_id, wide_pool, wide_raw, high) = (
                     self.fresh("pool_id"),
                     self.fresh("pool_wide"),
@@ -4024,16 +4041,34 @@ impl LlvmIrEmitter {
                 let word = self.emit_bits_word(out, value, ty);
                 let ids = format!("ptr {pool}, i64 {pool_id}, i64 {raw}");
                 if !rc {
-                    let live = call(self, out, "i64", "avocet_arena_set", &format!("{ids}, i64 {word}"));
+                    let live = call(
+                        self,
+                        out,
+                        "i64",
+                        "avocet_arena_set",
+                        &format!("{ids}, i64 {word}"),
+                    );
                     set_word(out, &live);
                     return;
                 }
                 let live = call(self, out, "i64", "avocet_arena_contains", &ids);
                 dup(self, out, &word);
-                let old = call(self, out, "i64", "avocet_arena_replace", &format!("{ids}, i64 {word}"));
+                let old = call(
+                    self,
+                    out,
+                    "i64",
+                    "avocet_arena_replace",
+                    &format!("{ids}, i64 {word}"),
+                );
                 // A stale handle hands `value` back; a pool that does not own its values (one
                 // from Cranelift's tree code) keeps the old value's reference.
-                let owns = call(self, out, "i64", "avocet_arena_owns", &format!("ptr {pool}"));
+                let owns = call(
+                    self,
+                    out,
+                    "i64",
+                    "avocet_arena_owns",
+                    &format!("ptr {pool}"),
+                );
                 let (owned, stale, release, old_ptr) = (
                     self.fresh("owned"),
                     self.fresh("stale"),
@@ -4075,7 +4110,13 @@ impl LlvmIrEmitter {
                 } else if rc {
                     // `remove` moves the value out of a pool that owns it and shares it with
                     // one that does not.
-                    let owns = call(self, out, "i64", "avocet_arena_owns", &format!("ptr {pool}"));
+                    let owns = call(
+                        self,
+                        out,
+                        "i64",
+                        "avocet_arena_owns",
+                        &format!("ptr {pool}"),
+                    );
                     let owned = self.fresh("owned");
                     let (share, boxed) = (label(self, "share"), label(self, "boxed"));
                     let _ = writeln!(
@@ -4086,7 +4127,13 @@ impl LlvmIrEmitter {
                     let _ = writeln!(out, "  br label %{boxed}\n{boxed}:");
                     last = boxed;
                 }
-                let boxed_value = call(self, out, "ptr", "avocet_tagged_new1", &format!("i64 1, i64 {word}"));
+                let boxed_value = call(
+                    self,
+                    out,
+                    "ptr",
+                    "avocet_tagged_new1",
+                    &format!("i64 1, i64 {word}"),
+                );
                 let _ = writeln!(
                     out,
                     "  br label %{join}\n{join}:\n  {res} = phi ptr [ null, %{entry} ], [ {boxed_value}, %{last} ]"
@@ -4095,7 +4142,13 @@ impl LlvmIrEmitter {
             }
             "contains" => {
                 let (pool_id, raw) = split(self, out, &operands[1].0);
-                let live = call(self, out, "i64", "avocet_arena_contains", &format!("ptr {pool}, i64 {pool_id}, i64 {raw}"));
+                let live = call(
+                    self,
+                    out,
+                    "i64",
+                    "avocet_arena_contains",
+                    &format!("ptr {pool}, i64 {pool_id}, i64 {raw}"),
+                );
                 set_word(out, &live);
             }
             "len" => {
@@ -4114,7 +4167,13 @@ impl LlvmIrEmitter {
                 let _ = writeln!(out, "  {line}");
             }
             _ => {
-                call(self, out, "void", "avocet_arena_clear", &format!("ptr {pool}"));
+                call(
+                    self,
+                    out,
+                    "void",
+                    "avocet_arena_clear",
+                    &format!("ptr {pool}"),
+                );
                 set_word(out, "0");
             }
         }

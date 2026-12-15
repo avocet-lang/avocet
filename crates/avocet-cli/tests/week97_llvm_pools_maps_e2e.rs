@@ -106,7 +106,11 @@ fn debug_and_release(
         assert_eq!(count(&out, "llvm-fns"), (llvm, fns), "{}", text(&out));
         let stderr = String::from_utf8_lossy(&out.stderr);
         for f in clif {
-            assert!(stderr.contains(&format!("'{f}' (operation ")), "{}", text(&out));
+            assert!(
+                stderr.contains(&format!("'{f}' (operation ")),
+                "{}",
+                text(&out)
+            );
         }
         if clif.is_empty() {
             assert!(!stderr.contains("leaves"), "{}", text(&out));

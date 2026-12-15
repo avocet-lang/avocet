@@ -10,8 +10,8 @@ use avocet_mir::{MirProgram, ParamOwnership};
 
 use crate::dialect::{ArithIntBinOp, MlirAttr, MlirModule, MlirOp, MlirType, MlirValue};
 use crate::llvm_lower::{
-    builtin_name, clif_i128_ty, emit_llvm_module, host_llvm_triple, native_user_symbol, string_attr,
-    verify_llvm_ir,
+    builtin_name, clif_i128_ty, emit_llvm_module, host_llvm_triple, native_user_symbol,
+    string_attr, verify_llvm_ir,
 };
 use crate::{ContractOptStats, MlirLowerOptions, verify_mlir_module};
 
@@ -226,9 +226,9 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         // pool of values it can release (Week 97).
         Ty::Named { name, .. } if name == "std.arena.Id" => true,
         Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id") => true,
-        Ty::Named { name, args } if name == "std.arena.Pool" => {
-            args.first().is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_layout(ctx, elem))
-        }
+        Ty::Named { name, args } if name == "std.arena.Pool" => args
+            .first()
+            .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_layout(ctx, elem)),
         Ty::Named { name, .. }
             if name.starts_with("std.arena.")
                 || name.starts_with("ffi.")
@@ -750,7 +750,12 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         // A pinned list as its `ffi.PinGuard` (Week 97): one pointer.
                         (operands.as_slice(), result),
                         (
-                            [(_, MlirType::AvocetList | MlirType::TensorDyn(_) | MlirType::MemRefDyn(_))],
+                            [(
+                                _,
+                                MlirType::AvocetList
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
+                            )],
                             Some((_, MlirType::AvocetObj))
                         )
                     )
@@ -783,8 +788,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }
                 "avocet.try_is_ok" => {
                     // An `Id<T>?` is its handle, `none` 0 (Week 97).
-                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj | MlirType::I128)])
-                        && attrs.iter().any(|(key, _)| key == "optional")
+                    matches!(
+                        operands.as_slice(),
+                        [(_, MlirType::AvocetObj | MlirType::I128)]
+                    ) && attrs.iter().any(|(key, _)| key == "optional")
                 }
                 "avocet.unwrap_try" => {
                     matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
@@ -926,11 +933,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && string_attr(attrs, "elem_layout").is_some()
                 }
                 "avocet.id_part" => matches!(operands.as_slice(), [(_, MlirType::I128)]),
-                op if op.starts_with("avocet.pool.") => pool_method_supported(
-                    &op["avocet.pool.".len()..],
-                    operands,
-                    result.as_ref().map(|(_, ty)| ty),
-                ) && string_attr(attrs, "elem_layout").is_some(),
+                op if op.starts_with("avocet.pool.") => {
+                    pool_method_supported(
+                        &op["avocet.pool.".len()..],
+                        operands,
+                        result.as_ref().map(|(_, ty)| ty),
+                    ) && string_attr(attrs, "elem_layout").is_some()
+                }
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
                     ["key_kind", "value_kind"]
@@ -950,10 +959,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         operands.as_slice(),
                         [(_, MlirType::AvocetList), (_, MlirType::I64), (_, value)]
                             if crate::llvm_lower::mlir_ty_to_llvm_ir(value) == "ptr"
-                    ) && attrs.iter().any(|(key, value)| {
-                        key == "stride" && matches!(value, MlirAttr::Int(8))
-                    }) && (string_attr(attrs, "release").is_some()
-                        || attrs.iter().any(|(key, _)| key == "writeback"))
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "stride" && matches!(value, MlirAttr::Int(8)))
+                        && (string_attr(attrs, "release").is_some()
+                            || attrs.iter().any(|(key, _)| key == "writeback"))
                 }
                 // Without the layout attributes LLVM would read and write at offset 0.
                 "avocet.field_get" => attrs.iter().any(|(key, _)| key == "offset"),
@@ -1104,7 +1114,11 @@ fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, Ml
 
 /// Whether LLVM lowers `pool.method(...)` with these operands and result: the pool, then an
 /// `Id` and a value word as the method takes them (Week 97).
-fn pool_method_supported(method: &str, operands: &[(MlirValue, MlirType)], result: Option<&MlirType>) -> bool {
+fn pool_method_supported(
+    method: &str,
+    operands: &[(MlirValue, MlirType)],
+    result: Option<&MlirType>,
+) -> bool {
     let word = |ty: &MlirType| box_payload(ty) && *ty != MlirType::I128;
     let flag = matches!(result, Some(MlirType::I1 | MlirType::I64));
     match (method, operands) {

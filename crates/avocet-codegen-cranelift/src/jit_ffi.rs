@@ -577,7 +577,10 @@ pub(super) fn emit_native_c_call(
         };
         by_param[k].push(v);
     }
-    let vals: Vec<Value> = sret.into_iter().chain(by_param.into_iter().flatten()).collect();
+    let vals: Vec<Value> = sret
+        .into_iter()
+        .chain(by_param.into_iter().flatten())
+        .collect();
     let call = b.ins().call(*func_ref, &vals);
     let results = b.inst_results(call).to_vec();
     for list in pinned.into_iter().rev() {

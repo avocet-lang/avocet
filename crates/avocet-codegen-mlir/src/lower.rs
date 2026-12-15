@@ -861,7 +861,13 @@ impl<'a> FnLowerer<'a> {
                 let (buffer, buffer_ty) = self.lower_operand(&args[0].operand, ops);
                 let guard = self.coerce_type(buffer, &buffer_ty, &MlirType::AvocetObj, ops);
                 if avocet_mir::needs_rc(&ty) {
-                    generic(self, "avocet.pin_enter", vec![(guard.clone(), MlirType::AvocetObj)], None, ops);
+                    generic(
+                        self,
+                        "avocet.pin_enter",
+                        vec![(guard.clone(), MlirType::AvocetObj)],
+                        None,
+                        ops,
+                    );
                 }
                 return Some((guard, MlirType::AvocetObj));
             }
@@ -875,7 +881,13 @@ impl<'a> FnLowerer<'a> {
                 };
                 let (guard, _) = self.lower_operand(&args[0].operand, ops);
                 if pinned.first().is_some_and(avocet_mir::needs_rc) {
-                    generic(self, "avocet.pin_exit", vec![(guard, MlirType::AvocetObj)], None, ops);
+                    generic(
+                        self,
+                        "avocet.pin_exit",
+                        vec![(guard, MlirType::AvocetObj)],
+                        None,
+                        ops,
+                    );
                 }
                 return Some((self.emit_default_value(&MlirType::I64, ops), MlirType::I64));
             }
@@ -1248,14 +1260,12 @@ impl<'a> FnLowerer<'a> {
     fn struct_variant_fields(&self, name: &str) -> Option<Vec<String>> {
         let (enum_name, variant) = name.rsplit_once('.')?;
         let def = self.enum_defs.get(enum_name)?;
-        def.variants
-            .iter()
-            .find_map(|v| match &v.kind {
-                avocet_hir::HirEnumVariantKind::Struct(fields) if v.name == variant => {
-                    Some(fields.iter().map(|f| f.name.clone()).collect())
-                }
-                _ => None,
-            })
+        def.variants.iter().find_map(|v| match &v.kind {
+            avocet_hir::HirEnumVariantKind::Struct(fields) if v.name == variant => {
+                Some(fields.iter().map(|f| f.name.clone()).collect())
+            }
+            _ => None,
+        })
     }
 
     /// The captures of a native closure, as Cranelift stores them: each capture's type, its
@@ -2172,7 +2182,13 @@ impl<'a> FnLowerer<'a> {
             operands: vec![(value, val_ty.clone())],
             attrs: self.make_unique_attrs(ty),
         });
-        self.write_place_with(receiver, unique.clone(), val_ty.clone(), Displaced::Kept, ops);
+        self.write_place_with(
+            receiver,
+            unique.clone(),
+            val_ty.clone(),
+            Displaced::Kept,
+            ops,
+        );
         (unique, val_ty)
     }
 
@@ -2537,9 +2553,10 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(k, ops));
                     let (value, ty) = self.lower_operand(v, ops);
                     operands.push(match &kinds {
-                        Some((_, value_ty)) => {
-                            (self.coerce_type(value, &ty, value_ty, ops), value_ty.clone())
-                        }
+                        Some((_, value_ty)) => (
+                            self.coerce_type(value, &ty, value_ty, ops),
+                            value_ty.clone(),
+                        ),
                         None => (value, ty),
                     });
                 }
@@ -2989,7 +3006,14 @@ impl<'a> FnLowerer<'a> {
                         Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && matches!(
                         method,
-                        "insert" | "get" | "set" | "remove" | "contains" | "len" | "is_empty" | "clear"
+                        "insert"
+                            | "get"
+                            | "set"
+                            | "remove"
+                            | "contains"
+                            | "len"
+                            | "is_empty"
+                            | "clear"
                     )
                     && let Some(ty) = self.place_avo_ty(&receiver)
                     && let Some(elem) = pool_elem(&ty).cloned()
@@ -3001,7 +3025,10 @@ impl<'a> FnLowerer<'a> {
                         // The value argument of `insert(v)` and `set(id, v)`.
                         let is_value = (method, i) == ("insert", 0) || (method, i) == ("set", 1);
                         operands.push(if is_value {
-                            (self.coerce_type(value, &value_ty, &elem_ty, ops), elem_ty.clone())
+                            (
+                                self.coerce_type(value, &value_ty, &elem_ty, ops),
+                                elem_ty.clone(),
+                            )
                         } else {
                             (value, value_ty)
                         });
@@ -3016,7 +3043,8 @@ impl<'a> FnLowerer<'a> {
                         "elem_rc".to_string(),
                         MlirAttr::Bool(avocet_mir::needs_rc(&elem)),
                     )];
-                    if let Some(layout) = release_layout(self.value_layouts, self.enum_defs, &elem) {
+                    if let Some(layout) = release_layout(self.value_layouts, self.enum_defs, &elem)
+                    {
                         attrs.push(("elem_layout".to_string(), MlirAttr::Str(layout)));
                     }
                     let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
@@ -3745,7 +3773,11 @@ impl<'a> FnLowerer<'a> {
             return None;
         };
         let base = name.split_once('<').map_or(name.as_str(), |(base, _)| base);
-        if base != struct_name.split_once('<').map_or(struct_name, |(base, _)| base) {
+        if base
+            != struct_name
+                .split_once('<')
+                .map_or(struct_name, |(base, _)| base)
+        {
             return None;
         }
         let def = self
@@ -4611,8 +4643,7 @@ fn lower_cfg_body(
                     let cond_v = if let Some(value) = invariant {
                         value
                     } else if (wasm
-                        || native_release
-                            && !matches!(kind, ContractCheckKind::Invariant { .. }))
+                        || native_release && !matches!(kind, ContractCheckKind::Invariant { .. }))
                         && let Some(operand) = operand
                     {
                         let (value, ty) = lowerer.lower_operand(operand, &mut ops);
