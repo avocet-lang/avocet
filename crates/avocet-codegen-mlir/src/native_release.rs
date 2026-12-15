@@ -211,8 +211,12 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => true,
         // A callback handle word (Week 95).
         Ty::Named { name, .. } if name == avocet_ffi::FFI_CALLBACK => true,
-        // A C struct record (`c:point.h.Point`): a box that is never released, as in Cranelift.
+        // A C struct record (`c:point.h.Point`), released like any record (Week 97).
         Ty::Named { name, .. } if name.starts_with("c:") => true,
+        // A C string view: a pointer word (Week 97).
+        Ty::Named { name, .. } if name == avocet_ffi::FFI_VIEW => true,
+        // A pin guard: the pinned buffer's pointer word (Week 97).
+        Ty::Named { name, .. } if name == avocet_ffi::FFI_PIN_GUARD => true,
         // A raw C pointer, null for `none` (Week 96).
         Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR => true,
         Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {
@@ -704,14 +708,16 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ) && int("stride") == Some(8)
                         && int("elem_size") == Some(8)
                         && result.as_ref().is_some_and(|(_, ty)| {
-                            matches!(
-                                ty,
-                                MlirType::I64
-                                    | MlirType::F64
-                                    | MlirType::AvocetStr
-                                    | MlirType::AvocetObj
-                                    | MlirType::AvocetList
-                            )
+                            // An inner list of `[[T]]` (Week 97).
+                            is_scalar_list(ty)
+                                || matches!(
+                                    ty,
+                                    MlirType::I64
+                                        | MlirType::F64
+                                        | MlirType::AvocetStr
+                                        | MlirType::AvocetObj
+                                        | MlirType::AvocetList
+                                )
                         })
                 }
                 // Narrowing keeps the low bits; widening needs the source's signedness.
@@ -729,6 +735,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             [(_, MlirType::F32 | MlirType::F64)],
                             Some((_, MlirType::F32 | MlirType::F64))
                         )
+                    ) || matches!(
+                        // A pinned list as its `ffi.PinGuard` (Week 97): one pointer.
+                        (operands.as_slice(), result),
+                        (
+                            [(_, MlirType::AvocetList | MlirType::TensorDyn(_) | MlirType::MemRefDyn(_))],
+                            Some((_, MlirType::AvocetObj))
+                        )
                     )
                 }
                 // C calls and the callback built-ins (Week 95); `lower` admits only the
@@ -740,7 +753,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                 }
                 "avocet.callback_poll" => operands.is_empty(),
+                "avocet.c_strlen" | "avocet.str_from_c" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                }
                 "avocet.callback_release" => matches!(operands.as_slice(), [(_, MlirType::I64)]),
+                "avocet.pin_enter" | "avocet.pin_exit" => {
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                }
                 "avocet.len" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr | MlirType::AvocetList)]
@@ -881,6 +900,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 == Some(crate::llvm_lower::llvm_size_for_ty(elem) as i64));
                     word_list || boxed_list || scalar_list
                 }
+                "avocet.map_insert" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetObj), (_, key), (_, value)]
+                        if box_payload(key) && box_payload(value)
+                ),
                 // An element of a list of heap values: replaced and released, or written back
                 // after `make_unique` (Week 97). Scalar lists store through memrefs.
                 "avocet.index_set" => {
@@ -938,6 +962,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         (is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
                             && stride.is_some_and(|stride| (1..=8).contains(&stride))
                             && (int_bits(value).is_some()
+                                // An inner list of `[[T]]` (Week 97).
+                                || is_scalar_list(value)
                                 || matches!(
                                     value,
                                     MlirType::F64
@@ -961,6 +987,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     },
                     // `avocet_cow_record` copies `cow_words` 8-byte words and dups the words
                     // of `cow_mask`: a record or tuple whose layout aligns to words (Week 97).
+                    // `avocet_cow_map` copies a shared map (Week 97).
+                    Some("map") => matches!(operands.as_slice(), [(_, MlirType::AvocetObj)]),
                     Some("record" | "tuple") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                             && attrs

@@ -123,7 +123,8 @@ pub(crate) struct CRecordBox {
 /// (`#n`) that `^n` refers back to in a recursive type: `R#n(SIZE;K@OFFSET,...)` is a
 /// record or tuple, `O#n(K)` a `T?` box (`none` is null), `X#n(K;K)` a `Result` box (tag
 /// 0 is `Ok`) and `E#n(K,...|...)` an enum box with one payload word per field and variant.
-/// `c` is a function value and `C` a list of them (Week 95).
+/// `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
+/// words, `M` a list of lists of strings and `H` a map (Week 97).
 pub(crate) fn release_layout(
     layouts: &ValueLayouts<'_>,
     enums: &EnumDefs,
@@ -171,6 +172,14 @@ fn release_kind(
         Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { params, ret } if fn_value_words(params, ret)) =>
         {
             return Some("C".into());
+        }
+        Ty::Map { .. } => return Some("H".into()),
+        // `avocet_list_drop_lists` releases each inner list, as Cranelift's native path does.
+        Ty::List(elem) if matches!(elem.as_ref(), Ty::List(inner) if **inner == Ty::Str) => {
+            return Some("M".into());
+        }
+        Ty::List(elem) if matches!(elem.as_ref(), Ty::List(inner) if release_word(inner)) => {
+            return Some("N".into());
         }
         Ty::List(elem) => {
             let kind = release_kind(layouts, enums, elem, stack, next)?;
@@ -800,6 +809,49 @@ impl<'a> FnLowerer<'a> {
                     ops,
                 ));
             }
+            // A C string view is the pointer itself; it reads its length or copies itself into
+            // a string as Cranelift's native path does (Week 97).
+            "ffi.c_str_view" if args.len() == 1 => {
+                return Some(self.lower_operand(&args[0].operand, ops));
+            }
+            ".to_owned" | ".len"
+                if args.len() == 1
+                    && matches!(arg_ty(self, &args[0]), Some(Ty::Named { name, .. })
+                        if name == avocet_ffi::FFI_VIEW) =>
+            {
+                let view = self.lower_operand(&args[0].operand, ops);
+                let (op, ty) = if callee == ".len" {
+                    ("avocet.c_strlen", MlirType::I64)
+                } else {
+                    ("avocet.str_from_c", MlirType::AvocetStr)
+                };
+                return Some(generic(self, op, vec![view], Some(ty), ops));
+            }
+            // `ffi.pin(xs)` pins a reference-counted buffer until `guard.release()`; the guard
+            // is the buffer pointer itself, as in Cranelift (Week 97).
+            "ffi.pin" if args.len() == 1 => {
+                let ty = arg_ty(self, &args[0])?;
+                let (buffer, buffer_ty) = self.lower_operand(&args[0].operand, ops);
+                let guard = self.coerce_type(buffer, &buffer_ty, &MlirType::AvocetObj, ops);
+                if avocet_mir::needs_rc(&ty) {
+                    generic(self, "avocet.pin_enter", vec![(guard.clone(), MlirType::AvocetObj)], None, ops);
+                }
+                return Some((guard, MlirType::AvocetObj));
+            }
+            ".release"
+                if args.len() == 1
+                    && matches!(arg_ty(self, &args[0]), Some(Ty::Named { name, .. })
+                        if name == avocet_ffi::FFI_PIN_GUARD) =>
+            {
+                let Some(Ty::Named { args: pinned, .. }) = arg_ty(self, &args[0]) else {
+                    unreachable!()
+                };
+                let (guard, _) = self.lower_operand(&args[0].operand, ops);
+                if pinned.first().is_some_and(avocet_mir::needs_rc) {
+                    generic(self, "avocet.pin_exit", vec![(guard, MlirType::AvocetObj)], None, ops);
+                }
+                return Some((self.emit_default_value(&MlirType::I64, ops), MlirType::I64));
+            }
             ".release" if args.len() == 1 && is_callback(&arg_ty(self, &args[0])) => {
                 let handle = self.lower_operand(&args[0].operand, ops);
                 return Some(generic(
@@ -865,9 +917,9 @@ impl<'a> FnLowerer<'a> {
                     }
                     avocet_ffi::CType::Bool
                     | avocet_ffi::CType::Char { .. }
+                    // A `u64` is an integer word like `i64` (`u64(xs.len)` for a `size_t`).
                     | avocet_ffi::CType::Int { .. } => {
                         ty.as_ref().is_some_and(|ty| ty.is_int() || *ty == Ty::Bool)
-                            && ty != Some(Ty::U64)
                     }
                     _ => false,
                 };
@@ -1032,6 +1084,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 "list"
             }
+            (Ty::Map { .. }, _) => "map",
             (Ty::Tuple(_), Some(_)) => "tuple",
             (_, Some(_)) => "record",
             _ => "pool",
@@ -1570,6 +1623,22 @@ impl<'a> FnLowerer<'a> {
                     attrs,
                 });
             }
+            // `m[k] = v`: the map takes the owned value and a reference to the key, as
+            // Cranelift's native path inserts it (Week 97).
+            MirPlace::Index { base, index }
+                if self.native_release
+                    && matches!(self.place_avo_ty(base), Some(Ty::Map { .. })) =>
+            {
+                let (map_v, map_ty) = self.lower_place_read(base, ops);
+                let key = self.lower_operand(index, ops);
+                let key_str = key.1 == MlirType::AvocetStr;
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.map_insert".to_string(),
+                    result: None,
+                    operands: vec![(map_v, map_ty), key, (val, val_ty)],
+                    attrs: vec![("key_str".to_string(), MlirAttr::Bool(key_str))],
+                });
+            }
             MirPlace::Index { base, index } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
@@ -1684,9 +1753,6 @@ impl<'a> FnLowerer<'a> {
         res
     }
 
-    /// A native Release field value converted to the scalar type of field `name` of
-    /// `record_ty`, which LLVM stores at its own width: an `i64` or `f64` constant for an
-    /// `i32` or `f32` field would overwrite the next field (Week 96).
     /// The type of `field` of a value of type `record`, with its type arguments applied.
     fn field_avo_ty(&self, record: &Ty, field: &str) -> Option<Ty> {
         let index = match record {
@@ -1705,6 +1771,9 @@ impl<'a> FnLowerer<'a> {
             .nth(index)
     }
 
+    /// A native Release field value converted to the scalar type of field `name` of
+    /// `record_ty`, which LLVM stores at its own width: an `i64` or `f64` constant for an
+    /// `i32` or `f32` field would overwrite the next field (Week 96).
     fn coerce_to_field(
         &mut self,
         record_ty: &Ty,
@@ -1912,22 +1981,48 @@ impl<'a> FnLowerer<'a> {
         }
         // A dynamic call such as `entry.points.push(value)` is represented in CFG
         // MIR by its dotted name. Recover the field place for copy-on-write and writeback.
-        let mut projections = name.split('.');
-        let root = projections.next()?;
-        let mut place = if let Some(&id) = named_receivers.get(root) {
-            MirPlace::Local {
+        // `o[0].items.push(v)`: an element is indexed by a literal or a named local (Week 97).
+        let local = |name: &str| {
+            named_receivers.get(name).map(|&id| MirPlace::Local {
                 id,
-                name: root.to_string(),
+                name: name.to_string(),
+            })
+        };
+        let indexed = |mut place: MirPlace, mut rest: &str| {
+            while let Some(inner) = rest.strip_prefix('[') {
+                let (index, tail) = inner.split_once(']')?;
+                let index = if index.bytes().all(|b| b.is_ascii_digit()) && !index.is_empty() {
+                    MirOperand::ConstInt(index.to_string())
+                } else {
+                    MirOperand::Place(local(index)?)
+                };
+                place = MirPlace::Index {
+                    base: Box::new(place),
+                    index: Box::new(index),
+                };
+                rest = tail;
             }
+            rest.is_empty().then_some(place)
+        };
+        let split = |segment: &'b str| segment.split_at(segment.find('[').unwrap_or(segment.len()));
+        let mut projections = name.split('.');
+        let (root, rest) = split(projections.next()?);
+        let place = if let Some(place) = local(root) {
+            place
         } else {
             let id = root.strip_prefix("_t")?.parse().ok()?;
             MirPlace::Temp(avocet_mir::TempId(id))
         };
-        for field in projections {
-            place = MirPlace::Field {
-                base: Box::new(place),
-                field: field.to_string(),
-            };
+        let mut place = indexed(place, rest)?;
+        for segment in projections {
+            let (field, rest) = split(segment);
+            place = indexed(
+                MirPlace::Field {
+                    base: Box::new(place),
+                    field: field.to_string(),
+                },
+                rest,
+            )?;
         }
         Some((place, method, args))
     }
@@ -2009,7 +2104,7 @@ impl<'a> FnLowerer<'a> {
             operands: vec![(value, val_ty.clone())],
             attrs: self.make_unique_attrs(ty),
         });
-        self.write_place(receiver, unique.clone(), val_ty.clone(), ops);
+        self.write_place_with(receiver, unique.clone(), val_ty.clone(), Displaced::Kept, ops);
         (unique, val_ty)
     }
 
@@ -2490,6 +2585,14 @@ impl<'a> FnLowerer<'a> {
             }
             MirRvalue::UnwrapTry(op) => {
                 let (v, ty) = self.lower_operand(op, ops);
+                // `ffi.Ptr?` uses the null niche: the pointer is its own payload (Week 97).
+                if self.native_release
+                    && let MirOperand::Place(place) = op
+                    && let Some(Ty::Optional(inner)) = self.place_avo_ty(place)
+                    && inner.named_type_name() == Some(avocet_ffi::FFI_PTR)
+                {
+                    return (v, ty);
+                }
                 let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
                 // Cranelift's native path hands the box to the unwrap: a heap payload is kept

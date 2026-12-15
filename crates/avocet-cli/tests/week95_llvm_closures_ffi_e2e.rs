@@ -4,8 +4,8 @@
 //! - `tests/llvm_values/closures_lists.avo` builds with no function left to Cranelift and
 //!   prints what the Debug build prints.
 //! - The Week 92 callback fixtures call C, pass lists and keep callbacks from LLVM functions;
-//!   only the function with an `ffi.View` value stays on Cranelift (the pinned fallback list;
-//!   `ffi.Ptr` values compile with LLVM since Week 96).
+//!   no function stays on Cranelift (`ffi.Ptr` values compile with LLVM since Week 96,
+//!   `ffi.View` values since Week 97).
 //! - The Elm acceptance example builds every module with LLVM and prints what Debug prints.
 //! - The build summary reports how many modules LLVM compiled entirely (`llvm-modules`).
 
@@ -210,8 +210,9 @@ fn c_calls_and_callbacks_compile_with_llvm_and_pin_the_fallback_list() {
         (
             "sync",
             "12\n10.25\nalpha false\nbeta false\ngamma true\n57\n142\n247\n",
-            &["'print_word' (value of type 'ffi.View<str>')"],
-            (8, 9),
+            // Week 97 lowers `ffi.View` with LLVM, so no function is left.
+            &[],
+            (9, 9),
         ),
         (
             "retained",

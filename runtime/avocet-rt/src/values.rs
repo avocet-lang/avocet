@@ -158,6 +158,26 @@ pub unsafe extern "C" fn avocet_map_drop(map: *mut u8) {
     }
 }
 
+/// MVS copy-on-write of a map for the LLVM IR of the MLIR pipeline (Week 97): `map` itself if
+/// it is unique, otherwise a copy ([`avocet_map_copy`]) after releasing the caller's reference
+/// to the original, which keeps its other owners.
+///
+/// # Safety
+/// `map` must be null or a live map.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_cow_map(map: *mut u8) -> *mut u8 {
+    if map.is_null() {
+        return map;
+    }
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(map) };
+    if hdr.is_unique() {
+        return map;
+    }
+    let copy = unsafe { avocet_map_copy(map) };
+    let _ = hdr.drop_ref();
+    copy
+}
+
 /// Makes an independent map, retaining one reference to each value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_copy(map: *const u8) -> *mut u8 {

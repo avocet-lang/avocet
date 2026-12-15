@@ -842,6 +842,10 @@ fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
                 format!("@avocet_cow_list(ptr $v, i64 {elem_rc})"),
             )
         }
+        Some(crate::MlirAttr::Str(k)) if k == "map" => (
+            "declare ptr @avocet_cow_map(ptr)".to_string(),
+            "@avocet_cow_map(ptr $v)".to_string(),
+        ),
         Some(crate::MlirAttr::Str(k)) if k == "pool" => (
             "declare ptr @avocet_cow_pool(ptr)".to_string(),
             "@avocet_cow_pool(ptr $v)".to_string(),
@@ -916,12 +920,13 @@ const DIVISION_BY_ZERO_TRAP: i64 = 3020 << 32;
 const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
 
 /// The numeric conversion a `call_builtin` performs (`f64(n)`, `u8(x)`), as Cranelift's
-/// native path supports it (`u64` keeps its own conversions there).
+/// `emit_numeric_conversion` does it: `u64` converts like `i64`, without a range check
+/// (Week 97).
 pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<&str> {
     builtin_name(attrs).filter(|name| {
         matches!(
             *name,
-            "f64" | "f32" | "i64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
+            "f64" | "f32" | "i64" | "u64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
         )
     })
 }
@@ -2113,6 +2118,44 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.c_strlen" | "avocet.str_from_c" => {
+                        if let (Some((res, _)), [(view, _)]) = (result, operands.as_slice()) {
+                            let view = self.resolve_val(view, remap);
+                            let (symbol, ret) = if op_name == "avocet.c_strlen" {
+                                ("avocet_c_strlen", "i64")
+                            } else {
+                                ("avocet_str_from_c", "ptr")
+                            };
+                            self.decls.insert(format!("declare {ret} @{symbol}(ptr)"));
+                            let _ = writeln!(
+                                out,
+                                "  {} = call {ret} @{symbol}(ptr {view})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.map_insert" => {
+                        if let [(map, _), (key, key_ty), (value, value_ty)] = operands.as_slice() {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let value = self.resolve_val(value, remap);
+                            if matches!(
+                                attrs.iter().find(|(k, _)| k == "key_str"),
+                                Some((_, MlirAttr::Bool(true)))
+                            ) {
+                                self.decls.insert("declare void @avocet_dup(ptr)".into());
+                                let _ = writeln!(out, "  call void @avocet_dup(ptr {key})");
+                            }
+                            let key = self.emit_bits_word(out, &key, key_ty);
+                            let value = self.emit_bits_word(out, &value, value_ty);
+                            self.decls
+                                .insert("declare void @avocet_map_insert(ptr, i64, i64)".into());
+                            let _ = writeln!(
+                                out,
+                                "  call void @avocet_map_insert(ptr {map}, i64 {key}, i64 {value})"
+                            );
+                        }
+                    }
                     "avocet.index_set" => {
                         if let [(list, _), (index, _), (value, ty)] = operands.as_slice() {
                             let list = self.resolve_val(list, remap);
@@ -2720,6 +2763,21 @@ impl LlvmIrEmitter {
                             let handle = self.resolve_val(handle, remap);
                             let _ =
                                 writeln!(out, "  call void @avocet_callback_release(i64 {handle})");
+                        }
+                    }
+                    // `ffi.pin` / `guard.release()`: a pin that outlives one C call.
+                    "avocet.pin_enter" | "avocet.pin_exit" if self.executable => {
+                        if let [(buffer, _)] = operands.as_slice() {
+                            let buffer = self.resolve_val(buffer, remap);
+                            if op_name == "avocet.pin_enter" {
+                                self.decls.insert("declare void @avocet_pin_enter(ptr)".into());
+                                let _ = writeln!(out, "  call void @avocet_pin_enter(ptr {buffer})");
+                            } else {
+                                self.decls
+                                    .insert("declare zeroext i1 @avocet_pin_exit(ptr)".into());
+                                let _ =
+                                    writeln!(out, "  call zeroext i1 @avocet_pin_exit(ptr {buffer})");
+                            }
                         }
                     }
                     // `avocet.c_call` pins its list arguments for the call.
@@ -3701,14 +3759,24 @@ impl LlvmIrEmitter {
     ) {
         let direct = match rel {
             Release::Word => return,
-            Release::Closure | Release::ClosureList => {
-                let symbol = if matches!(rel, Release::Closure) {
-                    "avocet_closure_drop"
-                } else {
-                    "avocet_list_drop_closures"
+            Release::Closure | Release::ClosureList | Release::Map => {
+                let symbol = match rel {
+                    Release::Closure => "avocet_closure_drop",
+                    Release::Map => "avocet_map_drop",
+                    _ => "avocet_list_drop_closures",
                 };
                 self.decls.insert(format!("declare void @{symbol}(ptr)"));
                 let _ = writeln!(out, "  call void @{symbol}(ptr {value})");
+                return;
+            }
+            Release::Lists(strings) => {
+                self.decls
+                    .insert("declare i1 @avocet_list_drop_lists(ptr, i1 zeroext)".into());
+                let tmp = self.fresh("drop");
+                let _ = writeln!(
+                    out,
+                    "  {tmp} = call i1 @avocet_list_drop_lists(ptr {value}, i1 zeroext {strings})"
+                );
                 return;
             }
             Release::Str => Some("avocet_str_drop"),
@@ -4612,6 +4680,10 @@ enum Release {
     StrList,
     Closure,
     ClosureList,
+    /// A list of lists of words (`false`) or of strings (`true`) (Week 97).
+    Lists(bool),
+    /// A map (Week 97).
+    Map,
     Boxes(Box<Release>),
     Def(usize, Box<BoxDef>),
     Ref(usize),
@@ -4691,6 +4763,9 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'L' => Release::StrList,
                 b'c' => Release::Closure,
                 b'C' => Release::ClosureList,
+                b'N' => Release::Lists(false),
+                b'M' => Release::Lists(true),
+                b'H' => Release::Map,
                 b'^' => Release::Ref(usize::try_from(self.num()?).ok()?),
                 b'B' => {
                     self.eat(b'(')?;
