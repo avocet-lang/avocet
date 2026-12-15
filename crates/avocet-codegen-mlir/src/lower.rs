@@ -423,6 +423,25 @@ fn lower_mir_with_externs(
 }
 
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
+/// The runtime `ValueKind` a map slot of type `ty` drops itself with, as Cranelift's
+/// `value_kind` gives it; `None` for a value a native map literal does not hold.
+fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
+    use avocet_rt::ValueKind;
+    Some(match ty {
+        Ty::Str => ValueKind::String,
+        Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
+        Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
+        Ty::Map { key, value }
+            if matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str)
+                && map_slot_kind(value).is_some() =>
+        {
+            ValueKind::Map
+        }
+        Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
+        _ => return None,
+    })
+}
+
 pub fn ty_to_mlir(ty: &Ty) -> MlirType {
     match ty {
         Ty::Bool => MlirType::I1,
@@ -1429,6 +1448,16 @@ impl<'a> FnLowerer<'a> {
                     return (res, MlirType::I64);
                 }
                 let res = self.fresh_val();
+                // A map's entry count (Week 97).
+                if field == "len" && matches!(self.place_avo_ty(base), Some(Ty::Map { .. })) {
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_len".to_string(),
+                        result: Some((res.clone(), MlirType::I64)),
+                        operands: vec![(base_v, base_ty)],
+                        attrs: vec![],
+                    });
+                    return (res, MlirType::I64);
+                }
                 if field == "len"
                     && matches!(
                         base_ty,
@@ -2455,17 +2484,40 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetObj)
             }
             MirRvalue::MapInit(entries) => {
+                // The runtime slot kinds of the keys and values, as Cranelift's map literal
+                // passes them to `avocet_map_new`; a native Release build needs both (Week 97).
+                let kinds = match expected_avo_ty {
+                    Some(Ty::Map { key, value }) => map_slot_kind(key)
+                        .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
+                        .zip(map_slot_kind(value))
+                        .map(|kinds| (kinds, ty_to_mlir(value))),
+                    _ => None,
+                };
                 let mut operands = Vec::with_capacity(entries.len() * 2);
                 for (k, v) in entries {
                     operands.push(self.lower_operand(k, ops));
-                    operands.push(self.lower_operand(v, ops));
+                    let (value, ty) = self.lower_operand(v, ops);
+                    operands.push(match &kinds {
+                        Some((_, value_ty)) => {
+                            (self.coerce_type(value, &ty, value_ty, ops), value_ty.clone())
+                        }
+                        None => (value, ty),
+                    });
                 }
                 let res = self.fresh_val();
+                let attrs = kinds
+                    .map(|((key, value), _)| {
+                        vec![
+                            ("key_kind".to_string(), MlirAttr::Int(key as i64)),
+                            ("value_kind".to_string(), MlirAttr::Int(value as i64)),
+                        ]
+                    })
+                    .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.map".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: Vec::new(),
+                    attrs,
                 });
                 (res, MlirType::AvocetObj)
             }

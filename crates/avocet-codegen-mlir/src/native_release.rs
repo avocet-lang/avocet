@@ -888,6 +888,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                     | MlirType::AvocetObj
                                     | MlirType::AvocetList
                                     | MlirType::F64
+                                    // A list of lists (Week 97).
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
                             )
                         });
                     // A list of narrow scalars stored at their natural size (Week 95).
@@ -899,6 +902,14 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             && int("elem_size")
                                 == Some(crate::llvm_lower::llvm_size_for_ty(elem) as i64));
                     word_list || boxed_list || scalar_list
+                }
+                "avocet.map_len" => matches!(operands.as_slice(), [(_, MlirType::AvocetObj)]),
+                // A map literal with the slot kinds of its keys and values (Week 97).
+                "avocet.map" => {
+                    ["key_kind", "value_kind"]
+                        .iter()
+                        .all(|key| attrs.iter().any(|(name, _)| name == key))
+                        && operands.iter().all(|(_, ty)| box_payload(ty))
                 }
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),

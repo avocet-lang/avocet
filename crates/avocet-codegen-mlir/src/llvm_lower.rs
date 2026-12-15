@@ -2134,6 +2134,48 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.map_len" if self.executable => {
+                        if let (Some((res, _)), [(map, _)]) = (result, operands.as_slice()) {
+                            self.decls.insert("declare i64 @avocet_map_len(ptr)".into());
+                            let map = self.resolve_val(map, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call i64 @avocet_map_len(ptr {map})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    // A map literal: the map takes the keys and values MIR moves into it.
+                    "avocet.map" if self.executable => {
+                        if let Some((res, _)) = result {
+                            self.decls
+                                .insert("declare ptr @avocet_map_new(i64, i64)".into());
+                            self.decls
+                                .insert("declare void @avocet_map_insert(ptr, i64, i64)".into());
+                            let map = format_llvm_val(res);
+                            let (key_kind, value_kind) = (
+                                generic_int_attr(attrs, "key_kind"),
+                                generic_int_attr(attrs, "value_kind"),
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {map} = call ptr @avocet_map_new(i64 {key_kind}, i64 {value_kind})"
+                            );
+                            for pair in operands.chunks(2) {
+                                let [(key, key_ty), (value, value_ty)] = pair else {
+                                    continue;
+                                };
+                                let key = self.resolve_val(key, remap);
+                                let value = self.resolve_val(value, remap);
+                                let key = self.emit_bits_word(out, &key, key_ty);
+                                let value = self.emit_bits_word(out, &value, value_ty);
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_map_insert(ptr {map}, i64 {key}, i64 {value})"
+                                );
+                            }
+                        }
+                    }
                     "avocet.map_insert" => {
                         if let [(map, _), (key, key_ty), (value, value_ty)] = operands.as_slice() {
                             let map = self.resolve_val(map, remap);
