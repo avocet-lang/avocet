@@ -36,7 +36,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::JITBuilder;
 use cranelift_module::{FuncId, Linkage, Module};
 
-use super::FnTranslator;
+use super::{FnTranslator, ProgramMeta};
 
 /// Native libraries and search paths for `use c` imports.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -323,7 +323,7 @@ pub(super) fn native_ffi_call(
     }
     let (module, name) = avocet_ffi::split_foreign_callee(callee)?;
     let foreign = foreigns.get(&(module.to_string(), name.to_string()))?;
-    if !matches!(foreign.plan.ret, RetPlan::Void | RetPlan::Scalar(..)) || foreign.sig.variadic {
+    if foreign.sig.variadic {
         return Some(false);
     }
     let visible: Vec<usize> = (0..foreign.plan.params.len())
@@ -342,8 +342,12 @@ pub(super) fn native_ffi_call(
                 Some(ty) => matches!(ty, Ty::Fn { .. }) || named_is(ty, FFI_CALLBACK),
             };
         }
-        let ArgPlan::Scalar(target, _) = foreign.plan.params[k] else {
-            return false;
+        let target = match &foreign.plan.params[k] {
+            ArgPlan::Scalar(target, _) => *target,
+            // FFI-6: a record of the struct's own type.
+            ArgPlan::Struct(record, _) => {
+                return matches!(ty, Some(Ty::Named { name, .. }) if *name == record.name);
+            }
         };
         match ty {
             None => foreign.sig.params[k].ty.is_pointer(),
@@ -356,6 +360,149 @@ pub(super) fn native_ffi_call(
     }))
 }
 
+/// A stack buffer for the C copy of `record`, 16-byte aligned.
+fn c_struct_buffer(b: &mut FunctionBuilder<'_>, ptr_ty: Type, record: &CRecord) -> Value {
+    let slot = b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        buffer_size(record),
+        4,
+    ));
+    b.ins().stack_addr(ptr_ty, slot, 0)
+}
+
+/// The Avocet type of `record` and the types of its fields.
+fn c_record_def(meta: &ProgramMeta<'_>, record: &CRecord) -> Result<(Ty, Vec<Ty>), String> {
+    let ty = Ty::Named {
+        name: record.name.clone(),
+        args: Vec::new(),
+    };
+    let def = meta
+        .struct_def(&ty)
+        .ok_or_else(|| format!("no record for C struct '{}'", record.name))?;
+    let fields = def.fields.iter().map(|f| f.ty.clone()).collect();
+    Ok((ty, fields))
+}
+
+/// Writes the fields of the Avocet record `value` into `buffer` in the C layout of `record`.
+fn store_c_struct(
+    b: &mut FunctionBuilder<'_>,
+    meta: &ProgramMeta<'_>,
+    ptr_ty: Type,
+    record: &CRecord,
+    value: Value,
+    buffer: Value,
+) -> Result<(), String> {
+    let (ty, fields) = c_record_def(meta, record)?;
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
+        let offset = layouts.field_offset(&ty, index)? as i32;
+        let c_offset = *c_offset as i32;
+        match part {
+            CPart::Scalar(_) => {
+                let v = super::load_layout_value(b, value, offset, field);
+                super::store_layout_value(b, v, buffer, c_offset, field);
+            }
+            CPart::Nested(inner) => {
+                let child = b.ins().load(ptr_ty, MemFlags::new(), value, offset);
+                let at = b.ins().iadd_imm(buffer, i64::from(c_offset));
+                store_c_struct(b, meta, ptr_ty, inner, child, at)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A new Avocet record, allocated with `alloc`, holding the C struct `record` read from
+/// `buffer`. Its nested records are records of their own, as a record literal builds them.
+fn load_c_struct(
+    b: &mut FunctionBuilder<'_>,
+    meta: &ProgramMeta<'_>,
+    alloc: FuncRef,
+    record: &CRecord,
+    buffer: Value,
+) -> Result<Value, String> {
+    let (ty, fields) = c_record_def(meta, record)?;
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    let size = layouts.record_layout(&ty)?.size as i64;
+    let size = b.ins().iconst(types::I64, size);
+    let align = b.ins().iconst(types::I64, 8);
+    let call = b.ins().call(alloc, &[size, align]);
+    let value = b.inst_results(call)[0];
+    for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
+        let offset = layouts.field_offset(&ty, index)? as i32;
+        let c_offset = *c_offset as i32;
+        let v = match part {
+            CPart::Scalar(_) => super::load_layout_value(b, buffer, c_offset, field),
+            CPart::Nested(inner) => {
+                let at = b.ins().iadd_imm(buffer, i64::from(c_offset));
+                load_c_struct(b, meta, alloc, inner, at)?
+            }
+        };
+        super::store_layout_value(b, v, value, offset, field);
+    }
+    Ok(value)
+}
+
+/// Copies the Avocet record `value` into a C buffer and appends the words that pass it as
+/// `pass` says to `vals`.
+fn pass_c_struct(
+    b: &mut FunctionBuilder<'_>,
+    meta: &ProgramMeta<'_>,
+    ptr_ty: Type,
+    (record, pass): (&CRecord, &StructPass),
+    value: Value,
+    vals: &mut Vec<Value>,
+) -> Result<(), String> {
+    let buffer = c_struct_buffer(b, ptr_ty, record);
+    store_c_struct(b, meta, ptr_ty, record, value, buffer)?;
+    match pass {
+        StructPass::Regs {
+            pad,
+            pad_ty,
+            chunks,
+        } => {
+            for _ in 0..*pad {
+                vals.push(if pad_ty.is_float() {
+                    b.ins().f64const(0.0)
+                } else {
+                    b.ins().iconst(types::I64, 0)
+                });
+            }
+            for (ty, offset) in chunks {
+                vals.push(b.ins().load(*ty, MemFlags::new(), buffer, *offset));
+            }
+        }
+        StructPass::Indirect | StructPass::Stack => vals.push(buffer),
+    }
+    Ok(())
+}
+
+/// The record a C call returns as `ret` says: `results` are the call's results, `sret` the
+/// result buffer it passed first. `None` for a call without a struct result.
+fn c_struct_result(
+    b: &mut FunctionBuilder<'_>,
+    meta: &ProgramMeta<'_>,
+    (ptr_ty, alloc): (Type, FuncRef),
+    ret: &RetPlan,
+    results: &[Value],
+    sret: Option<Value>,
+) -> Result<Option<Value>, String> {
+    match ret {
+        RetPlan::Sret(record) => {
+            let buffer = sret.expect("the result buffer is the first argument");
+            load_c_struct(b, meta, alloc, record, buffer).map(Some)
+        }
+        RetPlan::Regs(record, chunks) => {
+            let buffer = c_struct_buffer(b, ptr_ty, record);
+            for (value, (_, offset)) in results.iter().zip(chunks) {
+                b.ins().store(MemFlags::new(), *value, buffer, *offset);
+            }
+            load_c_struct(b, meta, alloc, record, buffer).map(Some)
+        }
+        RetPlan::Void | RetPlan::Scalar(..) => Ok(None),
+    }
+}
+
 /// Emits a C call of the native ownership path: `args` are the evaluated arguments, of the
 /// types [`native_ffi_call`] accepted. A function value passes the synchronous trampoline and
 /// itself, an `ffi.Callback` the retained trampoline and its handle, `none` null pointers. A
@@ -363,12 +510,17 @@ pub(super) fn native_ffi_call(
 /// rule 1); a `mut` list was made unique before.
 pub(super) fn emit_native_c_call(
     b: &mut FunctionBuilder<'_>,
-    ptr_ty: Type,
+    (meta, ptr_ty, alloc): (&ProgramMeta<'_>, Type, FuncRef),
     (func_ref, foreign, trampolines): &ForeignRef,
     args: &[(Value, Ty)],
     (pin_enter, pin_exit): (FuncRef, FuncRef),
 ) -> Result<Value, String> {
     let mut pinned = Vec::new();
+    // A struct result C writes through a buffer passed first (FFI-6).
+    let sret = match &foreign.plan.ret {
+        RetPlan::Sret(record) => Some(c_struct_buffer(b, ptr_ty, record)),
+        _ => None,
+    };
     let fit = |b: &mut FunctionBuilder<'_>, v: Value, to: Type, signed: bool| {
         let from = b.func.dfg.value_type(v);
         if from == to || !from.is_int() || !to.is_int() {
@@ -400,11 +552,13 @@ pub(super) fn emit_native_c_call(
             by_param[foreign.callbacks[c].context].push(data);
             continue;
         }
-        let ArgPlan::Scalar(target, ext) = foreign.plan.params[k] else {
-            return Err(format!(
-                "C function '{}' takes a struct by value",
-                foreign.sig.name
-            ));
+        let (target, ext) = match &foreign.plan.params[k] {
+            ArgPlan::Scalar(target, ext) => (*target, *ext),
+            // A record argument stays borrowed: C receives a copy in its own layout.
+            ArgPlan::Struct(record, pass) => {
+                pass_c_struct(b, meta, ptr_ty, (record, pass), v, &mut by_param[k])?;
+                continue;
+            }
         };
         if matches!(ty, Ty::List(_)) {
             b.ins().call(pin_enter, &[v]);
@@ -423,12 +577,19 @@ pub(super) fn emit_native_c_call(
         };
         by_param[k].push(v);
     }
-    let vals: Vec<Value> = by_param.into_iter().flatten().collect();
+    let vals: Vec<Value> = sret.into_iter().chain(by_param.into_iter().flatten()).collect();
     let call = b.ins().call(*func_ref, &vals);
-    let raw = b.inst_results(call).first().copied();
+    let results = b.inst_results(call).to_vec();
     for list in pinned.into_iter().rev() {
         b.ins().call(pin_exit, &[list]);
     }
+    // The result record is a new value the caller owns.
+    if let Some(record) =
+        c_struct_result(b, meta, (ptr_ty, alloc), &foreign.plan.ret, &results, sret)?
+    {
+        return Ok(record);
+    }
+    let raw = results.first().copied();
     let Some(raw) = raw else {
         return Ok(b.ins().iconst(types::I64, 0));
     };
@@ -972,84 +1133,7 @@ impl FnTranslator<'_, '_, '_> {
 
     /// A stack buffer for the C copy of `record`, 16-byte aligned.
     fn c_struct_buffer(&mut self, record: &CRecord) -> Value {
-        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            buffer_size(record),
-            4,
-        ));
-        let ptr_ty = self.ptr_ty;
-        self.builder.ins().stack_addr(ptr_ty, slot, 0)
-    }
-
-    /// The Avocet type of `record` and the types of its fields.
-    fn c_record_def(&self, record: &CRecord) -> Result<(Ty, Vec<Ty>), String> {
-        let ty = Ty::Named {
-            name: record.name.clone(),
-            args: Vec::new(),
-        };
-        let def = self
-            .meta
-            .struct_def(&ty)
-            .ok_or_else(|| format!("no record for C struct '{}'", record.name))?;
-        let fields = def.fields.iter().map(|f| f.ty.clone()).collect();
-        Ok((ty, fields))
-    }
-
-    /// Writes the fields of the Avocet record `value` into `buffer` in the C layout of `record`.
-    fn store_c_struct(
-        &mut self,
-        record: &CRecord,
-        value: Value,
-        buffer: Value,
-    ) -> Result<(), String> {
-        let (ty, fields) = self.c_record_def(record)?;
-        let layouts = avocet_hir::ValueLayouts::new(self.meta.structs);
-        for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
-            let offset = layouts.field_offset(&ty, index)? as i32;
-            let c_offset = *c_offset as i32;
-            match part {
-                CPart::Scalar(_) => {
-                    let v = super::load_layout_value(&mut self.builder, value, offset, field);
-                    super::store_layout_value(&mut self.builder, v, buffer, c_offset, field);
-                }
-                CPart::Nested(inner) => {
-                    let ptr_ty = self.ptr_ty;
-                    let child = self
-                        .builder
-                        .ins()
-                        .load(ptr_ty, MemFlags::new(), value, offset);
-                    let at = self.builder.ins().iadd_imm(buffer, i64::from(c_offset));
-                    self.store_c_struct(inner, child, at)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// A new Avocet record holding the C struct `record` read from `buffer`.
-    fn load_c_struct(&mut self, record: &CRecord, buffer: Value) -> Result<Value, String> {
-        let (ty, fields) = self.c_record_def(record)?;
-        let layouts = avocet_hir::ValueLayouts::new(self.meta.structs);
-        let size = layouts.record_layout(&ty)?.size as i64;
-        let size = self.builder.ins().iconst(types::I64, size);
-        let align = self.builder.ins().iconst(types::I64, 8);
-        let call = self.builder.ins().call(self.rt.alloc, &[size, align]);
-        let value = self.builder.inst_results(call)[0];
-        for (index, ((c_offset, part), field)) in record.fields.iter().zip(&fields).enumerate() {
-            let offset = layouts.field_offset(&ty, index)? as i32;
-            let c_offset = *c_offset as i32;
-            let v = match part {
-                CPart::Scalar(_) => {
-                    super::load_layout_value(&mut self.builder, buffer, c_offset, field)
-                }
-                CPart::Nested(inner) => {
-                    let at = self.builder.ins().iadd_imm(buffer, i64::from(c_offset));
-                    self.load_c_struct(inner, at)?
-                }
-            };
-            super::store_layout_value(&mut self.builder, v, value, offset, field);
-        }
-        Ok(value)
+        c_struct_buffer(&mut self.builder, self.ptr_ty, record)
     }
 
     /// Calls a C function with the platform C ABI, pinning `.as_c_str()` source strings and
@@ -1100,32 +1184,14 @@ impl FnTranslator<'_, '_, '_> {
                 if self.terminated {
                     return Ok(Value::from_u32(0));
                 }
-                let buffer = self.c_struct_buffer(record);
-                self.store_c_struct(record, value, buffer)?;
-                match pass {
-                    StructPass::Regs {
-                        pad,
-                        pad_ty,
-                        chunks,
-                    } => {
-                        for _ in 0..*pad {
-                            let unused = if pad_ty.is_float() {
-                                self.builder.ins().f64const(0.0)
-                            } else {
-                                self.builder.ins().iconst(types::I64, 0)
-                            };
-                            vals.push(unused);
-                        }
-                        for (ty, offset) in chunks {
-                            let v = self
-                                .builder
-                                .ins()
-                                .load(*ty, MemFlags::new(), buffer, *offset);
-                            vals.push(v);
-                        }
-                    }
-                    StructPass::Indirect | StructPass::Stack => vals.push(buffer),
-                }
+                pass_c_struct(
+                    &mut self.builder,
+                    self.meta,
+                    self.ptr_ty,
+                    (record, pass),
+                    value,
+                    vals,
+                )?;
                 continue;
             }
             if matches!(arg.expr.ty, Ty::Map { .. }) {
@@ -1195,21 +1261,15 @@ impl FnTranslator<'_, '_, '_> {
             self.emit_trap_unwind_check();
         }
 
-        match &foreign.plan.ret {
-            RetPlan::Sret(record) => {
-                let buffer = sret.expect("the result buffer is the first argument");
-                return self.load_c_struct(record, buffer);
-            }
-            RetPlan::Regs(record, chunks) => {
-                let buffer = self.c_struct_buffer(record);
-                for (value, (_, offset)) in results.iter().zip(chunks) {
-                    self.builder
-                        .ins()
-                        .store(MemFlags::new(), *value, buffer, *offset);
-                }
-                return self.load_c_struct(record, buffer);
-            }
-            RetPlan::Void | RetPlan::Scalar(..) => {}
+        if let Some(record) = c_struct_result(
+            &mut self.builder,
+            self.meta,
+            (self.ptr_ty, self.rt.alloc),
+            &foreign.plan.ret,
+            &results,
+            sret,
+        )? {
+            return Ok(record);
         }
         let Some(&raw) = results.first() else {
             return Ok(self.builder.ins().iconst(types::I64, 0));

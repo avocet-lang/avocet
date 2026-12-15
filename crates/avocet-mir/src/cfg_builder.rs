@@ -2121,6 +2121,8 @@ impl<'a> CfgFnBuilder<'a> {
                 && let Some(ty) = self.place_ty(&target)
                 && crate::perceus::needs_rc(&ty)
                 && !matches!(ty, Ty::Fn { .. })
+                // C receives a copy of a by-value struct in its own layout, never the record.
+                && !matches!(&ty, Ty::Named { name, .. } if name.starts_with(avocet_ffi::C_MODULE_PREFIX))
                 && !out.iter().any(|(p, _)| *p == target)
             {
                 out.push((target, ty));

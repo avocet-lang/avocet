@@ -172,12 +172,12 @@ fn release_kind(
     stack.push((key, id));
     let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
     let layout = match ty {
-        // Niche optionals hold the handle itself.
+        // Niche optionals hold the handle itself: nothing to release.
         Ty::Optional(inner)
             if matches!(inner.as_ref(), Ty::Named { name, .. }
                 if name == "std.arena.Id" || name.starts_with("ffi.")) =>
         {
-            None
+            Some("w".into())
         }
         Ty::Optional(inner) => kind(inner).map(|k| format!("O#{id}({k})")),
         Ty::Result { ok, err } => (|| Some(format!("X#{id}({};{})", kind(ok)?, kind(err)?)))(),

@@ -52,8 +52,15 @@ pub fn needs_rc(ty: &Ty) -> bool {
         // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
         // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
         Ty::Named { name, .. } if name.starts_with("ffi.") => false,
-        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`.
-        Ty::Named { name, .. } if avocet_ffi::is_foreign_module(name) => false,
+        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
+        // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record
+        // like any other. Python stub types stay unmanaged.
+        Ty::Named { name, .. }
+            if avocet_ffi::is_foreign_module(name)
+                && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
+        {
+            false
+        }
         // RFC-0004 짠3 Python handles: `py.Object` owns a CPython reference and `PyError` a boxed
         // exception record. The native layout releases both through the Python runtime.
         Ty::Str | Ty::List(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } => true,

@@ -1010,10 +1010,14 @@ fn store_layout_value(
     ty: &Ty,
 ) {
     let mem_ty = clif_mem_ty(ty);
-    let value = if mem_ty == clif_val_ty(ty) {
-        value
-    } else {
-        builder.ins().ireduce(mem_ty, value)
+    // A float literal is an `f64`; an `f32` field holds it rounded, as `f32(...)` would.
+    let value = match (builder.func.dfg.value_type(value), mem_ty) {
+        (types::F64, types::F32) => builder.ins().fdemote(types::F32, value),
+        (types::F32, types::F64) => builder.ins().fpromote(types::F64, value),
+        (from, to) if from.is_int() && to.is_int() && from.bits() > to.bits() => {
+            builder.ins().ireduce(to, value)
+        }
+        _ => value,
     };
     builder.ins().store(MemFlags::new(), value, ptr, offset);
 }
@@ -3960,6 +3964,10 @@ fn compile_native_cfg_body<M: Module>(
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
             let offset = field_offset as i32;
             let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
+            // A narrow field is read into a word (see `cfg_body_supported`).
+            if jit_ownership::narrow_int(&fty) {
+                return Ok((val, Ty::I64));
+            }
             Ok((val, fty.clone()))
         };
 
@@ -4240,7 +4248,7 @@ fn compile_native_cfg_body<M: Module>(
             let ffi_call = if let Some(foreign) = c_refs.get(callee) {
                 let value = jit_ffi::emit_native_c_call(
                     builder,
-                    ptr_ty,
+                    (meta, ptr_ty, rt.alloc),
                     foreign,
                     args,
                     (rt.pin_enter, rt.pin_exit),
@@ -5229,10 +5237,13 @@ fn compile_native_cfg_body<M: Module>(
                         }
                         if matches!(base_ty, Ty::Tuple(_)) {
                             result = float_to_word(&mut builder, result);
+                            builder
+                                .ins()
+                                .store(MemFlags::new(), result, base_ptr, offset);
+                        } else {
+                            // A narrow field is stored at its own width.
+                            store_layout_value(&mut builder, result, base_ptr, offset, &fty);
                         }
-                        builder
-                            .ins()
-                            .store(MemFlags::new(), result, base_ptr, offset);
                     }
                     MirInst::CompoundAssign {
                         place: place @ MirPlace::Index { base, index },

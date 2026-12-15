@@ -1050,8 +1050,9 @@ fn cfg_body_supported(
             } else if let Ty::Tuple(elems) = &base_ty {
                 elems.get(field.parse::<usize>().ok()?).cloned()
             } else {
+                // A narrow field is read into a word, as a narrow list element is.
                 meta.struct_field_index(&target_type_name(&base_ty), field)
-                    .map(|(_, ty)| ty.clone())
+                    .map(|(_, ty)| if narrow_int(ty) { Ty::I64 } else { ty.clone() })
             }
         }
         MirOperand::Place(MirPlace::Index { base, .. }) => match path_ty(base)? {
@@ -1165,6 +1166,7 @@ fn cfg_body_supported(
             def.generic_params.is_empty()
                 && def.fields.iter().all(|f| {
                     value(&f.ty)
+                        || f.ty.is_int()
                         || f.ty == Ty::Str
                         || list_field(&f.ty).is_some()
                         || managed_field(&f.ty)
@@ -3276,10 +3278,11 @@ fn nested_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty, owner: &str) -> Option<&'a
 /// `depth` bounds the nesting so mutually nested records are rejected.
 pub(super) fn native_record(meta: &ProgramMeta<'_>, def: &HirStruct, depth: usize) -> bool {
     depth < 8 && def.generic_params.is_empty() && def.fields.iter().all(|f| {
-        matches!(
-            f.ty,
-            Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str
-        ) || word_or_list_field(&f.ty)
+        // Integers of every width: a field keeps its declared width in memory, and the layout
+        // loads and stores extend or narrow it to the word its binding holds.
+        matches!(f.ty, Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str)
+            || f.ty.is_int()
+            || word_or_list_field(&f.ty)
             || managed_field(&f.ty)
             || matches!(&f.ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::I64 | Ty::Str))
             || is_recursive_field(&f.ty, &def.name)

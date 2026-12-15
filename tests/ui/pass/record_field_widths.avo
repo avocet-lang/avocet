@@ -1,0 +1,33 @@
+// Week 97: records with fields narrower than a word are released like any other record, and
+// each field keeps its declared width: an `f32` field holds a float literal rounded, and an
+// update past a narrow field's range traps with E3021.
+struct Sample {
+    tag: u8
+    delta: i16
+    count: u32
+    scale: f32
+}
+
+fn next(s: Sample) -> Sample {
+    return Sample { tag: s.tag + 1, delta: s.delta - 2, count: s.count * 2, scale: s.scale * f32(2.0) }
+}
+
+fn describe(s: Sample) -> str {
+    return "{s.tag} {s.delta} {s.count} {s.scale}"
+}
+
+fn main() {
+    let mut s = Sample { tag: 250, delta: -3, count: 2000000000, scale: 0.75 }
+    println(describe(s))
+    s.tag += 4
+    s = next(s)
+    println(describe(s))
+}
+
+test "narrow and f32 fields keep their width" {
+    let s = Sample { tag: 7, delta: -1, count: 3, scale: 1.5 }
+    assert describe(s) == "7 -1 3 1.5"
+    let t = next(s)
+    assert describe(t) == "8 -3 6 3"
+    assert i64(t.tag) + i64(t.delta) == 5
+}
