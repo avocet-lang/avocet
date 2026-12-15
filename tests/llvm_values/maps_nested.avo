@@ -1,0 +1,45 @@
+// Heap fields, list element replacement, nested lists and maps, each copied before a write
+// so that copy-on-write and release both run.
+
+struct Box {
+    name: str,
+    items: [i64],
+}
+
+fn heap_fields(i: i64) -> i64 {
+    let mut b = Box { name: "n", items: [1, 2, 3] }
+    b.name = "name {i}"
+    b.items = [i, i + 1]
+    let alias = b
+    b.items = [i]
+    return b.items.len + alias.items.len + b.name.len
+}
+
+fn replace_elements(i: i64) -> i64 {
+    let mut xs = ["a {i}", "b", "c"]
+    xs[0] = "x {i}"
+    xs[1] = "y"
+    let mut grid = [[1, 2], [3]]
+    grid[0] = [i, i, i]
+    grid.push([4])
+    return xs[0].len + grid[0].len + grid.len
+}
+
+fn maps(i: i64) -> i64 {
+    let mut m = {"k": 1}
+    m["a {i}"] = i
+    m["k"] = 2
+    let copy = m
+    m["z"] = 3
+    return m.len + copy.len
+}
+
+fn main() {
+    let mut total = 0
+    let mut i = 0
+    while i < 12 {
+        total += heap_fields(i) + replace_elements(i) + maps(i)
+        i += 1
+    }
+    println("{total} {heap_fields(7)} {replace_elements(123)} {maps(4)}")
+}

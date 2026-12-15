@@ -421,7 +421,6 @@ fn lower_mir_with_externs(
     }
 }
 
-/// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
 /// The element type of a `std.arena.Pool<T>`.
 fn pool_elem(ty: &Ty) -> Option<&Ty> {
     match ty {
@@ -449,6 +448,7 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
     })
 }
 
+/// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
 pub fn ty_to_mlir(ty: &Ty) -> MlirType {
     match ty {
         Ty::Bool => MlirType::I1,

@@ -1,0 +1,95 @@
+use std.arena
+
+// `Id<T>` and `Id<T>?` across the Cranelift/LLVM boundary. Functions that call `str.split`
+// stay on Cranelift; the rest compile with LLVM, so handles cross in registers, on the
+// stack, as results and through function values.
+
+struct Item {
+    w: i64
+}
+
+fn llvm_pick(a: i64, id: Id<Item>, b: i64, c: i64, d: i64, e: i64, other: Id<Item>) -> Id<Item>? {
+    if a + b + c + d + e > 0 {
+        return Some(other)
+    }
+    return Some(id)
+}
+
+fn llvm_index(x: i64, id: Id<Item>) -> i64 {
+    return x * 1000 + i64(id.index)
+}
+
+fn clif_mix(pool: mut Pool<Item>, a: Id<Item>, n: i64, b: Id<Item>) -> Id<Item> {
+    let parts = "x,y".split(",")
+    let picked = llvm_pick(n, a, 0, 0, 0, parts.len() - 2, b) ?? a
+    let w = pool.get(picked) ?? Item { w: -1 }
+    println("clif {w.w} {llvm_index(n, picked)}")
+    return picked
+}
+
+fn clif_echo(x: i64, id: Id<Item>, a: i64, b: i64, c: i64, d: i64, last: Id<Item>?) -> Id<Item>? {
+    let parts = "x,y".split(",")
+    if x + a + b + c + d + parts.len() > 2 {
+        return last
+    }
+    return Some(id)
+}
+
+fn llvm_next(id: Id<Item>) -> Id<Item> {
+    return id
+}
+
+fn clif_apply(f: fn(Id<Item>) -> Id<Item>, id: Id<Item>) -> i64 {
+    let parts = "a,b".split(",")
+    let out = f(id)
+    return i64(out.index) + parts.len()
+}
+
+fn clif_pick(x: i64, a: Id<Item>, b: Id<Item>) -> Id<Item> {
+    let parts = "a,b".split(",")
+    if x + parts.len() > 2 {
+        return b
+    }
+    return a
+}
+
+fn llvm_apply(f: fn(i64, Id<Item>, Id<Item>) -> Id<Item>, x: i64, a: Id<Item>, b: Id<Item>) -> i64 {
+    return i64(f(x, a, b).index)
+}
+
+fn find(pool: Pool<Item>, id: Id<Item>, want: i64) -> Id<Item>? {
+    let item = pool.get(id) ?? Item { w: -1 }
+    if item.w == want {
+        return Some(id)
+    }
+    return none
+}
+
+fn main() {
+    let mut pool = Pool.new<Item>()
+    let a = pool.insert(Item { w: 10 })
+    let b = pool.insert(Item { w: 20 })
+
+    let c = clif_mix(pool, a, 0, b)
+    let d = clif_mix(pool, a, 1, b)
+    let wc = pool.get(c) ?? Item { w: 0 }
+    let wd = pool.get(d) ?? Item { w: 0 }
+    println(wc.w * 100 + wd.w)
+
+    let first = clif_echo(0, a, 0, 0, 0, 0, Some(b)) ?? b
+    let second = clif_echo(1, a, 0, 0, 0, 0, Some(b)) ?? a
+    let none_case = clif_echo(1, a, 0, 0, 0, 0, none)
+    let wf = pool.get(first) ?? Item { w: 0 }
+    let ws = pool.get(second) ?? Item { w: 0 }
+    let missing = if none_case == none { 1 } else { 0 }
+    println(wf.w * 1000 + ws.w * 10 + missing)
+
+    println("{clif_apply(llvm_next, b)} {llvm_apply(clif_pick, 0, a, b)} {llvm_apply(clif_pick, 1, a, b)}")
+
+    let mut cur: Id<Item>? = find(pool, a, 10)
+    let hit = if cur == none { 0 } else { 1 }
+    cur = none
+    let cleared = if cur == none { 1 } else { 0 }
+    let miss = if find(pool, a, 2) == none { 1 } else { 0 }
+    println("{hit} {cleared} {miss}")
+}
