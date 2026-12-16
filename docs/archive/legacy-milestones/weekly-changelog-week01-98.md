@@ -467,7 +467,7 @@
   - 원자적 RC 승격을 실제 `spawn`에서 실행하는 TSAN 스트레스(CONC-3)
   - `std.fs` 비동기 I/O(CONC-4)
 - **대상:** `runtime/avocet-rt`, `avocet-codegen-cranelift`, `stdlib/std`, CI
-- **완료 기준·검증:** [태스크 스코프 예제](../../examples/recipes/task-scope.avo) 실행, 취소 E2E 통과, `.avo` spawn 스트레스 TSAN 0건
+- **완료 기준·검증:** [태스크 스코프 예제](../../../examples/recipes/task-scope.avo) 실행, 취소 E2E 통과, `.avo` spawn 스트레스 TSAN 0건
 
 ### [0.0.57] — Week 57: 보완 R5-1: LLVM Release 경로
 
@@ -533,7 +533,7 @@
   - 네이티브 TCP/TLS 소켓, HTTP/1.1·HTTP/2 클라이언트 및 서버
   - `task.scope` 병렬 요청, 네트워크 대기 취소, `std.json` 연동
 - **대상:** `stdlib/std`, `avocet-hir`, `avocet-rt`
-- **완료 기준·검증:** [`fetch_dashboard`](../../examples/recipes/13-fetch-dashboard.avo) 병렬 요청과 TCP·TLS·HTTP/2 루프백, 엄격 할당 검사 통과
+- **완료 기준·검증:** [`fetch_dashboard`](../../../examples/recipes/13-fetch-dashboard.avo) 병렬 요청과 TCP·TLS·HTTP/2 루프백, 엄격 할당 검사 통과
 
 ### [0.0.65] — Week 65: `std.db` & 리소스 풀링 (기존 Week 53)
 
@@ -541,7 +541,7 @@
   - SQLite·PostgreSQL C 드라이버, 연결 풀과 트랜잭션, 매개변수 바인딩 SQL과 `tx.insert`
   - C 헤더 `#include` 재귀 해석(FFI-1)
 - **대상:** `stdlib/std`, `avocet-ffi`, `avocet-rt`
-- **완료 기준·검증:** [`register_user`](../../examples/recipes/14-register-user.avo)와 [PostgreSQL 통합 테스트](../../../tests/db/postgres.avo), 중첩 헤더 상수·타입 해석 통과
+- **완료 기준·검증:** [`register_user`](../../../examples/recipes/14-register-user.avo)와 [PostgreSQL 통합 테스트](../../../tests/db/postgres.avo), 중첩 헤더 상수·타입 해석 통과
 
 ### [0.0.66] — Week 66: `std.par` & `std.tensor` 완성 (기존 Week 54)
 
@@ -602,7 +602,7 @@
   - 공개 튜토리얼·레시피를 문서가 약속한 타깃에서 자동 검사·빌드·실행하고 지원 경로의 `E4017` 해결
   - HTTP·NumPy·GPU 데모의 기준 입력과 기대 결과를 고정하고 [타깃별 검증](weekly-milestones-week61-98.md#세-데모의-타깃-계약) 구현
 - **대상:** `docs/examples`, `tests`, CI, 관련 백엔드
-- **완료 기준·검증:** 공개 지원 경로 `E4017` 0건, 필수 데모 조합 12개에서 백엔드·결과·반복 실행 확인, 건너뜀 0건. [검증 재현](../../examples/README.md#공개-예제와-데모-타깃-검증)
+- **완료 기준·검증:** 공개 지원 경로 `E4017` 0건, 필수 데모 조합 12개에서 백엔드·결과·반복 실행 확인, 건너뜀 0건. [검증 재현](../../../examples/README.md#공개-예제와-데모-타깃-검증)
 
 ### [0.0.73] — Week 73: 동결 준비 · shebang과 표준 입력
 
@@ -732,7 +732,7 @@
   - enum 페이로드를 갖는 enum(P12). 다른 leaf enum을 payload로 갖는 enum, enum 타입 인자로 인스턴스화한 제네릭 enum(`Node<Msg>`의 `Button(str, M)`), 자기 자신의 리스트를 갖는 variant(`Row([Node<M>])`)를 네이티브 경로에서 처리한다. 자기 리스트는 같은 스캐너와 크기 함수로 `avocet_list_drop_sized`가 해제한다. 자기 참조 enum의 분류가 끝나도록 분류 중인 enum을 추적한다.
   - 암시적 `T?` 변환(P13). `T?`를 기대하는 상수, 필드 기본값, 함수 꼬리 식, `let`, `return`, 대입, 맵 값, 튜플·구조체 리터럴, 호출 인자, 기본 인자, 분기의 `T` 값을 HIR이 `Some`으로 감싼다. 이전에는 타입 검사만 통과하고 값을 감싸지 않아 읽을 때 중단됐다.
   - 진단 정비(FN-4). 네이티브 경로가 본문을 거부한 첫 바인딩이나 연산을 기록해, `E4017`이 값의 타입·위치·타깃(`x86_64-pc-windows-msvc` 등)을 표시하고 AI-JSON 검토 패치를 붙인다. `test`의 컴파일 실패도 같은 문구를 쓰고, 함수 값 연산에 `cross-module call` 문구를 더 이상 쓰지 않는다. `wasm32-wasip2` 빌드는 방출 전에 함수 값을 만들거나 호출하는 위치마다 `E4017`을 보고한다. 함수 값과 그것을 담은 값의 동등 비교·출력은 이미 `check`가 거부함을 테스트로 고정했다.
-  - Elm 구조 수용 예제의 Avocet 부분([`docs/examples/elm`](../../examples/elm)). `ui` 패키지는 `Node<M>`, 기본 인자가 있는 생성 함수, 필드 기본값이 있는 `Style`, `render`를 공개한다. `counter` 패키지는 `App<S, M>`에 `update`·`view`를 저장하고 메시지 열을 재생해 최종 상태와 트리 텍스트를 출력한다. 타입 인자는 명시한다.
+  - Elm 구조 수용 예제의 Avocet 부분([`docs/examples/elm`](../../../examples/elm)). `ui` 패키지는 `Node<M>`, 기본 인자가 있는 생성 함수, 필드 기본값이 있는 `Style`, `render`를 공개한다. `counter` 패키지는 `App<S, M>`에 `update`·`view`를 저장하고 메시지 열을 재생해 최종 상태와 트리 텍스트를 출력한다. 타입 인자는 명시한다.
 - **대상:** `avocet-parser` 타입 파서·포매터, `avocet-hir` 선택형 변환·이름 충돌 진단·타입 표시, `avocet-mir` 필드 호출 하강·WASI 진단, `avocet-codegen-cranelift` `jit_ownership`·`jit_values`·`jit_project`·JIT, `avocet-rt` 리스트 해제, 픽스처 3개, 예제, 명세와 EBNF
 - **완료 기준·검증:** P3 재현 예제, `App<S, M>` 저장·복사·교체·호출, 리스트 핸들러 순회, enum·튜플·옵션 저장 픽스처와 P12·P13 픽스처, 수용 예제가 `test`(엄격 할당 감사), `run`, Debug, Release에서 같은 출력을 낸다. Release는 Cranelift로 폴백한다(P11). P13으로 `str?` 함수가 `str`을 반환하던 FFI MIR 스냅샷이 `Some`을 포함하도록 바뀌었다. Windows x86_64에서 `cargo nextest run --workspace` 454/454, `AVOCET_TEST_REQUIRE_LLVM=1`로 Release·벤치마크 테스트 10/10 통과.
 - **남은 제한:**
@@ -749,7 +749,7 @@
   - 모듈 간 트레이트 제약(P10). 다른 모듈의 제네릭 함수 제약을 그 모듈의 트레이트 이름으로 한정해 구현 기록과 대조한다. 정의 모듈이 호출 모듈의 타입으로 만든 인스턴스(`lib.first_name$app_2eUser`)가 호출 모듈의 메서드를 다시 호출하므로, JIT·`check`·AOT가 모듈 간 네이티브 내보내기 집합이 더 바뀌지 않을 때까지 반복해 계산한다. AOT는 첫 컴파일에서 보지 못한 내보내기를 호출하는 모듈만 다시 컴파일한다.
   - 네이티브 해제 범위 확장. enum 필드나 enum·레코드 리스트 필드를 갖는 레코드, 옵션·enum·레코드 원소를 갖는 튜플, 다른 enum의 리스트나 제네릭 enum 인스턴스(`Wrap.One(Node<Msg>)`, `Pair<A>`의 `Node<A>`)를 payload로 갖는 enum을 네이티브 경로에서 만들고 해제한다. `p.pts[1].x`처럼 필드 경로 끝의 리스트를 색인하는 읽기도 지원한다. 인스턴스 분류가 끝나도록 분류 중인 enum 인스턴스를 추적한다.
   - 탈출 분석 수정. 힙 값을 반환하는 호출의 결과가 프레임을 떠나면 그 호출에 넘긴 값도 떠나는 것으로 본다. 이전에는 `return column([])`의 빈 리스트를 스택에 두어, 반환된 노드를 읽으면 중단됐다. `println(c.len)`처럼 값에서 읽은 스칼라만 넘기는 호출은 값을 데려가지 않는다.
-  - Elm 수용 예제([`docs/examples/elm`](../../examples/elm))에서 타입 인자를 모두 제거했다.
+  - Elm 수용 예제([`docs/examples/elm`](../../../examples/elm))에서 타입 인자를 모두 제거했다.
 - **대상:** `avocet-hir` 호출·리스트·구조체 리터럴·enum 생성 검사, `avocet-mir` 탈출 분석, `avocet-codegen-cranelift` `jit_ownership`·JIT·`jit_project`·링커, 픽스처 2개, 예제, 명세
 - **완료 기준·검증:** 위치별 추론 픽스처와 레코드·튜플·enum 해제 픽스처가 `test`(엄격 할당 감사), `run`, Debug, Release에서 같은 출력을 낸다. 타입 인자를 뺀 Elm 예제와 테스트가 `<Msg>`를 다시 넣은 사본이 `assert` 원문을 제외하고 같은 MIR을 낸다. P10 작업 공간이 네 경로에서 실행된다. 추론 실패 진단·패치와 충돌 진단, LSP 호버의 추론 타입, MCP `avocet_check`의 진단·패치를 테스트로 고정했다. Windows x86_64에서 `cargo nextest run --workspace` 462/462, `AVOCET_TEST_REQUIRE_LLVM=1`로 Release·벤치마크 테스트 10/10 통과.
 - **남은 제한:**
@@ -839,7 +839,7 @@
   - [작업 공간 탐침](../../../tests/workspaces/remediation_r2_modules/app/src/main.avo)이 8/8 함수를 LLVM으로 빌드하고 Debug와 같은 `15890000`을 출력한다. 레코드·enum 픽스처는 7/7 함수가 LLVM이고 Debug와 출력이 같다([테스트](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 이 두 테스트와 Week 93 테스트, 모듈 테스트가 Windows와 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. Windows x86_64에서 `cargo nextest run --workspace` 493/493 통과.
   - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 221개(68.6%, Week 93은 154개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 `remediation_r4_async_poll`(비동기)과 `std_env_io`(`std.env.args`, `std.io.eprint`)다.
   - 실행 파일에는 엄격 할당 감사가 없으므로 누수는 반복 실행의 최대 작업 집합으로 확인했다. enum 생성·레코드 copy-on-write·스택 레코드를 3백만 회 반복한 프로그램과 `remediation_r2_nested`(백만 회)가 Release와 Debug 모두 약 5 MB에 머문다.
-  - [Elm 수용 예제](../../examples/elm)의 Release는 22개 함수 중 12개가 LLVM이고 출력이 Debug와 같다. 나머지는 함수 값, 제네릭 enum·레코드 인스턴스(`Node<Msg>`, `App<Model, Msg>`), 형 변환, 메모리 참조 길이 때문에 Cranelift에 남는다.
+  - [Elm 수용 예제](../../../examples/elm)의 Release는 22개 함수 중 12개가 LLVM이고 출력이 Debug와 같다. 나머지는 함수 값, 제네릭 enum·레코드 인스턴스(`Node<Msg>`, `App<Model, Msg>`), 형 변환, 메모리 참조 길이 때문에 Cranelift에 남는다.
   - Cranelift에 남은 함수의 주요 사유: 힙 값 필드 쓰기 12, 계약 불변식 5, 리스트 copy-on-write 5, 형 변환 4, 비동기 4, 함수 값, 제네릭 enum 생성(`Node.Button` 등), 맵, 중첩 리스트, `std.arena`.
 - **남은 제한:**
   - 제네릭 enum·레코드 인스턴스와 그 메서드, 함수 값, 맵, 중첩 리스트, `Id<T>`·`Pool<T>`, 힙 값 필드 쓰기, Week 91 C ABI와 Week 92 콜백의 LLVM 하강은 새 Week 95로 넘겼다. 배포 주차는 Week 96이 된다.
@@ -858,7 +858,7 @@
   - CI의 LLVM 필수 단계에 Week 95 테스트를 추가했다.
 - **대상:** `avocet-codegen-mlir` 네이티브 하강(`lower`, `llvm_lower`, `native_release`, `scf_memref_lower`), `avocet-cli` 빌드 요약, `tests/llvm_values/closures_lists.avo`, CI, 명세
 - **완료 기준·검증:**
-  - [Elm 수용 예제](../../examples/elm)의 Release가 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 출력이 Debug와 같다(Week 94는 12/22). [픽스처](../../../tests/llvm_values/closures_lists.avo)는 15/15 함수가 LLVM이고 Debug와 출력이 같다. 콜백 픽스처는 `sync` 7/9, `retained` 6/6, `released` 3/3 함수가 LLVM이고, 해제 후 호출은 `E3022`로 끝난다([테스트](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)).
+  - [Elm 수용 예제](../../../examples/elm)의 Release가 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 출력이 Debug와 같다(Week 94는 12/22). [픽스처](../../../tests/llvm_values/closures_lists.avo)는 15/15 함수가 LLVM이고 Debug와 출력이 같다. 콜백 픽스처는 `sync` 7/9, `retained` 6/6, `released` 3/3 함수가 LLVM이고, 해제 후 호출은 `E3022`로 끝난다([테스트](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)).
   - Week 91~95 테스트가 WSL(Linux, clang 21)에서 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다.
   - Windows x86_64에서 `cargo nextest run --workspace` 496/496 통과. `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
   - `tests/ui/pass`에서 `main`이 있는 단일 파일 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 전체 함수 322개 중 260개(80.7%, Week 94는 221개)가 LLVM으로 컴파일된다. 39개 모두 출력과 종료 코드가 Debug와 같다. 전체 폴백은 Week 94와 같은 `remediation_r4_async_poll`(비동기)과 `std_env_io`다.
@@ -884,7 +884,7 @@
 - **완료 기준·검증:**
   - [`tests/ffi_data` 구조체 픽스처](../../../tests/ffi_data/structs.avo)가 세 ABI에서 10/10 함수, 1/1 모듈을 LLVM으로 빌드하고 Debug와 출력이 같다. Windows x64는 Windows에서, System V AMD64는 WSL(Linux, clang 21)에서 실행했다. AArch64는 WSL에서 avocet과 런타임을 `aarch64-unknown-linux-gnu`로 교차 빌드한 뒤 `qemu-aarch64`에서 avocet을 실행해 빌드하고(`AVOCET_CC=aarch64-linux-gnu-gcc`) 결과를 `qemu-aarch64`로 실행했다([테스트](../../../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs)).
   - 두 백엔드가 같은 분류 결과를 쓰는지 단위 테스트로 확인한다. Cranelift(`jit_c_abi::tests::lowers_the_shared_classification`)는 세 ABI에서 공통 결과의 조각·패딩·포인터를 그대로 유지하는지, LLVM(`llvm_lower::c_abi_tests`)은 같은 결과에서 세 ABI의 선언 타입이 나오는지 검사한다. 규칙 자체는 `avocet-abi` 단위 테스트 6개가 검사한다.
-  - [Elm 수용 예제](../../examples/elm)의 Release가 Windows, WSL(Linux x86_64), AArch64(qemu)에서 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 Debug와 출력이 같다.
+  - [Elm 수용 예제](../../../examples/elm)의 Release가 Windows, WSL(Linux x86_64), AArch64(qemu)에서 3/3 모듈, 22/22 함수를 LLVM으로 빌드하고 Debug와 출력이 같다.
   - 콜백 픽스처 `sync`는 8/9 함수가 LLVM이다(Week 95는 7/9). `ffi.Ptr` 매개변수 함수가 LLVM으로 옮겨 가고 `ffi.View`를 쓰는 `print_word`만 남는다. Week 95 테스트의 폴백 목록을 이에 맞췄다.
   - Windows x86_64에서 `cargo nextest run --workspace` 505/505 통과. Week 90~96 테스트가 WSL에서 `AVOCET_TEST_REQUIRE_NATIVE=1`, `AVOCET_TEST_REQUIRE_LLVM=1`로 통과한다. `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
   - `tests/ui/pass`의 실행 픽스처 41개 중 39개가 LLVM 함수를 포함해 빌드되고, 함수 322개 중 260개가 LLVM이다(Week 95와 같다. 이 픽스처들에는 C 구조체 호출이 없다). 41개 모두 출력과 종료 코드가 Debug와 같다.

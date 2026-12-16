@@ -4,7 +4,7 @@
 // statistics, and the element-wise pass runs natively in Avocet. Calls are typed by NumPy's own
 // `.pyi` stubs, found on the `sys.path` of the host interpreter.
 //
-//   AVOCET_PYTHON=/path/to/venv/python avocet run docs/examples/ffi/numpy_normalize.avo
+//   AVOCET_PYTHON=/path/to/venv/python avocet run examples/ffi/numpy_normalize.avo
 use py "numpy" as np
 use normalize_value as portable
 

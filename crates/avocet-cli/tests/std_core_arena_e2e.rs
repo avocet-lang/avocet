@@ -44,8 +44,8 @@ fn collection_string_and_arena_tests_pass_on_the_jit() {
     for (file, tests) in [
         ("tests/ui/pass/std_core_collections.avo", 7),
         ("tests/ui/pass/std_arena_graph.avo", 4),
-        ("docs/examples/recipes/09-text-report.avo", 1),
-        ("docs/examples/recipes/10-arena-cycle.avo", 2),
+        ("examples/recipes/09-text-report.avo", 1),
+        ("examples/recipes/10-arena-cycle.avo", 2),
     ] {
         let out = avocet().args(["test", file]).output().unwrap();
         assert_success(&out, &format!("avocet test {file}"));
@@ -70,7 +70,7 @@ brown,fox,quick,the 3.142 2.5
 len=2 stale=false reused=true gen=2
 dangling=true
 ";
-    let file = "docs/examples/recipes/09-text-report.avo";
+    let file = "examples/recipes/09-text-report.avo";
     let debug = avocet().args(["run", file]).output().unwrap();
     assert_success(&debug, "avocet run (debug)");
     assert_eq!(stdout(&debug), expected);
@@ -79,7 +79,7 @@ dangling=true
     assert_eq!(stdout(&release), expected);
 
     let cycle = avocet()
-        .args(["run", "docs/examples/recipes/10-arena-cycle.avo"])
+        .args(["run", "examples/recipes/10-arena-cycle.avo"])
         .output()
         .unwrap();
     assert_success(&cycle, "avocet run 10-arena-cycle.avo");

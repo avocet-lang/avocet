@@ -315,7 +315,7 @@ fn c_ffi_sqlite_runs_without_wrappers_in_every_build_mode() {
     };
     let include_arg = include.to_string_lossy().into_owned();
     let stdout = run_all_modes(
-        "docs/examples/ffi/sqlite_query.avo",
+        "examples/ffi/sqlite_query.avo",
         &["-I", &include_arg, "-l", &lib],
         &[],
     );
@@ -343,7 +343,7 @@ fn python_ffi_numpy_zero_copy_runs_in_every_build_mode() {
         return;
     };
     let stdout = run_all_modes(
-        "docs/examples/ffi/numpy_normalize.avo",
+        "examples/ffi/numpy_normalize.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
     );
@@ -361,7 +361,7 @@ fn python_ffi_writable_snapshot_runs_in_every_build_mode() {
         return;
     };
     let stdout = run_all_modes(
-        "docs/examples/ffi/writable_buffer.avo",
+        "examples/ffi/writable_buffer.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
     );
@@ -374,7 +374,7 @@ fn python_ffi_torch_dlpack_round_trips_on_the_cpu_backend() {
         return;
     };
     let stdout = run_all_modes(
-        "docs/examples/ffi/torch_dlpack.avo",
+        "examples/ffi/torch_dlpack.avo",
         &[],
         &[("AVOCET_PYTHON", &python), ("AVOCET_BACKEND", "cpu")],
     );
@@ -388,7 +388,7 @@ fn python_ffi_torch_dlpack_round_trips_on_the_cpu_backend() {
 #[test]
 fn fat_binary_cpu_fallback_trace_feeds_mcp_profile_hal() {
     let run = avocet()
-        .args(["run", "--fat", "docs/examples/gpu/scale_add.avo"])
+        .args(["run", "--fat", "examples/gpu/scale_add.avo"])
         .env("AVOCET_BACKEND", "cpu")
         .env("AVOCET_HAL_TRACE", "1")
         .output()
@@ -413,7 +413,7 @@ fn fat_binary_cpu_fallback_trace_feeds_mcp_profile_hal() {
 
     // `--strict-gpu` turns the same fallback into a hard failure.
     let strict = avocet()
-        .args(["run", "--strict-gpu", "docs/examples/gpu/scale_add.avo"])
+        .args(["run", "--strict-gpu", "examples/gpu/scale_add.avo"])
         .env("AVOCET_BACKEND", "cpu")
         .output()
         .unwrap();
@@ -568,7 +568,7 @@ fn shipped_examples_report_native_and_wasm_support() {
     let root = workspace_root();
     let mut checked = 0;
     for dir in ["tutorials", "recipes", "gpu"] {
-        for entry in fs::read_dir(root.join("docs/examples").join(dir)).unwrap() {
+        for entry in fs::read_dir(root.join("examples").join(dir)).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|e| e != "avo") {
                 continue;
@@ -590,7 +590,7 @@ fn shipped_examples_report_native_and_wasm_support() {
             "build",
             "--target",
             "wasm32-wasip2",
-            "docs/examples/tutorials/hello.avo",
+            "examples/tutorials/hello.avo",
             "-o",
         ])
         .arg(&wasm)

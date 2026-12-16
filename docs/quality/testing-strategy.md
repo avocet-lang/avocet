@@ -20,7 +20,7 @@ related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001
 | 실행 픽스처 | `tests/ui/pass` | `check`를 통과한 프로그램이 실행되고 누수가 없는지 |
 | 종단 간 | `crates/avocet-cli/tests` | 배포하는 CLI로 JIT, Debug, Release, WASM |
 | 퍼징 | `avocet-parser`의 `fuzz_proptest` | 임의 입력에서 패닉 없음 |
-| 공개 예제 | [`verify_freeze_examples.py`](../../tests/verify_freeze_examples.py) | `docs/examples`와 세 데모의 고정 출력 |
+| 공개 예제 | [`verify_freeze_examples.py`](../../tests/verify_freeze_examples.py) | `examples`와 세 데모의 고정 출력 |
 | 성능 | [`tests/benchmarks`](../../tests/benchmarks/README.md) | [성능 목표](performance-targets.md) |
 
 ## 작성 규칙

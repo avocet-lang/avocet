@@ -116,7 +116,7 @@ fn release7_recipe_function_values_matches_across_jit_debug_and_release() {
 
 /// Checks one recipe under the strict JIT, `run`, and the Debug and `--release` executables.
 fn assert_recipe_matches(name: &str, expected: &str) {
-    let recipe = &format!("docs/examples/recipes/{name}.avo");
+    let recipe = &format!("examples/recipes/{name}.avo");
     let dir = std::env::temp_dir().join(format!("avocet_beta4_{name}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join(format!("recipe{}", std::env::consts::EXE_SUFFIX));

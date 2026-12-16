@@ -140,7 +140,7 @@ fn elm_example_without_type_arguments_matches_the_explicit_form() {
     // Both forms are checked in copies: other tests run the example itself, and `check` may
     // rewrite its lock file.
     let inferred = scratch("elm_inferred");
-    copy_dir(&repo().join("docs/examples/elm"), &inferred);
+    copy_dir(&repo().join("examples/elm"), &inferred);
     let main = fs::read_to_string(inferred.join("counter/src/main.avo")).unwrap();
     assert!(
         !main.contains("<Msg>("),

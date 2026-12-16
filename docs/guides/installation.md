@@ -100,7 +100,7 @@ code --list-extensions --show-versions
 
 확장은 기본적으로 에디터의 PATH에서 `avocet`을 찾습니다. CLI 설치 후 PATH를 바꿨다면 에디터를 완전히 종료한 뒤 다시 실행하세요. 그래도 언어 서버가 시작되지 않으면 에디터 설정에서 `avocet.binaryPath`를 검색하고 실행 파일의 절대 경로를 입력하세요. Windows에서는 `(Get-Command avocet -CommandType Application).Source`로 현재 PowerShell이 사용하는 경로를 확인할 수 있습니다.
 
-저장소 폴더를 에디터에서 열고 `docs/examples/tutorials/hello.avo`를 여세요. 상태 표시줄의 언어 모드가 **Avocet**인지 확인한 다음, 명령 팔레트에서 **Avocet: Run All Tests in Active File**을 실행하세요. 테스트 1개가 통과해야 합니다. 언어 서버 연결 오류는 **출력 → Avocet**에서 확인할 수 있습니다. [확장 기능 안내](../../tools/vscode-avocet/README.md)
+저장소 폴더를 에디터에서 열고 `examples/tutorials/hello.avo`를 여세요. 상태 표시줄의 언어 모드가 **Avocet**인지 확인한 다음, 명령 팔레트에서 **Avocet: Run All Tests in Active File**을 실행하세요. 테스트 1개가 통과해야 합니다. 언어 서버 연결 오류는 **출력 → Avocet**에서 확인할 수 있습니다. [확장 기능 안내](../../tools/vscode-avocet/README.md)
 
 ## 설치 확인
 
@@ -109,15 +109,15 @@ Windows에서는 새 PowerShell에서 저장소 루트로 이동한 뒤 실행�
 ```powershell
 Get-Command avocet
 avocet --version
-avocet check .\docs\examples\tutorials\hello.avo
-avocet test .\docs\examples\tutorials\hello.avo
-avocet run .\docs\examples\tutorials\hello.avo
+avocet check .\examples\tutorials\hello.avo
+avocet test .\examples\tutorials\hello.avo
+avocet run .\examples\tutorials\hello.avo
 ```
 
 버전이 출력되고, 정적 검사를 통과하고, 인라인 테스트 1개가 성공해야 합니다. `run`의 출력은 `Hello, Avocet!`입니다. 별도 실행 파일 생성까지 확인하려면 Windows에서 다음과 같이 실행하세요.
 
 ```powershell
-avocet build --release .\docs\examples\tutorials\hello.avo -o .\hello.exe
+avocet build --release .\examples\tutorials\hello.avo -o .\hello.exe
 .\hello.exe
 ```
 
@@ -130,4 +130,4 @@ avocet build --release .\docs\examples\tutorials\hello.avo -o .\hello.exe
 | `avocet-rt`를 찾을 수 없음 | CLI와 런타임을 함께 빌드했는지 확인합니다. Windows에서는 `libavocet_rt.rlib`를 CLI 옆에 두거나 `AVOCET_RT_DIR`을 설정합니다. |
 | `rustc` 호출 또는 MSVC 링크 실패 | `rustc --version`으로 PATH를 확인하고, Visual Studio Build Tools의 C++ 워크로드와 Windows SDK 설치를 확인합니다. 런타임과 링크에 쓰는 `rustc`의 버전이 다르면 현재 툴체인으로 CLI와 런타임을 다시 빌드하세요. |
 
-[첫 프로그램 튜토리얼](tutorials/01-getting-started.md) · [Avocet 예제 모음](../examples/README.md)
+[첫 프로그램 튜토리얼](tutorials/01-getting-started.md) · [Avocet 예제 모음](../../examples/README.md)

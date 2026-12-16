@@ -26,10 +26,10 @@ SQLite의 `insert`에는 `RETURNING`을 지원하는 SQLite 3.35 이상이 필�
 
 Windows에서는 기본으로 시스템의 `winsqlite3.dll`을 사용한다. 다른 설치를 사용할 때는 `AVOCET_SQLITE_LIB`에 절대 경로를 지정한다. PostgreSQL은 `libpq`를 사용하며 `AVOCET_POSTGRES_LIB`로 절대 경로를 지정할 수 있다. 두 드라이버는 호출 시 로드한다. WebAssembly에서는 `std.db`를 사용할 수 없다.
 
-[`register_user` 예제](../../docs/examples/recipes/14-register-user.avo)를 SQLite로 실행할 수 있다. PostgreSQL 통합 테스트에는 테스트 DB의 접속 문자열을 `AVOCET_TEST_POSTGRES_URL`로 전달한다.
+[`register_user` 예제](../../examples/recipes/14-register-user.avo)를 SQLite로 실행할 수 있다. PostgreSQL 통합 테스트에는 테스트 DB의 접속 문자열을 `AVOCET_TEST_POSTGRES_URL`로 전달한다.
 
 ```text
-avocet run docs/examples/recipes/14-register-user.avo
-avocet test docs/examples/recipes/14-register-user.avo
+avocet run examples/recipes/14-register-user.avo
+avocet test examples/recipes/14-register-user.avo
 avocet test tests/db/postgres.avo
 ```

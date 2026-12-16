@@ -96,7 +96,7 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
     }
     let sources = ["numpy_normalize", "normalize_value"].map(|module| {
         let path = workspace_root()
-            .join("docs/examples/ffi")
+            .join("examples/ffi")
             .join(format!("{module}.avo"));
         let source = SourceFile::new(path.to_str().unwrap(), fs::read_to_string(&path).unwrap());
         let parsed = avocet_parser::parse(&source);

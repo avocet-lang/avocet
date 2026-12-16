@@ -38,7 +38,7 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }
 
-const RECIPE: &str = "docs/examples/recipes/11-file-report.avo";
+const RECIPE: &str = "examples/recipes/11-file-report.avo";
 
 #[test]
 fn file_path_and_clock_tests_pass_on_the_jit() {

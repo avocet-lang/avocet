@@ -351,4 +351,4 @@ pub async fn register_user(pool: db.Pool, email: str, age: u8) -> Result<i64, st
 }
 ```
 
-[실행 가능한 예제](../examples/recipes/14-register-user.avo) · [데이터베이스 API](../../stdlib/std/db.md)
+[실행 가능한 예제](../../examples/recipes/14-register-user.avo) · [데이터베이스 API](../../stdlib/std/db.md)

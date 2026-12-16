@@ -142,7 +142,7 @@ fn local_registry_publish_add_and_checksum_validation_work() {
     let registry = root.join("registry");
     let consumer = root.join("consumer");
     let published_manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/examples/packages/arithmetic/Avocet.toml");
+        .join("../../examples/packages/arithmetic/Avocet.toml");
 
     let publish = cli()
         .args(["pkg", "publish", "--manifest-path"])

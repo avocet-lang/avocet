@@ -70,7 +70,7 @@ fn snapshot_settings() -> insta::Settings {
 
 #[test]
 fn scale_add_single_source_produces_ptx_and_spirv() {
-    let rep = pipeline("docs/examples/gpu/scale_add.avo");
+    let rep = pipeline("examples/gpu/scale_add.avo");
     assert_eq!(rep.outline.outlined, 1);
     assert_eq!(rep.outline.closures_removed, 1);
     let k = &rep.gpu.kernels[0];

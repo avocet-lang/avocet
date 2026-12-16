@@ -3,7 +3,7 @@ use std::process::{Command, Output};
 
 mod support;
 
-const RECIPE: &str = "docs/examples/recipes/14-register-user.avo";
+const RECIPE: &str = "examples/recipes/14-register-user.avo";
 
 fn avocet() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_avocet"));

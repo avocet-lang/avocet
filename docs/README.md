@@ -16,7 +16,7 @@
 | [`reference/`](reference/README.md) | 명령, 진단, 타깃의 정확한 정보는? | [CLI](reference/cli.md), [진단 코드](reference/diagnostics.md) |
 | [`quality/`](quality/README.md) | 무엇을 만족해야 완성인가? | [릴리스 기준](quality/release-criteria.md) |
 | [`reports/`](reports/README.md) | 실제로 무엇을 검증하고 측정했는가? | [0.1.1 릴리스 게이트](reports/release-validation/v0.1.1-release-gate.md) |
-| [`examples/`](examples/README.md) | 실행할 수 있는 예제는? | [예제 목록](examples/README.md) |
+| [`/examples/`](../examples/README.md) | 실행할 수 있는 예제는? | [예제 목록](../examples/README.md) |
 | [`templates/`](templates/README.md) | 새 문서는 어떤 형식으로 쓰는가? | [설계 문서 템플릿](templates/design.md) |
 | [`archive/`](archive/README.md) | 과거에는 어떻게 진행했는가? | [보관 문서 목록](archive/README.md) |
 

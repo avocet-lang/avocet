@@ -246,7 +246,7 @@ fn elm_acceptance_example_updates_its_model_from_c_events() {
         return;
     };
     let dir = scratch("elm");
-    copy_dir(&repo().join("docs/examples/elm"), &dir);
+    copy_dir(&repo().join("examples/elm"), &dir);
     let build = dir.join("device/build");
     shared_library(
         compiler,

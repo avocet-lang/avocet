@@ -21,7 +21,7 @@ from wasm.host_component import call, instance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / "docs/examples"
+EXAMPLES = ROOT / "examples"
 PROFILES = ("debug", "release")
 REPEATS = 3
 TOLERANCE = 1e-6

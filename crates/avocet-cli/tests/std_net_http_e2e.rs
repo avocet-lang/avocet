@@ -1,8 +1,8 @@
 use std::process::{Command, Output};
 use std::{fs, path::Path};
 
-const IMAGE: &str = "docs/examples/recipes/16-image-roundtrip.avo";
-const DASHBOARD: &str = "docs/examples/recipes/13-fetch-dashboard.avo";
+const IMAGE: &str = "examples/recipes/16-image-roundtrip.avo";
+const DASHBOARD: &str = "examples/recipes/13-fetch-dashboard.avo";
 
 fn avocet() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_avocet"));

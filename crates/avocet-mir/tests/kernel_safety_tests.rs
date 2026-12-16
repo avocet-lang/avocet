@@ -67,7 +67,7 @@ fn messages(report: &AiJsonReport) -> Vec<String> {
 #[test]
 fn device_safe_kernels_check_clean() {
     for rel in [
-        "docs/examples/gpu/scale_add.avo",
+        "examples/gpu/scale_add.avo",
         "tests/ui/pass/gpu_kernels.avo",
         "tests/benchmarks/simd/scale_add.avo",
         "tests/benchmarks/simd/dot_reduce.avo",

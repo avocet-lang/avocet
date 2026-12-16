@@ -10,8 +10,7 @@ use std::process::Command;
 mod support;
 
 fn build(output: &Path, args: &[&str]) {
-    let example =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/gpu/scale_add.avo");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/gpu/scale_add.avo");
     let result = Command::new(env!("CARGO_BIN_EXE_avocet"))
         .args(["build", "--fat"])
         .args(args)

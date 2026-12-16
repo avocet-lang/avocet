@@ -80,6 +80,6 @@ fn serve_html(request: http.Request, path: str) -> Result<(), str> {
 
 HTTP 본문과 개별 TCP 읽기·쓰기에는 8 MiB 한도를 적용한다. HTTP 요청과 응답 본문은 버퍼링하며 `Content-Type`은 보낸 바이트의 형식을 나타낸다. `std.net`과 `std.http`는 네이티브 타깃에서 지원한다.
 
-[이미지 왕복 예제](../../docs/examples/recipes/16-image-roundtrip.avo)는 `std.fs`에서 읽은 바이트를 HTTP로 전송하고 `std.mime`으로 조회한 형식을 헤더에 담는다.
+[이미지 왕복 예제](../../examples/recipes/16-image-roundtrip.avo)는 `std.fs`에서 읽은 바이트를 HTTP로 전송하고 `std.mime`으로 조회한 형식을 헤더에 담는다.
 
-[`fetch_dashboard` 예제](../../docs/examples/recipes/13-fetch-dashboard.avo)는 루프백 서버와 `task.scope`를 사용해 두 HTTP 요청을 병렬 실행한다.
+[`fetch_dashboard` 예제](../../examples/recipes/13-fetch-dashboard.avo)는 루프백 서버와 `task.scope`를 사용해 두 HTTP 요청을 병렬 실행한다.

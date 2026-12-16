@@ -137,7 +137,7 @@ def smoke_test(archive, package, executable_name, version):
         if not banner.endswith(f" {version}"):
             raise RuntimeError(f"unexpected package version: {banner}")
         run(cli, "test", ROOT / "tests/ui/pass/bank_ok.avo")
-        example = ROOT / "docs/examples/gpu/scale_add.avo"
+        example = ROOT / "examples/gpu/scale_add.avo"
         program = location / ("scale_add.exe" if cli.suffix == ".exe" else "scale_add")
         run(cli, "build", "--release", "--fat", example, "-o", program)
         output = run(program)

@@ -266,7 +266,7 @@ fn elm_acceptance_example_builds_every_module_with_llvm() {
         return;
     };
     let dir = scratch("elm");
-    copy_dir(&repo().join("docs/examples/elm"), &dir);
+    copy_dir(&repo().join("examples/elm"), &dir);
     let lib = dir.join("device/build");
     shared_library(
         compiler,

@@ -91,7 +91,7 @@ fn sqlite_example_runs_in_jit_and_as_native_binary_without_wrappers() {
         eprintln!("skipping: no system sqlite3.h (set AVOCET_TEST_SQLITE_INCLUDE)");
         return;
     };
-    let (source, mir) = lower("docs/examples/ffi/sqlite_query.avo", &include);
+    let (source, mir) = lower("examples/ffi/sqlite_query.avo", &include);
     let foreign = mir.imports[0].foreign.as_ref().unwrap();
     assert_eq!(
         foreign.link.as_deref(),

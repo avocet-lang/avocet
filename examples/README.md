@@ -1,11 +1,11 @@
 # Avocet 예제
 
-튜토리얼의 코드 블록을 `.avo` 파일로 바로 실행할 수 있습니다. 재귀, 패턴 가드, 가변 메서드, 수치 계산처럼 개별 기능을 살펴보는 예제에도 인라인 테스트가 있습니다. 아래 명령은 저장소 루트에서 실행합니다. [컴파일러 준비](../guides/tutorials/01-getting-started.md)
+튜토리얼의 코드 블록을 `.avo` 파일로 바로 실행할 수 있습니다. 재귀, 패턴 가드, 가변 메서드, 수치 계산처럼 개별 기능을 살펴보는 예제에도 인라인 테스트가 있습니다. 아래 명령은 저장소 루트에서 실행합니다. [컴파일러 준비](../docs/guides/tutorials/01-getting-started.md)
 
 ```sh
-avocet check docs/examples/tutorials/hello.avo
-avocet test docs/examples/tutorials/hello.avo
-avocet run docs/examples/tutorials/hello.avo
+avocet check examples/tutorials/hello.avo
+avocet test examples/tutorials/hello.avo
+avocet run examples/tutorials/hello.avo
 ```
 
 테스트 하나가 통과하고 `run`은 `Hello, Avocet!`을 출력합니다. 다른 파일의 테스트도 `avocet test <파일 경로>`로 실행할 수 있습니다. 표에 출력이 적힌 예제는 `avocet run <파일 경로>`로도 실행할 수 있습니다.
@@ -14,16 +14,16 @@ avocet run docs/examples/tutorials/hello.avo
 
 | 장 | 소스 | 확인할 기능 |
 | --- | --- | --- |
-| [01. 첫 프로그램](../guides/tutorials/01-getting-started.md) | [hello.avo](tutorials/hello.avo) | `main`, 출력, 인라인 테스트 |
-| [02. 값과 타입](../guides/tutorials/02-values-and-types.md) | [values.avo](tutorials/values.avo) | 상수, `let mut`, 숫자 변환과 문자열 보간 |
-| [03. 함수와 제어 흐름](../guides/tutorials/03-functions-and-control-flow.md) | [control.avo](tutorials/control.avo) | 값으로 쓰는 `if`, `while`, `for` |
-| [04. 컬렉션과 데이터 모델](../guides/tutorials/04-collections-and-data.md) | [inventory.avo](tutorials/inventory.avo) | 리스트 갱신, 튜플, 기본 필드값, 열거형 |
-| [05. 값의 부재와 실패](../guides/tutorials/05-option-and-result.md) | [outcomes.avo](tutorials/outcomes.avo) | `Some`과 `none`, `Result`, `?`와 `??` |
-| [06. 가변 값 의미론](../guides/tutorials/06-mutable-value-semantics.md) | [values-in-motion.avo](tutorials/values-in-motion.avo) | 독립적인 값과 `mut` 인자 |
-| [07. 계약과 자원 정리](../guides/tutorials/07-contracts-and-defer.md) | [withdrawal.avo](tutorials/withdrawal.avo) | 사전·사후 조건, `old`, `defer`의 실행 순서 |
-| [08. 제네릭과 트레이트](../guides/tutorials/08-generics-and-traits.md) | [generic-report.avo](tutorials/generic-report.avo) | 타입 추론, 트레이트 구현과 제약 |
-| [09. 모듈과 패키지](../guides/tutorials/09-modules-and-packages.md) | [라이브러리](packages/pricing/src/lib.avo), [호출 프로그램](packages/checkout/src/main.avo) | `pub`, 별칭 임포트, 로컬 의존성 |
-| [10. 진단과 네이티브 빌드](../guides/tutorials/10-diagnostics-and-builds.md) | [오류가 있는 소스](diagnostics/diagnostic.avo), [수정한 소스](recipes/08-explicit-conversion.avo) | AI-JSON 진단, 명시적 변환, 네이티브 실행 |
+| [01. 첫 프로그램](../docs/guides/tutorials/01-getting-started.md) | [hello.avo](tutorials/hello.avo) | `main`, 출력, 인라인 테스트 |
+| [02. 값과 타입](../docs/guides/tutorials/02-values-and-types.md) | [values.avo](tutorials/values.avo) | 상수, `let mut`, 숫자 변환과 문자열 보간 |
+| [03. 함수와 제어 흐름](../docs/guides/tutorials/03-functions-and-control-flow.md) | [control.avo](tutorials/control.avo) | 값으로 쓰는 `if`, `while`, `for` |
+| [04. 컬렉션과 데이터 모델](../docs/guides/tutorials/04-collections-and-data.md) | [inventory.avo](tutorials/inventory.avo) | 리스트 갱신, 튜플, 기본 필드값, 열거형 |
+| [05. 값의 부재와 실패](../docs/guides/tutorials/05-option-and-result.md) | [outcomes.avo](tutorials/outcomes.avo) | `Some`과 `none`, `Result`, `?`와 `??` |
+| [06. 가변 값 의미론](../docs/guides/tutorials/06-mutable-value-semantics.md) | [values-in-motion.avo](tutorials/values-in-motion.avo) | 독립적인 값과 `mut` 인자 |
+| [07. 계약과 자원 정리](../docs/guides/tutorials/07-contracts-and-defer.md) | [withdrawal.avo](tutorials/withdrawal.avo) | 사전·사후 조건, `old`, `defer`의 실행 순서 |
+| [08. 제네릭과 트레이트](../docs/guides/tutorials/08-generics-and-traits.md) | [generic-report.avo](tutorials/generic-report.avo) | 타입 추론, 트레이트 구현과 제약 |
+| [09. 모듈과 패키지](../docs/guides/tutorials/09-modules-and-packages.md) | [라이브러리](packages/pricing/src/lib.avo), [호출 프로그램](packages/checkout/src/main.avo) | `pub`, 별칭 임포트, 로컬 의존성 |
+| [10. 진단과 네이티브 빌드](../docs/guides/tutorials/10-diagnostics-and-builds.md) | [오류가 있는 소스](diagnostics/diagnostic.avo), [수정한 소스](recipes/08-explicit-conversion.avo) | AI-JSON 진단, 명시적 변환, 네이티브 실행 |
 
 ## 기능별 실습
 
@@ -49,8 +49,8 @@ avocet run docs/examples/tutorials/hello.avo
 내적 예제를 Release 경로로도 실행할 수 있습니다.
 
 ```sh
-avocet run docs/examples/recipes/06-dot-product.avo --release
-avocet run docs/examples/recipes/16-image-roundtrip.avo -- assets/avocet.png received.png
+avocet run examples/recipes/06-dot-product.avo --release
+avocet run examples/recipes/16-image-roundtrip.avo -- assets/avocet.png received.png
 ```
 
 ## C 라이브러리 직접 호출 (FFI)
@@ -58,8 +58,8 @@ avocet run docs/examples/recipes/16-image-roundtrip.avo -- assets/avocet.png rec
 [sqlite_query.avo](ffi/sqlite_query.avo)는 바인딩 파일 없이 `use c "sqlite3.h"`로 SQLite를 호출합니다. 버전을 조회하고, 메모리 DB에 테이블을 만들어 행을 넣은 뒤 `prepare_v2`·`step`·`column_*`로 집계합니다. `-I`에 `sqlite3.h`가 있는 디렉터리를, `-l`에 링크할 라이브러리를 지정합니다.
 
 ```sh
-avocet test docs/examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
-avocet run docs/examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
+avocet test examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
+avocet run examples/ffi/sqlite_query.avo -I <sqlite3.h 디렉터리> -l sqlite3
 ```
 
 Windows에서는 Windows SDK의 `um/winsqlite/winsqlite3.h`를 `sqlite3.h`라는 이름으로 복사해 그 디렉터리를 `-I`에 지정하고 `-l winsqlite3`를 사용합니다. `run`은 `sqlite <버전>`, `total score = 100`, `best player = grace`를 출력합니다.
@@ -71,21 +71,21 @@ Windows에서는 Windows SDK의 `um/winsqlite/winsqlite3.h`를 `sqlite3.h`라는
 [writable_buffer.avo](ffi/writable_buffer.avo)는 `py.as_writable_buffer`로 만든 스냅샷을 Python에서 수정하고 원본 Avocet 리스트의 값이 보존되는지 검증합니다.
 
 ```sh
-AVOCET_PYTHON=<NumPy가 설치된 python 경로> avocet test docs/examples/ffi/numpy_normalize.avo
-AVOCET_PYTHON=<NumPy가 설치된 python 경로> avocet run docs/examples/ffi/numpy_normalize.avo
+AVOCET_PYTHON=<NumPy가 설치된 python 경로> avocet test examples/ffi/numpy_normalize.avo
+AVOCET_PYTHON=<NumPy가 설치된 python 경로> avocet run examples/ffi/numpy_normalize.avo
 ```
 
 `run`은 Python 버전, 원소 수 `8`과 정규화한 원소 `[-1.5, -0.5, -0.5, -0.5, 0, 0, 1, 2]`를 줄마다 출력합니다. CPython은 링크하지 않고 실행 시 로드하므로, 가상 환경의 python을 `AVOCET_PYTHON`에 지정하면 그 환경의 패키지를 사용합니다. [원소별 정규화](ffi/normalize_value.avo)는 평균과 표준편차를 매개변수로 받아 네이티브와 Wasmtime에서 실행할 수 있습니다.
 
 ## PyTorch와 DLPack
 
-[torch_dlpack.avo](ffi/torch_dlpack.avo)는 호스트 리스트를 CPU DLPack 객체로 넘겨 PyTorch에서 GELU를 실행한 뒤 값을 되가져옵니다. 인라인 테스트는 PyTorch 텐서를 재인계할 때 데이터 포인터가 유지되는지 확인합니다. CUDA 텐서는 `std.tensor`에서 장치를 명시적으로 선택합니다. [텐서 API](../../stdlib/std/tensor.md)
+[torch_dlpack.avo](ffi/torch_dlpack.avo)는 호스트 리스트를 CPU DLPack 객체로 넘겨 PyTorch에서 GELU를 실행한 뒤 값을 되가져옵니다. 인라인 테스트는 PyTorch 텐서를 재인계할 때 데이터 포인터가 유지되는지 확인합니다. CUDA 텐서는 `std.tensor`에서 장치를 명시적으로 선택합니다. [텐서 API](../stdlib/std/tensor.md)
 
 ```powershell
 $env:AVOCET_PYTHON = "<PyTorch가 설치된 환경의 python.exe>"
 $env:AVOCET_HAL_TRACE = "1"
-avocet run docs/examples/ffi/torch_dlpack.avo 2> hal-trace.jsonl
-avocet test docs/examples/ffi/torch_dlpack.avo
+avocet run examples/ffi/torch_dlpack.avo 2> hal-trace.jsonl
+avocet test examples/ffi/torch_dlpack.avo
 ```
 
 MCP의 `avocet_profile_hal`에 `hal-trace.jsonl` 내용을 `trace` 인자로 전달하면 백엔드별 전송량과 폴백 사유를 확인할 수 있습니다.
@@ -95,12 +95,12 @@ MCP의 `avocet_profile_hal`에 `hal-trace.jsonl` 내용을 `trace` 인자로 전
 [scale_add.avo](gpu/scale_add.avo)의 `std.par.zip_map` 커널 하나에서 NVIDIA PTX, Vulkan·WebGPU용 SPIR-V, Metal 소스를 생성합니다.
 
 ```sh
-avocet emit-mlir docs/examples/gpu/scale_add.avo --emit-ptx scale_add.ptx --emit-spirv scale_add.spv --emit-msl scale_add.metal
+avocet emit-mlir examples/gpu/scale_add.avo --emit-ptx scale_add.ptx --emit-spirv scale_add.spv --emit-msl scale_add.metal
 ```
 
-`avocet build --fat docs/examples/gpu/scale_add.avo`를 실행하면 같은 커널을 네이티브 실행 파일에 내장합니다. 생성된 실행 파일은 원소 수 `4`와 결과 `[2.5, 4.5, 6.5, 8.5]`를 한 줄씩 세 번 출력합니다. GPU 드라이버가 없으면 CPU 경로로 실행합니다. [원소별 CPU 기준 계산](gpu/scale_add_cpu.avo)은 Wasmtime에서도 호출할 수 있습니다.
+`avocet build --fat examples/gpu/scale_add.avo`를 실행하면 같은 커널을 네이티브 실행 파일에 내장합니다. 생성된 실행 파일은 원소 수 `4`와 결과 `[2.5, 4.5, 6.5, 8.5]`를 한 줄씩 세 번 출력합니다. GPU 드라이버가 없으면 CPU 경로로 실행합니다. [원소별 CPU 기준 계산](gpu/scale_add_cpu.avo)은 Wasmtime에서도 호출할 수 있습니다.
 
-`emit-mlir`은 커널 이름을 stderr에, `gpu.module @avocet_kernels`가 포함된 MLIR을 stdout에 출력합니다. CUDA 또는 Vulkan을 지정하고 `avocet run --strict-gpu docs/examples/gpu/scale_add.avo`를 실행하면 작은 예제도 GPU로 보냅니다.
+`emit-mlir`은 커널 이름을 stderr에, `gpu.module @avocet_kernels`가 포함된 MLIR을 stdout에 출력합니다. CUDA 또는 Vulkan을 지정하고 `avocet run --strict-gpu examples/gpu/scale_add.avo`를 실행하면 작은 예제도 GPU로 보냅니다.
 
 ## 공개 예제와 데모 타깃 검증
 
@@ -111,7 +111,7 @@ cargo build --locked -p avocet-cli -p avocet-rt
 python -B tests/verify_freeze_examples.py target/debug/avocet
 ```
 
-HTTP 데모는 `/health`의 `200 ready`와 `/missing`의 `404 not found`를 세 번씩 받아 서버의 정상 종료를 확인합니다. NumPy와 GPU 데모는 원소 수와 각 값을 절대 오차 `1e-6`으로 비교합니다. 이식 가능한 계산은 네이티브 LLVM Release와 Wasmtime의 WIT 내보내기로도 검증합니다. CI는 lavapipe를 소프트웨어 Vulkan으로 기록하며 `--strict-gpu` 실행의 HAL 로그에서 GPU 디스패치 세 건을 확인합니다. 검증 로그에 타깃, 백엔드, 반복 횟수와 결과를 남깁니다. [백엔드 일치 기준](../quality/backend-parity.md)
+HTTP 데모는 `/health`의 `200 ready`와 `/missing`의 `404 not found`를 세 번씩 받아 서버의 정상 종료를 확인합니다. NumPy와 GPU 데모는 원소 수와 각 값을 절대 오차 `1e-6`으로 비교합니다. 이식 가능한 계산은 네이티브 LLVM Release와 Wasmtime의 WIT 내보내기로도 검증합니다. CI는 lavapipe를 소프트웨어 Vulkan으로 기록하며 `--strict-gpu` 실행의 HAL 로그에서 GPU 디스패치 세 건을 확인합니다. 검증 로그에 타깃, 백엔드, 반복 횟수와 결과를 남깁니다. [백엔드 일치 기준](../docs/quality/backend-parity.md)
 
 로컬에서 lavapipe로 재현하려면 `VK_ICD_FILENAMES`에 설치된 `lvp_icd*.json`의 경로를 지정하고 `AVOCET_VULKAN_ALLOW_SOFTWARE=1`로 실행합니다.
 
@@ -120,19 +120,19 @@ HTTP 데모는 `/health`의 `200 ready`와 `/missing`의 `404 not found`를 세 
 두 패키지의 매니페스트가 준비되어 있습니다. `checkout`은 `../pricing`의 공개 함수 `quote`를 사용합니다. 아래 명령으로 잠금 파일을 생성하고 라이브러리와 호출 프로그램을 확인합니다.
 
 ```sh
-avocet pkg lock --manifest-path docs/examples/packages/checkout/Avocet.toml
-avocet pkg lock --check --manifest-path docs/examples/packages/checkout/Avocet.toml
-avocet pkg tree --manifest-path docs/examples/packages/checkout/Avocet.toml
-avocet test docs/examples/packages/pricing
-avocet test docs/examples/packages/checkout
-avocet run docs/examples/packages/checkout
+avocet pkg lock --manifest-path examples/packages/checkout/Avocet.toml
+avocet pkg lock --check --manifest-path examples/packages/checkout/Avocet.toml
+avocet pkg tree --manifest-path examples/packages/checkout/Avocet.toml
+avocet test examples/packages/pricing
+avocet test examples/packages/checkout
+avocet run examples/packages/checkout
 ```
 
 의존성 트리에서 `checkout` 아래에 `pricing`이 표시되고, 프로그램은 `total=17`을 출력합니다. 생성된 `Avocet.lock`은 로컬 의존성의 절대 경로를 담으므로 예제 폴더에서 각자 생성합니다.
 
 ## API 문서와 로컬 레지스트리
 
-`avocet doc`은 현재 패키지나 소스 파일의 공개 API를 HTML과 `llms.txt`로 만듭니다. `pub extern fn`으로 기록한 시그니처와 계약도 문서에 포함합니다. [외부 함수 선언](../spec/avocet-spec.ko.md#외부-함수-선언)
+`avocet doc`은 현재 패키지나 소스 파일의 공개 API를 HTML과 `llms.txt`로 만듭니다. `pub extern fn`으로 기록한 시그니처와 계약도 문서에 포함합니다. [외부 함수 선언](../docs/spec/avocet-spec.ko.md#외부-함수-선언)
 
 표준 라이브러리 전체 문서는 다음 명령으로 생성합니다.
 
@@ -147,7 +147,7 @@ avocet pkg publish --registry ../avocet-registry
 avocet pkg add arithmetic --version 0.1.0 --registry ../avocet-registry
 ```
 
-인덱스 형식과 게시 규칙은 [패키지 레지스트리 프로토콜](../reference/local-package-registry.md)을 참고하세요.
+인덱스 형식과 게시 규칙은 [패키지 레지스트리 프로토콜](../docs/reference/local-package-registry.md)을 참고하세요.
 
 ## 진단 실습
 
@@ -155,14 +155,14 @@ avocet pkg add arithmetic --version 0.1.0 --registry ../avocet-registry
 
 | 소스 | 명령 | 기대 진단 |
 | --- | --- | --- |
-| [mixed-number.avo](diagnostics/mixed-number.avo) | `avocet check docs/examples/diagnostics/mixed-number.avo` | `E4001` 숫자 타입 불일치 |
-| [shared-target.avo](diagnostics/shared-target.avo) | `avocet check docs/examples/diagnostics/shared-target.avo` | `E2041` 같은 변수에 겹치는 가변 접근 |
-| [contract-failure.avo](diagnostics/contract-failure.avo) | `avocet test docs/examples/diagnostics/contract-failure.avo` | `E3012` 호출 시 사전 조건 위반 |
-| [diagnostic.avo](diagnostics/diagnostic.avo) | `avocet check docs/examples/diagnostics/diagnostic.avo --error-format=ai-json` | `E4001`과 명시적 변환 패치 |
+| [mixed-number.avo](diagnostics/mixed-number.avo) | `avocet check examples/diagnostics/mixed-number.avo` | `E4001` 숫자 타입 불일치 |
+| [shared-target.avo](diagnostics/shared-target.avo) | `avocet check examples/diagnostics/shared-target.avo` | `E2041` 같은 변수에 겹치는 가변 접근 |
+| [contract-failure.avo](diagnostics/contract-failure.avo) | `avocet test examples/diagnostics/contract-failure.avo` | `E3012` 호출 시 사전 조건 위반 |
+| [diagnostic.avo](diagnostics/diagnostic.avo) | `avocet check examples/diagnostics/diagnostic.avo --error-format=ai-json` | `E4001`과 명시적 변환 패치 |
 
 ## 맵과 함수 값
 
 | 소스 | 동작 | 명령 |
 | --- | --- | --- |
-| [map-lookup.avo](recipes/map-lookup.avo) | 문자열 키로 가격을 조회해 `9` 출력 | `avocet run docs/examples/recipes/map-lookup.avo` |
-| [function-values.avo](recipes/function-values.avo) | 인수로 받은 람다를 호출해 `42` 출력 | `avocet run docs/examples/recipes/function-values.avo` |
+| [map-lookup.avo](recipes/map-lookup.avo) | 문자열 키로 가격을 조회해 `9` 출력 | `avocet run examples/recipes/map-lookup.avo` |
+| [function-values.avo](recipes/function-values.avo) | 인수로 받은 람다를 호출해 `42` 출력 | `avocet run examples/recipes/function-values.avo` |

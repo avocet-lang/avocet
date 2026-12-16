@@ -35,7 +35,7 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 
 ## Testing and Verification
 
-[`week87_function_values_e2e.rs`](../../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [`week88_function_storage_e2e.rs`](../../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [`week95_llvm_closures_ffi_e2e.rs`](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. [Elm 구조 예제](../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
+[`week87_function_values_e2e.rs`](../../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [`week88_function_storage_e2e.rs`](../../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [`week95_llvm_closures_ffi_e2e.rs`](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
 
 ## Implementation Status
 
