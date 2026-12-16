@@ -57,6 +57,7 @@ Release 0.1.1 (Weeks 85–98) is in progress. The plan is in [`docs/milestone.md
 - **Narrow record fields keep their values in Release builds (Week 96).** In a function compiled with LLVM, a record field of type `i8`–`i32`, `u8`–`u32` or `f32` was written at the width of the value stored in it, so a field set from a constant overwrote the next field and an `f32` field read back as garbage, and arithmetic on `u8` and `u32` fields could stop with a false integer overflow (`E3021`). Fields are now written at their own width and read by their signedness.
 - **C struct values are released (Week 97).** Struct literals and structs returned by C were never freed, so every call left about 235 bytes behind (241 MB after a million calls); memory now stays flat in Debug and Release builds.
 - **Record fields keep their neighbours (Week 97).** Storing a float literal in an `f32` field, or a compound assignment to an 8-, 16- or 32-bit field, could overwrite the next field.
+- **Struct variants of another module's enum keep their fields (Week 97).** In a module that declared an enum of its own, `shape.Shape.LinearGradient { start: s, end: e, stops: xs }` was built without its field values by `run`, `test` and Debug builds, so reading them gave wrong values or crashed.
 - **Removed pool values stay valid (Week 97).** Reading a value taken out of a `Pool` while setting a new record of the same type could read freed memory, and crashed on Linux.
 
 ## [0.1.0] - 2026-12-13
