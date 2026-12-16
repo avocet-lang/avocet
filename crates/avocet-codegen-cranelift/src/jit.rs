@@ -876,13 +876,13 @@ impl<'a> ProgramMeta<'a> {
         variant: &str,
         field: &str,
     ) -> Option<(usize, &'a Ty)> {
-        let e = if let Some(eid) = enum_id {
-            self.enums.get(eid.0)
-        } else {
-            self.enum_by_name
-                .get(enum_name)
-                .and_then(|&idx| self.enums.get(idx))
-        }?;
+        // By name first, as `enum_variant_tag` does: an enum of another module carries that
+        // module's id, which indexes a different enum here once this module declares its own.
+        let e = self
+            .enum_by_name
+            .get(enum_name)
+            .and_then(|&idx| self.enums.get(idx))
+            .or_else(|| enum_id.and_then(|eid| self.enums.get(eid.0)))?;
         let v = e.variants.iter().find(|v| v.name == variant)?;
         if let HirEnumVariantKind::Struct(fields) = &v.kind {
             fields
@@ -9105,20 +9105,19 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                         if self.terminated {
                             return Ok(Value::from_u32(0));
                         }
-                        if let Some((fidx, fty)) = self.meta.enum_struct_variant_field_index(
-                            Some(*eid),
-                            ename,
-                            vname,
-                            &f.name,
-                        ) {
-                            let boxed = self.box_to_i64(fval, fty);
-                            self.builder.ins().store(
-                                MemFlags::new(),
-                                boxed,
-                                ptr,
-                                ((1 + fidx) * 8) as i32,
-                            );
-                        }
+                        let (fidx, fty) = self
+                            .meta
+                            .enum_struct_variant_field_index(Some(*eid), ename, vname, &f.name)
+                            .ok_or_else(|| {
+                                format!("unknown field '{}' of variant '{ename}.{vname}'", f.name)
+                            })?;
+                        let boxed = self.box_to_i64(fval, fty);
+                        self.builder.ins().store(
+                            MemFlags::new(),
+                            boxed,
+                            ptr,
+                            ((1 + fidx) * 8) as i32,
+                        );
                     }
                     return Ok(ptr);
                 }
@@ -9651,17 +9650,18 @@ impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
                 self.builder.switch_to_block(check_bb);
                 let mut acc = one;
                 for (fname, sub_pat) in fields {
-                    if let Some((fidx, fty)) = self
+                    let (fidx, fty) = self
                         .meta
                         .enum_struct_variant_field_index(*enum_id, enum_name, variant, fname)
-                    {
-                        let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
-                        let fcall = self.builder.ins().call(self.rt.tagged_field, &[val, idx_v]);
-                        let raw = self.builder.inst_results(fcall)[0];
-                        let sub_val = self.unbox_from_i64(raw, fty);
-                        let sub_ok = self.emit_pattern_match(sub_pat, sub_val, fty)?;
-                        acc = self.builder.ins().band(acc, sub_ok);
-                    }
+                        .ok_or_else(|| {
+                            format!("unknown field '{fname}' of variant '{enum_name}.{variant}'")
+                        })?;
+                    let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
+                    let fcall = self.builder.ins().call(self.rt.tagged_field, &[val, idx_v]);
+                    let raw = self.builder.inst_results(fcall)[0];
+                    let sub_val = self.unbox_from_i64(raw, fty);
+                    let sub_ok = self.emit_pattern_match(sub_pat, sub_val, fty)?;
+                    acc = self.builder.ins().band(acc, sub_ok);
                 }
                 self.builder.ins().jump(done_bb, &[acc]);
                 self.builder.switch_to_block(done_bb);

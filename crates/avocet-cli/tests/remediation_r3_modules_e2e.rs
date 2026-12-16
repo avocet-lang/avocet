@@ -163,6 +163,34 @@ pub fn main() -> i32 {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A struct variant of another module's enum, built directly in a module that declares an
+/// enum of its own, keeps its fields. Cranelift once looked the variant's fields up by the
+/// other module's enum id, which named the local enum, and stored none of them.
+#[test]
+fn imported_struct_variants_keep_their_fields_next_to_local_enums() {
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/enum/main.avo");
+    let expected = "Direct construction: 2 stops\nConstruction in shape module: 2 stops\n";
+    let run = avocet().arg("run").arg(&entry).output().unwrap();
+    assert!(run.status.success(), "run: {}", text(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        expected,
+        "run: {}",
+        text(&run)
+    );
+    let dir = scratch("enum_variant_fields");
+    for (profile, out) in run_native(&[entry.as_os_str()], &dir) {
+        assert!(out.status.success(), "{profile}: {}", text(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            expected,
+            "{profile}: {}",
+            text(&out)
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_use_without_a_module_file_is_e4002() {
     let dir = scratch("missing");
