@@ -1,6 +1,6 @@
 //! Week 44 — RFC-0003 §4.3 GPU kernel safety (`E5010: dynamic_rc_in_kernel`).
 //!
-//! Exit criterion (docs/milestone.md): the `E5010` AI-JSON snapshot passes, and the `scale_add`
+//! Exit criterion (docs/archive/legacy-milestones): the `E5010` AI-JSON snapshot passes, and the `scale_add`
 //! kernel (which the MLIR backend lowers to PTX and SPIR-V) checks clean.
 
 use std::fs;

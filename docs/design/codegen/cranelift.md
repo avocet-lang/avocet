@@ -1,0 +1,47 @@
+---
+title: Cranelift 백엔드
+id: DESIGN-CG-003
+type: design
+status: active
+implementation: verified
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
+---
+
+# Cranelift 백엔드
+
+## Overview
+
+`test`의 JIT와 Debug의 AOT를 담당하고, Release에서 LLVM이 하강하지 못하는 함수를 만든다. JIT와 AOT는 같은 하강 코드를 사용하며 결과를 메모리에 올리는지 오브젝트로 쓰는지만 다르다.
+
+## Algorithms
+
+- **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고, C 라이브러리는 실행할 때 연다.
+- **AOT.** 재배치 가능한 오브젝트와 문자열 구역을 만들고 시스템 링커로 런타임과 묶는다.
+- **증분 컴파일.** 함수마다 위치를 제외한 MIR의 지문을 계산하고, `(모듈, 심볼, 지문)`으로 오브젝트를 기억한다. 바뀐 함수만 다시 만든다.
+
+## Invariants
+
+- MIR의 소유권 명령을 그대로 옮긴다. 별도로 해제를 추가하지 않는다.
+- JIT와 AOT의 관찰 가능한 결과가 같다.
+- 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
+- 지원하지 않는 형태는 `check`가 먼저 `E4017`로 보고한다.
+
+## Testing and Verification
+
+[`crates/avocet-codegen-cranelift/tests`](../../../crates/avocet-codegen-cranelift/tests)가 JIT, AOT, FFI, 증분 빌드를 검사한다. CI는 같은 테스트 일부를 ASAN에서 실행한다.
+
+## Implementation Status
+
+네이티브에서 지원하는 모든 언어 기능을 실행한다.
+
+## Known Limitations
+
+- CFG로 만들지 못하는 일부 본문은 트리 방출기를 사용한다. [기술 부채](../../roadmap/technical-debt.md)
+- 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
+- `[native]` 설정이 있는 작업 공간은 빌드 캐시를 쓰지 않는다.
+
+## Related Documents
+
+[ABI 하강](abi-lowering.md) · [LLVM Release](llvm.md) · [증분 빌드 측정](../../reports/benchmarks/week24-incremental-build-10k-lines.md)

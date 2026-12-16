@@ -12,4 +12,4 @@
 ## 관련 문서
 
 - [Avocet 핵심 문법 명세서 (EBNF)](../../docs/spec/grammar-ebnf.md)
-- [첫 4주 스프린트 실행 계획](../../docs/sprint-plan-4weeks.md)
+- [컴파일러 구조](../../docs/architecture/compiler.md)

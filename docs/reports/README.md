@@ -1,0 +1,38 @@
+# 검증과 측정 보고서
+
+특정 시점의 결과다. 나중에 값이 달라져도 고치지 않고 새 보고서를 추가한다. 통과해야 하는 기준은 [품질 기준](../quality/README.md)에 있다.
+
+## 릴리스 검증
+
+| 보고서 | 대상 |
+| --- | --- |
+| [v0.1.1-release-gate.md](release-validation/v0.1.1-release-gate.md) | 0.1.1 게이트와 0.1.0 대비 성능 |
+| [v0.1.0-week84-rc-release-readiness.md](release-validation/v0.1.0-week84-rc-release-readiness.md) | 0.1.0 배포 준비 |
+| [v0.1.0-week83-rc-gate.md](release-validation/v0.1.0-week83-rc-gate.md) | 0.1.0 RC 조건별 판정 |
+| [v0.1.0-week82-value-layout-backend-validation.md](release-validation/v0.1.0-week82-value-layout-backend-validation.md) | 값 배치의 백엔드별 검증 |
+| [v0.1.0-week77-feature-freeze-validation.md](release-validation/v0.1.0-week77-feature-freeze-validation.md) | 0.1.0 기능 동결 |
+| [v0.1.0-beta.4-release-validation.md](release-validation/v0.1.0-beta.4-release-validation.md) | 메모리 회수, 동시성, LLVM, 맵과 클로저 |
+| [v0.1.0-beta.3-release-validation.md](release-validation/v0.1.0-beta.3-release-validation.md) | FFI, GPU, DLPack, 배포 아카이브 |
+| [v0.1.0-beta.2-release-validation.md](release-validation/v0.1.0-beta.2-release-validation.md) | 표준 라이브러리와 AI 도구 |
+| [v0.1.0-beta.1-release-validation.md](release-validation/v0.1.0-beta.1-release-validation.md) | 빌드, 증분 컴파일, CPU 성능 |
+
+## 메모리 감사
+
+| 보고서 | 대상 |
+| --- | --- |
+| [week70-security-memory-fuzzing-audit.md](memory-audits/week70-security-memory-fuzzing-audit.md) | 보안, 메모리, 퍼징 |
+| [v0.1.0-alpha.3-perceus-memory-audit.md](memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md) | Perceus, 제자리 재사용, 지연 해제 |
+
+## 성능과 AI 평가
+
+| 보고서 | 대상 |
+| --- | --- |
+| [week68-llm-self-healing-100-tasks.md](benchmarks/week68-llm-self-healing-100-tasks.md) | LLM이 진단으로 코드를 고치는 비율 |
+| [week58-cpu-and-simd-performance.md](benchmarks/week58-cpu-and-simd-performance.md) | C 대비 CPU와 SIMD |
+| [week49-arena-cache-locality.md](benchmarks/week49-arena-cache-locality.md) | `Pool` 순회의 캐시 지역성 |
+| [week37-simd-kernels.md](benchmarks/week37-simd-kernels.md) | SIMD 커널 |
+| [week36-ai-json-automatic-patches.md](benchmarks/week36-ai-json-automatic-patches.md) | 자동 패치 적용률 |
+| [week31-cpu-performance.md](benchmarks/week31-cpu-performance.md) | 초기 CPU 성능 |
+| [week24-incremental-build-10k-lines.md](benchmarks/week24-incremental-build-10k-lines.md) | 1만 줄 증분 빌드 |
+
+새 보고서는 [템플릿](../templates/report.md)을 쓴다.

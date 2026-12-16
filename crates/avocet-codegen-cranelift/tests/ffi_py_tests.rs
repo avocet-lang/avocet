@@ -1,7 +1,7 @@
 //! Week 43 — Python FFI (`use py "module"`) executed in-process through the CPython C-API by the
 //! Cranelift JIT and AOT backends, plus PEP 3118 zero-copy buffers.
 //!
-//! Exit criterion (docs/milestone.md): the `normalize_with_python` NumPy zero-copy example and
+//! Exit criterion (docs/archive/legacy-milestones): the `normalize_with_python` NumPy zero-copy example and
 //! `py:` symbol lookups pass. Tests that need an interpreter run when one is discoverable
 //! (`AVOCET_PYTHON` / `AVOCET_PYTHON_LIB`, else `python3` / `python` on `PATH`) and skip
 //! otherwise; the NumPy tests additionally need NumPy installed in that interpreter.

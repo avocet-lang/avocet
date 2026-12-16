@@ -1,0 +1,65 @@
+---
+title: LLVM Release 백엔드
+id: DESIGN-CG-004
+type: design
+status: active
+implementation: partial
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, RFC-0003]
+---
+
+# LLVM Release 백엔드
+
+## Overview
+
+Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하강할 수 있는 함수는 `-O3`로, 나머지는 Cranelift로 컴파일해 한 실행 파일로 링크한다.
+
+## Invariants
+
+- 프로그램의 결과는 어느 백엔드가 함수를 만들었는지와 관계없이 같다.
+- LLVM에서 만드는 함수는 모든 타입과 연산에 실행 가능한 하강이 있어야 한다. 하나라도 없으면 함수 전체를 Cranelift로 보낸다.
+- Cranelift에 남긴 함수는 이름과 이유를 항상 보고한다. 조용히 바꾸지 않는다.
+- 실행용 IR에는 증명된 속성만 붙인다. 참조 카운팅 호출의 영향을 받는 포인터에는 `noalias`를 생략한다.
+- 64비트보다 좁은 정수의 오버플로, 0으로 나누기, 경계 초과는 Debug와 같은 진단으로 끝난다.
+
+## Algorithms
+
+1. MIR을 `avocet` MLIR 방언으로 바꾸고 최적화한다. MLIR은 Rust 자료 구조이며 내장 검증기가 검사한다.
+2. 함수마다 타입과 연산을 검사해 LLVM과 Cranelift로 나눈다.
+3. LLVM 함수의 텍스트 IR을 만들고 구조를 검증한다.
+4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.
+5. Cranelift 오브젝트와 링크한다. 프로그램 진입점은 Cranelift 오브젝트에 있다.
+
+작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만든다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다.
+
+## Interfaces and Contracts
+
+| 항목 | 내용 |
+| --- | --- |
+| 빌드 요약 | `llvm-modules=i/m`은 LLVM이 전부 만든 모듈 수, `llvm-fns=k/n`은 LLVM이 만든 함수 수 |
+| 도구 탐색 | `AVOCET_LLVM_CLANG`, `PATH`, Windows 기본 설치 경로 순서 |
+| `--emit-llvm-ir` | LLVM이 컴파일한 IR을 저장한다. 전체가 Cranelift로 빌드되면 분석용 IR을 저장한다. |
+
+LLVM 도구가 없거나, 하강할 수 있는 함수가 없거나, 네이티브 교차 타깃 또는 `--emit-obj`이면 전체를 Cranelift로 빌드한다.
+
+## Testing and Verification
+
+Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다.
+
+## Implementation Status
+
+`tests/ui/pass`의 실행 픽스처에서 함수 325개 중 307개를 LLVM이 만든다. 스칼라, 문자열, 컬렉션, 레코드, enum, 옵션, `Result`, 함수 값, 풀, 계약, C FFI를 지원한다.
+
+## Known Limitations
+
+다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
+
+- 비동기 함수
+- 문자열의 `chars`, `split`, `lines`와 슬라이스
+- `std.path`, `std.time`, `std.fs`, `std.env`, `std.io`
+- 동적 값 메서드(`value.__fmt` 등)
+
+## Related Documents
+
+[ABI 하강](abi-lowering.md) · [Cranelift](cranelift.md) · [백엔드 일치 기준](../../quality/backend-parity.md) · [성능 목표](../../quality/performance-targets.md)

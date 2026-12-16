@@ -2,7 +2,7 @@
 
 /.venv/
 /commit_message.txt
-/docs/*.pdf
+/docs/**/*.pdf
 /PROMPTS.md
 /target/
 __pycache__/

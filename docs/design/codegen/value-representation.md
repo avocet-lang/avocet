@@ -1,0 +1,60 @@
+---
+title: 값 표현
+id: DESIGN-CG-001
+type: design
+status: active
+implementation: verified
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
+---
+
+# 값 표현
+
+## Overview
+
+컴파일러 IR에서 값 하나가 어떤 형태인지 정한다. [메모리 배치](../memory/value-layout.md)와 독립이다. 예를 들어 레코드는 메모리에 여러 필드가 있지만 실행 중에는 포인터 하나다.
+
+## Data Structures
+
+`ValueLayouts::value_representation`이 타입마다 하나를 고른다.
+
+| 표현 | 타입 |
+| --- | --- |
+| `Unit` | `()` |
+| `Word` | 숫자, `bool`, 문자열, 리스트, 맵, 함수 값, 옵션, `Result`, enum, 표준 라이브러리 핸들 |
+| `TwoWords` | `Id<T>`, `Id<T>?` |
+| `Indirect` | 레코드, 튜플 |
+
+`Word`의 문자열과 컬렉션, 옵션은 힙 객체의 포인터다. `Indirect`는 공통 배치를 가진 본문의 포인터이며, 본문은 힙이나 스택에 있을 수 있다.
+
+## Invariants
+
+- 표현은 타입만으로 정해지고 백엔드에 따라 달라지지 않는다.
+- 두 워드 값은 정수가 아니다. 산술과 크기 비교를 하지 않고 워드별로 같은지만 비교한다.
+- 포인터 여부는 [참조 카운팅 대상](../memory/perceus.md#data-structures)과 별개다. `ffi.Ptr<T>`는 포인터지만 참조 카운팅하지 않는다.
+- 메모리에서 읽은 좁은 정수는 워드로 확장한 상태로 다루고, 쓸 때 원래 폭으로 줄인다.
+
+## Backend-specific Considerations
+
+| 백엔드 | `Word` | `TwoWords` |
+| --- | --- | --- |
+| Cranelift | `i64`, 부동소수점은 `f32`와 `f64` | `i128` |
+| LLVM | 타입에 맞는 정수, 부동소수점, `ptr` | SSA에서는 `i128` |
+| WASM | `i32`, `i64`, `f32`, `f64` | `i64` 두 개 |
+
+## Testing and Verification
+
+`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 검사한다.
+
+## Implementation Status
+
+[`value_layout.rs`](../../../crates/avocet-hir/src/value_layout.rs)에 정의되어 있고 세 백엔드가 구현한다.
+
+## Known Limitations
+
+클로저 환경의 슬롯은 한 워드라서 두 워드 값을 담지 못한다.
+
+## Related Documents
+
+[Value Layout](../memory/value-layout.md) · [ABI 하강](abi-lowering.md)

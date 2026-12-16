@@ -1,0 +1,58 @@
+# 타깃 지원표
+
+0.1.1 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다.
+
+## 플랫폼
+
+| 타깃 | 배포 아카이브 | CI 검증 |
+| --- | :---: | --- |
+| `x86_64-unknown-linux-gnu` | ● | 전체 테스트, 새니타이저 |
+| `x86_64-pc-windows-msvc` | ● | 전체 테스트 |
+| `aarch64-apple-darwin` | ● | 전체 테스트 |
+| `aarch64-unknown-linux-gnu` | ● | 교차 컴파일, QEMU 실행 |
+| `riscv64gc-unknown-linux-gnu` | ● | 교차 컴파일, QEMU 실행 |
+| `wasm32-wasip2` | 해당 없음 | Wasmtime 실행 |
+
+## 실행 방식
+
+| 방식 | 백엔드 |
+| --- | --- |
+| `avocet test` | Cranelift JIT |
+| `avocet build`, `avocet run` | Cranelift |
+| `--release` | LLVM. 지원하지 않는 함수는 Cranelift |
+| `--target wasm32-wasip2` | 자체 WASM 방출기 |
+| `--fat`, `--strict-gpu` | 호스트 백엔드와 PTX·SPIR-V·MSL 커널 |
+
+## 언어 기능
+
+| 기능 | 네이티브 | WASM |
+| --- | :---: | :---: |
+| 값 의미론, 리스트, 레코드, 열거형, 풀 | ● | ● |
+| 문자열 | ● | ○ 보간과 연결. `split`, `trim` 같은 메서드와 실수 형식화는 미지원 |
+| 제네릭 | ● | ○ 트레이트 메서드 호출 미지원 |
+| 계약 | ● | ○ 아래 설명 참고 |
+| `?` 전파, `defer`, 전역 `const` | ● | — |
+| 맵 생성, 조회, 변경 | ○ 값 타입 제한 | — |
+| 맵 순회 | — | — |
+| 함수 값과 클로저 | ● | — |
+| `task.scope`와 비동기 | ● | — |
+| C와 Python FFI | ● | — |
+| GPU 디스패치 | ● | — |
+
+네이티브 맵의 값은 단어 크기 스칼라, `str`, 스칼라와 `str`의 리스트, 맵, 함수 값, Python 핸들이다.
+
+## 표준 라이브러리
+
+| 모듈 | 네이티브 | WASI |
+| --- | :---: | :---: |
+| `std.fs`, `std.path`, `std.time`, `std.url`, `std.mime` | ● | ● |
+| `std.io.read_line` | ● | ● |
+| 비동기 파일 I/O | ● | — |
+| `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
+| JSON, DB | ● | — |
+
+WASM 열은 0.1.1의 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 빌드한 결과다. 지원하지 않는 함수 값은 `E4017`로, 나머지는 함수와 연산의 이름을 담은 빌드 오류로 보고한다. `check`는 타깃을 받지 않으므로 이 오류는 `build`에서만 보인다.
+
+WASM의 트랩은 진단 코드 없이 실행을 중단한다. `ensures`, `assert`, 경계 초과, 0으로 나누기는 중단하지만 **`requires` 위반과 좁은 정수의 오버플로는 검사하지 않는다.** `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
+
+백엔드별 이유는 [LLVM](../design/codegen/llvm.md), [WASM](../design/codegen/wasm.md) 설계에 있다.

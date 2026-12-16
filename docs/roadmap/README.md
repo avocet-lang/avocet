@@ -1,0 +1,12 @@
+# 개발 계획
+
+| 문서 | 내용 |
+| --- | --- |
+| [roadmap.md](roadmap.md) | 버전별 방향과 순서 |
+| [milestone.md](milestone.md) | 지금 진행하는 작업의 목표, 완료 조건, 상태 |
+| [backlog.md](backlog.md) | 아직 버전을 정하지 않은 기능과 검증 |
+| [technical-debt.md](technical-debt.md) | 임시 구현, 구조 문제, 설계 문서가 없는 영역 |
+| [releases/v0.1.0.md](releases/v0.1.0.md) | 0.1.0의 범위와 결과 |
+| [releases/v0.1.1.md](releases/v0.1.1.md) | 0.1.1의 범위와 릴리스 조건 |
+
+계획 문서에는 기술 설계를 적지 않고 [설계 문서](../design/README.md)를 링크한다. Week 1–98의 주간 계획과 기록은 [보관 문서](../archive/README.md)에 있다.

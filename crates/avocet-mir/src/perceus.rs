@@ -40,8 +40,8 @@ pub fn needs_rc(ty: &Ty) -> bool {
         | Ty::Bool
         | Ty::Unit
         | Ty::Error => false,
-        // Generational arena handle `std.arena.Id<T>` packs `(index: u32, generation: u32)`
-        // into a 64-bit scalar register with zero heap allocation and zero RC overhead (RFC-0001 짠5.1).
+        // `std.arena.Id<T>` is an inline pool identity and slot handle. It owns no heap object,
+        // so it needs no RC (docs/design/memory/pool-and-handle.md).
         Ty::Named { name, .. } if name == "std.arena.Id" => false,
         Ty::Named { name, .. } if matches!(name.as_str(), "TaskScope" | "TaskHandle") => false,
         // Week 50 `std.time.Duration` / `Instant` are signed / monotonic nanosecond counts.

@@ -48,12 +48,12 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | 빌드·실행 | `avocet build [--release]` / `avocet run [--release] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. Release는 하강할 수 있는 호스트 함수를 MLIR과 LLVM `-O3`로, 나머지 함수를 Cranelift로 컴파일해 하나의 실행 파일로 링크한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 `llvm-modules=i/m`(전체 모듈 중 LLVM이 전부 컴파일한 모듈 수)와 `llvm-fns=k/n`을 보고한다. 하강할 수 있는 함수가 없으면 경고와 함께 프로그램 전체를 Cranelift로 빌드한다. 작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고, LLVM 함수는 다른 모듈의 함수와 메서드를 모듈 ABI로 호출한다. 경고는 Cranelift에 남긴 함수를 `모듈.함수`로 표시한다. |
 | 진입점 | `pub fn main()` / `pub fn main() -> i32` | 매개변수 없음: 인자는 `std.env.args()`로 읽는다. 반환한 `i32`가 종료 코드이며, `std.process.exit(code)`로 일찍 끝낼 수 있다 |
 | API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
-| 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬·Git 의존성, 멀티 패키지 워크스페이스, `[native]` C 라이브러리 설정([매니페스트 표준](manifest.ko.md)) 지원 |
+| 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬·Git 의존성, 멀티 패키지 워크스페이스, `[native]` C 라이브러리 설정([매니페스트 표준](package-manifest.ko.md)) 지원 |
 | 정규 포매터 | `avocet fmt <paths> [--check]` | 멱등 AST 기반 One-Obvious-Way 포매터. 문장·필드 등 형제 항목 사이의 빈 줄 하나는 시각적 구분으로 보존하며, 여러 빈 줄은 하나로 줄인다 |
 
 ### 첫 줄 shebang
 
-`.avo` 소스의 바이트 오프셋 0에서 `#!`로 시작하는 줄을 LF·CRLF 또는 EOF까지 주석처럼 처리한다. 앞에 공백, UTF-8 BOM 또는 다른 줄이 있으면 `#!`에 기존 어휘 규칙을 적용한다. 포매터는 줄 내용을 파일 시작 위치에 보존하고, 진단은 원본 소스 위치를 사용한다. Avocet 도구는 이 줄의 내용을 명령이나 옵션으로 해석하지 않는다. CLI 실행 진입점은 `avocet run`이다. [Week 73 완료 조건](../milestone.md#동결-전-스크립팅-계약)
+`.avo` 소스의 바이트 오프셋 0에서 `#!`로 시작하는 줄을 LF·CRLF 또는 EOF까지 주석처럼 처리한다. 앞에 공백, UTF-8 BOM 또는 다른 줄이 있으면 `#!`에 기존 어휘 규칙을 적용한다. 포매터는 줄 내용을 파일 시작 위치에 보존하고, 진단은 원본 소스 위치를 사용한다. Avocet 도구는 이 줄의 내용을 명령이나 옵션으로 해석하지 않는다. CLI 실행 진입점은 `avocet run`이다.
 
 ### 패키지 모듈과 공개 범위
 
@@ -194,8 +194,6 @@ while cond { ... }
 두 제한값은 양수여야 한다. 타임아웃은 밀리초 단위이며 자식과 표준 스트림 처리에 적용된다. 출력 상한은 스트림마다 별도로 적용한다. 입력이 `none`이면 자식은 즉시 EOF를 받는다. 입력 바이트를 보내는 동안 stdout과 stderr를 동시에 읽으며, 입력 전송이 끝나면 stdin을 닫는다. 출력 필드 둘은 모두 원본 바이트 리스트 `[u8]`이다.
 
 프로세스가 종료 코드를 반환하면 `ProcessOutput.exit_code`에 그 값을 담고 `signal`은 0이다. 유닉스 시그널로 종료하면 `signal`에 시그널 번호를 담고 `exit_code`는 0이다. 시작·I/O 실패는 종류 이름으로 시작하는 오류를 반환한다. 출력 상한 초과는 `FileTooLarge`, 타임아웃은 `TimedOut`, 취소는 `Interrupted`를 사용한다. I/O 실패·출력 초과·타임아웃·취소 시 직접 자식을 종료하고 회수한 뒤 반환한다. `wasm32-wasip2`에서는 서브프로세스 실행을 미지원으로 진단한다.
-
-[완료 조건](../milestone.md#동결-전-스크립팅-계약)
 
 ### JSON (`std.json`)
 
@@ -377,7 +375,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 - **Pinning 4대 규칙 (RFC-0004):** (1) 외부 호출 인자는 호출 동안 Pinning되며 `drop`은 호출 이후로 지연된다; (2) Pinning된 객체는 FBIP 재사용·제자리 해제가 금지되며, 재진입 변경 시 먼저 복사(CoW)하고 기존 버퍼는 마지막 unpin 시 해제한다; (3) `ffi.View<T>`는 2급 시민이다 (구조체 필드·반환·`Ok`/`Some` 페이로드 불가); (4) `ffi.pin` 가드는 `release()` 전까지 호출 경계를 넘어 유지된다.
 - **발산 `return` 식:** 값이 필요한 위치에 `return [expr]`을 쓸 수 있다. 예: `let p = ffi { c.getenv(k.as_c_str()) } ?? return none` — `E6022` 자동 패치가 정확히 이 가드를 삽입한다.
 - **헤더 투영 (Week 42):** `use c`는 함수 원형, `typedef` 체인, 정수 `#define`·열거자, `c_layout` 구조체를 읽는다. `sqlite.SQLITE_ROW` 같은 상수는 `i32` 리터럴로 치환된다. `p.field`는 `ffi.Ptr<S>`를 통해 스칼라·포인터 필드를 읽으며, 포인터 필드의 타입은 `ffi.Ptr<T>?`이다. `long`·`size_t`의 크기는 타깃 데이터 모델(LP64·LLP64·ILP32)을 따른다. 생략 가능한 C 포인터 인자에는 `none`(`NULL`)을 전달한다.
-- **코드 생성·링크:** 생성되는 래퍼 없이 플랫폼 C ABI로 직접 호출한다. `ffi.Ptr<T>?`는 원시 포인터로 표현되고 `0`이 `none`이다. 문자열은 NUL로 끝나므로 `s.as_c_str()`는 복사 없이 동작하며, 리터럴은 정적 데이터를 직접 가리킨다. 기본으로 링크하는 라이브러리는 헤더 파일 이름에서 정해진다(`sqlite3.h` → `-lsqlite3`). 패키지는 `Avocet.toml`의 `[native]` 표에 C 라이브러리를 선언한다([매니페스트 표준](manifest.ko.md) §5). `libs`는 그 패키지 import의 헤더 기본값을 대체하고, `include-dirs`·`lib-dirs`는 검색 경로를 더하며, `runtime-files`는 빌드한 실행 파일 옆에 복사된다. 이 설정은 의존하는 모든 애플리케이션에 전이적으로 전파되며, 경로는 선언한 매니페스트 기준이고 대상 플랫폼의 표가 병합된다. `avocet build|run|test -l <lib> -L <dir>`와 `-I <dir>`(또는 `AVOCET_C_INCLUDE_PATH`)는 매니페스트 설정 뒤에 추가되며, `-l`은 모든 헤더 기본값도 대체한다. 가변 인자 C 함수 호출은 `check`에서 `E4001`이다. C++ 선언(`namespace`나 `extern "C++"` 안의 선언, 템플릿, 참조 매개변수가 있는 함수)의 호출도 같다. 이런 함수는 `extern "C"` 래퍼를 거쳐 호출한다.
+- **코드 생성·링크:** 생성되는 래퍼 없이 플랫폼 C ABI로 직접 호출한다. `ffi.Ptr<T>?`는 원시 포인터로 표현되고 `0`이 `none`이다. 문자열은 NUL로 끝나므로 `s.as_c_str()`는 복사 없이 동작하며, 리터럴은 정적 데이터를 직접 가리킨다. 기본으로 링크하는 라이브러리는 헤더 파일 이름에서 정해진다(`sqlite3.h` → `-lsqlite3`). 패키지는 `Avocet.toml`의 `[native]` 표에 C 라이브러리를 선언한다([매니페스트 표준](package-manifest.ko.md) §5). `libs`는 그 패키지 import의 헤더 기본값을 대체하고, `include-dirs`·`lib-dirs`는 검색 경로를 더하며, `runtime-files`는 빌드한 실행 파일 옆에 복사된다. 이 설정은 의존하는 모든 애플리케이션에 전이적으로 전파되며, 경로는 선언한 매니페스트 기준이고 대상 플랫폼의 표가 병합된다. `avocet build|run|test -l <lib> -L <dir>`와 `-I <dir>`(또는 `AVOCET_C_INCLUDE_PATH`)는 매니페스트 설정 뒤에 추가되며, `-l`은 모든 헤더 기본값도 대체한다. 가변 인자 C 함수 호출은 `check`에서 `E4001`이다. C++ 선언(`namespace`나 `extern "C++"` 안의 선언, 템플릿, 참조 매개변수가 있는 함수)의 호출도 같다. 이런 함수는 `extern "C"` 래퍼를 거쳐 호출한다.
 - **리스트 (Week 91, D4):** C 스칼라(`bool`, `char` 크기 이상의 정수, `float`, `double`)를 가리키는 매개변수는 원소 타입이 정확히 일치하는 Avocet 리스트를 받는다. `const int32_t *`는 `[i32]`로, `int32_t *`는 Avocet `mut` 매개변수와 같은 표기인 `mut [i32]`로 투영한다. `mut [T]` 인자는 `mut` 매개변수 규칙을 따른다.
   - `let mut` 지역 변수만 넘길 수 있다(`E2042`).
   - 같은 변수를 두 `mut` 인자에 넘길 수 없다(`E2041`).
@@ -398,7 +396,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
   | System V x86-64 | 8바이트 단위로 INTEGER·SSE를 분류한다. 16바이트를 넘거나 레지스터가 부족하면 메모리로 넘긴다. |
   | AArch64 AAPCS64 | 동질 부동소수점 집합체는 `v` 레지스터로, 그 밖의 16바이트 이하 구조체는 `x` 레지스터로, 더 큰 구조체는 주소로 넘긴다. 큰 반환값은 `x8`로 받는다. |
 
-  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96부터는 구조체를 값으로 넘기거나 돌려받는 함수와 `ffi.Ptr` 값을 가진 함수도 LLVM으로 컴파일한다. 두 백엔드는 위 표의 규칙을 하나의 공통 구현(`avocet-abi`)에서 가져오므로 Debug와 Release 빌드가 구조체를 같은 방식으로 넘긴다. `ffi.View`·`ffi.PinGuard` 값을 가진 함수는 여전히 Cranelift로 컴파일한다.
+  비트필드, 공용체 멤버, 고정 길이 배열, 함수 포인터 필드가 있는 구조체나 불투명한 구조체는 만들 수 없고(`E4002`) 값으로 전달할 수도 없다(`E4001`). 진단은 해당 필드를 밝힌다. Week 95부터 Release 빌드는 C 스칼라와 리스트를 C에 넘기는 함수를 LLVM으로 컴파일한다. Week 96부터는 구조체를 값으로 넘기거나 돌려받는 함수와 `ffi.Ptr` 값을 가진 함수도 LLVM으로 컴파일한다. 두 백엔드는 위 표의 규칙을 하나의 공통 구현(`avocet-abi`)에서 가져오므로 Debug와 Release 빌드가 구조체를 같은 방식으로 넘긴다. Week 97부터는 `ffi.View`·`ffi.PinGuard` 값을 가진 함수도 LLVM으로 컴파일한다.
 - **MCP:** `avocet_query_symbol("c:sqlite3.h:sqlite3_open")`은 C 원형, 투영된 Avocet 시그니처(리스트·구조체·콜백 포함, 숨은 사용자 데이터 매개변수 제외), null 가능 여부, 짝을 이루는 `defer` 해제 함수를 반환한다. 가변 인자 함수에는 `unsupported` 사유가 붙고, C++ 선언은 사유와 함께 `cpp_function`으로 답한다. `c::sqlite3.h::sqlite3_open`(`py::numpy::mean`도)도 같은 조회로 받는다.
 
 ### 7.2. Python FFI (`use py`)

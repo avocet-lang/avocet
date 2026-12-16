@@ -1,6 +1,6 @@
 //! Week 41 — RFC-0004 FFI memory pinning & safety diagnostics (E6010 / E6022 / W6030).
 //!
-//! Exit criterion (docs/milestone.md): pinning rules 1–4 and the E6010/E6022/W6030 snapshot
+//! Exit criterion (docs/archive/legacy-milestones): pinning rules 1–4 and the E6010/E6022/W6030 snapshot
 //! tests pass 100%.
 
 use std::fs;

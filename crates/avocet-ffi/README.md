@@ -2,16 +2,14 @@
 
 별도 래퍼 없이 C 헤더(`use c`)와 Python 모듈(`use py`)을 직접 호출하기 위한 제로 코스트 FFI 바인더 크레이트입니다.
 
-> **상태 (Week 43)**: 루트 워크스페이스 멤버입니다. C 헤더 투영(함수 원형, `typedef`, `#define` 상수, `c_layout` 구조체), RFC-0004 Pinning 진단(E6010/E6022/W6030), Cranelift JIT·AOT의 래퍼 없는 C 호출, MCP `c:` 심볼 조회가 동작합니다. Python 호출(`use py`, `.pyi` 스텁 타입 검사, PEP 3118 버퍼 공유)과 MCP `py:` 심볼 조회도 동작합니다.
-
 ## 주요 역할
 
-- **C FFI (`use c`)**: 경량 `libclang` 파서를 통한 `.h` 헤더 직접 파싱, `c_layout` 구조체 매핑, `T*` → `ffi.Ptr<T>?` 자동 변환
+- **C FFI (`use c`)**: 내장 파서를 통한 `.h` 헤더 직접 파싱, `c_layout` 구조체 매핑, `T*` → `ffi.Ptr<T>?` 자동 변환
 - **Python FFI (`use py`)**: `.pyi` 스텁 파싱, CPython C-API(`PyObject_Vectorcall`) 직접 바인딩, PEP 3118 Buffer Protocol(`py.as_buffer`) 및 DLPack GPU 텐서 제로 카피 연동, GIL/Free-Threaded Python(3.13+) 대응
 - **메모리 Pinning 4대 규칙 및 정적 진단**: `E6010 (view_escape)`, `E6022 (null_ptr_unchecked)`, `W6030 (missing_ffi_defer)` 검출
 - MCP `avocet_query_symbol`을 통한 외부 C/Python 심볼 실시간 조회 지원
 
-## 현재 구현 (Week 41–43)
+## 소스 구성
 
 - `lib.rs`: 표준 타입 이름(`ffi.Ptr`, `ffi.View`, `ffi.PinGuard`, `ffi.CStr`)과 외부 모듈 경로(`c:<header>`, `py:<module>`) 헬퍼
 - `cheader.rs`: libclang 없이 동작하는 C 헤더 투영기
@@ -39,12 +37,11 @@
   - 모든 호출은 `Result<T, PyError>`를 반환합니다. 스텁이 하나의 반환 타입을 주지 않으면 문맥이 `T`를 정합니다(`let mean: f32 = np.mean(arr)?`).
   - 런타임은 CPython을 실행 시 로드하며(링크하지 않음) 모든 호출에서 GIL을 잡습니다. Python 예외는 `PyError`로 바뀝니다.
   - `py.as_buffer(xs)`는 리스트 메모리를 복사 없이 노출하는 PEP 3118 `memoryview`를 반환합니다. Python 뷰가 열려 있는 동안 리스트는 Pinning됩니다.
-- 알려진 제약
-  - 가변 인자 C 함수, 구조체 값 전달, Avocet 리스트를 C 포인터로 넘기는 기능은 아직 코드 생성에서 지원하지 않습니다.
-  - 조건부 컴파일(`#ifdef`)은 평가하지 않습니다.
-  - libclang 백엔드는 미구현입니다. 이 환경에 libclang이 없어 검증할 수 없기 때문입니다.
-  - Python 호출은 위치 인자만 지원하며, `py.Object`의 메서드 호출과 Perceus 기반 `py.Object` 해제는 아직 지원하지 않습니다.
+
+리스트와 구조체 값 전달, 콜백, 현재의 제한은 [FFI 설계](../../docs/design/runtime/ffi.md)에 있습니다.
 
 ## 관련 문서
 
+- [FFI 설계](../../docs/design/runtime/ffi.md)
+- [ABI 하강](../../docs/design/codegen/abi-lowering.md)
 - [RFC-0004: 제로 코스트 C/Python FFI 및 메모리 Pinning 규칙](../../docs/rfcs/0004-zero-cost-ffi.md)

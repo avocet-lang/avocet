@@ -34,6 +34,26 @@
 * 한계점과 근거를 명확히 표시하지 않은 채 임시 플레이스홀더(Placeholder) 구현을 도입하지 마라.
 * 플랫폼 전용 의존성이 다른 타겟에서 작동하지 않는 경우, 해당 제약 조건을 문서화하고 프로젝트가 계속 빌드 가능한 상태를 유지하는 구현 방식을 선택하라.
 
+## 문서 정책 (Documentation Policy)
+
+* 문서 안내는 [`docs/README.md`](docs/README.md), 전체 규칙은 [`docs/documentation-policy.md`](docs/documentation-policy.md)에 있다.
+* 구현하기 전에 관련 명세(`docs/spec/`)와 설계(`docs/design/`)를 읽어라. 변경으로 내용이 달라지면 같은 커밋에서 고쳐라.
+* 새 문서는 질문에 맞는 폴더에 두고, 이름만으로 내용을 알 수 있게 하라. `docs/templates/`의 형식을 사용하고 폴더의 `README.md`에 추가하라.
+* 문서를 바꾸면 `python tools/check-docs.py`를 실행하라.
+
+| 원칙 | 적용 |
+| --- | --- |
+| Single Source of Truth | 같은 규칙을 두 문서에 정의하지 않는다. 한 곳에 쓰고 나머지는 링크한다. |
+| Specification First | 언어 의미론을 바꾸는 변경은 영문·한국어 명세를 함께 고친다. |
+| Design First | 주요 내부 구조를 바꾸기 전에 관련 설계 문서를 검토하고 고친다. |
+| Traceability | 설계 문서에 명세, 소스, 테스트 링크를 둔다. |
+| No Implicit Changes | 명세나 설계와 어긋나는 변경을 설명 없이 넣지 않는다. |
+| Backend Consistency | 공통 의미론과 내부 계약을 관련된 모든 백엔드에 적용한다. |
+| Documentation as Code | 문서는 코드와 같은 커밋과 리뷰로 관리하고 CI에서 검사한다. |
+| Evidence-based Status | 테스트나 보고서 없이 `complete`나 `verified`로 바꾸지 않는다. |
+| No Design in Milestones | 마일스톤에 새 설계를 정의하지 않고 설계 문서를 링크한다. |
+| Conflict Resolution | 명세, 설계, 구현이 다르면 어느 쪽이 맞는지 밝히고 고치거나 [기술 부채](docs/roadmap/technical-debt.md)에 기록한다. |
+
 ## 커밋 메시지 규칙 (Commit Message Rules)
 
 * 커밋 메시지는 명확한 영어로 작성하라.

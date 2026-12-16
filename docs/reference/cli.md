@@ -1,0 +1,94 @@
+# CLI 레퍼런스
+
+0.1.1 기준이다. 설치된 버전의 설명은 `avocet <명령> --help`로 확인한다.
+
+## 명령
+
+| 명령 | 동작 |
+| --- | --- |
+| `avocet check [FILE]` | 문법, 타입, 값 의미론을 검사한다. |
+| `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. |
+| `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. |
+| `avocet build [FILE]` | 실행 파일, 오브젝트, WASM 컴포넌트를 만든다. |
+| `avocet fmt <PATHS>...` | 소스를 표준 형식으로 고친다. |
+| `avocet doc [FILE]` | API의 HTML과 `llms.txt`를 만든다. |
+| `avocet spec` | 내장된 압축 명세를 출력한다. |
+| `avocet pkg <하위 명령>` | 패키지를 만들고 의존성을 관리한다. |
+| `avocet mcp` | AI 에이전트용 MCP 서버를 시작한다. |
+| `avocet lsp` | 편집기용 언어 서버를 시작한다. |
+| `avocet emit-mlir <FILE>` | 컴파일 중간 결과를 출력한다. |
+
+`FILE`을 생략하면 현재 위치에서 찾은 `Avocet.toml`의 작업 공간을 사용한다.
+
+## 공통 옵션
+
+| 옵션 | 동작 |
+| --- | --- |
+| `-I, --include-dir <DIR>` | `use c`의 헤더를 찾을 디렉터리. 반복할 수 있다. |
+| `-l, --link <LIB>` | 링크할 네이티브 라이브러리. 헤더 이름에서 추정한 라이브러리를 대체한다. |
+| `-L, --lib-dir <DIR>` | 네이티브 라이브러리를 찾을 디렉터리 |
+| `--error-format <human\|ai-json>` | 진단 형식. `check`, `test`, `build`, `run`, `fmt`, `emit-mlir`에서 쓴다. |
+| `--manifest-path <PATH>` | 사용할 `Avocet.toml`. `check`, `test`, `build`, `run`, `doc`과 `pkg`의 의존성 명령에서 쓴다. |
+| `-p, --package <NAME>` | 작업 공간의 패키지 선택. `test`, `build`, `run`에서 쓴다. |
+
+패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
+
+## build와 run
+
+| 옵션 | 명령 | 동작 |
+| --- | --- | --- |
+| `--release` | 둘 다 | LLVM `-O3`로 빌드한다. LLVM이 지원하지 않는 함수는 경고와 함께 Cranelift로 컴파일한다. |
+| `--fat` | 둘 다 | GPU 커널을 포함하고, 쓸 수 없으면 CPU로 실행한다. |
+| `--strict-gpu` | 둘 다 | GPU 커널을 포함하고, 디스패치에 실패하면 오류로 알린다. |
+| `-o, --output <PATH>` | `build` | 출력 경로 |
+| `--target <TRIPLE>` | `build` | 대상 플랫폼. [지원 타깃](target-support.md) |
+| `--emit-obj` | `build` | 링크하지 않고 오브젝트만 만든다. |
+| `--emit-llvm-ir <PATH>` | `build` | LLVM이 컴파일한 함수의 IR을 저장한다. |
+| `--emit-wit <PATH>` | `build` | WASM 컴포넌트의 WIT를 저장한다. |
+
+## check, test, fmt, doc
+
+| 옵션 | 명령 | 동작 |
+| --- | --- | --- |
+| `--dump-mir` | `check` | 검사를 통과한 프로그램의 MIR을 출력한다. |
+| `--filter <TEXT>` | `test` | 이름에 텍스트가 들어 있는 테스트만 실행한다. |
+| `--check` | `fmt` | 파일을 바꾸지 않고 형식만 검사한다. |
+| `--stdout` | `fmt` | 파일 대신 표준 출력에 쓴다. |
+| `-o, --output <DIR>` | `doc` | 출력 디렉터리. 기본값은 `target/doc` |
+| `--stdlib` | `doc` | 표준 라이브러리 문서를 만든다. |
+
+## pkg
+
+| 명령 | 동작 |
+| --- | --- |
+| `pkg init [DIR] [--name <NAME>] [--lib]` | 새 패키지를 만든다. |
+| `pkg add <NAME> --path <PATH>` | 로컬 의존성을 추가한다. |
+| `pkg add <NAME> --git <URL> [--branch\|--tag\|--rev <값>]` | Git 의존성을 추가한다. |
+| `pkg add <NAME> --registry <DIR> --version <버전>` | [로컬 레지스트리](local-package-registry.md)의 의존성을 추가한다. |
+| `pkg lock [--check]` | `Avocet.lock`을 만든다. `--check`는 고치지 않고 최신인지만 검사한다. |
+| `pkg tree` | 의존성 트리를 출력한다. |
+| `pkg publish --registry <DIR>` | 로컬 레지스트리에 패키지를 등록한다. |
+
+## mcp와 lsp
+
+| 옵션 | 명령 | 동작 |
+| --- | --- | --- |
+| `--transport <stdio\|http>` | `mcp` | 전송 방식. 기본값은 `stdio` |
+| `--bind <ADDR>` | `mcp` | HTTP 주소. 기본값은 `127.0.0.1:8765` |
+| `--workspace <DIR>` | 둘 다 | 시작할 때 색인할 디렉터리 |
+
+## emit-mlir
+
+컴파일러 개발용 명령이다. 출력은 호환성 보장 대상이 아니다.
+
+| 옵션 | 출력 |
+| --- | --- |
+| `--pretty`, `--lower-scf`, `--lower-linalg` | 해당 단계의 MLIR |
+| `--simd <avx512\|avx2\|neon\|rvv\|host>` | 벡터화한 MLIR |
+| `--emit-llvm-dialect`, `--emit-llvm` | LLVM 다이얼렉트, LLVM IR |
+| `--wasm`, `--emit-wit` | WASM용 하강, WIT |
+| `--gpu` | 커널을 분리한 호스트와 디바이스 MLIR |
+| `--emit-ptx`, `--emit-nvvm`, `--emit-spirv`, `--emit-msl` `<PATH>` | GPU 커널 파일 |
+| `--target <TRIPLE>` | 출력할 IR의 대상 플랫폼 |
+| `--verify` | 설치된 `mlir-opt`로 결과를 검증 |
+| `-o, --output <PATH>` | 출력 파일 |

@@ -1,6 +1,6 @@
 # Avocet 예제
 
-튜토리얼의 코드 블록을 `.avo` 파일로 바로 실행할 수 있습니다. 재귀, 패턴 가드, 가변 메서드, 수치 계산처럼 개별 기능을 살펴보는 예제에도 인라인 테스트가 있습니다. 아래 명령은 저장소 루트에서 실행합니다. [컴파일러 준비](../tutorials/01-getting-started.md)
+튜토리얼의 코드 블록을 `.avo` 파일로 바로 실행할 수 있습니다. 재귀, 패턴 가드, 가변 메서드, 수치 계산처럼 개별 기능을 살펴보는 예제에도 인라인 테스트가 있습니다. 아래 명령은 저장소 루트에서 실행합니다. [컴파일러 준비](../guides/tutorials/01-getting-started.md)
 
 ```sh
 avocet check docs/examples/tutorials/hello.avo
@@ -14,16 +14,16 @@ avocet run docs/examples/tutorials/hello.avo
 
 | 장 | 소스 | 확인할 기능 |
 | --- | --- | --- |
-| [01. 첫 프로그램](../tutorials/01-getting-started.md) | [hello.avo](tutorials/hello.avo) | `main`, 출력, 인라인 테스트 |
-| [02. 값과 타입](../tutorials/02-values-and-types.md) | [values.avo](tutorials/values.avo) | 상수, `let mut`, 숫자 변환과 문자열 보간 |
-| [03. 함수와 제어 흐름](../tutorials/03-functions-and-control-flow.md) | [control.avo](tutorials/control.avo) | 값으로 쓰는 `if`, `while`, `for` |
-| [04. 컬렉션과 데이터 모델](../tutorials/04-collections-and-data.md) | [inventory.avo](tutorials/inventory.avo) | 리스트 갱신, 튜플, 기본 필드값, 열거형 |
-| [05. 값의 부재와 실패](../tutorials/05-option-and-result.md) | [outcomes.avo](tutorials/outcomes.avo) | `Some`과 `none`, `Result`, `?`와 `??` |
-| [06. 가변 값 의미론](../tutorials/06-mutable-value-semantics.md) | [values-in-motion.avo](tutorials/values-in-motion.avo) | 독립적인 값과 `mut` 인자 |
-| [07. 계약과 자원 정리](../tutorials/07-contracts-and-defer.md) | [withdrawal.avo](tutorials/withdrawal.avo) | 사전·사후 조건, `old`, `defer`의 실행 순서 |
-| [08. 제네릭과 트레이트](../tutorials/08-generics-and-traits.md) | [generic-report.avo](tutorials/generic-report.avo) | 타입 추론, 트레이트 구현과 제약 |
-| [09. 모듈과 패키지](../tutorials/09-modules-and-packages.md) | [라이브러리](packages/pricing/src/lib.avo), [호출 프로그램](packages/checkout/src/main.avo) | `pub`, 별칭 임포트, 로컬 의존성 |
-| [10. 진단과 네이티브 빌드](../tutorials/10-diagnostics-and-builds.md) | [오류가 있는 소스](diagnostics/diagnostic.avo), [수정한 소스](recipes/08-explicit-conversion.avo) | AI-JSON 진단, 명시적 변환, 네이티브 실행 |
+| [01. 첫 프로그램](../guides/tutorials/01-getting-started.md) | [hello.avo](tutorials/hello.avo) | `main`, 출력, 인라인 테스트 |
+| [02. 값과 타입](../guides/tutorials/02-values-and-types.md) | [values.avo](tutorials/values.avo) | 상수, `let mut`, 숫자 변환과 문자열 보간 |
+| [03. 함수와 제어 흐름](../guides/tutorials/03-functions-and-control-flow.md) | [control.avo](tutorials/control.avo) | 값으로 쓰는 `if`, `while`, `for` |
+| [04. 컬렉션과 데이터 모델](../guides/tutorials/04-collections-and-data.md) | [inventory.avo](tutorials/inventory.avo) | 리스트 갱신, 튜플, 기본 필드값, 열거형 |
+| [05. 값의 부재와 실패](../guides/tutorials/05-option-and-result.md) | [outcomes.avo](tutorials/outcomes.avo) | `Some`과 `none`, `Result`, `?`와 `??` |
+| [06. 가변 값 의미론](../guides/tutorials/06-mutable-value-semantics.md) | [values-in-motion.avo](tutorials/values-in-motion.avo) | 독립적인 값과 `mut` 인자 |
+| [07. 계약과 자원 정리](../guides/tutorials/07-contracts-and-defer.md) | [withdrawal.avo](tutorials/withdrawal.avo) | 사전·사후 조건, `old`, `defer`의 실행 순서 |
+| [08. 제네릭과 트레이트](../guides/tutorials/08-generics-and-traits.md) | [generic-report.avo](tutorials/generic-report.avo) | 타입 추론, 트레이트 구현과 제약 |
+| [09. 모듈과 패키지](../guides/tutorials/09-modules-and-packages.md) | [라이브러리](packages/pricing/src/lib.avo), [호출 프로그램](packages/checkout/src/main.avo) | `pub`, 별칭 임포트, 로컬 의존성 |
+| [10. 진단과 네이티브 빌드](../guides/tutorials/10-diagnostics-and-builds.md) | [오류가 있는 소스](diagnostics/diagnostic.avo), [수정한 소스](recipes/08-explicit-conversion.avo) | AI-JSON 진단, 명시적 변환, 네이티브 실행 |
 
 ## 기능별 실습
 
@@ -111,7 +111,7 @@ cargo build --locked -p avocet-cli -p avocet-rt
 python -B tests/verify_freeze_examples.py target/debug/avocet
 ```
 
-HTTP 데모는 `/health`의 `200 ready`와 `/missing`의 `404 not found`를 세 번씩 받아 서버의 정상 종료를 확인합니다. NumPy와 GPU 데모는 원소 수와 각 값을 절대 오차 `1e-6`으로 비교합니다. 이식 가능한 계산은 네이티브 LLVM Release와 Wasmtime의 WIT 내보내기로도 검증합니다. CI는 lavapipe를 소프트웨어 Vulkan으로 기록하며 `--strict-gpu` 실행의 HAL 로그에서 GPU 디스패치 세 건을 확인합니다. 검증 로그에 타깃, 백엔드, 반복 횟수와 결과를 남깁니다. [마일스톤의 타깃 계약](../milestone.md#세-데모의-타깃-계약)
+HTTP 데모는 `/health`의 `200 ready`와 `/missing`의 `404 not found`를 세 번씩 받아 서버의 정상 종료를 확인합니다. NumPy와 GPU 데모는 원소 수와 각 값을 절대 오차 `1e-6`으로 비교합니다. 이식 가능한 계산은 네이티브 LLVM Release와 Wasmtime의 WIT 내보내기로도 검증합니다. CI는 lavapipe를 소프트웨어 Vulkan으로 기록하며 `--strict-gpu` 실행의 HAL 로그에서 GPU 디스패치 세 건을 확인합니다. 검증 로그에 타깃, 백엔드, 반복 횟수와 결과를 남깁니다. [백엔드 일치 기준](../quality/backend-parity.md)
 
 로컬에서 lavapipe로 재현하려면 `VK_ICD_FILENAMES`에 설치된 `lvp_icd*.json`의 경로를 지정하고 `AVOCET_VULKAN_ALLOW_SOFTWARE=1`로 실행합니다.
 
@@ -147,7 +147,7 @@ avocet pkg publish --registry ../avocet-registry
 avocet pkg add arithmetic --version 0.1.0 --registry ../avocet-registry
 ```
 
-인덱스 형식과 게시 규칙은 [패키지 레지스트리 프로토콜](../package-registry.md)을 참고하세요.
+인덱스 형식과 게시 규칙은 [패키지 레지스트리 프로토콜](../reference/local-package-registry.md)을 참고하세요.
 
 ## 진단 실습
 

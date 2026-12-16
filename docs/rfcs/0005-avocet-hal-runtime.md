@@ -1,6 +1,7 @@
 # RFC-0005: Avocet HAL 이기종 런타임 및 Fat Binary 아키텍처
 
-- **상태**: Frozen (Phase 1 — `v0.1.0-alpha.2`)
+- **상태**: Accepted (`v0.1.0-alpha.2`에서 동결)
+- **현행 문서**: [이기종 실행 구조](../architecture/heterogeneous-computing.md). 이 RFC는 승인 당시의 제안이며 이후의 구현과 다를 수 있다.
 - **관련 크레이트**: `runtime/avocet-hal`, `runtime/avocet-rt`, `avocet-codegen-mlir`, `avocet-mcp`
 
 ## 개요

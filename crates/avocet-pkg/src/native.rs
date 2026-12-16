@@ -1,8 +1,8 @@
-//! `[native]` manifest tables (NAT-1–NAT-3, [`docs/spec/manifest.md`] §5): the native
+//! `[native]` manifest tables (NAT-1–NAT-3, [`docs/spec/package-manifest.md`] §5): the native
 //! libraries, search directories, C include directories and runtime files a package's `use c`
 //! imports need, merged per target platform and gathered over the whole dependency graph.
 //!
-//! [`docs/spec/manifest.md`]: ../../../docs/spec/manifest.md
+//! [`docs/spec/package-manifest.md`]: ../../../docs/spec/package-manifest.md
 
 use std::fmt::Write as _;
 use std::fs;
@@ -665,12 +665,12 @@ mod tests {
     fn the_manifest_standard_examples_parse() {
         for (name, doc) in [
             (
-                "manifest.md",
-                include_str!("../../../docs/spec/manifest.md"),
+                "package-manifest.md",
+                include_str!("../../../docs/spec/package-manifest.md"),
             ),
             (
-                "manifest.ko.md",
-                include_str!("../../../docs/spec/manifest.ko.md"),
+                "package-manifest.ko.md",
+                include_str!("../../../docs/spec/package-manifest.ko.md"),
             ),
         ] {
             let doc = doc.replace("\r\n", "\n");

@@ -1,6 +1,7 @@
 # RFC-0002: AI-JSON 에러 포맷 및 내장 MCP 서버 인터페이스 명세
 
-- **상태**: Frozen (Phase 1 — `v0.1.0-alpha.2`)
+- **상태**: Accepted (`v0.1.0-alpha.2`에서 동결)
+- **현행 문서**: [AI 도구 구조](../architecture/ai-native-toolchain.md). 이 RFC는 승인 당시의 제안이며 이후의 구현과 다를 수 있다.
 - **관련 크레이트**: `avocet-diag`, `avocet-mcp`, `avocet-cli`
 
 ## 개요

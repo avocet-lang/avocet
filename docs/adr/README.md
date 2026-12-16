@@ -1,0 +1,12 @@
+# 기술 결정 기록(ADR)
+
+바꾸는 비용이 큰 결정과 그 이유를 기록한다. 결정이 바뀌면 기존 기록을 고치지 않고 새 ADR을 쓰고, 이전 기록의 `status`를 `superseded`로 바꾼다.
+
+| 번호 | 결정 |
+| --- | --- |
+| [0001](0001-mutable-value-semantics.md) | 가변 값 의미론을 사용한다 |
+| [0002](0002-perceus-memory-management.md) | Perceus로 메모리를 회수한다 |
+| [0003](0003-dual-native-backend.md) | Cranelift와 LLVM을 함께 사용한다 |
+| [0004](0004-pool-identity.md) | 풀 ID에 런타임 풀 식별자를 넣어 128비트로 한다 |
+| [0005](0005-language-name-avocet.md) | 언어 이름을 Avocet, 확장자를 `.avo`로 한다 |
+| [0006](0006-common-value-layout.md) | 모든 백엔드가 공통 Value Layout을 사용한다 |

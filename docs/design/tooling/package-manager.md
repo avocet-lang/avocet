@@ -1,0 +1,59 @@
+---
+title: 패키지 관리자
+id: DESIGN-TOOL-001
+type: design
+status: active
+implementation: verified
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [DESIGN-RT-001, ARCH-COMP-001]
+---
+
+# 패키지 관리자
+
+## Overview
+
+`avocet-pkg`는 매니페스트를 읽고 의존성을 해석해 잠금 파일과 빌드 입력을 만든다. CLI와 언어 서버가 함께 사용한다. `Avocet.toml`의 키와 오류는 [매니페스트 표준](../../spec/package-manifest.ko.md)이 정한다.
+
+## Invariants
+
+- 같은 매니페스트와 의존 소스는 같은 잠금 파일을 만든다.
+- 패키지 내용의 해시는 정규화한 경로 순서와 LF 줄바꿈으로 계산해 운영체제에 따라 달라지지 않는다.
+- 언어 서버는 네트워크를 사용하지 않고 해석한다.
+- 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
+- 레지스트리에 게시한 버전은 바뀌지 않는다.
+
+## Algorithms
+
+### 의존성 원본
+
+경로, Git(브랜치·태그·커밋), [로컬 디렉터리 레지스트리](../../reference/local-package-registry.md)를 지원한다. 레지스트리는 인덱스의 이름, 버전, 체크섬을 확인한 뒤 경로 의존성으로 추가한다.
+
+### 공개 모듈
+
+패키지는 여러 파일의 모듈을 가질 수 있다. 다른 패키지에는 `[package].exports`에 적은 하위 모듈만 보인다. 규칙은 [명세](../../spec/avocet-spec.ko.md#패키지-모듈과-공개-범위)에 있다.
+
+### 네이티브 라이브러리 전파
+
+1. 의존 그래프 전체의 `[native]`를 모은다.
+2. 패키지마다 공통 설정 뒤에 빌드 대상 플랫폼의 표를 합친다. 호스트가 아니라 대상이 기준이다.
+3. 의존하는 패키지를 의존 대상보다 앞에 두고, 중복은 처음 위치만 남긴다.
+4. CLI의 `-I`, `-l`, `-L`을 뒤에 붙인다. 같은 이름은 CLI가 우선한다.
+
+`run`과 `test`는 모은 라이브러리 경로를 실행할 때의 탐색 경로에 추가한다. `build`는 `runtime-files`를 산출물 옆에 복사하고, 이름이 같고 내용이 다른 파일이 있으면 오류로 끝낸다.
+
+## Testing and Verification
+
+[`pkg_workspace_e2e.rs`](../../../crates/avocet-cli/tests/pkg_workspace_e2e.rs), [`week69_docs_registry_e2e.rs`](../../../crates/avocet-cli/tests/week69_docs_registry_e2e.rs), [`week90_native_deps_e2e.rs`](../../../crates/avocet-cli/tests/week90_native_deps_e2e.rs)가 검사한다. 매니페스트 표준의 예제는 `avocet-pkg` 단위 테스트가 파싱한다.
+
+## Implementation Status
+
+[`avocet-pkg`](../../../crates/avocet-pkg/src/lib.rs)에 구현되어 있다. TOML 파서와 SHA-256도 이 크레이트에 있어 외부 의존성이 없다.
+
+## Known Limitations
+
+원격 레지스트리, 인증, 버전 범위 해석, 동시 게시를 지원하지 않는다.
+
+## Related Documents
+
+[FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)

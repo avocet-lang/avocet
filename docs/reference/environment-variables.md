@@ -1,0 +1,37 @@
+# 환경 변수
+
+## 빌드
+
+| 변수 | 동작 |
+| --- | --- |
+| `AVOCET_RT_DIR` | 링크할 런타임 라이브러리의 디렉터리. 지정하지 않으면 CLI 옆과 빌드 폴더에서 찾는다. |
+| `AVOCET_CC` | Unix에서 링크에 쓸 C 컴파일러. 기본값은 `cc` |
+| `AVOCET_LLVM_CLANG` | Release에 쓸 `clang`의 경로 |
+| `AVOCET_LLC`, `AVOCET_PTXAS` | GPU 커널용 `llc`와 `ptxas`의 경로 |
+| `AVOCET_C_INCLUDE_PATH` | C 헤더 검색 경로 |
+| `AVOCET_PY_STUB_PATH` | Python 스텁(`.pyi`) 검색 경로 |
+
+## 실행
+
+| 변수 | 동작 |
+| --- | --- |
+| `AVOCET_BACKEND` | 사용할 디바이스: `cpu`, `cuda`, `metal`, `vulkan` |
+| `AVOCET_HAL_TRACE=1` | GPU 전송과 디스패치를 표준 오류에 JSON 줄로 기록 |
+| `AVOCET_VULKAN_ALLOW_SOFTWARE=1` | lavapipe 같은 소프트웨어 Vulkan 장치를 허용 |
+| `AVOCET_PYTHON` | 사용할 Python 인터프리터. 스텁 검색에도 쓴다. |
+| `AVOCET_PYTHON_LIB` | 로드할 `libpython`의 경로 |
+| `AVOCET_SQLITE_LIB`, `AVOCET_POSTGRES_LIB` | DB 클라이언트 라이브러리의 경로 |
+| `AVOCET_STRICT_ALLOC_AUDIT=1` | 종료할 때 회수하지 못한 런타임 객체를 오류로 처리 |
+
+## 테스트
+
+| 변수 | 동작 |
+| --- | --- |
+| `AVOCET_REQUIRE_E2E=1` | 외부 도구가 필요한 종단 간 테스트를 건너뛰면 실패 |
+| `AVOCET_REQUIRE_WASMTIME=1`, `AVOCET_REQUIRE_CROSS_EXECUTION=1` | Wasmtime, 교차 타깃 실행을 필수로 지정 |
+| `AVOCET_TEST_REQUIRE_LLVM`, `AVOCET_TEST_REQUIRE_NATIVE`, `AVOCET_TEST_REQUIRE_CALLBACK` | LLVM, C 라이브러리, 콜백 테스트를 필수로 지정 |
+| `AVOCET_TEST_REQUIRE_PYTHON`, `AVOCET_TEST_REQUIRE_PYTHON_FREETHREADED` | Python, 프리 스레드 Python 테스트를 필수로 지정 |
+| `AVOCET_TEST_GPU` | GPU 테스트 실행 |
+| `AVOCET_TEST_POSTGRES_URL` | PostgreSQL 통합 테스트의 접속 주소 |
+| `AVOCET_TEST_SQLITE_INCLUDE`, `AVOCET_TEST_SQLITE_LIB` | SQLite 헤더와 라이브러리의 위치 |
+| `AVOCET_TEST_SANITIZER` | 테스트 프로그램에 링크할 새니타이저 |

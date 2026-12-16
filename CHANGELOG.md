@@ -1,11 +1,11 @@
 # Changelog
 
-Published release changes to **Avocet (`.avo`)** are documented in this file. Completed weekly work is recorded in [`docs/changelog.md`](docs/changelog.md), and active release gates are tracked in [`docs/milestone.md`](docs/milestone.md).
+Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [0.1.1] - 2026-12-16
 
-Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark comparison with 0.1.0 are in [`docs/reports/week98-release-gate.md`](docs/reports/week98-release-gate.md).
+Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark comparison with 0.1.0 are in [`docs/reports/release-validation/v0.1.1-release-gate.md`](docs/reports/release-validation/v0.1.1-release-gate.md).
 
 ### Added
 
@@ -14,7 +14,7 @@ Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark com
 - **Parenthesized types (Week 88).** `(T)` groups a type, as `(x)` groups an expression, so an optional function value is written `(fn(i64) -> i64)?`. A one-element tuple type is `(T,)`; `(T)` used to mean a one-element tuple.
 - **The Elm-style acceptance example (Week 88).** [`docs/examples/elm`](docs/examples/elm) replays messages through an `App<S, M>` that stores `update` and `view`, and renders a `ui.Node<Msg>` tree as text.
 - **Type arguments inferred from the expected type (Week 89).** A generic call takes the type arguments its arguments leave open from a `let` annotation, `return`, parameter, struct field, list element, `if`/`match` branch or default, also through nested calls: `return ui.column([ui.text("a")])` in a function returning `ui.Node<Msg>` needs no `<Msg>`. Arguments inside lists, tuples and optionals bind type parameters too. The Elm example is now written without type arguments and compiles to the same instances.
-- **Native library settings in `Avocet.toml` (Week 90).** A package declares its C libraries in a `[native]` table (`libs`, `lib-dirs`, `include-dirs`, `runtime-files`, with `[native.windows]`, `[native.linux]` and `[native.macos]` tables), and every application that depends on it, directly or transitively, finds the headers and links the libraries without `-I`, `-l` or `-L`. `build` copies the runtime files next to the executable, `run` and `test` load libraries from their directories, and the language server and MCP tools search the include directories. The format is specified in [`docs/spec/manifest.md`](docs/spec/manifest.md).
+- **Native library settings in `Avocet.toml` (Week 90).** A package declares its C libraries in a `[native]` table (`libs`, `lib-dirs`, `include-dirs`, `runtime-files`, with `[native.windows]`, `[native.linux]` and `[native.macos]` tables), and every application that depends on it, directly or transitively, finds the headers and links the libraries without `-I`, `-l` or `-L`. `build` copies the runtime files next to the executable, `run` and `test` load libraries from their directories, and the language server and MCP tools search the include directories. The format is specified in [`docs/spec/package-manifest.md`](docs/spec/package-manifest.md).
 - **Lists cross to C without copying (Week 91).** A parameter that points to a C scalar takes an Avocet list of exactly the matching element type: `const int32_t *` is `[i32]` and `int32_t *` is `mut [i32]`, which follows the `mut` parameter rules (a `let mut` local, made unique before the call). The list is pinned for the call. Lists of 8-, 16- and 32-bit elements are now stored at their natural size.
 - **C structs by value (Week 91).** `c_layout` structs from a header are built with struct literals (`fd.Vec2i { x: 1, y: 2 }`), and they are passed to and returned from C by value under the Windows x64, System V x86-64 and AArch64 calling conventions. Structs with bitfields, unions, fixed-length arrays or function pointer fields are reported with the field that prevents it.
 - **C calls Avocet functions back (Week 92).** A C function pointer parameter takes a function or lambda when the API passes a `void *` user data next to it. The callback may use C integers, `bool`, `float`, `double` and pointers; it gets the user data in its first `void *` parameter, otherwise its last, or where `ffi.callback(f, user_data: N)` says when both are `void *`. The `fn(i64) -> i64` form of earlier releases is one case of this rule.
@@ -31,6 +31,7 @@ Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark com
 - **Function values, generic enums and C calls compile with LLVM (Week 95).** Release builds now compile functions that create or call function values, build generic enum variants, use lists of 8-, 16- and 32-bit integers, `f32` or `bool`, push to lists, call C functions with scalars and lists, and create, pass, poll and release callbacks with LLVM. Every module of the Elm acceptance example compiles with LLVM. The summary also reports `llvm-modules=i/m`, the modules LLVM compiled entirely. Functions that pass C structs by value or hold `ffi.Ptr` values still use Cranelift.
 - **C structs by value and `ffi.Ptr` values compile with LLVM (Week 96).** Release builds now compile functions that pass C structs to C or get them back by value, and functions that hold `ffi.Ptr` values, with LLVM under the Windows x64, System V AMD64 and AArch64 calling conventions. Both backends now take the calling convention rules from one place, the new `avocet-abi` crate, so a struct crosses C the same way in Debug and Release builds. Functions that hold `ffi.View` or `ffi.PinGuard` values still use Cranelift.
 - **Maps, pools and the rest of the language compile with LLVM (Week 97).** Release builds now compile maps, lists of lists, `std.arena` pools and `Id<T>` handles, writes to heap fields and list elements, struct invariants, methods of generic types and trait implementations, struct variants, and `ffi.View` and `ffi.PinGuard` values with LLVM. C structs passed by value no longer keep a function on Cranelift. In the runnable `tests/ui/pass` programs, 307 of 325 functions compile with LLVM; the other 18 use async functions, `str` iteration and splitting, or the `std.path`, `std.time`, `std.fs`, `std.env` and `std.io` modules.
+- **Documentation is organized by purpose.** `docs/` now separates specifications, architecture, design, decisions, guides, reference, quality criteria and reports; start at [`docs/README.md`](docs/README.md). Former plans and weekly records are in [`docs/archive/`](docs/archive/README.md).
 - **The compact language spec is `v0.4.15` (Week 98).** It describes the 0.1.1 function values, generic inference, `[native]` packages and C FFI additions.
 
 ### Fixed
@@ -73,7 +74,7 @@ Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark com
 - **Script input (Week 73).** Preserve first-line shebangs and read UTF-8 from native or WASI standard input with `std.io.read_line()`.
 - **Public example and demo target checks (Week 72).** Build and run documented examples and verify the loopback HTTP, NumPy and Vulkan demos against fixed results. Require LLVM Release and Wasmtime WIT execution for the portable computations.
 - **`avocet spec` (Week 71).** Print the bundled compact specification offline. The output is identical to the MCP resource.
-- **`std.par` and `std.tensor` (Week 66).** Add multidimensional CPU/CUDA tensors with broadcasting, vector and batched matrix multiplication, and CPU/CUDA DLPack interoperability. GPU kernels now support scalar comparisons, selection, numeric conversions, CUDA sum reductions, and resident-buffer reuse across consecutive dispatches. See [`std.tensor`](stdlib/std/tensor.md) and the [Week 66 milestone](docs/milestone.md).
+- **`std.par` and `std.tensor` (Week 66).** Add multidimensional CPU/CUDA tensors with broadcasting, vector and batched matrix multiplication, and CPU/CUDA DLPack interoperability. GPU kernels now support scalar comparisons, selection, numeric conversions, CUDA sum reductions, and resident-buffer reuse across consecutive dispatches. See [`std.tensor`](stdlib/std/tensor.md) and the [Week 66 milestone](docs/archive/legacy-milestones/weekly-milestones-week61-98.md).
 
 ### Changed
 
@@ -87,7 +88,7 @@ Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark com
 
 ## [0.1.0-beta.4] - 2026-12-10
 
-Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: compiled programs reclaim their heap values, updates follow mutable value semantics on every path, `task.scope` runs natively, `--release` links LLVM objects, and maps and closures are values. Gate results are in [`docs/reports/phase4a-v0.1.0-beta.4.md`](docs/reports/phase4a-v0.1.0-beta.4.md).
+Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: compiled programs reclaim their heap values, updates follow mutable value semantics on every path, `task.scope` runs natively, `--release` links LLVM objects, and maps and closures are values. Gate results are in [`docs/reports/release-validation/v0.1.0-beta.4-release-validation.md`](docs/reports/release-validation/v0.1.0-beta.4-release-validation.md).
 
 ### Fixed
 
@@ -173,7 +174,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
     - `tests/ui/fail_hir/err_std_core_methods.avo` covers the new diagnostics as a snapshot.
     - `crates/avocet-cli/tests/std_core_arena_e2e.rs` checks Debug and `--release` binary output.
     - New recipes `docs/examples/recipes/09-text-report.avo` and `10-arena-cycle.avo`; the latter replaces the check-only arena example.
-  - Cache-locality benchmark ([`tests/benchmarks/arena_locality_report.md`](tests/benchmarks/arena_locality_report.md)), measured on 2M nodes against `Box`-linked nodes:
+  - Cache-locality benchmark ([`docs/reports/benchmarks/week49-arena-cache-locality.md`](docs/reports/benchmarks/week49-arena-cache-locality.md)), measured on 2M nodes against `Box`-linked nodes:
     - Walking arena handles in insertion order is 2.6× faster, and a slot sweep is 4.0× faster.
     - Randomly ordered links cost the same either way.
     - The `arena_graph.avo` grid BFS benchmark runs natively.
@@ -209,7 +210,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 ### Changed
 
 - A list binding that is uniquely owned on every incoming path skips the repeated copy-on-write check inside loops (REL-5).
-- MLIR bounds-check elimination follows checked indices through `while` joins, loop edges and length-preserving list copies: `sort_bench` drops 6 of 15 checks (REL-4). CPU, CoW and SIMD remeasurements are in [`docs/reports/week58-performance.md`](docs/reports/week58-performance.md).
+- MLIR bounds-check elimination follows checked indices through `while` joins, loop edges and length-preserving list copies: `sort_bench` drops 6 of 15 checks (REL-4). CPU, CoW and SIMD remeasurements are in [`docs/reports/benchmarks/week58-cpu-and-simd-performance.md`](docs/reports/benchmarks/week58-cpu-and-simd-performance.md).
 - The compact spec is `0.4.10` (EN/KO) with `phase4a_release: v0.1.0-beta.4`, covering closure values, maps, C callbacks and `py.Object` ownership.
 
 ### Known limitations
@@ -218,7 +219,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
 - Map iteration is not generated natively. Map values and closure environments hold word-sized scalars, strings, scalar and string lists, maps, callables and Python handles.
 - C accepts callbacks of the shape `int64_t (*)(void *, int64_t)` only, called synchronously on the calling thread. C must not retain the callback or its context.
 - The Python FFI passes positional arguments only and cannot call methods on a `py.Object`; use module functions or `py.eval`.
-- `--release` uses LLVM for supported single-module host programs and falls back to Cranelift otherwise. Three CPU benchmarks miss the 90%-of-C target (`sort_bench` 40.8%, `tree_update` 76.2%, `parser_scan` 28.4%). The [milestone schedule](docs/milestone.md#보완-항목-배치표) tracks REL-2 tuning.
+- `--release` uses LLVM for supported single-module host programs and falls back to Cranelift otherwise. Three CPU benchmarks miss the 90%-of-C target (`sort_bench` 40.8%, `tree_update` 76.2%, `parser_scan` 28.4%). The [milestone schedule](docs/archive/legacy-milestones/weekly-milestones-week61-98.md#보완-항목-배치표) tracks REL-2 tuning.
 - WebAssembly supports scalar function exports of core modules. WASI imports, the heap runtime and Component Model exports are scheduled for Weeks 61–62; `std.fs`, `std.path` and `std.time` are rejected on `wasm32-wasip2`.
 - `str.slice` takes byte offsets; use `chars()` for character positions.
 - The CI ASAN job excludes the Cranelift `aot_build_tests` and `ui_jit_tests`. AOT tests link a runtime built with the sanitizer through plain rustc, and cranelift-jit 0.116 overflows X86PCRel4 relocations under ASAN. Upgrading Cranelift or fixing JIT memory placement is scheduled for Week 70 (CI-7). Leaks that CPython itself (`libpython`) holds are suppressed in LSAN.
@@ -327,7 +328,7 @@ Release 7 (Weeks 49–60) closes the remediation sprints R1–R5 and MEM-8: comp
   - Spec bumped to `0.4.7`.
 - **Release stabilization (Week 48)**
   - Native archives now include the matching AOT runtime. Windows archives also carry the runtime's Rust dependency libraries and compiler version.
-  - The release gate checks FFI and Fat Binary regressions and executes the extracted native archive outside the checkout. See the [Phase 3B verification report](docs/reports/phase3b-v0.1.0-beta.3.md).
+  - The release gate checks FFI and Fat Binary regressions and executes the extracted native archive outside the checkout. See the [Phase 3B verification report](docs/reports/release-validation/v0.1.0-beta.3-release-validation.md).
   - New integrated gate `crates/avocet-cli/tests/beta3_release_qa_e2e.rs` drives the `avocet` binary and its stdio MCP server:
     - `sqlite_query`, `numpy_normalize` and `torch_dlpack` under `avocet test`, `avocet run` and `avocet run --release`, with matching Debug and Release output.
     - A Fat Binary CPU-fallback trace fed to `avocet_profile_hal`, and `--strict-gpu` exit code `102`.
@@ -367,7 +368,7 @@ Phase 3A (Weeks 33–40) added MCP/LSP tooling, the editor extension, determinis
 - **Built-in Language Server & VS Code/Cursor Extension (Weeks 35–36 — `avocet-lsp`, `tools/vscode-avocet/`, `tests/benchmarks/`)**:
   - Activated `avocet-lsp` (`avocet lsp`) sharing `avocet-mcp`'s `salsa` database for live diagnostics, hover, go-to-definition, completion, AI-JSON Quick Fix code actions, inline `test` CodeLens (`avocet.runTest` via Cranelift JIT), document symbols, and `avocet fmt` formatting.
   - Added zero-dependency VS Code / Cursor extension (`tools/vscode-avocet/`) with TextMate grammar, snippets, automatic `avocet lsp` & `avocet mcp` wiring, and OPC `.vsix` preview packager (`package-vsix.mjs`).
-  - Published the [30-task deterministic automatic-patch and guardrail benchmark](tests/benchmarks/ai_self_healing_v1_report.md). **29/30 (96.7%)** passed using compiler patches and fixed fixtures with a two-iteration cap and zero LLM calls.
+  - Published the [30-task deterministic automatic-patch and guardrail benchmark](docs/reports/benchmarks/week36-ai-json-automatic-patches.md). **29/30 (96.7%)** passed using compiler patches and fixed fixtures with a two-iteration cap and zero LLM calls.
 - **MLIR `linalg` → `affine` → `vector` SIMD & `std.par` (Week 37 — `avocet-codegen-mlir`, `stdlib/std/par.avo`, `runtime/avocet-rt`, `avocet-codegen-cranelift`)**:
   - Added canonical `stdlib/std/par.avo` (`map`, `zip_map`, `reduce`, `scale_add`, `dot_f32`/`f64`, `sum_*`).
   - Implemented producer-consumer loop fusion, `linalg.generic` lowering, One-Shot Bufferization with in-place FBIP reuse, FMA contraction (`vector.fma`), and `affine`/`vector` auto-vectorization for **AVX-512**, **AVX2**, **ARM NEON**, and **RISC-V RVV** (`vector.vscale`) with LLVM vector IR emission (`avocet emit-mlir --lower-linalg` / `--simd <target>`).
@@ -378,7 +379,7 @@ Phase 3A (Weeks 33–40) added MCP/LSP tooling, the editor extension, determinis
   - Node.js and Python host fixtures load the core module and call its exports.
 - **ARM64 & RISC-V Cross-Compilation & 4-Target CI Matrix (Weeks 39–40 — `avocet-codegen-mlir`, `avocet-codegen-cranelift`, `runtime/avocet-rt`, `.github/workflows/`)**:
   - Enabled Cranelift `x86`, `arm64`, and `riscv64` native object cross-compilation (`avocet build --target=aarch64-unknown-linux-gnu|aarch64-apple-darwin|riscv64gc-unknown-linux-gnu|wasm32-wasip2`) and target-matched LLVM triples/datalayouts/SIMD ISAs (`avocet emit-mlir --target=...`).
-  - Hardened `avocet-rt` with ARM64 NEON intrinsics and RISC-V RVV-friendly unrolled kernels, added 4-target QEMU CI job (`cross-target-matrix`), and published [`docs/reports/phase3a-v0.1.0-beta.2.md`](docs/reports/phase3a-v0.1.0-beta.2.md).
+  - Hardened `avocet-rt` with ARM64 NEON intrinsics and RISC-V RVV-friendly unrolled kernels, added 4-target QEMU CI job (`cross-target-matrix`), and published [`docs/reports/release-validation/v0.1.0-beta.2-release-validation.md`](docs/reports/release-validation/v0.1.0-beta.2-release-validation.md).
 
 ## [0.1.0-beta.1] - 2026-12-08
 
@@ -391,7 +392,7 @@ Phase 2 (Weeks 23–32) added Cranelift AOT binaries, library-level salsa increm
   - Wired `avocet build` (`--emit-obj`, `-o`) and `avocet run` CLI commands for single files and workspaces.
 - **Fine-Grained `salsa` Incremental Cache & 10k-Line Benchmark (Week 24 — `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`)**:
   - Span-free `ModuleInterface`/`ModuleExport` early-cutoff queries and span-independent structural MIR fingerprints (`hash_mir_fn`) enabling single-function recompilation.
-  - The [10k-line library benchmark](tests/benchmarks/incremental_10k.md) recorded **8.22 ms** in the Release profile for a single-function edit (one recompiled, 439 cached). CLI builds use a fresh pipeline.
+  - The [10k-line library benchmark](docs/reports/benchmarks/week24-incremental-build-10k-lines.md) recorded **8.22 ms** in the Release profile for a single-function edit (one recompiled, 439 cached). CLI builds use a fresh pipeline.
 - **Structured Concurrency (`async`/`await` & `task.scope`) and Atomic RC Promotion (Weeks 25–26 — `avocet-mir`, `runtime/avocet-rt`, `stdlib/std/arena.avo`)**:
   - Coroutine state-machine lowering for `async fn`, structured `task.scope` scheduler with cooperative cancellation propagation and LIFO `defer` cleanup on cancel/timeout, and compile-time orphan-task escape check (`E2044`).
   - Iterative O(1)-stack `kind: 00 -> 01` (`ThreadLocal` → `SharedAtomic`) object-tree promotion across `s.spawn(...)` boundaries, verified under Linux nightly ThreadSanitizer (`tsan-audit` CI job, 0 data races).
@@ -407,7 +408,7 @@ Phase 2 (Weeks 23–32) added Cranelift AOT binaries, library-level salsa increm
   - Added 4 core CPU benchmarks (`numeric_loop`, `sort_bench`, `tree_update`, `parser_scan`) with bit-for-bit C `-O3` and Rust `-C opt-level=3` reference implementations.
   - Added MIR hot-loop helper inlining (`inline.rs`), 100% FBIP preserved-field RC elision, MLIR hot-loop optimization (`hot_opt.rs`, `alwaysinline`/`add nsw i64`/stack `alloca`), Cranelift SSA register promotion, Granlund–Montgomery constant division/remainder strength reduction, direct `brif` condition lowering, unsigned range peepholes, flag-loop jump threading, `select` (`cmov`) if-conversion, contract/control-flow BCE, and zero-branch `$unique` FBIP leaf specialization.
 - **Phase 2 QA, Benchmark Report & Cross-Platform Release Packaging (Week 32 — `docs/reports/`, `.github/workflows/`, `avocet-cli`)**:
-  - Published the [Phase 2 QA report](docs/reports/phase2-v0.1.0-beta.1.md). Three workloads fell short of the C `-O3` target. [Week 31 CPU benchmark](tests/benchmarks/phase2_cpu_report.md)
+  - Published the [Phase 2 QA report](docs/reports/release-validation/v0.1.0-beta.1-release-validation.md). Three workloads fell short of the C `-O3` target. [Week 31 CPU benchmark](docs/reports/benchmarks/week31-cpu-performance.md)
   - Updated `docs/spec/avocet-spec.md` & `docs/spec/avocet-spec.ko.md` to `spec_version: 0.3.0` (`phase2_release: v0.1.0-beta.1`).
   - Added `beta1_release_qa_e2e.rs` release gate tests and upgraded `.github/workflows/release.yml` with release-profile KPI/MLIR/fuzz gates, native binary smoke tests, and bundled benchmark report + `stdlib/std/arena.avo`.
 
@@ -447,7 +448,7 @@ Phase 2A (Weeks 13–22) added bidirectional typing, CFG MIR, MVS checks, Perceu
   - Worklist-based generic monomorphization (`monomorph.rs`) specializing generic and trait-bounded functions before Cranelift IR lowering.
   - Full native JIT lowering for structs, enums, slices/lists, strings/interpolation, `Option`/`Result`, `match` (nested patterns + guards), `?`/`??`, `for`, LIFO `defer`, `impl`/`trait` methods (`mut self`), and native FBIP reuse CFGs (`jit_node_fbip_native.avo` hitting real `avocet_rt::alloc_stats().reuse_hits`).
 - **Memory Stabilization, Profiling Report & 200+ UI Test Suite (`docs/reports/`, `.github/workflows/ci.yml`, `tests/ui/`)**:
-  - Published [`docs/reports/perceus-v0.1.0-alpha.3.md`](docs/reports/perceus-v0.1.0-alpha.3.md) with release-mode Perceus benchmarks and memory audit findings.
+  - Published [`docs/reports/memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md`](docs/reports/memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md) with release-mode Perceus benchmarks and memory audit findings.
   - Added Linux nightly ASAN/LSAN for Rust runtime tests. The JIT guard reclaims allocations on teardown, which can mask leaks in compiled programs.
   - Expanded the suite to 204 `.avo` fixtures, including 84 end-to-end `alpha3_*` JIT fixtures, and 66 AI-JSON snapshots. The JIT test harness reclaims remaining allocations.
 

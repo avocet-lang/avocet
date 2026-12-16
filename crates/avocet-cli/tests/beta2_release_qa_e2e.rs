@@ -175,9 +175,9 @@ fn version_handshakes_and_release_artifacts_are_synced() {
     let required = [
         "docs/spec/avocet-spec.md",
         "docs/spec/avocet-spec.ko.md",
-        "docs/reports/phase3a-v0.1.0-beta.2.md",
-        "tests/benchmarks/ai_self_healing_v1_report.md",
-        "tests/benchmarks/simd_report.md",
+        "docs/reports/release-validation/v0.1.0-beta.2-release-validation.md",
+        "docs/reports/benchmarks/week36-ai-json-automatic-patches.md",
+        "docs/reports/benchmarks/week37-simd-kernels.md",
         "stdlib/std/par.avo",
         "stdlib/std/arena.avo",
         "tools/vscode-avocet/package.json",

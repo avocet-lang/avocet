@@ -1,6 +1,6 @@
 # `avocet-codegen-mlir`
 
-Phase 3+용 Release 및 이기종(CPU SIMD, WASM/WASI 0.2, CUDA/PTX, SPIR-V) 최적화 백엔드 크레이트입니다.
+Release와 이기종(CPU SIMD, WASM/WASI 0.2, CUDA/PTX, SPIR-V) 최적화 백엔드 크레이트입니다.
 
 CLI의 기본 `mlir` 기능이 이 백엔드를 사용합니다.
 
@@ -43,11 +43,10 @@ cargo build --locked --release --target wasm32-wasip2 --target-dir target/avocet
 
 ## 네이티브 Release
 
-`avocet build --release`와 `avocet run --release`는 실행 가능한 LLVM 하강이 있는 단일 모듈을 선택합니다. 현재 범위는 `i64`, `bool`, 문자열 리터럴, `[i64]` 힙 리스트와 이 타입의 지원 연산을 포함합니다. 리스트에는 런타임의 할당, 인덱스 접근, 참조 계수와 `avocet_cow_list`를 사용합니다. `AVOCET_LLVM_CLANG`으로 `clang` 또는 `llc` 실행 파일을 지정할 수 있습니다.
-
-미지원 연산, 다중 패키지, GPU 팻 바이너리, 명시적 크로스 타깃, LLVM 도구 부재에는 이유를 경고하고 Cranelift로 폴백합니다. LLVM을 선택한 빌드의 `--emit-llvm-ir`에는 실제로 컴파일된 IR이 저장됩니다. 폴백 빌드에서 같은 옵션은 MLIR 분석용 IR을 저장합니다. 분석 IR에는 실험적인 연산과 `noalias` 주석이 포함될 수 있으며, 실행 IR에서 런타임 RC 호출에 영향을 받는 포인터 속성은 보수적으로 생략합니다.
+호스트용 Release는 MIR을 LLVM IR로 직접 하강하고 `clang -O3`나 `llc -O3`로 컴파일합니다. LLVM이 지원하지 않는 함수는 Cranelift로 컴파일하고 경고합니다. 지원 범위와 전환 규칙은 [LLVM Release 설계](../../docs/design/codegen/llvm.md)에 있습니다.
 
 ## 관련 문서
 
+- [LLVM](../../docs/design/codegen/llvm.md)과 [WASM](../../docs/design/codegen/wasm.md) 백엔드 설계
 - [RFC-0003: MIR → MLIR → CPU/WASM/GPU 백엔드 아키텍처](../../docs/rfcs/0003-backend-mlir-llvm.md)
 - [RFC-0005: Avocet HAL 이기종 런타임](../../docs/rfcs/0005-avocet-hal-runtime.md)

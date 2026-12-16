@@ -1,7 +1,7 @@
 //! Week 60 (`v0.1.0-beta.4`) Release 7 gate: release artifacts and the headline programs of the
 //! release through the shipped `avocet` binary.
 //!
-//! The Release 7 gates in `docs/milestone.md` are covered by the remediation suites, which the
+//! The Release 7 gates in `docs/archive/legacy-milestones` are covered by the remediation suites, which the
 //! release workflow runs next to this file:
 //!
 //! - check/test parity and the strict allocation audit over `tests/ui/pass`: `remediation_r1_e2e`
@@ -74,7 +74,8 @@ fn release7_artifacts_are_synced() {
     assert_eq!(en["phase4a_release"], historical_tag);
     assert_eq!(ko["phase4a_release"], historical_tag);
 
-    let report_rel = format!("docs/reports/phase4a-{historical_tag}.md");
+    let report_rel =
+        format!("docs/reports/release-validation/{historical_tag}-release-validation.md");
     let report = fs::read_to_string(root.join(&report_rel)).expect("Phase 4A report");
     assert!(report.contains(historical_tag));
     assert!(
@@ -88,7 +89,7 @@ fn release7_artifacts_are_synced() {
         ("tools/package-release.py", report_rel.as_str()),
         (".github/workflows/release.yml", report_rel.as_str()),
         (".github/workflows/release.yml", "beta4_release_qa_e2e"),
-        ("docs/installation-guide.md", historical_tag),
+        ("docs/guides/installation.md", version),
         ("CHANGELOG.md", "## [0.1.0-beta.4]"),
     ] {
         assert!(

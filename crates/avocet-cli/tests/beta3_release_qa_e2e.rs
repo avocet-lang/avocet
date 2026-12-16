@@ -3,7 +3,7 @@
 //!
 //! The per-crate suites test each Phase 3 feature in isolation. This suite drives the CLI and
 //! the stdio MCP server the way a user or an AI agent does, against the Release 6 gates in
-//! `docs/milestone.md`:
+//! `docs/archive/legacy-milestones`:
 //!
 //! 1. Wrapper-free C (`sqlite3.h`) and Python (NumPy, PyTorch DLPack) calls under `avocet test`,
 //!    `avocet run`, and `avocet run --release`.
@@ -259,7 +259,7 @@ fn release6_artifacts_and_served_spec_are_synced() {
     assert_eq!(en["phase3b_release"], tag);
     assert_eq!(ko["phase3b_release"], tag);
 
-    let report_rel = format!("docs/reports/phase3b-{tag}.md");
+    let report_rel = format!("docs/reports/release-validation/{tag}-release-validation.md");
     let report = fs::read_to_string(root.join(&report_rel)).expect("Phase 3B report");
     assert!(report.contains(&tag));
     // The report pins the spec shipped with the release (`v0.4.7`); later 0.4.x patch

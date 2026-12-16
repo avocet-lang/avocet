@@ -1,0 +1,50 @@
+---
+title: FBIP 메모리 재사용
+id: DESIGN-MEM-003
+type: design
+status: active
+implementation: verified
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
+---
+
+# FBIP 메모리 재사용
+
+## Overview
+
+`return Node { val: node.val + 1, next: node.next }`처럼 객체 하나가 죽고 같은 타입의 객체가 생기면, 이전 메모리에 바뀐 필드만 덮어쓴다(Functional But In-Place).
+
+## Algorithms
+
+1. 같은 기본 블록에서 `drop(old)`과 같은 타입의 구조체 생성을 짝짓는다.
+2. `drop(old)`을 재사용 토큰을 얻는 `drop_reuse(old)`로 바꾸고, 토큰에 따라 분기한다.
+3. **빠른 경로.** `old`가 단독 소유이고 고정되지 않았으면 그 자리에 바뀐 필드만 쓴다. 할당, 해제, 유지되는 필드의 카운트 변경이 없다.
+4. **복사 경로.** 공유되었거나 고정되었으면 유지되는 필드를 `dup`하고 새로 할당한다.
+
+## Invariants
+
+- `old`의 메모리를 다시 쓰기 전에 `old`를 읽는 모든 연산이 끝나야 한다. 메서드 호출의 수신 객체(`p.get(id)`의 `p`)와 그 필드로 접근하는 읽기도 사용이다.
+- 재사용은 크기와 배치가 같은 타입 사이에서만 한다.
+- 고정된 객체는 재사용하지 않는다.
+- 두 경로의 결과 값은 같다. 차이는 할당 여부뿐이다.
+- 옮겨 간 필드를 이전 객체의 소멸자가 다시 해제하지 않는다.
+
+수신 객체의 사용을 빠뜨리면 풀에서 꺼낸 값을 읽는 도중에 메모리를 덮어쓴다. 0.1.1에서 이 결함을 고치고 아래 회귀 테스트를 추가했다.
+
+## Testing and Verification
+
+- 재사용 지점과 카운트 제거: [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)
+- 수신 객체의 생존: [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `fbip_keeps_values_read_by_receiver_methods_alive`
+
+## Implementation Status
+
+[`fbip.rs`](../../../crates/avocet-mir/src/fbip.rs)에 구현되어 있고 두 네이티브 백엔드가 사용한다.
+
+## Known Limitations
+
+짝은 같은 기본 블록 안에서만, 구조체 사이에서만 찾는다.
+
+## Related Documents
+
+[Perceus](perceus.md) · [Copy-on-Write](copy-on-write.md) · [메모리 안전성 기준](../../quality/memory-safety.md)

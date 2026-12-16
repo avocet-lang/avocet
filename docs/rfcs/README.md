@@ -1,13 +1,25 @@
-# Avocet RFC (Request for Comments) 인덱스
+# RFC
 
-본 디렉터리는 Avocet 언어의 핵심 아키텍처, 메모리 모델, 컴파일러 파이프라인, AI-Native 툴체인, FFI 및 런타임 설계 결정을 기록하는 RFC 저장소입니다.
+큰 변경의 제안과 논의를 남긴다. 승인된 뒤의 현행 설계는 "현행 문서"에 있으며, RFC 본문은 승인 당시의 기록으로 유지한다.
 
-## RFC 목록
+| 번호 | 제안 | 상태 | 현행 문서 |
+| --- | --- | --- | --- |
+| [RFC-0001](0001-memory-mvs-perceus.md) | 가변 값 의미론과 Perceus 메모리 관리 | Accepted | [메모리 관리 구조](../architecture/memory-management.md) |
+| [RFC-0002](0002-ai-json-and-mcp.md) | AI-JSON 진단과 내장 MCP 서버 | Accepted | [AI 도구 구조](../architecture/ai-native-toolchain.md) |
+| [RFC-0003](0003-backend-mlir-llvm.md) | MIR에서 CPU, WASM, GPU로 가는 백엔드 | Accepted | [컴파일러 구조](../architecture/compiler.md) |
+| [RFC-0004](0004-zero-cost-ffi.md) | C와 Python 직접 호출, 메모리 고정 규칙 | Accepted | [FFI 설계](../design/runtime/ffi.md) |
+| [RFC-0005](0005-avocet-hal-runtime.md) | 이기종 런타임과 Fat Binary | Accepted | [이기종 실행 구조](../architecture/heterogeneous-computing.md) |
+| [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | 없음 |
 
-| 번호 | 문서 | 상태 | 핵심 주제 |
-| :--- | :--- | :--- | :--- |
-| **RFC-0001** | [MVS + Perceus 메모리 관리 아키텍처](0001-memory-mvs-perceus.md) | Frozen (Phase 1 / `v0.1.0-alpha.2`) | 2급 참조, 배타적 가변 접근, Perceus RC/FBIP, 64비트 객체 헤더 |
-| **RFC-0002** | [AI-JSON 에러 포맷 및 내장 MCP 서버 인터페이스](0002-ai-json-and-mcp.md) | Frozen (Phase 1 / `v0.1.0-alpha.2`) | `--error-format=ai-json`, `avocet mcp` 도구/리소스, 1~2회 자가 치유 루프 |
-| **RFC-0003** | [MIR → MLIR → CPU/WASM/GPU 백엔드 아키텍처](0003-backend-mlir-llvm.md) | Frozen (Phase 1 / `v0.1.0-alpha.2`) | 듀얼 백엔드(Cranelift/MLIR+LLVM), `avocet` 다이얼렉트, 5단계 점진적 하강 |
-| **RFC-0004** | [제로 코스트 C/Python FFI 및 메모리 Pinning 규칙](0004-zero-cost-ffi.md) | Frozen (Phase 1 / `v0.1.0-alpha.2`) | 메모리 핀 4대 규칙, C 헤더 직접 임포트, Python C-API/PEP 3118/DLPack |
-| **RFC-0005** | [Avocet HAL 이기종 런타임 및 Fat Binary 아키텍처](0005-avocet-hal-runtime.md) | Frozen (Phase 1 / `v0.1.0-alpha.2`) | Fat Binary 섹션, 무의존 로딩, 비용 기반 디스패치, HAL VTable, `HalBuffer` |
+## 작성
+
+언어 의미론, 메모리 관리, ABI, 새 백엔드처럼 영향이 큰 변경에 쓴다. [템플릿](../templates/rfc.md)을 복사하고 다음 번호를 붙인다.
+
+| 상태 | 뜻 |
+| --- | --- |
+| Draft | 작성 중 |
+| Proposed | 검토 요청 |
+| Accepted | 승인. 결정 이유를 [ADR](../adr/README.md)에, 설계를 [설계 문서](../design/README.md)에 반영한다. |
+| Rejected | 받아들이지 않음 |
+| Withdrawn | 작성자가 철회 |
+| Superseded | 다른 RFC가 대체 |

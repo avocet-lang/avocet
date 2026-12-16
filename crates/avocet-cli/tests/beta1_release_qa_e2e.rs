@@ -377,7 +377,7 @@ fn beta1_release_artifacts_and_spec_files_present_and_synced() {
         "docs/spec/avocet-spec.md",
         "docs/spec/avocet-spec.ko.md",
         "docs/spec/ai-json-v1.0.schema.json",
-        "docs/reports/phase2-v0.1.0-beta.1.md",
+        "docs/reports/release-validation/v0.1.0-beta.1-release-validation.md",
         "CHANGELOG.md",
         "stdlib/std/arena.avo",
     ];
@@ -391,7 +391,10 @@ fn beta1_release_artifacts_and_spec_files_present_and_synced() {
     let spec_en = fs::read_to_string(root.join("docs/spec/avocet-spec.md")).unwrap();
     let spec_ko = fs::read_to_string(root.join("docs/spec/avocet-spec.ko.md")).unwrap();
     let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
-    let report = fs::read_to_string(root.join("docs/reports/phase2-v0.1.0-beta.1.md")).unwrap();
+    let report = fs::read_to_string(
+        root.join("docs/reports/release-validation/v0.1.0-beta.1-release-validation.md"),
+    )
+    .unwrap();
 
     assert!(spec_en.contains("spec_version: 0."));
     assert!(spec_en.contains("phase2_release: v0.1.0-beta.1"));

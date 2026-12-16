@@ -25,14 +25,14 @@ TARGETS = (
 )
 DOCS = (
     "CHANGELOG.md",
-    "docs/installation-guide.md",
+    "docs/guides/installation.md",
     "docs/spec/avocet-spec.md",
     "docs/spec/avocet-spec.ko.md",
     "docs/spec/ai-json-v1.0.schema.json",
-    "docs/reports/phase2-v0.1.0-beta.1.md",
-    "docs/reports/phase3a-v0.1.0-beta.2.md",
-    "docs/reports/phase3b-v0.1.0-beta.3.md",
-    "docs/reports/phase4a-v0.1.0-beta.4.md",
+    "docs/reports/release-validation/v0.1.0-beta.1-release-validation.md",
+    "docs/reports/release-validation/v0.1.0-beta.2-release-validation.md",
+    "docs/reports/release-validation/v0.1.0-beta.3-release-validation.md",
+    "docs/reports/release-validation/v0.1.0-beta.4-release-validation.md",
 )
 
 

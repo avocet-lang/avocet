@@ -1,0 +1,27 @@
+# 상세 설계
+
+Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 조건과 계약을 지켜야 하고, 둘이 다르면 [문서 정책](../documentation-policy.md#운영-원칙)에 따라 해결한다.
+
+| 영역 | 문서 | 정하는 내용 |
+| --- | --- | --- |
+| 프런트엔드 | [generics-and-type-inference.md](frontend/generics-and-type-inference.md) | 단형화, 모듈 간 인스턴스, 기대 타입 추론, 선언 기본값 |
+| MIR | [optimization-pipeline.md](mir/optimization-pipeline.md) | 검사와 변환 패스의 순서와 이유 |
+| 메모리 | [object-layout.md](memory/object-layout.md) | 힙 객체 헤더와 종류별 본문 |
+| 메모리 | [perceus.md](memory/perceus.md) | 참조 카운트 삽입, 빌림, 상쇄, 원자적 승격 |
+| 메모리 | [fbip.md](memory/fbip.md) | 죽는 객체의 메모리 재사용 |
+| 메모리 | [copy-on-write.md](memory/copy-on-write.md) | 공유 객체를 고치기 전의 복사 |
+| 메모리 | [stack-promotion.md](memory/stack-promotion.md) | 탈출 분석과 스택 배치 |
+| 메모리 | [value-layout.md](memory/value-layout.md) | 크기, 정렬, 필드 오프셋, 원소 간격 |
+| 메모리 | [pool-and-handle.md](memory/pool-and-handle.md) | `Pool<T>`와 `Id<T>` |
+| 메모리 | [deferred-drop.md](memory/deferred-drop.md) | 깊은 구조의 반복 해제 |
+| 코드 생성 | [value-representation.md](codegen/value-representation.md) | SSA 값이 차지하는 워드와 포인터 여부 |
+| 코드 생성 | [abi-lowering.md](codegen/abi-lowering.md) | 내부 호출, 모듈 간 호출, C 호출 규약 |
+| 코드 생성 | [cranelift.md](codegen/cranelift.md) | JIT, AOT, 함수 단위 캐시 |
+| 코드 생성 | [llvm.md](codegen/llvm.md) | 함수 단위 혼합 Release 빌드 |
+| 코드 생성 | [wasm.md](codegen/wasm.md) | WebAssembly와 컴포넌트 |
+| 코드 생성 | [function-values.md](codegen/function-values.md) | 클로저와 간접 호출 |
+| 런타임 | [ffi.md](runtime/ffi.md) | 고정(pin), 리스트와 구조체 전달, 콜백 |
+| 표준 라이브러리 | [api-compatibility.md](stdlib/api-compatibility.md) | 공개 API를 확장하는 규칙 |
+| 도구 | [package-manager.md](tooling/package-manager.md) | 의존성 해석, 공개 모듈, `[native]` 전파 |
+
+아직 독립 설계 문서가 없는 영역은 [기술 부채](../roadmap/technical-debt.md#설계-문서가-없는-영역)에 적었다.

@@ -1,7 +1,7 @@
 //! Week 42 — wrapper-free C FFI (`use c "header.h"`) executed natively by the Cranelift JIT
 //! and AOT backends.
 //!
-//! Exit criterion (docs/milestone.md): the `use c "sqlite3.h"` example (version query + query
+//! Exit criterion (docs/archive/legacy-milestones): the `use c "sqlite3.h"` example (version query + query
 //! execution) builds and runs without wrappers. The SQLite tests run against the system
 //! library when a `sqlite3.h` is available — the Windows SDK ships it as
 //! `um/winsqlite/winsqlite3.h` (+ `winsqlite3.lib` / `winsqlite3.dll`); elsewhere set

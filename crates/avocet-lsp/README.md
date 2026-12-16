@@ -10,5 +10,5 @@ VS Code, Cursor 등 IDE 연동을 위한 Language Server Protocol (LSP) 구현 �
 
 ## 관련 문서
 
-- [개발 계획서](../../docs/development-plan.md)
-- [첫 4주 스프린트 실행 계획](../../docs/sprint-plan-4weeks.md)
+- [AI 도구 구조](../../docs/architecture/ai-native-toolchain.md)
+- [RFC-0002: AI-JSON과 MCP](../../docs/rfcs/0002-ai-json-and-mcp.md)

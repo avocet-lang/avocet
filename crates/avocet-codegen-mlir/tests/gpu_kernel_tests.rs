@@ -1,7 +1,7 @@
 //! Week 44 — GPU kernel outlining (`gpu.module`) and the dual device backends:
 //! `gpu → nvvm → PTX` and `gpu → spirv` (+ Metal Shading Language).
 //!
-//! Exit criterion (docs/milestone.md): the single `scale_add` source produces PTX and SPIR-V
+//! Exit criterion (docs/archive/legacy-milestones): the single `scale_add` source produces PTX and SPIR-V
 //! binaries, and the `E5010` snapshot passes (`crates/avocet-mir/tests/kernel_safety_tests.rs`).
 //!
 //! SPIR-V is validated by naga (the wgpu project's validator). When an NVIDIA driver is present

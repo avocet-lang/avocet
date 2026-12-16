@@ -1,0 +1,64 @@
+---
+title: Perceus 참조 카운팅
+id: DESIGN-MEM-002
+type: design
+status: active
+implementation: verified
+since: v0.1.0
+last-reviewed: 2026-12-16
+related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, RFC-0001]
+---
+
+# Perceus 참조 카운팅
+
+## Overview
+
+MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는 마지막 사용 직후에 해제하고, 필요한 곳에서만 카운트를 바꾸는 것이다.
+
+## Invariants
+
+- 소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다. 실행되지 않는 분기의 값은 분기 입구에서 해제한다.
+- 살아 있는 값에 `drop`을 넣지 않는다. 이후 경로에 읽기가 하나라도 있으면 살아 있다.
+- 빌린 값은 호출 대상이 해제하지 않는다.
+- 호출하는 쪽과 호출 대상은 매개변수의 소유 방식을 같게 본다. 알 수 없는 호출 대상의 매개변수는 빌림이다.
+
+## Data Structures
+
+참조 카운팅 대상은 `needs_rc`가 정한다.
+
+| 대상 | 대상이 아님 |
+| --- | --- |
+| 문자열, 리스트, 맵, 레코드, 비어 있지 않은 튜플, 함수 값, 상자에 담은 옵션과 `Result`, payload가 있는 enum, 풀 | 숫자, `bool`, `()`, `Id<T>`와 `Id<T>?`, `Duration`, `Instant`, `ffi.Ptr`·`View`·`CStr`·`PinGuard`, 태스크 범위와 핸들 |
+
+`ffi.PinGuard`는 런타임이 `release()`까지 소유권을 따로 유지한다.
+
+## Algorithms
+
+1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다.
+2. **생존 분석.** CFG를 역방향으로 고정점까지 분석해 각 지점에서 살아 있는 값을 구한다.
+3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 마지막 사용 직후에 `drop`한다.
+4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
+
+### 스레드 경계
+
+`spawn`과 `task.timeout`이 캡처하는 값 앞에 승격 명령을 넣는다. 런타임은 작업 목록으로 도달 가능한 객체를 순회하며 `kind`를 원자적으로 바꾼다. 재귀하지 않으므로 긴 리스트에서도 스택이 넘치지 않는다.
+
+## Testing and Verification
+
+| 대상 | 테스트 |
+| --- | --- |
+| 실행 프로그램의 회수와 최대 메모리 | [`remediation_r2_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r2_e2e.rs), CI의 ASAN·LSAN과 10 MiB 상한 |
+| 엄격 할당 감사 | [`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)가 `tests/ui/pass` 전체에 적용 |
+| 원자적 승격 | CI의 TSAN 작업 |
+
+## Implementation Status
+
+[`perceus.rs`](../../../crates/avocet-mir/src/perceus.rs), [`promote.rs`](../../../crates/avocet-mir/src/promote.rs)와 런타임에 구현되어 있다.
+
+## Known Limitations
+
+CFG 경로 밖의 트리 방출기 본문은 이 분석을 받지 않는다. [기술 부채](../../roadmap/technical-debt.md)
+
+## Related Documents
+
+[FBIP](fbip.md) · [Copy-on-Write](copy-on-write.md) · [객체 배치](object-layout.md) · [지연 해제](deferred-drop.md)

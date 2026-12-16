@@ -1,6 +1,7 @@
 # RFC-0004: 제로 코스트 C / Python FFI 아키텍처 및 메모리 Pinning 규칙
 
-- **상태**: Frozen (Phase 1 — `v0.1.0-alpha.2`)
+- **상태**: Accepted (`v0.1.0-alpha.2`에서 동결)
+- **현행 문서**: [FFI 설계](../design/runtime/ffi.md). 이 RFC는 승인 당시의 제안이며 이후의 구현과 다를 수 있다.
 - **관련 크레이트**: `avocet-ffi`, `avocet-mcp`, `runtime/avocet-rt`
 
 ## 개요
