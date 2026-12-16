@@ -4,43 +4,59 @@ use c "ffi_data.h" as fd
 
 fn read_back() -> i64 {
     let xs: [i32] = [1, -2, 300000]
-    return ffi { fd.fd_sum_i32(xs, u64(xs.len)) }
+    return ffi {
+        fd.fd_sum_i32(xs, u64(xs.len))
+    }
 }
 
 fn literal() -> i64 {
-    return ffi { fd.fd_sum_i32([5, 6, 7], 3) }
+    return ffi {
+        fd.fd_sum_i32([5, 6, 7], 3)
+    }
 }
 
 fn floats() -> f64 {
     let xs = [0.5, 0.25, 0.125]
-    return ffi { fd.fd_sum_f64(xs, u64(xs.len)) }
+    return ffi {
+        fd.fd_sum_f64(xs, u64(xs.len))
+    }
 }
 
 fn bools() -> i64 {
     let flags = [true, false, true, true]
-    return ffi { fd.fd_count_true(flags, u64(flags.len)) }
+    return ffi {
+        fd.fd_count_true(flags, u64(flags.len))
+    }
 }
 
 fn write_back() -> str {
     let mut bytes: [u8] = [0, 0, 0]
-    ffi { fd.fd_fill_u8(bytes, 2, 255) }
+    ffi {
+        fd.fd_fill_u8(bytes, 2, 255)
+    }
     let mut dst: [f32] = [0.0, 0.0]
     let src: [f32] = [1.5, -2.0]
-    ffi { fd.fd_copy_f32(dst, src, 2) }
+    ffi {
+        fd.fd_copy_f32(dst, src, 2)
+    }
     return "{bytes[0]} {bytes[1]} {bytes[2]} {dst[0]} {dst[1]}"
 }
 
 // An empty list passes a non-null pointer that C must not dereference.
 fn empty_is_not_null() -> i64 {
     let empty: [i64] = []
-    return ffi { fd.fd_is_null(empty, 0) }
+    return ffi {
+        fd.fd_is_null(empty, 0)
+    }
 }
 
 // The list is made unique before C writes into it: `before` keeps the old values.
 fn copy_on_write() -> i64 {
     let mut xs: [i16] = [1, -2, 3]
     let before = xs
-    ffi { fd.fd_scale_i16(xs, u64(xs.len), 10) }
+    ffi {
+        fd.fd_scale_i16(xs, u64(xs.len), 10) // [10, -20, 30]
+    }
     return i64(xs[1]) * 1000 + i64(before[1])
 }
 
@@ -50,20 +66,24 @@ fn pinned_update_copies() -> i64 {
     let mut xs: [i32] = [1, 2, 3]
     let guard = ffi.pin(xs)
     defer guard.release()
-    ffi { fd.fd_keep(xs, u64(xs.len)) }
-    xs[0] = 100
-    return ffi { fd.fd_kept_sum() } * 1000 + i64(xs[0])
+    ffi {
+        fd.fd_keep(xs, u64(xs.len))
+    }
+    xs[0] = 100 // new xs = [100, 2, 3]
+    return ffi {
+        fd.fd_kept_sum() // old xs
+    } * 1000 + i64(xs[0])
 }
 
 fn main() {
-    println(read_back())
-    println(literal())
-    println(floats())
-    println(bools())
-    println(write_back())
-    println(empty_is_not_null())
-    println(copy_on_write())
-    println(pinned_update_copies())
+    println("read_back() = {read_back()}")
+    println("literal() = {literal()}")
+    println("floats() = {floats()}")
+    println("bools() = {bools()}")
+    println("write_back() = {write_back()}")
+    println("empty_is_not_null() = {empty_is_not_null()}")
+    println("copy_on_write() = {copy_on_write()}")
+    println("pinned_update_copies() = {pinned_update_copies()}")
 }
 
 test "lists cross to C without copying" {
