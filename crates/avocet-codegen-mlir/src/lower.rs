@@ -941,6 +941,7 @@ impl<'a> FnLowerer<'a> {
                 match &ty {
                     _ if matches!(arg.operand, MirOperand::ConstNone) => "none",
                     Some(Ty::List(_)) => "list",
+                    Some(Ty::Str) => "cstr",
                     // A raw C pointer, null for `none` (Week 96).
                     Some(Ty::Named { name, .. }) if name == avocet_ffi::FFI_PTR => "ptr",
                     Some(Ty::Optional(inner)) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {

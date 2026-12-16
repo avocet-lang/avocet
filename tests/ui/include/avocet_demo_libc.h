@@ -9,6 +9,7 @@ void *malloc(size_t size);
 void free(void *ptr);
 const char *getenv(const char *name);
 size_t strlen(const char *s);
+int strncmp(const char *left, const char *right, size_t count);
 
 /* Reads `len` bytes from `src`, writes at most `len` bytes into `dst`, returns bytes written. */
 int64_t compress_into(unsigned char *dst, const unsigned char *src, size_t len);

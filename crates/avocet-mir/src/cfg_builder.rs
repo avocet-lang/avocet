@@ -1376,8 +1376,31 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                 };
+                let foreign = avocet_ffi::is_foreign_callee(&callee_name);
                 for arg in args {
-                    let op = self.lower_expr(&arg.expr);
+                    let op = match &arg.expr.kind {
+                        MirExprKind::Call {
+                            callee:
+                                MirCallee::Method {
+                                    receiver, method, ..
+                                },
+                            args,
+                        } if foreign
+                            && method == "as_c_str"
+                            && receiver.ty == Ty::Str
+                            && args.is_empty() =>
+                        {
+                            // Carry the string that was evaluated, even if a later argument
+                            // reassigns its source. The foreign emitter derives the pointer.
+                            let owner = self.lower_expr(receiver);
+                            if matches!(owner, MirOperand::ConstStr(_)) {
+                                owner
+                            } else {
+                                self.assign_temp(Ty::Str, MirRvalue::Use(owner), arg.expr.span)
+                            }
+                        }
+                        _ => self.lower_expr(&arg.expr),
+                    };
                     lowered_args.push(MirCfgArg {
                         operand: op,
                         pass_by_mut: arg.pass_by_mut,
@@ -1386,7 +1409,7 @@ impl<'a> CfgFnBuilder<'a> {
 
                 // RFC-0004 rule 1: pin every heap buffer handed to a foreign call for exactly
                 // the duration of the call.
-                let pins = if avocet_ffi::is_foreign_callee(&callee_name) {
+                let pins = if foreign {
                     self.foreign_call_pin_targets(&lowered_args)
                 } else {
                     Vec::new()

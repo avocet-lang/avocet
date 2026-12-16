@@ -3419,6 +3419,17 @@ impl LlvmIrEmitter {
                     args[k] = format!("ptr {buffer}");
                     pinned.push(v);
                 }
+                ("cstr", _) => {
+                    self.decls
+                        .insert("declare void @avocet_pin_enter(ptr)".into());
+                    let data = self.fresh("c_str_data");
+                    let _ = writeln!(
+                        out,
+                        "  call void @avocet_pin_enter(ptr {v})\n  {data} = getelementptr i8, ptr {v}, i64 8"
+                    );
+                    args[k] = format!("ptr {data}");
+                    pinned.push(v);
+                }
                 ("ptr", _) => args[k] = format!("ptr {v}"),
                 ("struct", _) => {
                     let Some((call, boxes)) = &c_structs else {

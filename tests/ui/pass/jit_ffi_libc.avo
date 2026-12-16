@@ -41,6 +41,19 @@ test "strlen sees static and heap C strings" {
     assert c_len("") == 0
 }
 
+fn compare_before_reassignment() -> i32 {
+    let prefix = "ol"
+    let mut original = "{prefix}d"
+    return ffi { c.strncmp(original.as_c_str(), "old".as_c_str(), {
+        original = "new"
+        u64(3)
+    }) }
+}
+
+test "a later C argument may reassign the source of an earlier string" {
+    assert compare_before_reassignment() == 0
+}
+
 test "C int arguments narrow and results sign-extend" {
     assert c_abs(-42) == 42
     assert c_abs(7) == 7

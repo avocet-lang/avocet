@@ -48,14 +48,22 @@ fn jit_calls_c_runtime_functions_constants_and_struct_fields() {
     let called: Vec<&str> = foreign.functions.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
         called,
-        ["abs", "free", "getenv", "localeconv", "malloc", "strlen"]
+        [
+            "abs",
+            "free",
+            "getenv",
+            "localeconv",
+            "malloc",
+            "strlen",
+            "strncmp"
+        ]
     );
     assert_eq!(foreign.link, None);
     assert!(FfiLinkOptions::default().libraries_for(&mir).is_empty());
 
     let report = run_tests_with_ffi(&source, &mir, None, &FfiLinkOptions::default()).unwrap();
     assert!(report.all_passed(), "{}", report.format_human());
-    assert_eq!(report.passed_count(), 6);
+    assert_eq!(report.passed_count(), 7);
 }
 
 /// Copies the system SQLite header as `sqlite3.h` into a temp include dir, returning the dir

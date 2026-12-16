@@ -286,9 +286,8 @@ pub(crate) fn declare_foreign_fns<M: Module>(
 /// FFI calls the native ownership path emits (see [`emit_native_c_call`]): `Some(supported)`
 /// for `ffi.callback`, `ffi.poll_callbacks`, `Callback.release()` and C functions, `None`
 /// for other callees. `args` gives each argument's type, `None` for a `none` constant. A C call
-/// is native when every argument is a C scalar, a pointer word, a function value or callback for
-/// a callback parameter, and no struct crosses by value; lists and `str.as_c_str()` arguments
-/// stay on the tree translator, which pins them.
+/// supports C scalars, pointer words, function values, callbacks and by-value C records.
+/// The CFG represents a direct `str.as_c_str()` argument by its string owner.
 pub(super) fn native_ffi_call(
     foreigns: &ForeignFnTable,
     callee: &str,
@@ -352,10 +351,10 @@ pub(super) fn native_ffi_call(
         match ty {
             None => foreign.sig.params[k].ty.is_pointer(),
             Some(ty) if foreign.sig.params[k].ty.is_pointer() => {
-                pointer_word(ty) || matches!(ty, Ty::List(_))
+                pointer_word(ty) || matches!(ty, Ty::List(_) | Ty::Str)
             }
             Some(Ty::F32 | Ty::F64) => target.is_float(),
-            Some(ty) => (ty.is_int() || *ty == Ty::Bool) && target.is_int() && *ty != Ty::U64,
+            Some(ty) => (ty.is_int() || *ty == Ty::Bool) && target.is_int(),
         }
     }))
 }
@@ -506,8 +505,8 @@ fn c_struct_result(
 /// Emits a C call of the native ownership path: `args` are the evaluated arguments, of the
 /// types [`native_ffi_call`] accepted. A function value passes the synchronous trampoline and
 /// itself, an `ffi.Callback` the retained trampoline and its handle, `none` null pointers. A
-/// list passes its element buffer, pinned with `pin` (enter, exit) for the call (RFC-0004
-/// rule 1); a `mut` list was made unique before.
+/// list or string passes its data buffer, pinned with `pin` (enter, exit) for the call
+/// (RFC-0004 rule 1); a `mut` list was made unique before.
 pub(super) fn emit_native_c_call(
     b: &mut FunctionBuilder<'_>,
     (meta, ptr_ty, alloc): (&ProgramMeta<'_>, Type, FuncRef),
@@ -569,6 +568,12 @@ pub(super) fn emit_native_c_call(
             by_param[k].push(data);
             continue;
         }
+        if *ty == Ty::Str {
+            b.ins().call(pin_enter, &[v]);
+            pinned.push(v);
+            by_param[k].push(b.ins().iadd_imm(v, 8));
+            continue;
+        }
         let from = b.func.dfg.value_type(v);
         let v = match (from, target) {
             (types::F64, types::F32) => b.ins().fdemote(types::F32, v),
@@ -583,8 +588,8 @@ pub(super) fn emit_native_c_call(
         .collect();
     let call = b.ins().call(*func_ref, &vals);
     let results = b.inst_results(call).to_vec();
-    for list in pinned.into_iter().rev() {
-        b.ins().call(pin_exit, &[list]);
+    for owner in pinned.into_iter().rev() {
+        b.ins().call(pin_exit, &[owner]);
     }
     // The result record is a new value the caller owns.
     if let Some(record) =
