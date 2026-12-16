@@ -1,0 +1,48 @@
+# 0.1.2 주간 작업 계획
+
+## Objective
+
+CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `requires` 위반을 지원 백엔드에서 일관되게 진단하고 실행을 중단한다. `u64` 본문을 소유권 분석 경로로 옮기고 트리 방출기를 제거해 실행 픽스처 전체가 엄격 할당 감사를 통과하도록 한다. 작업 범위와 항목별 완료 조건은 [개선 계획의 1단계](improvement-plan-after-v0.1.1.md#1단계-정확성-제안-012)를 따른다.
+
+## Related Documents
+
+- [기술 부채](technical-debt.md)와 [0.1.1 릴리스 게이트](../reports/release-validation/v0.1.1-release-gate.md)
+- [영문 명세](../spec/avocet-spec.md), [한국어 명세](../spec/avocet-spec.ko.md), [진단 코드](../reference/diagnostics.md)
+- [MIR 검사와 최적화](../design/mir/optimization-pipeline.md), [Cranelift](../design/codegen/cranelift.md), [LLVM Release](../design/codegen/llvm.md), [WASM](../design/codegen/wasm.md)
+- [공통 릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
+
+## Tasks
+
+### 0.1.2-w1 — CLI 진단과 성능 기준선
+
+- [ ] **COR-2, COR-3, COR-4.** 0.1.1에서 결함을 재현한 뒤 `use std.regex`가 `check`에서 오류를 내고, 미지원 맵 값은 `check`·`run`·`build`에서 같은 `E4017`을 내도록 고친다. `pop`에 대한 `map` 자동 패치를 제거한다. 세 결함의 회귀 테스트를 추가하고 유효한 표준 모듈과 지원되는 맵 값이 통과하는지 확인한다. [모듈 e2e](../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs) · [검사·빌드 일치 e2e](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs)
+- [ ] **COR-6 준비.** `v0.1.1`의 `numeric_loop`와 `parser_scan`을 동일한 호스트·입력·빌드 설정으로 재현한다. 64비트 검사 후보의 비용을 본 구현 전에 비교하고, 출력 체크섬, 실행 시간, 실제 사용한 백엔드와 재현 명령을 기록한다. 기존 순환 동작에 의존하는 사례와 연산별 경계 조건을 RFC 검토에 포함한다. [CPU 벤치마크](../../tests/benchmarks/README.md) · [성능 측정 규칙](../quality/performance-targets.md#측정-규칙) · [문서 변경 절차](../documentation-policy.md#변경-절차)
+
+### 0.1.2-w2 — `u64` 소유권 경로와 트리 방출기 제거
+
+- [ ] **COR-5.** `u64` 바인딩 또는 반환값과 힙 값이 한 본문에 있는 사례를 소유권 분석 경로로 옮긴다. 실행 경로의 전환을 확인한 뒤 트리 방출기를 제거한다. 정상 반환과 조기 종료에서 결과와 값 회수가 유지되는지 확인한다.
+- [ ] 실행 픽스처에 `AVOCET_STRICT_ALLOC_AUDIT=1`을 적용해 `E4017`과 `W4019`가 없는지 확인한다. [엄격 할당 감사 e2e](../../crates/avocet-cli/tests/remediation_r1_e2e.rs)를 기준으로 회귀를 확인하고, 변경된 동작을 명세와 설계에 반영한다. [메모리 안전성 기준](../quality/memory-safety.md)
+
+### 0.1.2-w3 — WASM 계약과 좁은 정수 검사
+
+- [ ] **COR-1.** 정상 입력, `requires` 위반, 좁은 정수의 오버플로를 재현한 뒤 WASM 실행 검사를 구현한다. `cargo test --locked -p avocet-cli --test wasm_cli_e2e`를 `AVOCET_REQUIRE_WASMTIME=1`로 실행해 정상 결과와 위반 시 중단·진단을 네이티브와 비교한다. [WASM e2e](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md)
+- [ ] **COR-6 준비 완료.** `0.1.2-w1`의 측정과 호환성 검토를 바탕으로 결정 근거를 ADR에 남기고, 확정한 산술 규칙을 영문·한국어 명세와 관련 설계에 반영한다. 변경 대상 연산과 타입의 정상 경계값 및 오버플로 사례를 테스트에 준비한다.
+
+### 0.1.2-w4 — 모든 정수 타입의 오버플로 일치
+
+- [ ] **COR-6.** 기본 산술에서 오버플로가 발생하면 모든 정수 타입에서 `E3021`로 중단하도록 구현한다. 타입별 최솟값·최댓값과 범위를 벗어나는 결과를 JIT·Debug·LLVM Release·WASM에서 비교한다. Release 검증에서는 LLVM이 실제로 테스트 함수를 컴파일했는지 확인한다. [정수 경계값 e2e](../../crates/avocet-cli/tests/remediation_r3_e2e.rs) · [LLVM 런타임 진단 e2e](../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+- [ ] `0.1.2-w1`과 같은 조건으로 성능을 다시 측정하고 차이와 원인을 기록한다. 진단 코드 표와 백엔드 일치 기준을 새 규칙에 맞추고, COR-1의 WASM 회귀 테스트를 다시 실행한다.
+
+### 0.1.2-w5 — 릴리스 후보 검증과 배포
+
+- [ ] COR-1~COR-6의 테스트 근거를 모아 0.1.1의 통과 픽스처, 공개 예제, 데모를 비교한다. 의도한 진단·실행 결과의 변경은 `CHANGELOG.md`에 기록한다. 제품 버전, 명세, VS Code 확장과 설치 문서를 릴리스 절차에 따라 점검한다.
+- [ ] 태그할 커밋에서 CI와 문서 검사, `python tools/package-release.py <타깃> --smoke`를 실행하고 `docs/reports/release-validation/v0.1.2-release-gate.md`에 판정과 근거를 남긴다. 공통 기준을 통과한 커밋으로 배포한 뒤 플랫폼별 아카이브와 체크섬, VS Code 확장을 확인한다. [릴리스 워크플로](../../.github/workflows/release.yml)
+
+## Acceptance Criteria
+
+- [개선 계획](improvement-plan-after-v0.1.1.md#1단계-정확성-제안-012)의 COR-1~COR-6 완료 조건마다 통과한 테스트 또는 측정 결과를 릴리스 게이트 보고서에 연결한다.
+- `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 모두 통과한다. 필수 검증이 남으면 다음 주에 이어서 검증한 뒤 배포한다.
+
+## Status
+
+제안. 버전별로 착수 주를 `w1`부터 세며, 0.1.2는 `0.1.2-w1`부터 `0.1.2-w5`까지 5주로 계획한다. 착수일과 범위는 [마일스톤](milestone.md)에서 확정한다.
