@@ -20,8 +20,9 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ### 0.1.2-w2 — `u64` 소유권 경로와 트리 방출기 제거
 
-- [ ] **COR-5.** `u64` 바인딩 또는 반환값과 힙 값이 한 본문에 있는 사례를 소유권 분석 경로로 옮긴다. 실행 경로의 전환을 확인한 뒤 트리 방출기를 제거한다. 정상 반환과 조기 종료에서 결과와 값 회수가 유지되는지 확인한다.
-- [ ] 실행 픽스처에 `AVOCET_STRICT_ALLOC_AUDIT=1`을 적용해 `E4017`과 `W4019`가 없는지 확인한다. [엄격 할당 감사 e2e](../../crates/avocet-cli/tests/remediation_r1_e2e.rs)를 기준으로 회귀를 확인하고, 변경된 동작을 명세와 설계에 반영한다. [메모리 안전성 기준](../quality/memory-safety.md)
+- [x] **COR-5 소유권 경로 전환.** `u64` 바인딩과 반환값을 힙 값과 함께 CFG에서 처리한다. 정상 반환과 조기 반환의 결과를 JIT·Debug·Release에서 비교하고 JIT의 할당 감사를 통과했다. [회귀 테스트](../../crates/avocet-cli/tests/remediation_r1_e2e.rs)
+- [x] **기존 실행 게이트 검증.** 기존 회귀 게이트가 검사하는 픽스처 190개에 `AVOCET_STRICT_ALLOC_AUDIT=1`을 적용해 `E4017`과 `W4019`가 없는지 확인했다. [메모리 안전성 기준](../quality/memory-safety.md)
+- [ ] **COR-5 트리 방출기 제거.** 전체 203개 픽스처의 정적 검사에서는 `ffi_sqlite_pinning.avo`와 `jit_ffi_libc.avo`에서 `W4019`가 남았다. C FFI의 소유자 수명, HIR 계약 래퍼, `std.par`의 SIMD·GPU 하강을 CFG에서 처리하고 트리 방출기를 제거한다. [남은 기술 부채](technical-debt.md#구현)
 
 ### 0.1.2-w3 — WASM 계약과 좁은 정수 검사
 

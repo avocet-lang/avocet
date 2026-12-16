@@ -81,6 +81,7 @@ impl fmt::Display for MirPlace {
 pub enum MirOperand {
     Place(MirPlace),
     ConstInt(String),
+    ConstU64(String),
     ConstFloat(String),
     ConstFloat32(String),
     ConstStr(String),
@@ -96,7 +97,10 @@ impl fmt::Display for MirOperand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MirOperand::Place(p) => write!(f, "{p}"),
-            MirOperand::ConstInt(v) | MirOperand::ConstFloat(v) | MirOperand::ConstFloat32(v) => {
+            MirOperand::ConstInt(v)
+            | MirOperand::ConstU64(v)
+            | MirOperand::ConstFloat(v)
+            | MirOperand::ConstFloat32(v) => {
                 write!(f, "{v}")
             }
             MirOperand::ConstStr(s) => write!(f, "{s:?}"),

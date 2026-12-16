@@ -790,6 +790,7 @@ impl<'a> FnLowerer<'a> {
         let arg_ty = |this: &Self, arg: &avocet_mir::MirCfgArg| match &arg.operand {
             MirOperand::Place(place) => this.place_avo_ty(place),
             MirOperand::ConstInt(_) => Some(Ty::I64),
+            MirOperand::ConstU64(_) => Some(Ty::U64),
             MirOperand::ConstFloat(_) => Some(Ty::F64),
             MirOperand::ConstFloat32(_) => Some(Ty::F32),
             MirOperand::ConstBool(_) => Some(Ty::Bool),
@@ -1989,6 +1990,7 @@ impl<'a> FnLowerer<'a> {
     fn operand_signed(&self, op: &MirOperand) -> Option<bool> {
         match op {
             MirOperand::ConstInt(_) => Some(true),
+            MirOperand::ConstU64(_) => Some(false),
             MirOperand::Place(place) => self.place_avo_ty(place).and_then(|ty| int_signed(&ty)),
             _ => None,
         }
@@ -2006,7 +2008,7 @@ impl<'a> FnLowerer<'a> {
     ) -> (MlirValue, MlirType) {
         match op {
             MirOperand::Place(place) => self.lower_place_read(place, ops),
-            MirOperand::ConstInt(raw) => {
+            MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw) => {
                 let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
                 let v = literal_word(&cleaned);
                 let res = self.fresh_val();
@@ -2693,6 +2695,7 @@ impl<'a> FnLowerer<'a> {
                             .place_avo_ty(place)
                             .map_or_else(|| "?".to_string(), |ty| ty.to_string()),
                         MirOperand::ConstInt(_)
+                        | MirOperand::ConstU64(_)
                         | MirOperand::ConstFloat(_)
                         | MirOperand::ConstFloat32(_)
                         | MirOperand::ConstBool(_)

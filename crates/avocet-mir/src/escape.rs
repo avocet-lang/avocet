@@ -944,6 +944,7 @@ fn operand_is_stack_safe(
 ) -> bool {
     match op {
         MirOperand::ConstInt(_)
+        | MirOperand::ConstU64(_)
         | MirOperand::ConstFloat(_)
         | MirOperand::ConstFloat32(_)
         | MirOperand::ConstBool(_)

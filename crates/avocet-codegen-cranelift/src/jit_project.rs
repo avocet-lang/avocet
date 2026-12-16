@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_diag::{Diagnostic, ErrorCode, Patch, SourceFile, SpanRole};
+use avocet_diag::{Diagnostic, ErrorCode, SourceFile, SpanRole};
 use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
@@ -201,34 +201,25 @@ pub fn native_codegen_diagnostics(
                 if !heap || !reported.insert(span) {
                     continue;
                 }
-                let u64_binding = cfg.return_type == Ty::U64
-                    || cfg.params.iter().any(|p| p.ty == Ty::U64)
-                    || cfg.locals.iter().any(|l| l.ty == Ty::U64);
-                let (code, message) = if u64_binding {
-                    (ErrorCode::E4017, "Strict allocation auditing cannot track heap values in a body with u64 bindings.".to_string())
-                } else {
-                    (
-                        ErrorCode::W4019,
-                        format!(
-                            "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
-                            cfg.name
-                        ),
-                    )
-                };
-                let diagnostic = Diagnostic::builder(code, message);
-                let diagnostic = if u64_binding {
-                    diagnostic.with_patch(Patch::review_unsupported_operation(
-                    "Review the unsigned calculation boundary",
-                    "Consider isolating u64 arithmetic in a function that handles only scalars so heap values can stay in code covered by the strict allocation audit. Keep the unsigned range and overflow behavior.",
-                ))
+                let diagnostic = Diagnostic::builder(
+                    ErrorCode::W4019,
+                    format!(
+                        "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
+                        cfg.name
+                    ),
+                )
+                .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true));
+                let diagnostic = if let Some(rejection) = super::jit_ownership::rejection(cfg) {
+                    diagnostic.with_span(source.diagnostic_span(
+                        rejection.span.unwrap_or(span),
+                        SpanRole::Secondary,
+                        Some(rejection.what.clone()),
+                        true,
+                    ))
                 } else {
                     diagnostic
                 };
-                diagnostics.push(
-                    diagnostic
-                        .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true))
-                        .build(),
-                );
+                diagnostics.push(diagnostic.build());
             }
             imported_native.extend(meta.native_exports(name, mir));
             for (f, id) in mir.functions.iter().zip(meta.fn_ids) {

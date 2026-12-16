@@ -19,7 +19,7 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
             Some(ValueKind::Closure)
         }
-        Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
+        Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
         Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
         Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
         _ => None,
@@ -38,7 +38,7 @@ pub(super) fn callable_word(ty: &Ty) -> bool {
         Ty::Tuple(elems) => elems.iter().all(callable_word),
         Ty::Result { ok, err } => callable_word(ok) && callable_word(err),
         Ty::Named { args, .. } => args.iter().all(callable_word),
-        // `u64` bindings stay off the native ownership path, so a callee could not take one.
+        // Keep the supported function-value signatures distinct from direct calls.
         Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 => true,
         Ty::F32 | Ty::F64 | Ty::Bool | Ty::Unit | Ty::Str => true,
         _ => false,

@@ -295,9 +295,16 @@ impl<'a> CfgFnBuilder<'a> {
         if self.terminated {
             return;
         }
+        self.emit_scope_exit(&frame);
+    }
+
+    fn emit_scope_exit(&mut self, frame: &ScopeFrame) {
         self.emit_defer_entries_lifo(&frame.defers);
-        for (local, name) in frame.locals.into_iter().rev() {
-            self.push_inst(MirInst::StorageDead { local, name });
+        for (local, name) in frame.locals.iter().rev() {
+            self.push_inst(MirInst::StorageDead {
+                local: *local,
+                name: name.clone(),
+            });
         }
     }
 
@@ -310,13 +317,7 @@ impl<'a> CfgFnBuilder<'a> {
         }
         let all_frames: Vec<ScopeFrame> = self.scopes.iter().rev().cloned().collect();
         for frame in &all_frames {
-            self.emit_defer_entries_lifo(&frame.defers);
-            for (local, name) in frame.locals.iter().rev() {
-                self.push_inst(MirInst::StorageDead {
-                    local: *local,
-                    name: name.clone(),
-                });
-            }
+            self.emit_scope_exit(frame);
         }
     }
 
@@ -1001,6 +1002,7 @@ impl<'a> CfgFnBuilder<'a> {
             return MirOperand::ConstUnit;
         }
         match &expr.kind {
+            MirExprKind::IntLit(v) if expr.ty == Ty::U64 => MirOperand::ConstU64(v.clone()),
             MirExprKind::IntLit(v) => MirOperand::ConstInt(v.clone()),
             MirExprKind::FloatLit(v) if expr.ty == Ty::F32 => MirOperand::ConstFloat32(v.clone()),
             MirExprKind::FloatLit(v) => MirOperand::ConstFloat(v.clone()),
@@ -1101,6 +1103,9 @@ impl<'a> CfgFnBuilder<'a> {
                             continue;
                         };
                         let constant = match &default.kind {
+                            HirExprKind::IntLit(raw) if default.ty == Ty::U64 => {
+                                MirOperand::ConstU64(raw.clone())
+                            }
                             HirExprKind::IntLit(raw) => MirOperand::ConstInt(raw.clone()),
                             HirExprKind::FloatLit(raw) if default.ty == Ty::F32 => {
                                 MirOperand::ConstFloat32(raw.clone())
@@ -1616,6 +1621,13 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return MirOperand::ConstUnit;
                 }
+                let scr_op = if matches!(scrutinee.ty, Ty::Tuple(_))
+                    && !matches!(scr_op, MirOperand::Place(_))
+                {
+                    self.assign_temp(scrutinee.ty.clone(), MirRvalue::Use(scr_op), scrutinee.span)
+                } else {
+                    scr_op
+                };
                 let result_tmp = (expr.ty != Ty::Unit).then(|| self.new_temp(expr.ty.clone()));
                 let merge_bb = self.new_block("match.merge");
                 let mut any_fell_through = false;
@@ -1634,12 +1646,16 @@ impl<'a> CfgFnBuilder<'a> {
                         let guard_op = self.lower_expr(guard);
                         if !self.terminated {
                             let body_bb = self.new_block(format!("match.arm{i}.body"));
-                            let miss = self.miss_block(next_bb);
+                            let miss = self.new_block("match.guard_miss");
                             self.set_terminator(MirTerminator::SwitchBool {
                                 cond: guard_op,
                                 then_bb: body_bb,
                                 else_bb: miss,
                             });
+                            self.switch_to(miss);
+                            let frame = self.scopes.last().expect("match arm scope").clone();
+                            self.emit_scope_exit(&frame);
+                            self.set_terminator(MirTerminator::Goto { target: next_bb });
                             self.switch_to(body_bb);
                         }
                     }
@@ -1844,10 +1860,17 @@ impl<'a> CfgFnBuilder<'a> {
     fn pattern_lowerable(&self, pat: &HirPattern, ty: &Ty) -> bool {
         match (&pat.kind, ty) {
             (HirPatternKind::Wildcard | HirPatternKind::Binding(_), _)
-            | (HirPatternKind::IntLit(_), Ty::I64)
+            | (HirPatternKind::IntLit(_), Ty::I64 | Ty::U64)
             | (HirPatternKind::BoolLit(_), Ty::Bool)
             | (HirPatternKind::StringLit(_), Ty::Str)
             | (HirPatternKind::NoneLit, Ty::Optional(_)) => true,
+            (HirPatternKind::Tuple(items), Ty::Tuple(types)) => {
+                items.len() == types.len()
+                    && items
+                        .iter()
+                        .zip(types)
+                        .all(|(pat, ty)| self.pattern_lowerable(pat, ty))
+            }
             (HirPatternKind::Some(inner), Ty::Optional(inner_ty)) => {
                 self.pattern_lowerable(inner, inner_ty)
             }
@@ -1891,6 +1914,9 @@ impl<'a> CfgFnBuilder<'a> {
             return;
         }
         let literal = match &pat.kind {
+            HirPatternKind::IntLit(raw) if *ty == Ty::U64 => {
+                Some(MirOperand::ConstU64(raw.clone()))
+            }
             HirPatternKind::IntLit(raw) => Some(MirOperand::ConstInt(raw.clone())),
             HirPatternKind::BoolLit(b) => Some(MirOperand::ConstBool(*b)),
             HirPatternKind::StringLit(text) => Some(MirOperand::ConstStr(text.clone())),
@@ -1910,6 +1936,19 @@ impl<'a> CfgFnBuilder<'a> {
             return;
         }
         let (present, payload) = match (&pat.kind, ty) {
+            (HirPatternKind::Tuple(items), Ty::Tuple(types)) => {
+                let MirOperand::Place(tuple) = value else {
+                    unreachable!("tuple scrutinee has a place")
+                };
+                for (index, (pat, ty)) in items.iter().zip(types).enumerate() {
+                    let field = MirOperand::Place(MirPlace::Field {
+                        base: Box::new(tuple.clone()),
+                        field: index.to_string(),
+                    });
+                    self.lower_pattern_test(pat, &field, ty, fail, span);
+                }
+                return;
+            }
             (HirPatternKind::NoneLit, _) => (false, None),
             (HirPatternKind::Some(inner), Ty::Optional(inner_ty)) => {
                 (true, Some((inner.as_ref(), inner_ty.as_ref().clone())))
@@ -2010,6 +2049,18 @@ impl<'a> CfgFnBuilder<'a> {
             (HirPatternKind::Binding(id), _) => {
                 self.bind_pattern_local(*id, MirRvalue::Use(value.clone()), span);
             }
+            (HirPatternKind::Tuple(items), Ty::Tuple(types)) => {
+                let MirOperand::Place(tuple) = value else {
+                    unreachable!("tuple scrutinee has a place")
+                };
+                for (index, (pat, ty)) in items.iter().zip(types).enumerate() {
+                    let field = MirOperand::Place(MirPlace::Field {
+                        base: Box::new(tuple.clone()),
+                        field: index.to_string(),
+                    });
+                    self.lower_pattern_bindings(pat, &field, ty, span);
+                }
+            }
             (HirPatternKind::Some(inner), Ty::Optional(payload_ty))
             | (HirPatternKind::Ok(inner), Ty::Result { ok: payload_ty, .. })
             | (
@@ -2053,6 +2104,7 @@ impl<'a> CfgFnBuilder<'a> {
             HirPatternKind::Some(_)
             | HirPatternKind::Ok(_)
             | HirPatternKind::Err(_)
+            | HirPatternKind::Tuple(_)
             | HirPatternKind::EnumVariant { .. }
             | HirPatternKind::StructVariant { .. }
                 if pattern_binds(pat) =>

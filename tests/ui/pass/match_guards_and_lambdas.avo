@@ -63,3 +63,13 @@ pub fn lambda_demo() -> i64 {
     }
     return add(doubled, thunked)
 }
+
+test "tuple guards retry the next pattern with a heap field alive" {
+    let payload = "input {1}"
+    let pair = (payload, (4, 8))
+    let result = match pair {
+        (text, (a, b)) if a > b => text.len() + a
+        (text, (a, b)) => text.len() + b
+    }
+    assert result == 15
+}

@@ -24,6 +24,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ## Invariants
 
 - MIR의 소유권 명령을 그대로 옮긴다. 별도로 해제를 추가하지 않는다.
+- `u64`는 소유권 CFG에서도 한 워드로 전달하며 값의 타입을 유지해 64비트 리터럴과 부호 없는 출력 형식을 보존한다.
 - JIT와 AOT의 관찰 가능한 결과가 같다.
 - 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
 - 호스트 대상의 `check`, `run`, `build`는 지원하지 않는 형태를 공통 사전 검사에서 `E4017`로 보고한다.
@@ -38,7 +39,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Known Limitations
 
-- CFG로 만들지 못하는 일부 본문은 트리 방출기를 사용한다. [기술 부채](../../roadmap/technical-debt.md)
+- HIR 계약 래퍼, `std.par`의 SIMD·GPU 경로, CFG가 아직 다루지 못하는 C FFI 본문은 트리 방출기를 사용한다. 엄격 감사에서 힙 값을 다루는 트리 본문을 `W4019`로 보고한다. [기술 부채](../../roadmap/technical-debt.md)
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - `[native]` 설정이 있는 작업 공간은 빌드 캐시를 쓰지 않는다.
 

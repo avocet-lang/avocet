@@ -131,12 +131,13 @@ fn imports_native(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMeta<'_>) -> bool 
 pub(super) fn native_invariants(def: &HirStruct) -> bool {
     fn supported(expr: &avocet_hir::HirExpr, def: &HirStruct) -> bool {
         use avocet_hir::HirExprKind as K;
-        let number = |ty: &Ty| matches!(ty, Ty::I64 | Ty::F64);
+        let number = |ty: &Ty| matches!(ty, Ty::I64 | Ty::U64 | Ty::F64);
+        let comparable = |ty: &Ty| number(ty) || narrow_int(ty);
         match &expr.kind {
             K::Local(id) => def
                 .fields
                 .get(id.0)
-                .is_some_and(|f| matches!(f.ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str)),
+                .is_some_and(|f| comparable(&f.ty) || matches!(f.ty, Ty::Bool | Ty::Str)),
             K::IntLit(_) | K::BoolLit(_) | K::StringLit(_) => true,
             K::FloatLit(_) => expr.ty == Ty::F64,
             K::Unary { op, operand } => {
@@ -155,8 +156,10 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
                     && match op {
                         B::And | B::Or => left.ty == Ty::Bool,
                         B::Add | B::Sub | B::Mul => number(&left.ty),
-                        B::Eq | B::Ne => number(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str),
-                        B::Lt | B::Le | B::Gt | B::Ge => number(&left.ty),
+                        B::Eq | B::Ne => {
+                            comparable(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str)
+                        }
+                        B::Lt | B::Le | B::Gt | B::Ge => comparable(&left.ty),
                         B::Div | B::Mod | B::Coalesce => false,
                     }
             }
@@ -327,12 +330,12 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
 }
 
 /// The result type of a numeric conversion call (`f64(n)`, `i32(x)`) on the native path. Every
-/// integer width is a 64-bit word there (see `widen_int_types`), so integer targets are `i64`;
-/// `u64` keeps its own type and stays on the tree path.
+/// integer width is a 64-bit word there (see `widen_int_types`). Keep `u64` distinct for formatting.
 pub(super) fn numeric_cast(callee: &str) -> Option<Ty> {
     match callee {
         "f64" => Some(Ty::F64),
         "f32" => Some(Ty::F32),
+        "u64" => Some(Ty::U64),
         "i64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" => Some(Ty::I64),
         _ => None,
     }
@@ -721,7 +724,7 @@ fn cfg_body_supported(
 ) -> bool {
     REJECTIONS.with(|r| r.borrow_mut().remove(&(cfg as *const _ as usize)));
     fn scalar(ty: &Ty) -> bool {
-        matches!(ty, Ty::I64 | Ty::Bool | Ty::Unit)
+        matches!(ty, Ty::I64 | Ty::U64 | Ty::Bool | Ty::Unit)
     }
     /// A machine word without a heap part: the scalars, `std.time` values and arena handles.
     fn word(ty: &Ty) -> bool {
@@ -766,6 +769,7 @@ fn cfg_body_supported(
         match op {
             MirOperand::Place(place) => place_supported(place),
             MirOperand::ConstInt(_)
+            | MirOperand::ConstU64(_)
             | MirOperand::ConstFloat(_)
             | MirOperand::ConstFloat32(_)
             | MirOperand::ConstBool(_)
@@ -837,6 +841,7 @@ fn cfg_body_supported(
         },
         MirOperand::Place(place) => binding_ty(place),
         MirOperand::ConstInt(_) => Some(Ty::I64),
+        MirOperand::ConstU64(_) => Some(Ty::U64),
         MirOperand::ConstFloat(_) => Some(Ty::F64),
         MirOperand::ConstFloat32(_) => Some(Ty::F32),
         MirOperand::ConstBool(_) => Some(Ty::Bool),
@@ -1186,7 +1191,7 @@ fn cfg_body_supported(
                 && matches!(args, [arg]
                     if !arg.pass_by_mut
                         && op_supported(&arg.operand)
-                        && matches!(operand_ty(&arg.operand), Some(Ty::I64 | Ty::F64 | Ty::F32)));
+                        && matches!(operand_ty(&arg.operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)));
         }
         if let Some((_, payloads)) = enum_ctor(callee) {
             // Perceus treats the arguments as borrowed; the emitter duplicates heap payloads.
@@ -1196,7 +1201,7 @@ fn cfg_body_supported(
                     !arg.pass_by_mut
                         && op_supported(&arg.operand)
                         && match (operand_ty(&arg.operand), ty) {
-                            (Some(actual), Some(ty)) => actual == *ty,
+                                (Some(actual), Some(ty)) => actual == *ty || actual == Ty::I64 && narrow_int(ty),
                             (Some(actual), None) => {
                                 boxed_payload(meta, &actual)
                                     || matches!(&actual, Ty::List(elem) if tagged_variants(meta, elem).is_some())
@@ -1392,11 +1397,11 @@ fn cfg_body_supported(
                         phase: InvariantPhase::FieldAssign,
                     },
                 target: Some(_),
-                operand: Some(MirOperand::Place(record @ MirPlace::Local { .. })),
+                operand: Some(MirOperand::Place(record)),
                 site: Some(_),
                 ..
             } => {
-                binding_ty(record)
+                place_supported(record) && path_ty(record)
                     .is_some_and(|ty| target_type_name(&ty) == *struct_name)
                     && meta
                         .struct_by_name
@@ -1500,11 +1505,11 @@ fn cfg_body_supported(
             } => {
                 place_supported(place)
                     && matches!(**base, MirPlace::Local { .. })
-                    && matches!(binding_ty(base), Some(Ty::List(elem)) if matches!(*elem, Ty::I64 | Ty::F64 | Ty::F32))
+                    && matches!(binding_ty(base), Some(Ty::List(elem)) if matches!(*elem, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
                     && operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone()))
                     && matches!(
                         op,
-                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign
+                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
                     )
                     && op_supported(operand)
             }
@@ -1515,16 +1520,20 @@ fn cfg_body_supported(
                 operand,
                 ..
             } => {
-                matches!(**base, MirPlace::Local { .. })
-                    && binding_ty(base).is_some_and(|ty| record_ty(meta, &ty))
+                let root = cow_root(base);
+                matches!(root, MirPlace::Local { .. })
+                    && (matches!(**base, MirPlace::Local { .. }) || place_supported(place)
+                        && !stack_records.contains(&format!("{root:?}"))
+                        && !stack_lists.contains(&format!("{root:?}")))
+                    && path_ty(base).is_some_and(|ty| record_ty(meta, &ty))
                     && matches!(
                         operand_ty(&MirOperand::Place(place.clone())),
-                        Some(Ty::I64 | Ty::F64 | Ty::F32)
+                        Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)
                     )
                     && operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone()))
                     && matches!(
                         op,
-                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign
+                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
                     )
                     && op_supported(operand)
             }
@@ -1532,11 +1541,11 @@ fn cfg_body_supported(
                 place, op, operand, ..
             } => {
                 matches!(place, MirPlace::Local { .. })
-                    && matches!(binding_ty(place), Some(Ty::I64 | Ty::F64 | Ty::F32))
+                    && matches!(binding_ty(place), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
                     && operand_ty(operand) == binding_ty(place)
                     && matches!(
                         op,
-                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign
+                        AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
                     )
                     && op_supported(operand)
             }
@@ -1718,7 +1727,7 @@ fn cfg_body_supported(
                         op_supported(operand)
                             && match op {
                                 avocet_parser::UnaryOp::Neg => {
-                                    matches!(operand_ty(operand), Some(Ty::I64 | Ty::F64 | Ty::F32))
+                                    matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
                                 }
                                 avocet_parser::UnaryOp::Not => {
                                     operand_ty(operand) == Some(Ty::Bool)
@@ -1761,22 +1770,23 @@ fn cfg_body_supported(
                                         | BinaryOp::Ge
                                 ),
                                 (Some(lhs), Some(rhs)) if word(&lhs) && word(&rhs) => {
-                                    matches!(
+                                    let polling_safe = !is_async || !matches!(op, BinaryOp::Div | BinaryOp::Mod)
+                                        || matches!(right, MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw)
+                                            if super::parse_int_literal(raw).is_ok_and(|n| n != 0 && n != -1));
+                                    polling_safe && matches!(
                                         op,
                                         BinaryOp::Add
                                             | BinaryOp::Sub
                                             | BinaryOp::Mul
+                                            | BinaryOp::Div
+                                            | BinaryOp::Mod
                                             | BinaryOp::Eq
                                             | BinaryOp::Ne
                                             | BinaryOp::Lt
                                             | BinaryOp::Le
                                             | BinaryOp::Gt
                                             | BinaryOp::Ge
-                                    ) || matches!(op, BinaryOp::Div | BinaryOp::Mod)
-                                    // The native emitter has no zero-divisor or overflow trap.
-                                    && matches!(right, MirOperand::ConstInt(raw)
-                                        if super::parse_int_literal(raw)
-                                            .is_ok_and(|d| d != 0 && d != -1))
+                                    )
                                 }
                                 _ => false,
                             }
@@ -2375,7 +2385,7 @@ pub(super) fn list_field(ty: &Ty) -> Option<bool> {
     match ty {
         Ty::List(elem) => match elem.as_ref() {
             Ty::Str => Some(true),
-            Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(false),
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(false),
             other if plain_word(other) || narrow_int(other) => Some(false),
             _ => None,
         },
@@ -2521,8 +2531,10 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
     vec![
         Ty::Str,
         Ty::I64,
+        Ty::U64,
         Ty::F64,
         Ty::List(Box::new(Ty::I64)),
+        Ty::List(Box::new(Ty::U64)),
         Ty::List(Box::new(Ty::F64)),
         Ty::List(Box::new(Ty::Str)),
         time_ty(DURATION),
@@ -2624,6 +2636,7 @@ pub(super) fn native_method(
         (Ty::Str, "__to_float") => (Core("avocet_str_to_float"), &[], Ty::F64),
         (Ty::Str, "__fmt") => (Core("avocet_fmt_str"), &[Str], Ty::Str),
         (Ty::I64, "__fmt") => (Core("avocet_fmt_i64"), &[Str], Ty::Str),
+        (Ty::U64, "__fmt") => (Core("avocet_fmt_u64"), &[Str], Ty::Str),
         (Ty::F64, "__fmt") => (Core("avocet_fmt_f64"), &[Str], Ty::Str),
         (Ty::F64, "__to_fixed") => (Core("avocet_f64_to_fixed"), &[Int], Ty::Str),
         (Ty::List(elem), "__join") if **elem == Ty::Str => {
@@ -2634,6 +2647,9 @@ pub(super) fn native_method(
         (Ty::List(_), "__concat") => (CoreShared("avocet_list_concat"), &[Same], recv.clone()),
         (Ty::List(elem), "__sorted_i64") if **elem == Ty::I64 => {
             (Core("avocet_list_sorted_i64"), &[], recv.clone())
+        }
+        (Ty::List(elem), "__sorted_u64") if **elem == Ty::U64 => {
+            (Core("avocet_list_sorted_u64"), &[], recv.clone())
         }
         (Ty::List(elem), "__sorted_f64") if **elem == Ty::F64 => {
             (Core("avocet_list_sorted_f64"), &[], recv.clone())
@@ -2866,7 +2882,7 @@ type EnumRelease = (Option<FuncId>, Vec<(i64, Vec<Payload>)>);
 pub(super) fn native_tuple(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     matches!(ty, Ty::Tuple(elems) if !elems.is_empty()
     && elems.iter().all(|e| {
-        matches!(e, Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || boxed_scalar_optional(e) || enum_field(meta, e) || tuple_record(meta, e).is_some()
+        matches!(e, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || boxed_scalar_optional(e) || enum_field(meta, e) || tuple_record(meta, e).is_some() || native_tuple(meta, e)
     }))
 }
 
@@ -2883,7 +2899,7 @@ fn tuple_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty) -> Option<&'a HirStruct> {
 /// An optional scalar in its own 16-byte `Some` box (`none` is null), which holds no
 /// reference itself: `(i64, i64?)`.
 pub(super) fn boxed_scalar_optional(ty: &Ty) -> bool {
-    matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::I64 | Ty::F64 | Ty::Bool))
+    matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::I64 | Ty::U64 | Ty::F64 | Ty::Bool))
 }
 
 /// Whether a native tuple holds a heap element its box scanner releases.
@@ -2891,8 +2907,7 @@ pub(super) fn tuple_needs_scanner(elems: &[Ty]) -> bool {
     elems.iter().any(avocet_mir::needs_rc)
 }
 
-/// Compiles the child scanner that releases the `str` elements of a tuple when the tuple box
-/// itself is freed.
+/// Compiles the child scanner that releases heap elements when the tuple box is freed.
 pub(super) fn compile_tuple_scanner<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
@@ -2934,21 +2949,31 @@ pub(super) fn compile_tuple_scanner<M: Module>(
             enum_elems.insert(index, (scanner, variants));
         }
     }
-    // Record elements (`(Pt, i64)`): the record size and scanner of each.
-    let mut record_elems: HashMap<usize, (i64, Option<FuncId>)> = HashMap::new();
+    // Fixed-size record and nested tuple elements, with their own child scanners.
+    let mut boxed_elems: HashMap<usize, (i64, Option<FuncId>)> = HashMap::new();
     for (index, elem) in elems.iter().enumerate() {
-        if let Some(def) = tuple_record(meta, elem) {
+        if let Ty::Tuple(children) = elem {
+            let scanner = if tuple_needs_scanner(children) {
+                Some(compile_tuple_scanner(module, rt, meta, children, ptr_ty)?)
+            } else {
+                None
+            };
+            let size = avocet_hir::ValueLayouts::new(meta.structs)
+                .record_layout(elem)?
+                .size;
+            boxed_elems.insert(index, (size as i64, scanner));
+        } else if let Some(def) = tuple_record(meta, elem) {
             let scanner = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
                 Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.0)
             } else {
                 None
             };
-            record_elems.insert(index, (meta.struct_payload_size(&def.name) as i64, scanner));
+            boxed_elems.insert(index, (meta.struct_payload_size(&def.name) as i64, scanner));
         }
     }
     let elem_tys: Vec<&Ty> = elems.iter().collect();
     let managed = managed_drop_refs(module, &mut ctx.func, &elem_tys, ptr_ty)?;
-    let record_refs: HashMap<usize, (i64, Option<cranelift_codegen::ir::FuncRef>)> = record_elems
+    let boxed_refs: HashMap<usize, (i64, Option<cranelift_codegen::ir::FuncRef>)> = boxed_elems
         .iter()
         .map(|(&index, &(size, scanner))| {
             let scanner = scanner.map(|id| module.declare_func_in_func(id, &mut ctx.func));
@@ -2984,7 +3009,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
             builder.ins().call(enqueue, &[child, size, align, scan]);
             continue;
         }
-        if let Some(&(size, scan)) = record_refs.get(&index) {
+        if let Some(&(size, scan)) = boxed_refs.get(&index) {
             let tuple_ty = Ty::Tuple(elems.to_vec());
             let offset = avocet_hir::ValueLayouts::new(&[])
                 .field_offset(&tuple_ty, index)
@@ -3426,8 +3451,8 @@ thread_local! {
 pub(super) fn leaf_payload(ty: &Ty) -> bool {
     matches!(
         ty,
-        Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str
-    )
+        Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit | Ty::Str
+    ) || narrow_int(ty)
 }
 
 /// Whether `ty` is one of the type parameters of `def` (`T` in `Maybe<T>`).
@@ -3556,14 +3581,15 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
         return Some(Payload::Managed(symbol));
     }
     match ty {
-        Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit => Some(Payload::Scalar),
+        Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit => Some(Payload::Scalar),
+        other if narrow_int(other) => Some(Payload::Scalar),
         Ty::Str => Some(Payload::Str),
         Ty::Optional(inner) if **inner == Ty::Str => {
             Some(Payload::Managed("avocet_optional_str_drop"))
         }
         Ty::Tuple(elems) if native_tuple(meta, ty) => Some(Payload::Tuple(elems.clone())),
         Ty::List(elem) => match elem.as_ref() {
-            Ty::I64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
             other if narrow_int(other) => Some(Payload::List(false)),
             Ty::Str => Some(Payload::List(true)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {

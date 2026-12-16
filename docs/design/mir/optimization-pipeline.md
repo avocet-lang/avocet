@@ -50,7 +50,7 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 ## Known Limitations
 
-`u64` 바인딩 등 CFG 경로가 다루지 못하는 본문은 이전의 트리 방출기로 컴파일한다. `AVOCET_STRICT_ALLOC_AUDIT=1`에서 `E4017` 또는 `W4019`로 보고한다. [기술 부채](../../roadmap/technical-debt.md)
+Cranelift에서 트리 방출기로 컴파일하는 힙 본문은 `AVOCET_STRICT_ALLOC_AUDIT=1`에서 `W4019`로 보고한다. [Cranelift의 남은 제약](../codegen/cranelift.md#known-limitations)
 
 ## Related Documents
 

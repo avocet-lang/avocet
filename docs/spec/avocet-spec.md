@@ -345,7 +345,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 
 For the native host target, `check`, `run`, and `build` report `E4017` for unsupported map and closure layouts, mutable closure captures, and unsupported async execution constructs. Map values support word-sized scalars, strings, scalar and string lists, native maps, callable values, and Python handles. Closure environments also support native records, tuples, enums, optionals, results, and lists of them. The `E4017` message names the unsupported value or operation, points at it and names the target. Function values are not yet supported on `wasm32-wasip2`: a build reports `E4017` at each function value it creates or calls, before emission. Map iteration remains outside native code generation. Collection adapters and inline `std.par` kernels support their documented lambda forms. `await` outside an async function or block is `E4018`. Core WebAssembly supports scalar function exports. Unsupported target operations fail the build.
 
-With `AVOCET_STRICT_ALLOC_AUDIT=1`, `avocet check` reports heap-using bodies selected for the tree emitter. It emits `E4017` when the body has a `u64` binding or return type and `W4019` for other tree bodies with heap values. The warning preserves execution through the existing backend.
+With `AVOCET_STRICT_ALLOC_AUDIT=1`, `avocet check` reports `W4019` for heap-using bodies that still compile through the tree emitter. The ownership-aware path supports `u64` locals, parameters, and return values alongside heap values.
 
 ## 7. Zero-Cost C & Python FFI
 
