@@ -15,8 +15,8 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ### 0.1.2-w1 — CLI 진단과 성능 기준선
 
-- [ ] **COR-2, COR-3, COR-4.** 0.1.1에서 결함을 재현한 뒤 `use std.regex`가 `check`에서 오류를 내고, 미지원 맵 값은 `check`·`run`·`build`에서 같은 `E4017`을 내도록 고친다. `pop`에 대한 `map` 자동 패치를 제거한다. 세 결함의 회귀 테스트를 추가하고 유효한 표준 모듈과 지원되는 맵 값이 통과하는지 확인한다. [모듈 e2e](../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs) · [검사·빌드 일치 e2e](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs)
-- [ ] **COR-6 준비.** `v0.1.1`의 `numeric_loop`와 `parser_scan`을 동일한 호스트·입력·빌드 설정으로 재현한다. 64비트 검사 후보의 비용을 본 구현 전에 비교하고, 출력 체크섬, 실행 시간, 실제 사용한 백엔드와 재현 명령을 기록한다. 기존 순환 동작에 의존하는 사례와 연산별 경계 조건을 RFC 검토에 포함한다. [CPU 벤치마크](../../tests/benchmarks/README.md) · [성능 측정 규칙](../quality/performance-targets.md#측정-규칙) · [문서 변경 절차](../documentation-policy.md#변경-절차)
+- [x] **COR-2, COR-3, COR-4.** 0.1.1에서 결함을 재현했다. `use std.regex`는 `E4002`를, 미지원 맵 값은 `check`·`run`·`build`에서 같은 `E4017`을 보고한다. `pop`에 대한 `map` 자동 패치를 제거했다. 세 결함과 정상 입력의 회귀 테스트를 통과했다. [모듈 e2e](../../crates/avocet-cli/tests/remediation_r3_modules_e2e.rs) · [검사·빌드 일치 e2e](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs)
+- [x] **COR-6 준비.** `v0.1.1`의 `numeric_loop`와 `parser_scan`에서 LLVM `i64` 검사 후보를 비교했다. 출력 체크섬, 실행 시간, 실제 백엔드와 재현 명령을 기록했다. 기존 순환 동작과 연산별 경계 조건은 RFC 초안에 정리했다. [측정 보고서](../reports/benchmarks/0.1.2-w1-checked-i64-llvm.md) · [RFC-0007](../rfcs/0007-checked-integer-arithmetic.md)
 
 ### 0.1.2-w2 — `u64` 소유권 경로와 트리 방출기 제거
 

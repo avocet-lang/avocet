@@ -7,6 +7,7 @@ pub mod index;
 pub mod infer;
 mod lower;
 pub mod modules;
+pub mod stdlib;
 pub mod ty;
 pub mod value_layout;
 

@@ -298,6 +298,19 @@ impl<'a> Lowerer<'a> {
 
                 // A module path starts with its package's name.
                 let package = segments[0].clone();
+                if package == "std"
+                    && !crate::stdlib::is_module(full_path)
+                    && self.registry.and_then(|reg| reg.get(full_path)).is_none()
+                {
+                    self.emit_error(
+                        ErrorCode::E4002,
+                        format!("Unknown standard library module '{full_path}'."),
+                        u.path.span,
+                        format!("cannot import '{written_path}'"),
+                    );
+                    self.unresolved_imports.insert(alias);
+                    continue;
+                }
                 if let Some(reg) = self.registry {
                     if let Some(reason) = reg.import_error(&written_path) {
                         self.emit_error(

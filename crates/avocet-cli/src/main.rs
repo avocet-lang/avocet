@@ -871,7 +871,7 @@ fn run_doc(
         diagnostics.extend(parsed.diagnostics);
     };
     if stdlib {
-        for source in docgen::stdlib_sources() {
+        for source in avocet_hir::stdlib::sources() {
             document_source(&source);
         }
     } else {
@@ -1034,6 +1034,20 @@ struct CompiledWorkspace {
     modules: Vec<CompiledModule>,
     /// Tests that did not compile, failed alone (`avocet test` only, see `test_isolation`).
     isolated: Option<test_isolation::Isolated>,
+}
+
+impl CompiledWorkspace {
+    fn native_codegen_diagnostics(&self) -> Vec<avocet_diag::Diagnostic> {
+        let modules: Vec<_> = self
+            .modules
+            .iter()
+            .map(|module| (module.module.name.as_str(), &module.source, &module.mir))
+            .collect();
+        avocet_codegen_cranelift::native_codegen_diagnostics(
+            &modules,
+            strict_memory_check_requested(),
+        )
+    }
 }
 
 /// The tests `avocet test` runs: those of `package`, or of the workspace members.
@@ -1287,15 +1301,7 @@ fn run_check_dispatch(
                 Ok(c) => c,
                 Err(code) => return code,
             };
-            let modules: Vec<_> = compiled
-                .modules
-                .iter()
-                .map(|module| (module.module.name.as_str(), &module.source, &module.mir))
-                .collect();
-            let diagnostics = avocet_codegen_cranelift::native_codegen_diagnostics(
-                &modules,
-                strict_memory_check_requested(),
-            );
+            let diagnostics = compiled.native_codegen_diagnostics();
             if dump_mir && diagnostics.is_empty() {
                 for m in &compiled.modules {
                     println!("=== module {} ===\n{}", m.module.name, m.mir.dump_cfg());
@@ -1696,6 +1702,12 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            if cross_triple.is_none() {
+                let diagnostics = compiled.native_codegen_diagnostics();
+                if has_errors(&diagnostics) {
+                    return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
+                }
+            }
             let opts = BuildOptions {
                 output_path,
                 emit_object_only: emit_obj,
@@ -1777,6 +1789,10 @@ fn run_aot_dispatch(
                 Ok(c) => c,
                 Err(code) => return code,
             };
+            let diagnostics = compiled.native_codegen_diagnostics();
+            if has_errors(&diagnostics) {
+                return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
+            }
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
                 Err(err) => {
@@ -2046,6 +2062,7 @@ fn default_build_output(file: &Path, emit_obj: bool) -> PathBuf {
 fn compile_to_mir_or_emit(
     path: &Path,
     error_format: ErrorFormat,
+    check_host_codegen: bool,
 ) -> Result<avocet_mir::MirProgram, ExitCode> {
     let source = load_source(path)?;
     let parsed = avocet_parser::parse(&source);
@@ -2060,6 +2077,12 @@ fn compile_to_mir_or_emit(
     diagnostics.extend(hir.diagnostics);
     let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
     diagnostics.extend(mir.diagnostics);
+    if check_host_codegen && !has_errors(&diagnostics) {
+        diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(
+            &[("", &source, &mir.program)],
+            strict_memory_check_requested(),
+        ));
+    }
     if has_errors(&diagnostics) {
         return Err(emit_report(
             &AiJsonReport::from_diagnostics(diagnostics),
@@ -2107,7 +2130,7 @@ fn run_wasm_build(
     emit_wit: Option<&Path>,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format) {
+    let mir = match compile_to_mir_or_emit(path, error_format, false) {
         Ok(m) => m,
         Err(code) => return code,
     };
@@ -2306,7 +2329,7 @@ fn run_build(
     emit_llvm_ir: Option<&Path>,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format) {
+    let mir = match compile_to_mir_or_emit(path, error_format, opts.target_triple.is_none()) {
         Ok(m) => m,
         Err(code) => return code,
     };
@@ -2736,7 +2759,7 @@ fn run_aot(
     error_format: ErrorFormat,
     args: &[String],
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format) {
+    let mir = match compile_to_mir_or_emit(path, error_format, true) {
         Ok(m) => m,
         Err(code) => return code,
     };

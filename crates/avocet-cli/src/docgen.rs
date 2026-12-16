@@ -6,24 +6,6 @@ use avocet_diag::SourceFile;
 use avocet_hir::{HirProgram, ModuleIndex, ProjectSymbolIndex};
 use avocet_parser::Program;
 
-pub(crate) fn stdlib_sources() -> impl Iterator<Item = SourceFile> {
-    // Embed the declarations so installed binaries can generate docs without a checkout.
-    macro_rules! sources {
-        ($($name:literal),+ $(,)?) => {
-            [$(
-                SourceFile::new(
-                    concat!("stdlib/std/", $name, ".avo"),
-                    include_str!(concat!("../../../stdlib/std/", $name, ".avo")),
-                )
-            ),+].into_iter()
-        };
-    }
-    sources!(
-        "arena", "db", "fs", "http", "io", "json", "mime", "net", "par", "path", "process",
-        "tensor", "time", "url"
-    )
-}
-
 pub(crate) fn index_module(
     module_name: &str,
     source: &SourceFile,

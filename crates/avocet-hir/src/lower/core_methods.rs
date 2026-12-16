@@ -139,6 +139,7 @@ fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
         return Some(to);
     }
     let lower = name.to_ascii_lowercase();
+    let name_len = lower.chars().count();
     ALIASES
         .iter()
         .map(|(_, to)| *to)
@@ -151,7 +152,8 @@ fn suggest(name: &str, available: &[&str]) -> Option<&'static str> {
         )
         .filter(|m| available.contains(m))
         .map(|m| (edit_distance(&lower, m), m))
-        .filter(|(d, m)| *d <= 2 && *d < m.len())
+        // Two edits can make a short name like `pop` look like an unrelated `map`.
+        .filter(|(d, m)| *d <= 2 && 2 * d < name_len.max(m.len()))
         .min_by_key(|(d, _)| *d)
         .map(|(_, m)| m)
 }

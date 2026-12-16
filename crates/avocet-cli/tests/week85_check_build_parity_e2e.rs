@@ -62,6 +62,85 @@ fn run_native(args: &[&std::ffi::OsStr], dir: &Path) -> Vec<(&'static str, Strin
 }
 
 #[test]
+fn native_commands_report_the_same_unsupported_map_diagnostic() {
+    let dir = scratch("map_diagnostics");
+    let source = dir.join("main.avo");
+    let manifest = dir.join("Avocet.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.avo\"\n",
+    )
+    .unwrap();
+    fs::write(&source, "pub struct Item { pub n: i64 }\npub fn main() {\n    let m: {i64: Item} = {0: Item { n: 1 }}\n    println(m[0].n)\n}\n").unwrap();
+    for args in [
+        vec![source.as_os_str()],
+        vec!["--manifest-path".as_ref(), manifest.as_os_str()],
+    ] {
+        let mut reports = Vec::new();
+        for command in ["check", "run", "build"] {
+            let output = avocet()
+                .args([command, "--error-format", "ai-json"])
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["diagnostics"][0]["code"], "E4017", "{report}");
+            reports.push(report);
+        }
+        assert_eq!(reports[0], reports[1]);
+        assert_eq!(reports[0], reports[2]);
+    }
+    fs::write(
+        &source,
+        "pub fn main() {\n    let m: {i64: i64} = {0: 42}\n    println(m[0])\n}\n",
+    )
+    .unwrap();
+    for command in ["check", "run", "build"] {
+        let output = avocet().arg(command).arg(&source).output().unwrap();
+        assert!(output.status.success(), "{}", text(&output));
+        if command == "run" {
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unknown_methods_only_get_plausible_automatic_renames() {
+    let dir = scratch("method_diagnostics");
+    let source = dir.join("main.avo");
+    for (method, replacement) in [
+        ("pop", None),
+        ("length", Some("len")),
+        ("psh", Some("push")),
+    ] {
+        let args = if method == "psh" { "1" } else { "" };
+        fs::write(
+            &source,
+            format!("pub fn main() {{\n    let mut xs = [1]\n    xs.{method}({args})\n}}\n"),
+        )
+        .unwrap();
+        let output = avocet()
+            .args(["check", "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["code"], "E4008", "{report}");
+        let patch = &diag["patches"][0];
+        assert_eq!(patch["safe_auto_apply"], replacement.is_some(), "{report}");
+        assert_eq!(
+            patch["edits"][0]["replacement"].as_str(),
+            replacement,
+            "{report}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn checked_ui_fixtures_compile_in_debug_and_release() {
     let pass = repo().join("tests/ui/pass");
     let out = scratch("objects");
