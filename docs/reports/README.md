@@ -27,6 +27,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [v0.1.1-language-feature-performance-review.md](benchmarks/v0.1.1-language-feature-performance-review.md) | 0.1.1의 C·Rust 대비 성능과 기능 공백 |
 | [week68-llm-self-healing-100-tasks.md](benchmarks/week68-llm-self-healing-100-tasks.md) | LLM이 진단으로 코드를 고치는 비율 |
 | [week58-cpu-and-simd-performance.md](benchmarks/week58-cpu-and-simd-performance.md) | C 대비 CPU와 SIMD |
 | [week49-arena-cache-locality.md](benchmarks/week49-arena-cache-locality.md) | `Pool` 순회의 캐시 지역성 |

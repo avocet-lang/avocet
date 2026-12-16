@@ -1,0 +1,19 @@
+struct P {
+    pub x: i64
+    pub n: str
+}
+
+fn run(n: i64) -> i64 {
+    let mut xs: [P] = []
+    let mut i = 0
+    while i < n {
+        xs.push(P { x: i * 7919 % 1000003, n: "p" })
+        i += 1
+    }
+    let ys = xs.sort_by(|a, b| a.x < b.x)
+    return ys[0].x + ys[n - 1].x
+}
+
+fn main() {
+    println(run(SIZE))
+}

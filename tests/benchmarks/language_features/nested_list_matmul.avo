@@ -1,0 +1,35 @@
+fn run(n: i64) -> f64 {
+    let mut a: [[f64]] = []
+    let mut i = 0
+    while i < n {
+        let mut r: [f64] = []
+        let mut j = 0
+        while j < n {
+            r.push(f64(i + j))
+            j += 1
+        }
+        a.push(r)
+        i += 1
+    }
+    let mut t: f64 = 0.0
+    i = 0
+    while i < n {
+        let mut j = 0
+        while j < n {
+            let mut s: f64 = 0.0
+            let mut k = 0
+            while k < n {
+                s += a[i][k] * a[k][j]
+                k += 1
+            }
+            t += s
+            j += 1
+        }
+        i += 1
+    }
+    return t
+}
+
+fn main() {
+    println(run(SIZE))
+}

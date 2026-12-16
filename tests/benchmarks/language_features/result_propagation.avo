@@ -1,0 +1,24 @@
+fn f(i: i64) -> Result<i64, str> {
+    if i < 0 {
+        return Err("neg")
+    }
+    return Ok(i + 1)
+}
+
+fn g(i: i64) -> Result<i64, str> {
+    return Ok(f(i)? + 1)
+}
+
+fn run(n: i64) -> i64 {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s += g(i) ?? 0
+        i += 1
+    }
+    return s
+}
+
+fn main() {
+    println(run(SIZE))
+}

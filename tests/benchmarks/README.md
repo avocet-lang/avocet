@@ -12,6 +12,10 @@ Avocet의 핵심 성능 KPI와 바이브 코딩 효율을 정량적으로 추적
 
 Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였다. CUDA 측정에서 HAL 추적은 다섯 번 모두 GPU에서 실행됐음을 확인했다. 호스트 코드는 Cranelift 대체 경로로 링크했고 런타임은 Rust Release 프로필로 빌드했다.
 
+## 언어 기능별 Rust 비교
+
+[`language_features/compare.py`](language_features/compare.py)는 문자열, 맵, `Result`, 중첩 리스트 등을 같은 알고리즘의 Rust 프로그램과 비교한다. [0.1.1 측정 결과](../../docs/reports/benchmarks/v0.1.1-language-feature-performance-review.md)
+
 ## 실제 LLM 자가 치유 (Week 68)
 
 [100개 과제 하네스와 재생 방법](self_healing/README.md) · [측정 보고서](../../docs/reports/benchmarks/week68-llm-self-healing-100-tasks.md)
@@ -23,7 +27,7 @@ Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였�
 | **라이브러리 증분 빌드** | 1만 줄 기준 100 ms 미만 | 단일 함수 수정 시 Release **8.22 ms**, Debug **23.01 ms**. [측정 보고서](../../docs/reports/benchmarks/week24-incremental-build-10k-lines.md) |
 | **MCP 가상 버퍼 검사 (`avocet_check`)** | `salsa` 캐시 기반 응답 시간 **10ms 미만** | Week 4 / Phase 3 (`avocet_query_symbol` **0.01ms**, `avocet_slice_context` **0.04ms**, 10k 수정 후 **0.63ms**; 30과제 평균 **0.09ms**) |
 | **단위 테스트 JIT 실행 (`avocet test`)** | `bank_ok.avo` 네이티브 JIT **50ms 이내** | Week 3 (**0.84ms** Release) |
-| **Release CPU 실행 속도** | C `-O3` 대비 90~100% | 네 워크로드 중 세 개가 목표 미달. [Week 58 통합 성능 보고서](../../docs/reports/benchmarks/week58-cpu-and-simd-performance.md#cpu) |
+| **Release CPU 실행 속도** | C `-O3` 대비 90~100% | 네 프로그램 중 세 개가 목표 달성. [0.1.1 점검](../../docs/reports/benchmarks/v0.1.1-language-feature-performance-review.md#c와-비교한-cpu-벤치마크) |
 | **SIMD 실행 속도** | 수치 연산 루프에서 수동 SIMD 코드와 동등 처리량 | 런타임 SIMD 실행과 MLIR 벡터 IR을 각각 검증했다. [Week 58 통합 성능 보고서](../../docs/reports/benchmarks/week58-cpu-and-simd-performance.md#simd) |
 | **결정적 자동 패치·가드레일** | 2회 이내의 하네스 검증 | 고정 입력 **29/30 (96.7%)**, LLM 호출 0회. [측정 보고서](../../docs/reports/benchmarks/week36-ai-json-automatic-patches.md) |
 | **아레나 캐시 지역성 (`std.arena`)** | 연속 슬롯 순회가 개별 힙 할당보다 빠름 | Week 49 ([측정 보고서](../../docs/reports/benchmarks/week49-arena-cache-locality.md): 삽입 순서 연결 **2.6배**, 전체 순회 **4.0배** vs `Box` 연결, 200만 노드; 무작위 연결은 동등) |

@@ -56,6 +56,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
 
 - 비동기 함수
+- 맵의 값을 읽는 함수(`m[key]`). 위 테스트는 맵을 읽지 않아 이 전환을 검사하지 않는다.
 - 문자열의 `chars`, `split`, `lines`와 슬라이스
 - `std.path`, `std.time`, `std.fs`, `std.env`, `std.io`
 - 동적 값 메서드(`value.__fmt` 등)
