@@ -99,48 +99,58 @@ fn release7_artifacts_are_synced() {
 }
 
 #[test]
-fn release7_recipes_match_across_jit_debug_and_release() {
-    let dir = std::env::temp_dir().join(format!("avocet_beta4_{}", std::process::id()));
+fn release7_recipe_task_scope_matches_across_jit_debug_and_release() {
+    assert_recipe_matches("task-scope", "42");
+}
+
+#[test]
+fn release7_recipe_map_lookup_matches_across_jit_debug_and_release() {
+    assert_recipe_matches("map-lookup", "9");
+}
+
+#[test]
+fn release7_recipe_function_values_matches_across_jit_debug_and_release() {
+    assert_recipe_matches("function-values", "42");
+}
+
+/// Checks one recipe under the strict JIT, `run`, and the Debug and `--release` executables.
+fn assert_recipe_matches(name: &str, expected: &str) {
+    let recipe = &format!("docs/examples/recipes/{name}.avo");
+    let dir = std::env::temp_dir().join(format!("avocet_beta4_{name}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let binary = dir.join(format!("recipe{}", std::env::consts::EXE_SUFFIX));
-    for (recipe, expected) in [
-        ("docs/examples/recipes/task-scope.avo", "42"),
-        ("docs/examples/recipes/map-lookup.avo", "9"),
-        ("docs/examples/recipes/function-values.avo", "42"),
-    ] {
-        let tested = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-            .args(["test", recipe])
+    let tested = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .args(["test", recipe])
+        .output()
+        .unwrap();
+    assert_success(&tested, &format!("avocet test {recipe}"));
+
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .args(["run", recipe])
+        .output()
+        .unwrap();
+    assert_success(&run, &format!("avocet run {recipe}"));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected);
+
+    for profile in [&[][..], &["--release"][..]] {
+        let built = avocet()
+            .arg("build")
+            .args(profile)
+            .arg(recipe)
+            .arg("-o")
+            .arg(&binary)
             .output()
             .unwrap();
-        assert_success(&tested, &format!("avocet test {recipe}"));
-
-        let run = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-            .args(["run", recipe])
-            .output()
-            .unwrap();
-        assert_success(&run, &format!("avocet run {recipe}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected);
-
-        for profile in [&[][..], &["--release"][..]] {
-            let built = avocet()
-                .arg("build")
-                .args(profile)
-                .arg(recipe)
-                .arg("-o")
-                .arg(&binary)
-                .output()
-                .unwrap();
-            assert_success(&built, &format!("avocet build {profile:?} {recipe}"));
-            let native = Command::new(&binary).output().unwrap();
-            assert_success(&native, recipe);
-            assert_eq!(
-                String::from_utf8_lossy(&native.stdout).trim(),
-                expected,
-                "{recipe} {profile:?}"
-            );
-        }
+        assert_success(&built, &format!("avocet build {profile:?} {recipe}"));
+        let native = Command::new(&binary).output().unwrap();
+        assert_success(&native, recipe);
+        assert_eq!(
+            String::from_utf8_lossy(&native.stdout).trim(),
+            expected,
+            "{recipe} {profile:?}"
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }

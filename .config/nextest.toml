@@ -19,7 +19,7 @@ test(=tests::executes_bank_ok_natively_under_50ms)
 | test(=fetch_pair_runs_concurrently_and_executes_parent_defer)
 | test(=large_project_10k_lines_query_and_slice_under_10ms)
 | test(=beta2_mcp_and_lsp_latency_and_memory_regression_10k)
-| (package(=avocet-cli) & test(=release7_recipes_match_across_jit_debug_and_release))
+| (package(=avocet-cli) & test(/^release7_recipe_/))
 """
 threads-required = "num-test-threads"
 
@@ -29,8 +29,8 @@ threads-required = "num-test-threads"
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
-# The Week 90-97 native and LLVM tests build each fixture in Debug and Release (ten builds
-# for the Week 93 value fixtures), which takes over a minute on a busy Linux runner.
+# The Week 90-97 native and LLVM tests build their fixtures in Debug and Release, some of
+# them several times, which takes over a minute on a busy Linux runner.
 [[profile.default.overrides]]
 filter = "package(=avocet-cli) & binary(/^week9[0-7]_/)"
 slow-timeout = { period = "60s", terminate-after = 3 }
@@ -42,7 +42,7 @@ filter = """
 package(=avocet-cli) & (
     test(=native_executables_report_zero_divisors)
     | test(=native_executables_report_invalid_structs)
-    | test(=sized_integer_arithmetic_overflow_traps_in_executables)
+    | test(/^sized_integer_(addition|compound_assignment|subtraction|negation)_overflow_traps_in_executables$/)
     | test(=sized_integer_conversion_and_field_overflow_trap_in_executables)
     | test(=simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd)
 )

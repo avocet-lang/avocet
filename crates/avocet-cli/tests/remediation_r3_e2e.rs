@@ -175,16 +175,32 @@ fn generic_record_invariants_trap_on_construction_and_assignment() {
 const OVERFLOW_HELPERS: &str = "fn add(a: u8, b: u8) -> u8 {\n    a + b\n}\n\nfn narrow(n: i64) -> i8 {\n    i8(n)\n}\n\nstruct Px {\n    x: u8\n}\n\n";
 
 #[test]
-fn sized_integer_arithmetic_overflow_traps_in_executables() {
+fn sized_integer_addition_overflow_traps_in_executables() {
     assert_sized_integer_traps(
-        "arithmetic",
-        &[
-            "let x: u8 = 250\n    print(\"{add(x, 10)}\")",
-            "let mut c: u16 = 65000\n    c += 536\n    print(\"{c}\")",
-            "let a: u8 = 3\n    let b: u8 = 4\n    print(\"{a - b}\")",
-            "let k: i8 = -128\n    print(\"{-k}\")",
-        ],
+        "addition",
+        &["let x: u8 = 250\n    print(\"{add(x, 10)}\")"],
     );
+}
+
+#[test]
+fn sized_integer_compound_assignment_overflow_traps_in_executables() {
+    assert_sized_integer_traps(
+        "compound_assignment",
+        &["let mut c: u16 = 65000\n    c += 536\n    print(\"{c}\")"],
+    );
+}
+
+#[test]
+fn sized_integer_subtraction_overflow_traps_in_executables() {
+    assert_sized_integer_traps(
+        "subtraction",
+        &["let a: u8 = 3\n    let b: u8 = 4\n    print(\"{a - b}\")"],
+    );
+}
+
+#[test]
+fn sized_integer_negation_overflow_traps_in_executables() {
+    assert_sized_integer_traps("negation", &["let k: i8 = -128\n    print(\"{-k}\")"]);
 }
 
 #[test]

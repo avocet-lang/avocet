@@ -100,48 +100,66 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
 }
 
 #[test]
-fn value_fixtures_compile_every_function_with_llvm_and_match_debug() {
-    let dir = scratch("fixtures");
-    let cases: [(&str, &str); 5] = [
-        (
-            "scalars",
-            "255\n-21007\n-12000\n65000\n209\n-209\n14\n-7\n2.5\nfalse\n",
-        ),
-        ("mut_params", "16 3.75 true abcd! 100 3\n"),
-        ("optionals", "2\n-1\nlabel pos\nno label\n"),
-        (
-            "results_tuples",
-            "ok 14\nerr not a digit: x\n42 n=21\n1.5 3\n",
-        ),
-        (
-            "strings_contracts",
-            "[ADA] score=9.5 rank=3 ok=true\n.....a_b\n[]\n-1 1 0\n21\n",
-        ),
-    ];
-    for (name, expected) in cases {
-        let source = repo().join(format!("tests/llvm_values/{name}.avo"));
-        let debug_exe = exe(&dir, &format!("{name}_debug"));
-        debug(&source, &debug_exe);
-        let debug_run = run(&debug_exe);
-        assert!(debug_run.status.success(), "{name}: {}", text(&debug_run));
-        assert_eq!(stdout(&debug_run), expected, "{name}");
+fn scalars_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture(
+        "scalars",
+        "255\n-21007\n-12000\n65000\n209\n-209\n14\n-7\n2.5\nfalse\n",
+    );
+}
 
-        let release_exe = exe(&dir, &format!("{name}_release"));
-        let Some(build) = release(&source, &release_exe) else {
-            continue;
-        };
-        let stderr = String::from_utf8_lossy(&build.stderr);
-        assert!(!stderr.contains("to Cranelift"), "{name}: {}", text(&build));
-        let (k, n) = llvm_fns(&build);
-        assert_eq!(k, n, "{name}: {}", text(&build));
-        let release_run = run(&release_exe);
-        assert!(
-            release_run.status.success(),
-            "{name}: {}",
-            text(&release_run)
-        );
-        assert_eq!(stdout(&release_run), expected, "{name}");
-    }
+#[test]
+fn mut_params_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture("mut_params", "16 3.75 true abcd! 100 3\n");
+}
+
+#[test]
+fn optionals_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture("optionals", "2\n-1\nlabel pos\nno label\n");
+}
+
+#[test]
+fn results_tuples_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture(
+        "results_tuples",
+        "ok 14\nerr not a digit: x\n42 n=21\n1.5 3\n",
+    );
+}
+
+#[test]
+fn strings_contracts_fixture_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture(
+        "strings_contracts",
+        "[ADA] score=9.5 rank=3 ok=true\n.....a_b\n[]\n-1 1 0\n21\n",
+    );
+}
+
+/// Builds `tests/llvm_values/<name>.avo` in Debug and Release. LLVM must compile every function
+/// and both executables must print `expected`.
+fn assert_value_fixture(name: &str, expected: &str) {
+    let dir = scratch(name);
+    let source = repo().join(format!("tests/llvm_values/{name}.avo"));
+    let debug_exe = exe(&dir, &format!("{name}_debug"));
+    debug(&source, &debug_exe);
+    let debug_run = run(&debug_exe);
+    assert!(debug_run.status.success(), "{name}: {}", text(&debug_run));
+    assert_eq!(stdout(&debug_run), expected, "{name}");
+
+    let release_exe = exe(&dir, &format!("{name}_release"));
+    let Some(build) = release(&source, &release_exe) else {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    };
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(!stderr.contains("to Cranelift"), "{name}: {}", text(&build));
+    let (k, n) = llvm_fns(&build);
+    assert_eq!(k, n, "{name}: {}", text(&build));
+    let release_run = run(&release_exe);
+    assert!(
+        release_run.status.success(),
+        "{name}: {}",
+        text(&release_run)
+    );
+    assert_eq!(stdout(&release_run), expected, "{name}");
     let _ = fs::remove_dir_all(&dir);
 }
 

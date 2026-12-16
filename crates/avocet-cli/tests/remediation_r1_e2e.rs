@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn avocet() -> Command {
@@ -16,70 +16,106 @@ fn report(output: &Output) -> serde_json::Value {
     })
 }
 
-#[test]
-fn checked_ui_fixtures_can_execute_inline_tests() {
-    let pass = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui/pass");
-    // These fixtures also serve parser, HIR or MIR suites. Pin their CLI diagnostics so a
-    // previously runnable fixture cannot silently fall out of the strict execution gate.
-    let mut check_diagnostics = std::collections::BTreeMap::from([
-        ("async_await_and_defer_user.avo", "E4017"),
-        ("async_scope_dashboard.avo", "E4017"),
-        ("bank_alias.avo", "E2041"),
-        ("calls_fields_indices.avo", "E4001"),
-        ("collections_and_optional_coalesce.avo", "E4017"),
-        ("ebnf_full_coverage.avo", "E4017"),
-        ("for_and_defer_control_flow.avo", "E4017"),
-        ("let_mut_and_types.avo", "E4001"),
-        ("mvs_disjoint_field_and_index.avo", "E4017"),
-        ("newline_disambiguation.avo", "E4001"),
-    ]);
-    for entry in fs::read_dir(pass).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        // These require system headers or a Python installation. The FFI suites exercise
-        // equivalent fixtures when those dependencies are available.
-        if !name.ends_with(".avo")
-            || matches!(
-                name,
-                "ffi_sqlite_pinning.avo" | "jit_ffi_libc.avo" | "jit_ffi_python.avo"
-            )
-        {
-            continue;
-        }
+/// `tests/ui/pass` fixtures that also serve parser, HIR or MIR suites, with the error the CLI
+/// reports for them. Pinned so a previously runnable fixture cannot silently fall out of the
+/// strict execution gate.
+const CHECK_DIAGNOSTICS: [(&str, &str); 10] = [
+    ("async_await_and_defer_user.avo", "E4017"),
+    ("async_scope_dashboard.avo", "E4017"),
+    ("bank_alias.avo", "E2041"),
+    ("calls_fields_indices.avo", "E4001"),
+    ("collections_and_optional_coalesce.avo", "E4017"),
+    ("ebnf_full_coverage.avo", "E4017"),
+    ("for_and_defer_control_flow.avo", "E4017"),
+    ("let_mut_and_types.avo", "E4001"),
+    ("mvs_disjoint_field_and_index.avo", "E4017"),
+    ("newline_disambiguation.avo", "E4001"),
+];
 
-        // This fixture deliberately exercises structural equality in the tree emitter.
-        let strict = if name == "structural_eq_conditions.avo" {
-            "0"
-        } else {
-            "1"
-        };
-        let check = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", strict)
-            .args(["check", "--error-format", "ai-json"])
-            .arg(&path)
-            .output()
-            .unwrap();
+/// The number of `checked_ui_fixtures_execute_inline_tests_*` tests the fixtures are dealt to.
+const UI_SHARDS: usize = 4;
+
+fn ui_pass_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/ui/pass")
+}
+
+fn run_ui_fixture(command: &str, name: &str) -> Output {
+    // This fixture deliberately exercises structural equality in the tree emitter.
+    let strict = if name == "structural_eq_conditions.avo" {
+        "0"
+    } else {
+        "1"
+    };
+    avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", strict)
+        .args([command, "--error-format", "ai-json"])
+        .arg(ui_pass_dir().join(name))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn ui_fixtures_of_other_suites_keep_their_check_diagnostics() {
+    for (name, expected) in CHECK_DIAGNOSTICS {
+        assert!(ui_pass_dir().join(name).is_file(), "{name} is missing");
+        let check = run_ui_fixture("check", name);
         let checked = report(&check);
-        if let Some(expected) = check_diagnostics.remove(name) {
-            assert_eq!(check.status.code(), Some(1), "{name}: {checked}");
-            assert!(
-                checked["diagnostics"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|d| { d["severity"] == "error" && d["code"] == expected }),
-                "{name}: {checked}"
-            );
-            continue;
-        }
+        assert_eq!(check.status.code(), Some(1), "{name}: {checked}");
+        assert!(
+            checked["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| { d["severity"] == "error" && d["code"] == expected }),
+            "{name}: {checked}"
+        );
+    }
+}
+
+#[test]
+fn checked_ui_fixtures_execute_inline_tests_1_of_4() {
+    assert_ui_shard_executes(0);
+}
+
+#[test]
+fn checked_ui_fixtures_execute_inline_tests_2_of_4() {
+    assert_ui_shard_executes(1);
+}
+
+#[test]
+fn checked_ui_fixtures_execute_inline_tests_3_of_4() {
+    assert_ui_shard_executes(2);
+}
+
+#[test]
+fn checked_ui_fixtures_execute_inline_tests_4_of_4() {
+    assert_ui_shard_executes(3);
+}
+
+/// Runs the inline tests of every `UI_SHARDS`th fixture, starting at `shard`. The shards together
+/// cover the whole directory, so a new fixture needs no registration.
+fn assert_ui_shard_executes(shard: usize) {
+    let mut names: Vec<String> = fs::read_dir(ui_pass_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| {
+            // These three require system headers or a Python installation. The FFI suites
+            // exercise equivalent fixtures when those dependencies are available.
+            name.ends_with(".avo")
+                && !matches!(
+                    name.as_str(),
+                    "ffi_sqlite_pinning.avo" | "jit_ffi_libc.avo" | "jit_ffi_python.avo"
+                )
+                && !CHECK_DIAGNOSTICS.iter().any(|(pinned, _)| pinned == name)
+        })
+        .collect();
+    names.sort();
+    for name in names.iter().skip(shard).step_by(UI_SHARDS) {
+        let check = run_ui_fixture("check", name);
+        let checked = report(&check);
         assert!(check.status.success(), "{name}: {checked}");
 
-        let test = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", strict)
-            .args(["test", "--error-format", "ai-json"])
-            .arg(&path)
-            .output()
-            .unwrap();
+        let test = run_ui_fixture("test", name);
         let tested = report(&test);
         if name == "bank_contract.avo" {
             assert_eq!(test.status.code(), Some(1), "{tested}");
@@ -88,7 +124,6 @@ fn checked_ui_fixtures_can_execute_inline_tests() {
             assert!(test.status.success(), "{name}: {tested}");
         }
     }
-    assert!(check_diagnostics.is_empty(), "{check_diagnostics:?}");
 }
 
 #[test]
