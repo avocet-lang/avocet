@@ -21,9 +21,9 @@ fn last_error(db: ffi.Ptr<sqlite.sqlite3>) -> str {
     return ffi.c_str_view(msg).to_owned()
 }
 
-/// Runs SQL without result rows; `none` passes C `NULL` for the callback arguments.
+/// Runs SQL without result rows; `none` passes C `NULL` for the callback and its user data.
 fn exec(db: ffi.Ptr<sqlite.sqlite3>, sql: str) -> Result<i32, DbError> {
-    let rc = ffi { sqlite.sqlite3_exec(db, sql.as_c_str(), none, none, none) }
+    let rc = ffi { sqlite.sqlite3_exec(db, sql.as_c_str(), none, none) }
     if rc != sqlite.SQLITE_OK {
         return Err(DbError.Sql(last_error(db)))
     }

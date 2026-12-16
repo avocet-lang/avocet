@@ -625,7 +625,7 @@ fn scan_file(
 }
 
 fn project_header(cleaned: &str, defines: &[String], target: CTarget) -> CHeader {
-    let tokens = tokenize(cleaned);
+    let tokens = strip_fn_ptr_conventions(&tokenize(cleaned));
     let mut header = CHeader {
         target,
         ..CHeader::default()
@@ -954,6 +954,38 @@ fn is_macro_noise(s: &str) -> bool {
         && s.chars().any(|c| c.is_ascii_uppercase())
         && s.chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Removes the calling convention from function pointer declarators, so `int (CALLBACK *cb)(int)`
+/// and `int (__stdcall *cb)(int)` read as `int (*cb)(int)`. The 64-bit targets have one C
+/// calling convention, which these names all select; `__vectorcall` differs and is kept, which
+/// leaves its function pointers unsupported. The parameter list after the group tells the
+/// declarator from a parameter such as `(FILE *f)`.
+fn strip_fn_ptr_conventions(tokens: &[Tok]) -> Vec<Tok> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        out.push(tokens[i].clone());
+        i += 1;
+        if tokens[i - 1] != Tok::Punct('(') {
+            continue;
+        }
+        let names = tokens[i..]
+            .iter()
+            .take_while(|t| {
+                matches!(t, Tok::Ident(s) if is_macro_noise(s)
+                    || matches!(s.as_str(), "__cdecl" | "__stdcall" | "__fastcall"))
+            })
+            .count();
+        if names > 0
+            && tokens.get(i + names) == Some(&Tok::Punct('*'))
+            && matching_paren(tokens, i - 1)
+                .is_some_and(|close| tokens.get(close + 1) == Some(&Tok::Punct('(')))
+        {
+            i += names;
+        }
+    }
+    out
 }
 
 /// Removes `__declspec(...)` / `__attribute__((...))` groups, which may contain identifiers
@@ -1906,6 +1938,40 @@ unsigned long long counter(unsigned char buf[16]);
                 user_data: 0
             })
         );
+    }
+
+    #[test]
+    fn reads_function_pointers_with_a_calling_convention() {
+        // The Windows SDK's SQLite writes `SQLITE_CALLBACK` where other systems write nothing;
+        // both headers must give a call the same arguments.
+        let h = parse_c_header(
+            r#"typedef int (SQLITE_CALLBACK *row_fn)(void*, int);
+int run(int (SQLITE_CALLBACK *callback)(void*, int), void *ud, char **err);
+int run_typedef(row_fn callback, void *ud);
+int run_keyword(int (__stdcall *)(void*, int), void *ud);
+int run_vector(int (__vectorcall *callback)(void*, int), void *ud);
+int read_file(FILE *f);
+typedef struct hooks { int id; void (CALLBACK *done)(void*); } hooks;
+"#,
+        );
+        for f in ["run", "run_typedef", "run_keyword"] {
+            let sig = h.function(f).unwrap();
+            assert_eq!(
+                sig.params[0].ty.to_c_string(),
+                "int32_t (*)(void*, int32_t)",
+                "{f}"
+            );
+            assert_eq!(sig.callback_context(0), Some(1), "{f}");
+        }
+        let run = h.function("run").unwrap();
+        assert_eq!(run.params[0].name.as_deref(), Some("callback"));
+        let vector = h.function("run_vector").unwrap();
+        assert_eq!(vector.params[0].ty, CType::Unknown("fn_ptr".to_string()));
+        assert_eq!(
+            h.function("read_file").unwrap().params[0].name.as_deref(),
+            Some("f")
+        );
+        assert_eq!(h.structs["hooks"].size, 16);
     }
 
     #[test]
