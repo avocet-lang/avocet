@@ -6,6 +6,9 @@
 //!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
+//! - The `tests/ui/pass` functions Release still leaves to Cranelift are pinned with their
+//!   reasons (async functions, `str` iteration and slicing, `std.path`/`time`/`fs`/`env`/`io`
+//!   and dynamic value methods).
 
 use std::{
     fs,
@@ -149,4 +152,124 @@ fn fbip_keeps_values_read_by_receiver_methods_alive() {
     let source = repo().join("tests/llvm_values/fbip_receiver_reuse.avo");
     let expected = "3088890\n3088890\n";
     debug_and_release("fbip_receiver", &source, 3, 3, &[], Some(expected));
+}
+
+/// The functions of the runnable `tests/ui/pass` programs that Release leaves to Cranelift
+/// after Week 97, with the reason the build reports; every other function of those programs
+/// compiles with LLVM. `llvm` 0 means no function has an LLVM lowering, so the whole build
+/// falls back.
+const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
+    (
+        "locals_named_value_task_py",
+        6,
+        2,
+        &[
+            "'formatting' (operation 'value.__fmt')",
+            "'searching' (operation 'value.__find')",
+            "'reversing' (operation 'value.__reversed')",
+            "'task_named' (operation 'task.__fmt')",
+        ],
+    ),
+    (
+        "remediation_r2_checked",
+        6,
+        4,
+        &[
+            "'vowels' (operation '.chars')",
+            "'reverse' (operation '.chars')",
+        ],
+    ),
+    (
+        "remediation_r2_collections",
+        5,
+        2,
+        &[
+            "'summary' (operation 'line.split')",
+            "'cheapest' (operation 'items.__slice')",
+            "'parsed' (operation 'text.lines')",
+        ],
+    ),
+    (
+        "remediation_r2_sys",
+        4,
+        1,
+        &[
+            "'route' (operation 'std.path.join')",
+            "'budget' (operation 'std.time.ms')",
+            "'main' (operation 'std.fs.temp_dir')",
+        ],
+    ),
+    (
+        "remediation_r4_async_poll",
+        3,
+        0,
+        &[
+            "'delayed' (async function)",
+            "'combined' (async function)",
+            "'main' (async function)",
+        ],
+    ),
+    (
+        "remediation_r4_threads",
+        7,
+        3,
+        &[
+            "'share' (async function)",
+            "'$spawn$4' (async function)",
+            "'$spawn$5' (async function)",
+            "'$scope$6' (async function)",
+        ],
+    ),
+    (
+        "std_env_io",
+        3,
+        0,
+        &[
+            "'program_name' (operation 'std.env.args')",
+            "'report' (operation 'std.io.eprint')",
+            "'main' (operation 'std.env.args')",
+        ],
+    ),
+    (
+        "std_fs_no_replace",
+        3,
+        1,
+        &[
+            "'status' (operation 'e.split')",
+            "'run' (operation 'std.fs.temp_dir')",
+        ],
+    ),
+];
+
+#[test]
+fn remaining_ui_pass_fallbacks_are_pinned_with_their_reasons() {
+    let dir = scratch("fallbacks");
+    for &(name, fns, llvm, leaves) in UI_PASS_FALLBACKS {
+        let source = repo().join(format!("tests/ui/pass/{name}.avo"));
+        let out = build(&source, true, &exe(&dir, name));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if llvm == 0 && stderr.contains("no function has an executable LLVM lowering") {
+            // The whole program falls back for the reasons below.
+        } else if llvm == 0 || !used_llvm(&out) {
+            assert!(
+                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                "{name}: {}",
+                text(&out)
+            );
+            continue;
+        } else {
+            assert_eq!(
+                count(&out, "llvm-fns"),
+                (llvm, fns),
+                "{name}: {}",
+                text(&out)
+            );
+            let left = stderr.matches(" (operation ").count() + stderr.matches(" (async ").count();
+            assert_eq!(left, leaves.len(), "{name}: {}", text(&out));
+        }
+        for leaf in leaves {
+            assert!(stderr.contains(leaf), "{name}: {leaf}\n{}", text(&out));
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
