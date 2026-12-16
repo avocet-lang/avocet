@@ -1,6 +1,6 @@
 # 주차별 변경 이력
 
-이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. Week 84(`0.1.0` 배포)까지의 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다. `0.1.0` 이후 주차는 `0.0.<주차>` 식별자를 쓰지 않고, 해당 주차가 속한 배포 버전으로 적는다. Week 85–96은 모두 `0.1.1`이다.
+이 문서는 완료된 마일스톤의 변경 내용을 주차별로 기록한다. Week 84(`0.1.0` 배포)까지의 주차 버전은 SemVer의 `MAJOR.MINOR.PATCH` 표기인 `0.0.<주차>`를 사용한다. 이 버전은 주차 기록 식별자이며, 배포 태그를 뜻하지 않는다. SemVer 숫자 식별자의 선행 0은 허용되지 않으므로 Week 1–9는 `0.0.1`–`0.0.9`로 적는다. `0.1.0` 이후 주차는 `0.0.<주차>` 식별자를 쓰지 않고, 해당 주차가 속한 배포 버전으로 적는다. Week 85–98은 모두 `0.1.1`이다.
 
 실제 배포 이력과 릴리스별 상세 변경은 저장소 루트의 [CHANGELOG](../CHANGELOG.md)와 [릴리스 검증 보고서](reports/)를 참고한다. 현재 개발 버전은 `0.1.1`이다.
 
@@ -915,6 +915,22 @@
 - **남은 제한:**
   - 위의 18개 함수는 Cranelift에 남는다. 비동기 함수의 LLVM 하강과 `str` 반복·분할, `std` 시스템 모듈은 0.1.1 범위 밖이다.
   - CI의 Week 97 검증은 별도 브랜치에 CI 트리거를 더해 실행했다. CI는 `main` push와 PR에서만 실행된다.
+
+### [0.1.1] — Week 98: `v0.1.1` 통합과 배포
+
+- **주요 구현:**
+  - 다른 모듈 enum의 구조체 variant. 자기 enum을 선언한 모듈에서 다른 모듈 enum의 구조체 variant를 만들거나 매칭하면 Cranelift가 그 모듈의 `EnumId`로 필드 위치를 찾아 필드를 버리던 결함을 고쳤다. enum은 이름으로 먼저 찾고, 필드를 찾지 못하면 조용히 넘어가지 않고 오류를 낸다. [재현 예제](../tests/enum/main.avo)를 `remediation_r3_modules_e2e`가 `run`·Debug·Release로 검사한다.
+  - 영문·한국어 압축 명세를 `v0.4.15`로 올렸다. 0.1.1에서 추가한 함수 값, 제네릭 추론, `[native]`, C FFI 절을 담는다.
+  - `CHANGELOG.md`의 `[0.1.1]` 절에 배포 날짜를 적고 [릴리스 게이트 보고서](reports/week98-release-gate.md)를 남겼다.
+- **대상:** `avocet-codegen-cranelift`(`jit`), `tests/enum`, `docs/spec`, `docs/reports`, `CHANGELOG.md`, `README.md`
+- **완료 기준·검증:**
+  - 릴리스 게이트 7개를 모두 통과했다. 항목별 근거는 [보고서](reports/week98-release-gate.md)에 있다.
+  - 0.1.0 회귀 비교. 0.1.0의 `tests/ui/pass` 195개 파일의 `check` 결과와 실행 픽스처 35개의 Debug·Release 출력·종료 코드가 0.1.0 릴리스 바이너리와 같다. 현재 실행 픽스처 42개 중 다른 4개는 새 기능 픽스처 3개와 0.1.0이 중단하던 `implicit_optional`(P13)이다.
+  - CPU 벤치마크를 0.1.0, 0.1.1 Cranelift, 0.1.1 LLVM Release로 다시 측정했다(LLVM-4). LLVM Release는 0.1.0 대비 `cow_loop` 59%, `tree_update` 54%, `sort_bench` 41%, `parser_scan` 33% 짧고, 세 실행 파일의 출력이 같다.
+  - 세 플랫폼 CI가 Week 98 변경을 포함한 `develop`에서 통과했다. Windows x86_64에서 `cargo nextest run --workspace` 513/513 통과, `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
+- **남은 제한:**
+  - 0.1.1 Cranelift Release의 `sort_bench`가 0.1.0보다 약 11% 느리다. Release의 기본 경로는 LLVM이며, 원인은 다음 릴리스에서 확인한다.
+  - 개발 트리의 링커는 수정 시각이 최신인 `libavocet_rt`를 고르므로, 디버그 런타임이 더 최신이면 Release 실행 파일이 디버그 런타임과 링크된다. 벤치마크는 `AVOCET_RT_DIR`로 런타임을 지정해야 한다.
 
 ---
 

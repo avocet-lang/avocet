@@ -3,9 +3,9 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Completed weekly work is recorded in [`docs/changelog.md`](docs/changelog.md), and active release gates are tracked in [`docs/milestone.md`](docs/milestone.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-16
 
-Release 0.1.1 (Weeks 85–98) is in progress. The plan is in [`docs/milestone.md`](docs/milestone.md#다음-패치-릴리스-v011).
+Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark comparison with 0.1.0 are in [`docs/reports/week98-release-gate.md`](docs/reports/week98-release-gate.md).
 
 ### Added
 
@@ -30,6 +30,7 @@ Release 0.1.1 (Weeks 85–98) is in progress. The plan is in [`docs/milestone.md
 - **Function values, generic enums and C calls compile with LLVM (Week 95).** Release builds now compile functions that create or call function values, build generic enum variants, use lists of 8-, 16- and 32-bit integers, `f32` or `bool`, push to lists, call C functions with scalars and lists, and create, pass, poll and release callbacks with LLVM. Every module of the Elm acceptance example compiles with LLVM. The summary also reports `llvm-modules=i/m`, the modules LLVM compiled entirely. Functions that pass C structs by value or hold `ffi.Ptr` values still use Cranelift.
 - **C structs by value and `ffi.Ptr` values compile with LLVM (Week 96).** Release builds now compile functions that pass C structs to C or get them back by value, and functions that hold `ffi.Ptr` values, with LLVM under the Windows x64, System V AMD64 and AArch64 calling conventions. Both backends now take the calling convention rules from one place, the new `avocet-abi` crate, so a struct crosses C the same way in Debug and Release builds. Functions that hold `ffi.View` or `ffi.PinGuard` values still use Cranelift.
 - **Maps, pools and the rest of the language compile with LLVM (Week 97).** Release builds now compile maps, lists of lists, `std.arena` pools and `Id<T>` handles, writes to heap fields and list elements, struct invariants, methods of generic types and trait implementations, struct variants, and `ffi.View` and `ffi.PinGuard` values with LLVM. C structs passed by value no longer keep a function on Cranelift. In the runnable `tests/ui/pass` programs, 307 of 325 functions compile with LLVM; the other 18 use async functions, `str` iteration and splitting, or the `std.path`, `std.time`, `std.fs`, `std.env` and `std.io` modules.
+- **The compact language spec is `v0.4.15` (Week 98).** It describes the 0.1.1 function values, generic inference, `[native]` packages and C FFI additions.
 
 ### Fixed
 
