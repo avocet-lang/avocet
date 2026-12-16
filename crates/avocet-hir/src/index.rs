@@ -280,7 +280,7 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
     }
 
     // 5. Functions
-    for f in &hir.functions {
+    for f in hir.functions.iter().filter(|f| !f.sig.is_default_thunk()) {
         symbols.push(index_fn(
             source,
             &file,

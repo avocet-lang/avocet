@@ -1,0 +1,24 @@
+// Week 91: list and by-value struct arguments that the FFI rejects.
+use c "ffi_data.h" as fd
+
+fn main() {
+    let wide: [i64] = [1, 2]
+    println(ffi {
+        fd.fd_sum_i32(wide, 2)
+    })
+    let frozen: [i16] = [1]
+    ffi {
+        fd.fd_scale_i16(frozen, 1, 2)
+    }
+    let mut a: [f32] = [1.0]
+    ffi {
+        fd.fd_copy_f32(a, a, 1)
+    }
+    println(ffi {
+        fd.fd_bits(fd.Bits { a: 1, b: 2 })
+    })
+    let arr = fd.Arr { xs: [1, 2, 3, 4] }
+    println(ffi {
+        fd.fd_un(none)
+    })
+}

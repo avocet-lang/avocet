@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 
-use crate::cheader::{CHeader, CType};
+use crate::cheader::{CFnPtr, CHeader, CType};
 use crate::pystub::{PyParamKind, PyStubSet, PySymbol, PyType};
 use crate::resource::{ResourceRole, classify_resource_fn};
 
@@ -38,8 +38,55 @@ pub fn avocet_surface_type(ct: &CType, is_return: bool) -> String {
         CType::Float => "f32".to_string(),
         CType::Double => "f64".to_string(),
         CType::Named(n) => n.clone(),
+        CType::Fn(f) => match default_user_data(f) {
+            Some(user_data) => avocet_callback_type(f, user_data),
+            None => "<C callback without a 'void *' user-data parameter>".to_string(),
+        },
         CType::Unknown(k) if k == "fn_ptr" => "<C function pointer: pass none>".to_string(),
         CType::Array { .. } | CType::Unknown(_) => "<unchecked>".to_string(),
+    }
+}
+
+/// The callback parameter that receives the user data when `f` is passed without
+/// `ffi.callback(f, user_data: N)`: the first parameter if it is a `void *`, else the last.
+fn default_user_data(f: &CFnPtr) -> Option<usize> {
+    let n = f.params.len();
+    let first = n > 0 && f.params[0].is_void_ptr();
+    let last = n > 1 && f.params[n - 1].is_void_ptr();
+    match (first, last) {
+        (true, false) => Some(0),
+        (false, true) => Some(n - 1),
+        _ => None,
+    }
+}
+
+/// The Avocet function type that a C callback `f` takes (FFI-7): its parameters without the
+/// user data `user_data`, with C pointers as nullable `ffi.Ptr<T>?`.
+pub fn avocet_callback_type(f: &CFnPtr, user_data: usize) -> String {
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != user_data)
+        .map(|(_, p)| avocet_surface_type(p, true))
+        .collect();
+    if f.ret == CType::Void {
+        return format!("fn({})", params.join(", "));
+    }
+    format!(
+        "fn({}) -> {}",
+        params.join(", "),
+        avocet_surface_type(&f.ret, true)
+    )
+}
+
+/// Avocet type the HIR projects for a C parameter: a pointer to a C scalar takes a list
+/// (`T *` is `mut [T]`, `const T *` is `[T]`, FFI-5); everything else as [`avocet_surface_type`].
+pub fn avocet_param_type(ct: &CType) -> String {
+    match ct.list_param() {
+        Some((elem, true)) => format!("mut [{}]", avocet_surface_type(elem, false)),
+        Some((elem, false)) => format!("[{}]", avocet_surface_type(elem, false)),
+        None => avocet_surface_type(ct, false),
     }
 }
 
@@ -76,7 +123,12 @@ pub enum CSymbolInfo {
         #[serde(skip_serializing_if = "Option::is_none")]
         paired_release: Option<String>,
         usage: String,
+        /// FFI-9: why `check` rejects calls to it (a variadic function).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unsupported: Option<String>,
     },
+    /// FFI-9: a function the header declares with the C++ ABI; Avocet cannot call it.
+    CppFunction { name: String, reason: String },
     Struct {
         name: String,
         c_definition: String,
@@ -123,13 +175,35 @@ pub fn describe_c_symbol(
         });
     };
     if let Some(sig) = header.function(name) {
+        // FFI-7: a callback takes an Avocet function, and the `void *` that passes its user data
+        // is not an argument.
+        let mut hidden = Vec::new();
+        let mut types: Vec<String> = sig
+            .params
+            .iter()
+            .map(|p| avocet_param_type(&p.ty))
+            .collect();
+        for (i, p) in sig.params.iter().enumerate() {
+            if let CType::Fn(f) = &p.ty {
+                match sig.callback_binding(i, None) {
+                    Ok(binding) => {
+                        hidden.push(binding.context);
+                        types[i] = avocet_callback_type(f, binding.user_data);
+                    }
+                    Err(reason) => types[i] = format!("<{reason}>"),
+                }
+            }
+        }
+        let shown = |i: &usize| !hidden.contains(i);
         let params: Vec<CParamInfo> = sig
             .params
             .iter()
-            .map(|p| CParamInfo {
+            .enumerate()
+            .filter(|(i, _)| shown(i))
+            .map(|(i, p)| CParamInfo {
                 name: p.name.clone(),
                 c_type: p.ty.to_c_string(),
-                avocet_type: avocet_surface_type(&p.ty, false),
+                avocet_type: types[i].clone(),
             })
             .collect();
         let returns = avocet_surface_type(&sig.ret, true);
@@ -145,6 +219,7 @@ pub fn describe_c_symbol(
             .params
             .iter()
             .enumerate()
+            .filter(|(i, _)| shown(i))
             .map(|(i, p)| example_arg(&p.ty, p.name.as_deref(), i))
             .collect();
         let call = format!("ffi {{ {alias}.{name}({}) }}", args.join(", "));
@@ -171,6 +246,15 @@ pub fn describe_c_symbol(
             nullable_return,
             paired_release,
             usage,
+            unsupported: sig
+                .variadic
+                .then(|| "variadic: Avocet cannot call C functions that take '...'".to_string()),
+        });
+    }
+    if let Some(reason) = header.cpp_functions.get(name) {
+        return Some(CSymbolInfo::CppFunction {
+            name: name.to_string(),
+            reason: format!("uses the C++ ABI ({reason}); Avocet calls only C functions"),
         });
     }
     if let Some(s) = header.struct_layout(name) {
@@ -371,7 +455,7 @@ fn example_arg(ty: &CType, name: Option<&str>, idx: usize) -> String {
     let n = name.map_or_else(|| format!("arg{idx}"), str::to_string);
     match ty {
         CType::Ptr { pointee, .. } => match pointee.as_ref() {
-            CType::Char { .. } => format!("{n}.as_c_str()"),
+            CType::Char { signed: None } => format!("{n}.as_c_str()"),
             CType::Ptr { .. } => format!("ffi.addr_of({n})"),
             _ => n,
         },
@@ -426,6 +510,62 @@ int sqlite3_close(sqlite3*);
         };
         assert_eq!(returns, "ffi.Ptr<i8>?");
         assert!(usage.ends_with("?? return none"));
+    }
+
+    #[test]
+    fn projects_scalar_pointer_params_as_lists_by_constness() {
+        let h = parse_c_header(
+            "int fill(int32_t *dst, const double *src, const unsigned char *bytes, char *name, size_t n);",
+        );
+        let Some(CSymbolInfo::Function {
+            avocet_signature, ..
+        }) = describe_c_symbol(&h, Some("fill"), "c")
+        else {
+            panic!("expected a function");
+        };
+        assert_eq!(
+            avocet_signature,
+            "fn fill(dst: mut [i32], src: [f64], bytes: [u8], name: ffi.Ptr<i8>, n: u64) -> i32"
+        );
+    }
+
+    #[test]
+    fn describes_callbacks_by_value_structs_and_unsupported_functions() {
+        let h = parse_c_header(
+            "typedef struct { int32_t x; int32_t y; } pt;
+int32_t each(const int32_t *xs, size_t n, int32_t (*visit)(void *ud, int32_t x), void *ud);
+pt shift(pt p, void (*log)(double d, void *ud), void *ud);
+void none_ud(void (*f)(int32_t x));
+int say(const char *fmt, ...);
+int by_ref(int &x);",
+        );
+        let signature = |name: &str| match describe_c_symbol(&h, Some(name), "c") {
+            Some(CSymbolInfo::Function {
+                avocet_signature,
+                unsupported,
+                ..
+            }) => (avocet_signature, unsupported),
+            other => panic!("expected a function, found {other:?}"),
+        };
+        assert_eq!(
+            signature("each").0,
+            "fn each(xs: [i32], n: u64, visit: fn(i32) -> i32) -> i32"
+        );
+        assert_eq!(signature("shift").0, "fn shift(p: pt, log: fn(f64)) -> pt");
+        assert!(
+            signature("none_ud")
+                .0
+                .contains("<C function 'none_ud' has no 'void *'")
+        );
+        assert!(
+            signature("say")
+                .1
+                .is_some_and(|r| r.starts_with("variadic"))
+        );
+        assert!(matches!(
+            describe_c_symbol(&h, Some("by_ref"), "c"),
+            Some(CSymbolInfo::CppFunction { reason, .. }) if reason.contains("C++ reference")
+        ));
     }
 
     #[test]

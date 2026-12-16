@@ -19,6 +19,9 @@ pub enum ValueKind {
     Closure = 5,
     PythonObject = 6,
     PythonError = 7,
+    /// A heap value the code generator releases with a typed function: a closure capture
+    /// registered through [`avocet_closure_set_release`]. The slot itself does nothing.
+    Released = 8,
 }
 
 #[repr(C)]
@@ -50,7 +53,7 @@ impl Drop for Slot {
         let ptr = self.word as *mut u8;
         unsafe {
             match self.kind {
-                ValueKind::Scalar => {}
+                ValueKind::Scalar | ValueKind::Released => {}
                 ValueKind::String => {
                     avocet_str_drop(ptr);
                 }
@@ -155,6 +158,26 @@ pub unsafe extern "C" fn avocet_map_drop(map: *mut u8) {
     }
 }
 
+/// MVS copy-on-write of a map for the LLVM IR of the MLIR pipeline (Week 97): `map` itself if
+/// it is unique, otherwise a copy ([`avocet_map_copy`]) after releasing the caller's reference
+/// to the original, which keeps its other owners.
+///
+/// # Safety
+/// `map` must be null or a live map.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_cow_map(map: *mut u8) -> *mut u8 {
+    if map.is_null() {
+        return map;
+    }
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(map) };
+    if hdr.is_unique() {
+        return map;
+    }
+    let copy = unsafe { avocet_map_copy(map) };
+    let _ = hdr.drop_ref();
+    copy
+}
+
 /// Makes an independent map, retaining one reference to each value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_copy(map: *const u8) -> *mut u8 {
@@ -173,9 +196,22 @@ pub unsafe extern "C" fn avocet_map_copy(map: *const u8) -> *mut u8 {
     .cast()
 }
 
+/// Releases one reference to a heap value of a type the runtime does not classify itself.
+pub type ReleaseFn = unsafe extern "C" fn(value: *mut u8);
+
 struct Closure {
     entry: usize,
     captures: Vec<Slot>,
+    /// The release functions of the `Released` captures, by capture index.
+    releases: Vec<(usize, ReleaseFn)>,
+}
+
+impl Drop for Closure {
+    fn drop(&mut self) {
+        for &(index, release) in &self.releases {
+            unsafe { release(self.captures[index].word as *mut u8) };
+        }
+    }
 }
 
 /// Takes ownership of each capture word from the initialized `(word, kind)` array.
@@ -190,7 +226,30 @@ pub unsafe extern "C" fn avocet_closure_new(
         let slot = unsafe { slots.add(index * 2).cast::<Slot>().read() };
         captures.push(slot);
     }
-    alloc_typed(Closure { entry, captures }).as_ptr().cast()
+    alloc_typed(Closure {
+        entry,
+        captures,
+        releases: Vec::new(),
+    })
+    .as_ptr()
+    .cast()
+}
+
+/// Makes `release` release capture `index` of the new closure `closure` when it is freed. The
+/// capture must have been stored with [`ValueKind::Released`].
+///
+/// # Safety
+/// `closure` must come from [`avocet_closure_new`] and not be shared yet; `release` must
+/// release a value of the capture's type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_closure_set_release(
+    closure: *mut u8,
+    index: usize,
+    release: ReleaseFn,
+) {
+    let closure = unsafe { &mut *closure.cast::<Closure>() };
+    debug_assert_eq!(closure.captures[index].kind, ValueKind::Released);
+    closure.releases.push((index, release));
 }
 
 #[unsafe(no_mangle)]
@@ -210,35 +269,26 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
     }
 }
 
-type I64Callback = unsafe extern "C" fn(*const u8, i64) -> i64;
-type I64CallbackBridge = unsafe extern "C" fn(I64Callback, *const u8, i64) -> i64;
-
-/// Runs a C function that may synchronously reenter Avocet. `bridge` must follow the
-/// declared ABI and must neither retain the callback/context nor use them on another thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_invoke_i64_callback(
-    bridge: I64CallbackBridge,
-    closure: *const u8,
-    arg: i64,
-) -> i64 {
-    unsafe extern "C" fn invoke(raw: *const u8, arg: i64) -> i64 {
-        let address = unsafe { avocet_closure_entry(raw) };
-        let entry: I64Callback = unsafe { std::mem::transmute(address) };
-        unsafe { entry(raw, arg) }
-    }
+/// Pins (`enter`) or unpins the strings and lists `closure` captured, for the duration of a
+/// synchronous C callback (RFC-0004 rule 1).
+///
+/// # Safety
+/// `closure` must be a live closure from [`avocet_closure_new`].
+pub(crate) unsafe fn pin_closure_captures(closure: *const u8, enter: bool) {
     let captures = &unsafe { &*closure.cast::<Closure>() }.captures;
-    let pinned = |slot: &Slot| {
+    let pinned = |slot: &&Slot| {
         matches!(
             slot.kind,
             ValueKind::String | ValueKind::List | ValueKind::StringList
         )
     };
-    for slot in captures.iter().filter(|slot| pinned(slot)) {
-        unsafe { crate::pin::avocet_pin_enter(slot.word as *mut u8) };
+    if enter {
+        for slot in captures.iter().filter(pinned) {
+            unsafe { crate::pin::avocet_pin_enter(slot.word as *mut u8) };
+        }
+    } else {
+        for slot in captures.iter().rev().filter(pinned) {
+            unsafe { crate::pin::avocet_pin_exit(slot.word as *mut u8) };
+        }
     }
-    let result = unsafe { bridge(invoke, closure, arg) };
-    for slot in captures.iter().rev().filter(|slot| pinned(slot)) {
-        unsafe { crate::pin::avocet_pin_exit(slot.word as *mut u8) };
-    }
-    result
 }

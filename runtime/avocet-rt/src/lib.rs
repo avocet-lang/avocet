@@ -15,6 +15,7 @@
 pub mod alloc;
 pub mod aot;
 pub mod arena;
+pub mod callback;
 pub mod collections;
 pub mod core;
 #[cfg(not(target_family = "wasm"))]

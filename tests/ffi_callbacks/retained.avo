@@ -1,0 +1,46 @@
+// Week 92 FFI-8 and D3: C keeps an `ffi.Callback` and calls it later. Calls from other threads
+// wait in the registering thread's queue until `ffi.poll_callbacks()` runs them in order.
+use c "ffi_callbacks.h" as fc
+
+// Captures a list and a string; the strict audit checks they are released with the callback.
+fn handler(names: [str], tag: str) -> fn(i32) {
+    return |event| println("{tag} {names[i64(event) % 3]} {event}")
+}
+
+fn events() -> i64 {
+    let on_event = ffi.callback(handler(["zero", "one", "two"], "event"))
+    defer on_event.release()
+    ffi { fc.fc_set_handler(on_event) }
+    ffi { fc.fc_fire(1) }
+    // The other thread has finished; its three calls wait for the poll.
+    ffi { fc.fc_fire_from_thread(10, 3) }
+    println("queued")
+    let ran = ffi.poll_callbacks()
+    ffi { fc.fc_set_handler(none) }
+    return ran
+}
+
+fn ask() -> i32 {
+    let offset = [100]
+    let query = ffi.callback(|x: i32| x + i32(offset[0]))
+    defer query.release()
+    ffi { fc.fc_set_query(query) }
+    let here = ffi { fc.fc_ask(1) }
+    // The asking thread blocks until this thread runs its call.
+    ffi { fc.fc_ask_from_thread(20) }
+    let mut ran = 0
+    while ran == 0 {
+        ran = ffi.poll_callbacks()
+    }
+    return here + ffi { fc.fc_ask_join() }
+}
+
+test "retained callbacks run on the registering thread in order" {
+    assert events() == 3
+    assert ask() == 221
+}
+
+fn main() {
+    println(events())
+    println(ask())
+}

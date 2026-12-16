@@ -1,0 +1,65 @@
+// offsets match main.avo
+pub fn pick(n: i64 = 2) -> i64 {
+    return n
+}
+
+// Week 86 (GEN-2): another module's declared defaults, resolved in this module and evaluated
+// on every call or construction. The first lines mirror `defaults_main.avo` byte for byte, so
+// `pick`'s default sits at the same position in both files.
+
+const BASE: i64 = 10
+
+// Private: callers in other modules reach it only through the defaults below.
+fn base_size() -> i64 {
+    return BASE + 2
+}
+
+fn counted() -> i64 {
+    println("default evaluated")
+    return 1
+}
+
+fn default_items() -> [i64] {
+    return [BASE, BASE + 1]
+}
+
+pub fn text(s: str, size: i64 = base_size(), bold: bool = false) -> str {
+    return "{s}:{size}:{bold}"
+}
+
+pub fn tally(n: i64 = counted()) -> i64 {
+    return n
+}
+
+pub fn wrap<T>(x: T, extra: [T] = []) -> [T] {
+    let mut out = [x]
+    for e in extra {
+        out.push(e)
+    }
+    return out
+}
+
+pub struct Panel {
+    pub title: str = "t{BASE}"
+    pub items: [i64] = default_items()
+}
+
+pub struct Bag<T> {
+    pub items: [T] = []
+    pub size: i64 = base_size()
+}
+
+pub enum Shape {
+    Dot
+    Rect { w: i64 = base_size(), h: i64 = 1 }
+}
+
+pub struct Counter {
+    pub n: i64
+}
+
+impl Counter {
+    pub fn bump(mut self, by: i64 = base_size()) {
+        self.n += by
+    }
+}

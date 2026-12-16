@@ -412,7 +412,8 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 while let Some(item) = input.next_element_seed(Seed(elem))? {
                     items.push(item);
                 }
-                let list = crate::collections::avocet_list_new(items.len());
+                let stride = value_layout(elem).0.max(1);
+                let list = crate::collections::avocet_list_new_layout(items.len(), stride);
                 for item in items {
                     unsafe { crate::collections::avocet_list_push(list, item.take() as i64) };
                 }

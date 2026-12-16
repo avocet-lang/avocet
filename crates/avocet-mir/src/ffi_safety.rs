@@ -22,7 +22,9 @@ use avocet_diag::{
     ByteSpan, Diagnostic, NullGuardFallback, NullGuardSite, SourceFile, build_ffi_missing_defer,
     build_ffi_null_unchecked, build_ffi_view_escape,
 };
-use avocet_ffi::{FFI_BUILTIN_MODULE, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW, ResourceRole};
+use avocet_ffi::{
+    FFI_BUILTIN_MODULE, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW, ResourceRole,
+};
 use avocet_hir::{FnId, HirEnum, HirEnumVariantKind, LocalId, LocalInfo, Ty};
 
 use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirProgram, MirStmt, MirStringPart};
@@ -111,6 +113,11 @@ fn is_nullable_ptr(ty: &Ty) -> bool {
 
 fn is_pin_guard(ty: &Ty) -> bool {
     matches!(ty, Ty::Named { name, .. } if name == FFI_PIN_GUARD)
+}
+
+/// `ffi.PinGuard<T>` and `ffi.Callback<F>`: handles that `release()` must end (rule 4, FFI-8).
+fn is_released_handle(ty: &Ty) -> bool {
+    is_pin_guard(ty) || matches!(ty, Ty::Named { name, .. } if name == FFI_CALLBACK)
 }
 
 /// Descends through `Ok(..)` / `Err(..)` / `Some(..)` / tuple / `if` / block wrappers to the
@@ -234,6 +241,8 @@ enum AcquireKind {
         suggested_release: String,
     },
     PinGuard,
+    /// `ffi.callback(f)` (FFI-8).
+    Callback,
 }
 
 #[derive(Default)]
@@ -399,6 +408,15 @@ impl<'a, 'p> FnChecker<'a, 'p> {
             else {
                 return;
             };
+            if module == FFI_BUILTIN_MODULE && name == "callback" {
+                found.push(Acquisition {
+                    kind: AcquireKind::Callback,
+                    call_span: e.span,
+                    stmt_end,
+                    handle: None,
+                });
+                return;
+            }
             if module == FFI_BUILTIN_MODULE && name == "pin" {
                 found.push(Acquisition {
                     kind: AcquireKind::PinGuard,
@@ -458,7 +476,7 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                 (_, None, Some(id)) => Some(self.local_name(id).to_string()),
                 _ => None,
             };
-            if let (AcquireKind::PinGuard, Some(id)) = (&acq.kind, bound) {
+            if let (AcquireKind::PinGuard | AcquireKind::Callback, Some(id)) = (&acq.kind, bound) {
                 self.guard_locals.insert(id, self.acquisitions.len());
             }
             self.acquisitions.push(acq);
@@ -521,7 +539,7 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                     }
                     MirCallee::Method {
                         receiver, method, ..
-                    } if method == "release" && is_pin_guard(&receiver.ty) => {
+                    } if method == "release" && is_released_handle(&receiver.ty) => {
                         if let MirExprKind::Local(id) = &receiver.kind {
                             if self.defer_depth > 0 {
                                 self.releases.deferred_guards.insert(*id);
@@ -557,7 +575,7 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                         ));
                     }
                     if let MirExprKind::Local(id) = &f.value.kind
-                        && is_pin_guard(&f.value.ty)
+                        && is_released_handle(&f.value.ty)
                     {
                         self.releases.transferred_guards.insert(*id);
                     }
@@ -585,7 +603,7 @@ impl<'a, 'p> FnChecker<'a, 'p> {
     /// already declared the view, which is reported once at the signature).
     fn check_escaping_return(&mut self, value: &MirExpr) {
         if let MirExprKind::Local(id) = &value.kind
-            && is_pin_guard(&value.ty)
+            && is_released_handle(&value.ty)
         {
             self.releases.transferred_guards.insert(*id);
         }
@@ -733,6 +751,33 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                         defer_text,
                         manual,
                         false,
+                    ));
+                }
+                AcquireKind::Callback => {
+                    let local = guard_of.get(&idx).copied();
+                    if let Some(id) = local
+                        && (self.releases.deferred_guards.contains(&id)
+                            || self.releases.transferred_guards.contains(&id))
+                    {
+                        continue;
+                    }
+                    let manual = local.and_then(|id| self.releases.manual_guards.get(&id).copied());
+                    let defer_text = acq.handle.as_ref().map(|h| format!("defer {h}.release()"));
+                    let message = match &acq.handle {
+                        Some(h) => format!(
+                            "Callback '{h}' from 'ffi.callback' is never released with 'defer'; its function stays alive and callable from C until 'release()' runs."
+                        ),
+                        None => "Callback from 'ffi.callback' is discarded without 'release()'; its function stays alive forever.".to_string(),
+                    };
+                    self.diagnostics.push(build_ffi_missing_defer(
+                        self.source,
+                        message,
+                        acq.call_span,
+                        "'ffi.callback' registers a callback C may keep here (FFI-8)",
+                        Some(acq.stmt_end),
+                        defer_text,
+                        manual,
+                        manual.is_none(),
                     ));
                 }
                 AcquireKind::PinGuard => {

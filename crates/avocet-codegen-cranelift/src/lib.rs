@@ -10,9 +10,19 @@ mod runtime;
 pub use aot::{AotObjectArtifact, ObjectOptions};
 pub use incremental::{IncrementalBuildReport, IncrementalProject};
 pub use jit::NativeExport;
+
+/// The MIR the Cranelift object compiler works on: generics instantiated, every sized integer
+/// a 64-bit word with a range check after narrow arithmetic, and constants inlined. A Release
+/// build lowers the same MIR to LLVM so both halves of a mixed executable agree (Week 93).
+pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgram {
+    jit::prepare_program(raw)
+}
 pub use jit::jit_ffi::FfiLinkOptions;
 pub use jit::jit_project::{memory_coverage_diagnostics, native_codegen_diagnostics};
-pub use linker::{BuildOptions, BuildReport, build_host_object};
+pub use linker::{
+    BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
+    project_native_exports,
+};
 
 use std::fmt::Write;
 
@@ -142,7 +152,17 @@ pub fn run_project_tests_with_stdout(
     filter: Option<&str>,
     show_stdout: bool,
 ) -> Result<TestRunReport, String> {
-    jit::compile_and_run_project_tests(modules, filter, &FfiLinkOptions::default(), show_stdout)
+    run_project_tests_with_ffi_and_stdout(modules, filter, &FfiLinkOptions::default(), show_stdout)
+}
+
+/// Runs project tests with native libraries loaded as `ffi` describes.
+pub fn run_project_tests_with_ffi_and_stdout(
+    modules: &[(String, &SourceFile, &MirProgram)],
+    filter: Option<&str>,
+    ffi: &FfiLinkOptions,
+    show_stdout: bool,
+) -> Result<TestRunReport, String> {
+    jit::compile_and_run_project_tests(modules, filter, ffi, show_stdout)
 }
 
 /// Compiles `mir` via `cranelift-object` into a native relocatable `.o` / `.obj` artifact.
@@ -172,7 +192,31 @@ pub fn build_project_executable(
     entry_module: &str,
     opts: &BuildOptions,
 ) -> Result<BuildReport, String> {
-    linker::build_project_native(modules, entry_module, opts, None)
+    linker::build_project_native(modules, entry_module, opts, None, None)
+}
+
+/// A mixed Release build of a multi-module project (Week 94): each module's functions named in
+/// `llvm.symbols` come from the LLVM objects, Cranelift compiles the rest, and all are linked.
+pub fn build_mixed_project(
+    modules: &[(String, &MirProgram)],
+    entry_module: &str,
+    opts: &BuildOptions,
+    llvm: linker::LlvmModules,
+) -> Result<BuildReport, String> {
+    linker::build_project_native(modules, entry_module, opts, None, Some(llvm))
+}
+
+/// [`prepare_native_mir`] for one module of a project: it also inlines the constants the module
+/// imports, as its Cranelift object does.
+pub fn prepare_module_mir(
+    module_name: &str,
+    raw: &MirProgram,
+    project: &[(String, &MirProgram)],
+) -> MirProgram {
+    let mut mir = jit::prepare_program(raw);
+    let project: Vec<(&str, &MirProgram)> = project.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+    jit::inline_imported_consts(&mut mir, module_name, &project);
+    mir
 }
 
 /// Builds a multi-module native executable with a shared HAL package in the entry object.
@@ -182,7 +226,7 @@ pub fn build_fat_project_executable(
     opts: &BuildOptions,
     fat: &avocet_hal::FatBinary,
 ) -> Result<BuildReport, String> {
-    linker::build_project_native(modules, entry_module, opts, Some(fat))
+    linker::build_project_native(modules, entry_module, opts, Some(fat), None)
 }
 
 #[cfg(test)]

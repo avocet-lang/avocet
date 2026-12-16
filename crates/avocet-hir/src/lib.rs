@@ -105,6 +105,7 @@ pub fn lower_with_registry(
     registry: &ModuleRegistry,
 ) -> HirResult {
     let mut lowerer = lower::Lowerer::new(source, Some(registry));
+    lowerer.set_c_include_dirs(registry.c_include_dirs.clone());
     let program = lowerer.lower_program(ast);
     HirResult {
         program,

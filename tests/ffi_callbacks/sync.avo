@@ -1,0 +1,52 @@
+// Week 92 FFI-7: C calls Avocet functions back before it returns. The user data that C passes
+// back is not an argument; the callback gets it first, last, or as `ffi.callback` says.
+use c "ffi_callbacks.h" as fc
+
+fn double_it(x: i32) -> i32 {
+    return x * 2
+}
+
+fn visit_each() -> i32 {
+    let xs: [i32] = [1, 2, 3]
+    return ffi { fc.fc_each(xs, 3, double_it) }
+}
+
+// A lambda capturing a list: the list stays pinned while C runs.
+fn fold() -> f64 {
+    let weights = [1.0, 2.0]
+    return ffi { fc.fc_fold(|acc, x| acc + f64(x) * weights[1], 0.25, 4) }
+}
+
+fn print_word(word: ffi.Ptr<i8>?, last: bool) {
+    let w = word ?? return
+    println("{ffi.c_str_view(w).to_owned()} {last}")
+}
+
+fn pair(a: ffi.Ptr<u8>?, x: i64) -> i64 {
+    return x + 1
+}
+
+fn add_one(x: i64) -> i64 {
+    return x + 100
+}
+
+fn shift(b: u8, k: i16) -> u8 {
+    return u8(i64(b) + i64(k))
+}
+
+test "synchronous callbacks take functions, lambdas and an explicit user data position" {
+    assert visit_each() == 12
+    assert fold() == 10.25
+    assert ffi { fc.fc_pair(ffi.callback(pair, user_data: 2), 5) } == 57
+    assert ffi { fc.fc_invoke(add_one, 41) } == 142
+    assert ffi { fc.fc_bytes(shift, 250) } == 247
+}
+
+fn main() {
+    println(visit_each())
+    println(fold())
+    ffi { fc.fc_words(print_word) }
+    println(ffi { fc.fc_pair(ffi.callback(pair, user_data: 2), 5) })
+    println(ffi { fc.fc_invoke(add_one, 41) })
+    println(ffi { fc.fc_bytes(shift, 250) })
+}

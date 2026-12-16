@@ -1257,16 +1257,26 @@ impl<'a> Parser<'a> {
             TokenKind::LParen => {
                 let open = self.bump();
                 let mut elems = Vec::new();
+                let mut trailing_comma = false;
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     elems.push(self.parse_type());
-                    if self.eat(&TokenKind::Comma).is_none() {
+                    trailing_comma = self.eat(&TokenKind::Comma).is_some();
+                    if !trailing_comma {
                         break;
                     }
                 }
                 let close = self.expect_closing(&TokenKind::RParen, open.span, "'('");
-                TypeExpr {
-                    kind: TypeKind::Tuple(elems),
-                    span: start.merge(close),
+                // `(T)` groups a type, as `(x)` groups an expression; `(T,)` is a one-element
+                // tuple. Grouping writes `(fn(i64) -> i64)?`, an optional function value.
+                if elems.len() == 1 && !trailing_comma {
+                    let mut inner = elems.pop().expect("one element");
+                    inner.span = start.merge(close);
+                    inner
+                } else {
+                    TypeExpr {
+                        kind: TypeKind::Tuple(elems),
+                        span: start.merge(close),
+                    }
                 }
             }
             TokenKind::Fn => {
@@ -1765,6 +1775,30 @@ impl<'a> Parser<'a> {
         Some(entry)
     }
 
+    /// One call argument: an expression, or a named argument `name: value`.
+    fn parse_call_arg(&mut self) -> Expr {
+        let TokenKind::Ident(name) = self.peek_kind().clone() else {
+            return self.parse_expr();
+        };
+        if !matches!(self.peek_offset_kind(1), TokenKind::Colon) {
+            return self.parse_expr();
+        }
+        let name_tok = self.bump();
+        self.bump();
+        let value = self.parse_expr();
+        let span = name_tok.span.merge(value.span);
+        Expr {
+            kind: ExprKind::NamedArg {
+                name: Ident {
+                    name,
+                    span: name_tok.span,
+                },
+                value: Box::new(value),
+            },
+            span,
+        }
+    }
+
     fn try_parse_postfix(&mut self, lhs: Expr) -> Option<Expr> {
         match self.peek_kind() {
             TokenKind::LParen if !self.current().leading_newline => {
@@ -1772,7 +1806,7 @@ impl<'a> Parser<'a> {
                 let mut args = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     let before = self.pos;
-                    args.push(self.parse_expr());
+                    args.push(self.parse_call_arg());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
                     }
@@ -1814,11 +1848,22 @@ impl<'a> Parser<'a> {
                     let path = expr_to_path(&lhs)?;
                     return Some(self.parse_struct_lit_body(path, generic_args));
                 }
+                // `ident<i64>` without a call: the instantiated function as a value.
+                if !self.check(&TokenKind::LParen) || self.current().leading_newline {
+                    let span = lhs.span.merge(self.tokens[self.pos - 1].span);
+                    return Some(Expr {
+                        kind: ExprKind::Instantiate {
+                            base: Box::new(lhs),
+                            generic_args,
+                        },
+                        span,
+                    });
+                }
                 let open = self.expect(&TokenKind::LParen, ErrorCode::E1020)?;
                 let mut args = Vec::new();
                 while !self.is_eof() && !self.check(&TokenKind::RParen) {
                     let before = self.pos;
-                    args.push(self.parse_expr());
+                    args.push(self.parse_call_arg());
                     if self.eat(&TokenKind::Comma).is_none() {
                         break;
                     }
@@ -1964,6 +2009,24 @@ impl<'a> Parser<'a> {
                             return false;
                         }
                         let after = self.tokens.get(self.pos + offset + 1);
+                        // `ident<i64>` ending an expression is a function value: a
+                        // comparison chain could not end there.
+                        let ends_value = |tok: Option<&Token>| {
+                            tok.is_none_or(|tok| {
+                                tok.leading_newline
+                                    || matches!(
+                                        tok.kind,
+                                        TokenKind::RParen
+                                            | TokenKind::RBracket
+                                            | TokenKind::RBrace
+                                            | TokenKind::Comma
+                                            | TokenKind::Eof
+                                    )
+                            })
+                        };
+                        if adjacent && ends_value(after) {
+                            return true;
+                        }
                         return match after {
                             Some(tok) if tok.leading_newline => false,
                             Some(tok) if tok.kind == TokenKind::LParen => true,

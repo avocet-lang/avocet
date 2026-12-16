@@ -13,13 +13,14 @@ members = [
     "crates/avocet-lsp",
     "crates/avocet-pkg",
     "crates/avocet-ffi",
+    "crates/avocet-abi",
     "runtime/avocet-rt",
     "runtime/avocet-hal",
     "tools/transpile/rust",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -37,6 +38,7 @@ avocet-lsp = { path = "crates/avocet-lsp" }
 avocet-mcp = { path = "crates/avocet-mcp" }
 avocet-pkg = { path = "crates/avocet-pkg" }
 avocet-ffi = { path = "crates/avocet-ffi" }
+avocet-abi = { path = "crates/avocet-abi" }
 avocet-rt = { path = "runtime/avocet-rt" }
 avocet-hal = { path = "runtime/avocet-hal" }
 

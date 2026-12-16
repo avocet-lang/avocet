@@ -1,0 +1,16 @@
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+pub struct Stop {
+    pub at: f32
+}
+
+pub enum Shape {
+    LinearGradient { start: Point, end: Point, stops: [Stop] }
+}
+
+pub fn linear_gradient(start: Point, end: Point, stops: [Stop]) -> Shape {
+    return Shape.LinearGradient { start: start, end: end, stops: stops }
+}

@@ -72,8 +72,13 @@ pub struct CoreFnDesc {
 // SAFETY: `addr` is the address of a `fn` item; it is never dereferenced as data.
 unsafe impl Sync for CoreFnDesc {}
 
+use crate::callback::{
+    avocet_callback_dispatch, avocet_callback_new, avocet_callback_poll, avocet_callback_release,
+    avocet_callback_sync,
+};
 use crate::collections::{
-    avocet_list_drop_optional_str_lists, avocet_list_drop_str_pairs, avocet_optional_str_drop,
+    avocet_list_drop_closures, avocet_list_drop_optional_str_lists, avocet_list_drop_sized,
+    avocet_list_drop_str_pairs, avocet_optional_str_drop,
 };
 use crate::promote::avocet_promote_list;
 use crate::python::{avocet_py_error_drop, avocet_py_object_drop};
@@ -86,7 +91,7 @@ use crate::task::{
 };
 use crate::values::{
     avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
-    avocet_invoke_i64_callback, avocet_map_copy, avocet_map_drop, avocet_map_get,
+    avocet_closure_set_release, avocet_map_copy, avocet_map_drop, avocet_map_get,
     avocet_map_insert, avocet_map_len, avocet_map_new,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -142,6 +147,8 @@ core_fns! {
     avocet_tensor_matmul(I64, I64) -> I64;
     avocet_list_drop_optional_str_lists(I64);
     avocet_list_drop_str_pairs(I64);
+    avocet_list_drop_sized(I64, I64, I64);
+    avocet_list_drop_closures(I64);
     avocet_optional_str_drop(I64);
     #[cfg(not(target_family = "wasm"))]
     avocet_db_drop(I64);
@@ -216,7 +223,11 @@ core_fns! {
     avocet_http_body_bytes(I64) -> I64;
     avocet_http_headers(I64) -> I64;
     avocet_http_respond_bytes(I64, I64, I64, I64) -> I64;
-    avocet_invoke_i64_callback(I64, I64, I64) -> I64;
+    avocet_callback_new(I64, I64) -> I64;
+    avocet_callback_release(I64);
+    avocet_callback_sync(I64, I64, I64, I64);
+    avocet_callback_dispatch(I64, I64, I64, I64, I64, I64);
+    avocet_callback_poll() -> I64;
     avocet_py_error_drop(I64);
     avocet_py_object_drop(I64);
     avocet_map_new(I64, I64) -> I64;
@@ -226,6 +237,7 @@ core_fns! {
     avocet_map_len(I64) -> I64;
     avocet_map_drop(I64);
     avocet_closure_new(I64, I64, I64) -> I64;
+    avocet_closure_set_release(I64, I64, I64);
     avocet_closure_entry(I64) -> I64;
     avocet_closure_capture(I64, I64) -> I64;
     avocet_closure_drop(I64);
@@ -843,19 +855,28 @@ pub unsafe extern "C" fn avocet_fmt_str(s: *const u8, spec: *const u8) -> *mut u
 // Lists
 // ---------------------------------------------------------------------------------------------
 
-fn sorted_by(list: *const u8, cmp: impl FnMut(&i64, &i64) -> Ordering) -> *mut u8 {
-    let mut items = unsafe { list_elems_raw(list) }.to_vec();
+/// Sorted copy of a scalar list of any stride. `signed` sign-extends narrow elements before
+/// comparing them.
+fn sorted_by(list: *const u8, signed: bool, cmp: impl FnMut(&i64, &i64) -> Ordering) -> *mut u8 {
+    let stride = unsafe { crate::collections::list_stride(list) };
+    let mut items = unsafe { crate::collections::list_elem_words(list) };
+    if signed && stride < 8 {
+        let shift = 64 - 8 * stride as u32;
+        for item in &mut items {
+            *item = (*item << shift) >> shift;
+        }
+    }
     items.sort_by(cmp);
-    new_list(&items)
+    crate::collections::list_from_words(stride, &items)
 }
 
-/// Stable ascending copy of a list of signed integers (any width; stored sign-extended).
+/// Stable ascending copy of a list of signed integers of any width.
 ///
 /// # Safety
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_sorted_i64(list: *const u8) -> *mut u8 {
-    sorted_by(list, i64::cmp)
+    sorted_by(list, true, i64::cmp)
 }
 
 /// Stable ascending copy of a list of `u64` values.
@@ -864,7 +885,7 @@ pub unsafe extern "C" fn avocet_list_sorted_i64(list: *const u8) -> *mut u8 {
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_sorted_u64(list: *const u8) -> *mut u8 {
-    sorted_by(list, |a, b| (*a as u64).cmp(&(*b as u64)))
+    sorted_by(list, false, |a, b| (*a as u64).cmp(&(*b as u64)))
 }
 
 /// Stable ascending copy of a `[f64]` list in IEEE 754 total order (NaN last).
@@ -873,7 +894,7 @@ pub unsafe extern "C" fn avocet_list_sorted_u64(list: *const u8) -> *mut u8 {
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_sorted_f64(list: *const u8) -> *mut u8 {
-    sorted_by(list, |a, b| {
+    sorted_by(list, false, |a, b| {
         f64::from_bits(*a as u64).total_cmp(&f64::from_bits(*b as u64))
     })
 }
@@ -884,7 +905,7 @@ pub unsafe extern "C" fn avocet_list_sorted_f64(list: *const u8) -> *mut u8 {
 /// `list` must be null or a valid Avocet list.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_sorted_f32(list: *const u8) -> *mut u8 {
-    sorted_by(list, |a, b| {
+    sorted_by(list, false, |a, b| {
         f32::from_bits(*a as u32).total_cmp(&f32::from_bits(*b as u32))
     })
 }
@@ -895,7 +916,7 @@ pub unsafe extern "C" fn avocet_list_sorted_f32(list: *const u8) -> *mut u8 {
 /// `list` must be null or a valid list of Avocet strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_sorted_str(list: *const u8) -> *mut u8 {
-    sorted_by(list, |a, b| unsafe {
+    sorted_by(list, false, |a, b| unsafe {
         avocet_str_bytes(*a as *const u8).cmp(avocet_str_bytes(*b as *const u8))
     })
 }
@@ -943,11 +964,16 @@ pub unsafe extern "C" fn avocet_list_eq(a: *const u8, b: *const u8, kind: i64) -
         });
         return i64::from(equal);
     }
-    let (xs, ys) = unsafe { (list_elems_raw(a), list_elems_raw(b)) };
+    let (xs, ys) = unsafe {
+        (
+            crate::collections::list_elem_words(a),
+            crate::collections::list_elem_words(b),
+        )
+    };
     if xs.len() != ys.len() {
         return 0;
     }
-    let eq = xs.iter().zip(ys).all(|(&x, &y)| match kind {
+    let eq = xs.iter().zip(&ys).all(|(&x, &y)| match kind {
         1 => unsafe { avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8) },
         2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
         3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),

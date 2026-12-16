@@ -102,6 +102,24 @@ fn release_llvm_ir_copies_shared_values_through_the_runtime() {
         String::from_utf8_lossy(&build.stderr)
     );
     let ir = fs::read_to_string(&ll).unwrap();
+    assert!(ir.contains("call ptr @avocet_cow_list("), "{ir}");
+    // Cranelift compiles the record functions of a Release build (Week 93); the analysis IR
+    // of a Debug build covers them.
+    let debug = Command::new(avocet)
+        .arg("build")
+        .arg(&fixture)
+        .arg("-o")
+        .arg(&exe)
+        .arg("--emit-llvm-ir")
+        .arg(&ll)
+        .output()
+        .unwrap();
+    assert!(
+        debug.status.success(),
+        "{}",
+        String::from_utf8_lossy(&debug.stderr)
+    );
+    let ir = fs::read_to_string(&ll).unwrap();
     let _ = fs::remove_file(&exe);
     let _ = fs::remove_file(&ll);
     assert!(

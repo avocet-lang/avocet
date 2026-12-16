@@ -87,12 +87,12 @@ unsafe fn list_parts_f64(list: *const u8) -> (*const f64, usize) {
 }
 
 #[inline]
-unsafe fn list_parts_u64(list: *const u8) -> (*const u64, usize) {
+unsafe fn list_parts_f32(list: *const u8) -> (*const f32, usize) {
     if list.is_null() {
         return (std::ptr::null(), 0);
     }
     let l = unsafe { &*(list as *const AvocetList) };
-    (l.data as *const u64, l.len)
+    (l.data as *const f32, l.len)
 }
 
 #[inline]
@@ -169,7 +169,7 @@ unsafe fn scale_add_f64<const FUSED: bool>(a: *const u8, b: *const u8, alpha: f6
     }
 }
 
-/// Vectorized SAXPY (`out[i] = alpha * a[i] + b[i]` on `[f32]` stored in 64-bit list slots).
+/// Vectorized SAXPY (`out[i] = alpha * a[i] + b[i]` on `[f32]`).
 ///
 /// Like [`avocet_par_scale_add_f64`], multiply and add round separately (no FMA contraction).
 ///
@@ -198,14 +198,14 @@ pub unsafe extern "C" fn avocet_aot_par_scale_add_f32(
 }
 
 unsafe fn scale_add_f32<const FUSED: bool>(a: *const u8, b: *const u8, alpha: f32) -> *mut u8 {
-    let (ap, alen) = unsafe { list_parts_u64(a) };
-    let (bp, blen) = unsafe { list_parts_u64(b) };
+    let (ap, alen) = unsafe { list_parts_f32(a) };
+    let (bp, blen) = unsafe { list_parts_f32(b) };
     let n = alen.min(blen);
-    let out_list = avocet_par_alloc_list(n);
+    let out_list = crate::collections::avocet_par_alloc_list_layout(n, size_of::<f32>());
     if n == 0 {
         return out_list;
     }
-    let out_ptr = unsafe { (*(out_list as *const AvocetList)).data as *mut u64 };
+    let out_ptr = unsafe { (*(out_list as *const AvocetList)).data as *mut f32 };
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -310,65 +310,30 @@ unsafe fn scale_add_f64_avx2_fma<const FUSED: bool>(
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 unsafe fn scale_add_f32_avx2_fma<const FUSED: bool>(
-    a: *const u64,
-    b: *const u64,
-    out: *mut u64,
+    a: *const f32,
+    b: *const f32,
+    out: *mut f32,
     n: usize,
     alpha: f32,
 ) {
     use std::arch::x86_64::{
-        __m256i, _mm256_add_ps, _mm256_castps_si256, _mm256_castsi256_ps, _mm256_castsi256_si128,
-        _mm256_cvtepu32_epi64, _mm256_extracti128_si256, _mm256_fmadd_ps, _mm256_loadu_si256,
-        _mm256_mul_ps, _mm256_permute4x64_epi64, _mm256_set1_ps, _mm256_shuffle_ps,
-        _mm256_storeu_si256,
+        _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps,
+        _mm256_storeu_ps,
     };
     let valpha = _mm256_set1_ps(alpha);
     let mut i = 0usize;
     while i + 8 <= n {
-        // Pack 8 f32 values from 8×64-bit list slots into one 256-bit `__m256`.
-        let a_lo = unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(a.add(i) as *const __m256i)) };
-        let a_hi =
-            unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(a.add(i + 4) as *const __m256i)) };
-        // Each 128-bit lane has `[f0, 0, f1, 0]` and `[f4, 0, f5, 0]`: shuffle picks indices 0,2.
-        let a_shuf = _mm256_shuffle_ps(a_lo, a_hi, 0x88);
-        // Lanes are now `[f0, f1, f4, f5 | f2, f3, f6, f7]`; permute 64-bit blocks 0,2,1,3 (0xD8).
-        let va = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(a_shuf), 0xD8));
-
-        let b_lo = unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(b.add(i) as *const __m256i)) };
-        let b_hi =
-            unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(b.add(i + 4) as *const __m256i)) };
-        let b_shuf = _mm256_shuffle_ps(b_lo, b_hi, 0x88);
-        let vb = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(b_shuf), 0xD8));
-
+        let va = unsafe { _mm256_loadu_ps(a.add(i)) };
+        let vb = unsafe { _mm256_loadu_ps(b.add(i)) };
         let vr = if FUSED {
             _mm256_fmadd_ps(valpha, va, vb)
         } else {
             _mm256_add_ps(_mm256_mul_ps(valpha, va), vb)
         };
-        let vr_i = _mm256_castps_si256(vr);
-        let out_lo = _mm256_cvtepu32_epi64(_mm256_castsi256_si128(vr_i));
-        let out_hi = _mm256_cvtepu32_epi64(_mm256_extracti128_si256(vr_i, 1));
-        unsafe {
-            _mm256_storeu_si256(out.add(i) as *mut __m256i, out_lo);
-            _mm256_storeu_si256(out.add(i + 4) as *mut __m256i, out_hi);
-        }
+        unsafe { _mm256_storeu_ps(out.add(i), vr) };
         i += 8;
     }
-    while i < n {
-        let xa = f32::from_bits(unsafe { *a.add(i) } as u32);
-        let yb = f32::from_bits(unsafe { *b.add(i) } as u32);
-        unsafe {
-            *out.add(i) = u64::from(
-                (if FUSED {
-                    alpha.mul_add(xa, yb)
-                } else {
-                    alpha * xa + yb
-                })
-                .to_bits(),
-            )
-        };
-        i += 1;
-    }
+    unsafe { scale_add_f32_scalar::<FUSED>(a.add(i), b.add(i), out.add(i), n - i, alpha) };
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -439,24 +404,20 @@ unsafe fn scale_add_f64_scalar<const FUSED: bool>(
 }
 
 unsafe fn scale_add_f32_scalar<const FUSED: bool>(
-    a: *const u64,
-    b: *const u64,
-    out: *mut u64,
+    a: *const f32,
+    b: *const f32,
+    out: *mut f32,
     n: usize,
     alpha: f32,
 ) {
     for i in 0..n {
-        let xa = f32::from_bits(unsafe { *a.add(i) } as u32);
-        let yb = f32::from_bits(unsafe { *b.add(i) } as u32);
+        let (xa, yb) = unsafe { (*a.add(i), *b.add(i)) };
         unsafe {
-            *out.add(i) = u64::from(
-                (if FUSED {
-                    alpha.mul_add(xa, yb)
-                } else {
-                    alpha * xa + yb
-                })
-                .to_bits(),
-            )
+            *out.add(i) = if FUSED {
+                alpha.mul_add(xa, yb)
+            } else {
+                alpha * xa + yb
+            }
         };
     }
 }
@@ -782,7 +743,7 @@ fn gpu_sum(xs: *const u8, n: usize, scalar: avocet_hal::Scalar) -> Option<u64> {
         trace.describe(Backend::Cuda, n);
         trace.inputs([unsafe { crate::collections::list_trace_id(xs) }]);
     }
-    let values = unsafe { crate::collections::list_elems_raw(xs) };
+    let values = unsafe { crate::collections::list_elem_words(xs) };
     let mut packed = Vec::new();
     let width = scalar.bytes();
     packed.try_reserve_exact(n.checked_mul(width)?).ok()?;
@@ -901,13 +862,13 @@ unsafe fn reduce_sum_f64_avx2(xs: *const f64, n: usize) -> f64 {
     total
 }
 
-/// Vectorized sum reduction on `[f32]` stored in 64-bit list slots.
+/// Vectorized sum reduction on `[f32]`.
 ///
 /// # Safety
 /// `xs` must be null or a valid Avocet list pointer holding `f32` elements.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_par_reduce_sum_f32(xs: *const u8, init: f32) -> f32 {
-    let (xp, n) = unsafe { list_parts_u64(xs) };
+    let (xp, n) = unsafe { list_parts_f32(xs) };
     if n == 0 {
         return init;
     }
@@ -924,28 +885,22 @@ pub unsafe extern "C" fn avocet_par_reduce_sum_f32(xs: *const u8, init: f32) -> 
 
     let mut acc = init;
     for i in 0..n {
-        acc += f32::from_bits(unsafe { *xp.add(i) } as u32);
+        acc += unsafe { *xp.add(i) };
     }
     acc
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn reduce_sum_f32_avx2(xs: *const u64, n: usize) -> f32 {
+unsafe fn reduce_sum_f32_avx2(xs: *const f32, n: usize) -> f32 {
     use std::arch::x86_64::{
-        __m256i, _mm_add_ps, _mm_cvtss_f32, _mm_hadd_ps, _mm256_add_ps, _mm256_castps_si256,
-        _mm256_castps256_ps128, _mm256_castsi256_ps, _mm256_extractf128_ps, _mm256_loadu_si256,
-        _mm256_permute4x64_epi64, _mm256_setzero_ps, _mm256_shuffle_ps,
+        _mm_add_ps, _mm_cvtss_f32, _mm_hadd_ps, _mm256_add_ps, _mm256_castps256_ps128,
+        _mm256_extractf128_ps, _mm256_loadu_ps, _mm256_setzero_ps,
     };
     let mut acc = _mm256_setzero_ps();
     let mut i = 0usize;
     while i + 8 <= n {
-        let lo = unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(xs.add(i) as *const __m256i)) };
-        let hi =
-            unsafe { _mm256_castsi256_ps(_mm256_loadu_si256(xs.add(i + 4) as *const __m256i)) };
-        let shuf = _mm256_shuffle_ps(lo, hi, 0x88);
-        let v = _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(shuf), 0xD8));
-        acc = _mm256_add_ps(acc, v);
+        acc = _mm256_add_ps(acc, unsafe { _mm256_loadu_ps(xs.add(i)) });
         i += 8;
     }
     let lo128 = _mm256_castps256_ps128(acc);
@@ -954,7 +909,7 @@ unsafe fn reduce_sum_f32_avx2(xs: *const u64, n: usize) -> f32 {
     let s2 = _mm_hadd_ps(s4, s4);
     let mut total = _mm_cvtss_f32(_mm_hadd_ps(s2, s2));
     while i < n {
-        total += f32::from_bits(unsafe { *xs.add(i) } as u32);
+        total += unsafe { *xs.add(i) };
         i += 1;
     }
     total

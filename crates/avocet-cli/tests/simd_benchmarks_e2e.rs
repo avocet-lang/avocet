@@ -348,7 +348,13 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
             "{name} should reference {runtime_symbol} from generated code"
         );
         fs::remove_file(obj_path).unwrap();
-        assert!(String::from_utf8_lossy(&build.stdout).contains("[Cranelift fallback]"));
+        // The `std.par` kernels stay on Cranelift; since Week 93 the rest of the program may
+        // compile with LLVM.
+        assert!(
+            String::from_utf8_lossy(&build.stdout).contains("[Cranelift fallback]")
+                || String::from_utf8_lossy(&build.stderr).contains("to Cranelift"),
+            "{build:?}"
+        );
         eprintln!("{name}: Cranelift calls {runtime_symbol}");
         let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, runs);
         assert_eq!(avo_out, checksum, "{name}: unexpected Avocet checksum");

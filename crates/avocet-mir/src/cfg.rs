@@ -76,11 +76,13 @@ impl fmt::Display for MirPlace {
 }
 
 /// Pure operand consumed by a CFG MIR instruction or terminator.
+/// Float literals use `ConstFloat` for `f64` and `ConstFloat32` for `f32`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirOperand {
     Place(MirPlace),
     ConstInt(String),
     ConstFloat(String),
+    ConstFloat32(String),
     ConstStr(String),
     ConstBool(bool),
     ConstNone,
@@ -94,7 +96,9 @@ impl fmt::Display for MirOperand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MirOperand::Place(p) => write!(f, "{p}"),
-            MirOperand::ConstInt(v) | MirOperand::ConstFloat(v) => write!(f, "{v}"),
+            MirOperand::ConstInt(v) | MirOperand::ConstFloat(v) | MirOperand::ConstFloat32(v) => {
+                write!(f, "{v}")
+            }
             MirOperand::ConstStr(s) => write!(f, "{s:?}"),
             MirOperand::ConstBool(b) => write!(f, "{b}"),
             MirOperand::ConstNone => write!(f, "none"),

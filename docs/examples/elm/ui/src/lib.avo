@@ -1,0 +1,71 @@
+// A headless UI library in the Elm style: a view is a tree of `Node<M>` whose buttons carry
+// the message `M` they send. `render` prints the tree as indented text.
+
+pub enum Node<M> {
+    Text(str)
+    Button(str, M)
+    Column([Node<M>])
+}
+
+// Attributes with field defaults: `Style {}` is a plain button.
+pub struct Style {
+    pub padding: i64 = 0
+    pub marker: str = "*"
+}
+
+pub fn text<M>(content: str) -> Node<M> {
+    return Node.Text(content)
+}
+
+pub fn button<M>(label: str, msg: M, style: Style = Style {}) -> Node<M> {
+    let mut pad = ""
+    let mut i = 0
+    while i < style.padding {
+        pad = "{pad} "
+        i += 1
+    }
+    return Node.Button("{style.marker}{pad}{label}{pad}{style.marker}", msg)
+}
+
+pub fn column<M>(children: [Node<M>]) -> Node<M> {
+    return Node.Column(children)
+}
+
+fn indent(depth: i64) -> str {
+    let mut out = ""
+    let mut i = 0
+    while i < depth {
+        out = "{out}  "
+        i += 1
+    }
+    return out
+}
+
+pub fn render<M>(node: Node<M>, depth: i64 = 0) -> str {
+    return match node {
+        Node.Text(content) => "{indent(depth)}{content}\n",
+        Node.Button(label, _) => "{indent(depth)}[{label}]\n",
+        Node.Column(children) => {
+            let mut out = "{indent(depth)}column\n"
+            for child in children {
+                out = "{out}{render(child, depth + 1)}"
+            }
+            out
+        },
+    }
+}
+
+// The number of buttons in the tree: the messages a user can send from this view.
+pub fn buttons<M>(node: Node<M>) -> i64 {
+    return match node {
+        Node.Text(_) => 0,
+        Node.Button(_, _) => 1,
+        Node.Column(children) => {
+            let mut total = 0
+            for child in children {
+                total += buttons(child)
+            }
+            total
+        },
+    }
+}

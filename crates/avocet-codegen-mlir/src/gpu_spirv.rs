@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use crate::dialect::{ArithFloatBinOp, ArithIntBinOp, CmpFPred, CmpIPred, MlirOp, MlirValue};
-use crate::gpu_nvptx::parse_float_literal;
+use crate::gpu_nvptx::{parse_f32_literal, parse_float_literal};
 use crate::gpu_outline::{GPU_BLOCK_SIZE, GpuKernel, GpuModule, GpuScalar};
 
 pub const SPIRV_MAGIC: u32 = 0x0723_0203;
@@ -416,11 +416,10 @@ pub fn emit_spirv_kernel(k: &GpuKernel) -> Result<SpirvKernelBinary, String> {
             }
             MlirOp::ConstFloat { result, raw, ty } => {
                 let t = GpuScalar::from_mlir(ty).ok_or("SPIR-V: bad float constant type")?;
-                let v = parse_float_literal(raw);
                 let words = if t == GpuScalar::F32 {
-                    vec![(v as f32).to_bits()]
+                    vec![parse_f32_literal(raw).to_bits()]
                 } else {
-                    let bits = v.to_bits();
+                    let bits = parse_float_literal(raw).to_bits();
                     vec![bits as u32, (bits >> 32) as u32]
                 };
                 consts.insert(result.0.clone(), b.const_scalar(t, words));
@@ -866,7 +865,7 @@ pub fn emit_msl(module: &GpuModule) -> (String, Vec<(String, String)>) {
                 }
                 MlirOp::ConstFloat { result, raw, ty } => {
                     let t = GpuScalar::from_mlir(ty).unwrap_or(GpuScalar::F32);
-                    let v = parse_float_literal(raw) as f32;
+                    let v = parse_f32_literal(raw);
                     format!(
                         "const {} {} = as_type<float>(0x{:08X}u); // {v:?}",
                         msl_ty(t),

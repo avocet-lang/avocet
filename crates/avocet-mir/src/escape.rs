@@ -125,6 +125,17 @@ fn promote_non_escaping_in_body(
                     continue;
                 };
                 match rvalue {
+                    // An enum struct variant (`Shape.Rect { .. }`, typed `Shape`) is a tagged box,
+                    // not a record: it stays on the heap.
+                    MirRvalue::StructInit { type_name, .. }
+                        if var_types
+                            .get(&dst_key)
+                            .and_then(Ty::named_type_name)
+                            .and_then(|enum_name| type_name.strip_prefix(enum_name))
+                            .is_some_and(|rest| rest.starts_with('.')) =>
+                    {
+                        non_promotable.insert(dst_key);
+                    }
                     MirRvalue::StructInit { fields, .. } => {
                         alloc_roots.insert(dst_key);
                         let ops: Vec<MirOperand> =
@@ -165,6 +176,21 @@ fn promote_non_escaping_in_body(
                             }
                         }
                     }
+                    // A callee may keep a borrowed argument in the value it returns
+                    // (`column(kids) -> Node.Column(kids)`): when the result leaves the frame,
+                    // so do the arguments.
+                    MirRvalue::Call { args, .. } => {
+                        non_promotable.insert(dst_key);
+                        if var_types.get(&dst_key).is_some_and(needs_rc) {
+                            for a in args {
+                                if let MirOperand::Place(p) = &a.operand
+                                    && let Some(src_key) = root_key(p)
+                                {
+                                    alias_edges.push((dst_key, src_key));
+                                }
+                            }
+                        }
+                    }
                     _ => {
                         non_promotable.insert(dst_key);
                     }
@@ -193,11 +219,11 @@ fn promote_non_escaping_in_body(
                     ) {
                         mark_rvalue_vars(rvalue, &mut leaving);
                     }
-                    check_rvalue_escapes(rvalue, callee_ownership, &mut leaving);
+                    check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
                     mark_mutated_receiver(rvalue, body, &mut leaving);
                 }
                 MirInst::Eval { rvalue, .. } => {
-                    check_rvalue_escapes(rvalue, callee_ownership, &mut leaving);
+                    check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
                     mark_mutated_receiver(rvalue, body, &mut leaving);
                 }
                 _ => {}
@@ -834,6 +860,39 @@ fn mark_mutated_receiver(rvalue: &MirRvalue, body: &MirCfgBody, escaped: &mut Ha
     }
 }
 
+/// [`check_rvalue_escapes`] for the values that leave the frame: a scalar read out of a
+/// value (`println(c.len)`) passes no reference to the callee, so it does not take the value
+/// along.
+fn check_rvalue_leaves(
+    rvalue: &MirRvalue,
+    callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+    leaving: &mut HashSet<VarKey>,
+) {
+    let MirRvalue::Call { args, .. } = rvalue else {
+        check_rvalue_escapes(rvalue, callee_ownership, leaving);
+        return;
+    };
+    let mut seeds = HashSet::new();
+    check_rvalue_escapes(rvalue, callee_ownership, &mut seeds);
+    seeds.retain(|k| {
+        args.iter().any(|a| match &a.operand {
+            MirOperand::Place(p @ (MirPlace::Field { .. } | MirPlace::Index { .. })) => {
+                root_key(p) == Some(*k)
+                    && place_ty(body, structs, p).map_or_else(
+                        // `xs.len` of a list or string
+                        || !matches!(p, MirPlace::Field { field, .. } if field == "len"),
+                        |ty| needs_rc(&ty),
+                    )
+            }
+            MirOperand::Place(p) => root_key(p) == Some(*k),
+            _ => false,
+        })
+    });
+    leaving.extend(seeds);
+}
+
 fn check_rvalue_escapes(
     rvalue: &MirRvalue,
     callee_ownership: &HashMap<String, Vec<ParamOwnership>>,
@@ -886,6 +945,7 @@ fn operand_is_stack_safe(
     match op {
         MirOperand::ConstInt(_)
         | MirOperand::ConstFloat(_)
+        | MirOperand::ConstFloat32(_)
         | MirOperand::ConstBool(_)
         | MirOperand::ConstNone
         | MirOperand::ConstUnit

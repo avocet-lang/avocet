@@ -1,0 +1,28 @@
+// Week 85 (GEN-1): a method with its own type parameters is specialized per call.
+
+struct Counter {
+    n: i64
+}
+
+struct Tag {
+    label: str
+}
+
+impl Counter {
+    fn wrap<T>(self, x: T) -> [T] {
+        return [x]
+    }
+
+    fn pair<A, B>(self, a: A, b: B) -> (A, B) {
+        return (a, b)
+    }
+}
+
+test "methods specialize per type argument" {
+    let c = Counter { n: 1 }
+    assert c.wrap(3)[0] == 3
+    assert c.wrap(2.5)[0] == 2.5
+    assert c.wrap("a").len() == 1
+    assert c.wrap(Tag { label: "t" })[0].label == "t"
+    assert c.pair("x", 2).1 == 2
+}

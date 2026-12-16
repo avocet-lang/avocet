@@ -1,0 +1,130 @@
+// The Elm architecture without a screen: `App<S, M>` stores the `update` and `view` functions,
+// a fixed message sequence is replayed through `update`, and the last view is rendered as text.
+// Then a C input device presses keys on its own thread; the key map it calls back into turns
+// them into messages that update the model further (Week 92).
+
+use ui
+use device
+
+enum Msg {
+    Inc
+    Add(i64)
+    Rename(str)
+    Reset
+}
+
+struct Model {
+    count: i64
+    name: str
+}
+
+struct App<S, M> {
+    init: S
+    update: fn(S, M) -> S
+    view: fn(S) -> ui.Node<M>
+}
+
+fn update(model: Model, msg: Msg) -> Model {
+    return match msg {
+        Msg.Inc => Model { count: model.count + 1, name: model.name },
+        Msg.Add(k) => Model { count: model.count + k, name: model.name },
+        Msg.Rename(name) => Model { count: model.count, name: name },
+        Msg.Reset => Model { count: 0, name: model.name },
+    }
+}
+
+fn view(model: Model) -> ui.Node<Msg> {
+    return ui.column([
+        ui.text("{model.name}: {model.count}"),
+        ui.button("+1", Msg.Inc),
+        ui.button("+5", Msg.Add(5), ui.Style { padding: 1 }),
+        ui.button("reset", Msg.Reset, ui.Style { marker: "!" }),
+    ])
+}
+
+// Replays `msgs` through the stored `update`, as an event loop would.
+fn replay<S, M>(app: App<S, M>, msgs: [M]) -> S {
+    let mut state = app.init
+    for msg in msgs {
+        state = app.update(state, msg)
+    }
+    return state
+}
+
+// The keys the device can press, by message code: '+', '5', 'r'.
+fn key_map() -> [i32] {
+    return [43, 53, 114]
+}
+
+fn message(code: i32) -> Msg {
+    if code == 0 {
+        return Msg.Inc
+    }
+    if code == 1 {
+        return Msg.Add(5)
+    }
+    return Msg.Reset
+}
+
+// The message code of `key` in `map`, or -1 for a key the map does not know.
+fn decode(map: [i32], key: i32) -> i32 {
+    let mut i = 0
+    while i < map.len() {
+        if map[i] == key {
+            return i32(i)
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Presses `keys` on the C device and returns the messages they mean. The key map is captured
+// by the callback the device thread asks; unknown keys are ignored.
+fn device_messages(keys: [i32]) -> [Msg] {
+    let map = key_map()
+    let codes = device.press(keys, |key| decode(map, key))
+    let mut msgs: [Msg] = []
+    for code in codes {
+        msgs.push(message(code))
+    }
+    return msgs
+}
+
+fn counter_app() -> App<Model, Msg> {
+    return App { init: Model { count: 0, name: "clicks" }, update: update, view: view }
+}
+
+fn messages() -> [Msg] {
+    return [Msg.Inc, Msg.Add(5), Msg.Inc, Msg.Rename("total"), Msg.Reset, Msg.Add(41), Msg.Inc]
+}
+
+test "replay" {
+    let app = counter_app()
+    let model = replay(app, messages())
+    assert model.count == 42
+    assert model.name == "total"
+    let tree = (app.view)(model)
+    assert ui.buttons(tree) == 3
+}
+
+test "device events" {
+    let app = counter_app()
+    let model = replay(app, device_messages([43, 120, 53, 43]))
+    assert model.count == 7
+}
+
+test "render" {
+    let app = counter_app()
+    let text = ui.render(app.view(app.init))
+    assert text == "column\n  clicks: 0\n  [*+1*]\n  [* +5 *]\n  [!reset!]\n"
+}
+
+fn main() {
+    let app = counter_app()
+    let model = replay(app, messages())
+    println("model: {model.name} = {model.count}")
+    let pressed = App { init: model, update: update, view: view }
+    let model = replay(pressed, device_messages([114, 53, 53, 43, 63]))
+    println("after device: {model.name} = {model.count}")
+    print(ui.render(app.view(model)))
+}

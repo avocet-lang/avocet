@@ -70,6 +70,10 @@ pub struct ObjectOptions {
     /// `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin`, `riscv64gc-unknown-linux-gnu`,
     /// `x86_64-unknown-linux-gnu`). Uses the host ISA when `None`.
     pub target_triple: Option<String>,
+    /// A mixed Release build (Week 93): the symbols (`avocet_fn_<id>_<name>`) of the functions
+    /// an LLVM object defines. They are imported instead of compiled, and every other function
+    /// is exported so that object can call it. Empty for a Cranelift-only object.
+    pub llvm_symbols: HashSet<String>,
 }
 
 impl Default for ObjectOptions {
@@ -79,6 +83,7 @@ impl Default for ObjectOptions {
             require_main: true,
             emit_c_main: false,
             target_triple: None,
+            llvm_symbols: HashSet::new(),
         }
     }
 }
@@ -182,6 +187,7 @@ pub(crate) fn compile_to_object(
     let mut unique_fbip_fns: HashMap<usize, FuncId> = HashMap::new();
     let mut contracted_fbip = HashMap::new();
     let mut main_fn_entry: Option<(FuncId, &MirFn)> = None;
+    let mut llvm_fns: HashSet<usize> = HashSet::new();
     for (f_idx, f) in mir.functions.iter().enumerate() {
         if !f.sig.generic_params.is_empty() {
             fn_ids.push(None);
@@ -195,11 +201,23 @@ pub(crate) fn compile_to_object(
         sig.returns
             .push(AbiParam::new(clif_val_ty(&f.sig.return_type)));
         let symbol = format!("avocet_fn_{}_{}", f.sig.id.0, f.sig.name);
+        let from_llvm = opts.llvm_symbols.contains(&symbol);
+        let linkage = if from_llvm {
+            Linkage::Import
+        } else if opts.llvm_symbols.is_empty() {
+            Linkage::Local
+        } else {
+            Linkage::Export
+        };
         let id = module
-            .declare_function(&symbol, Linkage::Local, &sig)
+            .declare_function(&symbol, linkage, &sig)
             .map_err(|e| format!("failed to declare AOT function '{}': {e}", f.sig.name))?;
+        if from_llvm {
+            llvm_fns.insert(f_idx);
+        }
         let contracted_body = contracted_fbip_body(f, &mir);
-        if f.sig.name != "main"
+        if !from_llvm
+            && f.sig.name != "main"
             && (contracted_body.is_some() || use_fbip_cfg_path(f) && is_leaf_fbip_candidate(f))
         {
             let uniq_sym = format!("avocet_fn_{}_{}_unique", f.sig.id.0, f.sig.name);
@@ -253,8 +271,17 @@ pub(crate) fn compile_to_object(
                 tname.replace('.', "_"),
                 m.sig.name
             );
+            // A mixed Release build imports the methods LLVM defines and exports the others.
+            let from_llvm = opts.llvm_symbols.contains(&symbol);
+            let linkage = if from_llvm {
+                Linkage::Import
+            } else if opts.llvm_symbols.is_empty() {
+                Linkage::Local
+            } else {
+                Linkage::Export
+            };
             let id = module
-                .declare_function(&symbol, Linkage::Local, &sig)
+                .declare_function(&symbol, linkage, &sig)
                 .map_err(|e| {
                     format!("failed to declare AOT method '{tname}.{}': {e}", m.sig.name)
                 })?;
@@ -263,7 +290,9 @@ pub(crate) fn compile_to_object(
                 (tname.clone(), m.sig.name.clone()),
                 (id, m.sig.return_type.clone(), is_mut_self),
             );
-            method_entries.push((id, m));
+            if !from_llvm {
+                method_entries.push((id, m));
+            }
         }
     }
 
@@ -296,6 +325,9 @@ pub(crate) fn compile_to_object(
         let Some(func_id) = meta.fn_ids[idx] else {
             continue;
         };
+        if llvm_fns.contains(&idx) {
+            continue;
+        }
         if let Some(&uniq_id) = unique_fbip_fns.get(&idx) {
             let (leaf_id, leaf) = contracted_fbip
                 .get(&idx)
@@ -491,7 +523,8 @@ pub(crate) fn compile_module_object(
     let mut fn_ids: Vec<Option<FuncId>> = Vec::with_capacity(mir.functions.len());
     let mut main_fn_entry: Option<(FuncId, &MirFn)> = None;
     let mut self_exported: HashMap<String, FuncId> = HashMap::new();
-    for f in &mir.functions {
+    let mut llvm_fns: HashSet<usize> = HashSet::new();
+    for (f_idx, f) in mir.functions.iter().enumerate() {
         if !f.sig.generic_params.is_empty() {
             fn_ids.push(None);
             continue;
@@ -504,14 +537,24 @@ pub(crate) fn compile_module_object(
         sig.returns
             .push(AbiParam::new(clif_val_ty(&f.sig.return_type)));
         let symbol = format!("avocet_mod_{safe_mod}_fn_{}", f.sig.name);
+        // A mixed Release build (Week 94) imports the functions the module's LLVM object defines.
+        let from_llvm = opts.llvm_symbols.contains(&symbol);
+        let linkage = if from_llvm {
+            Linkage::Import
+        } else {
+            Linkage::Export
+        };
         let id = module
-            .declare_function(&symbol, Linkage::Export, &sig)
+            .declare_function(&symbol, linkage, &sig)
             .map_err(|e| {
                 format!(
                     "failed to declare AOT module fn '{module_name}.{}': {e}",
                     f.sig.name
                 )
             })?;
+        if from_llvm {
+            llvm_fns.insert(f_idx);
+        }
         self_exported.insert(f.sig.name.clone(), id);
         if is_entry && f.sig.name == "main" {
             if !f.sig.params.is_empty() {
@@ -530,6 +573,7 @@ pub(crate) fn compile_module_object(
 
     // Declare all concrete impl methods locally with module-scoped symbols.
     let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
+    let mut llvm_methods: HashSet<FuncId> = HashSet::new();
     let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
         let tname = target_type_name(&imp.target_type);
@@ -549,9 +593,16 @@ pub(crate) fn compile_module_object(
                 safe_symbol_segment(&tname),
                 m.sig.name
             );
-            // Exported: modules that use this module's types call its methods.
+            // Exported: modules that use this module's types call its methods. A mixed Release
+            // build imports the methods the module's LLVM object defines.
+            let from_llvm = opts.llvm_symbols.contains(&symbol);
+            let linkage = if from_llvm {
+                Linkage::Import
+            } else {
+                Linkage::Export
+            };
             let id = module
-                .declare_function(&symbol, Linkage::Export, &sig)
+                .declare_function(&symbol, linkage, &sig)
                 .map_err(|e| {
                     format!(
                         "failed to declare AOT method '{module_name}::{tname}.{}': {e}",
@@ -563,6 +614,9 @@ pub(crate) fn compile_module_object(
                 (tname.clone(), m.sig.name.clone()),
                 (id, m.sig.return_type.clone(), is_mut_self),
             );
+            if from_llvm {
+                llvm_methods.insert(id);
+            }
             method_entries.push((id, m));
         }
     }
@@ -659,6 +713,9 @@ pub(crate) fn compile_module_object(
         let Some(func_id) = meta.fn_ids[idx] else {
             continue;
         };
+        if llvm_fns.contains(&idx) {
+            continue;
+        }
         let mut fn_imports = HashMap::new();
         collect_imported_calls_in_block(&f.body, &mut fn_imports);
         // An FBIP body calls only imports that follow the native calling convention.
@@ -696,6 +753,9 @@ pub(crate) fn compile_module_object(
     }
 
     for (func_id, m) in method_entries {
+        if llvm_methods.contains(&func_id) {
+            continue;
+        }
         compile_user_fn(
             &mut module,
             &mut ctx,
@@ -1509,6 +1569,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
         MirExprKind::Call { callee, args } => {
             if let MirCallee::ImportedFunction { module, name } = callee
                 && kernel_arg_index(module, name).is_none()
+                && !crate::jit::is_native_builtin_import(module, name)
                 && !matches!(
                     module.as_str(),
                     "std.json" | "std.net" | "std.http" | "std.db" | "std.tensor"
@@ -1516,6 +1577,11 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
                 && !(module == "std.process" && name == "run")
                 && module != avocet_ffi::PY_BUILTIN_MODULE
                 && !module.starts_with(avocet_ffi::PY_MODULE_PREFIX)
+                // `use c` functions and the `ffi` builtins are C symbols, not other modules'.
+                && module != avocet_ffi::FFI_BUILTIN_MODULE
+                && !module.starts_with(avocet_ffi::C_MODULE_PREFIX)
+                // `value.__closure$f` builds a function value of this module's `f`.
+                && module != "value"
             {
                 let params: Vec<(Ty, bool)> = args
                     .iter()

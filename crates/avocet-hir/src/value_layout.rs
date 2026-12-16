@@ -44,6 +44,11 @@ impl<'a> ValueLayouts<'a> {
         }
     }
 
+    /// The definition of the record named `name`.
+    pub fn struct_def(&self, name: &str) -> Option<&'a HirStruct> {
+        self.structs.get(name).copied()
+    }
+
     pub fn memory_layout(&self, ty: &Ty) -> Result<MemoryLayout, String> {
         self.value_memory_layout(ty)
     }

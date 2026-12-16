@@ -1,0 +1,35 @@
+// Week 85 (GEN-1): methods of a generic impl are specialized for the receiver's type arguments.
+// 0.1.0 compiled them once with `T` erased, which failed Cranelift verification for `f64`.
+// Native ownership tracking does not cover generic record instances yet, so this fixture is
+// compared by output instead of the strict allocation audit.
+
+struct Holder<T> {
+    value: T
+}
+
+impl<T> Holder<T> {
+    fn get(self) -> T {
+        return self.value
+    }
+
+    fn with<U>(self, u: U) -> (T, U) {
+        return (self.value, u)
+    }
+}
+
+fn main() {
+    let f = Holder { value: 2.5 }
+    println(f.get() * 2.0)
+    let s = Holder { value: "abc" }
+    println(s.get().len())
+    let q = Holder { value: 7 }.with("seven")
+    println("{q.0} {q.1}")
+    let r = Holder { value: 1.5 }.with(true)
+    println("{r.0} {r.1}")
+}
+
+test "generic impl methods" {
+    assert Holder { value: 2.5 }.get() == 2.5
+    assert Holder { value: "s" }.get() == "s"
+    assert Holder { value: 7 }.with("x").1 == "x"
+}

@@ -213,3 +213,44 @@ fn fmt_keeps_multiline_string_bytes_and_interpolation() {
         );
     }
 }
+
+/// Week 87 (FN-3): `ident<i64>` ending an expression is an instantiated generic function
+/// value, while a spaced `<` and a `>` followed by an operand stay comparisons.
+#[test]
+fn instantiated_generic_function_values_parse_and_format() {
+    let source = SourceFile::new(
+        "instantiate.avo",
+        "fn f(a: i64, b: i64) -> bool {\n    let g = id<i64>\n    let h = apply(ui.text<Msg>, id<str>)\n    let c = a < b\n    return a<b == c\n}\n",
+    );
+    let parsed = parse(&source);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+    let formatted = format_source(&source).unwrap();
+    assert!(formatted.contains("let g = id<i64>\n"), "{formatted}");
+    assert!(
+        formatted.contains("apply(ui.text<Msg>, id<str>)"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("let c = a < b\n"), "{formatted}");
+    assert!(formatted.contains("return a < b == c"), "{formatted}");
+    let formatted_source = SourceFile::new("instantiate.avo", formatted.clone());
+    assert_eq!(format_source(&formatted_source).unwrap(), formatted);
+}
+
+/// Week 88 (FN-2): `(T)` groups a type, as `(x)` groups an expression, so an optional function
+/// value is `(fn(i64) -> i64)?`; `(T,)` is a one-element tuple.
+#[test]
+fn parenthesized_types_group_and_format() {
+    let source = SourceFile::new(
+        "group.avo",
+        "fn f(a: (fn(i64) -> i64)?, b: (i64,), c: ((i64)), d: fn(i64) -> i64?) {\n}\n",
+    );
+    let parsed = parse(&source);
+    assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+    let formatted = format_source(&source).unwrap();
+    assert!(
+        formatted.contains("a: (fn(i64) -> i64)?, b: (i64,), c: i64, d: fn(i64) -> i64?"),
+        "{formatted}"
+    );
+    let formatted_source = SourceFile::new("group.avo", formatted.clone());
+    assert_eq!(format_source(&formatted_source).unwrap(), formatted);
+}

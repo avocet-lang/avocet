@@ -626,7 +626,15 @@ impl Formatter<'_> {
                     }
                     self.fmt_type(e);
                 }
+                if elems.len() == 1 {
+                    self.push_char(',');
+                }
                 self.push_char(')');
+            }
+            TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Fn { .. }) => {
+                self.push_char('(');
+                self.fmt_type(inner);
+                self.push(")?");
             }
             TypeKind::Optional(inner) => {
                 self.fmt_type(inner);
@@ -946,6 +954,22 @@ impl Formatter<'_> {
                     self.fmt_expr(a);
                 }
                 self.push_char(')');
+            }
+            ExprKind::NamedArg { name, value } => {
+                self.push(&name.name);
+                self.push(": ");
+                self.fmt_expr(value);
+            }
+            ExprKind::Instantiate { base, generic_args } => {
+                self.fmt_expr(base);
+                self.push_char('<');
+                for (i, g) in generic_args.iter().enumerate() {
+                    if i > 0 {
+                        self.push(", ");
+                    }
+                    self.fmt_type(g);
+                }
+                self.push_char('>');
             }
             ExprKind::Field { base, field } => {
                 let need_parens = expr_prec(base) < 90;
@@ -1305,6 +1329,7 @@ const fn expr_prec(expr: &Expr) -> u8 {
         ExprKind::Lambda { .. } => 5,
         ExprKind::Unary { .. } => 80,
         ExprKind::Call { .. }
+        | ExprKind::Instantiate { .. }
         | ExprKind::Field { .. }
         | ExprKind::Index { .. }
         | ExprKind::Try(_) => 90,

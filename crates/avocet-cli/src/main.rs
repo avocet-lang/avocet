@@ -50,13 +50,149 @@ fn ffi_config() -> &'static FfiCliConfig {
     FFI_CONFIG.get_or_init(FfiCliConfig::default)
 }
 
-/// HIR lowering with the `-I` C include directories applied.
-fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
-    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_config().include_dirs)
+/// The `[native]` settings of the workspace being compiled (Week 90, NAT-2): set by
+/// `compile_workspace_to_mir`, empty for a single file.
+static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex::new(None);
+
+/// `build --target`, which picks the `[native]` platform table.
+static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn native_plan() -> pkg::NativePlan {
+    NATIVE_PLAN
+        .lock()
+        .map(|plan| plan.clone().unwrap_or_default())
+        .unwrap_or_default()
 }
 
+/// Appends `cli` to `manifest`, dropping manifest entries the command line repeats: the
+/// command line's position wins.
+fn merge_with_cli<T: Clone + PartialEq>(manifest: Vec<T>, cli: &[T]) -> Vec<T> {
+    let mut out: Vec<T> = manifest.into_iter().filter(|m| !cli.contains(m)).collect();
+    out.extend(cli.iter().cloned());
+    out
+}
+
+/// `use c` header search directories: the manifests' `include-dirs`, then `-I`.
+fn ffi_include_dirs() -> Vec<PathBuf> {
+    let manifest = native_plan()
+        .include_dirs
+        .into_iter()
+        .map(|d| d.value)
+        .collect();
+    merge_with_cli(manifest, &ffi_config().include_dirs)
+}
+
+/// HIR lowering with the `-I` C include directories applied.
+fn lower_hir(source: &SourceFile, program: &avocet_parser::Program) -> avocet_hir::HirResult {
+    avocet_hir::lower_and_check_with_c_includes(source, program, &ffi_include_dirs())
+}
+
+/// The link settings: the manifests' `[native]` tables followed by `-l` and `-L`.
 fn ffi_link_options() -> avocet_codegen_cranelift::FfiLinkOptions {
-    ffi_config().link.clone()
+    let cli = &ffi_config().link;
+    let plan = native_plan();
+    let manifest_libs: Vec<String> = plan.libs.iter().map(|l| l.value.clone()).collect();
+    let manifest_dirs = plan.lib_dirs.iter().map(|d| d.value.clone()).collect();
+    let libs = cli
+        .libs
+        .as_ref()
+        .map(|cli_libs| merge_with_cli(manifest_libs.clone(), cli_libs));
+    avocet_codegen_cranelift::FfiLinkOptions {
+        extra_libs: if libs.is_some() {
+            Vec::new()
+        } else {
+            manifest_libs
+        },
+        libs,
+        lib_dirs: merge_with_cli(manifest_dirs, &cli.lib_dirs),
+        runtime_dirs: plan.runtime_dirs(),
+        runtime_files: plan.runtime_files.iter().map(|f| f.value.clone()).collect(),
+    }
+}
+
+/// Lets a program started by `run` find the workspace's native libraries (NAT-3).
+fn add_native_search_path(cmd: &mut Command) {
+    let opts = ffi_link_options();
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in opts.lib_dirs.iter().chain(&opts.runtime_dirs) {
+        if !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+    let var = if cfg!(windows) {
+        "PATH"
+    } else if cfg!(target_os = "macos") {
+        "DYLD_LIBRARY_PATH"
+    } else {
+        "LD_LIBRARY_PATH"
+    };
+    if let Some(old) = std::env::var_os(var) {
+        dirs.extend(std::env::split_paths(&old));
+    }
+    if let Ok(joined) = std::env::join_paths(dirs) {
+        cmd.env(var, joined);
+    }
+}
+
+/// Copies the `[native] runtime-files` next to a built executable (NAT-3).
+fn copy_runtime_files(output: &Path) -> Result<(), String> {
+    let dir = output.parent().unwrap_or(Path::new("."));
+    for file in native_plan().runtime_files {
+        let Some(name) = file.value.file_name() else {
+            continue;
+        };
+        let dest = dir.join(name);
+        if dest == file.value || fs::read(&dest).ok() == fs::read(&file.value).ok() {
+            continue;
+        }
+        fs::copy(&file.value, &dest).map_err(|err| {
+            format!(
+                "cannot copy runtime file '{}' of package '{}' to '{}': {err}",
+                file.value.display(),
+                file.package,
+                dest.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// After a failed link or load, names the native libraries and where they came from (NAT-4).
+fn native_failure_note() {
+    let opts = ffi_link_options();
+    let plan = native_plan();
+    if plan.libs.is_empty() && opts.libs.is_none() && opts.lib_dirs.is_empty() {
+        return;
+    }
+    let cli_libs = ffi_config().link.libs.as_deref().unwrap_or_default();
+    let mut libs: Vec<String> = plan
+        .libs
+        .iter()
+        .filter(|l| !cli_libs.contains(&l.value))
+        .map(|l| format!("{} ({})", l.value, l.package))
+        .collect();
+    libs.extend(cli_libs.iter().map(|l| format!("{l} (--link)")));
+    let dirs: Vec<String> = opts
+        .lib_dirs
+        .iter()
+        .map(|d| d.display().to_string())
+        .collect();
+    eprintln!(
+        "note: native libraries: {}; library directories: {}",
+        if libs.is_empty() {
+            "(header defaults)".to_string()
+        } else {
+            libs.join(", ")
+        },
+        if dirs.is_empty() {
+            "(none)".to_string()
+        } else {
+            dirs.join(", ")
+        }
+    );
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -223,7 +359,8 @@ enum Commands {
         /// Embed GPU kernels and report dispatch failures instead of falling back to the CPU.
         #[arg(long)]
         strict_gpu: bool,
-        /// Save the native LLVM IR, or analysis IR when the native build uses Cranelift.
+        /// Save the native LLVM IR of the functions LLVM compiles, or analysis IR when the whole
+        /// native build uses Cranelift.
         #[arg(long)]
         emit_llvm_ir: Option<PathBuf>,
         /// Optional path to emit WASI Component Model `.wit` interface definitions.
@@ -362,8 +499,16 @@ fn main() -> ExitCode {
         link: avocet_codegen_cranelift::FfiLinkOptions {
             libs: (!cli.link.is_empty()).then(|| cli.link.clone()),
             lib_dirs: cli.lib_dirs.clone(),
+            ..Default::default()
         },
     });
+    if let Commands::Build {
+        target: Some(target),
+        ..
+    } = &cli.command
+    {
+        let _ = BUILD_TARGET.set(target.clone());
+    }
 
     match cli.command {
         Commands::Spec => {
@@ -931,6 +1076,25 @@ fn compile_workspace_to_mir(
         WorkspaceInput::Siblings(_, workspace) => workspace.clone(),
     };
 
+    // NAT-1..2: the `[native]` settings of the target platform; wasm has none.
+    let target = BUILD_TARGET.get().map(String::as_str);
+    let plan = if is_wasm_target(target) {
+        pkg::NativePlan::default()
+    } else {
+        let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
+        match workspace.native_plan(os) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    };
+    let replaces_header_libs = plan.replaces_header_libs.clone();
+    if let Ok(mut slot) = NATIVE_PLAN.lock() {
+        *slot = Some(plan);
+    }
+
     let mut inputs = workspace_modules::load(&workspace)?;
     let mut diagnostics: Vec<_> = inputs
         .iter_mut()
@@ -944,41 +1108,47 @@ fn compile_workspace_to_mir(
     }
 
     let mut exports = std::collections::HashMap::<String, avocet_hir::ModuleExport>::new();
-    let mut mir_programs = Vec::with_capacity(inputs.len());
-    let mut imported_modes = std::collections::HashMap::new();
+    let mut hirs = Vec::with_capacity(inputs.len());
     for input in &inputs {
-        let src = &input.source;
-        let module_name = &input.module.name;
         let hir = input.lower(&mut exports);
         diagnostics.extend(hir.diagnostics);
-        let mir_res = avocet_mir::lower_module_for_codegen(src, &hir.program, &imported_modes);
-        for f in &mir_res.program.functions {
-            if f.sig.is_pub && f.sig.generic_params.is_empty() {
-                imported_modes.insert(
-                    format!("{module_name}.{}", f.sig.name),
-                    f.cfg.params.iter().map(|p| p.ownership).collect(),
-                );
-            }
-        }
-        for imp in &mir_res.program.impls {
-            let Some(name) = imp.target_type.named_type_name() else {
-                continue;
-            };
-            if !imp.generic_params.is_empty() || name.contains('.') {
-                continue;
-            }
-            for method in &imp.methods {
-                if method.sig.is_pub && method.sig.generic_params.is_empty() {
-                    imported_modes.insert(
-                        format!("{module_name}.{name}::{}", method.sig.name),
-                        method.cfg.params.iter().map(|p| p.ownership).collect(),
-                    );
-                }
-            }
-        }
-        diagnostics.extend(mir_res.diagnostics);
-        mir_programs.push(mir_res.program);
+        hirs.push(hir.program);
     }
+    let hir_diagnostics = diagnostics;
+
+    // A module that calls another module's generic function requests a concrete instance of it,
+    // which the defining module (lowered earlier) exports. Lower again until no module requests
+    // an instance it was not lowered with. Instances can request further instances, so the
+    // round count is bounded to stop runaway polymorphic recursion.
+    const MAX_GENERIC_ROUNDS: usize = 16;
+    let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
+    let mut round = 0;
+    let (mut diagnostics, mut mir_programs) = loop {
+        round += 1;
+        let (diagnostics, programs, requests) =
+            lower_workspace_mir(&inputs, &hirs, &exports, &instances);
+        let fresh: Vec<_> = requests
+            .into_iter()
+            .filter(|r| !instances.contains(r))
+            .collect();
+        if fresh.is_empty() {
+            let mut all = hir_diagnostics;
+            all.extend(diagnostics);
+            break (all, programs);
+        }
+        if round == MAX_GENERIC_ROUNDS {
+            eprintln!(
+                "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
+                fresh[0].module, fresh[0].template
+            );
+            return Err(ExitCode::from(2));
+        }
+        for r in fresh {
+            if !instances.contains(&r) {
+                instances.push(r);
+            }
+        }
+    };
 
     // `avocet test`: errors inside test blocks fail those tests alone.
     let mut isolated = None;
@@ -1016,6 +1186,17 @@ fn compile_workspace_to_mir(
         );
     }
 
+    // A package's `[native] libs` replace the libraries its `use c` headers imply.
+    for (input, mir) in inputs.iter().zip(mir_programs.iter_mut()) {
+        if replaces_header_libs.contains(&input.package.name) {
+            for import in &mut mir.imports {
+                if let Some(foreign) = &mut import.foreign {
+                    foreign.link = None;
+                }
+            }
+        }
+    }
+
     let modules = inputs
         .into_iter()
         .zip(mir_programs)
@@ -1032,6 +1213,65 @@ fn compile_workspace_to_mir(
         modules,
         isolated,
     })
+}
+
+/// Lowers every module of a workspace to MIR in dependency order, exporting the requested
+/// generic `instances` from their defining modules. Returns the diagnostics, the programs and
+/// the instances the modules' calls need.
+fn lower_workspace_mir(
+    inputs: &[workspace_modules::WorkspaceModule<'_>],
+    hirs: &[avocet_hir::HirProgram],
+    exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
+    instances: &[avocet_mir::GenericInstance],
+) -> (
+    Vec<avocet_diag::Diagnostic>,
+    Vec<avocet_mir::MirProgram>,
+    Vec<avocet_mir::GenericInstance>,
+) {
+    let mut diagnostics = Vec::new();
+    let mut requests = Vec::new();
+    let mut mir_programs = Vec::with_capacity(inputs.len());
+    let mut imported_modes = std::collections::HashMap::new();
+    for (input, hir) in inputs.iter().zip(hirs) {
+        let src = &input.source;
+        let module_name = &input.module.name;
+        let own: Vec<_> = instances
+            .iter()
+            .filter(|i| i.module == *module_name)
+            .cloned()
+            .collect();
+        let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own);
+        let (mir_res, needed) =
+            avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
+        requests.extend(needed);
+        for f in &mir_res.program.functions {
+            if f.sig.is_pub && f.sig.generic_params.is_empty() {
+                imported_modes.insert(
+                    format!("{module_name}.{}", f.sig.name),
+                    f.cfg.params.iter().map(|p| p.ownership).collect(),
+                );
+            }
+        }
+        for imp in &mir_res.program.impls {
+            let Some(name) = imp.target_type.named_type_name() else {
+                continue;
+            };
+            if !imp.generic_params.is_empty() || name.contains('.') {
+                continue;
+            }
+            for method in &imp.methods {
+                if method.sig.is_pub && method.sig.generic_params.is_empty() {
+                    imported_modes.insert(
+                        format!("{module_name}.{name}::{}", method.sig.name),
+                        method.cfg.params.iter().map(|p| p.ownership).collect(),
+                    );
+                }
+            }
+        }
+        diagnostics.extend(mir_res.diagnostics);
+        mir_programs.push(mir_res.program);
+    }
+    (diagnostics, mir_programs, requests)
 }
 
 fn run_check_dispatch(
@@ -1110,9 +1350,10 @@ fn run_test_dispatch(
                 .map(|m| (m.module.name.clone(), &m.source, &m.mir))
                 .collect();
             let isolated = compiled.isolated.take();
-            match avocet_codegen_cranelift::run_project_tests_with_stdout(
+            match avocet_codegen_cranelift::run_project_tests_with_ffi_and_stdout(
                 &jit_inputs,
                 filter,
+                &ffi_link_options(),
                 matches!(error_format, ErrorFormat::Human),
             ) {
                 Ok(mut test_report) => {
@@ -1125,6 +1366,7 @@ fn run_test_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: Cranelift JIT failed: {err}");
+                    native_failure_note();
                     ExitCode::from(2)
                 }
             }
@@ -1202,7 +1444,11 @@ fn workspace_build_cache(
         return None;
     };
     let workspace = pkg::resolve_workspace(manifest_path).ok()?;
-    if workspace.packages.iter().any(package_uses_ffi) {
+    if workspace
+        .packages
+        .iter()
+        .any(|p| !p.native.is_empty() || package_uses_ffi(p))
+    {
         return None;
     }
     let entry = workspace.select_entry_package(package).ok()?;
@@ -1406,6 +1652,16 @@ fn run_build_dispatch(
                         .join("wasm32-wasip2")
                         .join(format!("{}.wasm", entry_pkg.name))
                 });
+                let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(
+                    &entry_mod.source,
+                    &entry_mod.mir,
+                );
+                if !target_diagnostics.is_empty() {
+                    return emit_report(
+                        &AiJsonReport::from_diagnostics(target_diagnostics),
+                        error_format,
+                    );
+                }
                 return emit_wasm_artifacts(
                     &entry_mod.module.path,
                     &entry_mod.mir,
@@ -1465,6 +1721,10 @@ fn run_build_dispatch(
             );
             match build {
                 Ok((report, release_note)) => {
+                    if !emit_obj && let Err(err) = copy_runtime_files(&report.output_path) {
+                        eprintln!("error: {err}");
+                        return ExitCode::from(2);
+                    }
                     if let Some(cached) = &cache {
                         write_build_cache(&report.output_path, &cached.fingerprint);
                     }
@@ -1492,6 +1752,7 @@ fn run_build_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: workspace AOT build failed: {err}");
+                    native_failure_note();
                     ExitCode::from(2)
                 }
             }
@@ -1556,10 +1817,13 @@ fn run_aot_dispatch(
                 None,
             ) {
                 eprintln!("error: workspace AOT build failed: {err}");
+                native_failure_note();
                 return ExitCode::from(2);
             }
 
-            let status = Command::new(&tmp_exe).args(args).status();
+            let mut command = Command::new(&tmp_exe);
+            add_native_search_path(&mut command);
+            let status = command.args(args).status();
             let _ = fs::remove_file(&tmp_exe);
 
             match status {
@@ -1847,6 +2111,18 @@ fn run_wasm_build(
         Ok(m) => m,
         Err(code) => return code,
     };
+    // Target diagnostics at source spans, before the emitter runs (FN-4).
+    let source = match load_source(path) {
+        Ok(source) => source,
+        Err(code) => return code,
+    };
+    let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(&source, &mir);
+    if !target_diagnostics.is_empty() {
+        return emit_report(
+            &AiJsonReport::from_diagnostics(target_diagnostics),
+            error_format,
+        );
+    }
     let output_path = output
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_wasm_output(path));
@@ -2140,6 +2416,7 @@ fn build_source_with_profile(
     build_with_profile(
         path,
         mir,
+        None,
         opts,
         release,
         emit_llvm_ir,
@@ -2157,22 +2434,71 @@ fn build_project_with_profile(
     gpu: GpuBuild,
     emit_llvm_ir: Option<&Path>,
 ) -> ProfileBuild {
-    let restriction = if modules.len() != 1 {
-        Some("multi-module linking uses the Cranelift module ABI")
-    } else if gpu.enabled() {
-        Some("GPU fat builds use the Cranelift host wrapper")
-    } else {
-        None
-    };
-    build_with_profile(path, mir, opts, release, emit_llvm_ir, restriction, || {
-        gpu.build_project(modules, entry, opts)
-    })
+    let restriction = gpu
+        .enabled()
+        .then_some("GPU fat builds use the Cranelift host wrapper");
+    // Week 94: each module of a workspace gets its own LLVM object.
+    let workspace = (modules.len() != 1).then_some((modules, entry));
+    build_with_profile(
+        path,
+        mir,
+        workspace,
+        opts,
+        release,
+        emit_llvm_ir,
+        restriction,
+        || gpu.build_project(modules, entry, opts),
+    )
+}
+
+/// The modules of a workspace build and its entry module.
+type WorkspaceModules<'a> = (&'a [(String, &'a avocet_mir::MirProgram)], &'a str);
+
+/// Prepares each module of a workspace for a mixed Release build (Week 94).
+#[cfg(feature = "mlir")]
+fn prepare_workspace_release(
+    (modules, entry): WorkspaceModules<'_>,
+    build: &BuildOptions,
+) -> Result<Vec<(Option<String>, avocet_codegen_mlir::NativeRelease)>, String> {
+    let prepared: Vec<(String, avocet_mir::MirProgram)> = modules
+        .iter()
+        .map(|(name, mir)| {
+            let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
+            (name.clone(), native)
+        })
+        .collect();
+    let project: Vec<(String, &avocet_mir::MirProgram)> = prepared
+        .iter()
+        .map(|(name, mir)| (name.clone(), mir))
+        .collect();
+    let native_exports: std::collections::HashSet<String> =
+        avocet_codegen_cranelift::project_native_exports(modules, entry, build)?
+            .into_keys()
+            .collect();
+    prepared
+        .iter()
+        .map(|(name, mir)| {
+            let opts = avocet_codegen_mlir::MlirLowerOptions {
+                module_name: name.clone(),
+                include_tests: false,
+            };
+            let module = avocet_codegen_mlir::WorkspaceModule {
+                name,
+                project: &project,
+                native_exports: &native_exports,
+            };
+            avocet_codegen_mlir::prepare_native_release_module(mir, &opts, &module)
+                .map(|release| (Some(name.clone()), release))
+        })
+        .collect()
 }
 
 #[cfg(feature = "mlir")]
+#[allow(clippy::too_many_arguments)]
 fn build_with_profile(
     path: &Path,
     mir: &avocet_mir::MirProgram,
+    workspace: Option<WorkspaceModules<'_>>,
     build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
@@ -2226,9 +2552,9 @@ fn build_with_profile(
         Ok(())
     };
     if release {
-        let library_object = (build.emit_object_only
-            && !mir.functions.iter().any(|f| f.sig.name == "main"))
-        .then_some("library objects use the Cranelift object ABI");
+        let library_object = build
+            .emit_object_only
+            .then_some("object files use the Cranelift object ABI");
         let selection = restriction
             .or(library_object)
             .or(build
@@ -2236,7 +2562,13 @@ fn build_with_profile(
                 .as_ref()
                 .map(|_| "explicit native targets use Cranelift"))
             .map_or_else(
-                || llvm::prepare_native_release(mir, &opts),
+                || match workspace {
+                    Some(workspace) => prepare_workspace_release(workspace, build),
+                    None => {
+                        let native = avocet_codegen_cranelift::prepare_native_mir(mir);
+                        llvm::prepare_native_release(&native, &opts).map(|r| vec![(None, r)])
+                    }
+                },
                 |reason| Err(reason.into()),
             )
             .and_then(|prepared| {
@@ -2244,22 +2576,107 @@ fn build_with_profile(
                     .map(|tool| (prepared, tool))
                     .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
             });
+        // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
+        // entry point, and the objects are linked together. A workspace (Week 94) has one LLVM
+        // object per module that has an LLVM function.
+        let left: Vec<(String, String)> = selection
+            .as_ref()
+            .map(|(releases, _)| {
+                releases
+                    .iter()
+                    .flat_map(|(module, release)| {
+                        release.cranelift_fns.iter().map(move |(name, reason)| {
+                            let name = match module {
+                                Some(module) => format!("{module}.{name}"),
+                                None => name.clone(),
+                            };
+                            (name, reason.clone())
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selection = selection.and_then(|(releases, tool)| {
+            if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
+                Err(format!(
+                    "no function has an executable LLVM lowering ({})",
+                    describe_cranelift_fns(&left)
+                ))
+            } else {
+                Ok((releases, tool))
+            }
+        });
         match selection {
-            Ok(((module, checks), tool)) => {
-                let report =
-                    avocet_codegen_cranelift::build_host_object(mir, build, |emit_c_main| {
+            Ok((releases, tool)) => {
+                let llvm_fns: usize = releases.iter().map(|(_, r)| r.llvm_symbols.len()).sum();
+                let total: usize = releases.iter().map(|(_, r)| r.total_fns()).sum();
+                // LLVM-4 (Week 95): a module is an LLVM module when LLVM compiles all of it.
+                let llvm_mods = releases
+                    .iter()
+                    .filter(|(_, r)| r.cranelift_fns.is_empty())
+                    .count();
+                let mods = releases.len();
+                if !left.is_empty() {
+                    eprintln!(
+                        "warning: LLVM Release leaves {} of {total} functions to Cranelift: {}",
+                        left.len(),
+                        describe_cranelift_fns(&left)
+                    );
+                }
+                let (eliminated, checks) = releases.iter().fold((0, 0), |(e, t), (_, r)| {
+                    (
+                        e + r.checks.eliminated_bounds_checks,
+                        t + r.checks.total_bounds_checks,
+                    )
+                });
+                let report = match workspace {
+                    None => {
+                        let release = &releases[0].1;
+                        let symbols = release.llvm_symbols.iter().cloned().collect();
+                        avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
+                            let start = Instant::now();
+                            let ir = llvm::native_release_ir(release)?;
+                            write_ir(&ir)?;
+                            let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
+                            Ok((object, start.elapsed().as_secs_f64() * 1000.0))
+                        })?
+                    }
+                    Some((modules, entry)) => {
                         let start = Instant::now();
-                        let ir =
-                            llvm::native_release_ir(&module, !build.emit_object_only, emit_c_main)?;
-                        write_ir(&ir)?;
-                        let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
-                        Ok((object, start.elapsed().as_secs_f64() * 1000.0))
-                    })?;
+                        let mut llvm_modules = avocet_codegen_cranelift::LlvmModules {
+                            symbols: std::collections::HashMap::new(),
+                            objects: Vec::new(),
+                            compile_ms: 0.0,
+                        };
+                        let mut all_ir = String::new();
+                        for (module, release) in &releases {
+                            if release.llvm_symbols.is_empty() {
+                                continue;
+                            }
+                            let module = module.clone().unwrap_or_default();
+                            let ir = llvm::native_release_ir(release)?;
+                            all_ir.push_str(&format!("; ---- module {module} ----\n{ir}\n"));
+                            llvm_modules
+                                .objects
+                                .push(llvm::compile_llvm_ir_with(&tool, &ir)?);
+                            llvm_modules
+                                .symbols
+                                .insert(module, release.llvm_symbols.iter().cloned().collect());
+                        }
+                        write_ir(&all_ir)?;
+                        llvm_modules.compile_ms = start.elapsed().as_secs_f64() * 1000.0;
+                        avocet_codegen_cranelift::build_mixed_project(
+                            modules,
+                            entry,
+                            build,
+                            llvm_modules,
+                        )?
+                    }
+                };
                 return Ok((
                     report,
                     format!(
-                        "{summary} [LLVM -O3: {tool}, cfg-bce={}/{}]",
-                        checks.eliminated_bounds_checks, checks.total_bounds_checks
+                        "{summary} [LLVM -O3: {tool}, cfg-bce={eliminated}/{checks}, llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}]"
                     ),
                 ));
             }
@@ -2277,10 +2694,21 @@ fn build_with_profile(
     Ok((fallback()?, summary))
 }
 
+/// `f (reason), g (reason)` for the functions a Release build leaves to Cranelift.
+#[cfg(feature = "mlir")]
+fn describe_cranelift_fns(fns: &[(String, String)]) -> String {
+    fns.iter()
+        .map(|(name, reason)| format!("'{name}' ({reason})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(not(feature = "mlir"))]
+#[allow(clippy::too_many_arguments)]
 fn build_with_profile(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
+    _workspace: Option<WorkspaceModules<'_>>,
     _build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
@@ -2330,7 +2758,9 @@ fn run_aot(
         return ExitCode::from(2);
     }
 
-    let status = Command::new(&tmp_exe).args(args).status();
+    let mut command = Command::new(&tmp_exe);
+    add_native_search_path(&mut command);
+    let status = command.args(args).status();
     let _ = fs::remove_file(&tmp_exe);
 
     match status {

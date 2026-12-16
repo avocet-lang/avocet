@@ -1,0 +1,7 @@
+use sample
+
+pub fn main() -> i32 {
+    // Returning a record from the imported function exercises the native CFG path.
+    let result = sample.make(0.5)
+    return i32(result.value)
+}

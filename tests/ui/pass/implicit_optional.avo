@@ -1,0 +1,64 @@
+// Week 88 (P13): a plain `T` value where `T?` is expected is wrapped in `Some` implicitly, at
+// every place an expected type reaches it.
+
+struct Profile {
+    name: str
+    nick: str? = "anon"
+    age: i64?
+}
+
+fn find(flag: bool) -> str? {
+    if flag {
+        return "found"
+    }
+    return none
+}
+
+fn seven() -> i64? {
+    7
+}
+
+fn describe(label: str?) -> str {
+    return label ?? "none"
+}
+
+fn pick(flag: bool) -> str? {
+    if flag { "yes" } else { none }
+}
+
+test "bindings and returns" {
+    let o: str? = "o"
+    let i: i64? = 3
+    assert (o ?? "") == "o"
+    assert (i ?? 0) == 3
+    assert (find(true) ?? "") == "found"
+    assert find(false) == none
+    assert (seven() ?? 0) == 7
+}
+
+test "arguments fields and branches" {
+    assert describe("arg") == "arg"
+    let p = Profile { name: "a", age: 30 }
+    assert (p.nick ?? "") == "anon"
+    assert (p.age ?? 0) == 30
+    assert (pick(true) ?? "") == "yes"
+    assert pick(false) == none
+    let m = match p.age {
+        Some(a) => "{a}",
+        none => "",
+    }
+    assert m == "30"
+}
+
+test "reassignment and lambdas" {
+    let mut r: str? = none
+    r = "set"
+    assert (r ?? "") == "set"
+    let f = |x: str?| x ?? "d"
+    assert f("q") == "q"
+}
+
+fn main() {
+    println(describe("main"))
+    println(pick(false) ?? "fallback")
+}

@@ -50,7 +50,8 @@ ImplDecl       = "impl" [ GenericParams ] [ Path "for" ] Type
 Type           = Path [ GenericArgs ]
  | "[" Type "]"                    (* 동적 슬라이스/리스트 *)
  | "{" Type ":" Type "}"           (* 딕셔너리/맵 *)
- | "(" [ TypeList ] ")"            (* 튜플 *)
+ | "(" [ Type "," [ TypeList [ "," ] ] ] ")"  (* 튜플: `()`, `(T,)`, `(A, B)` *)
+ | "(" Type ")"                    (* 묶음: `(fn(i64) -> i64)?` *)
  | "fn" "(" [ TypeList ] ")" [ "->" Type ]
  | Type "?" ;                      (* Option<Type> 축약 문법 *)
 
@@ -87,8 +88,11 @@ MulExpr        = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } ;
 
 UnaryExpr      = ( "not" | "-" | "await" ) UnaryExpr | TryExpr ;
 TryExpr        = PostfixExpr [ "?" ] ;                  (* 에러/None 즉시 전파 *)
-PostfixExpr    = PrimaryExpr { CallSuffix | IndexSuffix | FieldSuffix } ;
-CallSuffix     = "(" [ ArgList ] ")" ;
+PostfixExpr    = PrimaryExpr { CallSuffix | InstSuffix | IndexSuffix | FieldSuffix } ;
+CallSuffix     = [ GenericArgs ] "(" [ ArgList ] ")" ;   (* `text<Msg>("x")` *)
+ArgList        = Arg { "," Arg } [ "," ] ;
+Arg            = [ IDENT ":" ] Expr ;                  (* 이름 붙인 인자는 `ffi.callback(f, user_data: N)`만 받는다 (Week 92) *)
+InstSuffix     = GenericArgs ;                          (* `ident<i64>`: 제네릭 함수 값. `<`가 이름에 붙고 `>` 뒤에서 식이 끝날 때만 *)
 IndexSuffix    = "[" Expr "]" ;
 FieldSuffix    = "." IDENT ;
 

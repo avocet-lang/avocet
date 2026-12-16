@@ -136,11 +136,18 @@ pub(crate) struct Lowerer<'a> {
     c_include_dirs: Vec<std::path::PathBuf>,
     /// C prototypes referenced by calls, per foreign module (Week 42 codegen imports).
     foreign_used: HashMap<String, std::collections::BTreeMap<String, avocet_ffi::CFnSig>>,
+    /// FFI-6: the records of C structs that cross the FFI boundary by value, by their Avocet
+    /// names (`c:point.h.Point`), and their C layouts per foreign module.
+    c_structs: std::collections::BTreeMap<String, HirStruct>,
+    c_struct_layouts: HashMap<String, std::collections::BTreeMap<String, avocet_ffi::CStruct>>,
     /// `.pyi` stubs for `use py` imports (created on the first Python import).
     py_stubs: Option<avocet_ffi::PyStubSet>,
     /// Declared parameter defaults (`p: T = expr`) keyed by `(function name, parameter span)`;
     /// a call that omits trailing arguments gets these expressions checked in their place.
     param_defaults: HashMap<(String, ByteSpan), ast::Expr>,
+    /// Declared field defaults of this module's structs and struct variants, keyed by
+    /// `(Struct or Enum.Variant, field)`; a literal that omits the field gets it checked in place.
+    field_defaults: HashMap<(String, String), ast::Expr>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     uses_json: bool,
     uses_io_error: bool,
@@ -158,6 +165,7 @@ impl<'a> Lowerer<'a> {
             registry,
             imports: Vec::new(),
             param_defaults: HashMap::new(),
+            field_defaults: HashMap::new(),
             import_aliases: HashMap::new(),
             unresolved_imports: HashSet::new(),
             fn_sigs: Vec::new(),
@@ -175,6 +183,8 @@ impl<'a> Lowerer<'a> {
             foreign_headers: HashMap::new(),
             c_include_dirs: Vec::new(),
             foreign_used: HashMap::new(),
+            c_structs: std::collections::BTreeMap::new(),
+            c_struct_layouts: HashMap::new(),
             py_stubs: None,
             diagnostics: Vec::new(),
             uses_json: false,
@@ -398,6 +408,12 @@ impl<'a> Lowerer<'a> {
                         } else {
                             seen_fields.insert(f.name.name.clone(), f.name.span);
                         }
+                        if let Some(default) = &f.default {
+                            self.field_defaults.insert(
+                                (s.name.name.clone(), f.name.name.clone()),
+                                default.clone(),
+                            );
+                        }
                         fields.push(StructFieldMeta {
                             name: f.name.name.clone(),
                             ty: self.resolve_type(&f.ty),
@@ -442,6 +458,15 @@ impl<'a> Lowerer<'a> {
                                         self.emit_duplicate(&f.name.name, f.name.span, prev_span);
                                     } else {
                                         seen_sf.insert(f.name.name.clone(), f.name.span);
+                                    }
+                                    if let Some(default) = &f.default {
+                                        self.field_defaults.insert(
+                                            (
+                                                format!("{}.{}", e.name.name, v.name.name),
+                                                f.name.name.clone(),
+                                            ),
+                                            default.clone(),
+                                        );
                                     }
                                     metas.push(StructFieldMeta {
                                         name: f.name.name.clone(),
@@ -517,11 +542,27 @@ impl<'a> Lowerer<'a> {
                 let impl_generics: Vec<String> =
                     imp.generic_params.iter().map(|g| g.name.clone()).collect();
                 if let Some(type_name) = target_type.named_type_name().map(str::to_string) {
+                    // D1: `a.f(x)` names either a method or a function value field of `a`,
+                    // never both. A trait implementation also brings the trait's methods.
+                    let mut method_names: Vec<(String, ByteSpan)> = imp
+                        .methods
+                        .iter()
+                        .map(|m| (m.name.name.clone(), m.name.span))
+                        .collect();
                     if let Some(tpath) = &imp.trait_path {
                         let canonical_trait = self.canonicalize_trait_path_name(tpath);
+                        for tm in self
+                            .lookup_trait_methods(&canonical_trait)
+                            .unwrap_or_default()
+                        {
+                            if !method_names.iter().any(|(n, _)| *n == tm.name) {
+                                method_names.push((tm.name.clone(), tpath.span));
+                            }
+                        }
                         self.trait_impls
                             .insert((type_name.clone(), canonical_trait));
                     }
+                    self.check_field_method_clash(&type_name, &method_names);
                     for (idx, m) in imp.methods.iter().enumerate() {
                         let sig = self.build_fn_sig(FnId(idx), m);
                         let is_pub = imp.trait_path.is_some() || sig.is_pub;
@@ -559,8 +600,9 @@ impl<'a> Lowerer<'a> {
                 ast::Item::Const(c) => {
                     let expected_ty = self.resolve_type(&c.ty);
                     let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                    let value = ctx.check_expr(&c.value, Some(&expected_ty));
+                    let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
                     ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
+                    coerce_optional(&mut value, &expected_ty);
                     ctx.validate_const_expr(&value);
                     consts.push(HirConst {
                         is_pub: c.is_pub,
@@ -612,6 +654,7 @@ impl<'a> Lowerer<'a> {
 
         self.attach_foreign_functions();
         let (mut imported_structs, imported_enums) = self.imported_types();
+        imported_structs.extend(self.c_structs.values().cloned());
         if self.uses_json {
             imported_structs.push(std_json::error_struct());
         }
@@ -624,6 +667,13 @@ impl<'a> Lowerer<'a> {
         if self.uses_process_output {
             imported_structs.push(std_sys::process_output_struct());
         }
+        functions.extend(self.default_thunks(program, &impls, &structs, &enums));
+        // A default is checked at its declaration and again wherever it fills an omitted
+        // argument or field; report each problem in it once.
+        let mut reported = HashSet::new();
+        self.diagnostics.retain(|d| {
+            reported.insert((d.code.clone(), d.message.clone(), format!("{:?}", d.spans)))
+        });
         HirProgram {
             imports: self.imports.clone(),
             consts,
@@ -1089,8 +1139,9 @@ impl<'a> Lowerer<'a> {
             let field_ty = self.resolve_type(&f.ty);
             let default = f.default.as_ref().map(|expr| {
                 let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                let checked = ctx.check_expr(expr, Some(&field_ty));
+                let mut checked = ctx.check_expr(expr, Some(&field_ty));
                 ctx.expect_assignable(&field_ty, &checked.ty, checked.span, "field default value");
+                coerce_optional(&mut checked, &field_ty);
                 checked
             });
             hir_fields.push(HirStructField {
@@ -1152,13 +1203,14 @@ impl<'a> Lowerer<'a> {
                         let field_ty = self.resolve_type(&f.ty);
                         let default = f.default.as_ref().map(|expr| {
                             let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                            let checked = ctx.check_expr(expr, Some(&field_ty));
+                            let mut checked = ctx.check_expr(expr, Some(&field_ty));
                             ctx.expect_assignable(
                                 &field_ty,
                                 &checked.ty,
                                 checked.span,
                                 "variant field default value",
                             );
+                            coerce_optional(&mut checked, &field_ty);
                             checked
                         });
                         hir_fields.push(HirStructField {
@@ -1253,12 +1305,14 @@ impl<'a> Lowerer<'a> {
         } else {
             Some(sig.return_type.clone())
         };
-        let body = ctx.check_block(&f.body, expected_body_ty.as_ref());
+        let mut body = ctx.check_block(&f.body, expected_body_ty.as_ref());
 
         // Check implicit tail return value against function return type
-        if let Some(tail) = &body.tail_expr {
+        if let Some(tail) = body.tail_expr.as_deref_mut() {
             if sig.return_type != Ty::Unit && !expr_always_returns(tail) {
                 ctx.expect_assignable(&sig.return_type, &tail.ty, tail.span, "return value");
+                coerce_optional(tail, &sig.return_type);
+                body.ty = tail.ty.clone();
             }
         } else if sig.return_type != Ty::Unit && !block_always_returns(&body) {
             ctx.lowerer.emit_error(
@@ -1280,6 +1334,158 @@ impl<'a> Lowerer<'a> {
             locals,
             contracts,
             body,
+        }
+    }
+
+    /// Synthesizes one function per declared default of this module's public functions,
+    /// methods, structs and struct variants. Another module that omits the argument or field
+    /// calls it, so the default resolves names here and runs on each call or construction.
+    fn default_thunks(
+        &mut self,
+        program: &ast::Program,
+        impls: &[HirImpl],
+        structs: &[HirStruct],
+        enums: &[HirEnum],
+    ) -> Vec<HirFn> {
+        let mut requests: Vec<DefaultThunk> = Vec::new();
+        let mut fn_idx = 0;
+        let mut impl_idx = 0;
+        for item in &program.items {
+            match item {
+                ast::Item::Fn(f) => {
+                    let sig = self.fn_sigs[fn_idx].clone();
+                    fn_idx += 1;
+                    if sig.is_pub {
+                        requests.extend(param_default_thunks(f, &sig, &sig.name, &[]));
+                    }
+                }
+                ast::Item::Impl(imp) => {
+                    let hir_imp = &impls[impl_idx];
+                    impl_idx += 1;
+                    let Some(type_name) = hir_imp.target_type.named_type_name() else {
+                        continue;
+                    };
+                    for (m, hir_m) in imp.methods.iter().zip(&hir_imp.methods) {
+                        if hir_m.sig.is_pub || hir_imp.trait_name.is_some() {
+                            let owner = format!("{type_name}${}", hir_m.sig.name);
+                            requests.extend(param_default_thunks(
+                                m,
+                                &hir_m.sig,
+                                &owner,
+                                &hir_imp.generic_params,
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (decl, hir) in program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Struct(s) => Some(s),
+                _ => None,
+            })
+            .zip(structs)
+            .filter(|(_, hir)| hir.is_pub)
+        {
+            for (f, hir_f) in decl.fields.iter().zip(&hir.fields) {
+                if let Some(default) = &f.default {
+                    requests.push(DefaultThunk {
+                        name: field_default_thunk_name(&hir.name, &hir_f.name),
+                        what: "field default value",
+                        generics: hir.generic_params.clone(),
+                        bounds: Vec::new(),
+                        ty: hir_f.ty.clone(),
+                        expr: default.clone(),
+                    });
+                }
+            }
+        }
+        for (decl, hir) in program
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                ast::Item::Enum(e) => Some(e),
+                _ => None,
+            })
+            .zip(enums)
+            .filter(|(_, hir)| hir.is_pub)
+        {
+            for (v, hir_v) in decl.variants.iter().zip(&hir.variants) {
+                let (ast::EnumVariantKind::Struct(fields), HirEnumVariantKind::Struct(hir_fields)) =
+                    (&v.kind, &hir_v.kind)
+                else {
+                    continue;
+                };
+                for (f, hir_f) in fields.iter().zip(hir_fields) {
+                    if let Some(default) = &f.default {
+                        requests.push(DefaultThunk {
+                            name: field_default_thunk_name(
+                                &format!("{}.{}", hir.name, hir_v.name),
+                                &hir_f.name,
+                            ),
+                            what: "variant field default value",
+                            generics: hir.generic_params.clone(),
+                            bounds: Vec::new(),
+                            ty: hir_f.ty.clone(),
+                            expr: default.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        requests
+            .into_iter()
+            .map(|request| self.lower_default_thunk(request))
+            .collect()
+    }
+
+    fn lower_default_thunk(&mut self, request: DefaultThunk) -> HirFn {
+        // Only the type parameters the default's type mentions; the caller's expected type
+        // binds them.
+        let generic_params: Vec<String> = request
+            .generics
+            .into_iter()
+            .filter(|g| {
+                let erased = HashMap::from([(g.clone(), Ty::Error)]);
+                request.ty.substitute(&erased) != request.ty
+            })
+            .collect();
+        let generic_bounds = request
+            .bounds
+            .into_iter()
+            .filter(|(g, _)| generic_params.contains(g))
+            .collect();
+        let sig = FnSig {
+            id: FnId(self.fn_sigs.len()),
+            is_pub: false,
+            is_async: false,
+            name: request.name,
+            generic_params,
+            generic_bounds,
+            params: Vec::new(),
+            return_type: request.ty.clone(),
+            contract_texts: Vec::new(),
+            span: request.expr.span,
+        };
+        self.fn_sigs.push(sig.clone());
+        let mut ctx = BodyChecker::new(self, request.ty.clone(), false);
+        ctx.active_generic_bounds = sig.generic_bounds.clone();
+        ctx.push_scope();
+        let value = ctx.check_default(&request.expr, &request.ty, request.what);
+        ctx.pop_scope();
+        HirFn {
+            locals: ctx.locals,
+            contracts: Vec::new(),
+            body: HirBlock {
+                stmts: Vec::new(),
+                tail_expr: Some(Box::new(value)),
+                ty: request.ty,
+                span: request.expr.span,
+            },
+            sig,
         }
     }
 
@@ -1398,6 +1604,10 @@ impl<'a> Lowerer<'a> {
                             format!("module '{mod_path}' has no type '{sym_name}'"),
                         );
                         return Ty::Error;
+                    }
+                    // A C struct with a `c_layout` is a record (FFI-6); others stay opaque.
+                    if let Ok(ty) = self.c_struct_ty(&mod_path, sym_name) {
+                        return ty;
                     }
                     return Ty::Named {
                         name: format!("{mod_path}.{sym_name}"),
@@ -1528,6 +1738,19 @@ impl<'a> Lowerer<'a> {
             let smeta = &self.structs[sid.0];
             return Some((smeta.generic_params.clone(), smeta.fields.clone()));
         }
+        if let Some(def) = self.c_structs.get(canonical_type_name) {
+            let fields = def
+                .fields
+                .iter()
+                .map(|f| StructFieldMeta {
+                    name: f.name.clone(),
+                    ty: f.ty.clone(),
+                    has_default: false,
+                    span: f.span,
+                })
+                .collect();
+            return Some((Vec::new(), fields));
+        }
         if let Some(reg) = self.registry
             && let Some((mod_path, sym_name)) = canonical_type_name.rsplit_once('.')
             && let Some(export) = reg.get(mod_path)
@@ -1546,6 +1769,44 @@ impl<'a> Lowerer<'a> {
             return Some((hs.generic_params.clone(), fields));
         }
         None
+    }
+
+    /// Reports a method of the struct `type_name` named like one of its function value fields
+    /// (design decision D1).
+    fn check_field_method_clash(&mut self, type_name: &str, methods: &[(String, ByteSpan)]) {
+        let Some(&sid) = self.struct_map.get(type_name) else {
+            return;
+        };
+        let fields = self.structs[sid.0].fields.clone();
+        for (name, span) in methods {
+            let Some(field) = fields
+                .iter()
+                .find(|f| f.name == *name && matches!(f.ty, Ty::Fn { .. }))
+            else {
+                continue;
+            };
+            self.diagnostics.push(
+                Diagnostic::builder(
+                    ErrorCode::E4004,
+                    format!(
+                        "Method '{name}' of '{type_name}' has the name of its function value field '{name}'."
+                    ),
+                )
+                .with_span(self.source.diagnostic_span(
+                    *span,
+                    SpanRole::Primary,
+                    Some(format!("rename the method or the field: 'value.{name}(...)' calls the field")),
+                    true,
+                ))
+                .with_span(self.source.diagnostic_span(
+                    field.span,
+                    SpanRole::Secondary,
+                    Some(format!("field '{name}: {}' is declared here", field.ty)),
+                    false,
+                ))
+                .build(),
+            );
+        }
     }
 
     fn emit_duplicate(&mut self, name: &str, span: ByteSpan, prev_span: ByteSpan) {
@@ -1601,6 +1862,8 @@ struct BodyChecker<'a, 'b> {
     /// Nesting depth of `async fn` bodies and `async { }` blocks; `await` needs it above 0.
     async_depth: usize,
     active_defaults: Vec<ByteSpan>,
+    /// `let cb = ffi.callback(f, user_data: N)` locals with their `N` (FFI-7).
+    callback_user_data: HashMap<LocalId, u32>,
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
@@ -1615,6 +1878,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             local_consts: Vec::new(),
             async_depth: 0,
             active_defaults: Vec::new(),
+            callback_user_data: HashMap::new(),
         }
     }
 
@@ -1852,9 +2116,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         out: &mut Vec<HirStmt>,
     ) {
         let annotated = l.ty.as_ref().map(|t| self.lowerer.resolve_type(t));
-        let value = self.check_expr(&l.value, annotated.as_ref());
+        let mut value = self.check_expr(&l.value, annotated.as_ref());
         let ty = if let Some(ann) = annotated {
             self.expect_assignable(&ann, &value.ty, value.span, "variable initializer");
+            coerce_optional(&mut value, &ann);
             ann
         } else {
             value.ty.clone()
@@ -1913,9 +2178,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         match stmt {
             ast::Stmt::Let(l) => {
                 let annotated = l.ty.as_ref().map(|t| self.lowerer.resolve_type(t));
-                let value = self.check_expr(&l.value, annotated.as_ref());
+                let mut value = self.check_expr(&l.value, annotated.as_ref());
                 let final_ty = if let Some(ann) = annotated {
                     self.expect_assignable(&ann, &value.ty, value.span, "variable initializer");
+                    coerce_optional(&mut value, &ann);
                     ann
                 } else {
                     value.ty.clone()
@@ -1929,6 +2195,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         insert_mut_at: l.name.span.start,
                     },
                 );
+                if let HirExprKind::Call {
+                    callee: HirCallee::ImportedFunction { module, name, .. },
+                    args,
+                } = &value.kind
+                    && module == avocet_ffi::FFI_BUILTIN_MODULE
+                    && name == "callback"
+                    && let Some(HirExprKind::IntLit(raw)) = args.get(1).map(|a| &a.kind)
+                    && let Ok(index) = raw.parse()
+                {
+                    self.callback_user_data.insert(local_id, index);
+                }
                 HirStmt::Let {
                     local_id,
                     value,
@@ -1988,6 +2265,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 "return statement",
                             );
                         }
+                        let mut checked = checked;
+                        coerce_optional(&mut checked, &expected);
                         Some(checked)
                     }
                     None => {
@@ -2076,10 +2355,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::Stmt::Assign(a) => {
                 let target = self.check_expr(&a.target, None);
-                let value = self.check_expr(&a.value, Some(&target.ty));
+                let mut value = self.check_expr(&a.value, Some(&target.ty));
                 match a.op {
                     ast::AssignOp::Assign => {
                         self.expect_assignable(&target.ty, &value.ty, value.span, "assignment");
+                        coerce_optional(&mut value, &target.ty);
                         // `let mut r = Ok(1)` then `r = Err("x")`: the binding learns its
                         // error type here, so it is released with the layout it holds.
                         if let HirExprKind::Local(id) = &target.kind
@@ -2231,10 +2511,28 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     Some(Ty::List(inner)) if !inner.is_error() => Some(inner.as_ref()),
                     _ => None,
                 };
+                // A partial hint (`[Node<_>]` while an enclosing call's `M` is open) guides the
+                // elements without fixing their type; the first complete element type does
+                // (GEN-4).
+                let partial_hint = elem_expect.filter(|t| t.contains_error()).cloned();
                 let mut lowered = Vec::with_capacity(elems.len());
-                let mut inferred_elem: Option<Ty> = elem_expect.cloned();
+                let mut inferred_elem: Option<Ty> =
+                    elem_expect.filter(|t| !t.contains_error()).cloned();
+                // Elements that failed under the partial hint, with the diagnostics they added:
+                // they are checked again once a sibling decides the element type.
+                let mut retry: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
                 for e in elems {
-                    let mut checked = self.check_expr(e, inferred_elem.as_ref());
+                    let before = self.lowerer.diagnostics.len();
+                    let hint = inferred_elem.clone().or_else(|| partial_hint.clone());
+                    let mut checked = self.check_expr(e, hint.as_ref());
+                    if inferred_elem.is_none()
+                        && checked.ty.contains_error()
+                        && self.lowerer.diagnostics.len() > before
+                    {
+                        retry.push((lowered.len(), before..self.lowerer.diagnostics.len()));
+                        lowered.push(checked);
+                        continue;
+                    }
                     if let Some(expected_elem) = &inferred_elem {
                         self.expect_assignable(
                             expected_elem,
@@ -2254,12 +2552,29 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 span: e.span,
                             };
                         }
-                    } else if !checked.ty.is_error() {
+                    } else if !checked.ty.contains_error()
+                        || !checked.ty.is_error() && partial_hint.is_none()
+                    {
                         inferred_elem = Some(checked.ty.clone());
                     }
                     lowered.push(checked);
                 }
-                let ty = Ty::List(Box::new(inferred_elem.unwrap_or(Ty::Error)));
+                if let Some(elem_ty) = inferred_elem.clone().filter(|t| !t.contains_error())
+                    && !retry.is_empty()
+                {
+                    for (_, range) in retry.iter().rev() {
+                        self.lowerer.diagnostics.drain(range.clone());
+                    }
+                    for (index, _) in retry {
+                        let mut checked = self.check_expr(&elems[index], Some(&elem_ty));
+                        self.expect_assignable(&elem_ty, &checked.ty, checked.span, "list element");
+                        coerce_optional(&mut checked, &elem_ty);
+                        lowered[index] = checked;
+                    }
+                }
+                let ty = Ty::List(Box::new(
+                    inferred_elem.or(partial_hint).unwrap_or(Ty::Error),
+                ));
                 HirExpr {
                     kind: HirExprKind::ListLit(lowered),
                     ty,
@@ -2284,9 +2599,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else if !k.ty.is_error() {
                         inferred_key = Some(k.ty.clone());
                     }
-                    let v = self.check_expr(&entry.value, inferred_val.as_ref());
+                    let mut v = self.check_expr(&entry.value, inferred_val.as_ref());
                     if let Some(exp_v) = &inferred_val {
                         self.expect_assignable(exp_v, &v.ty, v.span, "map value");
+                        coerce_optional(&mut v, exp_v);
                     } else if !v.ty.is_error() {
                         inferred_val = Some(v.ty.clone());
                     }
@@ -2314,7 +2630,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         Some(Ty::Tuple(ts)) => ts.get(i),
                         _ => None,
                     };
-                    let checked = self.check_expr(e, elem_expect);
+                    let mut checked = self.check_expr(e, elem_expect);
+                    if let Some(expected) = elem_expect
+                        && expected.is_assignable_from(&checked.ty)
+                    {
+                        coerce_optional(&mut checked, expected);
+                    }
                     tys.push(checked.ty.clone());
                     lowered.push(checked);
                 }
@@ -2438,6 +2759,21 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 generic_args,
                 args,
             } => self.check_call(callee, generic_args, args, expect_ty, expr.span),
+            ast::ExprKind::Instantiate { base, generic_args } => {
+                self.check_instantiate(base, generic_args, expr.span)
+            }
+            ast::ExprKind::NamedArg { name, value } => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4003,
+                    format!(
+                        "Named argument '{}' is not accepted here; only 'ffi.callback(f, user_data: N)' takes a named argument.",
+                        name.name
+                    ),
+                    name.span,
+                    "pass the argument by position",
+                );
+                self.check_expr(value, expect_ty)
+            }
             ast::ExprKind::Field { base, field } => {
                 self.check_field_access(base, field, expect_ty, expr.span)
             }
@@ -2888,7 +3224,22 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 .record_definition(field.span, None, variant.span);
             let (enum_ty, _) = self.enum_instance(&emeta.name, expect_ty, false);
             let ty = match &variant.kind {
-                EnumVariantMetaKind::Unit => enum_ty,
+                EnumVariantMetaKind::Unit => {
+                    // `Node.Empty` with nothing that binds `M`.
+                    if let Ty::Named { args, .. } = &enum_ty
+                        && args.iter().any(Ty::is_error)
+                    {
+                        let generics = self.enum_generic_params(&emeta.name);
+                        let bound: HashMap<String, Ty> = generics
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .filter(|(_, ty)| !ty.is_error())
+                            .collect();
+                        self.report_uninferred_type_params(&emeta.name, &generics, &bound, span);
+                    }
+                    enum_ty
+                }
                 EnumVariantMetaKind::Tuple(params) => {
                     let (open_ty, subst) = self.enum_instance(&emeta.name, None, true);
                     Ty::Fn {
@@ -3158,7 +3509,38 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 if let Some((mod_path, _)) =
                     self.lowerer.import_aliases.get(&first_seg.name).cloned()
                 {
-                    if let Some(export) = self.lowerer.registry.and_then(|r| r.get(&mod_path)) {
+                    // `c.Point { x: 1, y: 2 }`: a C struct passed by value (FFI-6).
+                    if mod_path.starts_with(avocet_ffi::C_MODULE_PREFIX) {
+                        let ty = match self.lowerer.c_struct_ty(&mod_path, &second_seg.name) {
+                            Ok(ty) => ty,
+                            Err(reason) => {
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4002,
+                                    format!("Cannot construct C type '{}': {reason}.", second_seg.name),
+                                    second_seg.span,
+                                    "only C structs with a c_layout of scalars, pointers and nested c_layout structs can be built",
+                                );
+                                for f in fields {
+                                    let _ = self.check_expr(&f.value, None);
+                                }
+                                return HirExpr {
+                                    kind: HirExprKind::Error,
+                                    ty: Ty::Error,
+                                    span,
+                                };
+                            }
+                        };
+                        let Ty::Named { name, .. } = &ty else {
+                            unreachable!("C structs are named types")
+                        };
+                        let (_, fmetas) = self
+                            .lowerer
+                            .lookup_struct_info(name)
+                            .expect("c_struct_ty registers the struct");
+                        (None, None, name.clone(), Vec::new(), fmetas)
+                    } else if let Some(export) =
+                        self.lowerer.registry.and_then(|r| r.get(&mod_path))
+                    {
                         self.lowerer.record_definition(
                             first_seg.span,
                             Some(&mod_path),
@@ -3421,6 +3803,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
         let mut seen: HashMap<String, ByteSpan> = HashMap::new();
         let mut lowered_fields = Vec::with_capacity(fields.len());
+        let errors_before = self.error_count();
         let mut inferred_generics =
             self.seed_generic_args(&type_name, &generic_params, generic_args, expect_ty, span);
 
@@ -3440,15 +3823,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let expected_field_ty = if generic_params.is_empty() {
                     Some(meta.ty.clone())
                 } else {
-                    let sub = meta.ty.substitute(&inferred_generics);
-                    if sub
-                        .named_type_name()
-                        .is_some_and(|n| generic_params.iter().any(|g| g == n))
-                    {
-                        None
-                    } else {
-                        Some(sub)
+                    // Parameters no field has bound yet are left open (`[<error>]`), so `[]`
+                    // does not bind `T` to itself.
+                    let mut hint = inferred_generics.clone();
+                    for g in &generic_params {
+                        hint.entry(g.clone()).or_insert(Ty::Error);
                     }
+                    let sub = meta.ty.substitute(&hint);
+                    (!sub.is_error()).then_some(sub)
                 };
                 let checked = self.check_expr(&f.value, expected_field_ty.as_ref());
                 if !generic_params.is_empty() {
@@ -3466,6 +3848,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     checked.span,
                     &format!("field '{}' of '{}'", f.name.name, type_name),
                 );
+                let mut checked = checked;
+                coerce_optional(&mut checked, &final_expected);
                 lowered_fields.push(HirStructLitField {
                     name: f.name.name.clone(),
                     value: checked,
@@ -3501,6 +3885,60 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     format!("missing required field '{}: {}'", meta.name, ty_disp),
                 );
             }
+        }
+        if self.error_count() == errors_before {
+            let local = type_name
+                .rsplit('.')
+                .next()
+                .unwrap_or(&type_name)
+                .to_string();
+            self.report_uninferred_type_params(&local, &generic_params, &inferred_generics, span);
+        }
+
+        // Omitted fields take their declared default, evaluated on each construction. A type of
+        // another module evaluates it there, through the function that module exports.
+        let (module, local_type) = match type_name.rsplit_once('.') {
+            Some((module, name)) => (Some(module.to_string()), name.to_string()),
+            None => (None, type_name.clone()),
+        };
+        let default_owner = match &enum_variant {
+            Some((_, variant)) => format!("{local_type}.{variant}"),
+            None => local_type,
+        };
+        for meta in &expected_fields {
+            if !meta.has_default || seen.contains_key(&meta.name) {
+                continue;
+            }
+            let ty = meta.ty.substitute(&inferred_generics);
+            let value = match &module {
+                Some(module) => default_thunk_call(
+                    module,
+                    field_default_thunk_name(&default_owner, &meta.name),
+                    ty,
+                    span,
+                ),
+                None => {
+                    let Some(default) = self
+                        .lowerer
+                        .field_defaults
+                        .get(&(default_owner.clone(), meta.name.clone()))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let what = if enum_variant.is_some() {
+                        "variant field default value"
+                    } else {
+                        "field default value"
+                    };
+                    self.check_default(&default, &ty, what)
+                }
+            };
+            lowered_fields.push(HirStructLitField {
+                name: meta.name.clone(),
+                value,
+                span,
+            });
         }
 
         let resolved_args: Vec<Ty> = generic_params
@@ -3914,6 +4352,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             args,
                             span,
                             HashMap::new(),
+                            DefaultSource::Imported {
+                                module: mod_path.clone(),
+                                owner: field.name.clone(),
+                            },
+                            expect_ty,
+                            callee.span,
                         );
                         return HirExpr {
                             kind: HirExprKind::Call {
@@ -4814,6 +5258,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         if call_sig.params.first().is_some_and(|p| p.is_self) {
                             call_sig.params.remove(0);
                         }
+                        let defaults = match &mmeta.module {
+                            Some(module) => DefaultSource::Imported {
+                                owner: format!(
+                                    "{}${}",
+                                    name.strip_prefix(&format!("{module}.")).unwrap_or(name),
+                                    field.name
+                                ),
+                                module: module.clone(),
+                            },
+                            None => DefaultSource::Local,
+                        };
 
                         let (lowered_args, ret_ty, param_muts) = self.check_sig_call_args(
                             &call_sig,
@@ -4821,6 +5276,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             args,
                             span,
                             initial_subst,
+                            defaults,
+                            expect_ty,
+                            field.span,
                         );
 
                         return HirExpr {
@@ -4868,6 +5326,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 args,
                                 span,
                                 initial_subst,
+                                DefaultSource::Local,
+                                expect_ty,
+                                field.span,
                             );
                             return HirExpr {
                                 kind: HirExprKind::Call {
@@ -5081,6 +5542,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     args,
                     span,
                     HashMap::new(),
+                    DefaultSource::Local,
+                    expect_ty,
+                    id.span,
                 );
                 return HirExpr {
                     kind: HirExprKind::Call {
@@ -5129,9 +5593,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
                 for (i, arg) in args.iter().enumerate() {
                     let expected = params.get(i);
-                    let checked = self.check_expr(arg, expected);
+                    let mut checked = self.check_expr(arg, expected);
                     if let Some(exp) = expected {
                         self.expect_assignable(exp, &checked.ty, checked.span, "call argument");
+                        coerce_optional(&mut checked, exp);
                     }
                     lowered_args.push(checked);
                 }
@@ -5179,6 +5644,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_sig_call_args(
         &mut self,
         sig: &FnSig,
@@ -5186,6 +5652,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         args: &[ast::Expr],
         span: ByteSpan,
         mut subst: HashMap<String, Ty>,
+        defaults: DefaultSource,
+        expect_ty: Option<&Ty>,
+        callee_span: ByteSpan,
     ) -> (Vec<HirExpr>, Ty, Vec<bool>) {
         if !explicit_generic_args.is_empty() {
             if explicit_generic_args.len() != sig.generic_params.len() {
@@ -5233,11 +5702,37 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             );
         }
 
+        // GEN-3: the type the call's context expects binds the type parameters its return type
+        // mentions (`let n: Node<Msg> = text("x")`). These bindings guide the argument hints, so
+        // they reach nested calls (`column([text("a")])`), and fill the parameters the
+        // arguments leave open; a parameter an argument binds keeps the argument's type.
+        let mut expected_subst: HashMap<String, Ty> = HashMap::new();
+        if let Some(expected) = expect_ty
+            && !sig.generic_params.is_empty()
+            && !expected.contains_error()
+        {
+            let open: Vec<String> = sig
+                .generic_params
+                .iter()
+                .filter(|g| !subst.contains_key(*g))
+                .cloned()
+                .collect();
+            // A `T?` slot also accepts a plain `T` (P13).
+            let expected = match (expected, &sig.return_type) {
+                (Ty::Optional(inner), ret) if !matches!(ret, Ty::Optional(_)) => inner.as_ref(),
+                _ => expected,
+            };
+            Ty::infer_generic_bindings(&sig.return_type, expected, &open, &mut expected_subst);
+        }
+
+        let errors_before = self.error_count();
         let mut lowered_args = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let raw_param_ty = sig.params.get(i).map(|p| &p.ty);
             let hint_ty = raw_param_ty.and_then(|pt| {
-                let s = pt.substitute(&subst);
+                let mut hint_subst = expected_subst.clone();
+                hint_subst.extend(subst.iter().map(|(k, v)| (k.clone(), v.clone())));
+                let s = pt.substitute(&hint_subst);
                 if s.named_type_name()
                     .is_some_and(|n| sig.generic_params.iter().any(|g| g == n))
                 {
@@ -5249,13 +5744,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     let unbound: Vec<String> = sig
                         .generic_params
                         .iter()
-                        .filter(|g| !subst.contains_key(*g))
+                        .filter(|g| !hint_subst.contains_key(*g))
                         .cloned()
                         .collect();
                     Some(s.erase_params(&unbound))
                 }
             });
-            let checked = self.check_expr(arg, hint_ty.as_ref());
+            let mut checked = self.check_expr(arg, hint_ty.as_ref());
             if let Some(raw_pt) = raw_param_ty {
                 if !sig.generic_params.is_empty() {
                     Ty::infer_generic_bindings(
@@ -5272,14 +5767,35 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     checked.span,
                     &format!("argument {} to '{}'", i + 1, sig.name),
                 );
+                coerce_optional(&mut checked, &expected_ty);
             }
             lowered_args.push(checked);
+        }
+
+        for (param, ty) in expected_subst {
+            subst.entry(param).or_insert(ty);
+        }
+        // The reported parameters become error types, so uses of the result do not report again.
+        // An argument that failed to check was reported already, so its open parameters are not.
+        let args_ok = self.error_count() == errors_before;
+        for param in self.report_uninferred_params(sig, &subst, args_ok, callee_span) {
+            subst.insert(param, Ty::Error);
         }
 
         // Omitted trailing arguments take the declared parameter default, checked here so the
         // call carries every argument into MIR and code generation.
         if args.len() >= sig.min_arity() {
             for param in sig.params.iter().skip(args.len()) {
+                // Another module's default runs in that module, through the function it exports.
+                if let DefaultSource::Imported { module, owner } = &defaults {
+                    lowered_args.push(default_thunk_call(
+                        module,
+                        format!("{owner}$default${}", param.name),
+                        param.ty.substitute(&subst),
+                        span,
+                    ));
+                    continue;
+                }
                 let Some(default) = self
                     .lowerer
                     .param_defaults
@@ -5303,6 +5819,23 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
         // Verify generic trait bounds (`E4014: trait_bound_unsatisfied`)
         for (param_name, req_trait) in &sig.generic_bounds {
+            // P10: another module's bound names its trait as that module does (`Named`); the
+            // implementations this module sees record it qualified (`lib.Named`).
+            let qualified;
+            let req_trait = match &defaults {
+                DefaultSource::Imported { module, .. }
+                    if !req_trait.contains('.')
+                        && !std_json::is_trait(req_trait)
+                        && self
+                            .lowerer
+                            .lookup_trait_methods(&format!("{module}.{req_trait}"))
+                            .is_some() =>
+                {
+                    qualified = format!("{module}.{req_trait}");
+                    &qualified
+                }
+                _ => req_trait,
+            };
             if let Some(concrete_ty) = subst.get(param_name)
                 && !concrete_ty.is_error()
             {
@@ -5344,7 +5877,119 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         (lowered_args, ret_ty, param_muts)
     }
 
+    /// GEN-4: a type parameter of the return type that neither the arguments nor the expected
+    /// type determine is reported by name, with a patch that writes the type arguments.
+    fn report_uninferred_params(
+        &mut self,
+        sig: &FnSig,
+        subst: &HashMap<String, Ty>,
+        args_ok: bool,
+        callee_span: ByteSpan,
+    ) -> Vec<String> {
+        let open: Vec<String> = sig
+            .generic_params
+            .iter()
+            .filter(|g| !subst.contains_key(*g) && sig.return_type.mentions_param(g))
+            .cloned()
+            .collect();
+        if open.is_empty() || !args_ok {
+            return open;
+        }
+        let names = open
+            .iter()
+            .map(|g| format!("'{g}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let written = sig
+            .generic_params
+            .iter()
+            .map(|g| subst.get(g).map_or_else(|| g.clone(), Ty::to_string))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = self.lowerer.source;
+        let callee = source.slice(callee_span).trim().to_string();
+        let mut builder = Diagnostic::builder(
+            ErrorCode::E4001,
+            format!(
+                "Cannot infer type parameter {names} of '{}' from the arguments or the expected type.",
+                sig.name
+            ),
+        )
+        .with_span(source.diagnostic_span(
+            callee_span,
+            SpanRole::Primary,
+            Some(format!("write the type arguments: '{callee}<{written}>'")),
+            true,
+        ));
+        if !callee.is_empty() {
+            builder = builder.with_patch(avocet_diag::Patch {
+                patch_id: "p1".to_string(),
+                title: format!("Write the type arguments of '{}'", sig.name),
+                strategy: "explicit_type_arguments".to_string(),
+                confidence: 0.6,
+                safe_auto_apply: false,
+                hint: Some(format!(
+                    "Replace {names} with the type the call should produce, or give the result an annotated type such as 'let x: T = ...'."
+                )),
+                edits: vec![source.text_edit(callee_span, format!("{callee}<{written}>"))],
+            });
+        }
+        self.lowerer.diagnostics.push(builder.build());
+        open
+    }
+
+    /// `Node.Text("x")` with nothing that binds `M`: the value would have type
+    /// `Node<<error>>`, so the parameter is reported by name.
+    fn report_uninferred_type_params(
+        &mut self,
+        type_name: &str,
+        generics: &[String],
+        bindings: &HashMap<String, Ty>,
+        span: ByteSpan,
+    ) {
+        let open: Vec<&String> = generics
+            .iter()
+            .filter(|g| !bindings.contains_key(*g))
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let names = open
+            .iter()
+            .map(|g| format!("'{g}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let local = type_name.rsplit('.').next().unwrap_or(type_name);
+        let written = generics
+            .iter()
+            .map(|g| bindings.get(g).map_or_else(|| g.clone(), Ty::to_string))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.lowerer.emit_error(
+            ErrorCode::E4001,
+            format!(
+                "Cannot infer type parameter {names} of '{local}' from the arguments or the expected type."
+            ),
+            span,
+            format!("give the value an annotated type such as 'let x: {local}<{written}> = ...'"),
+        );
+    }
+
+    fn error_count(&self) -> usize {
+        self.lowerer
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == avocet_diag::Severity::Error)
+            .count()
+    }
+
     fn check_param_default(&mut self, expr: &ast::Expr, expected: &Ty) -> HirExpr {
+        self.check_default(expr, expected, "default argument")
+    }
+
+    /// Checks a declared default in its module's scope. `what` names it in a type mismatch the
+    /// same way at its declaration and wherever it fills an omitted value, so it reports once.
+    fn check_default(&mut self, expr: &ast::Expr, expected: &Ty, what: &str) -> HirExpr {
         if self.active_defaults.contains(&expr.span) {
             self.lowerer.emit_error(
                 ErrorCode::E4003,
@@ -5365,14 +6010,120 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         let in_ensures = std::mem::take(&mut self.in_ensures);
         self.active_defaults.push(expr.span);
         self.push_scope();
-        let checked = self.check_expr(expr, Some(expected));
-        self.expect_assignable(expected, &checked.ty, checked.span, "default argument");
+        let mut checked = self.check_expr(expr, Some(expected));
+        self.expect_assignable(expected, &checked.ty, checked.span, what);
+        coerce_optional(&mut checked, expected);
         self.active_defaults.pop();
         self.scopes = scopes;
         self.local_consts = local_consts;
         self.async_depth = async_depth;
         self.in_ensures = in_ensures;
         checked
+    }
+
+    /// The signature of the generic function `base` names: a function of this module or a
+    /// public one of an imported module (`ui.text`).
+    fn generic_fn_sig(&self, base: &ast::Expr) -> Option<FnSig> {
+        match &base.kind {
+            ast::ExprKind::Ident(id) if self.lookup_local(&id.name).is_none() => {
+                let fn_id = self.lowerer.fn_map.get(&id.name)?;
+                Some(self.lowerer.fn_sigs[fn_id.0].clone())
+            }
+            ast::ExprKind::Field { base, field } => {
+                let ast::ExprKind::Ident(module) = &base.kind else {
+                    return None;
+                };
+                if self.lookup_local(&module.name).is_some() {
+                    return None;
+                }
+                let (mod_path, _) = self.lowerer.import_aliases.get(&module.name)?;
+                let export = self.lowerer.registry?.get(mod_path)?;
+                export
+                    .functions
+                    .get(&field.name)
+                    .map(|(_, sig)| sig.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// `ident<i64>` as a value: the lambda `|a0, ...| ident<i64>(a0, ...)`, whose parameter
+    /// types are the function's with the type arguments substituted. Calling it checks
+    /// visibility and bounds as a direct call does.
+    fn check_instantiate(
+        &mut self,
+        base: &ast::Expr,
+        generic_args: &[ast::TypeExpr],
+        span: ByteSpan,
+    ) -> HirExpr {
+        let error = HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Error,
+            span,
+        };
+        let Some(sig) = self.generic_fn_sig(base) else {
+            self.lowerer.emit_error(
+                ErrorCode::E4001,
+                "Only a generic function can take type arguments as a value.".to_string(),
+                base.span,
+                "expected the name of a generic function",
+            );
+            return error;
+        };
+        if sig.generic_params.len() != generic_args.len() {
+            self.lowerer.emit_error(
+                ErrorCode::E4003,
+                format!(
+                    "Expected {} type argument(s), found {}.",
+                    sig.generic_params.len(),
+                    generic_args.len()
+                ),
+                span,
+                format!("expected {} type argument(s)", sig.generic_params.len()),
+            );
+            return error;
+        }
+        let subst: HashMap<String, Ty> = sig
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(generic_args.iter().map(|t| self.lowerer.resolve_type(t)))
+            .collect();
+        let fn_ty = Ty::Fn {
+            params: sig.params.iter().map(|p| p.ty.substitute(&subst)).collect(),
+            ret: Box::new(sig.return_type.substitute(&subst)),
+        };
+        // `$` keeps the parameter names apart from every name a program can spell.
+        let names: Vec<ast::Ident> = (0..sig.params.len())
+            .map(|i| ast::Ident {
+                name: format!("${i}"),
+                span,
+            })
+            .collect();
+        let params: Vec<ast::LambdaParam> = names
+            .iter()
+            .map(|name| ast::LambdaParam {
+                name: name.clone(),
+                is_mut: false,
+                ty: None,
+                span,
+            })
+            .collect();
+        let body = ast::Expr {
+            kind: ast::ExprKind::Call {
+                callee: Box::new(base.clone()),
+                generic_args: generic_args.to_vec(),
+                args: names
+                    .into_iter()
+                    .map(|name| ast::Expr {
+                        kind: ast::ExprKind::Ident(name),
+                        span,
+                    })
+                    .collect(),
+            },
+            span,
+        };
+        self.check_lambda(&params, &body, Some(&fn_ty), span)
     }
 
     fn check_lambda(
@@ -5936,6 +6687,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 format!("expected {} argument(s)", params.len()),
             );
         }
+        let errors_before = self.error_count();
         let mut lowered = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let Some(param) = params.get(i) else {
@@ -5948,13 +6700,14 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 .is_some_and(|n| generics.iter().any(|g| g == n));
             let checked = self.check_expr(arg, (!open).then_some(&hint));
             Ty::infer_generic_bindings(param, &checked.ty, &generics, &mut bindings);
-            self.expect_assignable(
-                &param.substitute(&bindings),
-                &checked.ty,
-                checked.span,
-                "call argument",
-            );
+            let expected = param.substitute(&bindings);
+            self.expect_assignable(&expected, &checked.ty, checked.span, "call argument");
+            let mut checked = checked;
+            coerce_optional(&mut checked, &expected);
             lowered.push(checked);
+        }
+        if self.error_count() == errors_before {
+            self.report_uninferred_type_params(enum_name, &generics, &bindings, callee.span);
         }
         let ret_args: Vec<Ty> = generics
             .iter()
@@ -6261,6 +7014,9 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
     {
         return;
     }
+    let widened = !matches!(expr.ty, Ty::Optional(_)) && matches!(ty, Ty::Optional(_));
+    let plain_ty = expr.ty.clone();
+    let diverges = expr_always_returns(expr);
     expr.ty = ty.clone();
     match &mut expr.kind {
         HirExprKind::Block(block) => refine_block_ty(block, ty),
@@ -6277,7 +7033,32 @@ fn refine_branch_ty(expr: &mut HirExpr, ty: &Ty) {
                 refine_branch_ty(&mut arm.body, ty);
             }
         }
+        // A plain value in a `T?` slot is boxed as `Some(value)` (P13).
+        _ if widened && !diverges => {
+            let span = expr.span;
+            let mut value = std::mem::replace(
+                expr,
+                HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: ty.clone(),
+                    span,
+                },
+            );
+            value.ty = plain_ty;
+            expr.kind = HirExprKind::Call {
+                callee: HirCallee::BuiltinSome,
+                args: vec![value],
+            };
+        }
         _ => {}
+    }
+}
+
+/// Boxes `expr` as `Some(expr)` when it is a plain `T` given where `expected` is `T?`,
+/// through the branches of an `if`, `match` or block (P13).
+fn coerce_optional(expr: &mut HirExpr, expected: &Ty) {
+    if matches!(expected, Ty::Optional(_)) && !matches!(expr.ty, Ty::Optional(_)) {
+        refine_branch_ty(expr, expected);
     }
 }
 
@@ -6287,5 +7068,72 @@ fn refine_block_ty(block: &mut HirBlock, ty: &Ty) {
         if block.ty == tail.ty || unify_branch_types(&block.ty, ty).as_ref() == Some(ty) {
             block.ty = tail.ty.clone();
         }
+    }
+}
+
+/// Where a call's omitted arguments take their defaults from.
+enum DefaultSource {
+    /// This module's declaration, checked in place.
+    Local,
+    /// The function `module` exports for each default of `owner` (`fn` or `Type$method`).
+    Imported { module: String, owner: String },
+}
+
+/// A default declared in this module, to be exported as a function.
+struct DefaultThunk {
+    name: String,
+    /// How a type mismatch names the default (see `check_default`).
+    what: &'static str,
+    generics: Vec<String>,
+    bounds: Vec<(String, String)>,
+    ty: Ty,
+    expr: ast::Expr,
+}
+
+fn param_default_thunks(
+    decl: &ast::FnDecl,
+    sig: &FnSig,
+    owner: &str,
+    impl_generics: &[String],
+) -> Vec<DefaultThunk> {
+    let generics: Vec<String> = impl_generics
+        .iter()
+        .chain(&sig.generic_params)
+        .cloned()
+        .collect();
+    decl.params
+        .iter()
+        .zip(&sig.params)
+        .filter_map(|(p, hir_p)| {
+            Some(DefaultThunk {
+                name: format!("{owner}$default${}", hir_p.name),
+                what: "default argument",
+                generics: generics.clone(),
+                bounds: sig.generic_bounds.clone(),
+                ty: hir_p.ty.clone(),
+                expr: p.default.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// The exported function for a field default of `owner` (`Struct` or `Enum.Variant`).
+fn field_default_thunk_name(owner: &str, field: &str) -> String {
+    format!("{}$field${field}", owner.replace('.', "$"))
+}
+
+/// A call to the function another module exports for one of its defaults.
+fn default_thunk_call(module: &str, name: String, ty: Ty, span: ByteSpan) -> HirExpr {
+    HirExpr {
+        kind: HirExprKind::Call {
+            callee: HirCallee::ImportedFunction {
+                module: module.to_string(),
+                name,
+                param_muts: Vec::new(),
+            },
+            args: Vec::new(),
+        },
+        ty,
+        span,
     }
 }

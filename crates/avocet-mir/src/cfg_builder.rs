@@ -1002,6 +1002,7 @@ impl<'a> CfgFnBuilder<'a> {
         }
         match &expr.kind {
             MirExprKind::IntLit(v) => MirOperand::ConstInt(v.clone()),
+            MirExprKind::FloatLit(v) if expr.ty == Ty::F32 => MirOperand::ConstFloat32(v.clone()),
             MirExprKind::FloatLit(v) => MirOperand::ConstFloat(v.clone()),
             MirExprKind::StringLit(v) => MirOperand::ConstStr(v.clone()),
             MirExprKind::BoolLit(b) => MirOperand::ConstBool(*b),
@@ -1096,10 +1097,16 @@ impl<'a> CfgFnBuilder<'a> {
                         if fields.iter().any(|f| f.name == field.name) {
                             continue;
                         }
-                        let constant = match field.default.as_ref().map(|d| &d.kind) {
-                            Some(HirExprKind::IntLit(raw)) => MirOperand::ConstInt(raw.clone()),
-                            Some(HirExprKind::FloatLit(raw)) => MirOperand::ConstFloat(raw.clone()),
-                            Some(HirExprKind::BoolLit(b)) => MirOperand::ConstBool(*b),
+                        let Some(default) = &field.default else {
+                            continue;
+                        };
+                        let constant = match &default.kind {
+                            HirExprKind::IntLit(raw) => MirOperand::ConstInt(raw.clone()),
+                            HirExprKind::FloatLit(raw) if default.ty == Ty::F32 => {
+                                MirOperand::ConstFloat32(raw.clone())
+                            }
+                            HirExprKind::FloatLit(raw) => MirOperand::ConstFloat(raw.clone()),
+                            HirExprKind::BoolLit(b) => MirOperand::ConstBool(*b),
                             _ => continue,
                         };
                         lowered_fields.push((field.name.clone(), constant));
@@ -1350,10 +1357,7 @@ impl<'a> CfgFnBuilder<'a> {
                         let op = self.lower_expr(inner);
                         if self.ctx.native_tasks
                             && matches!(inner.ty, Ty::Fn { .. })
-                            && !matches!(
-                                inner.kind,
-                                MirExprKind::EnumVariant { .. } | MirExprKind::Field { .. }
-                            )
+                            && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
                         {
                             (
                                 "value.__invoke".into(),
@@ -2124,6 +2128,8 @@ impl<'a> CfgFnBuilder<'a> {
                 && let Some(ty) = self.place_ty(&target)
                 && crate::perceus::needs_rc(&ty)
                 && !matches!(ty, Ty::Fn { .. })
+                // C receives a copy of a by-value struct in its own layout, never the record.
+                && !matches!(&ty, Ty::Named { name, .. } if name.starts_with(avocet_ffi::C_MODULE_PREFIX))
                 && !out.iter().any(|(p, _)| *p == target)
             {
                 out.push((target, ty));

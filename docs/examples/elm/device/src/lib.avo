@@ -1,0 +1,30 @@
+// The fake input device: a C thread presses keys and asks `decode` what each one means. `decode`
+// stays registered while the thread runs and executes here, on the thread that registered it,
+// whenever `ffi.poll_callbacks()` runs (Week 92, FFI-8 and D3).
+
+use c "device.h" as dev
+
+// Presses `keys` on the device thread and returns the message codes `decode` gave them, in
+// order. Keys `decode` maps to a negative code are dropped.
+pub fn press(keys: [i32], decode: fn(i32) -> i32) -> [i32] {
+    let listener = ffi.callback(decode)
+    defer listener.release()
+    ffi { dev.dev_listen(listener) }
+    ffi { dev.dev_start(keys, i32(keys.len())) }
+    while ffi { dev.dev_busy() } != 0 {
+        ffi.poll_callbacks()
+    }
+    let mut codes: [i32] = []
+    for _ in keys {
+        codes.push(0)
+    }
+    let n = ffi { dev.dev_take(codes, i32(codes.len())) }
+    ffi { dev.dev_listen(none) }
+    let mut taken: [i32] = []
+    let mut i = 0
+    while i < i64(n) {
+        taken.push(codes[i])
+        i += 1
+    }
+    return taken
+}

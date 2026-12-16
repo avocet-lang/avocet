@@ -289,7 +289,11 @@ pub fn generate_wit(
 
     // 3. Export all non-generic `pub fn` declarations (excluding entry-point `main`).
     for f in &program.functions {
-        if !f.sig.is_pub || !f.sig.generic_params.is_empty() || f.sig.name == "main" {
+        if !f.sig.is_pub
+            || !f.sig.generic_params.is_empty()
+            || f.sig.is_default_thunk()
+            || f.sig.name == "main"
+        {
             continue;
         }
         validate_component_function(f)?;

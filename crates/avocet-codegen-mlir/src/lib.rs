@@ -62,7 +62,10 @@ pub use llvm_lower::{
     lower_to_llvm_ir, lower_to_llvm_ir_for_target, mlir_ty_to_llvm_ir, verify_llvm_ir,
 };
 pub use lower::{MlirLowerOptions, lower_mir_to_mlir, ty_to_mlir};
-pub use native_release::{native_release_ir, prepare_native_release};
+pub use native_release::{
+    NativeRelease, WorkspaceModule, native_release_ir, prepare_native_release,
+    prepare_native_release_module,
+};
 pub use noalias::{NoAliasStats, apply_mvs_noalias_attributes, is_pointer_param};
 pub use scf_memref_lower::{ScfMemRefLowerStats, lower_avocet_to_scf_memref};
 pub use target::{CompileTarget, TargetArch};

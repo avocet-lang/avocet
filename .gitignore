@@ -12,3 +12,4 @@ __pycache__/
 
 # Lockfiles `avocet` writes next to workspace test fixtures.
 tests/workspaces/**/Avocet.lock
+tests/**/*.so

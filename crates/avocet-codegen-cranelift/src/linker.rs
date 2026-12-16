@@ -3,6 +3,7 @@
 //! Links Cranelift `cranelift-object` `.o`/`.obj` artifacts statically with `avocet-rt`
 //! into standalone native executables on Linux, macOS, and Windows.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +16,27 @@ use crate::aot::{ObjectOptions, compile_module_object, compile_to_object};
 use crate::jit::jit_ffi::FfiLinkOptions;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// The callees of every call in `mir`'s bodies.
+fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
+    mir.functions
+        .iter()
+        .chain(mir.impls.iter().flat_map(|imp| imp.methods.iter()))
+        .map(|f| &f.cfg)
+        .chain(mir.tests.iter().map(|t| &t.cfg))
+        .flat_map(|cfg| cfg.blocks.iter().flat_map(|bb| bb.insts.iter()))
+        .filter_map(|inst| match inst {
+            avocet_mir::MirInst::Assign {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            }
+            | avocet_mir::MirInst::Eval {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            } => Some(callee.as_str()),
+            _ => None,
+        })
+}
 
 /// Configuration for building a native executable or relocatable object file.
 #[derive(Clone, Debug)]
@@ -35,6 +57,9 @@ pub struct BuildOptions {
 struct NativeLibs {
     libs: Vec<String>,
     dirs: Vec<PathBuf>,
+    /// The build ships `[native] runtime-files` beside the executable, so on Linux and macOS
+    /// it searches its own directory for libraries.
+    origin_rpath: bool,
 }
 
 impl NativeLibs {
@@ -53,7 +78,16 @@ impl NativeLibs {
         Self {
             libs,
             dirs: opts.ffi.lib_dirs.clone(),
+            origin_rpath: !opts.ffi.runtime_files.is_empty(),
         }
+    }
+
+    /// `-Wl,-rpath,...` naming the executable's own directory, when it needs one.
+    fn rpath_arg(&self, macos: bool) -> Option<String> {
+        self.origin_rpath.then(|| {
+            let origin = if macos { "@executable_path" } else { "$ORIGIN" };
+            format!("-Wl,-rpath,{origin}")
+        })
     }
 
     /// `-L dir -l lib` arguments for a `cc`-style driver.
@@ -64,6 +98,7 @@ impl NativeLibs {
             .map(|d| format!("-L{}", d.display()))
             .collect();
         args.extend(self.libs.iter().map(|l| format!("-l{l}")));
+        args.extend(self.rpath_arg(cfg!(target_os = "macos")));
         args
     }
 }
@@ -115,10 +150,41 @@ pub(crate) fn build_native(
                 require_main: !opts.emit_object_only,
                 emit_c_main,
                 target_triple: opts.target_triple.clone(),
+                llvm_symbols: HashSet::new(),
             },
             fat,
         )?;
         Ok((obj.bytes, obj.compile_ms))
+    })
+}
+
+/// A mixed Release build (Week 93): `llvm` compiles the functions named by `llvm_symbols` into
+/// an LLVM object, Cranelift compiles the rest with the entry point, and both are linked.
+pub fn build_mixed_host(
+    mir: &MirProgram,
+    opts: &BuildOptions,
+    llvm_symbols: HashSet<String>,
+    llvm: impl FnOnce() -> Result<(Vec<u8>, f64), String>,
+) -> Result<BuildReport, String> {
+    build_host_objects(mir, opts, |emit_c_main| {
+        let (llvm_object, llvm_ms) = llvm()?;
+        let obj = compile_to_object(
+            mir,
+            &ObjectOptions {
+                module_name: opts
+                    .output_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("avocet_aot")
+                    .to_string(),
+                require_main: !opts.emit_object_only,
+                emit_c_main,
+                target_triple: None,
+                llvm_symbols,
+            },
+            None,
+        )?;
+        Ok((vec![obj.bytes, llvm_object], obj.compile_ms + llvm_ms))
     })
 }
 
@@ -129,12 +195,28 @@ pub fn build_host_object(
     opts: &BuildOptions,
     compile: impl FnOnce(bool) -> Result<(Vec<u8>, f64), String>,
 ) -> Result<BuildReport, String> {
+    build_host_objects(mir, opts, |emit_c_main| {
+        compile(emit_c_main).map(|(object, ms)| (vec![object], ms))
+    })
+}
+
+/// [`build_host_object`] for several objects; only a single object can be written alone.
+fn build_host_objects(
+    mir: &MirProgram,
+    opts: &BuildOptions,
+    compile: impl FnOnce(bool) -> Result<(Vec<Vec<u8>>, f64), String>,
+) -> Result<BuildReport, String> {
     let total_start = Instant::now();
     create_output_dir(&opts.output_path)?;
 
     if opts.emit_object_only {
-        let (object, compile_ms) = compile(false)?;
-        fs::write(&opts.output_path, &object).map_err(|e| {
+        let (objects, compile_ms) = compile(false)?;
+        let [object] = objects.as_slice() else {
+            return Err(
+                "an object file holds one backend's code; build an executable instead".into(),
+            );
+        };
+        fs::write(&opts.output_path, object).map_err(|e| {
             format!(
                 "failed to write object file '{}': {e}",
                 opts.output_path.display()
@@ -159,21 +241,25 @@ pub fn build_host_object(
     let rt = find_rt_artifacts()?;
     let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
 
-    let (object, compile_ms) = compile(prefer_direct_cc)?;
+    let (objects, compile_ms) = compile(prefer_direct_cc)?;
 
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
-    let tmp_obj = std::env::temp_dir().join(format!("avocet_aot_{pid}_{seq}.{obj_ext}"));
-    fs::write(&tmp_obj, &object).map_err(|e| {
-        format!(
-            "failed to write temporary object '{}': {e}",
-            tmp_obj.display()
-        )
-    })?;
+    let mut obj_paths = Vec::with_capacity(objects.len());
+    for (k, object) in objects.iter().enumerate() {
+        let tmp_obj = std::env::temp_dir().join(format!("avocet_aot_{pid}_{seq}_{k}.{obj_ext}"));
+        fs::write(&tmp_obj, object).map_err(|e| {
+            format!(
+                "failed to write temporary object '{}': {e}",
+                tmp_obj.display()
+            )
+        })?;
+        obj_paths.push(tmp_obj);
+    }
+    let object_bytes = objects.iter().map(Vec::len).sum();
 
     let link_start = Instant::now();
-    let obj_paths = [tmp_obj.clone()];
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
@@ -187,13 +273,15 @@ pub fn build_host_object(
                 .to_string(),
         )
     };
-    let _ = fs::remove_file(&tmp_obj);
+    for tmp_obj in &obj_paths {
+        let _ = fs::remove_file(tmp_obj);
+    }
     let linker_used = link_result?;
     let link_ms = link_start.elapsed().as_secs_f64() * 1000.0;
 
     Ok(BuildReport {
         output_path: opts.output_path.clone(),
-        object_bytes: object.len(),
+        object_bytes,
         compile_ms,
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
@@ -215,13 +303,112 @@ fn create_output_dir(output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The LLVM part of a mixed Release workspace build (Week 94): per module, the module ABI
+/// symbols (`avocet_mod_<mod>_fn_<name>`) its LLVM object defines, and the LLVM objects.
+pub struct LlvmModules {
+    pub symbols: HashMap<String, HashSet<String>>,
+    pub objects: Vec<Vec<u8>>,
+    pub compile_ms: f64,
+}
+
+/// The functions each module's Cranelift object offers to native bodies of other modules
+/// (`module.fn` spelling), as a Cranelift-only workspace build computes them.
+pub fn project_native_exports(
+    modules: &[(String, &MirProgram)],
+    entry_module: &str,
+    opts: &BuildOptions,
+) -> Result<HashMap<String, crate::jit::NativeExport>, String> {
+    let objects = compile_project_objects(modules, entry_module, opts, None, None, false)?;
+    Ok(objects
+        .into_iter()
+        .flat_map(|obj| obj.native_exports)
+        .collect())
+}
+
+/// Compiles every module of a project to a Cranelift object, importing the functions named in
+/// `llvm` instead of compiling them.
+fn compile_project_objects(
+    modules: &[(String, &MirProgram)],
+    entry_module: &str,
+    opts: &BuildOptions,
+    fat: Option<&avocet_hal::FatBinary>,
+    llvm: Option<&HashMap<String, HashSet<String>>>,
+    emit_c_main: bool,
+) -> Result<Vec<crate::aot::AotObjectArtifact>, String> {
+    let base_name = opts
+        .output_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("avocet_pkg")
+        .to_string();
+    let compile = |mod_name: &String,
+                   mir: &MirProgram,
+                   native_exports: &HashMap<String, crate::jit::NativeExport>| {
+        let is_entry = *mod_name == entry_module;
+        compile_module_object(
+            mod_name,
+            mir,
+            modules,
+            is_entry,
+            &ObjectOptions {
+                module_name: base_name.clone(),
+                require_main: is_entry && !opts.emit_object_only,
+                emit_c_main: is_entry && emit_c_main,
+                target_triple: opts.target_triple.clone(),
+                llvm_symbols: llvm
+                    .and_then(|symbols| symbols.get(mod_name))
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            fat,
+            native_exports,
+        )
+    };
+    // Modules arrive dependencies first, so each sees the native exports of what it imports.
+    let mut native_exports = HashMap::new();
+    let mut objects = Vec::with_capacity(modules.len());
+    let mut seen = Vec::with_capacity(modules.len());
+    for (mod_name, mir) in modules {
+        let obj = compile(mod_name, mir, &native_exports)?;
+        seen.push(native_exports.keys().cloned().collect::<HashSet<_>>());
+        native_exports.extend(obj.native_exports.clone());
+        objects.push(obj);
+    }
+    // An instance a dependency compiles for its caller's type calls the caller's methods back
+    // (`lib.first_name$app_2eUser` calls `app.User::name`): such a module is compiled again
+    // with the exports of the modules after it, until no module calls one it did not see.
+    for _ in 0..modules.len() {
+        let mut changed = false;
+        for (i, (mod_name, mir)) in modules.iter().enumerate() {
+            let unseen = mir_callees(mir)
+                .any(|callee| native_exports.contains_key(callee) && !seen[i].contains(callee));
+            if !unseen {
+                continue;
+            }
+            let obj = compile(mod_name, mir, &native_exports)?;
+            seen[i] = native_exports.keys().cloned().collect();
+            for (name, export) in &obj.native_exports {
+                changed |= !native_exports.contains_key(name);
+                native_exports.insert(name.clone(), export.clone());
+            }
+            objects[i] = obj;
+        }
+        if !changed {
+            break;
+        }
+    }
+    Ok(objects)
+}
+
 /// Compiles a multi-module/multi-package project into per-module relocatable `.o`/`.obj` files
 /// and statically links all of them together with `avocet-rt` into a single native executable.
+/// `llvm` adds the LLVM objects of a mixed Release build and the functions they define.
 pub(crate) fn build_project_native(
     modules: &[(String, &MirProgram)],
     entry_module: &str,
     opts: &BuildOptions,
     fat: Option<&avocet_hal::FatBinary>,
+    llvm: Option<LlvmModules>,
 ) -> Result<BuildReport, String> {
     let total_start = Instant::now();
 
@@ -245,12 +432,6 @@ pub(crate) fn build_project_native(
     let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
     let rt = find_rt_artifacts()?;
     let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
-    let base_name = opts
-        .output_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("avocet_pkg")
-        .to_string();
 
     let pid = std::process::id();
     let obj_ext = if cfg!(windows) { "obj" } else { "o" };
@@ -258,25 +439,16 @@ pub(crate) fn build_project_native(
     let mut total_obj_bytes = 0usize;
     let mut total_compile_ms = 0.0f64;
 
-    // Modules arrive dependencies first, so each sees the native exports of what it imports.
-    let mut native_exports = std::collections::HashMap::new();
-    for (mod_name, mir) in modules {
-        let is_entry = mod_name == entry_module;
-        let obj = compile_module_object(
-            mod_name,
-            mir,
-            modules,
-            is_entry,
-            &ObjectOptions {
-                module_name: base_name.clone(),
-                require_main: is_entry && !opts.emit_object_only,
-                emit_c_main: is_entry && prefer_direct_cc,
-                target_triple: opts.target_triple.clone(),
-            },
-            fat,
-            &native_exports,
-        )?;
-        native_exports.extend(obj.native_exports.clone());
+    let objects = compile_project_objects(
+        modules,
+        entry_module,
+        opts,
+        fat,
+        llvm.as_ref().map(|l| &l.symbols),
+        prefer_direct_cc,
+    )?;
+    for ((mod_name, _), obj) in modules.iter().zip(objects) {
+        let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
         total_compile_ms += obj.compile_ms;
 
@@ -303,6 +475,28 @@ pub(crate) fn build_project_native(
             )
         })?;
         tmp_objs.push(tmp_obj);
+    }
+
+    if let Some(llvm) = &llvm {
+        if opts.emit_object_only {
+            return Err(
+                "an object file holds one backend's code; build an executable instead".into(),
+            );
+        }
+        total_compile_ms += llvm.compile_ms;
+        for (k, object) in llvm.objects.iter().enumerate() {
+            total_obj_bytes += object.len();
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_obj =
+                std::env::temp_dir().join(format!("avocet_pkg_llvm{k}_{pid}_{seq}.{obj_ext}"));
+            fs::write(&tmp_obj, object).map_err(|e| {
+                format!(
+                    "failed to write temporary object '{}': {e}",
+                    tmp_obj.display()
+                )
+            })?;
+            tmp_objs.push(tmp_obj);
+        }
     }
 
     if opts.emit_object_only {
@@ -452,6 +646,11 @@ fn main() {
     }
     for lib in &native.libs {
         cmd.arg("-l").arg(lib);
+    }
+    if cfg!(unix)
+        && let Some(rpath) = native.rpath_arg(cfg!(target_os = "macos"))
+    {
+        cmd.arg("-C").arg(format!("link-arg={rpath}"));
     }
     cmd.arg("-o").arg(output_path).arg(&shim_path);
 
@@ -650,6 +849,7 @@ fn build_cross_native(
             require_main: true,
             emit_c_main: true,
             target_triple: Some(triple.to_string()),
+            llvm_symbols: HashSet::new(),
         },
         fat,
     )?;

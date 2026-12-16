@@ -164,7 +164,15 @@ impl ModuleExport {
                 if !keep_definitions {
                     f.span = z;
                 }
-                f.default = None;
+                // Importers only need to know that a default exists: they call the function
+                // the defining module exports for it.
+                if f.default.is_some() {
+                    f.default = Some(crate::hir::HirExpr {
+                        kind: crate::hir::HirExprKind::Error,
+                        ty: f.ty.clone(),
+                        span: z,
+                    });
+                }
             }
             s.invariants.clear();
         }
@@ -252,6 +260,9 @@ pub struct ModuleRegistry {
     pub modules: HashMap<String, ModuleExport>,
     import_names: HashMap<String, String>,
     import_errors: HashMap<String, String>,
+    /// Directories searched for `use c "header.h"` after the importing file's directory: a
+    /// package's `[native] include-dirs` and `-I` (NAT-4).
+    pub c_include_dirs: Vec<std::path::PathBuf>,
 }
 
 impl ModuleRegistry {

@@ -569,10 +569,9 @@ fn rvalue_is_safe_for_rc_elision(
                 let updates_tracked = if receiver.is_empty() {
                     args.first().is_some_and(|a| op_touches(&a.operand))
                 } else {
-                    let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
                     std::iter::once(target)
                         .chain(aliases)
-                        .any(|p| binding_name(root_place(p)).is_some_and(|n| n == root))
+                        .any(|p| callee_names_place(callee, p))
                 };
                 if updates_tracked {
                     return false;
@@ -605,6 +604,13 @@ fn binding_name(place: &MirPlace) -> Option<String> {
     }
 }
 
+/// Whether a builtin method callee spells `place`'s root binding as its receiver
+/// (`"c.name.len"` reads `c`), the way [`crate::perceus`] keeps such receivers live.
+fn callee_names_place(callee: &str, place: &MirPlace) -> bool {
+    let root = callee.split(['.', '[']).next().unwrap_or("");
+    !root.is_empty() && binding_name(root_place(place)).is_some_and(|n| n == root)
+}
+
 fn places_overlap(a: &MirPlace, b: &MirPlace) -> bool {
     root_place(a) == root_place(b)
 }
@@ -630,7 +636,10 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => op_reads(op),
         MirRvalue::Binary { left, right, .. } => op_reads(left) || op_reads(right),
-        MirRvalue::Call { args, .. } => args.iter().any(|a| op_reads(&a.operand)),
+        // A builtin method spells its receiver in the callee (`c.name.len()`), not in `args`.
+        MirRvalue::Call { callee, args } => {
+            callee_names_place(callee, target) || args.iter().any(|a| op_reads(&a.operand))
+        }
         MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
             fields.iter().any(|(_, op)| op_reads(op))
         }

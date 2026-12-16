@@ -17,7 +17,7 @@ pub fn scratch_buffer(n: u64) -> i64 {
     return 1
 }
 
-pub fn submit_async(buf: [u8]) -> i32 {
+pub fn submit_async(buf: mut [u8]) -> i32 {
     let guard = ffi.pin(buf)
     return ffi { c.io_submit_read(buf, u64(buf.len)) }
 }

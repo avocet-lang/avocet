@@ -1,0 +1,11 @@
+use generics.base as base
+
+// A generic function that instantiates another module's generics with its own parameter.
+pub fn wrap<T>(x: T) -> [T] {
+    let y = base.ident(x)
+    return base.twice(y)
+}
+
+pub fn ident_i64(x: i64) -> i64 {
+    return base.ident<i64>(x)
+}

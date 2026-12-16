@@ -1,0 +1,7 @@
+pub struct Sample {
+    pub value: f32
+}
+
+pub fn make(value: f32) -> Sample {
+    return Sample { value: value }
+}

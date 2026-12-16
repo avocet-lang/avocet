@@ -31,6 +31,9 @@ pub struct VirtualDeps {
     pub imports: Vec<VirtualImport>,
     #[return_ref]
     pub errors: Vec<(String, String)>,
+    /// `[native] include-dirs` of the file's workspace, searched for `use c` headers (NAT-4).
+    #[return_ref]
+    pub c_include_dirs: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +49,7 @@ pub fn update_virtual_deps(
     file: VirtualFile,
     imports: Vec<VirtualImport>,
     errors: Vec<(String, String)>,
+    c_include_dirs: Vec<std::path::PathBuf>,
 ) -> VirtualDeps {
     let key = file.path(db);
     if let Some(&existing) = cache.get(key) {
@@ -55,10 +59,13 @@ pub fn update_virtual_deps(
         if existing.errors(db) != &errors {
             existing.set_errors(db).to(errors);
         }
+        if existing.c_include_dirs(db) != &c_include_dirs {
+            existing.set_c_include_dirs(db).to(c_include_dirs);
+        }
         existing
     } else {
         let key = key.clone();
-        let deps = VirtualDeps::new(db, imports, errors);
+        let deps = VirtualDeps::new(db, imports, errors, c_include_dirs);
         cache.insert(key, deps);
         deps
     }
@@ -78,6 +85,7 @@ pub fn prepare_package_deps(
         cache: &'a mut HashMap<String, VirtualDeps>,
         active: HashSet<VirtualFile>,
         prepared: HashMap<VirtualFile, VirtualDeps>,
+        include_dirs: Vec<std::path::PathBuf>,
         load: F,
     }
 
@@ -109,7 +117,14 @@ pub fn prepare_package_deps(
                 }
             }
             self.active.remove(&file);
-            let deps = update_virtual_deps(db, self.cache, file, imports, errors);
+            let deps = update_virtual_deps(
+                db,
+                self.cache,
+                file,
+                imports,
+                errors,
+                self.include_dirs.clone(),
+            );
             self.prepared.insert(file, deps);
             deps
         }
@@ -140,6 +155,7 @@ pub fn prepare_package_deps(
         cache,
         active: HashSet::new(),
         prepared: HashMap::new(),
+        include_dirs: workspace.native_include_dirs(avocet_pkg::TargetOs::host()),
         load: &mut load,
     }
     .prepare(db, owner, file)
@@ -241,10 +257,12 @@ pub fn analyze_virtual_file(
 ) -> AnalyzedFile {
     let parsed = parse_virtual_file(db, file);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let hir = if let Some(registry) = import_registry(db, deps, false) {
+    let include_dirs = deps.c_include_dirs(db);
+    let hir = if let Some(mut registry) = import_registry(db, deps, false) {
+        registry.c_include_dirs = include_dirs.clone();
         avocet_hir::lower_with_registry(&source, &parsed.program, &registry)
     } else {
-        avocet_hir::lower_and_check(&source, &parsed.program)
+        avocet_hir::lower_and_check_with_c_includes(&source, &parsed.program, include_dirs)
     };
     AnalyzedFile {
         parse_diagnostics: parsed.diagnostics,

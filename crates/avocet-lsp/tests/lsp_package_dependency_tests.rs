@@ -556,3 +556,41 @@ fn symlink_uri_and_real_uri_share_open_document_and_definition_identity() {
     assert_eq!(target["uri"], real_uri);
     assert_eq!(target["range"]["start"]["line"], 0);
 }
+
+/// Week 90 (NAT-4): `use c` finds its header through the package's `[native] include-dirs`,
+/// with no `-I`. An unresolved header leaves its calls unchecked, so a call with too few
+/// arguments is reported only once the header is found.
+#[test]
+fn native_include_dirs_resolve_c_headers() {
+    let dir = scratch("native_include");
+    write(
+        &dir.join("sys/include/mathx.h"),
+        "#include <stdint.h>\nint64_t mathx_add(int64_t a, int64_t b);\n",
+    );
+    let lib = dir.join("sys/src/lib.avo");
+    write(
+        &lib,
+        "use c \"mathx.h\" as m\n\npub fn add(a: i64, b: i64) -> i64 {\n    return ffi { m.mathx_add(a) }\n}\n",
+    );
+    let plain = manifest("mathx-sys", &[]);
+    write(&dir.join("sys/Avocet.toml"), &plain);
+    let mut server = LspServer::new();
+    server.load_workspace_dir(&dir.join("sys")).unwrap();
+    let unresolved = open(&mut server, &lib);
+    assert!(unresolved.is_empty(), "{unresolved:?}");
+
+    write(
+        &dir.join("sys/Avocet.toml"),
+        &format!("{plain}\n[native]\ninclude-dirs = [\"include\"]\n"),
+    );
+    let mut server = LspServer::new();
+    server.load_workspace_dir(&dir.join("sys")).unwrap();
+    let diagnostics = open(&mut server, &lib);
+    assert!(
+        diagnostics.iter().any(|d| d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("mathx_add"))),
+        "{diagnostics:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -72,6 +72,33 @@ jobs:
           cargo build -p avocet-rt
           cargo test -p avocet-cli --test week59_values_e2e
 
+      # Weeks 90-94: C libraries, C callbacks and mixed LLVM/Cranelift Release builds must run
+      # on every platform, so the tests may not skip for a missing C compiler or LLVM.
+      - name: Install LLVM for mixed Release builds (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19
+          echo "AVOCET_LLVM_CLANG=clang-19" >> "$GITHUB_ENV"
+
+      - name: Install LLVM for mixed Release builds (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm@19
+          echo "AVOCET_LLVM_CLANG=$(brew --prefix llvm@19)/bin/clang" >> "$GITHUB_ENV"
+
+      - name: Require C libraries and LLVM Release builds (Weeks 90-97)
+        env:
+          AVOCET_TEST_REQUIRE_NATIVE: "1"
+          AVOCET_TEST_REQUIRE_LLVM: "1"
+        shell: bash
+        run: |
+          cargo test -p avocet-cli --test week90_native_deps_e2e --test week91_ffi_data_e2e \
+            --test week92_ffi_callbacks_e2e --test week93_llvm_values_e2e \
+            --test week94_llvm_workspace_e2e --test week95_llvm_closures_ffi_e2e \
+            --test week96_llvm_c_structs_e2e --test week97_llvm_pools_maps_e2e \
+            --test remediation_r3_modules_e2e
+
       - name: Build avocet CLI and run Python prototype regression parity
         run: |
           cargo build -p avocet-cli

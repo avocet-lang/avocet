@@ -1,0 +1,57 @@
+use generics.base as base
+use generics.mid as mid
+
+// Week 85 (GEN-1): generic functions and methods of other modules, instantiated with this
+// module's records and enums, run the same under `test`, Debug and Release.
+
+struct User {
+    name: str
+    tags: [str]
+}
+
+enum Msg {
+    Inc
+    Set(i64)
+    Rename(str)
+}
+
+fn describe(m: Msg) -> str {
+    match m {
+        Msg.Inc => "inc",
+        Msg.Set(n) => "set {n}",
+        Msg.Rename(s) => "rename {s}",
+    }
+}
+
+fn main() {
+    let users = mid.wrap(User { name: "ann", tags: ["a", "b"] })
+    println("{users.len()} {users[1].name} {users[0].tags.len()}")
+    let msgs = mid.wrap(Msg.Rename("bob"))
+    println(describe(msgs[1]))
+    let p = base.pair("k", Msg.Set(7))
+    println("{p.first} {describe(p.second)}")
+    println(base.count(["x", "y", "z"]))
+    println(mid.ident_i64(5) + base.ident<i64>(6))
+    let s: str = base.ident("hello")
+    println(s)
+    let c = base.Counter { n: 1 }
+    println(c.wrap(User { name: "eve", tags: [] })[0].name)
+    println(describe(c.wrap(Msg.Inc)[0]))
+}
+
+test "generic functions of other modules" {
+    let users = mid.wrap(User { name: "z", tags: ["t"] })
+    assert users.len() == 2
+    assert users[0].tags[0] == "t"
+    assert base.count([1, 2, 3]) == 3
+    assert describe(base.ident(Msg.Set(3))) == "set 3"
+}
+
+// Lists of enums with heap payloads are kept out of these strictly audited tests: their
+// elements are not reclaimed yet, independent of generics.
+test "generic methods of other modules" {
+    let c = base.Counter { n: 4 }
+    assert c.wrap(2)[0] == 2
+    assert c.wrap("s").len() == 1
+    assert c.wrap(User { name: "r", tags: ["x"] })[0].tags[0] == "x"
+}

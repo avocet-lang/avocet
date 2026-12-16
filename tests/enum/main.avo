@@ -1,0 +1,39 @@
+use shape
+
+// Run with `avocet run tests/enum/main.avo`. A struct variant of `shape.Shape` built
+// directly here must keep its fields although this module declares an enum of its own:
+// Cranelift once looked the fields up by `shape`'s enum id, which named `Construction`.
+enum Construction {
+    Direct
+    InShapeModule
+}
+
+fn create_gradient(construction: Construction, start: shape.Point, end: shape.Point, stops: [shape.Stop]) -> shape.Shape {
+    return match construction {
+        Construction.Direct => shape.Shape.LinearGradient { start: start, end: end, stops: stops }
+        Construction.InShapeModule => shape.linear_gradient(start, end, stops)
+    }
+}
+
+fn stop_count(gradient: shape.Shape) -> i64 {
+    return match gradient {
+        shape.Shape.LinearGradient { start: _, end: _, stops: stops } => i64(stops.len)
+    }
+}
+
+pub fn main() -> i32 {
+    let start = shape.Point { x: 30.0, y: 70.0 }
+    let end = shape.Point { x: 270.0, y: 210.0 }
+    let stops = [shape.Stop { at: 0.0 }, shape.Stop { at: 1.0 }]
+
+    let direct = stop_count(create_gradient(Construction.Direct, start, end, stops))
+    let in_shape_module = stop_count(create_gradient(Construction.InShapeModule, start, end, stops))
+    println("Direct construction: {direct} stops")
+    println("Construction in shape module: {in_shape_module} stops")
+
+    if direct != 2 or in_shape_module != 2 {
+        std.io.eprintln("Expected 2 stops from each constructor")
+        return 1
+    }
+    return 0
+}

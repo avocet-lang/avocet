@@ -337,3 +337,76 @@ impl Visitor<'_, '_> {
         }
     }
 }
+
+/// `E4017` for each function value a `wasm32-wasip2` build would create or call: the WASM
+/// emitter has no function table or indirect call yet. The build reports them at their source
+/// spans before emission instead of failing inside the emitter (FN-4).
+pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec<Diagnostic> {
+    use crate::cfg::{MirInst, MirPlace, MirRvalue};
+    let bodies = program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+        .map(|f| &f.cfg)
+        .chain(program.tests.iter().map(|t| &t.cfg));
+    let mut reported = HashSet::new();
+    let mut out = Vec::new();
+    for cfg in bodies {
+        let fn_ty = |place: &MirPlace| {
+            match place {
+                MirPlace::Local { id, .. } => cfg
+                    .locals
+                    .iter()
+                    .find(|l| l.id == *id)
+                    .map(|l| l.ty.clone()),
+                MirPlace::Temp(id) => cfg.temps.get(id.0).map(|t| t.ty.clone()),
+                _ => None,
+            }
+            .filter(|ty| matches!(ty, Ty::Fn { .. }))
+        };
+        for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+            let (place, rvalue, span) = match inst {
+                MirInst::Assign {
+                    place,
+                    rvalue,
+                    span,
+                } => (Some(place), rvalue, *span),
+                MirInst::Eval { rvalue, span } => (None, rvalue, *span),
+                _ => continue,
+            };
+            let what = match rvalue {
+                MirRvalue::Call { callee, .. } if callee == "value.__invoke" => {
+                    "a call through a function value".to_string()
+                }
+                MirRvalue::Call { callee, .. } if callee.starts_with("value.__closure$") => {
+                    match place.and_then(fn_ty) {
+                        Some(ty) => format!("a function value of type '{ty}'"),
+                        None => "a function value".to_string(),
+                    }
+                }
+                _ => continue,
+            };
+            if !reported.insert(span) {
+                continue;
+            }
+            out.push(
+                Diagnostic::builder(
+                    ErrorCode::E4017,
+                    format!("Target 'wasm32-wasip2' does not support {what} yet."),
+                )
+                .with_span(source.diagnostic_span(
+                    span,
+                    SpanRole::Primary,
+                    Some("function values need a native target".to_string()),
+                    true,
+                ))
+                .with_patch(Patch::review_unsupported_operation(
+                    "Call the function directly",
+                    "WebAssembly builds cannot create or call function values yet. Call the target function directly, or build for a native target.",
+                ))
+                .build(),
+            );
+        }
+    }
+    out
+}

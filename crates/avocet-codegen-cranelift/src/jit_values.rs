@@ -16,15 +16,32 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Map { key, value } if map_key(key) && value_kind(value).is_some() => {
             Some(ValueKind::Map)
         }
-        Ty::Fn { params, ret }
-            if params.iter().all(|ty| value_kind(ty).is_some()) && value_kind(ret).is_some() =>
-        {
+        Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
             Some(ValueKind::Closure)
         }
         Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
         Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
         Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
         _ => None,
+    }
+}
+
+/// A parameter or return type of a function value: one machine word (an integer but `u64`, float,
+/// `bool`, `()` or a pointer to a heap value) or an `std.arena.Id` handle (two words, `i128`).
+/// An indirect call passes arguments borrowed and the adapter takes the references an
+/// `owned` parameter needs, so a heap value of any layout follows the direct-call rules.
+pub(super) fn callable_word(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn { .. } => value_kind(ty).is_some(),
+        Ty::List(elem) | Ty::Optional(elem) => callable_word(elem),
+        Ty::Map { key, value } => callable_word(key) && callable_word(value),
+        Ty::Tuple(elems) => elems.iter().all(callable_word),
+        Ty::Result { ok, err } => callable_word(ok) && callable_word(err),
+        Ty::Named { args, .. } => args.iter().all(callable_word),
+        // `u64` bindings stay off the native ownership path, so a callee could not take one.
+        Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 => true,
+        Ty::F32 | Ty::F64 | Ty::Bool | Ty::Unit | Ty::Str => true,
+        _ => false,
     }
 }
 
@@ -39,6 +56,10 @@ pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
 pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
     if is_str_pair_list(ty) {
         return Some("avocet_list_drop_str_pairs");
+    }
+    if matches!(ty, Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { .. }) && value_kind(elem).is_some())
+    {
+        return Some("avocet_list_drop_closures");
     }
     if ty.named_type_name() == Some(avocet_hir::ty::TENSOR) {
         return Some("avocet_tensor_drop");

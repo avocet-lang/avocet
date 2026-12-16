@@ -1,0 +1,26 @@
+// Week 96: records with narrow integer and `f32` fields built from constants and from wider
+// values keep each field at its own width in LLVM Release, and format as Debug formats them.
+struct Pixel {
+    r: u8
+    g: i8
+    level: i16
+    alpha: f32
+    count: i32
+    total: u32
+    on: bool
+}
+
+fn make(count: i32) -> Pixel {
+    return Pixel { r: 250, g: -3, level: -1200, alpha: 0.75, count: count, total: 4000000000, on: true }
+}
+
+fn brighter(p: Pixel) -> Pixel {
+    return Pixel { r: p.r + 5, g: p.g - 1, level: p.level * 2, alpha: p.alpha * 2.0, count: p.count + 1, total: p.total + 1, on: not p.on }
+}
+
+fn main() {
+    let p = make(-7)
+    println("{p.r} {p.g} {p.level} {p.alpha} {p.count} {p.total} {p.on}")
+    let q = brighter(p)
+    println("{q.r} {q.g} {q.level} {q.alpha} {q.count} {q.total} {q.on}")
+}

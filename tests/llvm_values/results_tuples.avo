@@ -1,0 +1,45 @@
+// Week 93: `Result` values, `?` propagation and tuples compile to LLVM in Release.
+
+fn parse_digit(c: str) -> Result<i64, str> {
+    if c == "7" {
+        return Ok(7)
+    }
+    if c == "x" {
+        return Err("not a digit: {c}")
+    }
+    return Ok(0)
+}
+
+fn sum_two(a: str, b: str) -> Result<i64, str> {
+    let x = parse_digit(a)?
+    let y = parse_digit(b)?
+    return Ok(x + y)
+}
+
+fn show(r: Result<i64, str>) -> str {
+    match r {
+        Ok(v) => {
+            return "ok {v}"
+        }
+        Err(e) => {
+            return "err {e}"
+        }
+    }
+}
+
+fn pair(n: i64) -> (i64, str) {
+    return (n * 2, "n={n}")
+}
+
+fn swap(p: (i64, f64)) -> (f64, i64) {
+    return (p.1, p.0)
+}
+
+pub fn main() {
+    println(show(sum_two("7", "7")))
+    println(show(sum_two("7", "x")))
+    let p = pair(21)
+    println("{p.0} {p.1}")
+    let q = swap((3, 1.5))
+    println("{q.0} {q.1}")
+}

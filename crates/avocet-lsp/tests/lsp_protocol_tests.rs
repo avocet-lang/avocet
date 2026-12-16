@@ -241,6 +241,59 @@ pub fn make_warm(c: f64) -> Temperature
     );
 }
 
+/// GEN-3: a generic call without type arguments shows the type the expected type inferred,
+/// the same one `check` and the MIR use.
+#[test]
+fn lsp_hover_shows_types_inferred_from_the_expected_type() {
+    let mut server = LspServer::new();
+    let uri = "file:///workspace/src/view.avo";
+    let src = r#"enum Node<M> {
+    Text(str)
+    Column([Node<M>])
+}
+
+enum Msg {
+    Inc
+}
+
+fn text<M>(s: str) -> Node<M> {
+    return Node.Text(s)
+}
+
+fn column<M>(kids: [Node<M>]) -> Node<M> {
+    return Node.Column(kids)
+}
+
+fn page() -> Node<Msg> {
+    let root: Node<Msg> = column([text("a")])
+    let kids = [root, text("b")]
+    return column(kids)
+}
+"#;
+    let opened = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": { "uri": uri, "languageId": "avocet", "version": 1, "text": src }
+        }
+    }));
+    let diagnostics = opened[0]["params"]["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:?}");
+
+    // Hover on `kids` in `return column(kids)` (line 20).
+    let hover = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "id": 20,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 20, "character": 19 }
+        }
+    }));
+    let md = hover[0]["result"]["contents"]["value"].as_str().unwrap();
+    assert!(md.contains("let kids: [Node<Msg>]"), "md={md}");
+}
+
 #[test]
 fn lsp_go_to_definition_and_completion_across_imported_modules() {
     let mut server = LspServer::new();

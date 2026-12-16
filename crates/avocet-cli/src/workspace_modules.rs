@@ -18,6 +18,7 @@ pub(crate) struct WorkspaceModule<'a> {
 impl WorkspaceModule<'_> {
     pub fn lower(&self, exports: &mut HashMap<String, ModuleExport>) -> HirResult {
         let mut registry = ModuleRegistry::new();
+        registry.c_include_dirs = crate::ffi_include_dirs();
         for (written, resolved) in &self.imports {
             match resolved {
                 Ok(name) => {

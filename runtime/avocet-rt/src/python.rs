@@ -37,9 +37,7 @@ use std::mem::{align_of, size_of};
 use std::ptr::{self, NonNull};
 use std::sync::{Mutex, OnceLock};
 
-use crate::collections::{
-    AvocetList, avocet_list_new, avocet_list_push, avocet_str_new, avocet_tagged_new1,
-};
+use crate::collections::{AvocetList, avocet_list_push, avocet_str_new, avocet_tagged_new1};
 
 /// Opaque CPython object.
 #[repr(C)]
@@ -804,7 +802,7 @@ unsafe fn to_python(api: &Api, value: i64, kind: i64) -> Result<Obj, PyErrorData
         let base = kind & 0xFF;
         let o = if kind & PY_KIND_LIST != 0 {
             let list = value as *const u8;
-            let elems = crate::collections::list_elems_raw(list);
+            let elems = crate::collections::list_elem_words(list);
             let out = (api.PyList_New)(elems.len() as isize);
             if out.is_null() {
                 return Err(fetch_error(api));
@@ -873,6 +871,16 @@ fn int_range(kind: i64) -> Option<(i128, i128)> {
     })
 }
 
+/// Bytes per element of an Avocet list of `kind` values: narrow scalars are packed (Week 91).
+fn kind_stride(kind: i64) -> usize {
+    match kind {
+        PY_KIND_BOOL | PY_KIND_I8 | PY_KIND_U8 => 1,
+        PY_KIND_I16 | PY_KIND_U16 => 2,
+        PY_KIND_I32 | PY_KIND_U32 | PY_KIND_F32 => 4,
+        _ => 8,
+    }
+}
+
 /// Converts a Python object to an Avocet slot value of `kind` (borrowed `o`).
 unsafe fn from_python(api: &Api, o: Obj, kind: i64) -> Result<i64, PyErrorData> {
     unsafe {
@@ -882,7 +890,7 @@ unsafe fn from_python(api: &Api, o: Obj, kind: i64) -> Result<i64, PyErrorData> 
             if n < 0 {
                 return Err(fetch_error(api));
             }
-            let list = avocet_list_new(n as usize);
+            let list = crate::collections::avocet_list_new_layout(n as usize, kind_stride(base));
             for i in 0..n {
                 let item = (api.PySequence_GetItem)(o, i);
                 if item.is_null() {
@@ -1054,9 +1062,7 @@ unsafe extern "C" fn buffer_getbuffer(exporter: Obj, view: *mut PyBuffer, flags:
         let contiguous = f.shape <= 1 || f.stride == f.itemsize;
         if !contiguous {
             if flags & PYBUF_STRIDES != PYBUF_STRIDES {
-                return fail(
-                    c"avocet.Buffer is strided (8-byte Avocet list slots); request PyBUF_STRIDES",
-                );
+                return fail(c"avocet.Buffer is strided; request PyBUF_STRIDES");
             }
             let contig_req = [PYBUF_C_CONTIGUOUS, PYBUF_F_CONTIGUOUS, PYBUF_ANY_CONTIGUOUS];
             if contig_req.iter().any(|c| flags & c == *c) {
@@ -1076,7 +1082,7 @@ unsafe extern "C" fn buffer_getbuffer(exporter: Obj, view: *mut PyBuffer, flags:
                 } else {
                     let data = (*list.cast::<AvocetList>()).data.cast::<u8>();
                     if cfg!(target_endian = "big") {
-                        data.add(size_of::<i64>() - f.itemsize as usize)
+                        data.add((f.stride - f.itemsize) as usize)
                     } else {
                         data
                     }
@@ -1421,8 +1427,8 @@ unsafe fn export_buffer(list: *mut u8, elem_kind: i64, writable: bool) -> *mut u
         }
         let len = (*list.cast::<AvocetList>()).len as isize;
         let snapshot = if writable {
-            let words = crate::collections::list_elems_raw(list);
-            Some(BufferStorage::snapshot(words, itemsize as usize)?)
+            let words = crate::collections::list_elem_words(list);
+            Some(BufferStorage::snapshot(&words, itemsize as usize)?)
         } else {
             None
         };
@@ -1436,7 +1442,8 @@ unsafe fn export_buffer(list: *mut u8, elem_kind: i64, writable: bool) -> *mut u
             crate::alloc::avocet_dup(list);
             // Python may release the list on another thread in either interpreter mode.
             crate::promote::avocet_promote_list_shallow(list);
-            (BufferStorage::List(list), size_of::<i64>() as isize)
+            let stride = crate::collections::list_stride(list) as isize;
+            (BufferStorage::List(list), stride)
         };
         ptr::write(
             fields_of(api, exporter),
@@ -1515,6 +1522,7 @@ const _: () = assert!(align_of::<BufferFields>() == align_of::<usize>());
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::avocet_list_new;
 
     #[test]
     fn configured_free_threaded_interpreter_runs_with_the_gil_disabled() {
@@ -1700,8 +1708,8 @@ with tempfile.TemporaryDirectory() as directory:
         );
         unsafe { crate::collections::avocet_list_drop(list) };
 
-        // Narrow elements are exported with an 8-byte stride.
-        let f32s = avocet_list_new(2);
+        // Narrow elements are packed, so the view is contiguous.
+        let f32s = crate::collections::avocet_list_new_layout(2, 4);
         for v in [1.25f32, -2.0] {
             unsafe { avocet_list_push(f32s, i64::from(v.to_bits())) };
         }
@@ -1715,7 +1723,7 @@ with tempfile.TemporaryDirectory() as directory:
         .unwrap();
         assert_eq!(
             unsafe { crate::collections::list_elems_raw(strides as *const u8) },
-            &[8]
+            &[4]
         );
         let tl = unsafe { avocet_py_arg(mv2, PY_KIND_OBJECT) };
         let items = unwrap_result(unsafe {
@@ -1728,7 +1736,7 @@ with tempfile.TemporaryDirectory() as directory:
             )
         })
         .unwrap();
-        let got: Vec<f32> = unsafe { crate::collections::list_elems_raw(items as *const u8) }
+        let got: Vec<f32> = unsafe { crate::collections::list_elem_words(items as *const u8) }
             .iter()
             .map(|b| f32::from_bits(*b as u32))
             .collect();
@@ -1743,7 +1751,7 @@ with tempfile.TemporaryDirectory() as directory:
             return;
         }
         let _heap = crate::alloc::JitAllocScope::enter();
-        let original = avocet_list_new(2);
+        let original = crate::collections::avocet_list_new_layout(2, 4);
         for value in [2.0f32, -3.0] {
             unsafe { avocet_list_push(original, i64::from(value.to_bits())) };
         }

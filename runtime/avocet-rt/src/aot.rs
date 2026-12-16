@@ -68,6 +68,7 @@ pub enum AotTrapKind {
     Invariant = 3014,
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
+    CallbackReleased = 3022,
 }
 
 impl AotTrapKind {
@@ -85,6 +86,9 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::Invariant as u32 => "E3014: struct invariant failed",
         code if code == AotTrapKind::DivisionByZero as u32 => "E3020: integer division by zero",
         code if code == AotTrapKind::IntegerOverflow as u32 => "E3021: integer overflow",
+        code if code == AotTrapKind::CallbackReleased as u32 => {
+            "E3022: C called a callback after its release"
+        }
         _ => "contract or assertion failed",
     };
     eprintln!("avocet runtime error: {cause} (trap_id={trap_id}, call_site={cs})");
@@ -179,7 +183,7 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
     b: *const u8,
     captures: *const u64,
 ) -> *mut u8 {
-    use crate::collections::{AvocetList, list_elems_raw, list_trace_id};
+    use crate::collections::{AvocetList, list_elem_words, list_trace_id};
     use avocet_hal::{HalBuffer, HalError};
     use std::ptr::null_mut;
 
@@ -189,12 +193,13 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
     }
     let outcome = (|| {
         let layout = avocet_hal::kernel_layout(id).ok_or(HalError::InvalidKernel)?;
-        let a_values = unsafe { list_elems_raw(a) };
+        let a_values = unsafe { list_elem_words(a) };
         let b_values = if layout.inputs.len() == 2 {
-            Some(unsafe { list_elems_raw(b) })
+            Some(unsafe { list_elem_words(b) })
         } else {
             None
         };
+        let (a_values, b_values) = (a_values.as_slice(), b_values.as_deref());
         let n = b_values.map_or(a_values.len(), |b| a_values.len().min(b.len()));
         let captures = if layout.captures.is_empty() {
             &[]
@@ -219,12 +224,14 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
                     .collect()
             })?;
         Ok::<_, HalError>(output.map(|output| {
-            let list = avocet_par_alloc_list(n);
-            let data = unsafe { (*list.cast::<AvocetList>()).data };
-            for (index, element) in output.chunks_exact(layout.output.bytes()).enumerate() {
-                let mut boxed = [0; 8];
-                boxed[..element.len()].copy_from_slice(element);
-                unsafe { data.add(index).write(i64::from_le_bytes(boxed)) };
+            // The output list packs its elements at the kernel's output width.
+            let width = layout.output.bytes();
+            let list = crate::collections::avocet_par_alloc_list_layout(n, width);
+            let data = unsafe { (*list.cast::<AvocetList>()).data.cast::<u8>() };
+            for (index, element) in output.chunks_exact(width).enumerate() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(element.as_ptr(), data.add(index * width), width)
+                };
             }
             list
         }))

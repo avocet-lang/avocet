@@ -52,8 +52,15 @@ pub fn needs_rc(ty: &Ty) -> bool {
         // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
         // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
         Ty::Named { name, .. } if name.starts_with("ffi.") => false,
-        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`.
-        Ty::Named { name, .. } if avocet_ffi::is_foreign_module(name) => false,
+        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
+        // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record
+        // like any other. Python stub types stay unmanaged.
+        Ty::Named { name, .. }
+            if avocet_ffi::is_foreign_module(name)
+                && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
+        {
+            false
+        }
         // RFC-0004 짠3 Python handles: `py.Object` owns a CPython reference and `PyError` a boxed
         // exception record. The native layout releases both through the Python runtime.
         Ty::Str | Ty::List(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } => true,
@@ -133,7 +140,11 @@ pub(crate) fn run_perceus_with_imports(
     for f in &mut program.functions {
         initialize_param_ownership(
             &mut f.cfg,
-            !f.sig.name.starts_with('$') && may_promote(&f.contracts),
+            // Cross-module generic instances keep borrowing: callers lowered before the
+            // instance existed assumed so (see `cross_module`).
+            !f.sig.name.starts_with('$')
+                && !crate::cross_module::is_cross_module_instance(&f.sig.name)
+                && may_promote(&f.contracts),
         );
         callee_ownership.insert(
             f.cfg.name.clone(),
@@ -142,7 +153,11 @@ pub(crate) fn run_perceus_with_imports(
     }
     for imp in &mut program.impls {
         for m in &mut imp.methods {
-            initialize_param_ownership(&mut m.cfg, may_promote(&m.contracts));
+            initialize_param_ownership(
+                &mut m.cfg,
+                !crate::cross_module::is_cross_module_instance(&m.sig.name)
+                    && may_promote(&m.contracts),
+            );
             let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
             callee_ownership.insert(m.cfg.name.clone(), modes.clone());
             // Also index by `.method` shorthand emitted in `MirRvalue::Call`

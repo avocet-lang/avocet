@@ -1,0 +1,40 @@
+use std.arena
+
+// FBIP reuse must not recycle a value that a builtin method still reads through its receiver
+// (`c.name.len()` spells `c` in the callee, not in an argument). The replacement names are
+// longer than the originals, so reading a recycled `c` prints a different total even when it
+// does not crash.
+
+struct Cell {
+    name: str
+    hits: [i64]
+}
+
+// The removed value outlives a same-type record passed to `set` on its stale handle.
+fn removed_then_set(i: i64) -> i64 {
+    let mut p = Pool.new<Cell>()
+    let a = p.insert(Cell { name: "a {i}", hits: [i] })
+    let c = p.remove(a) ?? Cell { name: "", hits: [] }
+    let r = p.set(a, Cell { name: "bb {i}", hits: [i, i] })
+    return c.name.len()
+}
+
+// The same shape without a pool: a later same-type record before the receiver read.
+fn shadowed_by_record(i: i64) -> i64 {
+    let c = Cell { name: "a {i}", hits: [i] }
+    let z = Cell { name: "bb {i}", hits: [i, i] }
+    return c.name.len() + z.hits.len() - 2
+}
+
+pub fn main() {
+    let mut i = 0
+    let mut t = 0
+    let mut u = 0
+    while i < 400000 {
+        t += removed_then_set(i)
+        u += shadowed_by_record(i)
+        i += 1
+    }
+    println(t)
+    println(u)
+}

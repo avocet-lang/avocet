@@ -1,0 +1,43 @@
+// Week 87 (FN-3, P8, P9): public functions, generics, variant constructors, generic records
+// and enum lists of this module, used as function values and values by `fnvalues_main.avo`.
+
+pub enum Event {
+    Click
+    Key(str)
+    Move { x: i64, y: i64 }
+}
+
+pub struct Holder<T> {
+    pub value: T
+    pub label: str
+}
+
+impl<T> Holder<T> {
+    pub fn get(self) -> T {
+        return self.value
+    }
+}
+
+pub fn double(x: i64) -> i64 {
+    return x * 2
+}
+
+pub fn weight(e: Event) -> i64 {
+    return match e {
+        Event.Click => 1,
+        Event.Key(s) => s.len(),
+        Event.Move { x, y } => x + y,
+    }
+}
+
+pub fn text<M>(msg: M, label: str) -> [M] {
+    let mut out = [msg]
+    if label.len() > 1 {
+        out.push(msg)
+    }
+    return out
+}
+
+pub fn events() -> [Event] {
+    return [Event.Click, Event.Key("k"), Event.Move { x: 1, y: 2 }]
+}

@@ -29,6 +29,12 @@ threads-required = "num-test-threads"
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The Week 90-97 native and LLVM tests build each fixture in Debug and Release (ten builds
+# for the Week 93 value fixtures), which takes over a minute on a busy Linux runner.
+[[profile.default.overrides]]
+filter = "package(=avocet-cli) & binary(/^week9[0-7]_/)"
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 # These cases start a native linker several times. Cap their concurrent linking
 # and give them the same bounded budget in both the default and CI profiles.
 [[profile.default.overrides]]

@@ -882,6 +882,22 @@ pub fn build_integer_overflow(source: &SourceFile, op_span: ByteSpan, ty: &str) 
     .build()
 }
 
+/// Builds an `E3022` (`callback_released`) diagnostic: C called an `ffi.Callback` after
+/// `release()`. `span` covers the `ffi.callback(...)` that registered it (FFI-8).
+pub fn build_callback_released(source: &SourceFile, span: ByteSpan) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3022,
+        "C called a callback after its 'release()'.".to_string(),
+    )
+    .with_span(source.diagnostic_span(
+        span,
+        SpanRole::Primary,
+        Some("this callback was registered here and released before C called it".to_string()),
+        true,
+    ))
+    .build()
+}
+
 /// Builds an RFC-0002 `W9001` (`contract_weakened`) guardrail warning when an agent attempts
 /// to delete or weaken an existing `requires`, `ensures`, or `invariant` clause.
 ///

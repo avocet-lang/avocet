@@ -524,6 +524,34 @@ pub unsafe extern "C" fn avocet_cow_record(
     copy
 }
 
+/// [`avocet_cow_record`] for a record without heap fields whose `size` is not a whole number
+/// of words (Week 97): a copy of its `size` bytes allocated as `(size, align)`, as the record
+/// itself was.
+///
+/// # Safety
+/// `payload_ptr` must be null or a live record payload allocated as `(size, align)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_cow_bytes(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+) -> *mut u8 {
+    if payload_ptr.is_null() {
+        return payload_ptr;
+    }
+    // SAFETY: the caller passes a live payload.
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    if hdr.is_unique() {
+        return payload_ptr;
+    }
+    let copy = avocet_alloc(size, align);
+    // SAFETY: both payloads span `size` bytes and do not overlap.
+    unsafe { ptr::copy_nonoverlapping(payload_ptr, copy, size) };
+    // Not unique: another owner remains, so this never frees.
+    let _ = hdr.drop_ref();
+    copy
+}
+
 /// Increments the reference count of `payload_ptr` (`Perceus dup`).
 ///
 /// - Null pointer or `StaticConst` (`kind = 10`): no-op.

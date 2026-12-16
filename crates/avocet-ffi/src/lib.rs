@@ -8,27 +8,32 @@
 //!   generics and re-exports across stub files, resolved on the host interpreter's `sys.path`.
 //! - [`query`]: MCP `avocet_query_symbol("c:<header>:<symbol>")` descriptions, which pair each C
 //!   declaration with its projected Avocet type.
+//! - [`cabi`]: C types as `avocet-abi` layouts and the planned C ABI of a C function, which
+//!   every code generator lowers to its own IR (Week 96).
 //! - [`resource`]: RFC-0004 §4 resource-pairing table (`*_open` → `*_close`, `malloc` → `free`, …)
 //!   driving the `W6030 (missing_ffi_defer)` lint.
 //! - Shared names of the built-in `ffi.*` namespace types (`ffi.Ptr<T>`, `ffi.View<T>`,
 //!   `ffi.PinGuard<T>`, `ffi.CStr`).
 
+pub mod cabi;
 pub mod cheader;
 pub mod pystub;
 pub mod query;
 pub mod resource;
 
+pub use avocet_abi;
+pub use cabi::{CCall, CPart, CRecord, c_scalar, plan_c_call};
 pub use cheader::{
-    CField, CFnSig, CHeader, CParam, CStruct, CTarget, CType, default_link_library, load_c_header,
-    parse_c_header, parse_c_header_for, resolve_header,
+    CField, CFnPtr, CFnSig, CHeader, CParam, CStruct, CTarget, CType, CallbackBinding,
+    default_link_library, load_c_header, parse_c_header, parse_c_header_for, resolve_header,
 };
 pub use pystub::{
     PyFnSig, PyFunction, PyParam, PyParamKind, PyStubFile, PyStubSet, PySymbol, PyType,
     host_python_candidates, host_python_sys_path, parse_py_stub,
 };
 pub use query::{
-    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_surface_type,
-    describe_c_symbol, describe_py_symbol,
+    CFieldInfo, CParamInfo, CSymbolInfo, PyParamInfo, PySymbolInfo, avocet_callback_type,
+    avocet_param_type, avocet_surface_type, describe_c_symbol, describe_py_symbol,
 };
 pub use resource::{ResourceRole, classify_resource_fn, is_matching_release};
 
@@ -38,6 +43,8 @@ pub const FFI_PTR: &str = "ffi.Ptr";
 pub const FFI_VIEW: &str = "ffi.View";
 /// `ffi.PinGuard<T>`: explicit long-lived pin (`ffi.pin(buf)`), released via `defer g.release()`.
 pub const FFI_PIN_GUARD: &str = "ffi.PinGuard";
+/// `ffi.Callback<F>`: a function value C may keep and call until `release()` (FFI-8).
+pub const FFI_CALLBACK: &str = "ffi.Callback";
 /// `ffi.CStr`: NUL-terminated C string borrowed from an Avocet `str` (`s.as_c_str()`).
 pub const FFI_CSTR: &str = "ffi.CStr";
 
