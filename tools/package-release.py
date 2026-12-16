@@ -71,12 +71,24 @@ def copy_runtime(runtime, executable, artifacts, target, offline):
         return
 
     flags = ["--locked", "--offline"] if offline else ["--locked"]
+    # Select the same packages as build(): Cargo unifies their features, so the runtime can
+    # link crates that `-p avocet-rt` alone would not list.
     tree = subprocess.check_output(
-        ["cargo", "tree", *flags, "-p", "avocet-rt", "--target", target,
-         "--edges", "normal", "--prefix", "none", "--format", "{p}"],
+        ["cargo", "tree", *flags, "-p", "avocet-cli", "-p", "avocet-rt", "--target", target,
+         "--edges", "normal", "--prefix", "depth", "--no-dedupe", "--format", " {lib}"],
         cwd=ROOT, text=True,
     )
-    crates = {line.split()[0].replace("-", "_") for line in tree.splitlines() if line.strip()}
+    # Library names can differ from package names (`rustls-webpki` builds `webpki`).
+    crates = set()
+    in_runtime = False
+    for line in filter(str.strip, tree.splitlines()):
+        depth, *library = line.split()
+        if depth == "0":
+            in_runtime = library == ["avocet_rt"]
+        if in_runtime:
+            crates.update(library)
+    if not crates:
+        raise RuntimeError("cargo tree did not list avocet-rt")
     for crate in sorted(crates):
         libraries = {
             path for path in artifacts.get(crate, ())
@@ -141,7 +153,7 @@ def smoke_test(archive, package, executable_name, version):
         program = location / ("scale_add.exe" if cli.suffix == ".exe" else "scale_add")
         run(cli, "build", "--release", "--fat", example, "-o", program)
         output = run(program)
-        expected_output = "c[0] = 2.5\nc[3] = 8.5"
+        expected_output = "\n".join(["4", "2.5", "4.5", "6.5", "8.5"] * 3)
         if output.stdout.strip() != expected_output or "no_selected_gpu" not in output.stderr:
             raise RuntimeError(f"unexpected Fat Binary smoke result:\n{output.stdout}{output.stderr}")
         strict = run(cli, "run", "--strict-gpu", example, expected=102)
