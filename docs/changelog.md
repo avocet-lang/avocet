@@ -893,6 +893,29 @@
   - LLVM Release는 `--target`으로 지정한 교차 타깃에서 여전히 Cranelift를 쓴다. AArch64 검증은 위처럼 AArch64 avocet을 qemu에서 실행해 호스트 빌드로 했다.
   - 사용자 결정에 따라 CI는 실행하지 않았고 Cranelift 폴백도 유지한다. 세 플랫폼 CI 통과를 확인한 뒤 폴백을 제거한다.
 
+### [0.1.1] — Week 97: LLVM 나머지 하강과 C 구조체 레코드 해제 (LLVM-1·2, FFI-6)
+
+- **주요 구현:**
+  - C 구조체 레코드 해제. `c_layout` 구조체 레코드(`c:<header>.<Name>`)를 참조 카운트 대상으로 바꿔 구조체 리터럴과 C가 돌려준 구조체를 해제한다. 값으로 전달하는 구조체는 C로 복사할 뿐 고정하지 않는다. Cranelift 소유권 경로가 좁은 정수 필드가 있는 레코드와 구조체를 주고받는 C 호출을 받고, 트리 번역기와 값 변환 함수를 공유한다.
+  - LLVM-2 힙 값 쓰기. 힙 필드와 리스트 원소에 대입할 때 밀려난 값을 해제하고, `make_unique`가 돌려준 값은 해제 없이 다시 쓴다. 레코드·튜플의 copy-on-write는 워드 배치로, 힙 필드 없는 레코드는 크기로(`avocet_cow_bytes`) 복사한다. 좁은 정수 필드는 필드 폭으로 쓰고 복합 대입은 범위를 검사한다.
+  - LLVM-1 계약 불변식(제네릭 레코드 포함, `E3014`), 제네릭 타입 인스턴스와 트레이트 구현의 메서드, 구조체 variant와 함수 값을 담는 enum variant 생성.
+  - LLVM-1 맵과 중첩 리스트. 맵 리터럴(`avocet_map_new`, Cranelift의 `value_kind`와 같은 슬롯 종류), `m.len`, 원소 쓰기와 copy-on-write(새 `avocet_cow_map`), 해제 배치 `H`를 하강한다. 중첩 리스트 리터럴과 문자열·워드 리스트의 리스트 해제(`N`·`M`)도 하강한다.
+  - LLVM-1 `std.arena`. `Pool.new`·`with_capacity`와 `insert`·`get`·`set`·`remove`·`contains`·`len`·`is_empty`·`clear`를 Cranelift의 ArenaOp와 같은 의미로 하강하고, 풀은 해제 배치 `P`로 해제한다. `Id<T>`는 16바이트 슬롯·필드·리스트 원소의 `i128`이고, `id.index`·`id.generation`, `Id<T>?`의 `Some`·`??`·`== none`을 하강한다. Cranelift 경계에서는 Cranelift의 `i128` ABI(Windows x64는 `{ i64, i64 }`, 그 밖은 `i128`)로 어댑터·shim·함수 값을 맞춘다.
+  - FFI 값. `ffi.c_str_view`, `View.len`·`to_owned`, `ffi.Ptr?`의 `??`, `ffi.pin`과 `PinGuard.release()`, `u64(...)` 변환과 `u64` C 인자를 하강한다.
+  - 구조체 값 전달의 Cranelift 폴백 제거. 세 플랫폼 CI 통과를 확인한 뒤, 호스트 C ABI가 `avocet-abi`에 없을 때 함수를 Cranelift에 남기던 검사를 없앴다. LLVM은 대상 triple의 분류 결과로 구조체를 넘긴다.
+  - CI의 LLVM 필수 단계에 Week 97 테스트를 추가했다(Weeks 90-97). Week 90~97 e2e 바이너리에 링크가 많은 다른 테스트와 같은 60초×3 시간 예산을 주었다.
+- **대상:** `avocet-codegen-mlir`(`lower`, `llvm_lower`, `native_release`), `avocet-codegen-cranelift`(`jit`, `jit_ffi`, `jit_ownership`), `avocet-mir`, `avocet-rt`(`avocet_cow_map`), `tests/llvm_values`, `tests/ui/pass/record_field_widths.avo`, CI, `.config/nextest.toml`
+- **완료 기준·검증:**
+  - `tests/ui/pass`의 `main`이 있는 단일 파일 픽스처 42개 중 40개가 LLVM 함수를 포함해 빌드되고, 함수 325개 중 307개(94.5%, Week 96은 322개 중 260개)가 LLVM이다. 42개 모두 출력과 종료 코드가 Debug와 같다.
+  - 남은 폴백 18개는 8개 픽스처의 비동기 함수(`remediation_r4_async_poll`, `remediation_r4_threads`), `str`의 `chars`·`split`·`lines`와 슬라이스, `std.path`·`time`·`fs`·`env`·`io`, 동적 값 메서드(`value.__fmt` 등)이며, [Week 97 테스트](../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 함수와 원인을 고정한다. 넘긴 항목(`remediation_r2_arena` 7/7, `mvs` 20/20, `function_values_abi` 58/58, `function_values_storage` 12/12, 제네릭 구조체 6/6, `ffi_data` 리스트 9/9, 콜백 `sync` 9/9)의 폴백은 0건이다.
+  - 같은 테스트가 풀·맵·중첩 리스트 픽스처의 Debug·Release 출력 일치와, Cranelift 함수와 LLVM 함수 사이에서 `Id<T>`·`Id<T>?`를 레지스터·스택·반환값·함수 값으로 주고받는 [프로그램](../tests/llvm_values/id_boundary.avo)을 검사한다. Windows x64와 Linux x86_64(WSL)에서 로컬로, macOS arm64는 CI로 확인했다.
+  - C 구조체 호출을 백만 회 반복한 최대 RSS가 Week 96의 241 MB에서 약 7.6 MB로 줄었다. 힙 필드·리스트 원소 교체·중첩 리스트·맵(10만·100만 회)과 풀 생성·삭제 반복(10만·100만 회)은 Debug·Release 모두 약 8~9.5 MB에 머문다(WSL).
+  - 세 플랫폼 CI(Windows, Ubuntu, macOS와 ASAN·LSAN, TSAN, MLIR, 교차 컴파일, 공개 예제, PostgreSQL)가 폴백 제거 전후 모두 통과했다. Windows x86_64에서 `cargo nextest run --workspace` 511/511 통과, `cargo clippy --workspace --all-targets --all-features`와 `cargo fmt --check`가 깨끗하다.
+  - 혼합 빌드로 드러난 기존 결함을 고쳤다. `f32` 필드에 반올림하지 않은 리터럴을 쓰거나 좁은 필드의 복합 대입이 이웃 필드를 덮어쓰던 문제, `Id<T>?` 필드의 `none`이 8바이트만 써서 상위 워드가 남던 문제, Cranelift가 `Id<T>?` 매개변수에 `none`을 넘길 때 검증에 실패하던 문제다. 첫 CI에서 `[Id<T>]` 리스트 버퍼와 재사용한 레코드의 힙 필드를 LLVM이 해제하지 않던 누수(ASAN 탐침 22 MB)를 찾아 고쳤다. 풀에서 꺼낸 값을 읽는 동안 FBIP가 그 레코드를 재사용하던 use-after-free(Linux에서 Debug·Release 모두 중단)도 고쳤다.
+- **남은 제한:**
+  - 위의 18개 함수는 Cranelift에 남는다. 비동기 함수의 LLVM 하강과 `str` 반복·분할, `std` 시스템 모듈은 0.1.1 범위 밖이다.
+  - CI의 Week 97 검증은 별도 브랜치에 CI 트리거를 더해 실행했다. CI는 `main` push와 PR에서만 실행된다.
+
 ---
 
 #### Week 54 검증과 CoW 측정
