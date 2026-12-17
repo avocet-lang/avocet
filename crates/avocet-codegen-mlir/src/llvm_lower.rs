@@ -1603,10 +1603,11 @@ impl LlvmIrEmitter {
                     ..
                 } => {
                     // A struct invariant raises `E3014`, as Cranelift's check does (Week 97).
-                    let trap = if contract_kind.starts_with("invariant:") {
-                        INVARIANT_TRAP | 1
-                    } else {
-                        1
+                    let trap = match contract_kind.as_str() {
+                        "integer_overflow" => INTEGER_OVERFLOW_TRAP,
+                        "division_by_zero" => DIVISION_BY_ZERO_TRAP,
+                        kind if kind.starts_with("invariant:") => INVARIANT_TRAP | 1,
+                        _ => 1,
                     };
                     self.emit_runtime_check(out, cond, trap, cur_label, remap);
                 }
@@ -2107,6 +2108,27 @@ impl LlvmIrEmitter {
                     operands,
                     attrs,
                 } => match op_name.as_str() {
+                    "avocet.checked_int" => {
+                        if let (Some((res, _)), [(lhs, _), (rhs, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let operation = attrs
+                                .iter()
+                                .find_map(|(key, value)| match value {
+                                    MlirAttr::Str(v) if key == "operation" => Some(v.as_str()),
+                                    _ => None,
+                                })
+                                .expect("checked integer operation");
+                            let signed = attrs.iter().any(|(key, value)| {
+                                key == "signed" && *value == MlirAttr::Bool(true)
+                            });
+                            let lhs = self.resolve_val(lhs, remap);
+                            let rhs = self.resolve_val(rhs, remap);
+                            self.emit_checked_int(
+                                out, res, &lhs, &rhs, operation, signed, cur_label,
+                            );
+                        }
+                    }
                     "avocet.index_get" => {
                         if let (Some((res, ty)), [(list, _), (index, _)]) =
                             (result, operands.as_slice())
@@ -4588,8 +4610,63 @@ entry:
         *cur_label = ok;
     }
 
-    /// Integer `/` and `%` as Cranelift computes them: a zero divisor raises `E3020`, and
-    /// `i64::MIN / -1` wraps (quotient `i64::MIN`, remainder `0`).
+    #[allow(clippy::too_many_arguments)]
+    fn emit_checked_int(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        lhs: &str,
+        rhs: &str,
+        op: &str,
+        signed: bool,
+        cur_label: &mut String,
+    ) {
+        if matches!(op, "div" | "rem") {
+            let nonzero = self.fresh("div_nonzero");
+            let _ = writeln!(out, "  {nonzero} = icmp ne i64 {rhs}, 0");
+            self.emit_trap_unless(out, &nonzero, DIVISION_BY_ZERO_TRAP, cur_label);
+            let mut rhs = rhs.to_owned();
+            if signed {
+                let neg1 = self.fresh("div_neg1");
+                let _ = writeln!(out, "  {neg1} = icmp eq i64 {rhs}, -1");
+                if op == "rem" {
+                    let safe = self.fresh("rem_safe");
+                    let _ = writeln!(out, "  {safe} = select i1 {neg1}, i64 1, i64 {rhs}");
+                    rhs = safe;
+                } else {
+                    let min = self.fresh("div_min");
+                    let bad = self.fresh("div_bad");
+                    let valid = self.fresh("div_valid");
+                    let _ = writeln!(
+                        out,
+                        "  {min} = icmp eq i64 {lhs}, -9223372036854775808\n  {bad} = and i1 {min}, {neg1}\n  {valid} = xor i1 {bad}, true"
+                    );
+                    self.emit_trap_unless(out, &valid, INTEGER_OVERFLOW_TRAP, cur_label);
+                }
+            }
+            let prefix = if signed { "s" } else { "u" };
+            let _ = writeln!(
+                out,
+                "  {} = {prefix}{op} i64 {lhs}, {rhs}",
+                format_llvm_val(result)
+            );
+            return;
+        }
+        let prefix = if signed { "s" } else { "u" };
+        let intr = format!("@llvm.{prefix}{op}.with.overflow.i64");
+        self.decls
+            .insert(format!("declare {{ i64, i1 }} {intr}(i64, i64)"));
+        let pair = self.fresh("arith_pair");
+        let bad = self.fresh("arith_bad");
+        let valid = self.fresh("arith_valid");
+        let _ = writeln!(
+            out,
+            "  {pair} = call {{ i64, i1 }} {intr}(i64 {lhs}, i64 {rhs})\n  {} = extractvalue {{ i64, i1 }} {pair}, 0\n  {bad} = extractvalue {{ i64, i1 }} {pair}, 1\n  {valid} = xor i1 {bad}, true",
+            format_llvm_val(result)
+        );
+        self.emit_trap_unless(out, &valid, INTEGER_OVERFLOW_TRAP, cur_label);
+    }
+
     fn emit_checked_idiv(
         &mut self,
         out: &mut String,
@@ -4599,29 +4676,14 @@ entry:
         is_rem: bool,
         cur_label: &mut String,
     ) {
-        let nonzero = self.fresh("div_nonzero");
-        let _ = writeln!(out, "  {nonzero} = icmp ne i64 {rhs}, 0");
-        self.emit_trap_unless(out, &nonzero, DIVISION_BY_ZERO_TRAP, cur_label);
-        let neg1 = self.fresh("div_neg1");
-        let safe = self.fresh("div_safe");
-        let raw = self.fresh("div_raw");
-        let alt = self.fresh("div_alt");
-        let (op, alt_value) = if is_rem {
-            ("srem", "0".to_string())
-        } else {
-            ("sdiv", alt.clone())
-        };
-        let _ = writeln!(
+        self.emit_checked_int(
             out,
-            "  {neg1} = icmp eq i64 {rhs}, -1\n  {safe} = select i1 {neg1}, i64 1, i64 {rhs}\n  {raw} = {op} i64 {lhs}, {safe}"
-        );
-        if !is_rem {
-            let _ = writeln!(out, "  {alt} = sub i64 0, {lhs}");
-        }
-        let _ = writeln!(
-            out,
-            "  {} = select i1 {neg1}, i64 {alt_value}, i64 {raw}",
-            format_llvm_val(result)
+            result,
+            lhs,
+            rhs,
+            if is_rem { "rem" } else { "div" },
+            true,
+            cur_label,
         );
     }
 

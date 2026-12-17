@@ -2309,6 +2309,16 @@ impl<'a> FnLowerer<'a> {
                             );
                         }
                         let zero = self.emit_default_value(&ty, ops);
+                        if (self.wasm || self.native_release) && ty == MlirType::I64 {
+                            let signed = self.operand_signed(operand);
+                            return self.lower_binop(
+                                BinaryOp::Sub,
+                                (zero, ty.clone()),
+                                (v, ty),
+                                [signed; 2],
+                                ops,
+                            );
+                        }
                         let res = self.fresh_val();
                         if matches!(ty, MlirType::F32 | MlirType::F64) {
                             ops.push(MlirOp::ArithFloatBin {
@@ -2369,7 +2379,11 @@ impl<'a> FnLowerer<'a> {
                 if self.wasm
                     && matches!(
                         op,
-                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
                     )
                     && let Some(target) =
                         expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
@@ -2909,7 +2923,7 @@ impl<'a> FnLowerer<'a> {
                     }
                     if ty == MlirType::I64 && signed == Some(false) {
                         // A u64 with its high bit set cannot fit any narrow signed conversion.
-                        self.wasm_range_assert(&wide, 0, CmpIPred::Sge, &target, ops);
+                        self.int_range_assert(&wide, 0, CmpIPred::Sge, &target, ops);
                     }
                     return self.check_wasm_narrow_result(wide, &target, ops);
                 }
@@ -3461,22 +3475,6 @@ impl<'a> FnLowerer<'a> {
         let signed = int_signed(target);
         let lhs = self.coerce_int(lhs, &lhs_ty, &MlirType::I64, signed, ops);
         let rhs = self.coerce_int(rhs, &rhs_ty, &MlirType::I64, signed, ops);
-        if op == BinaryOp::Div {
-            let zero = self.emit_default_value(&MlirType::I64, ops);
-            let valid = self.fresh_val();
-            ops.push(MlirOp::CmpI {
-                result: valid.clone(),
-                pred: CmpIPred::Ne,
-                lhs: rhs.clone(),
-                rhs: zero,
-                ty: MlirType::I64,
-            });
-            ops.push(MlirOp::AvocetAssert {
-                cond: valid,
-                contract_kind: "division_by_zero".into(),
-                expr_text: "divisor is nonzero".into(),
-            });
-        }
         let (wide, _) = self.lower_binop(
             op,
             (lhs, MlirType::I64),
@@ -3507,14 +3505,14 @@ impl<'a> FnLowerer<'a> {
     ) -> (MlirValue, MlirType) {
         let (min, max) = target.narrow_int_range().expect("narrow integer required");
         for (bound, pred) in [(min, CmpIPred::Sge), (max, CmpIPred::Sle)] {
-            self.wasm_range_assert(&value, bound, pred, target, ops);
+            self.int_range_assert(&value, bound, pred, target, ops);
         }
         let ty = ty_to_mlir(target);
         let value = self.coerce_type(value, &MlirType::I64, &ty, ops);
         (value, ty)
     }
 
-    fn wasm_range_assert(
+    fn int_range_assert(
         &mut self,
         value: &MlirValue,
         bound: i64,
@@ -3595,6 +3593,28 @@ impl<'a> FnLowerer<'a> {
                     let ity = ensure_int_ty(&lty);
                     let lhs = self.coerce_int(lv, &lty, &ity, signs[0], ops);
                     let rhs = self.coerce_int(rv, &rty, &ity, signs[1], ops);
+                    if (self.wasm || self.native_release) && ity == MlirType::I64 {
+                        let res = self.fresh_val();
+                        let operation = match op {
+                            BinaryOp::Add => "add",
+                            BinaryOp::Sub => "sub",
+                            BinaryOp::Mul => "mul",
+                            BinaryOp::Div => "div",
+                            BinaryOp::Mod => "rem",
+                            _ => unreachable!(),
+                        };
+                        let signed = signs[0].or(signs[1]).unwrap_or(true);
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.checked_int".into(),
+                            result: Some((res.clone(), ity.clone())),
+                            operands: vec![(lhs, ity.clone()), (rhs, ity.clone())],
+                            attrs: vec![
+                                ("operation".into(), MlirAttr::Str(operation.into())),
+                                ("signed".into(), MlirAttr::Bool(signed)),
+                            ],
+                        });
+                        return (res, ity);
+                    }
                     let iop = match op {
                         BinaryOp::Add => ArithIntBinOp::AddI,
                         BinaryOp::Sub => ArithIntBinOp::SubI,
@@ -3680,6 +3700,34 @@ impl<'a> FnLowerer<'a> {
                     MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I64
                 ) {
                     let rhs = self.coerce_int(rv, &rty, &lty, signs[1], ops);
+                    let (lv, rhs, lty) = if signs[0] == Some(false)
+                        && matches!(
+                            op,
+                            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                        ) {
+                        let lv = self.coerce_int(lv, &lty, &MlirType::I64, Some(false), ops);
+                        let rhs = self.coerce_int(rhs, &lty, &MlirType::I64, Some(false), ops);
+                        let bias = self.fresh_val();
+                        ops.push(MlirOp::ConstInt {
+                            result: bias.clone(),
+                            value: i64::MIN,
+                            ty: MlirType::I64,
+                        });
+                        let mut flip = |value| {
+                            let result = self.fresh_val();
+                            ops.push(MlirOp::ArithIntBin {
+                                result: result.clone(),
+                                op: ArithIntBinOp::XorI,
+                                lhs: value,
+                                rhs: bias.clone(),
+                                ty: MlirType::I64,
+                            });
+                            result
+                        };
+                        (flip(lv), flip(rhs), MlirType::I64)
+                    } else {
+                        (lv, rhs, lty)
+                    };
                     let pred = match op {
                         BinaryOp::Eq => CmpIPred::Eq,
                         BinaryOp::Ne => CmpIPred::Ne,
@@ -3829,13 +3877,9 @@ impl<'a> FnLowerer<'a> {
         expr: &HirExpr,
         ops: &mut Vec<MlirOp>,
     ) -> Option<(MlirValue, MlirType)> {
-        // `u64` compares and divides unsigned, which the signed MLIR operations do not express.
-        if expr.ty == Ty::U64 {
-            return None;
-        }
         match &expr.kind {
             HirExprKind::IntLit(text) => {
-                let value = text.replace('_', "").parse::<i64>().ok()?;
+                let value = literal_word(text);
                 let res = self.fresh_val();
                 ops.push(MlirOp::ConstInt {
                     result: res.clone(),
@@ -3903,6 +3947,21 @@ impl<'a> FnLowerer<'a> {
                         ty,
                     },
                 });
+                if *op == UnaryOp::Neg && (self.native_release || self.wasm) {
+                    let signed = int_signed(&operand.ty);
+                    let (res, ty) = self.lower_binop(
+                        BinaryOp::Sub,
+                        (konst, ty.clone()),
+                        (value, ty),
+                        [signed; 2],
+                        ops,
+                    );
+                    if let Some((min, max)) = expr.ty.narrow_int_range() {
+                        self.int_range_assert(&res, min, CmpIPred::Sge, &expr.ty, ops);
+                        self.int_range_assert(&res, max, CmpIPred::Sle, &expr.ty, ops);
+                    }
+                    return Some((res, ty));
+                }
                 let res = self.fresh_val();
                 let (l, r) = if rhs_op == ArithIntBinOp::XorI {
                     (value, konst)
@@ -3919,9 +3978,6 @@ impl<'a> FnLowerer<'a> {
                 Some((res, ty))
             }
             HirExprKind::Binary { op, left, right } => {
-                if left.ty == Ty::U64 || right.ty == Ty::U64 {
-                    return None;
-                }
                 let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
                 let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
                 let scalar = |ty: &MlirType| {
@@ -3947,7 +4003,24 @@ impl<'a> FnLowerer<'a> {
                 if !supported {
                     return None;
                 }
-                Some(self.lower_binop(*op, (lv, lty), (rv, rty), [None, None], ops))
+                let result = self.lower_binop(
+                    *op,
+                    (lv, lty),
+                    (rv, rty),
+                    [int_signed(&left.ty), int_signed(&right.ty)],
+                    ops,
+                );
+                if (self.native_release || self.wasm)
+                    && matches!(
+                        op,
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                    )
+                    && let Some((min, max)) = expr.ty.narrow_int_range()
+                {
+                    self.int_range_assert(&result.0, min, CmpIPred::Sge, &expr.ty, ops);
+                    self.int_range_assert(&result.0, max, CmpIPred::Sle, &expr.ty, ops);
+                }
+                Some(result)
             }
             _ => None,
         }

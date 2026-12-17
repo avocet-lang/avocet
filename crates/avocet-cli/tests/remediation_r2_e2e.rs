@@ -501,9 +501,25 @@ fn contracted_fbip_leaf_preserves_preconditions_and_reuses_the_unique_argument()
         source.replace("println(bump_loop(1))", "println(bump_loop(0))"),
     )
     .unwrap();
-    for (source, code, expected) in [(&input, 0, "1000007"), (&negative, 101, "")] {
-        let build = Command::new(avocet)
-            .args(["build", "--release", "-o"])
+    let overflow = base.with_extension("overflow.avo");
+    fs::write(
+        &overflow,
+        source.replace("println(bump_loop(1))", "println(bump_loop(9223372036854775807))"),
+    )
+    .unwrap();
+    for (source, code, expected, diagnostic, release) in [
+        (&input, 0, "1000007", None, true),
+        (&negative, 101, "", None, true),
+        (&overflow, 101, "", Some("E3021"), true),
+        (&overflow, 101, "", Some("E3021"), false),
+    ] {
+        let mut command = Command::new(avocet);
+        command.arg("build");
+        if release {
+            command.arg("--release");
+        }
+        let build = command
+            .arg("-o")
             .arg(&executable)
             .arg(source)
             .output()
@@ -522,6 +538,14 @@ fn contracted_fbip_leaf_preserves_preconditions_and_reuses_the_unique_argument()
             String::from_utf8_lossy(&run.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected);
+        if let Some(diagnostic) = diagnostic {
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains(diagnostic),
+                "expected {diagnostic}, got {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+        }
     }
     fs::remove_file(negative).unwrap();
+    fs::remove_file(overflow).unwrap();
 }

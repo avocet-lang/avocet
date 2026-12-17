@@ -20,7 +20,7 @@ JIT, Debug, Release, WASM은 지원하는 프로그램에 대해 다음이 같�
 - 값 의미론과 해제 여부
 - `Id<T>`의 비교와 조회 결과
 
-WASM의 계약·좁은 정수 검사는 COR-1 검증 범위이며, 모든 백엔드의 64비트 정수 검사와 진단 일치는 COR-6 검증 범위다. 구현·검증이 남은 사항은 [기술 부채](../roadmap/technical-debt.md)와 [주차별 일정](../roadmap/weekly-schedule-0.1.2.md)에 기록한다.
+WASM의 계약·좁은 정수 검사는 COR-1 검증 범위이며, 모든 백엔드의 64비트 정수 검사와 진단 일치는 COR-6 검증 범위다. [COR-6 경계값 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md). 구현·검증이 남은 사항은 [기술 부채](../roadmap/technical-debt.md)와 [주차별 일정](../roadmap/weekly-schedule-0.1.2.md)에 기록한다.
 
 ## 달라도 되는 것
 

@@ -265,7 +265,7 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 - `ensures <expr>`: Postcondition. Reference entry values with `old(expr)` and return value with `result`.
 - `invariant <expr>`: Checked when a native program constructs the struct or assigns directly to one of its fields, including assignments inside methods. A violation raises `E3014`.
 - Integer `+`, `-`, `*`, `/`, negation and corresponding compound assignments raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for all signed and unsigned widths. Conversions to narrower integers retain their existing range checks. Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`.
-  The all-width arithmetic contract is approved in [ADR-0007](../adr/0007-checked-integer-arithmetic.md). The 64-bit extension is pending COR-6 implementation and cross-backend validation; current executable behavior is not yet conformant in that respect.
+  The all-width arithmetic contract is approved in [ADR-0007](../adr/0007-checked-integer-arithmetic.md). COR-6 implements checked lowering for native and WASM arithmetic. Remaining conformance limitations and validation evidence are recorded in the [COR-6 report](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md).
 - C calling a retained callback after its `release()` raises `E3022` (`callback_released`) (§7.1).
 - `test "<name>" { ... }`: Co-located unit tests using `assert <expr>`. A test that does not compile (an error inside its block, or a construct code generation does not support) fails alone with its diagnostic; the other tests still run. An error outside every test stops the run.
 

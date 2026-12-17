@@ -104,6 +104,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="baseline checkout with a release build of avocet-cli and avocet-rt")
     parser.add_argument("clang", type=Path, help="path to the MSVC clang executable")
+    parser.add_argument("--actual", action="store_true", help="measure the implemented COR-6 lowering without inserting synthetic checks")
     args = parser.parse_args()
     checkout, clang = args.checkout.resolve(), args.clang.resolve()
     release = checkout / "target/release"
@@ -117,6 +118,23 @@ def main():
         probe.write_text("fn add(a: i64, b: i64) -> i64 {\n    return a + b\n}\n"
                          "pub fn main() {\n    println(add(9223372036854775807, 1))\n}\n", encoding="utf-8")
         plain, _ = emit_ir(probe, out / "overflow_plain.exe", release, clang)
+        if args.actual:
+            failure = subprocess.run([out / "overflow_plain.exe"], capture_output=True)
+            if failure.returncode != 101 or b"E3021" not in failure.stderr:
+                raise RuntimeError(f"Expected E3021 and exit 101: {failure}")
+            for name in ("numeric_loop", "parser_scan"):
+                source = checkout / "tests/benchmarks/cpu" / f"{name}.avo"
+                program = out / f"{name}_cli.exe"
+                ir, functions = emit_ir(source, program, release, clang)
+                if "@llvm.sadd.with.overflow.i64" not in ir:
+                    raise RuntimeError(f"No checked i64 addition in {name}")
+                expected = run([program])
+                actual = link(ir, out / f"{name}_actual.exe", clang, release, linker_args)
+                samples = time_programs({"actual": actual}, expected)["actual"]
+                print(f"{name}: LLVM {functions}/{functions}; stdout={expected.decode().strip()}, "
+                      f"SHA-256={hashlib.sha256(expected).hexdigest()}")
+                print(f"actual: {statistics.median(samples):.3f} ms [{min(samples):.3f}, {max(samples):.3f}]")
+            return
         baseline_output = run([out / "overflow_plain.exe"]).strip()
         if baseline_output != b"-9223372036854775808":
             raise RuntimeError(f"Expected wraparound in the baseline: {baseline_output!r}")

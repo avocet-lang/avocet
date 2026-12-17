@@ -1428,6 +1428,107 @@ impl<'a> WasmFnCompiler<'a> {
         }
     }
 
+    // The condition on the stack denotes failure, not success.
+    fn emit_integer_trap_if(&mut self, trap: u32) {
+        self.code.extend([0x04, 0x40]); // if void
+        self.call_runtime(trap);
+        self.code.extend([0x00, 0x0B]); // unreachable; end
+    }
+
+    fn emit_i64_const(&mut self, value: i64) {
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, value);
+    }
+
+    /// WASM has no overflow flags. For multiplication, verify the quotient of
+    /// the product, excluding zero and the signed exceptional division first.
+    fn emit_checked_int(
+        &mut self,
+        result: &MlirValue,
+        lhs: &MlirValue,
+        rhs: &MlirValue,
+        op: &str,
+        signed: bool,
+    ) {
+        const WORD: WasmValType = WasmValType::I64;
+        if matches!(op, "div" | "rem") {
+            self.emit_get(rhs, WORD);
+            self.code.push(0x50); // i64.eqz
+            self.emit_integer_trap_if(FN_DIV_ZERO_TRAP);
+            if signed && op == "div" {
+                self.emit_get(lhs, WORD);
+                self.emit_i64_const(i64::MIN);
+                self.code.push(0x51); // i64.eq
+                self.emit_get(rhs, WORD);
+                self.emit_i64_const(-1);
+                self.code.extend([0x51, 0x71]); // eq; i32.and
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            self.emit_get(lhs, WORD);
+            self.emit_get(rhs, WORD);
+            self.code.push(match (op, signed) {
+                ("div", true) => 0x7F,
+                ("div", false) => 0x80,
+                ("rem", true) => 0x81,
+                ("rem", false) => 0x82,
+                _ => unreachable!(),
+            });
+            self.emit_set(result, WORD);
+            return;
+        }
+        self.emit_get(lhs, WORD);
+        self.emit_get(rhs, WORD);
+        self.code.push(match op {
+            "add" => 0x7C,
+            "sub" => 0x7D,
+            "mul" => 0x7E,
+            _ => unreachable!(),
+        });
+        self.emit_set(result, WORD);
+        match (op, signed) {
+            ("add" | "sub", true) => {
+                // Addition: (a ^ result) & (b ^ result) < 0.
+                // Subtraction: (a ^ b) & (a ^ result) < 0.
+                self.emit_get(lhs, WORD);
+                self.emit_get(if op == "add" { result } else { rhs }, WORD);
+                self.code.push(0x85);
+                self.emit_get(if op == "add" { rhs } else { lhs }, WORD);
+                self.emit_get(result, WORD);
+                self.code.extend([0x85, 0x83]);
+                self.emit_i64_const(0);
+                self.code.push(0x53); // i64.lt_s
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            ("add", false) | ("sub", false) => {
+                self.emit_get(if op == "add" { result } else { lhs }, WORD);
+                self.emit_get(if op == "add" { lhs } else { rhs }, WORD);
+                self.code.push(0x54); // i64.lt_u
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            ("mul", _) => {
+                self.emit_get(rhs, WORD);
+                self.code.extend([0x50, 0x45, 0x04, 0x40]); // if rhs != 0
+                if signed {
+                    self.emit_get(result, WORD);
+                    self.emit_i64_const(i64::MIN);
+                    self.code.push(0x51);
+                    self.emit_get(rhs, WORD);
+                    self.emit_i64_const(-1);
+                    self.code.extend([0x51, 0x71]);
+                    self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                }
+                self.emit_get(result, WORD);
+                self.emit_get(rhs, WORD);
+                self.code.push(if signed { 0x7F } else { 0x80 });
+                self.emit_get(lhs, WORD);
+                self.code.push(0x52); // i64.ne
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                self.code.push(0x0B);
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn emit_ops(&mut self, ops: &[MlirOp]) {
         for op in ops {
             self.emit_op(op);
@@ -1850,6 +1951,18 @@ impl<'a> WasmFnCompiler<'a> {
                 operands,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.checked_int" => {
+                    if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
+                        let op = attr_str(attrs, "operation").expect("checked integer operation");
+                        let signed = attrs
+                            .iter()
+                            .any(|(key, value)| key == "signed" && *value == MlirAttr::Bool(true));
+                        self.emit_checked_int(res, lhs, rhs, op, signed);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked integer operation".into());
+                    }
+                }
                 "avocet.wasm_rc_inc" => {
                     if let Some((v, _)) = operands.first() {
                         self.emit_get(v, WasmValType::I32);

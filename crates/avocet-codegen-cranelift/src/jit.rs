@@ -310,7 +310,6 @@ pub(crate) struct RtFuncs {
     par_zip_binop_f64: FuncId,
     par_reduce_sum_f64: FuncId,
     par_reduce_sum_f32: FuncId,
-    par_reduce_sum_i64: FuncId,
     par_dot_f64: FuncId,
     // RFC-0004 C FFI runtime (Week 42)
     str_from_c: FuncId,
@@ -395,7 +394,6 @@ struct LocalRtRefs {
     par_zip_binop_f64: FuncRef,
     par_reduce_sum_f64: FuncRef,
     par_reduce_sum_f32: FuncRef,
-    par_reduce_sum_i64: FuncRef,
     par_dot_f64: FuncRef,
     str_from_c: FuncRef,
     c_strlen: FuncRef,
@@ -496,7 +494,6 @@ impl RtFuncs {
             par_zip_binop_f64: module.declare_func_in_func(self.par_zip_binop_f64, func),
             par_reduce_sum_f64: module.declare_func_in_func(self.par_reduce_sum_f64, func),
             par_reduce_sum_f32: module.declare_func_in_func(self.par_reduce_sum_f32, func),
-            par_reduce_sum_i64: module.declare_func_in_func(self.par_reduce_sum_i64, func),
             par_dot_f64: module.declare_func_in_func(self.par_dot_f64, func),
             str_from_c: module.declare_func_in_func(self.str_from_c, func),
             c_strlen: module.declare_func_in_func(self.c_strlen, func),
@@ -2458,12 +2455,6 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             &[i64t, types::F32],
             Some(types::F32),
         )?,
-        par_reduce_sum_i64: declare_import(
-            module,
-            "avocet_par_reduce_sum_i64",
-            &[i64t, i64t],
-            Some(i64t),
-        )?,
         par_dot_f64: declare_import(
             module,
             "avocet_par_dot_f64",
@@ -2568,6 +2559,7 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
     if !matches!(merge_bb.terminator, MirTerminator::Return { .. }) {
         return false;
     }
+    // The hot path remains call-free; checked arithmetic may branch to a cold trap.
     let block_is_call_free = |insts: &[MirInst]| {
         insts.iter().all(|inst| {
             matches!(
@@ -2575,7 +2567,6 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
                 MirInst::Assign {
                     rvalue: MirRvalue::Use(_)
                         | MirRvalue::Binary { .. }
-                        | MirRvalue::Unary { .. }
                         | MirRvalue::DropReuse { .. }
                         | MirRvalue::AllocAt { token: Some(_), .. },
                     ..
@@ -2588,7 +2579,7 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
         && block_is_call_free(&merge_bb.insts)
 }
 
-/// Compiles a zero-call, zero-branch, zero-frame `$unique` leaf specialization of a validated
+/// Compiles a call-free hot-path `$unique` specialization (with cold arithmetic traps) of a validated
 /// single-site FBIP updater (`is_leaf_fbip_candidate`). Dispatched only when the caller statically
 /// proves parameter 0 has unique ownership (`rc == 0`, `ThreadLocal`, unpinned).
 #[allow(clippy::too_many_arguments)]
@@ -2599,6 +2590,8 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
     func_id: FuncId,
     mir_fn: &MirFn,
     meta: &ProgramMeta<'_>,
+    rt_funcs: &RtFuncs,
+    traps: &mut TrapTable,
     string_data_ids: &HashMap<String, DataId>,
     ptr_ty: Type,
 ) -> Result<(), String> {
@@ -2614,6 +2607,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
     ctx.func.signature.returns.push(AbiParam::new(ret_clif_ty));
 
     let mut local_strings = StringSource::Aot(string_data_ids).bind_in_func(module, &mut ctx.func);
+    let trap = module.declare_func_in_func(rt_funcs.trap, &mut ctx.func);
 
     let bb0 = &cfg.blocks[0];
     let MirInst::Assign {
@@ -2750,7 +2744,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
             }
         };
 
-        // Zero calls, zero branches, zero stack frame: mutate changed fields in-place and `ret`!
+        // Mutate uniquely owned fields in-place; only arithmetic failure needs a cold call.
         let (old_ptr, _) = eval_place(&mut builder, old_p, &local_vars, &temp_vars)?;
         if let MirPlace::Temp(tid) = tok_place {
             builder.def_var(temp_vars[&tid.0].0, old_ptr);
@@ -2760,7 +2754,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
             .chain(fast_cfg_bb.insts.iter())
             .chain(merge_cfg_bb.insts.iter())
         {
-            if let MirInst::Assign { place, rvalue, .. } = inst {
+            if let MirInst::Assign { place, rvalue, span } = inst {
                 let val = match rvalue {
                     MirRvalue::Use(op) => {
                         eval_op(
@@ -2787,7 +2781,29 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                        if lty.is_int() {
+                            let id = traps.register_integer_overflow(*span, lty.to_string());
+                            let overflow = traps.aot_operand(id);
+                            let division = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+                                let id = traps.register_division_by_zero(*span);
+                                Some(traps.aot_operand(id))
+                            } else {
+                                None
+                            };
+                            emit_checked_integer_binop(
+                                &mut builder,
+                                trap,
+                                ret_clif_ty,
+                                *op,
+                                lv,
+                                rv,
+                                lty == Ty::U64,
+                                Some(overflow),
+                                division,
+                            )
+                        } else {
+                            emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                        }
                     }
                     MirRvalue::AllocAt {
                         type_name, fields, ..
@@ -2917,7 +2933,7 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
             MirRvalue::Use(op) => operand_ok(op),
             MirRvalue::Binary { op, left, right } => {
                 // `/` and `%` need the general translator's divide-by-zero trap (E3020) and
-                // `i64::MIN / -1` wrap unless the divisor is a constant other than 0 and -1.
+                // `i64::MIN / -1` overflow unless the divisor is a constant other than 0 and -1.
                 let divisor_safe = || match right {
                     MirOperand::ConstInt(v) => v
                         .replace('_', "")
@@ -3225,6 +3241,7 @@ fn compile_native_cfg_body<M: Module>(
     // Sized integer arithmetic and conversions: the trap operand and the type's range.
     let mut narrow_checks: HashMap<*const MirInst, (i64, i64, i64)> = HashMap::new();
     let mut division_checks = HashMap::new();
+    let mut arithmetic_checks = HashMap::new();
     // A violated `invariant` names the struct literal that built the value, like the tree
     // translator's `construct` traps.
     let mut invariant_checks: HashMap<
@@ -3233,6 +3250,37 @@ fn compile_native_cfg_body<M: Module>(
     > = HashMap::new();
     let mut struct_sites: HashMap<String, ByteSpan> = HashMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let arithmetic = match inst {
+            MirInst::Assign {
+                place,
+                span,
+                rvalue:
+                    MirRvalue::Binary {
+                        op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+                        ..
+                    }
+                    | MirRvalue::Unary {
+                        op: UnaryOp::Neg, ..
+                    },
+            }
+            | MirInst::CompoundAssign { place, span, .. } => {
+                jit_ownership::cfg_place_ty(cfg, meta, place)
+                    .filter(Ty::is_int)
+                    .map(|ty| (ty, *span))
+            }
+            _ => None,
+        };
+        if let Some((ty, span)) = arithmetic {
+            let id = traps.register_integer_overflow(span, ty.to_string());
+            arithmetic_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
         if let MirInst::Assign {
             rvalue:
                 MirRvalue::Binary {
@@ -4317,32 +4365,30 @@ fn compile_native_cfg_body<M: Module>(
             }
         };
 
-        let emit_compound = |builder: &mut FunctionBuilder<'_>,
-                             inst: &MirInst,
-                             op: AssignOp,
-                             lhs,
-                             rhs,
-                             is_float: bool| {
-            let binary = match op {
-                AssignOp::AddAssign => BinaryOp::Add,
-                AssignOp::SubAssign => BinaryOp::Sub,
-                AssignOp::MulAssign => BinaryOp::Mul,
-                AssignOp::DivAssign => BinaryOp::Div,
-                _ => return Err("unsupported CFG compound assignment operator".to_string()),
+        let emit_compound =
+            |builder: &mut FunctionBuilder<'_>, inst: &MirInst, op: AssignOp, lhs, rhs, ty: &Ty| {
+                let binary = match op {
+                    AssignOp::AddAssign => BinaryOp::Add,
+                    AssignOp::SubAssign => BinaryOp::Sub,
+                    AssignOp::MulAssign => BinaryOp::Mul,
+                    AssignOp::DivAssign => BinaryOp::Div,
+                    _ => return Err("unsupported CFG compound assignment operator".to_string()),
+                };
+                if ty.is_int() {
+                    return Ok(emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        ret_clif_ty,
+                        binary,
+                        lhs,
+                        rhs,
+                        *ty == Ty::U64,
+                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                        division_checks.get(&(inst as *const MirInst)).copied(),
+                    ));
+                }
+                emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
             };
-            if binary == BinaryOp::Div && !is_float {
-                return Ok(emit_native_checked_div(
-                    builder,
-                    rt.trap,
-                    ret_clif_ty,
-                    lhs,
-                    rhs,
-                    false,
-                    division_checks[&(inst as *const MirInst)],
-                ));
-            }
-            emit_cfg_binop(builder, binary, lhs, rhs, is_float)
-        };
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
         let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
@@ -4524,12 +4570,13 @@ fn compile_native_cfg_body<M: Module>(
         // already inserted the `dup`/`drop` instructions for each argument's mode.
         // In the JIT a callee reports a contract violation through the trap state; unwind
         // like the tree translator does, leaving teardown to reclaim the live values.
-        let mut emit_call = |builder: &mut FunctionBuilder<'_>,
-                             strings: &mut LocalStringSource<'_>,
-                             callee: &str,
-                             args: &[(Value, Ty)],
-                             result_ty: &Ty,
-                             span: ByteSpan|
+        let emit_call = |builder: &mut FunctionBuilder<'_>,
+                         traps: &mut TrapTable,
+                         strings: &mut LocalStringSource<'_>,
+                         callee: &str,
+                         args: &[(Value, Ty)],
+                         result_ty: &Ty,
+                         span: ByteSpan|
          -> Result<Value, String> {
             // FFI-7/FFI-8: C calls with callbacks and the callback built-ins.
             let ffi_call = if let Some(foreign) = c_refs.get(callee) {
@@ -5480,6 +5527,9 @@ fn compile_native_cfg_body<M: Module>(
                             &rt,
                             &mut local_strings,
                             ptr_ty,
+                            ret_clif_ty,
+                            traps,
+                            is_aot_src,
                         )?;
                         let pass = builder.create_block();
                         let fail = builder.create_block();
@@ -5536,8 +5586,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let mut result =
-                            emit_compound(&mut builder, inst, *op, lhs, rhs, fty.is_float())?;
+                        let mut result = emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5572,8 +5621,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result =
-                            emit_compound(&mut builder, inst, *op, lhs, rhs, elem_ty.is_float())?;
+                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5601,7 +5649,6 @@ fn compile_native_cfg_body<M: Module>(
                             return Err("unsupported CFG compound assignment target".to_string());
                         };
                         let (_, _, ref dst_ty) = local_vars[&id.0];
-                        let is_float = dst_ty.is_float();
                         let lhs = read_local(&mut builder, id.0, &local_vars);
                         let (rhs, _) = eval_op(
                             &mut builder,
@@ -5610,7 +5657,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, is_float)?;
+                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5741,6 +5788,7 @@ fn compile_native_cfg_body<M: Module>(
                         };
                         emit_call(
                             &mut builder,
+                            traps,
                             &mut local_strings,
                             &callee,
                             &values,
@@ -5919,7 +5967,7 @@ fn compile_native_cfg_body<M: Module>(
                                 }
                             }
                             MirRvalue::Unary { op, operand } => {
-                                let (value, _) = eval_op(
+                                let (value, operand_ty) = eval_op(
                                     &mut builder,
                                     operand,
                                     &mut local_strings,
@@ -5932,7 +5980,26 @@ fn compile_native_cfg_body<M: Module>(
                                     {
                                         builder.ins().fneg(value)
                                     }
-                                    UnaryOp::Neg => builder.ins().ineg(value),
+                                    UnaryOp::Neg => {
+                                        if let Some(&check) =
+                                            arithmetic_checks.get(&(inst as *const MirInst))
+                                        {
+                                            let zero = builder.ins().iconst(types::I64, 0);
+                                            emit_checked_integer_binop(
+                                                &mut builder,
+                                                rt.trap,
+                                                ret_clif_ty,
+                                                BinaryOp::Sub,
+                                                zero,
+                                                value,
+                                                operand_ty == Ty::U64,
+                                                Some(check),
+                                                None,
+                                            )
+                                        } else {
+                                            builder.ins().ineg(value)
+                                        }
+                                    }
                                     UnaryOp::Not => builder.ins().bxor_imm(value, 1),
                                     UnaryOp::Await if polling => value,
                                     UnaryOp::Await => {
@@ -6171,6 +6238,9 @@ fn compile_native_cfg_body<M: Module>(
                                         lambda,
                                         &result_ty,
                                         *span,
+                                        ret_clif_ty,
+                                        traps,
+                                        is_aot_src,
                                         &mut read_outer,
                                     )?
                                 }
@@ -6261,6 +6331,7 @@ fn compile_native_cfg_body<M: Module>(
                                     .unwrap_or(Ty::Unit);
                                 let result = emit_call(
                                     &mut builder,
+                                    traps,
                                     &mut local_strings,
                                     &callee,
                                     &values,
@@ -6318,18 +6389,35 @@ fn compile_native_cfg_body<M: Module>(
                                     } else {
                                         result
                                     }
-                                } else if matches!(op, BinaryOp::Div | BinaryOp::Mod)
-                                    && !lty.is_float()
+                                } else if lty.is_int()
+                                    && matches!(
+                                        op,
+                                        BinaryOp::Add
+                                            | BinaryOp::Sub
+                                            | BinaryOp::Mul
+                                            | BinaryOp::Div
+                                            | BinaryOp::Mod
+                                    )
                                 {
-                                    emit_native_checked_div(
+                                    emit_checked_integer_binop(
                                         &mut builder,
                                         rt.trap,
                                         ret_clif_ty,
+                                        *op,
                                         lv,
                                         rv,
-                                        *op == BinaryOp::Mod,
-                                        division_checks[&(inst as *const MirInst)],
+                                        lty == Ty::U64,
+                                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                                        division_checks.get(&(inst as *const MirInst)).copied(),
                                     )
+                                } else if lty == Ty::U64
+                                    && matches!(
+                                        op,
+                                        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                                    )
+                                {
+                                    let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
+                                    builder.ins().uextend(types::I64, cmp)
                                 } else {
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
@@ -7040,6 +7128,7 @@ fn compile_native_cfg_body<M: Module>(
 
 /// Evaluates a struct `invariant` condition in a native body; `fields` are the struct's field
 /// values in declaration order. [`jit_ownership::native_invariants`] admits the conditions.
+#[allow(clippy::too_many_arguments)]
 fn emit_invariant_condition(
     builder: &mut FunctionBuilder<'_>,
     expr: &HirExpr,
@@ -7047,8 +7136,23 @@ fn emit_invariant_condition(
     rt: &LocalRtRefs,
     strings: &mut LocalStringSource<'_>,
     ptr_ty: Type,
+    ret_clif_ty: Type,
+    traps: &mut TrapTable,
+    is_aot: bool,
 ) -> Result<(Value, Ty), String> {
-    let mut eval = |e: &HirExpr| emit_invariant_condition(builder, e, fields, rt, strings, ptr_ty);
+    let mut eval = |e: &HirExpr| {
+        emit_invariant_condition(
+            builder,
+            e,
+            fields,
+            rt,
+            strings,
+            ptr_ty,
+            ret_clif_ty,
+            traps,
+            is_aot,
+        )
+    };
     Ok(match &expr.kind {
         HirExprKind::Local(id) => fields
             .get(id.0)
@@ -7056,7 +7160,7 @@ fn emit_invariant_condition(
             .ok_or_else(|| format!("invariant field #{} out of range", id.0))?,
         HirExprKind::IntLit(s) => (
             builder.ins().iconst(types::I64, parse_int_literal(s)?),
-            Ty::I64,
+            expr.ty.clone(),
         ),
         HirExprKind::FloatLit(s) => (
             builder.ins().f64const(parse_float_literal::<f64>(s)?),
@@ -7068,7 +7172,26 @@ fn emit_invariant_condition(
             let (value, ty) = eval(operand)?;
             let value = match op {
                 UnaryOp::Neg if ty == Ty::F64 => builder.ins().fneg(value),
-                UnaryOp::Neg => builder.ins().ineg(value),
+                UnaryOp::Neg => {
+                    let id = traps.register_integer_overflow(expr.span, ty.to_string());
+                    let check = if is_aot {
+                        traps.aot_operand(id)
+                    } else {
+                        i64::from(id)
+                    };
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        ret_clif_ty,
+                        BinaryOp::Sub,
+                        zero,
+                        value,
+                        ty == Ty::U64,
+                        Some(check),
+                        None,
+                    )
+                }
                 UnaryOp::Not => builder.ins().bxor_imm(value, 1),
                 UnaryOp::Await => return Err("'await' in invariant".to_string()),
             };
@@ -7097,6 +7220,29 @@ fn emit_invariant_condition(
                         BinaryOp::Ne => builder.ins().bxor_imm(eq, 1),
                         _ => return Err("unsupported string operator in invariant".to_string()),
                     }
+                }
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if lty.is_int() => {
+                    let id = traps.register_integer_overflow(expr.span, lty.to_string());
+                    let check = if is_aot {
+                        traps.aot_operand(id)
+                    } else {
+                        i64::from(id)
+                    };
+                    emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        ret_clif_ty,
+                        *op,
+                        lv,
+                        rv,
+                        lty == Ty::U64,
+                        Some(check),
+                        None,
+                    )
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if lty == Ty::U64 => {
+                    let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
+                    builder.ins().uextend(types::I64, cmp)
                 }
                 _ => emit_cfg_binop(builder, *op, lv, rv, lty == Ty::F64)?,
             };
@@ -7188,37 +7334,83 @@ fn emit_native_check(
     builder.switch_to_block(pass);
 }
 
-/// Keep the wrapping signed division and remainder of the existing integer emitter.
-fn emit_native_checked_div(
+/// Checked integer arithmetic on the native word carrier. Narrow results are
+/// subsequently checked against their declared range before publication.
+#[allow(clippy::too_many_arguments)]
+fn emit_checked_integer_binop(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
     ret_ty: Type,
+    op: BinaryOp,
     lhs: Value,
     rhs: Value,
-    remainder: bool,
-    operand: i64,
+    unsigned: bool,
+    overflow: Option<i64>,
+    division: Option<i64>,
 ) -> Value {
-    let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
-    emit_native_check(builder, trap, ret_ty, nonzero, operand);
-    emit_wrapping_idiv(builder, lhs, rhs, remainder)
+    if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+        let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
+        emit_native_check(
+            builder,
+            trap,
+            ret_ty,
+            nonzero,
+            division.expect("division trap"),
+        );
+        if unsigned {
+            return if op == BinaryOp::Mod {
+                builder.ins().urem(lhs, rhs)
+            } else {
+                builder.ins().udiv(lhs, rhs)
+            };
+        }
+        if op == BinaryOp::Mod {
+            // Avoid the hardware MIN % -1 exceptional case.
+            let neg1 = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+            let one = builder.ins().iconst(types::I64, 1);
+            let safe = builder.ins().select(neg1, one, rhs);
+            return builder.ins().srem(lhs, safe);
+        }
+        let min = builder.ins().icmp_imm(IntCC::Equal, lhs, i64::MIN);
+        let neg1 = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+        let bad = builder.ins().band(min, neg1);
+        let valid = builder.ins().bxor_imm(bad, 1);
+        emit_native_check(
+            builder,
+            trap,
+            ret_ty,
+            valid,
+            overflow.expect("overflow trap"),
+        );
+        return builder.ins().sdiv(lhs, rhs);
+    }
+    let (value, bad) = match (op, unsigned) {
+        (BinaryOp::Add, false) => builder.ins().sadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, false) => builder.ins().ssub_overflow(lhs, rhs),
+        (BinaryOp::Mul, false) => builder.ins().smul_overflow(lhs, rhs),
+        (BinaryOp::Add, true) => builder.ins().uadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, true) => builder.ins().usub_overflow(lhs, rhs),
+        (BinaryOp::Mul, true) => builder.ins().umul_overflow(lhs, rhs),
+        _ => unreachable!("not integer arithmetic"),
+    };
+    let valid = builder.ins().bxor_imm(bad, 1);
+    emit_native_check(
+        builder,
+        trap,
+        ret_ty,
+        valid,
+        overflow.expect("overflow trap"),
+    );
+    value
 }
 
-fn emit_wrapping_idiv(
-    builder: &mut FunctionBuilder<'_>,
-    lhs: Value,
-    rhs: Value,
-    remainder: bool,
-) -> Value {
-    let ty = builder.func.dfg.value_type(rhs);
-    let minus_one = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
-    let one = builder.ins().iconst(ty, 1);
-    let safe = builder.ins().select(minus_one, one, rhs);
-    if remainder {
-        builder.ins().srem(lhs, safe)
-    } else {
-        let quotient = builder.ins().sdiv(lhs, safe);
-        let negated = builder.ins().ineg(lhs);
-        builder.ins().select(minus_one, negated, quotient)
+fn unsigned_order(op: BinaryOp) -> IntCC {
+    match op {
+        BinaryOp::Lt => IntCC::UnsignedLessThan,
+        BinaryOp::Le => IntCC::UnsignedLessThanOrEqual,
+        BinaryOp::Gt => IntCC::UnsignedGreaterThan,
+        BinaryOp::Ge => IntCC::UnsignedGreaterThanOrEqual,
+        _ => unreachable!(),
     }
 }
 
@@ -7533,6 +7725,31 @@ pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>,
     Ok(map)
 }
 
+// Evaluate source integer constants mathematically before placing them in a word.
+// A two-word intermediate suffices for any representable result; checked multiplication
+// also rejects a u64 product that does not fit the signed intermediate.
+fn const_integer_value(value: i64, ty: &Ty) -> i128 {
+    if *ty == Ty::U64 {
+        i128::from(value as u64)
+    } else {
+        i128::from(value)
+    }
+}
+
+fn checked_const_word(value: Option<i128>, ty: &Ty) -> Result<i64, String> {
+    let (min, max) = if *ty == Ty::U64 {
+        (0, i128::from(u64::MAX))
+    } else if let Some((min, max)) = ty.narrow_int_range() {
+        (i128::from(min), i128::from(max))
+    } else {
+        (i128::from(i64::MIN), i128::from(i64::MAX))
+    };
+    value
+        .filter(|v| (min..=max).contains(v))
+        .map(|v| v as i64)
+        .ok_or_else(|| format!("E3021: integer overflow in const expression ({ty})"))
+}
+
 fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<ConstVal, String> {
     match &expr.kind {
         HirExprKind::IntLit(raw) => Ok(ConstVal::Int(parse_int_literal(raw)?)),
@@ -7552,7 +7769,10 @@ fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<Co
         HirExprKind::Unary { op, operand } => {
             let v = eval_const_expr(operand, env)?;
             match (op, v) {
-                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(-n)),
+                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(checked_const_word(
+                    const_integer_value(n, &operand.ty).checked_neg(),
+                    &expr.ty,
+                )?)),
                 (UnaryOp::Neg, ConstVal::F32(f)) => Ok(ConstVal::F32(-f)),
                 (UnaryOp::Neg, ConstVal::F64(f)) => Ok(ConstVal::F64(-f)),
                 (UnaryOp::Not, ConstVal::Int(n)) => Ok(ConstVal::Int(i64::from(n == 0))),
@@ -7567,25 +7787,31 @@ fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<Co
                     a.push_str(&b);
                     Ok(ConstVal::Str(a))
                 }
-                (ConstVal::Int(a), ConstVal::Int(b)) => Ok(ConstVal::Int(match op {
-                    BinaryOp::Add => a.wrapping_add(b),
-                    BinaryOp::Sub => a.wrapping_sub(b),
-                    BinaryOp::Mul => a.wrapping_mul(b),
-                    BinaryOp::Div | BinaryOp::Mod if b == 0 => {
-                        return Err("integer division by zero in const expression".to_string());
-                    }
-                    BinaryOp::Div => a.wrapping_div(b),
-                    BinaryOp::Mod => a.wrapping_rem(b),
-                    BinaryOp::Eq => i64::from(a == b),
-                    BinaryOp::Ne => i64::from(a != b),
-                    BinaryOp::Lt => i64::from(a < b),
-                    BinaryOp::Le => i64::from(a <= b),
-                    BinaryOp::Gt => i64::from(a > b),
-                    BinaryOp::Ge => i64::from(a >= b),
-                    BinaryOp::And => i64::from(a != 0 && b != 0),
-                    BinaryOp::Or => i64::from(a != 0 || b != 0),
-                    BinaryOp::Coalesce => return Err("'??' not valid in const".to_string()),
-                })),
+                (ConstVal::Int(a), ConstVal::Int(b)) => {
+                    let a = const_integer_value(a, &left.ty);
+                    let b = const_integer_value(b, &right.ty);
+                    Ok(ConstVal::Int(match op {
+                        BinaryOp::Add => checked_const_word(a.checked_add(b), &expr.ty)?,
+                        BinaryOp::Sub => checked_const_word(a.checked_sub(b), &expr.ty)?,
+                        BinaryOp::Mul => checked_const_word(a.checked_mul(b), &expr.ty)?,
+                        BinaryOp::Div | BinaryOp::Mod if b == 0 => {
+                            return Err(
+                                "E3020: integer division by zero in const expression".to_string()
+                            );
+                        }
+                        BinaryOp::Div => checked_const_word(a.checked_div(b), &expr.ty)?,
+                        BinaryOp::Mod => checked_const_word(a.checked_rem(b), &expr.ty)?,
+                        BinaryOp::Eq => i64::from(a == b),
+                        BinaryOp::Ne => i64::from(a != b),
+                        BinaryOp::Lt => i64::from(a < b),
+                        BinaryOp::Le => i64::from(a <= b),
+                        BinaryOp::Gt => i64::from(a > b),
+                        BinaryOp::Ge => i64::from(a >= b),
+                        BinaryOp::And => i64::from(a != 0 && b != 0),
+                        BinaryOp::Or => i64::from(a != 0 || b != 0),
+                        BinaryOp::Coalesce => return Err("'??' not valid in const".to_string()),
+                    }))
+                }
                 (ConstVal::F64(a), ConstVal::F64(b)) => Ok(match op {
                     BinaryOp::Add => ConstVal::F64(a + b),
                     BinaryOp::Sub => ConstVal::F64(a - b),

@@ -15,11 +15,11 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::FunctionBuilder;
 
 use super::{
-    LocalRtRefs, ProgramMeta, clif_val_ty, list_elem_addr as elem_addr, list_element_stride,
-    load_elem_word,
+    LocalRtRefs, ProgramMeta, TrapTable, clif_val_ty, emit_checked_integer_binop,
+    emit_native_narrow_check, list_elem_addr as elem_addr, list_element_stride, load_elem_word,
     load_layout_value, match_map_affine_expr, match_reduce_add_expr, match_scale_add_expr,
     match_zip_binop_expr, parse_float_literal, parse_int_literal, sign_extend_narrow,
-    store_elem_word, target_type_name,
+    store_elem_word, target_type_name, unsigned_order,
 };
 
 /// Collects every inline lambda in `block`, indexed by source span, so CFG `MirRvalue::Lambda`
@@ -239,10 +239,62 @@ fn finish_gpu_dispatch(builder: &mut FunctionBuilder<'_>, join: Option<Block>, r
 struct KernelEnv<'a> {
     meta: &'a ProgramMeta<'a>,
     locals: HashMap<usize, Value>,
+    trap: cranelift_codegen::ir::FuncRef,
+    ret_clif_ty: Type,
+    traps: &'a mut TrapTable,
+    is_aot: bool,
     read_outer: &'a mut dyn FnMut(&mut FunctionBuilder<'_>, usize) -> Result<Value, String>,
 }
 
 impl KernelEnv<'_> {
+    fn checked(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        op: BinaryOp,
+        lhs: Value,
+        rhs: Value,
+        ty: &Ty,
+        span: ByteSpan,
+    ) -> Value {
+        let id = self.traps.register_integer_overflow(span, ty.to_string());
+        let overflow = if self.is_aot {
+            self.traps.aot_operand(id)
+        } else {
+            i64::from(id)
+        };
+        let division = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+            let id = self.traps.register_division_by_zero(span);
+            Some(if self.is_aot {
+                self.traps.aot_operand(id)
+            } else {
+                i64::from(id)
+            })
+        } else {
+            None
+        };
+        let value = emit_checked_integer_binop(
+            builder,
+            self.trap,
+            self.ret_clif_ty,
+            op,
+            lhs,
+            rhs,
+            *ty == Ty::U64,
+            Some(overflow),
+            division,
+        );
+        if let Some((min, max)) = ty.narrow_int_range() {
+            emit_native_narrow_check(
+                builder,
+                self.trap,
+                self.ret_clif_ty,
+                value,
+                (overflow, min, max),
+            );
+        }
+        value
+    }
+
     fn eval(&mut self, builder: &mut FunctionBuilder<'_>, expr: &MirExpr) -> Result<Value, String> {
         match &expr.kind {
             MirExprKind::IntLit(raw) => Ok(builder.ins().iconst(types::I64, parse_int_literal(raw)?)),
@@ -284,7 +336,15 @@ impl KernelEnv<'_> {
                         if operand.ty.is_float() {
                             Ok(builder.ins().fneg(v))
                         } else {
-                            Ok(builder.ins().ineg(v))
+                            let zero = builder.ins().iconst(types::I64, 0);
+                            Ok(self.checked(
+                                builder,
+                                BinaryOp::Sub,
+                                zero,
+                                v,
+                                &operand.ty,
+                                expr.span,
+                            ))
                         }
                     }
                     UnaryOp::Not => {
@@ -359,11 +419,11 @@ impl KernelEnv<'_> {
                     })
                 } else {
                     Ok(match op {
-                        BinaryOp::Add => builder.ins().iadd(lv, rv),
-                        BinaryOp::Sub => builder.ins().isub(lv, rv),
-                        BinaryOp::Mul => builder.ins().imul(lv, rv),
-                        BinaryOp::Div => builder.ins().sdiv(lv, rv),
-                        BinaryOp::Mod => builder.ins().srem(lv, rv),
+                        BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Mod => self.checked(builder, *op, lv, rv, &left.ty, expr.span),
                         BinaryOp::Eq => {
                             let c = builder.ins().icmp(IntCC::Equal, lv, rv);
                             builder.ins().uextend(types::I64, c)
@@ -373,19 +433,51 @@ impl KernelEnv<'_> {
                             builder.ins().uextend(types::I64, c)
                         }
                         BinaryOp::Lt => {
-                            let c = builder.ins().icmp(IntCC::SignedLessThan, lv, rv);
+                            let c = builder.ins().icmp(
+                                if left.ty == Ty::U64 {
+                                    unsigned_order(*op)
+                                } else {
+                                    IntCC::SignedLessThan
+                                },
+                                lv,
+                                rv,
+                            );
                             builder.ins().uextend(types::I64, c)
                         }
                         BinaryOp::Le => {
-                            let c = builder.ins().icmp(IntCC::SignedLessThanOrEqual, lv, rv);
+                            let c = builder.ins().icmp(
+                                if left.ty == Ty::U64 {
+                                    unsigned_order(*op)
+                                } else {
+                                    IntCC::SignedLessThanOrEqual
+                                },
+                                lv,
+                                rv,
+                            );
                             builder.ins().uextend(types::I64, c)
                         }
                         BinaryOp::Gt => {
-                            let c = builder.ins().icmp(IntCC::SignedGreaterThan, lv, rv);
+                            let c = builder.ins().icmp(
+                                if left.ty == Ty::U64 {
+                                    unsigned_order(*op)
+                                } else {
+                                    IntCC::SignedGreaterThan
+                                },
+                                lv,
+                                rv,
+                            );
                             builder.ins().uextend(types::I64, c)
                         }
                         BinaryOp::Ge => {
-                            let c = builder.ins().icmp(IntCC::SignedGreaterThanOrEqual, lv, rv);
+                            let c = builder.ins().icmp(
+                                if left.ty == Ty::U64 {
+                                    unsigned_order(*op)
+                                } else {
+                                    IntCC::SignedGreaterThanOrEqual
+                                },
+                                lv,
+                                rv,
+                            );
                             builder.ins().uextend(types::I64, c)
                         }
                         _ => return Err(format!("unsupported int op {op:?} in std.par kernel")),
@@ -477,6 +569,9 @@ pub(super) fn emit_std_par_call(
     lambda: (&[HirLambdaParam], &MirExpr),
     ret_ty: &Ty,
     span: ByteSpan,
+    ret_clif_ty: Type,
+    traps: &mut TrapTable,
+    is_aot: bool,
     read_outer: &mut dyn FnMut(&mut FunctionBuilder<'_>, usize) -> Result<Value, String>,
 ) -> Result<Value, String> {
     let (params, body) = lambda;
@@ -511,6 +606,10 @@ pub(super) fn emit_std_par_call(
             {
                 let mut env = KernelEnv {
                     meta,
+                    trap: rt.trap,
+                    ret_clif_ty,
+                    traps,
+                    is_aot,
                     locals: HashMap::new(),
                     read_outer,
                 };
@@ -577,6 +676,10 @@ pub(super) fn emit_std_par_call(
             let vy = unbox_from_i64(builder, raw_y, &b_elem);
             let mut env = KernelEnv {
                 meta,
+                trap: rt.trap,
+                ret_clif_ty,
+                traps,
+                is_aot,
                 locals: HashMap::from([(x_id.0, vx), (y_id.0, vy)]),
                 read_outer,
             };
@@ -614,6 +717,10 @@ pub(super) fn emit_std_par_call(
             {
                 let mut env = KernelEnv {
                     meta,
+                    trap: rt.trap,
+                    ret_clif_ty,
+                    traps,
+                    is_aot,
                     locals: HashMap::new(),
                     read_outer,
                 };
@@ -662,6 +769,10 @@ pub(super) fn emit_std_par_call(
             let vx = unbox_from_i64(builder, raw_x, &in_elem);
             let mut env = KernelEnv {
                 meta,
+                trap: rt.trap,
+                ret_clif_ty,
+                traps,
+                is_aot,
                 locals: HashMap::from([(x_id.0, vx)]),
                 read_outer,
             };
@@ -689,12 +800,11 @@ pub(super) fn emit_std_par_call(
             };
             let is_add = match_reduce_add_expr(body, acc_id, x_id);
 
-            // SIMD Fast-Path: sum reduction `|acc, x| acc + x` on `[f64]` / `[f32]` / `[i64]`
+            // Integer reduction must check each intermediate result; only floats use SIMD.
             if is_add && elem_ty == *ret_ty {
                 let rt_fn = match ret_ty {
                     Ty::F64 => Some(rt.par_reduce_sum_f64),
                     Ty::F32 => Some(rt.par_reduce_sum_f32),
-                    Ty::I64 => Some(rt.par_reduce_sum_i64),
                     _ => None,
                 };
                 if let Some(func) = rt_fn {
@@ -730,6 +840,10 @@ pub(super) fn emit_std_par_call(
             let vx = unbox_from_i64(builder, raw_x, &elem_ty);
             let mut env = KernelEnv {
                 meta,
+                trap: rt.trap,
+                ret_clif_ty,
+                traps,
+                is_aot,
                 locals: HashMap::from([(acc_id.0, cur_acc), (x_id.0, vx)]),
                 read_outer,
             };

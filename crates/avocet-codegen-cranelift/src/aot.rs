@@ -341,6 +341,8 @@ pub(crate) fn compile_to_object(
                 leaf_id,
                 leaf,
                 &meta,
+                &rt_funcs,
+                &mut traps,
                 &string_data_ids,
                 ptr_ty,
             )?;

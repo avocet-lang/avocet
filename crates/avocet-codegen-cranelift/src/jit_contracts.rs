@@ -17,7 +17,7 @@ use cranelift_module::{FuncId, Module};
 
 use super::{
     ConstVal, LocalRtRefs, LocalStringSource, ProgramMeta, RtFuncs, StringSource, TrapTable,
-    clif_val_ty, collect_old_exprs, emit_boxed_eq, emit_native_checked_div,
+    clif_val_ty, collect_old_exprs, emit_boxed_eq, emit_checked_integer_binop,
     emit_native_narrow_check, load_layout_value, needs_structural_eq, parse_float_literal,
     parse_int_literal, target_type_name, zero_value,
 };
@@ -171,7 +171,32 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                         if operand.ty.is_float() {
                             Ok(self.builder.ins().fneg(val))
                         } else {
-                            Ok(self.builder.ins().ineg(val))
+                            let id = self
+                                .traps
+                                .register_integer_overflow(expr.span, operand.ty.to_string());
+                            let check = self.trap_operand(id);
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let result = emit_checked_integer_binop(
+                                &mut self.builder,
+                                self.rt.trap,
+                                self.ret_clif_ty,
+                                BinaryOp::Sub,
+                                zero,
+                                val,
+                                operand.ty == Ty::U64,
+                                Some(check),
+                                None,
+                            );
+                            if let Some((min, max)) = operand.ty.narrow_int_range() {
+                                emit_native_narrow_check(
+                                    &mut self.builder,
+                                    self.rt.trap,
+                                    self.ret_clif_ty,
+                                    result,
+                                    (check, min, max),
+                                );
+                            }
+                            Ok(result)
                         }
                     }
                     UnaryOp::Not => {
@@ -222,7 +247,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 self.rt.trap,
                 self.ret_clif_ty,
                 converted,
-                (min, max, operand),
+                (operand, min, max),
             );
         }
         converted
@@ -323,20 +348,28 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
             }
         } else {
             match op {
-                BinaryOp::Add => self.builder.ins().iadd(lhs, rhs),
-                BinaryOp::Sub => self.builder.ins().isub(lhs, rhs),
-                BinaryOp::Mul => self.builder.ins().imul(lhs, rhs),
-                BinaryOp::Div | BinaryOp::Mod => {
-                    let trap_id = self.traps.register_division_by_zero(right.span);
-                    let operand = self.trap_operand(trap_id);
-                    emit_native_checked_div(
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
+                    let id = self.traps.register_integer_overflow(
+                        left.span.merge(right.span),
+                        left_ty.to_string(),
+                    );
+                    let overflow = self.trap_operand(id);
+                    let division = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+                        let id = self.traps.register_division_by_zero(right.span);
+                        Some(self.trap_operand(id))
+                    } else {
+                        None
+                    };
+                    emit_checked_integer_binop(
                         &mut self.builder,
                         self.rt.trap,
                         self.ret_clif_ty,
+                        op,
                         lhs,
                         rhs,
-                        op == BinaryOp::Mod,
-                        operand,
+                        *left_ty == Ty::U64,
+                        Some(overflow),
+                        division,
                     )
                 }
                 BinaryOp::Eq => {
@@ -348,25 +381,51 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                     self.builder.ins().uextend(types::I64, c)
                 }
                 BinaryOp::Lt => {
-                    let c = self.builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs);
+                    let c = self.builder.ins().icmp(
+                        if *left_ty == Ty::U64 {
+                            super::unsigned_order(op)
+                        } else {
+                            IntCC::SignedLessThan
+                        },
+                        lhs,
+                        rhs,
+                    );
                     self.builder.ins().uextend(types::I64, c)
                 }
                 BinaryOp::Le => {
-                    let c = self
-                        .builder
-                        .ins()
-                        .icmp(IntCC::SignedLessThanOrEqual, lhs, rhs);
+                    let c = self.builder.ins().icmp(
+                        if *left_ty == Ty::U64 {
+                            super::unsigned_order(op)
+                        } else {
+                            IntCC::SignedLessThanOrEqual
+                        },
+                        lhs,
+                        rhs,
+                    );
                     self.builder.ins().uextend(types::I64, c)
                 }
                 BinaryOp::Gt => {
-                    let c = self.builder.ins().icmp(IntCC::SignedGreaterThan, lhs, rhs);
+                    let c = self.builder.ins().icmp(
+                        if *left_ty == Ty::U64 {
+                            super::unsigned_order(op)
+                        } else {
+                            IntCC::SignedGreaterThan
+                        },
+                        lhs,
+                        rhs,
+                    );
                     self.builder.ins().uextend(types::I64, c)
                 }
                 BinaryOp::Ge => {
-                    let c = self
-                        .builder
-                        .ins()
-                        .icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs);
+                    let c = self.builder.ins().icmp(
+                        if *left_ty == Ty::U64 {
+                            super::unsigned_order(op)
+                        } else {
+                            IntCC::SignedGreaterThanOrEqual
+                        },
+                        lhs,
+                        rhs,
+                    );
                     self.builder.ins().uextend(types::I64, c)
                 }
                 _ => return Err(format!("unsupported integer binary op {op:?} in contract")),
@@ -387,7 +446,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 self.rt.trap,
                 self.ret_clif_ty,
                 val,
-                (min, max, operand),
+                (operand, min, max),
             );
         }
         Ok(val)

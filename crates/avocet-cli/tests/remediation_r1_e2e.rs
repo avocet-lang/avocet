@@ -160,7 +160,7 @@ fn choose(n: u64, early: bool) -> u64 {
 test "unsigned values survive both exits under the allocation audit" {
     assert choose(10, true) == MAX
     assert choose(10, false) == 11
-    assert choose(MAX, false) == 0
+    assert choose(MAX - 1, false) == MAX
     let values: [u64] = [MAX, 1]
     let sorted = values.sorted()
     assert sorted[0] == 1
