@@ -1,0 +1,280 @@
+// Optionals and `Result`s nested in each other, in record fields, tuple elements, list
+// elements and enum payloads; generic enum payloads built from type parameters; and copies of
+// small records. Each runs on the native ownership CFG path under the strict audit (COR-5).
+
+struct Failure {
+    code: i64
+    message: str
+}
+
+enum Event {
+    Key(str)
+    Resize(i64, i64)
+}
+
+enum Slot {
+    Number(i64?)
+    Label(str?)
+    Outcome(Result<i64, str>)
+}
+
+enum Node<Msg> {
+    Empty
+    Tabs([Msg])
+    Pick(Msg?)
+    Children([Node<Msg>])
+}
+
+enum Action {
+    Inc
+    Quit
+}
+
+struct Settings {
+    level: u8?
+    enabled: bool?
+    ratio: f64?
+    result: Result<i64, str>
+    pair: (i64, str)
+    small: (i32, u8)
+    points: [(i64, i64, i64)]
+    names: [(i64, str)]
+    maybe: [i64?]
+    labels: [str?]
+    outcomes: [Result<i64, str>]
+    grid: [[i64]]
+    words: [[str]]
+}
+
+struct Flags {
+    bold: bool = false
+    italic: bool = false
+}
+
+struct Style {
+    depth: i64 = 0
+    flags: Flags = Flags {}
+}
+
+fn read_text(x: i64) -> Result<str?, Failure> {
+    if x < 0 {
+        return Err(Failure { code: x, message: "negative" })
+    }
+    if x == 0 {
+        return Ok(none)
+    }
+    return Ok(Some("text {x}"))
+}
+
+fn read_event(x: i64) -> Result<Event?, str> {
+    if x < 0 {
+        return Err("closed")
+    }
+    if x == 0 {
+        return Ok(none)
+    }
+    return Ok(Some(Event.Resize(x, x * 2)))
+}
+
+fn nested(x: i64) -> (i64?)? {
+    if x < 0 {
+        return none
+    }
+    if x == 0 {
+        return Some(none)
+    }
+    let inner: i64? = Some(x)
+    return Some(inner)
+}
+
+fn maybe_result(x: i64) -> Result<i64, str>? {
+    if x == 0 {
+        return none
+    }
+    if x < 0 {
+        return Some(Err("negative"))
+    }
+    return Some(Ok(x))
+}
+
+fn layered(x: i64) -> Result<Result<i64, str>, str> {
+    if x < 0 {
+        return Err("outer")
+    }
+    if x == 0 {
+        return Ok(Err("inner"))
+    }
+    return Ok(Ok(x))
+}
+
+fn first_text(x: i64) -> Result<i64, Failure> {
+    let text = read_text(x)?
+    return Ok(match text {
+        Some(t) => t.len()
+        none => 0
+    })
+}
+
+fn describe_text(x: i64) -> str {
+    return match read_text(x) {
+        Ok(Some(t)) => t
+        Ok(none) => "none"
+        Err(e) => "{e.message} {e.code}"
+    }
+}
+
+fn describe_event(x: i64) -> str {
+    return match read_event(x) {
+        Ok(Some(Event.Resize(w, h))) => "resize {w}x{h}"
+        Ok(Some(Event.Key(k))) => "key {k}"
+        Ok(none) => "idle"
+        Err(e) => e
+    }
+}
+
+fn describe_nested(x: i64) -> str {
+    return match nested(x) {
+        Some(Some(v)) => "some {v}"
+        Some(none) => "some none"
+        none => "none"
+    }
+}
+
+fn describe_maybe_result(x: i64) -> str {
+    return match maybe_result(x) {
+        Some(Ok(v)) => "ok {v}"
+        Some(Err(e)) => e
+        none => "none"
+    }
+}
+
+fn describe_layered(x: i64) -> str {
+    return match layered(x) {
+        Ok(Ok(v)) => "ok {v}"
+        Ok(Err(e)) => e
+        Err(e) => e
+    }
+}
+
+fn describe_slot(slot: Slot) -> str {
+    return match slot {
+        Slot.Number(Some(n)) => "number {n}"
+        Slot.Number(none) => "no number"
+        Slot.Label(Some(s)) => s
+        Slot.Label(none) => "no label"
+        Slot.Outcome(Ok(v)) => "outcome {v}"
+        Slot.Outcome(Err(e)) => e
+    }
+}
+
+fn tabs<Msg>(items: [Msg]) -> Node<Msg> {
+    return Node.Tabs(items)
+}
+
+fn count(node: Node<Action>) -> i64 {
+    return match node {
+        Node.Empty => 0
+        Node.Tabs(items) => items.len()
+        Node.Pick(Some(_)) => 1
+        Node.Pick(none) => 0
+        Node.Children(children) => children.len()
+    }
+}
+
+fn make_settings() -> Settings {
+    let level: u8 = 3
+    let a: i32 = -7
+    let b: u8 = 200
+    return Settings {
+        level: Some(level),
+        enabled: Some(true),
+        ratio: none,
+        result: Err("unset"),
+        pair: (1, "one"),
+        small: (a, b),
+        points: [(1, 2, 3), (4, 5, 6)],
+        names: [(1, "a"), (2, "b")],
+        maybe: [Some(1), none],
+        labels: [Some("x"), none],
+        outcomes: [Ok(1), Err("e")],
+        grid: [[1, 2], [3]],
+        words: [["a"], ["b", "c"]],
+    }
+}
+
+fn describe_settings(s: Settings) -> str {
+    let level = s.level ?? 0
+    let enabled = s.enabled ?? false
+    let ratio = s.ratio ?? 0.5
+    let result = match s.result {
+        Ok(v) => "{v}"
+        Err(e) => e
+    }
+    return "{level} {enabled} {ratio} {result} {s.pair.1} {s.points.len()} {s.names.len()} {s.maybe.len()} {s.labels.len()} {s.outcomes.len()} {s.grid.len()} {s.words.len()}"
+}
+
+fn italic(s: Style) -> Style {
+    let mut out = s
+    out.flags.italic = true
+    return out
+}
+
+test "nested optionals and results" {
+    assert describe_text(2) == "text 2"
+    assert describe_text(0) == "none"
+    assert describe_text(-3) == "negative -3"
+    assert describe_event(2) == "resize 2x4"
+    assert describe_event(0) == "idle"
+    assert describe_event(-1) == "closed"
+    assert describe_nested(4) == "some 4"
+    assert describe_nested(0) == "some none"
+    assert describe_nested(-1) == "none"
+    assert describe_maybe_result(5) == "ok 5"
+    assert describe_maybe_result(-5) == "negative"
+    assert describe_maybe_result(0) == "none"
+    assert describe_layered(6) == "ok 6"
+    assert describe_layered(0) == "inner"
+    assert describe_layered(-6) == "outer"
+    assert match first_text(12) {
+        Ok(n) => n == 7
+        Err(_) => false
+    }
+}
+
+test "optional and result payloads and generic payloads" {
+    assert describe_slot(Slot.Number(Some(3))) == "number 3"
+    assert describe_slot(Slot.Number(none)) == "no number"
+    assert describe_slot(Slot.Label(Some("tag"))) == "tag"
+    assert describe_slot(Slot.Outcome(Ok(9))) == "outcome 9"
+    assert describe_slot(Slot.Outcome(Err("bad"))) == "bad"
+    assert count(tabs([Action.Inc, Action.Quit])) == 2
+    assert count(Node.Pick(Some(Action.Inc))) == 1
+    assert count(Node.Children([Node.Empty, Node.Tabs([Action.Quit])])) == 2
+}
+
+test "record fields hold boxes, tuples and lists of them" {
+    let s = make_settings()
+    assert describe_settings(s) == "3 true 0.5 unset one 2 2 2 2 2 2 2"
+    // A narrow tuple field holds the word tuple its binding built.
+    assert s.small.0 == -7
+    assert s.small.1 == 200
+}
+
+test "a copied record of flags is released like the original" {
+    let s = italic(Style {})
+    assert s.flags.italic
+    assert not s.flags.bold
+}
+
+pub fn main() {
+    println(describe_text(2))
+    println(describe_text(0))
+    println(describe_event(2))
+    println(describe_nested(0))
+    println(describe_maybe_result(-5))
+    println(describe_layered(6))
+    println(describe_slot(Slot.Number(none)))
+    println(count(tabs([Action.Inc, Action.Quit])))
+    println(describe_settings(make_settings()))
+    println(italic(Style {}).flags.italic)
+}

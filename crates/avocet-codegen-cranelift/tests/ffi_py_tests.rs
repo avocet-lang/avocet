@@ -38,7 +38,9 @@ fn lower(rel: &str) -> (SourceFile, MirProgram) {
     let hir =
         avocet_hir::lower_and_check_with_c_includes(&source, &parsed.program, &[include_dir()]);
     assert!(hir.diagnostics.is_empty(), "HIR: {:?}", hir.diagnostics);
-    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    // The JIT runs this MIR: lower Python module calls to the native `py.__call$` form, as
+    // the CLI does.
+    let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
     assert!(mir.diagnostics.is_empty(), "MIR: {:?}", mir.diagnostics);
     (source, mir.program)
 }

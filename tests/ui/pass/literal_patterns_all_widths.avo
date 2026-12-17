@@ -1,0 +1,161 @@
+// Literal patterns over every integer width and both float widths, directly and nested in
+// optionals, results, tuples and enum payloads. Each lowers to explicit CFG tests (COR-5).
+
+enum Code {
+    Known(i32)
+    Unknown
+}
+
+fn int_widths(a: i8, b: i16, c: i32, d: u8, e: u16, f: u32) -> str {
+    let ra = match a {
+        -128 => "a-min"
+        127 => "a-max"
+        _ => "a"
+    }
+    let rb = match b {
+        -32768 => "b-min"
+        0x7fff => "b-max"
+        _ => "b"
+    }
+    let rc = match c {
+        -2147483648 => "c-min"
+        2147483647 => "c-max"
+        _ => "c"
+    }
+    let rd = match d {
+        0 => "d-zero"
+        255 => "d-max"
+        _ => "d"
+    }
+    let re = match e {
+        65535 => "e-max"
+        _ => "e"
+    }
+    let rf = match f {
+        4294967295 => "f-max"
+        0b101 => "f-five"
+        _ => "f"
+    }
+    return "{ra} {rb} {rc} {rd} {re} {rf}"
+}
+
+fn error_kind(code: i32) -> Code {
+    match code {
+        1 => return Code.Known(1)
+        2 => return Code.Known(2)
+        -1 => return Code.Known(-1)
+        _ => return Code.Unknown
+    }
+}
+
+fn describe(code: Code) -> str {
+    return match code {
+        Code.Known(1) => "one"
+        Code.Known(-1) => "minus one"
+        Code.Known(_) => "known"
+        Code.Unknown => "unknown"
+    }
+}
+
+fn optional_byte(value: u8?) -> str {
+    return match value {
+        Some(0) => "zero"
+        Some(_) => "some"
+        none => "none"
+    }
+}
+
+fn parse_small(x: i64) -> Result<i16, str> {
+    if x < 0 {
+        return Err("negative")
+    }
+    let v: i16 = 7
+    return Ok(v)
+}
+
+fn result_short(x: i64) -> str {
+    return match parse_small(x) {
+        Ok(7) => "seven"
+        Ok(_) => "other"
+        Err(_) => "error"
+    }
+}
+
+fn pair(a: u16, b: i32) -> str {
+    return match (a, b) {
+        (1, -2) => "both"
+        (_, -2) => "second"
+        _ => "neither"
+    }
+}
+
+fn guarded(x: i32) -> str {
+    return match x {
+        n if n > 100 => "large"
+        3 => "three"
+        _ => "small"
+    }
+}
+
+fn float_class(x: f64) -> str {
+    return match x {
+        0.5 => "half"
+        -1.25 => "negative"
+        _ => "other"
+    }
+}
+
+fn float32_class(x: f32) -> str {
+    return match x {
+        1.5 => "one and a half"
+        _ => "other"
+    }
+}
+
+test "integer literal patterns match at every width" {
+    assert int_widths(-128, -32768, -2147483648, 0, 65535, 4294967295) == "a-min b-min c-min d-zero e-max f-max"
+    assert int_widths(127, 32767, 2147483647, 255, 1, 5) == "a-max b-max c-max d-max e f-five"
+    assert int_widths(1, 1, 1, 1, 1, 1) == "a b c d e f"
+}
+
+test "nested literal patterns" {
+    assert describe(error_kind(1)) == "one"
+    assert describe(error_kind(-1)) == "minus one"
+    assert describe(error_kind(2)) == "known"
+    assert describe(error_kind(9)) == "unknown"
+    let zero: u8 = 0
+    let nine: u8 = 9
+    assert optional_byte(Some(zero)) == "zero"
+    assert optional_byte(Some(nine)) == "some"
+    assert optional_byte(none) == "none"
+    assert result_short(1) == "seven"
+    assert result_short(-1) == "error"
+    assert pair(1, -2) == "both"
+    assert pair(4, -2) == "second"
+    assert pair(1, 2) == "neither"
+    assert guarded(200) == "large"
+    assert guarded(3) == "three"
+    assert guarded(4) == "small"
+}
+
+test "float literal patterns" {
+    assert float_class(0.5) == "half"
+    assert float_class(-1.25) == "negative"
+    assert float_class(2.0) == "other"
+    assert float32_class(1.5) == "one and a half"
+    assert float32_class(2.5) == "other"
+}
+
+pub fn main() {
+    println(int_widths(-128, -32768, -2147483648, 0, 65535, 4294967295))
+    println(int_widths(127, 32767, 2147483647, 255, 1, 5))
+    println(describe(error_kind(-1)))
+    println(describe(error_kind(9)))
+    let zero: u8 = 0
+    println(optional_byte(Some(zero)))
+    println(result_short(1))
+    println(pair(4, -2))
+    println(guarded(3))
+    println(float_class(-1.25))
+    println(float32_class(1.5))
+}

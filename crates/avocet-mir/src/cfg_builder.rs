@@ -1888,10 +1888,12 @@ impl<'a> CfgFnBuilder<'a> {
     fn pattern_lowerable(&self, pat: &HirPattern, ty: &Ty) -> bool {
         match (&pat.kind, ty) {
             (HirPatternKind::Wildcard | HirPatternKind::Binding(_), _)
-            | (HirPatternKind::IntLit(_), Ty::I64 | Ty::U64)
+            | (HirPatternKind::FloatLit(_), Ty::F64 | Ty::F32)
             | (HirPatternKind::BoolLit(_), Ty::Bool)
             | (HirPatternKind::StringLit(_), Ty::Str)
             | (HirPatternKind::NoneLit, Ty::Optional(_)) => true,
+            // Every integer width: a narrow value compares with the literal like `x == 1`.
+            (HirPatternKind::IntLit(_), ty) if ty.is_int() => true,
             (HirPatternKind::Tuple(items), Ty::Tuple(types)) => {
                 items.len() == types.len()
                     && items
@@ -1946,6 +1948,10 @@ impl<'a> CfgFnBuilder<'a> {
                 Some(MirOperand::ConstU64(raw.clone()))
             }
             HirPatternKind::IntLit(raw) => Some(MirOperand::ConstInt(raw.clone())),
+            HirPatternKind::FloatLit(raw) if *ty == Ty::F32 => {
+                Some(MirOperand::ConstFloat32(raw.clone()))
+            }
+            HirPatternKind::FloatLit(raw) => Some(MirOperand::ConstFloat(raw.clone())),
             HirPatternKind::BoolLit(b) => Some(MirOperand::ConstBool(*b)),
             HirPatternKind::StringLit(text) => Some(MirOperand::ConstStr(text.clone())),
             _ => None,

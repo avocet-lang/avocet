@@ -31,7 +31,7 @@ Generated API docs for 3 public symbol(s) in target/doc
 | `--manifest-path <PATH>` | 지정한 매니페스트의 작업 공간. 위치 인자보다 우선한다. |
 | `--stdlib` | 내장 표준 라이브러리. 위치 인자나 `--manifest-path`와 함께 쓸 수 없다. |
 
-작업 공간을 문서화하면 구성원 패키지뿐 아니라 **해석한 의존 패키지의 모듈도 포함**됩니다. 각 패키지의 진입 모듈, `[package] exports`에 적은 모듈, 그리고 이들이 가져오는 모듈이 대상입니다. 의존성 해석은 [`avocet pkg`](avocet_pkg.md#매니페스트를-찾는-방법)와 같습니다.
+작업 공간을 문서화하면 구성원 패키지뿐 아니라 **해석한 의존 패키지의 모듈도 포함**됩니다. 각 패키지의 진입 모듈, `[package] exports`에 적은 모듈, 그리고 이들이 가져오는 모듈이 대상입니다. 의존성 해석은 [`avocet pkg`](avocet-pkg.md#매니페스트를-찾는-방법)와 같습니다.
 
 ## 출력 위치
 
@@ -117,7 +117,7 @@ assert clamp_percent(150) == 100
 ```
 ````
 
-시그니처와 예제는 `avocet` 코드 블록으로, 계약과 불변식은 `Contract:`, `Invariant:` 줄로, 공개 멤버는 목록으로 들어갑니다. 에이전트에게 프로젝트 API를 알려 줄 때 이 파일 하나를 넘기면 됩니다. 실행 중인 에이전트가 최신 API를 조회하게 하려면 [`avocet mcp`](avocet_mcp.md)의 `avocet://project/api-index` 리소스나 `avocet_query_symbol` 도구를 씁니다.
+시그니처와 예제는 `avocet` 코드 블록으로, 계약과 불변식은 `Contract:`, `Invariant:` 줄로, 공개 멤버는 목록으로 들어갑니다. 에이전트에게 프로젝트 API를 알려 줄 때 이 파일 하나를 넘기면 됩니다. 실행 중인 에이전트가 최신 API를 조회하게 하려면 [`avocet mcp`](avocet-mcp.md)의 `avocet://project/api-index` 리소스나 `avocet-query_symbol` 도구를 씁니다.
 
 ## 표준 라이브러리 문서
 
@@ -129,7 +129,7 @@ avocet doc --stdlib -o std-docs
 
 ## 오류와 종료 코드
 
-문서를 만들기 전에 각 모듈을 구문 분석하고 타입을 검사합니다. 오류가 있으면 파일을 쓰지 않고 진단을 사람이 읽는 형식으로 출력합니다. `doc`에는 `--error-format` 옵션이 없으므로 AI-JSON이 필요하면 먼저 [`avocet check`](avocet_check.md)를 실행합니다.
+문서를 만들기 전에 각 모듈을 구문 분석하고 타입을 검사합니다. 오류가 있으면 파일을 쓰지 않고 진단을 사람이 읽는 형식으로 출력합니다. `doc`에는 `--error-format` 옵션이 없으므로 AI-JSON이 필요하면 먼저 [`avocet check`](avocet-check.md)를 실행합니다.
 
 | 코드 | 뜻 |
 | --- | --- |

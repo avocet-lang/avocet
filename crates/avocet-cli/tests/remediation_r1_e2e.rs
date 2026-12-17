@@ -206,6 +206,72 @@ pub fn main() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Runs `fixture` with `run` under the strict audit and as Debug and Release executables, and
+/// asserts each prints `expected`.
+fn assert_fixture_output_in_every_backend(fixture: &str, expected: &str) {
+    let source = ui_pass_dir().join(fixture);
+    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(stdout(&run), expected, "run");
+    let dir = std::env::temp_dir().join(format!(
+        "avocet_cor5_{}_{}",
+        fixture.trim_end_matches(".avo"),
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let executable = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&executable)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&executable).output().unwrap();
+        assert!(output.status.success(), "{profile}");
+        assert_eq!(stdout(&output), expected, "{profile}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// COR-5: literal patterns of every integer width and of floats lower to explicit CFG tests,
+/// which the native path compiles; they no longer depend on the removed tree emitter.
+#[test]
+fn literal_patterns_of_every_width_run_natively() {
+    assert_fixture_output_in_every_backend(
+        "literal_patterns_all_widths.avo",
+        "a-min b-min c-min d-zero e-max f-max\na-max b-max c-max d-max e f-five\nminus one\nunknown\nzero\nseven\nsecond\nthree\nnegative\none and a half\n",
+    );
+}
+
+/// COR-5: optionals and `Result`s nested in each other, in record fields, tuple elements,
+/// list elements and enum payloads, generic enum payloads such as `[Msg]`, and copies of
+/// small records run natively under the strict audit.
+#[test]
+fn nested_tagged_values_run_natively() {
+    assert_fixture_output_in_every_backend(
+        "nested_tagged_values.avo",
+        "text 2\nnone\nresize 2x4\nsome none\nnegative\nok 6\nno number\n2\n3 true 0.5 unset one 2 2 2 2 2 2 2\ntrue\n",
+    );
+}
+
 #[test]
 fn unsupported_map_iteration_has_source_scoped_review_guidance() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))

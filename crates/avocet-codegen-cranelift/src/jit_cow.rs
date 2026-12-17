@@ -137,9 +137,10 @@ pub(super) fn copy_value(
     let size = layout
         .as_ref()
         .map_or(words.len().max(1) * 8, |layout| layout.size);
-    let align = layout.as_ref().map_or(8, |layout| layout.align);
+    // Record and tuple boxes are allocated and released 8-aligned, whatever their fields'
+    // alignment (`struct Flags { a: bool }` has 1): the copy is released like the original.
     let size = builder.ins().iconst(types::I64, size as i64);
-    let align = builder.ins().iconst(types::I64, align as i64);
+    let align = builder.ins().iconst(types::I64, 8);
     let call = builder.ins().call(rt.alloc, &[size, align]);
     let copy = builder.inst_results(call)[0];
     for (i, word_ty) in words.iter().enumerate() {

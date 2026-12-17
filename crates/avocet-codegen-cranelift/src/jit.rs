@@ -866,7 +866,13 @@ impl<'a> ProgramMeta<'a> {
                 let offset = avocet_hir::ValueLayouts::new(self.structs)
                     .field_offset(ty, idx)
                     .ok()?;
-                Some((offset, field_ty.clone()))
+                // A tuple field points to the tuple its binding built, whose narrow elements
+                // are words (see `jit_ownership::cfg_place_ty`).
+                let field_ty = match field_ty {
+                    Ty::Tuple(_) => jit_ownership::widened(field_ty),
+                    _ => field_ty.clone(),
+                };
+                Some((offset, field_ty))
             }
         }
     }
@@ -3616,7 +3622,7 @@ fn compile_native_cfg_body<M: Module>(
             }
             Ty::List(elem) if !list_elems.contains_key(&ty.to_string()) => {
                 let layout = match elem.as_ref() {
-                    Ty::Tuple(tys) => {
+                    Ty::Tuple(tys) if !jit_ownership::native_tuple(meta, elem) => {
                         let scan = if jit_ownership::tuple_needs_scanner(tys) {
                             Some(jit_ownership::compile_tuple_scanner(
                                 module, rt_funcs, meta, tys, ptr_ty,
@@ -3626,15 +3632,10 @@ fn compile_native_cfg_body<M: Module>(
                         };
                         Some(((tys.len() * 8) as i64, scan))
                     }
-                    // `Some`/`Ok`/`Err` boxes are one tag and one payload slot.
-                    tagged @ (Ty::Optional(_) | Ty::Result { .. })
-                        if !jit_ffi::is_niche_optional(tagged)
-                            && jit_ownership::tagged_variants(meta, tagged).is_some() =>
-                    {
-                        let scan = jit_ownership::compile_tagged_scanner(
-                            module, rt_funcs, meta, tagged, ptr_ty,
-                        )?;
-                        Some((16, scan))
+                    boxed if jit_ownership::boxed_list_elem(meta, boxed) => {
+                        Some(jit_ownership::compile_boxed_list_elem(
+                            module, rt_funcs, meta, boxed, ptr_ty,
+                        )?)
                     }
                     Ty::Optional(inner) if meta.struct_def(inner).is_some() => {
                         let def = meta.struct_def(inner).unwrap();
