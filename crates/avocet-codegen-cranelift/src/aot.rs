@@ -22,8 +22,8 @@ use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::jit::{
     ConstVal, NativeExport, ProgramMeta, StringSource, clif_val_ty, compile_fbip_unique_leaf_fn,
-    compile_native_cfg_fn, compile_tree_fn, compile_user_fn, declare_runtime_funcs, eval_consts,
-    is_leaf_fbip_candidate, static_string_data, target_type_name, use_fbip_cfg_path,
+    compile_native_cfg_fn, compile_user_fn, declare_runtime_funcs, eval_consts,
+    is_leaf_fbip_candidate, jit_contracts, static_string_data, target_type_name, use_fbip_cfg_path,
 };
 use crate::runtime::TrapTable;
 
@@ -254,6 +254,9 @@ pub(crate) fn compile_to_object(
     let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
     let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
         let tname = target_type_name(&imp.target_type);
         for (m_idx, m) in imp.methods.iter().enumerate() {
             if !m.sig.generic_params.is_empty() {
@@ -305,7 +308,6 @@ pub(crate) fn compile_to_object(
         methods,
         imported_fns: HashMap::new(),
         fn_ids,
-        unique_fbip_fns: unique_fbip_fns.clone(),
         foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
@@ -343,19 +345,19 @@ pub(crate) fn compile_to_object(
                 ptr_ty,
             )?;
             if leaf_id != uniq_id {
-                compile_tree_fn(
+                jit_contracts::compile_contract_wrapper(
                     &mut module,
                     &mut ctx,
                     &mut builder_ctx,
                     uniq_id,
                     f,
+                    leaf_id,
                     &meta,
                     &rt_funcs,
                     &const_values,
                     &mut traps,
                     StringSource::Aot(&string_data_ids),
                     ptr_ty,
-                    Some(leaf_id),
                 )?;
             }
         }
@@ -576,6 +578,9 @@ pub(crate) fn compile_module_object(
     let mut llvm_methods: HashSet<FuncId> = HashSet::new();
     let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
         let tname = target_type_name(&imp.target_type);
         for (m_idx, m) in imp.methods.iter().enumerate() {
             if !m.sig.generic_params.is_empty() {
@@ -693,7 +698,6 @@ pub(crate) fn compile_module_object(
         methods,
         imported_fns,
         fn_ids,
-        unique_fbip_fns: HashMap::new(),
         foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
@@ -917,6 +921,9 @@ pub(crate) fn compile_single_unit_object(
 
     let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
         let tname = target_type_name(&imp.target_type);
         for (m_idx, m) in imp.methods.iter().enumerate() {
             if !m.sig.generic_params.is_empty() {
@@ -972,8 +979,10 @@ pub(crate) fn compile_single_unit_object(
     let mut imported_sigs: ImportedFnSigs = HashMap::new();
     collect_imported_calls_in_block(&target_fn.body, &mut imported_sigs);
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
+    let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
     for ((dep_mod, dep_fn), (params, ret_ty)) in imported_sigs {
         let mut sig = module.make_signature();
+        let param_len = params.len();
         for (pty, is_mut) in params {
             let ct = if is_mut { ptr_ty } else { clif_val_ty(&pty) };
             sig.params.push(AbiParam::new(ct));
@@ -983,6 +992,14 @@ pub(crate) fn compile_single_unit_object(
         let fid = module
             .declare_function(&sym, Linkage::Import, &sig)
             .map_err(|e| format!("failed to import cross-module fn '{dep_mod}.{dep_fn}': {e}"))?;
+        let key = format!("{dep_mod}.{dep_fn}");
+        imported_native.insert(
+            key,
+            NativeExport {
+                return_type: ret_ty,
+                owned_params: vec![false; param_len],
+            },
+        );
         imported_fns.insert((dep_mod, dep_fn), fid);
     }
 
@@ -995,13 +1012,12 @@ pub(crate) fn compile_single_unit_object(
         methods,
         imported_fns,
         fn_ids,
-        unique_fbip_fns: HashMap::new(),
         foreign_fns: crate::jit::declare_foreign_fns(&mut module, &mir, ptr_ty)?,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
         owned_params: Vec::new(),
         owned_method_params: HashMap::new(),
-        imported_native: HashMap::new(),
+        imported_native,
         owned_imports: &mir.owned_imports,
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);

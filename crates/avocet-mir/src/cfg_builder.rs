@@ -1293,6 +1293,11 @@ impl<'a> CfgFnBuilder<'a> {
             MirExprKind::Binary { op, left, right } => {
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
+                let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+                    right.span
+                } else {
+                    expr.span
+                };
                 self.assign_temp(
                     expr.ty.clone(),
                     MirRvalue::Binary {
@@ -1300,7 +1305,7 @@ impl<'a> CfgFnBuilder<'a> {
                         left: lhs,
                         right: rhs,
                     },
-                    expr.span,
+                    span,
                 )
             }
             MirExprKind::Call { callee, args } => {

@@ -130,7 +130,6 @@ pub fn native_codegen_diagnostics(
                 methods,
                 imported_fns: imported_fns.clone(),
                 fn_ids,
-                unique_fbip_fns: HashMap::new(),
                 foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
@@ -169,8 +168,7 @@ pub fn native_codegen_diagnostics(
                     !meta.owned_cfg_fns.contains(id)
                         && !(native_ids.contains(id)
                             && (super::use_fbip_cfg_path(f)
-                                || super::contracted_fbip_general(f).is_some()
-                                || super::jit_ownership::par_kernel_fn(f)))
+                                || super::contracted_fbip_general(f).is_some()))
                 })
                 .map(|(f, _)| (&f.cfg, f.sig.span))
                 .chain(
@@ -387,6 +385,9 @@ pub(crate) fn foreign_methods<'a>(
         }
         let local = local_types(mir);
         for (imp_idx, imp) in mir.impls.iter().enumerate() {
+            if !imp.generic_params.is_empty() {
+                continue;
+            }
             let own_type_name = target_type_name(&imp.target_type);
             let key_type = target_type_name(&qualify_ty(&imp.target_type, module, &local));
             for (meth_idx, m) in imp.methods.iter().enumerate() {

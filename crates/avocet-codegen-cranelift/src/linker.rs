@@ -364,8 +364,44 @@ fn compile_project_objects(
             native_exports,
         )
     };
-    // Modules arrive dependencies first, so each sees the native exports of what it imports.
+    // Pre-populate native exports for every module so a dependency specialization that calls
+    // back into a caller's impl method (`lib.first_name$app_2eUser` calling `app.User::name`)
+    // sees the caller's native export on the very first compilation pass.
     let mut native_exports = HashMap::new();
+    for (mod_name, raw_mir) in modules {
+        let mir = crate::jit::prepare_program(raw_mir);
+        let local_types = crate::jit::jit_project::local_types(&mir);
+        let qualify = |ty: &avocet_hir::Ty| {
+            crate::jit::jit_project::qualify_ty(ty, mod_name, &local_types)
+        };
+        for f in &mir.functions {
+            if f.sig.generic_params.is_empty() && (f.sig.is_pub || f.sig.is_default_thunk()) {
+                native_exports.insert(
+                    format!("{mod_name}.{}", f.sig.name),
+                    crate::jit::NativeExport {
+                        return_type: qualify(&f.sig.return_type),
+                        owned_params: crate::jit::jit_project::owned_param_flags(f),
+                    },
+                );
+            }
+        }
+        for imp in mir.impls.iter().filter(|imp| imp.generic_params.is_empty()) {
+            let tname = crate::jit::target_type_name(&imp.target_type);
+            let local = !tname.contains('.') && local_types.contains(tname.as_str());
+            if !local {
+                continue;
+            }
+            for m in imp.methods.iter().filter(|m| m.sig.generic_params.is_empty()) {
+                native_exports.insert(
+                    format!("{mod_name}.{tname}::{}", m.sig.name),
+                    crate::jit::NativeExport {
+                        return_type: qualify(&m.sig.return_type),
+                        owned_params: crate::jit::jit_project::owned_param_flags(m),
+                    },
+                );
+            }
+        }
+    }
     let mut objects = Vec::with_capacity(modules.len());
     let mut seen = Vec::with_capacity(modules.len());
     for (mod_name, mir) in modules {

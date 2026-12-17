@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-17
 related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ---
 
@@ -17,6 +17,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Algorithms
 
+- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)` 계약은 독립 네이티브 계약 래퍼(`jit_contracts.rs`)가 감싸고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다(`jit_par.rs`). 레거시 트리 방출기는 제거했다.
 - **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고, C 라이브러리는 실행할 때 연다.
 - **AOT.** 재배치 가능한 오브젝트와 문자열 구역을 만들고 시스템 링커로 런타임과 묶는다.
 - **증분 컴파일.** 함수마다 위치를 제외한 MIR의 지문을 계산하고, `(모듈, 심볼, 지문)`으로 오브젝트를 기억한다. 바뀐 함수만 다시 만든다.
@@ -39,7 +40,6 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Known Limitations
 
-- HIR 계약 래퍼와 `std.par`의 SIMD·GPU 경로는 트리 방출기를 사용한다. 엄격 감사에서 힙 값을 다루는 트리 본문을 `W4019`로 보고한다. [기술 부채](../../roadmap/technical-debt.md)
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - `[native]` 설정이 있는 작업 공간은 빌드 캐시를 쓰지 않는다.
 
