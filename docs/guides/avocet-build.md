@@ -1,0 +1,209 @@
+# `avocet build` 사용 안내
+
+`avocet build`는 Avocet 프로그램을 독립 실행 파일, 링크하지 않은 오브젝트 파일, 또는 WASM 컴포넌트로 만듭니다. 이 문서는 출력 위치, 빌드 프로필, 타깃 선택, 네이티브 라이브러리, 캐시를 설명합니다. 옵션 목록은 [CLI 레퍼런스](../reference/cli.md#build와-run)에 있습니다. 만든 즉시 실행하려면 `avocet run`을 씁니다.
+
+## 기본 사용법
+
+```sh
+avocet build hello.avo                 # 단일 파일 → hello.exe(Windows) / hello
+avocet build                           # 현재 위치의 패키지 또는 작업 공간
+avocet build --release                 # LLVM -O3 최적화
+avocet build -p server                 # 작업 공간에서 진입 패키지 선택
+avocet build hello.avo -o dist/hello   # 출력 경로 지정
+```
+
+```text
+$ avocet build hello.avo
+Built [debug] hello.exe (10680 bytes obj, compile 1.18 ms, link 391.79 ms, total 430.04 ms via rustc (native linker + avocet-rt))
+```
+
+결과 줄에는 프로필, 출력 경로, 작업 공간이면 패키지 수, 오브젝트 크기, 컴파일·링크 시간, 사용한 링커가 나옵니다.
+
+## 준비 사항
+
+- 네이티브 실행 파일을 링크하려면 Avocet 런타임과 시스템 링커가 필요합니다. Windows는 MSVC 빌드 도구, Linux와 macOS는 C 컴파일러(`cc`)를 씁니다. 설치는 [설치 가이드](installation.md)를 봅니다.
+- `--release`에는 LLVM의 `clang` 또는 `llc`가 필요합니다. `PATH`에 없으면 `AVOCET_LLVM_CLANG`로 경로를 지정합니다. CLI가 `mlir` 기능 없이 빌드되었다면 Release 최적화를 쓸 수 없습니다.
+- 다른 OS나 아키텍처용 실행 파일을 링크하려면 그 타깃의 교차 링커가 필요합니다.
+
+도구 경로를 바꾸는 환경 변수는 [환경 변수 레퍼런스](../reference/environment-variables.md)에 있습니다.
+
+## 무엇을 빌드하는가
+
+### 입력
+
+| 입력 | 빌드 대상 |
+| --- | --- |
+| `.avo` 파일 | 그 파일이 진입 모듈인 프로그램. `use`로 가져오는 형제 모듈 파일을 함께 컴파일한다. |
+| 인자 없음, 디렉터리, `Avocet.toml`, `--manifest-path` | 해당 작업 공간의 진입 패키지와 그 의존성 |
+
+진입 모듈에는 `pub fn main()`이 있어야 실행 파일이 됩니다. 테스트 블록은 포함하지 않습니다.
+
+### 작업 공간의 진입 패키지
+
+작업 공간에 실행 패키지가 여러 개일 수 있으므로 다음 순서로 하나를 고릅니다.
+
+1. `-p, --package <NAME>`으로 지정한 패키지
+2. 루트 매니페스트 `[workspace]`의 `default-member`
+3. `fn main()`이 있는 구성원이 하나뿐이면 그 구성원
+4. 구성원이 하나뿐이면 그 구성원
+
+정할 수 없으면 후보 이름과 함께 `--package`나 `default-member`를 지정하라는 오류로 끝납니다. `default-member` 작성법은 [매니페스트 표준](../spec/package-manifest.ko.md#3-workspace)에 있습니다.
+
+작업 공간 빌드는 의존성을 해석하므로 `Avocet.lock`을 갱신하고 Git 의존성을 체크아웃할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet_pkg.md#잠금-파일이-바뀌는-시점)
+
+## 출력 위치
+
+`-o, --output`을 주지 않으면 다음 경로에 만듭니다.
+
+| 대상 | 기본 출력 |
+| --- | --- |
+| 단일 파일 | 소스 옆 `<파일 이름>[.exe]` |
+| 작업 공간 | `<루트>/target/debug/<패키지>[.exe]`, `--release`이면 `target/release/` |
+| `--emit-obj` | 위 경로에서 확장자만 `.obj`(Windows) 또는 `.o` |
+| 단일 파일 WASM | 소스 옆 `<파일 이름>.wasm` |
+| 작업 공간 WASM | `<루트>/target/wasm32-wasip2/<패키지>.wasm` |
+
+Windows에서는 실행 파일 옆에 디버그 정보 `.pdb`도 생깁니다. 작업 공간 빌드는 캐시 표시 파일 `<출력>.avocet-cache`를 함께 씁니다.
+
+## Debug와 Release
+
+| | Debug(기본) | Release(`--release`) |
+| --- | --- | --- |
+| 코드 생성 | Cranelift AOT | LLVM `-O3`. 지원하지 않는 함수만 Cranelift |
+| 컴파일 속도 | 빠름 | 느림 |
+| 실행 속도 | 기본 | 최적화됨 |
+| 작업 공간 기본 출력 | `target/debug/` | `target/release/` |
+
+두 프로필은 같은 언어 의미론을 지켜야 하며, 출력과 런타임 진단이 같아야 합니다. 비교 기준은 [백엔드 일치 기준](../quality/backend-parity.md)에 있습니다.
+
+```text
+$ avocet build --release
+Built [release] ...\target\release\checkout.exe (2 package(s), ...) [MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0] [LLVM -O3: C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3]
+```
+
+Release 결과 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 이유와 함께 경고가 나옵니다.
+
+```text
+warning: LLVM Release leaves <N> of <전체> functions to Cranelift: '<함수>' (<이유>), ...
+```
+
+### Cranelift로 대체되는 경우
+
+다음 경우에는 Release를 요청해도 전체를 Cranelift로 빌드하고 `warning: LLVM Release unavailable: ...; falling back to Cranelift` 경고와 결과 줄의 `[Cranelift fallback]` 표시로 알립니다. 빌드 자체는 성공합니다.
+
+- `clang`이나 `llc`를 찾지 못함
+- CLI가 `mlir` 기능 없이 빌드됨
+- `--target`으로 네이티브 타깃을 명시함
+- `--emit-obj`로 오브젝트만 만듦
+- `--fat` 또는 `--strict-gpu`로 GPU 커널을 포함함
+- LLVM으로 하강할 수 있는 함수가 하나도 없음
+
+성능 측정 전에는 결과 줄에 `[LLVM -O3: ...]`가 있는지 확인합니다.
+
+### LLVM IR 저장
+
+```sh
+avocet build app.avo --release --emit-llvm-ir app.ll
+```
+
+LLVM이 컴파일한 함수의 IR을 파일로 저장합니다. 작업 공간이면 모듈마다 `; ---- module <이름> ----` 구분선이 들어갑니다. `--release` 없이 쓰거나 Release가 Cranelift로 대체되면 실행 파일은 Cranelift로 만들고, 저장하는 IR은 분석용 IR입니다. `--emit-llvm-ir`을 주면 작업 공간 빌드 캐시를 쓰지 않습니다.
+
+## 타깃 선택
+
+`--target`을 생략하거나 `native`, `host`, `auto`를 주면 현재 컴퓨터용으로 빌드합니다. 지원 타깃과 기능은 [지원 타깃](../reference/target-support.md)에 있습니다.
+
+### 다른 네이티브 타깃
+
+```sh
+avocet build app.avo --target aarch64-unknown-linux-gnu -o app-arm64
+avocet build app.avo --target x86_64-unknown-linux-gnu --emit-obj
+```
+
+- `x86_64`, `arm64`, `riscv64` 같은 짧은 이름도 받으며 정식 트리플로 바꿉니다.
+- 링크에는 그 타깃의 교차 링커(예: `x86_64-linux-gnu-gcc`)가 `PATH`에 있어야 합니다. 없으면 기계어 생성 후 실패하며, `--emit-obj`로 오브젝트만 만들어 다른 환경에서 링크할 수 있습니다.
+- 명시한 네이티브 타깃은 Cranelift로 컴파일합니다.
+
+### WASM 컴포넌트
+
+```sh
+avocet build app.avo --target wasm32-wasip2
+avocet build app.avo --target wasm32-wasip2 --emit-wit app.wit
+```
+
+```text
+Built [wasm32-wasip2] app.wasm (1971 bytes core .wasm, 18758 bytes component, wit=app.wit, exports=1, nonatomic_rc=0, elided_atomics=0)
+```
+
+- 코어 모듈 `app.wasm`과 WASI 0.2 컴포넌트 `app.component.wasm`을 만듭니다. `--emit-wit`을 주면 컴포넌트 인터페이스의 WIT도 저장합니다.
+- `wasm32-wasi`, `wasm32`, `wasm`도 같은 타깃으로 받습니다.
+- WASM에서 쓸 수 없는 기능(`use c` 등)은 소스 위치와 함께 타깃 진단으로 보고합니다. 매니페스트의 `[native]`는 적용하지 않습니다.
+- `--fat`, `--strict-gpu`와 함께 쓸 수 없고, 작업 공간 빌드 캐시를 쓰지 않습니다.
+
+## C 라이브러리 링크
+
+`use c`로 C 라이브러리를 호출하는 프로그램은 링크할 라이브러리를 알아야 합니다.
+
+- 패키지는 매니페스트의 [`[native]`](../spec/package-manifest.ko.md#5-native)에 선언합니다. 빌드는 의존 그래프 전체의 설정을 모으고, **빌드 대상 플랫폼**의 표(`[native.windows]` 등)를 적용합니다.
+- 단일 파일이나 일시적인 변경은 명령행으로 지정합니다. 명령행 값은 매니페스트 값 뒤에 붙고, `-l`은 헤더에서 추정한 라이브러리를 대체합니다.
+
+```sh
+avocet build db.avo -I vendor/sqlite/include -L vendor/sqlite/lib -l sqlite3
+```
+
+- `runtime-files`에 적은 파일(DLL 등)은 실행 파일 옆에 복사합니다. Linux와 macOS 실행 파일은 자신의 디렉터리에서도 공유 라이브러리를 찾습니다.
+- 링크에 실패하면 `note: native libraries: ...; library directories: ...`로 사용한 라이브러리와 출처를 알려 줍니다.
+
+## GPU 커널 포함
+
+```sh
+avocet build sim.avo --fat
+avocet build sim.avo --strict-gpu
+```
+
+- `--fat`은 `std.par` 커널의 GPU 코드를 실행 파일에 넣고, 실행 시 쓸 수 있는 장치가 없으면 CPU로 실행합니다.
+- `--strict-gpu`는 GPU 디스패치에 실패하면 CPU로 대체하지 않고 오류로 알립니다.
+- 두 옵션 모두 CLI의 `mlir` 기능이 필요하고, 호스트 코드는 Cranelift로 컴파일합니다.
+
+실행 장치 선택과 추적은 `AVOCET_BACKEND`, `AVOCET_HAL_TRACE`로 조정합니다. [환경 변수](../reference/environment-variables.md)
+
+## 작업 공간 빌드 캐시
+
+작업 공간을 같은 조건으로 다시 빌드하면 컴파일을 건너뜁니다.
+
+```text
+$ avocet build
+Reused cached [debug] build ...\target\debug\checkout.exe
+```
+
+- 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
+- 단일 파일 빌드, WASM, `--emit-llvm-ir`, `[native]`를 선언하거나 `use c`·`use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
+- 강제로 다시 빌드하려면 출력 파일이나 `<출력>.avocet-cache`를 지웁니다.
+
+## 진단 형식
+
+컴파일 오류는 [`avocet check`](avocet_check.md)와 같은 형식으로 보고합니다. `--error-format ai-json`이면 성공해도 결과 줄 대신 `"status": "ok"`인 AI-JSON 보고서를 출력합니다.
+
+## 종료 코드
+
+| 코드 | 뜻 |
+| --- | --- |
+| 0 | 빌드 성공(캐시 재사용 포함) |
+| 1 | 소스나 타깃 진단에 오류가 있음 |
+| 2 | 파일·매니페스트 오류, 진입 패키지를 정할 수 없음, 지원하지 않는 타깃, 코드 생성·링크 실패, 런타임 파일 복사 실패 |
+
+## 문제 해결
+
+| 증상 | 확인할 것 |
+| --- | --- |
+| `multiple executable workspace members found` | `-p`로 진입 패키지를 고르거나 `default-member`를 설정한다. |
+| `no executable workspace member with fn main()` | 진입 패키지에 `pub fn main()`이 있는지 확인한다. |
+| `unsupported target '...'` | 오류에 나온 지원 타깃 목록에서 고른다. |
+| `cross-linker '...' is not installed on PATH` | 교차 링커를 설치하거나 `--emit-obj`를 쓴다. |
+| `LLVM Release unavailable` 경고 | `clang`이나 `llc`를 설치하거나 `AVOCET_LLVM_CLANG`을 설정한다. |
+| `GPU fat builds require a native target` | WASM 타깃에서는 `--fat`, `--strict-gpu`를 뺀다. |
+| 링크 실패와 `note: native libraries: ...` | `[native]`나 `-l`, `-L` 값을 확인한다. |
+
+## 함께 보기
+
+- [튜토리얼 10장: 진단과 네이티브 빌드](tutorials/10-diagnostics-and-builds.md)
+- [`avocet check`](avocet_check.md) · [`avocet test`](avocet_test.md) · [`avocet pkg`](avocet_pkg.md)
