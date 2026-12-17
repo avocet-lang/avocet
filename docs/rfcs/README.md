@@ -11,6 +11,7 @@
 | [RFC-0005](0005-avocet-hal-runtime.md) | 이기종 런타임과 Fat Binary | Accepted | [이기종 실행 구조](../architecture/heterogeneous-computing.md) |
 | [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | 없음 |
 | [RFC-0007](0007-checked-integer-arithmetic.md) | 모든 정수 타입의 산술 오버플로 검사 | Draft | 없음 |
+| [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Draft | 승인 후 반영 |
 
 ## 작성
 
