@@ -34,7 +34,7 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ### 0.1.2-w4 — 모든 정수 타입의 오버플로 일치
 
-실행 경계값 12/12 및 LLVM·WASM 회귀 통과. 상수 진단 전달과 동일 CPU 성능 검증이 남아 완료 판정은 보류한다. 진행 및 검증 근거: [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md) · [전체 정수 폭 경계값 e2e](../../crates/avocet-cli/tests/cor6_integer_e2e.rs).
+실행 경계값 12/12 및 LLVM·WASM 회귀 통과. 상수 진단 전달과 동일 CPU 성능 검증이 남아 완료 판정은 보류한다. 진행 및 검증 근거: [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md) · [남은 작업](0.1.2-w4-cor6-remaining-tasks.md) · [전체 정수 폭 경계값 e2e](../../crates/avocet-cli/tests/cor6_integer_e2e.rs).
 
 - [ ] **COR-6.** 기본 산술에서 오버플로가 발생하면 모든 정수 타입에서 `E3021`로 중단하도록 구현한다. 타입별 최솟값·최댓값과 범위를 벗어나는 결과를 JIT·Debug·LLVM Release·WASM에서 비교한다. Release 검증에서는 LLVM이 실제로 테스트 함수를 컴파일했는지 확인한다. [정수 경계값 e2e](../../crates/avocet-cli/tests/remediation_r3_e2e.rs) · [LLVM 런타임 진단 e2e](../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
 - [ ] `0.1.2-w1`과 같은 조건으로 성능을 다시 측정하고 차이와 원인을 기록한다. 진단 코드 표와 백엔드 일치 기준을 새 규칙에 맞추고, COR-1의 WASM 회귀 테스트를 다시 실행한다.
