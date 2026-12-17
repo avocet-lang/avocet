@@ -1,0 +1,138 @@
+// Case 7: Additional Option<Struct> / Option<str> + fn(...) edge cases.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+struct StrBox {
+    status: Option<str>
+}
+
+enum ItemMsg {
+    SetItem(Option<Item>)
+}
+
+enum StrMsg {
+    SetStatus(Option<str>)
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+// 7a: Initializing Option<str> struct field with `none`
+fn struct_str_field_init_none() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let b = StrBox { status: none }
+    let s = b.status ?? "empty"
+    return f(s.len())
+}
+
+// 7b: Mutating Option<str> struct field to `none`
+fn struct_str_field_assign_none() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut b = StrBox { status: Some("ok") }
+    b.status = none
+    let s = b.status ?? "empty"
+    return f(s.len())
+}
+
+// 7c: Mutating Option<str> struct field to `Some(...)`
+fn struct_str_field_assign_some() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut b = StrBox { status: Some("ok") }
+    b.status = Some("updated")
+    let s = b.status ?? "empty"
+    return f(s.len())
+}
+
+// 7d: Reassigning local `mut opt: Option<str>` to `none` and `Some(...)`
+fn local_str_reassign() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut opt: Option<str> = Some("abc")
+    opt = none
+    opt = Some("defg")
+    let s = opt ?? ""
+    return f(s.len())
+}
+
+// 7e: Reassigning local `mut opt: Option<Item>` to `none` and `Some(...)`
+fn local_struct_reassign() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut opt: Option<Item> = Some(Item { id: 1, name: "a" })
+    opt = none
+    opt = Some(Item { id: 2, name: "b" })
+    return match opt {
+        Some(it) => f(it.id),
+        none => f(0),
+    }
+}
+
+// 7f-1: Enum with Option<Item> payload
+fn enum_option_struct_payload(m: ItemMsg) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    return match m {
+        ItemMsg.SetItem(opt) => match opt {
+            Some(it) => f(it.id),
+            none => f(0),
+        },
+    }
+}
+
+// 7f-2: Enum with Option<str> payload
+fn enum_option_str_payload(m: StrMsg) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    return match m {
+        StrMsg.SetStatus(opt) => match opt {
+            Some(s) => f(s.len()),
+            none => f(0),
+        },
+    }
+}
+
+// 7g: Try operator `?` on Option<Item> and Option<str>
+fn try_option_struct(opt: Option<Item>) -> Option<i64> {
+    let f: fn(i64) -> i64 = inc
+    let it = opt?
+    return Some(f(it.id))
+}
+
+fn try_option_str(opt: Option<str>) -> Option<i64> {
+    let f: fn(i64) -> i64 = inc
+    let s = opt?
+    return Some(f(s.len()))
+}
+
+// 7h: Equality comparison on Option<Item> / Option<str>
+fn eq_option_str(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let a: Option<str> = if flag { Some("hi") } else { none }
+    if a == none {
+        return f(0)
+    }
+    return f(1)
+}
+
+fn eq_option_struct(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let a: Option<Item> = if flag { Some(Item { id: 3, name: "c" }) } else { none }
+    if a == none {
+        return f(0)
+    }
+    return f(1)
+}
+
+pub fn main() {
+    println(struct_str_field_init_none())
+    println(struct_str_field_assign_none())
+    println(struct_str_field_assign_some())
+    println(local_str_reassign())
+    println(local_struct_reassign())
+    println(enum_option_struct_payload(ItemMsg.SetItem(none)))
+    println(enum_option_str_payload(StrMsg.SetStatus(Some("hi"))))
+    println(try_option_struct(Some(Item { id: 5, name: "e" })) ?? -1)
+    println(try_option_str(Some("hello")) ?? -1)
+    println(eq_option_str(true))
+    println(eq_option_struct(true))
+}

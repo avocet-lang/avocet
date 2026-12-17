@@ -199,3 +199,17 @@ pub fn unknown_constant() -> i32 {
         "{msgs:?}"
     );
 }
+
+#[test]
+fn ffi_fixtures_pass_strict_allocation_audit_on_cfg_path() {
+    let include = workspace_root().join("tests/ui/include");
+    for rel in [
+        "tests/ui/pass/jit_ffi_libc.avo",
+        "tests/ui/pass/ffi_sqlite_pinning.avo",
+    ] {
+        let (source, mir) = lower(rel, &include);
+        let diagnostics =
+            avocet_codegen_cranelift::native_codegen_diagnostics(&[("", &source, &mir)], true);
+        assert!(diagnostics.is_empty(), "{rel}: {diagnostics:#?}");
+    }
+}

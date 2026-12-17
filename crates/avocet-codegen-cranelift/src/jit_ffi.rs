@@ -303,7 +303,12 @@ pub(super) fn native_ffi_call(
             });
         }
         "ffi.poll_callbacks" => return Some(args.is_empty()),
-        "ffi.c_str_view" | "ffi.is_null" => return Some(args.len() == 1),
+        "ffi.c_str_view" | "ffi.is_null" | "ffi.pin" | "ffi.addr_of" => {
+            return Some(args.len() == 1);
+        }
+        c if c == "ffi.read_field" || c.starts_with("ffi.read_field$") => {
+            return Some(args.len() == 2);
+        }
         ".to_owned" | ".len"
             if args
                 .first()
@@ -315,7 +320,7 @@ pub(super) fn native_ffi_call(
             return args
                 .first()
                 .and_then(|ty| ty.as_ref())
-                .filter(|ty| named_is(ty, FFI_CALLBACK))
+                .filter(|ty| named_is(ty, FFI_CALLBACK) || named_is(ty, FFI_PIN_GUARD))
                 .map(|_| args.len() == 1);
         }
         _ => {}
@@ -357,6 +362,35 @@ pub(super) fn native_ffi_call(
             Some(ty) => (ty.is_int() || *ty == Ty::Bool) && target.is_int(),
         }
     }))
+}
+
+/// Loads a `c_layout` struct field of Avocet type `ty` at `base + offset`.
+pub(super) fn load_c_field(
+    builder: &mut FunctionBuilder<'_>,
+    ptr_ty: Type,
+    base: Value,
+    offset: i32,
+    ty: &Ty,
+) -> Value {
+    let flags = MemFlags::trusted();
+    match ty {
+        Ty::I8 => builder.ins().sload8(types::I64, flags, base, offset),
+        Ty::U8 | Ty::Bool => builder.ins().uload8(types::I64, flags, base, offset),
+        Ty::I16 => builder.ins().sload16(types::I64, flags, base, offset),
+        Ty::U16 => builder.ins().uload16(types::I64, flags, base, offset),
+        Ty::I32 => builder.ins().sload32(flags, base, offset),
+        Ty::U32 => builder.ins().uload32(flags, base, offset),
+        Ty::F32 => builder.ins().load(types::F32, flags, base, offset),
+        Ty::F64 => builder.ins().load(types::F64, flags, base, offset),
+        _ => {
+            let v = builder.ins().load(ptr_ty, flags, base, offset);
+            if ptr_ty == types::I64 {
+                v
+            } else {
+                builder.ins().uextend(types::I64, v)
+            }
+        }
+    }
 }
 
 /// A stack buffer for the C copy of `record`, 16-byte aligned.
@@ -1112,22 +1146,7 @@ impl FnTranslator<'_, '_, '_> {
 
     /// Loads a `c_layout` struct field of Avocet type `ty` at `base + offset`.
     fn load_c_field(&mut self, base: Value, offset: i32, ty: &Ty) -> Value {
-        let flags = MemFlags::trusted();
-        match ty {
-            Ty::I8 => self.builder.ins().sload8(types::I64, flags, base, offset),
-            Ty::U8 | Ty::Bool => self.builder.ins().uload8(types::I64, flags, base, offset),
-            Ty::I16 => self.builder.ins().sload16(types::I64, flags, base, offset),
-            Ty::U16 => self.builder.ins().uload16(types::I64, flags, base, offset),
-            Ty::I32 => self.builder.ins().sload32(flags, base, offset),
-            Ty::U32 => self.builder.ins().uload32(flags, base, offset),
-            Ty::F32 => self.builder.ins().load(types::F32, flags, base, offset),
-            Ty::F64 => self.builder.ins().load(types::F64, flags, base, offset),
-            _ => {
-                let ptr_ty = self.ptr_ty;
-                let v = self.builder.ins().load(ptr_ty, flags, base, offset);
-                self.fit_int(v, types::I64, false)
-            }
-        }
+        load_c_field(&mut self.builder, self.ptr_ty, base, offset, ty)
     }
 
     /// The element buffer C receives for `list`. An empty list may have no buffer; C then gets

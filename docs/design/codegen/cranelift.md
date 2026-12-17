@@ -39,7 +39,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Known Limitations
 
-- HIR 계약 래퍼, `std.par`의 SIMD·GPU 경로, CFG가 아직 다루지 못하는 C FFI 본문은 트리 방출기를 사용한다. 엄격 감사에서 힙 값을 다루는 트리 본문을 `W4019`로 보고한다. [기술 부채](../../roadmap/technical-debt.md)
+- HIR 계약 래퍼와 `std.par`의 SIMD·GPU 경로는 트리 방출기를 사용한다. 엄격 감사에서 힙 값을 다루는 트리 본문을 `W4019`로 보고한다. [기술 부채](../../roadmap/technical-debt.md)
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - `[native]` 설정이 있는 작업 공간은 빌드 캐시를 쓰지 않는다.
 

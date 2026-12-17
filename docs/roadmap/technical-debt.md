@@ -7,7 +7,7 @@
 | 항목 | 영향 | 해결 방향 |
 | --- | --- | --- |
 | WASM이 `requires` 위반과 좁은 정수의 오버플로를 검사하지 않고, 트랩에 진단 코드가 없다([`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs)). | 네이티브에서 중단되는 프로그램이 WASM에서는 잘못된 값으로 계속 실행된다. | 계약과 산술 검사를 하강하고, 백엔드 일치 테스트에 트랩 사례를 추가한다. |
-| HIR 계약 래퍼, `std.par` SIMD·GPU 하강과 일부 C FFI 본문이 트리 방출기를 사용한다. | 트리 방출기가 생성한 힙 본문은 Perceus의 해제 명령을 실행하지 않는다. 엄격 검사에서 `ffi_sqlite_pinning.avo`와 `jit_ffi_libc.avo`가 `W4019`로 남아 있다. | 계약의 `requires`·`ensures`와 `old(...)`, 병렬 커널, C 문자열의 소유자 수명과 핀 범위를 CFG 경로로 옮긴 뒤 방출기를 제거한다. [Cranelift 설계](../design/codegen/cranelift.md#known-limitations) |
+| HIR 계약 래퍼와 `std.par` SIMD·GPU 하강이 트리 방출기를 사용한다. | 트리 방출기가 생성한 힙 본문은 Perceus의 해제 명령을 실행하지 않는다. (`ffi_sqlite_pinning.avo`와 `jit_ffi_libc.avo`의 `W4019`는 C FFI CFG 하강으로 해소했다.) | 계약의 `requires`·`ensures`와 `old(...)`, 병렬 커널을 CFG 경로로 옮긴 뒤 방출기를 제거한다. [Cranelift 설계](../design/codegen/cranelift.md#known-limitations) |
 | 일부 네이티브 `u64` 연산은 상위 비트를 부호 비트로 해석한다. | `u64` 최댓값과 `2`의 `<`, `/`, `%` 결과가 부호 없는 정수의 결과와 다르다. 0.1.1과 0.1.2-w2의 Debug·Release에서 같은 동작을 재현했다. | 정수 연산의 부호와 경계값을 [COR-6 RFC](../rfcs/0007-checked-integer-arithmetic.md)에서 명세와 백엔드별로 검토한다. |
 | 보관 콜백의 트랩 정보가 해제 후에도 남는다([`callback.rs`](../../runtime/avocet-rt/src/callback.rs)의 `traps`). | 콜백을 계속 만들고 해제하면 100만 개에 약 58 MB가 쌓인다. | 해제된 세대의 위치 정보를 한정된 크기로 유지한다. |
 | 0.1.1 Cranelift의 `sort_bench`가 0.1.0보다 약 11% 느리다. `cow_loop`와 `parser_scan`도 약 5% 느리다. | Debug와 LLVM이 없는 Release | 원인을 측정하고 회귀 기준을 둔다. |

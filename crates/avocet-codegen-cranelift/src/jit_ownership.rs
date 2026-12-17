@@ -210,6 +210,32 @@ pub(super) fn user_method_key(
 /// and as `()` wherever they hold an empty tuple (see `prepare_program`).
 pub(super) fn widen_int_types(cfg: &mut avocet_mir::MirCfgBody) {
     check_narrow_results(cfg);
+    // Preserve narrow C field widths on `ffi.read_field` before widening bindings to `i64`.
+    let mut read_field_widths: Vec<(usize, usize, String)> = Vec::new();
+    for (b, bb) in cfg.blocks.iter().enumerate() {
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let MirInst::Assign {
+                place,
+                rvalue: MirRvalue::Call { callee, .. },
+                ..
+            } = inst
+                && callee == "ffi.read_field"
+                && let Some(ty) = cfg_binding_ty(cfg, place)
+                && (narrow_int(&ty) || ty == Ty::Bool)
+            {
+                read_field_widths.push((b, i, format!("ffi.read_field${ty}")));
+            }
+        }
+    }
+    for (b, i, tagged) in read_field_widths {
+        if let MirInst::Assign {
+            rvalue: MirRvalue::Call { callee, .. },
+            ..
+        } = &mut cfg.blocks[b].insts[i]
+        {
+            *callee = tagged;
+        }
+    }
     fn widen(ty: &mut Ty) {
         match ty {
             // `u64` keeps its own formatting and ordering (`__fmt`, `__sorted_u64`).
@@ -864,6 +890,7 @@ fn cfg_body_supported(
             || matches!(ty, Ty::Optional(_) | Ty::Result { .. })
                 && !super::jit_ffi::is_niche_optional(ty)
                 && tagged_variants(meta, ty).is_some()
+            || optional_record(meta, ty).is_some()
             || matches!(ty, Ty::Named { args, .. } if args.is_empty())
                 && meta
                     .struct_def(ty)
@@ -940,18 +967,9 @@ fn cfg_body_supported(
     // the record is reused. A stack record has a static header, for which
     // `avocet_drop_reuse` returns no token, so its fields are never released.
     let reusable = |type_name: &str| {
-        meta.struct_by_name.get(type_name).is_some_and(|&id| {
-            let def = &meta.structs[id];
-            def.generic_params.is_empty()
-                && def.fields.iter().all(|f| {
-                    value(&f.ty)
-                        || f.ty.is_int()
-                        || f.ty == Ty::Str
-                        || list_field(&f.ty).is_some()
-                        || managed_field(&f.ty)
-                        || is_recursive_field(&f.ty, &def.name)
-                })
-        })
+        meta.struct_by_name
+            .get(type_name)
+            .is_some_and(|&id| native_record(meta, &meta.structs[id], 0))
     };
     let token = |op: &MirOperand| matches!(op, MirOperand::Place(MirPlace::Temp(id)) if reuse_tokens.contains(&id.0));
     // Heap parameters are borrowed, or `owned` when Perceus promoted an FBIP update: the body
@@ -1079,6 +1097,19 @@ fn cfg_body_supported(
             })
             .collect();
         if let Some(ok) = super::jit_ffi::native_ffi_call(&meta.foreign_fns, callee, &ffi_args) {
+            if callee == "ffi.addr_of" {
+                return ok
+                    && matches!(args, [arg]
+                        if matches!(arg.operand, MirOperand::Place(MirPlace::Local { .. }))
+                            && operand_ty(&arg.operand).is_some_and(|ty| value(&ty)));
+            }
+            if callee == "ffi.read_field" || callee.starts_with("ffi.read_field$") {
+                return ok
+                    && matches!(args, [base, offset]
+                        if !base.pass_by_mut
+                            && op_supported(&base.operand)
+                            && matches!(offset.operand, MirOperand::ConstInt(_)));
+            }
             // A `mut` argument is a list local that C writes in place (D4).
             return ok
                 && args.iter().all(|a| {
@@ -1201,12 +1232,16 @@ fn cfg_body_supported(
                     !arg.pass_by_mut
                         && op_supported(&arg.operand)
                         && match (operand_ty(&arg.operand), ty) {
-                                (Some(actual), Some(ty)) => actual == *ty || actual == Ty::I64 && narrow_int(ty),
+                            (Some(actual), Some(ty)) => actual == *ty || actual == Ty::I64 && narrow_int(ty),
                             (Some(actual), None) => {
                                 boxed_payload(meta, &actual)
                                     || matches!(&actual, Ty::List(elem) if tagged_variants(meta, elem).is_some())
                             }
-                            (None, _) => false,
+                            (None, Some(ty)) => {
+                                matches!(arg.operand, MirOperand::ConstNone)
+                                    && matches!(ty, Ty::Optional(_))
+                            }
+                            (None, None) => false,
                         }
                 });
         }
@@ -1338,7 +1373,10 @@ fn cfg_body_supported(
                                     leaf_payload(&actual)
                                 }
                                 Some(actual) => actual == slot.ty,
-                                None => false,
+                                None => {
+                                    matches!(op, MirOperand::ConstNone)
+                                        && matches!(slot.ty, Ty::Optional(_))
+                                }
                             }
                         })
                 });
@@ -1451,6 +1489,8 @@ fn cfg_body_supported(
                 let nested = !matches!(**base, MirPlace::Local { .. });
                 let heap_root = !stack_records.contains(&format!("{root:?}"))
                     && !stack_lists.contains(&format!("{root:?}"));
+                let is_none_opt = matches!(op, MirOperand::ConstNone)
+                    && matches!(field_ty, Some(Ty::Optional(_)));
                 matches!(root, MirPlace::Local { .. })
                     && (!nested || place_supported(place) && heap_root)
                     && operand_ty(&MirOperand::Place((**base).clone()))
@@ -1458,12 +1498,14 @@ fn cfg_body_supported(
                     && field_ty.as_ref().is_some_and(|ty| {
                         value(ty)
                             || supported_ty(ty)
-                                // String literals are immortal constants (`StaticConst`).
+                                // String literals are immortal constants (`StaticConst`); `none`
+                                // is the null optional.
                                 && (matches!(op, MirOperand::Place(_))
-                                    || matches!(op, MirOperand::ConstStr(_)) && *ty == Ty::Str)
+                                    || matches!(op, MirOperand::ConstStr(_)) && *ty == Ty::Str
+                                    || is_none_opt)
                                 && heap_root
                     })
-                    && operand_ty(op) == field_ty
+                    && (operand_ty(op) == field_ty || is_none_opt)
                     && op_supported(op)
             }
             // Elements of a list change in place; out-of-range writes do nothing on both
@@ -1476,6 +1518,9 @@ fn cfg_body_supported(
                 ..
             } => {
                 let root = cow_root(base);
+                let elem_ty = operand_ty(&MirOperand::Place(place.clone()));
+                let is_none_opt = matches!(op, MirOperand::ConstNone)
+                    && matches!(elem_ty, Some(Ty::Optional(_)));
                 place_supported(place)
                     && matches!(root, MirPlace::Local { .. })
                     // A list field (`r.items[0]`) lives in a heap record made unique first.
@@ -1486,15 +1531,17 @@ fn cfg_body_supported(
                         Some(ty @ Ty::Map { .. }) =>
                             matches!(**base, MirPlace::Local { .. }) && supported_ty(&ty),
                         Some(Ty::List(elem)) if value(&elem) => true,
-                        // String literals are immortal constants (`StaticConst`).
+                        // String literals are immortal constants (`StaticConst`); `none` is the
+                        // null optional element.
                         Some(Ty::List(elem)) => {
                             supported_ty(&Ty::List(elem.clone()))
                                 && (matches!(op, MirOperand::Place(_))
-                                    || matches!(op, MirOperand::ConstStr(_)) && *elem == Ty::Str)
+                                    || matches!(op, MirOperand::ConstStr(_)) && *elem == Ty::Str
+                                    || is_none_opt)
                         }
                         _ => false,
                     }
-                    && operand_ty(op) == operand_ty(&MirOperand::Place(place.clone()))
+                    && (operand_ty(op) == elem_ty || is_none_opt)
                     && op_supported(op)
             }
             MirInst::CompoundAssign {
@@ -1569,6 +1616,7 @@ fn cfg_body_supported(
                                         MirOperand::Place(
                                             MirPlace::Temp(_) | MirPlace::Local { .. }
                                         ) | MirOperand::ConstNone
+                                            | MirOperand::ConstStr(_)
                                     )
                                 )
                             || duped_field_moves.contains(&(inst as *const MirInst))
@@ -2344,7 +2392,12 @@ pub(super) fn plain_word(ty: &Ty) -> bool {
         // C pointers (`none` is null) and `ffi.Callback` handles (FFI-8) are raw words.
         || matches!(
             ty.named_type_name(),
-            Some(avocet_ffi::FFI_PTR | avocet_ffi::FFI_CALLBACK | avocet_ffi::FFI_VIEW)
+            Some(
+                avocet_ffi::FFI_PTR
+                    | avocet_ffi::FFI_CALLBACK
+                    | avocet_ffi::FFI_VIEW
+                    | avocet_ffi::FFI_PIN_GUARD
+            )
         )
         || matches!(ty, Ty::Optional(inner) if inner.named_type_name() == Some(avocet_ffi::FFI_PTR))
         || matches!(ty, Ty::Optional(inner) if arena_id(inner))
@@ -2882,7 +2935,7 @@ type EnumRelease = (Option<FuncId>, Vec<(i64, Vec<Payload>)>);
 pub(super) fn native_tuple(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     matches!(ty, Ty::Tuple(elems) if !elems.is_empty()
     && elems.iter().all(|e| {
-        matches!(e, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || boxed_scalar_optional(e) || enum_field(meta, e) || tuple_record(meta, e).is_some() || native_tuple(meta, e)
+        matches!(e, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || boxed_scalar_optional(e) || enum_field(meta, e) || tuple_record(meta, e).is_some() || optional_record(meta, e).is_some() || native_tuple(meta, e)
     }))
 }
 
@@ -2892,6 +2945,15 @@ fn tuple_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty) -> Option<&'a HirStruct> {
         Ty::Named { args, .. } if args.is_empty() => {
             meta.struct_def(ty).filter(|s| native_record(meta, s, 0))
         }
+        _ => None,
+    }
+}
+
+/// An optional native record (`Item?`), held as null (`none`) or a 16-byte `Some` box released
+/// through the second scanner of [`compile_record_scanners`].
+pub(super) fn optional_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty) -> Option<&'a HirStruct> {
+    match ty {
+        Ty::Optional(inner) => tuple_record(meta, inner),
         _ => None,
     }
 }
@@ -2969,6 +3031,9 @@ pub(super) fn compile_tuple_scanner<M: Module>(
                 None
             };
             boxed_elems.insert(index, (meta.struct_payload_size(&def.name) as i64, scanner));
+        } else if let Some(def) = optional_record(meta, elem) {
+            let scanner = Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.1);
+            boxed_elems.insert(index, (16, scanner));
         }
     }
     let elem_tys: Vec<&Ty> = elems.iter().collect();
@@ -3072,6 +3137,18 @@ fn nested_record<'a>(meta: &ProgramMeta<'a>, ty: &Ty, owner: &str) -> Option<&'a
     }
 }
 
+/// A record field that holds an optional reference to another record (`selected: Item?`).
+fn optional_nested_record<'a>(
+    meta: &ProgramMeta<'a>,
+    ty: &Ty,
+    owner: &str,
+) -> Option<&'a HirStruct> {
+    match ty {
+        Ty::Optional(inner) => nested_record(meta, inner, owner),
+        _ => None,
+    }
+}
+
 /// A record the native path builds, reads and releases: no type parameters, and every field a
 /// value, a `str`, an optional reference to the record itself, or another such record.
 /// `depth` bounds the nesting so mutually nested records are rejected.
@@ -3087,9 +3164,13 @@ pub(super) fn native_record(meta: &ProgramMeta<'_>, def: &HirStruct, depth: usiz
             || is_recursive_field(&f.ty, &def.name)
             || nested_record(meta, &f.ty, &def.name)
                 .is_some_and(|child| native_record(meta, child, depth + 1))
+            || optional_nested_record(meta, &f.ty, &def.name)
+                .is_some_and(|child| native_record(meta, child, depth + 1))
             || enum_field(meta, &f.ty)
             || matches!(&f.ty, Ty::List(elem) if enum_field(meta, elem)
                 || nested_record(meta, elem, &def.name)
+                    .is_some_and(|child| native_record(meta, child, depth + 1))
+                || optional_nested_record(meta, elem, &def.name)
                     .is_some_and(|child| native_record(meta, child, depth + 1)))
     })
 }
@@ -3150,6 +3231,7 @@ pub(super) fn compile_record_scanners<M: Module>(
 ) -> Result<(FuncId, FuncId), String> {
     // Nested records release their own children: their scanners are compiled first.
     let mut nested: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
+    let mut optional_nested: HashMap<String, FuncId> = HashMap::new();
     for field in &def.fields {
         if let Some(child) = nested_record(meta, &field.ty, &def.name)
             && !nested.contains_key(&child.name)
@@ -3168,6 +3250,11 @@ pub(super) fn compile_record_scanners<M: Module>(
                 .map_or(child.fields.len().max(1) * 8, |layout| layout.size)
                 as i64;
             nested.insert(child.name.clone(), (size, scan));
+        } else if let Some(child) = optional_nested_record(meta, &field.ty, &def.name)
+            && !optional_nested.contains_key(&child.name)
+        {
+            let opt_scan = compile_record_scanners(module, rt, meta, child, ptr_ty)?.1;
+            optional_nested.insert(child.name.clone(), opt_scan);
         }
     }
     let mut sig = module.make_signature();
@@ -3232,6 +3319,11 @@ pub(super) fn compile_record_scanners<M: Module>(
                 .map_or(child.fields.len().max(1) * 8, |layout| layout.size)
                 as i64;
             record_lists.insert(key, (size, scan));
+        } else if let Some(child) = optional_nested_record(meta, elem, &def.name)
+            && !record_lists.contains_key(&key)
+        {
+            let scan = Some(compile_record_scanners(module, rt, meta, child, ptr_ty)?.1);
+            record_lists.insert(key, (16, scan));
         }
     }
     for (id, is_optional) in [(record, false), (optional, true)] {
@@ -3305,6 +3397,10 @@ pub(super) fn compile_record_scanners<M: Module>(
                 let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
                 (name.clone(), (size, scan))
             })
+            .collect();
+        let optional_nested_refs: HashMap<String, cranelift_codegen::ir::FuncRef> = optional_nested
+            .iter()
+            .map(|(name, &scan)| (name.clone(), module.declare_func_in_func(scan, &mut ctx.func)))
             .collect();
         let mut builder_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
@@ -3391,6 +3487,13 @@ pub(super) fn compile_record_scanners<M: Module>(
                         None => builder.ins().iconst(ptr_ty, 0),
                     };
                     builder.ins().call(enqueue, &[child, size, align, scan]);
+                } else if let Some(child_def) = optional_nested_record(meta, &field.ty, &def.name) {
+                    let scan = optional_nested_refs[&child_def.name];
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let size = builder.ins().iconst(types::I64, 16);
+                    let align = builder.ins().iconst(types::I64, 8);
+                    let scan = builder.ins().func_addr(ptr_ty, scan);
+                    builder.ins().call(enqueue, &[child, size, align, scan]);
                 }
             }
         }
@@ -3412,6 +3515,8 @@ pub(super) enum Payload {
     Str,
     /// A native record (see [`native_record`]), by struct name.
     Record(String),
+    /// An optional native record (`Item?`), released through its optional scanner.
+    OptionalRecord(String),
     /// A leaf enum (see [`leaf_enum`]), by its type (`Msg`, `Node<Msg>`).
     Enum(Ty),
     /// A list of values (`false`) or of strings (`true`).
@@ -3430,6 +3535,7 @@ pub(super) fn boxed_payload(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
         || list_field(ty).is_some()
         || managed_field(ty)
         || native_tuple(meta, ty)
+        || optional_record(meta, ty).is_some()
         || matches!(ty, Ty::Named { args, .. } if args.is_empty())
             && meta
                 .struct_def(ty)
@@ -3587,6 +3693,9 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
         Ty::Optional(inner) if **inner == Ty::Str => {
             Some(Payload::Managed("avocet_optional_str_drop"))
         }
+        Ty::Optional(inner) if tuple_record(meta, inner).is_some() => {
+            Some(Payload::OptionalRecord(target_type_name(inner)))
+        }
         Ty::Tuple(elems) if native_tuple(meta, ty) => Some(Payload::Tuple(elems.clone())),
         Ty::List(elem) => match elem.as_ref() {
             Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
@@ -3677,6 +3786,7 @@ pub(super) fn released_capture(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     let boxed = |ty: &Ty| {
         native_tuple(meta, ty)
             || !super::jit_ffi::is_niche_optional(ty) && tagged_variants(meta, ty).is_some()
+            || optional_record(meta, ty).is_some()
             || matches!(ty, Ty::Named { args, .. } if args.is_empty())
                 && meta
                     .struct_def(ty)
@@ -3714,6 +3824,10 @@ pub(super) fn compile_value_release<M: Module>(
             let scan = compile_tagged_scanner(module, rt, meta, ty, ptr_ty)?;
             let size = matches!(ty, Ty::Optional(_) | Ty::Result { .. }).then_some(16);
             return Ok((size, scan));
+        }
+        if let Some(def) = optional_record(meta, ty) {
+            let scan = compile_record_scanners(module, rt, meta, def, ptr_ty)?.1;
+            return Ok((Some(16), Some(scan)));
         }
         let def = meta
             .struct_def(ty)
@@ -3867,6 +3981,14 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     None
                 };
                 child_scanners.insert(name.clone(), scanner);
+            }
+            Payload::OptionalRecord(name) => {
+                let key = format!("{name}?");
+                if !child_scanners.contains_key(&key) {
+                    let def = &meta.structs[meta.struct_by_name[name]];
+                    let scanner = Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.1);
+                    child_scanners.insert(key, scanner);
+                }
             }
             Payload::Enum(enum_ty) if !child_scanners.contains_key(&enum_ty.to_string()) => {
                 let scanner = compile_tagged_scanner(module, rt, meta, enum_ty, ptr_ty)?;
@@ -4030,6 +4152,16 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     continue;
                 }
                 Payload::Record(name) => (name.clone(), None),
+                Payload::OptionalRecord(name) => {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let size = builder.ins().iconst(types::I64, 16);
+                    let align = builder.ins().iconst(types::I64, 8);
+                    let scan = builder
+                        .ins()
+                        .func_addr(ptr_ty, scanner_refs[&format!("{name}?")].unwrap());
+                    builder.ins().call(enqueue, &[child, size, align, scan]);
+                    continue;
+                }
                 Payload::Enum(enum_ty) => {
                     let child_variants = tagged_variants(meta, enum_ty)
                         .ok_or_else(|| format!("unsupported enum payload {enum_ty}"))?;

@@ -1,0 +1,61 @@
+// Case 5: Closure captures and containers with Option<Struct> / Option<str> + fn(...).
+
+struct Item {
+    id: i64
+    name: str
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn capture_option_struct(flag: bool) -> i64 {
+    let opt: Option<Item> = if flag { Some(Item { id: 7, name: "seven" }) } else { none }
+    let f: fn(i64) -> i64 = |x: i64| match opt {
+        Some(it) => it.id + x,
+        none => x,
+    }
+    return f(3)
+}
+
+fn capture_option_str(flag: bool) -> i64 {
+    let opt: Option<str> = if flag { Some("abc") } else { none }
+    let f: fn(i64) -> i64 = |x: i64| match opt {
+        Some(s) => s.len() + x,
+        none => x,
+    }
+    return f(3)
+}
+
+fn list_option_struct() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let xs: [Option<Item>] = [Some(Item { id: 1, name: "a" }), none]
+    return f(xs.len())
+}
+
+fn list_option_str() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let xs: [Option<str>] = [Some("a"), none]
+    return f(xs.len())
+}
+
+fn tuple_option_struct() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let pair: (Option<Item>, i64) = (Some(Item { id: 2, name: "b" }), 5)
+    return f(pair.1)
+}
+
+fn tuple_option_str() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let pair: (Option<str>, i64) = (Some("b"), 5)
+    return f(pair.1)
+}
+
+pub fn main() {
+    println(capture_option_struct(true))
+    println(capture_option_str(true))
+    println(list_option_struct())
+    println(list_option_str())
+    println(tuple_option_struct())
+    println(tuple_option_str())
+}

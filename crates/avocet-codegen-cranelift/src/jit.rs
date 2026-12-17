@@ -3372,10 +3372,45 @@ fn compile_native_cfg_body<M: Module>(
     let mut list_elems: HashMap<String, (i64, Option<FuncRef>)> = HashMap::new();
     // Lists of leaf enums: the boxes differ in size by variant, so each element is measured.
     let mut list_enum_elems: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
-    for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
-        let MirInst::Drop { ty, .. } = inst else {
-            continue;
-        };
+    // Heap fields and list elements overwritten in place, plus heap fields released when
+    // `DropReuse` reuses a record, are dropped through `emit_value_drop` even when no local
+    // or temp of their type appears in the body (e.g. `b.status = none`).
+    let displaced_drop_types: Vec<Ty> = cfg
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .flat_map(|inst| match inst {
+            MirInst::Assign {
+                place: place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
+                ..
+            } => jit_ownership::cfg_place_ty(cfg, meta, place)
+                .filter(avocet_mir::needs_rc)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            MirInst::Assign {
+                rvalue: MirRvalue::DropReuse { type_name, .. },
+                ..
+            } => meta
+                .struct_by_name
+                .get(type_name.as_str())
+                .into_iter()
+                .flat_map(|&id| &meta.structs[id].fields)
+                .filter(|f| avocet_mir::needs_rc(&f.ty))
+                .map(|f| f.ty.clone())
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for ty in cfg
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter_map(|inst| match inst {
+            MirInst::Drop { ty, .. } => Some(ty),
+            _ => None,
+        })
+        .chain(displaced_drop_types.iter())
+    {
         match ty {
             Ty::Tuple(elems)
                 if jit_ownership::tuple_needs_scanner(elems)
@@ -3427,6 +3462,11 @@ fn compile_native_cfg_body<M: Module>(
                             module, rt_funcs, meta, tagged, ptr_ty,
                         )?;
                         Some((16, scan))
+                    }
+                    Ty::Optional(inner) if meta.struct_def(inner).is_some() => {
+                        let def = meta.struct_def(inner).unwrap();
+                        let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
+                        Some((16, Some(scan)))
                     }
                     other => match meta.struct_def(other) {
                         Some(def) => {
@@ -3484,6 +3524,7 @@ fn compile_native_cfg_body<M: Module>(
                 .map(|f| &f.ty)
                 .filter(|ty| matches!(ty, Ty::Optional(_))),
         )
+        .chain(displaced_drop_types.iter())
         .collect();
     for ty in drop_types {
         let Some(s) = meta.struct_def(optional_inner(ty)) else {
@@ -3515,6 +3556,7 @@ fn compile_native_cfg_body<M: Module>(
         .map(|l| &l.ty)
         .chain(cfg.temps.iter().map(|t| &t.ty))
         .chain(std::iter::once(&cfg.return_type))
+        .chain(displaced_drop_types.iter())
     {
         let key = ty.to_string();
         if tagged_layouts.contains_key(&key) {
@@ -3704,6 +3746,11 @@ fn compile_native_cfg_body<M: Module>(
             let scan =
                 jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
             (2, 16, scan)
+        } else if let Ty::Optional(inner) = &elem
+            && let Some(def) = meta.struct_def(inner)
+        {
+            let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
+            (2, 16, Some(scan))
         } else if let Some(def) = meta.struct_def(&elem) {
             let scan = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
                 Some(compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.0)
@@ -3770,6 +3817,53 @@ fn compile_native_cfg_body<M: Module>(
         let ret_var = Variable::from_u32(next_var);
         builder.declare_var(ret_var, ret_clif_ty);
 
+        // Locals whose address C takes via `ffi.addr_of(mut x)` live in stack slots so foreign
+        // writes through the pointer are observed by every subsequent read.
+        let mut addr_of_slots: HashMap<usize, StackSlot> = HashMap::new();
+        for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+            if let MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } = inst
+                && callee == "ffi.addr_of"
+                && let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
+                    args.first().map(|a| &a.operand)
+                && !addr_of_slots.contains_key(&id.0)
+            {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                addr_of_slots.insert(id.0, slot);
+            }
+        }
+        let read_local = |builder: &mut FunctionBuilder<'_>,
+                          id: usize,
+                          local_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Value {
+            let (v, ct, _) = local_vars[&id];
+            if let Some(&slot) = addr_of_slots.get(&id) {
+                builder.ins().stack_load(ct, slot, 0)
+            } else {
+                builder.use_var(v)
+            }
+        };
+        let write_local = |builder: &mut FunctionBuilder<'_>,
+                           id: usize,
+                           val: Value,
+                           local_vars: &HashMap<usize, (Variable, Type, Ty)>| {
+            if let Some(&slot) = addr_of_slots.get(&id) {
+                builder.ins().stack_store(val, slot, 0);
+            } else {
+                builder.def_var(local_vars[&id].0, val);
+            }
+        };
+
         // Bind incoming parameters in bb0. A `mut` parameter arrives as the address of the
         // caller's slot: the body works on a copy that every `return` writes back.
         builder.switch_to_block(entry);
@@ -3785,7 +3879,7 @@ fn compile_native_cfg_body<M: Module>(
                 builder.def_var(Variable::from_u32(index), value);
             }
         };
-        let mut mut_params: Vec<(Variable, Value)> = Vec::new();
+        let mut mut_params: Vec<(usize, Value)> = Vec::new();
         if let Some(frame) = frame {
             let state = builder.ins().load(types::I64, MemFlags::new(), frame, 8);
             let mut dispatch = Switch::new();
@@ -3811,21 +3905,21 @@ fn compile_native_cfg_body<M: Module>(
             builder.def_var(ret_var, zero);
         }
         for (idx, p) in cfg.params.iter().enumerate().filter(|_| !polling) {
-            if let Some(&(v, ct, _)) = local_vars.get(&p.local.0) {
+            if let Some(&(_, ct, _)) = local_vars.get(&p.local.0) {
                 if p.is_mut {
                     let value = builder
                         .ins()
                         .load(ct, MemFlags::new(), entry_params[idx], 0);
-                    builder.def_var(v, value);
-                    mut_params.push((v, entry_params[idx]));
+                    write_local(&mut builder, p.local.0, value, &local_vars);
+                    mut_params.push((p.local.0, entry_params[idx]));
                 } else {
-                    builder.def_var(v, entry_params[idx]);
+                    write_local(&mut builder, p.local.0, entry_params[idx], &local_vars);
                 }
             }
         }
         let write_back = |builder: &mut FunctionBuilder<'_>| {
-            for &(v, ptr) in &mut_params {
-                let value = builder.use_var(v);
+            for &(id, ptr) in &mut_params {
+                let value = read_local(builder, id, &local_vars);
                 builder.ins().store(MemFlags::new(), value, ptr, 0);
             }
         };
@@ -3846,7 +3940,7 @@ fn compile_native_cfg_body<M: Module>(
                     builder.ins().iconst(types::I64, parse_int_literal(raw)?)
                 }
                 MirOperand::Place(MirPlace::Local { id, .. }) => {
-                    builder.use_var(local_vars[&id.0].0)
+                    read_local(builder, id.0, local_vars)
                 }
                 MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                 other => return Err(format!("unsupported CFG list index {other}")),
@@ -3886,13 +3980,17 @@ fn compile_native_cfg_body<M: Module>(
                 path.push(field.as_str());
                 root = base.as_ref();
             }
-            let (var, _, ty) = match root {
-                MirPlace::Local { id, .. } => &local_vars[&id.0],
-                MirPlace::Temp(id) => &temp_vars[&id.0],
+            let (mut list, mut list_ty) = match root {
+                MirPlace::Local { id, .. } => (
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                ),
+                MirPlace::Temp(id) => (
+                    builder.use_var(temp_vars[&id.0].0),
+                    temp_vars[&id.0].2.clone(),
+                ),
                 _ => return Err("unsupported CFG list base".to_string()),
             };
-            let mut list = builder.use_var(*var);
-            let mut list_ty = ty.clone();
             for step in path.into_iter().rev() {
                 let (offset, fty) = meta
                     .record_slot(&list_ty, step)
@@ -3918,10 +4016,10 @@ fn compile_native_cfg_body<M: Module>(
                 root = base.as_ref();
             }
             let (mut base_ptr, mut base_ty) = match root {
-                MirPlace::Local { id, .. } => {
-                    let (v, _, ref ty) = local_vars[&id.0];
-                    (builder.use_var(v), ty.clone())
-                }
+                MirPlace::Local { id, .. } => (
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                ),
                 MirPlace::Temp(tid) => {
                     let (v, _, ref ty) = temp_vars[&tid.0];
                     (builder.use_var(v), ty.clone())
@@ -4001,10 +4099,10 @@ fn compile_native_cfg_body<M: Module>(
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
             match place {
-                MirPlace::Local { id, .. } => {
-                    let (v, _, ref ty) = local_vars[&id.0];
-                    Ok((builder.use_var(v), ty.clone()))
-                }
+                MirPlace::Local { id, .. } => Ok((
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                )),
                 MirPlace::Temp(tid) => {
                     let (v, _, ref ty) = temp_vars[&tid.0];
                     Ok((builder.use_var(v), ty.clone()))
@@ -4241,7 +4339,7 @@ fn compile_native_cfg_body<M: Module>(
             let copy = jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty)?;
             emit_value_drop(builder, old, &ty);
             match place {
-                MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, copy),
+                MirPlace::Local { id, .. } => write_local(builder, id.0, copy, local_vars),
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
                 MirPlace::Field { base, field } => {
                     let (record, record_ty) = eval_place(builder, base, local_vars, temp_vars)?;
@@ -4334,6 +4432,12 @@ fn compile_native_cfg_body<M: Module>(
                         let null = builder.ins().icmp_imm(IntCC::Equal, args[0].0, 0);
                         Some((builder.ins().uextend(types::I64, null), false))
                     }
+                    "ffi.pin" => {
+                        if avocet_mir::needs_rc(&args[0].1) {
+                            builder.ins().call(rt.pin_enter, &[args[0].0]);
+                        }
+                        Some((args[0].0, false))
+                    }
                     ".to_owned" | ".len"
                         if args.first().is_some_and(|(_, ty)| {
                             ty.named_type_name() == Some(avocet_ffi::FFI_VIEW)
@@ -4360,6 +4464,18 @@ fn compile_native_cfg_body<M: Module>(
                             .ins()
                             .call(core_refs["avocet_callback_release"], &[args[0].0]);
                         Some((builder.ins().iconst(types::I64, 0), true))
+                    }
+                    ".release"
+                        if args.first().is_some_and(|(_, ty)| {
+                            ty.named_type_name() == Some(avocet_ffi::FFI_PIN_GUARD)
+                        }) =>
+                    {
+                        if let Ty::Named { args: type_args, .. } = &args[0].1
+                            && type_args.first().is_some_and(avocet_mir::needs_rc)
+                        {
+                            builder.ins().call(rt.pin_exit, &[args[0].0]);
+                        }
+                        Some((builder.ins().iconst(types::I64, 0), false))
                     }
                     _ => None,
                 }
@@ -5350,9 +5466,9 @@ fn compile_native_cfg_body<M: Module>(
                         let MirPlace::Local { id, .. } = place else {
                             return Err("unsupported CFG compound assignment target".to_string());
                         };
-                        let (dst, _, ref dst_ty) = local_vars[&id.0];
+                        let (_, _, ref dst_ty) = local_vars[&id.0];
                         let is_float = dst_ty.is_float();
-                        let lhs = builder.use_var(dst);
+                        let lhs = read_local(&mut builder, id.0, &local_vars);
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -5370,7 +5486,7 @@ fn compile_native_cfg_body<M: Module>(
                                 check,
                             );
                         }
-                        builder.def_var(dst, result);
+                        write_local(&mut builder, id.0, result, &local_vars);
                     }
                     // RFC-0004 rule 1: the native C call pins its list arguments itself, after
                     // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.
@@ -5447,7 +5563,14 @@ fn compile_native_cfg_body<M: Module>(
                         let spills = if c_refs.contains_key(callee.as_str()) {
                             Vec::new()
                         } else {
-                            spill_mut_args(&mut builder, &args, &mut values, &local_vars, ptr_ty)?
+                            spill_mut_args(
+                                &mut builder,
+                                &args,
+                                &mut values,
+                                &local_vars,
+                                &addr_of_slots,
+                                ptr_ty,
+                            )?
                         };
                         emit_call(
                             &mut builder,
@@ -5801,6 +5924,48 @@ fn compile_native_cfg_body<M: Module>(
                                 }
                                 converted
                             }
+                            MirRvalue::Call { callee, args } if callee == "ffi.addr_of" => {
+                                let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
+                                    args.first().map(|a| &a.operand)
+                                else {
+                                    return Err("'ffi.addr_of' requires a local variable".into());
+                                };
+                                builder.ins().stack_addr(ptr_ty, addr_of_slots[&id.0], 0)
+                            }
+                            MirRvalue::Call { callee, args }
+                                if callee == "ffi.read_field"
+                                    || callee.starts_with("ffi.read_field$") =>
+                            {
+                                let (base, _) = eval_op(
+                                    &mut builder,
+                                    &args[0].operand,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let offset = match args.get(1).map(|a| &a.operand) {
+                                    Some(MirOperand::ConstInt(raw)) => raw
+                                        .parse::<i32>()
+                                        .map_err(|e| format!("invalid C field offset '{raw}': {e}"))?,
+                                    _ => {
+                                        return Err(
+                                            "'ffi.read_field' requires a constant offset".into()
+                                        );
+                                    }
+                                };
+                                let field_ty = match callee.strip_prefix("ffi.read_field$") {
+                                    Some("i8") => Ty::I8,
+                                    Some("u8") => Ty::U8,
+                                    Some("i16") => Ty::I16,
+                                    Some("u16") => Ty::U16,
+                                    Some("i32") => Ty::I32,
+                                    Some("u32") => Ty::U32,
+                                    Some("bool") => Ty::Bool,
+                                    _ => jit_ownership::cfg_place_ty(cfg, meta, place)
+                                        .unwrap_or(Ty::I64),
+                                };
+                                jit_ffi::load_c_field(&mut builder, ptr_ty, base, offset, &field_ty)
+                            }
                             MirRvalue::Call { callee, args } => {
                                 let (callee, args) =
                                     jit_ownership::native_call_parts(cfg, meta, callee, args);
@@ -5837,6 +6002,7 @@ fn compile_native_cfg_body<M: Module>(
                                         &args,
                                         &mut values,
                                         &local_vars,
+                                        &addr_of_slots,
                                         ptr_ty,
                                     )?
                                 };
@@ -6312,15 +6478,28 @@ fn compile_native_cfg_body<M: Module>(
                                 // fields stay untouched in-place!). In `fbip.cow`, `fields` has all fields.
                                 // Every operand is read before any store: on `fbip.fast` an operand
                                 // may read a field of the record being overwritten.
+                                let record_ty = Ty::Named {
+                                    name: type_name.clone(),
+                                    args: Vec::new(),
+                                };
                                 let mut values = Vec::with_capacity(fields.len());
                                 for (fname, fop) in fields {
-                                    let (fval, _) = eval_op(
-                                        &mut builder,
-                                        fop,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let fval = if matches!(fop, MirOperand::ConstNone) {
+                                        let (_, field_ty) =
+                                            meta.record_slot(&record_ty, fname).ok_or_else(
+                                                || format!("unknown field '{type_name}.{fname}'"),
+                                            )?;
+                                        zero_value(&mut builder, clif_val_ty(&field_ty))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            fop,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     values.push((fname, fval));
                                 }
                                 let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
@@ -6348,7 +6527,7 @@ fn compile_native_cfg_body<M: Module>(
 
                         match place {
                             MirPlace::Local { id, .. } => {
-                                builder.def_var(local_vars[&id.0].0, val);
+                                write_local(&mut builder, id.0, val, &local_vars);
                             }
                             MirPlace::Temp(tid) => {
                                 builder.def_var(temp_vars[&tid.0].0, val);
@@ -6470,7 +6649,9 @@ fn compile_native_cfg_body<M: Module>(
 
                 builder.switch_to_block(fast_tramp);
                 match tok_place {
-                    MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, old_ptr),
+                    MirPlace::Local { id, .. } => {
+                        write_local(&mut builder, id.0, old_ptr, &local_vars);
+                    }
                     MirPlace::Temp(tid) => builder.def_var(temp_vars[&tid.0].0, old_ptr),
                     MirPlace::ReturnSlot => builder.def_var(ret_var, old_ptr),
                     other => {
@@ -6483,7 +6664,9 @@ fn compile_native_cfg_body<M: Module>(
                 let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
                 let slow_tok = builder.inst_results(call)[0];
                 match tok_place {
-                    MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, slow_tok),
+                    MirPlace::Local { id, .. } => {
+                        write_local(&mut builder, id.0, slow_tok, &local_vars);
+                    }
                     MirPlace::Temp(tid) => builder.def_var(temp_vars[&tid.0].0, slow_tok),
                     MirPlace::ReturnSlot => builder.def_var(ret_var, slow_tok),
                     other => {
@@ -6676,6 +6859,7 @@ fn spill_mut_args(
     args: &[avocet_mir::MirCfgArg],
     values: &mut [(Value, Ty)],
     local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+    addr_of_slots: &HashMap<usize, StackSlot>,
     ptr_ty: Type,
 ) -> Result<Vec<(Variable, StackSlot, Type)>, String> {
     let mut spills = Vec::new();
@@ -6686,6 +6870,10 @@ fn spill_mut_args(
         let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {
             return Err(format!("unsupported native 'mut' argument {}", arg.operand));
         };
+        if let Some(&slot) = addr_of_slots.get(&id.0) {
+            value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+            continue;
+        }
         let (var, ct, _) = local_vars[&id.0];
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));

@@ -1,0 +1,30 @@
+// Contrast: Same Option<Struct> field and Option<str> field assignment WITHOUT fn(...) in the same body.
+// Because requires_native(cfg) is false, Cranelift falls back to the tree emitter instead of E4017.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+struct State {
+    selected: Option<Item>
+    status: Option<str>
+    count: i64
+}
+
+fn update_without_fn() -> i64 {
+    let mut s = State {
+        selected: Some(Item { id: 10, name: "apple" }),
+        status: Some("ready"),
+        count: 1,
+    }
+    s.status = none
+    return match s.selected {
+        Some(it) => it.id + s.count,
+        none => s.count,
+    }
+}
+
+pub fn main() {
+    println(update_without_fn())
+}
