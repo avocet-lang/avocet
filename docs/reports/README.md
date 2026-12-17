@@ -6,6 +6,8 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.2-w3-wasmtime-verification.md](release-validation/0.1.2-w3-wasmtime-verification.md) | Wasmtime 필수 실행 COR-1 재검증 및 COR-6 산술 규칙 승인 |
+| [0.1.2-w3-wasm-contract-checks.md](release-validation/0.1.2-w3-wasm-contract-checks.md) | WASM 계약·좁은 정수 경계 및 필수 검증의 부분 판정 |
 | [v0.1.1-release-gate.md](release-validation/v0.1.1-release-gate.md) | 0.1.1 게이트와 0.1.0 대비 성능 |
 | [v0.1.0-week84-rc-release-readiness.md](release-validation/v0.1.0-week84-rc-release-readiness.md) | 0.1.0 배포 준비 |
 | [v0.1.0-week83-rc-gate.md](release-validation/v0.1.0-week83-rc-gate.md) | 0.1.0 RC 조건별 판정 |

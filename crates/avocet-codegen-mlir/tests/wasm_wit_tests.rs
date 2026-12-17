@@ -31,6 +31,101 @@ fn compile_mir(name: &str, code: &str) -> avocet_mir::MirProgram {
 }
 
 #[test]
+fn wasm_core_checks_requires_and_narrow_integer_results() {
+    let src = r#"
+pub fn require_positive(x: i64) -> i64
+    requires x > 0
+{
+    return x
+}
+pub fn add_i8(a: i8, b: i8) -> i8 { return a + b }
+pub fn sub_u8(a: u8, b: u8) -> u8 { return a - b }
+pub fn neg_i16(a: i16) -> i16 { return -a }
+pub fn add_u16(a: u16, b: u16) -> u16 { return a + b }
+pub fn div_i32(a: i32, b: i32) -> i32 { return a / b }
+pub fn mul_u32(a: u32, b: u32) -> u32 { return a * b }
+pub fn cast_i8(a: i64) -> i8 { return i8(a) }
+pub fn cast_unsigned(a: u64) -> i8 { return i8(a) }
+pub fn cast_float(a: f64) -> i8 { return i8(a) }
+pub fn compound_u16(a: u16, b: u16) -> u16 {
+    let mut value = a
+    value += b
+    return value
+}
+struct NarrowBox { value: u16 }
+pub fn field_u16(a: u16, b: u16) -> u16 {
+    let mut row = NarrowBox { value: a }
+    row.value += b
+    return row.value
+}
+pub fn list_i8(a: i8, b: i8) -> i8 {
+    let mut values: [i8] = [a]
+    values[0] += b
+    return values[0]
+}
+"#;
+    let mir = compile_mir("checked_narrow.avo", src);
+    let report = emit_wasm_component(
+        &mir,
+        &MlirLowerOptions {
+            module_name: "checked_narrow".into(),
+            include_tests: false,
+        },
+    )
+    .expect("WASM checks lower and validate");
+    let path =
+        std::env::temp_dir().join(format!("avocet_checked_narrow_{}.wasm", std::process::id()));
+    fs::write(&path, &report.binary.core_wasm).unwrap();
+    let run = Command::new("node")
+        .args([
+            "-e",
+            r#"
+const assert = require('node:assert/strict');
+const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
+assert.deepEqual(WebAssembly.Module.imports(mod), []);
+const f = new WebAssembly.Instance(mod).exports;
+assert.equal(f.require_positive(1n), 1n);
+const traps = (call, code) => assert.throws(call, e => e instanceof WebAssembly.RuntimeError && e.stack.includes(code));
+traps(() => f.require_positive(0n), 'E3012');
+traps(() => f.div_i32(1, 0), 'E3020');
+for (const [name, valid, expected, invalid] of [
+  ['add_i8', [126, 1], 127, [127, 1]],
+  ['sub_u8', [1, 1], 0, [0, 1]],
+  ['neg_i16', [-32767], 32767, [-32768]],
+  ['add_u16', [65534, 1], 65535, [65535, 1]],
+  ['div_i32', [-2147483648, 1], -2147483648, [-2147483648, -1]],
+  ['mul_u32', [-1, 1], -1, [-1, -1]],
+  ['cast_i8', [-128n], -128, [128n]],
+  ['cast_unsigned', [127n], 127, [-1n]],
+  ['cast_float', [127.9], 127, [128.0]],
+  ['compound_u16', [65000, 535], 65535, [65000, 536]],
+  ['field_u16', [65000, 535], 65535, [65000, 536]],
+  ['list_i8', [-127, -1], -128, [-128, -1]],
+]) {
+  assert.equal(f[name](...valid), expected, name);
+  traps(() => f[name](...invalid), 'E3021');
+}
+"#,
+        ])
+        .arg(&path)
+        .output();
+    fs::remove_file(path).unwrap();
+    match run {
+        Ok(output) => assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
+        {
+            ()
+        }
+        Err(error) => panic!("Node.js is required: {error}"),
+    }
+}
+
+#[test]
 fn wit_generator_projects_pub_structs_enums_variants_and_functions_losslessly() {
     let src = r#"
 pub struct BankAccount {

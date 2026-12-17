@@ -35,7 +35,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | Immutable / Mutable | `let x = 10` / `let mut y = 0` | Immutable by default |
 | Destructuring | `let (a, b) = pair` / `let (x, (y, _)) = f()` | Tuple, name and `_` patterns, nested freely. A pattern that may not match (`Some(v)`, a variant, a literal) is `E4012`: use `match` |
 | Constant | `const MAX: u32 = 100` | Explicit type required |
-| Primitives | `i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `str` | UTF-8 strings. An integer literal must fit its type (`E4001`); `-` directly before a literal is part of it, so `-9223372036854775808` is `i64`'s minimum. `+ - * /`, negation and compound assignment on `i8`–`i32`/`u8`–`u32`, and conversions to them (`u8(n)`), trap with `E3021` when the result does not fit the type |
+| Primitives | `i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `str` | UTF-8 strings. An integer literal must fit its type (`E4001`); `-` directly before a literal is part of it, so `-9223372036854775808` is `i64`'s minimum. Integer arithmetic and conversions to narrower integers are range checked as specified below; the approved 64-bit extension is pending implementation |
 | Collections | `[T]` (list), `{K: V}` (map), `(A, B)` (tuple) | `[1, 2]`, `{"a": 1}`, empty map `{:}`. A one-element tuple is `(T,)`; `(T)` is `T` in parentheses, as `(x)` is `x` |
 | Interpolation | `"val={x}, fmt={y:.2}"` | Native in string literals (`{{`/`}}` escapes); `{...}` may hold string literals (`"{xs.join(",")}"`) |
 | String escapes | `\n` `\r` `\t` `\0` `\"` `\'` `\\` `\{` `\}`, `\x41`, `\u{AC00}` | `\xHH` is ASCII only (`00`–`7F`); `\u{...}` takes 1–6 hex digits of a Unicode scalar value. Any other escape is `E1005`. `\0` is an ordinary character, but C sees a string end there (`as_c_str`) |
@@ -264,8 +264,8 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 - `requires <expr>`: Precondition proven by caller (also used by MLIR to eliminate bounds checks).
 - `ensures <expr>`: Postcondition. Reference entry values with `old(expr)` and return value with `result`.
 - `invariant <expr>`: Checked when a native program constructs the struct or assigns directly to one of its fields, including assignments inside methods. A violation raises `E3014`.
-- Integer `/`, `%` and `/=` raise `E3020` for a zero divisor in native code.
-- Arithmetic on a sized integer narrower than 64 bits (`i8`–`i32`, `u8`–`u32`) and a conversion to one raise `E3021` (`integer_overflow`) when the result is outside the type's range.
+- Integer `+`, `-`, `*`, `/`, negation and corresponding compound assignments raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for all signed and unsigned widths. Conversions to narrower integers retain their existing range checks. Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`.
+  The all-width arithmetic contract is approved in [ADR-0007](../adr/0007-checked-integer-arithmetic.md). The 64-bit extension is pending COR-6 implementation and cross-backend validation; current executable behavior is not yet conformant in that respect.
 - C calling a retained callback after its `release()` raises `E3022` (`callback_released`) (§7.1).
 - `test "<name>" { ... }`: Co-located unit tests using `assert <expr>`. A test that does not compile (an error inside its block, or a construct code generation does not support) fails alone with its diagnostic; the other tests still run. An error outside every test stops the run.
 

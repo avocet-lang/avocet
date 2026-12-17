@@ -6,7 +6,8 @@
 
 | 항목 | 영향 | 해결 방향 |
 | --- | --- | --- |
-| WASM이 `requires` 위반과 좁은 정수의 오버플로를 검사하지 않고, 트랩에 진단 코드가 없다([`wasm_emit.rs`](../../crates/avocet-codegen-mlir/src/wasm_emit.rs)). | 네이티브에서 중단되는 프로그램이 WASM에서는 잘못된 값으로 계속 실행된다. | 계약과 산술 검사를 하강하고, 백엔드 일치 테스트에 트랩 사례를 추가한다. |
+| WASM의 트랩 진단은 호스트 backtrace에 의존한다. | COR-1 필수 검증은 통과했으나 다른 트랩 및 소스 위치·AI-JSON 전달은 아직 통일되지 않았다. | [WASM 설계](../design/codegen/wasm.md)의 진단 전달 계약을 별도로 개선한다. |
+| 64비트 산술 오버플로 검사가 아직 모든 백엔드에 구현되지 않았다. | 승인된 [정수 산술 규칙](../adr/0007-checked-integer-arithmetic.md)과 실행 결과가 일치하지 않는 경우가 있다. | COR-6에서 범위 검사를 하강하고 모든 정수 폭과 백엔드의 경계값 및 성능을 검증한다. |
 | 일부 네이티브 `u64` 연산은 상위 비트를 부호 비트로 해석한다. | `u64` 최댓값과 `2`의 `<`, `/`, `%` 결과가 부호 없는 정수의 결과와 다르다. 0.1.1과 0.1.2-w2의 Debug·Release에서 같은 동작을 재현했다. | 정수 연산의 부호와 경계값을 [COR-6 RFC](../rfcs/0007-checked-integer-arithmetic.md)에서 명세와 백엔드별로 검토한다. |
 | 보관 콜백의 트랩 정보가 해제 후에도 남는다([`callback.rs`](../../runtime/avocet-rt/src/callback.rs)의 `traps`). | 콜백을 계속 만들고 해제하면 100만 개에 약 58 MB가 쌓인다. | 해제된 세대의 위치 정보를 한정된 크기로 유지한다. |
 | 0.1.1 Cranelift의 `sort_bench`가 0.1.0보다 약 11% 느리다. `cow_loop`와 `parser_scan`도 약 5% 느리다. | Debug와 LLVM이 없는 Release | 원인을 측정하고 회귀 기준을 둔다. |

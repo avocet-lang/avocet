@@ -27,9 +27,10 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ### 0.1.2-w3 — WASM 계약과 좁은 정수 검사
 
-- [ ] **COR-1.** 정상 입력, `requires` 위반, 좁은 정수의 오버플로를 재현한 뒤 WASM 실행 검사를 구현한다. `cargo test --locked -p avocet-cli --test wasm_cli_e2e`를 `AVOCET_REQUIRE_WASMTIME=1`로 실행해 정상 결과와 위반 시 중단·진단을 네이티브와 비교한다. [WASM e2e](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md)
-- [ ] **COR-6 준비 완료.** `0.1.2-w1`의 측정과 호환성 검토를 바탕으로 결정 근거를 ADR에 남기고, 확정한 산술 규칙을 영문·한국어 명세와 관련 설계에 반영한다. 변경 대상 연산과 타입의 정상 경계값 및 오버플로 사례를 테스트에 준비한다.
-- [ ] **LANG-7 사전 검토(후속 0.1.4 작업).** [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 Map 바인딩 오류를 재현하고, [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위·ABI 이관·메모리 및 성능 검증 기준을 검토한다. 기존 COR-5 완료 판정은 변경하지 않으며, 범용 Map 구현은 [0.1.4 주차별 일정](weekly-schedule-0.1.4.md)에서 진행한다. 이 사전 검토는 COR-1~COR-6 릴리스의 추가 필수 게이트가 아니다.
+- [x] **COR-1.** 정상 입력, `requires` 위반, 좁은 정수의 오버플로를 재현한 뒤 WASM 실행 검사를 구현한다. `cargo test --locked -p avocet-cli --test wasm_cli_e2e`를 `AVOCET_REQUIRE_WASMTIME=1`로 실행해 정상 결과와 위반 시 중단·진단을 네이티브와 비교한다. [WASM e2e](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md)
+  - 검증: Wasmtime CLI 51.0.1·Python Wasmtime 51.0.0 필수 실행 suite 13/13 통과. Core Node.js 회귀는 [초기 보고서](../reports/release-validation/0.1.2-w3-wasm-contract-checks.md)에, 재검증 및 남은 개발 의존성 제약은 [후속 보고서](../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록했다.
+- [x] **COR-6 준비 완료.** 2026-12-17 프로젝트 관리자가 [ADR-0007](../adr/0007-checked-integer-arithmetic.md)의 산술 규칙을 승인했다. 영문·한국어 명세와 관련 설계, 백엔드 일치 기준에 반영하고 [RFC-0007 경계값 행렬](../rfcs/0007-checked-integer-arithmetic.md#verification)을 준비했다. 64비트 실행 구현과 테스트 활성화는 0.1.2-w4의 작업이다.
+- [x] **LANG-7 사전 검토(후속 0.1.4 작업).** 최신 Windows 네이티브 CLI에서 [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 85·91행 Map 바인딩 `E4017` 두 건을 재현했다. [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위·ABI 이관·메모리 및 성능 검증 기준에 따라 별도 구현한다. 기존 COR-5 완료 판정은 변경하지 않으며, 범용 Map 구현은 [0.1.4 주차별 일정](weekly-schedule-0.1.4.md)에서 진행한다. 이 사전 검토는 COR-1~COR-6 릴리스의 추가 필수 게이트가 아니다.
 
 ### 0.1.2-w4 — 모든 정수 타입의 오버플로 일치
 

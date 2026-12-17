@@ -47,7 +47,10 @@ pub(super) const FN_LIST_PUSH: u32 = 5;
 pub(super) const FN_LIST_UNIQUE: u32 = 6;
 const FN_FORMAT_INT: u32 = 7;
 const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
-const FN_WRITE_STDOUT: u32 = FN_STR_EQ + 1; // only present when the module imports fd_write
+const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
+const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
+const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
+const FN_WRITE_STDOUT: u32 = FN_DIV_ZERO_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 const DATA_START: i32 = 32;
@@ -251,6 +254,16 @@ pub(crate) fn emit_wasm_module(
         results: vec![I32],
     }));
     code_bodies.push(encode_string_eq_body());
+    // Named trap frames preserve the Avocet diagnostic in Wasmtime backtraces without
+    // introducing a host import into pure Core or component functions.
+    let trap_sig = intern_sig(WasmFuncSig {
+        params: vec![],
+        results: vec![],
+    });
+    for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
+        func_type_indices.push(trap_sig);
+        code_bodies.push(vec![0, 0x00, 0x0B]); // no locals; unreachable; end
+    }
     if has_stdout {
         func_type_indices.push(intern_sig(WasmFuncSig {
             params: vec![WasmValType::I32; 2],
@@ -436,6 +449,21 @@ pub(crate) fn emit_wasm_module(
     write_name(&mut wit_sec, "avocet.wit");
     wit_sec.extend_from_slice(wit.wit_text.as_bytes());
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
+
+    let mut names = Vec::new();
+    write_u32_leb(&mut names, 3);
+    for (index, name) in [
+        (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
+        (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
+        (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+    ] {
+        write_u32_leb(&mut names, imports + index);
+        write_name(&mut names, name);
+    }
+    let mut name_section = Vec::new();
+    write_name(&mut name_section, "name");
+    write_section(&mut name_section, 1, &names); // function names subsection
+    write_section(&mut wasm, SEC_CUSTOM, &name_section);
 
     wasmparser::Validator::new()
         .validate_all(&wasm)
@@ -1737,8 +1765,17 @@ impl<'a> WasmFnCompiler<'a> {
                             .push(format!("call to {callee} with incorrect arity"));
                         return;
                     }
+                    let mut param_index = 0;
                     for (v, ty) in args {
-                        self.emit_get_typed(v, ty);
+                        let parts = mlir_ty_to_wasm_parts(ty).len();
+                        if parts == 1 {
+                            // Integer literals can reach a narrow parameter as i64 SSA values.
+                            // The call must use the callee's actual WASM carrier (i32).
+                            self.emit_get(v, sig.params[param_index]);
+                        } else {
+                            self.emit_get_typed(v, ty);
+                        }
+                        param_index += parts;
                     }
                     self.code.push(0x10); // call
                     write_u32_leb(&mut self.code, *fn_idx);
@@ -1785,17 +1822,27 @@ impl<'a> WasmFnCompiler<'a> {
                     self.emit_store_typed(result, fv, fty, offset);
                 }
             }
-            MlirOp::AvocetAssert { cond, .. } => {
-                // Runtime contract enforcement in WASM: trap with `unreachable` on false!
+            MlirOp::AvocetAssert {
+                cond,
+                contract_kind,
+                ..
+            } => {
+                // An assumption is valid only after checking the precondition at runtime.
                 self.emit_get(cond, WasmValType::I32);
                 self.code.push(0x45); // i32.eqz
                 self.code.push(0x04); // if void
                 self.code.push(0x40);
+                match contract_kind.as_str() {
+                    "requires" => self.call_runtime(FN_CONTRACT_TRAP),
+                    "integer_overflow" => self.call_runtime(FN_OVERFLOW_TRAP),
+                    "division_by_zero" => self.call_runtime(FN_DIV_ZERO_TRAP),
+                    _ => {}
+                }
                 self.code.push(0x00); // unreachable
                 self.code.push(0x0B); // end
             }
             MlirOp::AvocetAssume { .. } => {
-                // Static optimization hint: 0 runtime cost.
+                // The WASM lowerer emits a checked assertion before the optimization fact.
             }
             MlirOp::AvocetGeneric {
                 op_name,
@@ -2140,7 +2187,39 @@ impl<'a> WasmFnCompiler<'a> {
                             return;
                         }
                         let wt = mlir_ty_to_wasm(rty);
-                        self.emit_get(src, wt);
+                        let source_ty = &operands[0].1;
+                        if wt == WasmValType::I64
+                            && matches!(source_ty, MlirType::F32 | MlirType::F64)
+                            && attrs.iter().any(|(key, value)| {
+                                key == "saturating" && matches!(value, MlirAttr::Bool(true))
+                            })
+                        {
+                            self.emit_get(src, mlir_ty_to_wasm(source_ty));
+                            self.code
+                                .extend([0xFC, if *source_ty == MlirType::F32 { 4 } else { 6 }]);
+                        } else if wt == WasmValType::I64
+                            && matches!(source_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                        {
+                            self.emit_get(src, WasmValType::I32);
+                            let signed = !attrs.iter().any(|(key, value)| {
+                                key == "signed" && matches!(value, MlirAttr::Bool(false))
+                            });
+                            // Narrow loads are unsigned; normalize the declared width before widening.
+                            let shift = match source_ty {
+                                MlirType::I8 => 24,
+                                MlirType::I16 => 16,
+                                _ => 0,
+                            };
+                            if shift != 0 {
+                                wasm_i32(&mut self.code, shift);
+                                self.code.push(0x74); // i32.shl
+                                wasm_i32(&mut self.code, shift);
+                                self.code.push(if signed { 0x75 } else { 0x76 });
+                            }
+                            self.code.push(if signed { 0xAC } else { 0xAD });
+                        } else {
+                            self.emit_get(src, wt);
+                        }
                         self.emit_set(res, wt);
                     }
                 }
