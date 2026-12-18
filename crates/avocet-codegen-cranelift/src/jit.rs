@@ -71,10 +71,12 @@ pub(crate) fn is_native_builtin_import(module: &str, name: &str) -> bool {
 fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperand> {
     match (val, ty) {
         (ConstVal::Int(n), Ty::Bool) => Some(avocet_mir::MirOperand::ConstBool(*n != 0)),
-        (ConstVal::Int(n), Ty::U64) => Some(avocet_mir::MirOperand::ConstU64(
-            (*n as u64).to_string(),
-        )),
-        (ConstVal::Int(n), ty) if ty.is_int() => Some(avocet_mir::MirOperand::ConstInt(n.to_string())),
+        (ConstVal::Int(n), Ty::U64) => {
+            Some(avocet_mir::MirOperand::ConstU64((*n as u64).to_string()))
+        }
+        (ConstVal::Int(n), ty) if ty.is_int() => {
+            Some(avocet_mir::MirOperand::ConstInt(n.to_string()))
+        }
         (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
             Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}")))
         }
@@ -2754,7 +2756,12 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
             .chain(fast_cfg_bb.insts.iter())
             .chain(merge_cfg_bb.insts.iter())
         {
-            if let MirInst::Assign { place, rvalue, span } = inst {
+            if let MirInst::Assign {
+                place,
+                rvalue,
+                span,
+            } = inst
+            {
                 let val = match rvalue {
                     MirRvalue::Use(op) => {
                         eval_op(
@@ -4021,16 +4028,17 @@ fn compile_native_cfg_body<M: Module>(
                 builder.use_var(v)
             }
         };
-        let write_local = |builder: &mut FunctionBuilder<'_>,
-                           id: usize,
-                           val: Value,
-                           local_vars: &HashMap<usize, (Variable, Type, Ty)>| {
-            if let Some(&slot) = addr_of_slots.get(&id) {
-                builder.ins().stack_store(val, slot, 0);
-            } else {
-                builder.def_var(local_vars[&id].0, val);
-            }
-        };
+        let write_local =
+            |builder: &mut FunctionBuilder<'_>,
+             id: usize,
+             val: Value,
+             local_vars: &HashMap<usize, (Variable, Type, Ty)>| {
+                if let Some(&slot) = addr_of_slots.get(&id) {
+                    builder.ins().stack_store(val, slot, 0);
+                } else {
+                    builder.def_var(local_vars[&id].0, val);
+                }
+            };
 
         // Bind incoming parameters in bb0. A `mut` parameter arrives as the address of the
         // caller's slot: the body works on a copy that every `return` writes back.
@@ -4641,7 +4649,9 @@ fn compile_native_cfg_body<M: Module>(
                             ty.named_type_name() == Some(avocet_ffi::FFI_PIN_GUARD)
                         }) =>
                     {
-                        if let Ty::Named { args: type_args, .. } = &args[0].1
+                        if let Ty::Named {
+                            args: type_args, ..
+                        } = &args[0].1
                             && type_args.first().is_some_and(avocet_mir::needs_rc)
                         {
                             builder.ins().call(rt.pin_exit, &[args[0].0]);
@@ -6185,7 +6195,8 @@ fn compile_native_cfg_body<M: Module>(
                                 let mut values = Vec::with_capacity(args.len());
                                 for (idx, arg) in args.iter().enumerate() {
                                     if idx == kernel_idx {
-                                        values.push((builder.ins().iconst(types::I64, 0), Ty::Unit));
+                                        values
+                                            .push((builder.ins().iconst(types::I64, 0), Ty::Unit));
                                     } else {
                                         values.push(eval_op(
                                             &mut builder,
@@ -6214,15 +6225,16 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                         .unwrap_or(Ty::Unit);
-                                    let mut read_outer = |b: &mut FunctionBuilder<'_>, id: usize| {
-                                        if local_vars.contains_key(&id) {
-                                            Ok(read_local(b, id, &local_vars))
-                                        } else {
-                                            Err(format!(
-                                                "unknown outer local #{id} in std.par kernel"
-                                            ))
-                                        }
-                                    };
+                                    let mut read_outer =
+                                        |b: &mut FunctionBuilder<'_>, id: usize| {
+                                            if local_vars.contains_key(&id) {
+                                                Ok(read_local(b, id, &local_vars))
+                                            } else {
+                                                Err(format!(
+                                                    "unknown outer local #{id} in std.par kernel"
+                                                ))
+                                            }
+                                        };
                                     jit_par::emit_std_par_call(
                                         &mut builder,
                                         meta,
@@ -6260,9 +6272,11 @@ fn compile_native_cfg_body<M: Module>(
                                     &temp_vars,
                                 )?;
                                 let offset = match args.get(1).map(|a| &a.operand) {
-                                    Some(MirOperand::ConstInt(raw)) => raw
-                                        .parse::<i32>()
-                                        .map_err(|e| format!("invalid C field offset '{raw}': {e}"))?,
+                                    Some(MirOperand::ConstInt(raw)) => {
+                                        raw.parse::<i32>().map_err(|e| {
+                                            format!("invalid C field offset '{raw}': {e}")
+                                        })?
+                                    }
                                     _ => {
                                         return Err(
                                             "'ffi.read_field' requires a constant offset".into()

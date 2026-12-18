@@ -71,7 +71,9 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         let abort_bb = self.builder.create_block();
         self.builder.set_cold_block(abort_bb);
         let cont_bb = self.builder.create_block();
-        self.builder.ins().brif(trapped, abort_bb, &[], cont_bb, &[]);
+        self.builder
+            .ins()
+            .brif(trapped, abort_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(abort_bb);
         let zero = zero_value(&mut self.builder, self.ret_clif_ty);
@@ -100,9 +102,15 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
             }
             HirExprKind::FloatLit(raw) => {
                 if expr.ty == Ty::F32 {
-                    Ok(self.builder.ins().f32const(parse_float_literal::<f32>(raw)?))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f32const(parse_float_literal::<f32>(raw)?))
                 } else {
-                    Ok(self.builder.ins().f64const(parse_float_literal::<f64>(raw)?))
+                    Ok(self
+                        .builder
+                        .ins()
+                        .f64const(parse_float_literal::<f64>(raw)?))
                 }
             }
             HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
@@ -135,7 +143,12 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 if field == "len" {
                     if matches!(base.ty, Ty::List(_)) {
                         let base_val = self.eval_expr(base)?;
-                        return Ok(self.builder.ins().load(types::I64, MemFlags::new(), base_val, 0));
+                        return Ok(self.builder.ins().load(
+                            types::I64,
+                            MemFlags::new(),
+                            base_val,
+                            0,
+                        ));
                     }
                     if base.ty == Ty::Str {
                         let base_val = self.eval_expr(base)?;
@@ -224,13 +237,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         }
     }
 
-    fn emit_numeric_cast(
-        &mut self,
-        val: Value,
-        from_ty: &Ty,
-        to_ty: &Ty,
-        span: ByteSpan,
-    ) -> Value {
+    fn emit_numeric_cast(&mut self, val: Value, from_ty: &Ty, to_ty: &Ty, span: ByteSpan) -> Value {
         let converted = match (from_ty.is_float(), to_ty) {
             (false, Ty::F64) => self.builder.ins().fcvt_from_sint(types::F64, val),
             (false, Ty::F32) => self.builder.ins().fcvt_from_sint(types::F32, val),
@@ -240,7 +247,9 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
             _ => val,
         };
         if let Some((min, max)) = to_ty.narrow_int_range() {
-            let id = self.traps.register_integer_overflow(span, to_ty.to_string());
+            let id = self
+                .traps
+                .register_integer_overflow(span, to_ty.to_string());
             let operand = self.trap_operand(id);
             emit_native_narrow_check(
                 &mut self.builder,
@@ -253,7 +262,12 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
         converted
     }
 
-    fn eval_binary(&mut self, op: BinaryOp, left: &HirExpr, right: &HirExpr) -> Result<Value, String> {
+    fn eval_binary(
+        &mut self,
+        op: BinaryOp,
+        left: &HirExpr,
+        right: &HirExpr,
+    ) -> Result<Value, String> {
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
             let lhs = self.eval_expr(left)?;
             let rhs_bb = self.builder.create_block();
@@ -303,7 +317,14 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
             };
         }
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && needs_structural_eq(left_ty) {
-            let eq = emit_boxed_eq(&mut self.builder, self.rt.str_eq, self.list_eq, lhs, rhs, left_ty);
+            let eq = emit_boxed_eq(
+                &mut self.builder,
+                self.rt.str_eq,
+                self.list_eq,
+                lhs,
+                rhs,
+                left_ty,
+            );
             if op == BinaryOp::Eq {
                 return Ok(eq);
             }
@@ -498,7 +519,10 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
 
         let mut params = HashMap::new();
         for (idx, p) in mir_fn.sig.params.iter().enumerate() {
-            params.insert(p.local_id.0, (entry_params[idx], p.is_mut, clif_val_ty(&p.ty)));
+            params.insert(
+                p.local_id.0,
+                (entry_params[idx], p.is_mut, clif_val_ty(&p.ty)),
+            );
         }
 
         let mut em = ContractEmitter {
@@ -580,7 +604,10 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
         em.builder.finalize();
     }
 
-    module
-        .define_function(func_id, ctx)
-        .map_err(|e| format!("failed to compile contract wrapper for '{}': {e}", mir_fn.sig.name))
+    module.define_function(func_id, ctx).map_err(|e| {
+        format!(
+            "failed to compile contract wrapper for '{}': {e}",
+            mir_fn.sig.name
+        )
+    })
 }

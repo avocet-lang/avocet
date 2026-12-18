@@ -946,4 +946,3 @@ pub(crate) fn is_niche_optional(ty: &Ty) -> bool {
 fn named_is(ty: &Ty, name: &str) -> bool {
     matches!(ty, Ty::Named { name: n, .. } if n == name)
 }
-

@@ -3,6 +3,18 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.2] - Unreleased
+
+Release 0.1.2 addresses COR-1 through COR-6. See the [release gate](docs/reports/release-validation/v0.1.2-release-gate.md).
+
+### Fixed
+
+- WASM stops on a failed `requires` contract or checked integer operation and reports the corresponding trap code.
+- Every signed and unsigned integer width checks arithmetic overflow (`E3021`). Integer division and remainder by zero report `E3020`. The signed minimum divided by `-1` overflows and its remainder is zero. Module and local `const` initializers report matching diagnostics in `check`, `run`, and `build`.
+- Missing standard-library modules report `E4002`. Unsupported native map values report the same `E4017` in `check`, `run`, and `build`. The compiler no longer proposes replacing the unknown list method `pop` with `map`.
+- Native code generation uses the ownership-aware control-flow graph for `u64` bodies and removes the legacy tree emitter.
+- The compact language specification is now `v0.4.16`.
+
 ## [0.1.1] - 2026-12-16
 
 Release 0.1.1 covers Weeks 85–98. The release gate results and a benchmark comparison with 0.1.0 are in [`docs/reports/release-validation/v0.1.1-release-gate.md`](docs/reports/release-validation/v0.1.1-release-gate.md).

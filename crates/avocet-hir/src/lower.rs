@@ -5,6 +5,7 @@ use avocet_parser as ast;
 
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
 
+use crate::const_eval::{ConstVal, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
@@ -12,7 +13,6 @@ use crate::hir::{
     HirStmt, HirStringPart, HirStruct, HirStructField, HirStructLitField, HirTest, HirTrait,
     HirUse, LocalId, LocalInfo, StructId, TraitId,
 };
-use crate::const_eval::{ConstVal, eval_const_expr};
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::ModuleRegistry;
 use crate::ty::Ty;

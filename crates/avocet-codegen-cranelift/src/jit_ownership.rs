@@ -4079,10 +4079,11 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             }
             Payload::OptionalRecord(name) => {
                 let key = format!("{name}?");
-                if !child_scanners.contains_key(&key) {
+                if let std::collections::hash_map::Entry::Vacant(entry) = child_scanners.entry(key)
+                {
                     let def = &meta.structs[meta.struct_by_name[name]];
                     let scanner = Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.1);
-                    child_scanners.insert(key, scanner);
+                    entry.insert(scanner);
                 }
             }
             Payload::Enum(enum_ty) | Payload::Tagged(enum_ty)

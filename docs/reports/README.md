@@ -6,6 +6,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
 | [0.1.2-w4-checked-integer-arithmetic.md](release-validation/0.1.2-w4-checked-integer-arithmetic.md) | COR-6 정수 산술 검사와 백엔드 일치 검증 |
 | [0.1.2-w3-wasmtime-verification.md](release-validation/0.1.2-w3-wasmtime-verification.md) | Wasmtime 필수 실행 COR-1 재검증 및 COR-6 산술 규칙 승인 |
 | [0.1.2-w3-wasm-contract-checks.md](release-validation/0.1.2-w3-wasm-contract-checks.md) | WASM 계약·좁은 정수 경계 및 필수 검증의 부분 판정 |

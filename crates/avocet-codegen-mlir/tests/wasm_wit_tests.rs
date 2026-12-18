@@ -117,9 +117,7 @@ for (const [name, valid, expected, invalid] of [
             String::from_utf8_lossy(&output.stderr)
         ),
         Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
-        {
-            ()
+            if error.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
         }
         Err(error) => panic!("Node.js is required: {error}"),
     }

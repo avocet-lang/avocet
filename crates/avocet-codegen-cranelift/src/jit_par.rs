@@ -24,15 +24,18 @@ use super::{
 
 /// Collects every inline lambda in `block`, indexed by source span, so CFG `MirRvalue::Lambda`
 /// instructions for `std.par` kernels can recover their parameter IDs and kernel body.
-pub(super) fn collect_par_lambdas<'a>(
-    block: &'a MirBlock,
-) -> HashMap<ByteSpan, (&'a [HirLambdaParam], &'a MirExpr)> {
+pub(super) fn collect_par_lambdas(
+    block: &MirBlock,
+) -> HashMap<ByteSpan, (&[HirLambdaParam], &MirExpr)> {
     let mut out = HashMap::new();
     walk_block(block, &mut out);
     out
 }
 
-fn walk_block<'a>(block: &'a MirBlock, out: &mut HashMap<ByteSpan, (&'a [HirLambdaParam], &'a MirExpr)>) {
+fn walk_block<'a>(
+    block: &'a MirBlock,
+    out: &mut HashMap<ByteSpan, (&'a [HirLambdaParam], &'a MirExpr)>,
+) {
     for stmt in &block.stmts {
         match stmt {
             MirStmt::Let { value, .. } => walk_expr(value, out),
@@ -73,7 +76,10 @@ fn walk_block<'a>(block: &'a MirBlock, out: &mut HashMap<ByteSpan, (&'a [HirLamb
     }
 }
 
-fn walk_expr<'a>(expr: &'a MirExpr, out: &mut HashMap<ByteSpan, (&'a [HirLambdaParam], &'a MirExpr)>) {
+fn walk_expr<'a>(
+    expr: &'a MirExpr,
+    out: &mut HashMap<ByteSpan, (&'a [HirLambdaParam], &'a MirExpr)>,
+) {
     match &expr.kind {
         MirExprKind::Lambda { params, body } => {
             out.insert(expr.span, (params.as_slice(), body.as_ref()));
@@ -177,11 +183,10 @@ fn begin_gpu_dispatch(
     rt: &LocalRtRefs,
     ptr_ty: Type,
     span: ByteSpan,
-    a: Value,
-    b: Option<Value>,
+    inputs: (Value, Option<Value>),
     read_outer: &mut dyn FnMut(&mut FunctionBuilder<'_>, usize) -> Result<Value, String>,
 ) -> Result<Option<Block>, String> {
-    let Some(&(id, ref captures)) = meta.gpu_sites.get(&span) else {
+    let Some(&(id, captures)) = meta.gpu_sites.get(&span) else {
         return Ok(None);
     };
     let Some(dispatch) = rt.gpu_dispatch else {
@@ -211,6 +216,7 @@ fn begin_gpu_dispatch(
         builder.ins().stack_addr(ptr_ty, slot, 0)
     };
     let id = builder.ins().iconst(types::I64, id as i64);
+    let (a, b) = inputs;
     let call = builder
         .ins()
         .call(dispatch, &[id, a, b.unwrap_or(null), ptr]);
@@ -219,14 +225,16 @@ fn begin_gpu_dispatch(
     let cpu = builder.create_block();
     let join = builder.create_block();
     builder.append_block_param(join, ptr_ty);
-    builder
-        .ins()
-        .brif(gpu_succeeded, join, &[result], cpu, &[]);
+    builder.ins().brif(gpu_succeeded, join, &[result], cpu, &[]);
     builder.switch_to_block(cpu);
     Ok(Some(join))
 }
 
-fn finish_gpu_dispatch(builder: &mut FunctionBuilder<'_>, join: Option<Block>, result: Value) -> Value {
+fn finish_gpu_dispatch(
+    builder: &mut FunctionBuilder<'_>,
+    join: Option<Block>,
+    result: Value,
+) -> Value {
     if let Some(join) = join {
         builder.ins().jump(join, &[result]);
         builder.switch_to_block(join);
@@ -297,7 +305,9 @@ impl KernelEnv<'_> {
 
     fn eval(&mut self, builder: &mut FunctionBuilder<'_>, expr: &MirExpr) -> Result<Value, String> {
         match &expr.kind {
-            MirExprKind::IntLit(raw) => Ok(builder.ins().iconst(types::I64, parse_int_literal(raw)?)),
+            MirExprKind::IntLit(raw) => {
+                Ok(builder.ins().iconst(types::I64, parse_int_literal(raw)?))
+            }
             MirExprKind::FloatLit(raw) => {
                 if expr.ty == Ty::F32 {
                     Ok(builder.ins().f32const(parse_float_literal::<f32>(raw)?))
@@ -488,13 +498,19 @@ impl KernelEnv<'_> {
                 callee: MirCallee::BuiltinCast(target_ty),
                 args,
             } => {
-                let arg = args.first().ok_or("cast in std.par kernel requires 1 arg")?;
+                let arg = args
+                    .first()
+                    .ok_or("cast in std.par kernel requires 1 arg")?;
                 let v = self.eval(builder, &arg.expr)?;
                 Ok(match (arg.expr.ty.is_float(), target_ty) {
                     (false, Ty::F64) => builder.ins().fcvt_from_sint(types::F64, v),
                     (false, Ty::F32) => builder.ins().fcvt_from_sint(types::F32, v),
-                    (true, Ty::F64) if arg.expr.ty == Ty::F32 => builder.ins().fpromote(types::F64, v),
-                    (true, Ty::F32) if arg.expr.ty == Ty::F64 => builder.ins().fdemote(types::F32, v),
+                    (true, Ty::F64) if arg.expr.ty == Ty::F32 => {
+                        builder.ins().fpromote(types::F64, v)
+                    }
+                    (true, Ty::F32) if arg.expr.ty == Ty::F64 => {
+                        builder.ins().fdemote(types::F32, v)
+                    }
                     (true, t) if t.is_int() => builder.ins().fcvt_to_sint_sat(types::I64, v),
                     _ => v,
                 })
@@ -527,11 +543,17 @@ impl KernelEnv<'_> {
                 Ok(builder.block_params(merge_bb)[0])
             }
             MirExprKind::Block(b) => self.eval_block(builder, b),
-            other => Err(format!("unsupported expression in std.par kernel: {other:?}")),
+            other => Err(format!(
+                "unsupported expression in std.par kernel: {other:?}"
+            )),
         }
     }
 
-    fn eval_block(&mut self, builder: &mut FunctionBuilder<'_>, block: &MirBlock) -> Result<Value, String> {
+    fn eval_block(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        block: &MirBlock,
+    ) -> Result<Value, String> {
         for stmt in &block.stmts {
             match stmt {
                 MirStmt::Let {
@@ -596,7 +618,15 @@ pub(super) fn emit_std_par_call(
                 Ty::List(e) => e.as_ref().clone(),
                 _ => a_elem.clone(),
             };
-            let gpu = begin_gpu_dispatch(builder, meta, rt, ptr_ty, span, a_ptr, Some(b_ptr), read_outer)?;
+            let gpu = begin_gpu_dispatch(
+                builder,
+                meta,
+                rt,
+                ptr_ty,
+                span,
+                (a_ptr, Some(b_ptr)),
+                read_outer,
+            )?;
 
             // SIMD Fast-Path 1: `scale_add` (`alpha * x + y` on `[f64]` or `[f32]`)
             if a_elem == b_elem
@@ -626,7 +656,11 @@ pub(super) fn emit_std_par_call(
                     (_, false) => rt.par_scale_add_f32,
                 };
                 let call = builder.ins().call(func, &[first, second, alpha_val]);
-                return Ok(finish_gpu_dispatch(builder, gpu, builder.inst_results(call)[0]));
+                return Ok(finish_gpu_dispatch(
+                    builder,
+                    gpu,
+                    builder.inst_results(call)[0],
+                ));
             }
 
             // SIMD Fast-Path 2: `zip_map(a, b, |x, y| x <op> y)` on `[f64]`
@@ -636,8 +670,14 @@ pub(super) fn emit_std_par_call(
                 && let Some(op_code) = match_zip_binop_expr(body, x_id, y_id)
             {
                 let op_v = builder.ins().iconst(types::I64, op_code);
-                let call = builder.ins().call(rt.par_zip_binop_f64, &[a_ptr, b_ptr, op_v]);
-                return Ok(finish_gpu_dispatch(builder, gpu, builder.inst_results(call)[0]));
+                let call = builder
+                    .ins()
+                    .call(rt.par_zip_binop_f64, &[a_ptr, b_ptr, op_v]);
+                return Ok(finish_gpu_dispatch(
+                    builder,
+                    gpu,
+                    builder.inst_results(call)[0],
+                ));
             }
 
             // General inline loop fallback
@@ -649,7 +689,9 @@ pub(super) fn emit_std_par_call(
             let b_stride = list_element_stride(&b_elem, meta.structs);
             let out_stride = list_element_stride(&out_elem, meta.structs);
             let out_stride_v = builder.ins().iconst(types::I64, out_stride as i64);
-            let alloc = builder.ins().call(rt.par_alloc_list_layout, &[n, out_stride_v]);
+            let alloc = builder
+                .ins()
+                .call(rt.par_alloc_list_layout, &[n, out_stride_v]);
             let out_ptr = builder.inst_results(alloc)[0];
             let a_data = builder.ins().load(ptr_ty, MemFlags::new(), a_ptr, 16);
             let b_data = builder.ins().load(ptr_ty, MemFlags::new(), b_ptr, 16);
@@ -707,7 +749,8 @@ pub(super) fn emit_std_par_call(
                 Ty::List(e) => e.as_ref().clone(),
                 _ => in_elem.clone(),
             };
-            let gpu = begin_gpu_dispatch(builder, meta, rt, ptr_ty, span, xs_ptr, None, read_outer)?;
+            let gpu =
+                begin_gpu_dispatch(builder, meta, rt, ptr_ty, span, (xs_ptr, None), read_outer)?;
 
             // SIMD Fast-Path: affine map `alpha * x + beta` on `[f64]`
             if in_elem == Ty::F64
@@ -738,7 +781,11 @@ pub(super) fn emit_std_par_call(
                     rt.par_map_affine_f64
                 };
                 let call = builder.ins().call(func, &[xs_ptr, alpha_v, beta_v]);
-                return Ok(finish_gpu_dispatch(builder, gpu, builder.inst_results(call)[0]));
+                return Ok(finish_gpu_dispatch(
+                    builder,
+                    gpu,
+                    builder.inst_results(call)[0],
+                ));
             }
 
             // General inline loop fallback
@@ -746,7 +793,9 @@ pub(super) fn emit_std_par_call(
             let in_stride = list_element_stride(&in_elem, meta.structs);
             let out_stride = list_element_stride(&out_elem, meta.structs);
             let out_stride_v = builder.ins().iconst(types::I64, out_stride as i64);
-            let alloc = builder.ins().call(rt.par_alloc_list_layout, &[n, out_stride_v]);
+            let alloc = builder
+                .ins()
+                .call(rt.par_alloc_list_layout, &[n, out_stride_v]);
             let out_ptr = builder.inst_results(alloc)[0];
             let xs_data = builder.ins().load(ptr_ty, MemFlags::new(), xs_ptr, 16);
             let out_data = builder.ins().load(ptr_ty, MemFlags::new(), out_ptr, 16);

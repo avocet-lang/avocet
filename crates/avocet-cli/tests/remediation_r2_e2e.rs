@@ -504,7 +504,10 @@ fn contracted_fbip_leaf_preserves_preconditions_and_reuses_the_unique_argument()
     let overflow = base.with_extension("overflow.avo");
     fs::write(
         &overflow,
-        source.replace("println(bump_loop(1))", "println(bump_loop(9223372036854775807))"),
+        source.replace(
+            "println(bump_loop(1))",
+            "println(bump_loop(9223372036854775807))",
+        ),
     )
     .unwrap();
     for (source, code, expected, diagnostic, release) in [

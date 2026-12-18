@@ -371,9 +371,8 @@ fn compile_project_objects(
     for (mod_name, raw_mir) in modules {
         let mir = crate::jit::prepare_program(raw_mir);
         let local_types = crate::jit::jit_project::local_types(&mir);
-        let qualify = |ty: &avocet_hir::Ty| {
-            crate::jit::jit_project::qualify_ty(ty, mod_name, &local_types)
-        };
+        let qualify =
+            |ty: &avocet_hir::Ty| crate::jit::jit_project::qualify_ty(ty, mod_name, &local_types);
         for f in &mir.functions {
             if f.sig.generic_params.is_empty() && (f.sig.is_pub || f.sig.is_default_thunk()) {
                 native_exports.insert(
@@ -391,7 +390,11 @@ fn compile_project_objects(
             if !local {
                 continue;
             }
-            for m in imp.methods.iter().filter(|m| m.sig.generic_params.is_empty()) {
+            for m in imp
+                .methods
+                .iter()
+                .filter(|m| m.sig.generic_params.is_empty())
+            {
                 native_exports.insert(
                     format!("{mod_name}.{tname}::{}", m.sig.name),
                     crate::jit::NativeExport {
