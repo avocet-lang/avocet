@@ -44,7 +44,7 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 [0.1.2 릴리스 게이트](../reports/release-validation/v0.1.2-release-gate.md)에 후보 검증 및 배포 판정을 기록한다.
 
-- [ ] COR-1~COR-6의 테스트 근거를 모아 0.1.1의 통과 픽스처, 공개 예제, 데모를 비교한다. 의도한 진단·실행 결과의 변경은 `CHANGELOG.md`에 기록한다. 제품 버전, 명세, VS Code 확장과 설치 문서를 릴리스 절차에 따라 점검한다.
+- [x] COR-1~COR-6의 테스트 근거를 모아 0.1.1의 통과 픽스처, 공개 예제, 데모를 비교했다. [CHANGELOG](../../CHANGELOG.md)에 의도한 변경을 기록하고, 제품 버전, 명세, VS Code 확장과 설치 문서를 맞췄다.
 - [ ] 태그할 커밋에서 CI와 문서 검사, `python tools/package-release.py <타깃> --smoke`를 실행하고 `docs/reports/release-validation/v0.1.2-release-gate.md`에 판정과 근거를 남긴다. 공통 기준을 통과한 커밋으로 배포한 뒤 플랫폼별 아카이브와 체크섬, VS Code 확장을 확인한다. [릴리스 워크플로](../../.github/workflows/release.yml)
 
 ## Acceptance Criteria
