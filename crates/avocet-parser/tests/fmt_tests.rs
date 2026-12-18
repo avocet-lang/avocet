@@ -242,7 +242,7 @@ fn instantiated_generic_function_values_parse_and_format() {
 fn parenthesized_types_group_and_format() {
     let source = SourceFile::new(
         "group.avo",
-        "fn f(a: (fn(i64) -> i64)?, b: (i64,), c: ((i64)), d: fn(i64) -> i64?) {\n}\n",
+        "fn f(a: (fn(i64) -> i64)?, b: (i64,), c: ((i64)), d: fn(i64) -> i64?, e: (i64?)?) {\n}\n",
     );
     let parsed = parse(&source);
     assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
@@ -251,6 +251,7 @@ fn parenthesized_types_group_and_format() {
         formatted.contains("a: (fn(i64) -> i64)?, b: (i64,), c: i64, d: fn(i64) -> i64?"),
         "{formatted}"
     );
+    assert!(formatted.contains("e: (i64?)?"), "{formatted}");
     let formatted_source = SourceFile::new("group.avo", formatted.clone());
     assert_eq!(format_source(&formatted_source).unwrap(), formatted);
 }
