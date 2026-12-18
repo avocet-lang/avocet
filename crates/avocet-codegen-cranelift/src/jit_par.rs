@@ -248,6 +248,7 @@ struct KernelEnv<'a> {
     meta: &'a ProgramMeta<'a>,
     locals: HashMap<usize, Value>,
     trap: cranelift_codegen::ir::FuncRef,
+    riscv64: bool,
     ret_clif_ty: Type,
     traps: &'a mut TrapTable,
     is_aot: bool,
@@ -283,6 +284,7 @@ impl KernelEnv<'_> {
         let value = emit_checked_integer_binop(
             builder,
             self.trap,
+            self.riscv64,
             self.ret_clif_ty,
             op,
             lhs,
@@ -637,6 +639,7 @@ pub(super) fn emit_std_par_call(
                 let mut env = KernelEnv {
                     meta,
                     trap: rt.trap,
+                    riscv64: rt.riscv64,
                     ret_clif_ty,
                     traps,
                     is_aot,
@@ -719,6 +722,7 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
                 is_aot,
@@ -761,6 +765,7 @@ pub(super) fn emit_std_par_call(
                 let mut env = KernelEnv {
                     meta,
                     trap: rt.trap,
+                    riscv64: rt.riscv64,
                     ret_clif_ty,
                     traps,
                     is_aot,
@@ -819,6 +824,7 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
                 is_aot,
@@ -890,6 +896,7 @@ pub(super) fn emit_std_par_call(
             let mut env = KernelEnv {
                 meta,
                 trap: rt.trap,
+                riscv64: rt.riscv64,
                 ret_clif_ty,
                 traps,
                 is_aot,

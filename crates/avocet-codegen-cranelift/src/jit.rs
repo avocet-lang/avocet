@@ -343,6 +343,7 @@ pub(crate) struct RtFuncs {
 #[derive(Copy, Clone)]
 #[allow(dead_code)]
 struct LocalRtRefs {
+    riscv64: bool,
     set_cs: FuncRef,
     trap: FuncRef,
     has_trap: FuncRef,
@@ -427,6 +428,7 @@ impl RtFuncs {
         func: &mut cranelift_codegen::ir::Function,
     ) -> LocalRtRefs {
         LocalRtRefs {
+            riscv64: module.isa().name() == "riscv64",
             set_cs: module.declare_func_in_func(self.set_call_site, func),
             trap: module.declare_func_in_func(self.trap, func),
             has_trap: module.declare_func_in_func(self.has_trap, func),
@@ -2609,6 +2611,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
     ctx.func.signature.returns.push(AbiParam::new(ret_clif_ty));
 
     let mut local_strings = StringSource::Aot(string_data_ids).bind_in_func(module, &mut ctx.func);
+    let riscv64 = module.isa().name() == "riscv64";
     let trap = module.declare_func_in_func(rt_funcs.trap, &mut ctx.func);
 
     let bb0 = &cfg.blocks[0];
@@ -2800,6 +2803,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                             emit_checked_integer_binop(
                                 &mut builder,
                                 trap,
+                                riscv64,
                                 ret_clif_ty,
                                 *op,
                                 lv,
@@ -4381,6 +4385,7 @@ fn compile_native_cfg_body<M: Module>(
                     return Ok(emit_checked_integer_binop(
                         builder,
                         rt.trap,
+                        rt.riscv64,
                         ret_clif_ty,
                         binary,
                         lhs,
@@ -5993,6 +5998,7 @@ fn compile_native_cfg_body<M: Module>(
                                             emit_checked_integer_binop(
                                                 &mut builder,
                                                 rt.trap,
+                                                rt.riscv64,
                                                 ret_clif_ty,
                                                 BinaryOp::Sub,
                                                 zero,
@@ -6411,6 +6417,7 @@ fn compile_native_cfg_body<M: Module>(
                                     emit_checked_integer_binop(
                                         &mut builder,
                                         rt.trap,
+                                        rt.riscv64,
                                         ret_clif_ty,
                                         *op,
                                         lv,
@@ -7192,6 +7199,7 @@ fn emit_invariant_condition(
                     emit_checked_integer_binop(
                         builder,
                         rt.trap,
+                        rt.riscv64,
                         ret_clif_ty,
                         BinaryOp::Sub,
                         zero,
@@ -7240,6 +7248,7 @@ fn emit_invariant_condition(
                     emit_checked_integer_binop(
                         builder,
                         rt.trap,
+                        rt.riscv64,
                         ret_clif_ty,
                         *op,
                         lv,
@@ -7349,6 +7358,7 @@ fn emit_native_check(
 fn emit_checked_integer_binop(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
+    riscv64: bool,
     ret_ty: Type,
     op: BinaryOp,
     lhs: Value,
@@ -7393,13 +7403,57 @@ fn emit_checked_integer_binop(
         );
         return builder.ins().sdiv(lhs, rhs);
     }
-    let (value, bad) = match (op, unsigned) {
-        (BinaryOp::Add, false) => builder.ins().sadd_overflow(lhs, rhs),
-        (BinaryOp::Sub, false) => builder.ins().ssub_overflow(lhs, rhs),
-        (BinaryOp::Mul, false) => builder.ins().smul_overflow(lhs, rhs),
-        (BinaryOp::Add, true) => builder.ins().uadd_overflow(lhs, rhs),
-        (BinaryOp::Sub, true) => builder.ins().usub_overflow(lhs, rhs),
-        (BinaryOp::Mul, true) => builder.ins().umul_overflow(lhs, rhs),
+    let (value, bad) = match (op, unsigned, riscv64) {
+        (BinaryOp::Add, false, false) => builder.ins().sadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, false, false) => builder.ins().ssub_overflow(lhs, rhs),
+        (BinaryOp::Mul, false, false) => builder.ins().smul_overflow(lhs, rhs),
+        (BinaryOp::Add, true, false) => builder.ins().uadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, true, false) => builder.ins().usub_overflow(lhs, rhs),
+        (BinaryOp::Mul, true, false) => builder.ins().umul_overflow(lhs, rhs),
+        // The RISC-V backend in Cranelift 0.116 cannot lower the overflow
+        // instructions above. Derive the same flags from the word result.
+        (BinaryOp::Add, false, true) => {
+            let value = builder.ins().iadd(lhs, rhs);
+            let changed_lhs = builder.ins().bxor(lhs, value);
+            let changed_rhs = builder.ins().bxor(rhs, value);
+            let sign = builder.ins().band(changed_lhs, changed_rhs);
+            (
+                value,
+                builder.ins().icmp_imm(IntCC::SignedLessThan, sign, 0),
+            )
+        }
+        (BinaryOp::Sub, false, true) => {
+            let value = builder.ins().isub(lhs, rhs);
+            let different = builder.ins().bxor(lhs, rhs);
+            let changed_lhs = builder.ins().bxor(lhs, value);
+            let sign = builder.ins().band(different, changed_lhs);
+            (
+                value,
+                builder.ins().icmp_imm(IntCC::SignedLessThan, sign, 0),
+            )
+        }
+        (BinaryOp::Mul, false, true) => {
+            let value = builder.ins().imul(lhs, rhs);
+            let high = builder.ins().smulhi(lhs, rhs);
+            let sign = builder.ins().sshr_imm(value, 63);
+            (value, builder.ins().icmp(IntCC::NotEqual, high, sign))
+        }
+        (BinaryOp::Add, true, true) => {
+            let value = builder.ins().iadd(lhs, rhs);
+            (
+                value,
+                builder.ins().icmp(IntCC::UnsignedLessThan, value, lhs),
+            )
+        }
+        (BinaryOp::Sub, true, true) => {
+            let value = builder.ins().isub(lhs, rhs);
+            (value, builder.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs))
+        }
+        (BinaryOp::Mul, true, true) => {
+            let value = builder.ins().imul(lhs, rhs);
+            let high = builder.ins().umulhi(lhs, rhs);
+            (value, builder.ins().icmp_imm(IntCC::NotEqual, high, 0))
+        }
         _ => unreachable!("not integer arithmetic"),
     };
     let valid = builder.ins().bxor_imm(bad, 1);

@@ -192,6 +192,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                             let result = emit_checked_integer_binop(
                                 &mut self.builder,
                                 self.rt.trap,
+                                self.rt.riscv64,
                                 self.ret_clif_ty,
                                 BinaryOp::Sub,
                                 zero,
@@ -384,6 +385,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                     emit_checked_integer_binop(
                         &mut self.builder,
                         self.rt.trap,
+                        self.rt.riscv64,
                         self.ret_clif_ty,
                         op,
                         lhs,

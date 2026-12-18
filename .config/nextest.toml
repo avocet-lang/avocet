@@ -29,6 +29,12 @@ threads-required = "num-test-threads"
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# Each boundary case builds Debug, LLVM Release, and WASM executables repeatedly.
+[[profile.default.overrides]]
+filter = "binary(cor6_integer_e2e)"
+test-group = "link-heavy"
+slow-timeout = { period = "120s", terminate-after = 3 }
+
 # The Week 90-97 native and LLVM tests build their fixtures in Debug and Release, some of
 # them several times, which takes over a minute on a busy Linux runner.
 [[profile.default.overrides]]

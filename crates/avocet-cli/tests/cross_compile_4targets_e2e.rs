@@ -156,11 +156,18 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
     return std.par.zip_map(a, b, |x, y| alpha * x + y)
 }
 
+fn unsigned_scale(a: u64, b: u64) -> u64 {
+    let sum = a + b
+    return (sum - b) * b
+}
+
 pub fn main() {
     let s = sum_upto(100)
     let f = fib(10)
     let p = point_score(7, 3)
-    println(s + f + p)
+    if unsigned_scale(6148914691236517205, 3) == 18446744073709551615 {
+        println(s + f + p)
+    }
 }
 "#;
     fs::write(&src_path, [scalar_src, native_only].concat()).unwrap();
