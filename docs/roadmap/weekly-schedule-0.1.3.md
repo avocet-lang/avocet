@@ -1,0 +1,58 @@
+# 0.1.3 주간 작업 계획
+
+## Objective
+
+문자열 연결과 순회, 중첩 리스트와 맵 조회, 정렬의 실행 비용을 줄인다. 프로그램의 결과와 진단을 유지하면서 개선 효과를 측정하고, 릴리스마다 언어 기능 벤치마크를 직전 버전과 비교할 수 있게 한다. 범위와 항목별 성능 목표는 [개선 계획의 2단계](improvement-plan-after-v0.1.1.md#2단계-실행-성능-013)를 따른다.
+
+## Related Documents
+
+- [0.1.1 언어 기능별 성능 점검](../reports/benchmarks/v0.1.1-language-feature-performance-review.md) · [0.1.2 릴리스 게이트](../reports/release-validation/v0.1.2-release-gate.md) · [벤치마크 실행 안내](../../tests/benchmarks/README.md)
+- [영문 명세](../spec/avocet-spec.md) · [한국어 명세](../spec/avocet-spec.ko.md) · [기술 부채](technical-debt.md)
+- [성능 목표와 측정 규칙](../quality/performance-targets.md) · [백엔드 일치](../quality/backend-parity.md) · [메모리 안전성](../quality/memory-safety.md) · [공통 릴리스 기준](../quality/release-criteria.md)
+
+## Tasks
+
+### 0.1.3-w1 — 기준선 재현과 병목 분석 착수
+
+- [x] **PERF-7 기준선.** `v0.1.2` 태그(`0f6ffb7`)에서 Release CLI와 런타임을 빌드했다. 같은 호스트에서 CPU 4개와 언어 기능 18개 입력을 C·Rust 대조군과 교대로 15회 측정했다. 모든 입력의 출력과 체크섬이 일치했고, 환경·실제 백엔드·시간 중앙값과 범위를 기록했다. [0.1.3-w1 검증 보고서](../reports/benchmarks/0.1.3-w1-performance-baseline.md)
+- [x] **PERF-1·3·4·5·6 분석.** 문자열 연결의 입력 크기별 시간과 할당, 문자 순회의 리스트 생성, 중첩 리스트 안쪽 루프의 런타임 호출, 맵 벤치마크에서 Cranelift로 전환되는 함수를 확인했다. `sort_bench`와 `record_sort`의 정렬과 입력 준비를 각각 측정했다. 병목과 성능 목표의 검증 과제를 정리했다. [병목 및 설계 검토](../reports/benchmarks/0.1.3-w1-performance-baseline.md#병목-및-설계-검토)
+
+### 0.1.3-w2 — PERF-1 단독 소유 문자열 연결
+
+- [ ] [객체 배치](../design/memory/object-layout.md)와 [FBIP](../design/memory/fbip.md)의 소유권·FFI 조건을 검토하고 관련 설계를 갱신한 뒤 제자리 연결을 구현한다. 단독 소유, 공유·자기 별칭, 고정된 버퍼, 빈 문자열과 멀티바이트 문자열에서 연결 결과, 기존 값, 외부에 노출된 주소가 각 계약을 지키는지 검증한다.
+- [ ] `string_append`의 입력 크기별 실행 시간과 할당을 기준선과 비교해 시간이 크기에 비례하는지, Rust 대비 목표를 충족하는지 확인한다. 엄격 할당 감사와 ASAN 결과를 기록한다.
+
+### 0.1.3-w3 — PERF-4 리스트 없는 문자 순회
+
+- [ ] [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md)을 검토하고 설계를 갱신한 뒤 `for c in s.chars()`에서 리스트 생성을 없앤다. `chars()`의 반환값을 리스트로 사용하는 기존 코드와 빈 문자열·ASCII·멀티바이트 입력의 문자 순서 및 결과를 검증한다.
+- [ ] 생성 코드와 할당 기록에서 순회용 리스트가 만들어지지 않음을 확인하고, `string_chars`의 출력과 Rust 대비 실행 시간을 비교한다.
+
+### 0.1.3-w4 — PERF-3 중첩 리스트 읽기 인라인
+
+- [ ] [LLVM Release 설계](../design/codegen/llvm.md)에 중첩 리스트 읽기의 하강 계약을 반영한 뒤 구현한다. 정상 인덱스와 빈 리스트·범위 초과의 결과 및 진단을 Cranelift와 실제 LLVM Release에서 비교한다.
+- [ ] `nested_list_matmul`의 LLVM IR에서 안쪽 반복문의 런타임 호출이 사라졌는지 확인하고, 실제 LLVM으로 빌드한 실행 파일의 출력과 Rust 대비 실행 시간을 기록한다.
+
+### 0.1.3-w5 — PERF-5 맵 읽기의 LLVM 하강
+
+- [ ] [LLVM Release 설계](../design/codegen/llvm.md)에서 현행 맵 조회의 하강 계약을 정리한 뒤 `m[key]`를 지원한다. 정수·문자열 키의 조회 성공과 없는 키의 진단, 지원 값의 소유권·해제를 검증한다. 후속 범용 맵 저장과의 접점은 [0.1.4 LANG-7 계획](weekly-schedule-0.1.4.md)에 연결한다.
+- [ ] `map_int_insert_lookup`과 `map_str_insert_lookup`에서 실제 조회 결과를 비교하고, Release 빌드 요약의 `llvm-fns`로 두 벤치마크의 모든 함수가 LLVM으로 컴파일됐는지 확인한다.
+
+### 0.1.3-w6 — PERF-6 정렬 개선과 PERF-7 회귀 검사
+
+- [ ] **PERF-6.** w1 프로파일로 두 정렬의 병목을 확인하고 영향을 받는 설계를 갱신한 뒤 개선한다. 빈 입력·중복 키·이미 정렬된 입력을 검증하고, `sort_bench`의 C 대비 처리 속도와 `record_sort`의 Rust 대비 실행 시간을 개선 전후로 기록한다.
+- [ ] **PERF-7.** 언어 기능 벤치마크의 직전 버전과 후보 비교 절차를 릴리스 검증에 연결한다. 입력별 출력·체크섬 일치, 실행 시간 분포와 증감, LLVM 사용 여부를 재현 가능한 결과로 남기고 측정 변동이나 회귀의 근거를 기록한다.
+
+### 0.1.3-w7 — 릴리스 후보 통합 검증
+
+- [ ] 후보 커밋에서 CPU·언어 기능 벤치마크를 다시 실행한다. JIT·Debug·실제 LLVM Release와 WASM에서 각 백엔드가 지원하는 변경 경로의 결과와 진단을 비교한다. [COR-6 정수 산술 회귀](../../crates/avocet-cli/tests/cor6_integer_e2e.rs), 엄격 할당 감사 및 관련 ASAN 검사로 기존 검사와 소유권 계약을 검증한다.
+- [ ] 항목별 판단과 재현 명령을 성능·릴리스 검증 보고서에 남긴다. [릴리스 절차](../guides/contributing/release-process.md)에 따라 태그 대상 커밋의 CI, 문서 검사, 패키지 스모크를 확인한 뒤 배포 파일과 체크섬을 검증한다.
+
+## Acceptance Criteria
+
+- [2단계의 완료 조건](improvement-plan-after-v0.1.1.md#2단계-실행-성능-013) 각각에 테스트 또는 측정 결과가 연결되어 있다. 성능 목표에 미달하면 원인과 후속 작업을 기록하고, 해당 항목의 완료 판정을 보류한다.
+- 직전 릴리스와 후보의 언어 기능 벤치마크를 [성능 측정 규칙](../quality/performance-targets.md#측정-규칙)에 따라 재현할 수 있다. 대상 함수의 실제 LLVM 사용 여부와 출력·체크섬 일치 근거를 확인할 수 있다.
+- 변경 경로의 의미론과 메모리 안전성을 검증하고, `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 통과한다.
+
+## Status
+
+w1 기준선 측정과 병목 분석을 완료했다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
