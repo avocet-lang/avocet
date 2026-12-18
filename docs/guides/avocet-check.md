@@ -32,7 +32,7 @@ ok: 0 errors, 0 warnings
 
 구문 오류가 있으면 그 뒤 단계는 실행하지 않습니다. 진단 코드의 뜻은 [진단 코드 레퍼런스](../reference/diagnostics.md)에서 찾습니다.
 
-`check`는 인라인 `test` 블록도 컴파일 검사하지만 실행하지 않습니다. 실행은 [`avocet test`](avocet_test.md)가 합니다. WASM 타깃에서만 생기는 제약은 `avocet build --target wasm32-wasip2`가 보고합니다.
+`check`는 인라인 `test` 블록도 컴파일 검사하지만 실행하지 않습니다. 실행은 [`avocet test`](avocet-test.md)가 합니다. WASM 타깃에서만 생기는 제약은 `avocet build --target wasm32-wasip2`가 보고합니다.
 
 ## 입력 선택
 
@@ -43,7 +43,7 @@ ok: 0 errors, 0 warnings
 | 디렉터리 또는 `Avocet.toml` | 그 위치에서 찾은 매니페스트의 작업 공간 |
 | `--manifest-path <PATH>` | 지정한 매니페스트의 작업 공간. 위치 인자보다 우선한다. |
 
-작업 공간을 검사하면 모든 구성원과 의존 패키지의 모듈을 검사합니다. 특정 패키지만 고르는 `--package` 옵션은 없으므로, 한 패키지만 검사하려면 그 패키지의 디렉터리를 인자로 줍니다. 작업 공간 검사는 의존성을 해석하므로 `Avocet.lock`을 갱신하고 Git 의존성을 체크아웃할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet_pkg.md#잠금-파일이-바뀌는-시점)
+작업 공간을 검사하면 모든 구성원과 의존 패키지의 모듈을 검사합니다. 특정 패키지만 고르는 `--package` 옵션은 없으므로, 한 패키지만 검사하려면 그 패키지의 디렉터리를 인자로 줍니다. 작업 공간 검사는 의존성을 해석하므로 `Avocet.lock`을 갱신하고 Git 의존성을 체크아웃할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet-pkg.md#잠금-파일이-바뀌는-시점)
 
 `use c`로 C 헤더를 가져오는 소스는 헤더를 찾을 수 있어야 검사가 됩니다. 패키지는 매니페스트의 [`[native] include-dirs`](../spec/package-manifest.ko.md#5-native)에, 단일 파일은 `-I <DIR>` 옵션이나 `AVOCET_C_INCLUDE_PATH`에 헤더 디렉터리를 지정합니다.
 
@@ -112,7 +112,7 @@ summary: 1 error(s), 0 warning(s), 1 auto-fixable
 - `patches[].edits`는 줄과 열(1부터 시작)로 바꿀 범위와 새 텍스트를 지정합니다.
 - 도구가 자동으로 고칠 때는 `safe_auto_apply`가 `true`인 패치만 적용하고 다시 `check`를 실행합니다. `false`인 패치와 패치가 없는 진단은 사람이나 에이전트가 의도를 확인한 뒤 고칩니다.
 
-에이전트가 파일을 쓰지 않고 메모리의 소스를 검사하려면 [`avocet mcp`](avocet_mcp.md)의 `avocet_check` 도구를 씁니다. 결과 형식은 같습니다.
+에이전트가 파일을 쓰지 않고 메모리의 소스를 검사하려면 [`avocet mcp`](avocet-mcp.md)의 `avocet_check` 도구를 씁니다. 결과 형식은 같습니다.
 
 ## MIR 덤프
 
@@ -160,4 +160,4 @@ avocet test
 ## 함께 보기
 
 - [튜토리얼 10장: 진단과 네이티브 빌드](tutorials/10-diagnostics-and-builds.md)
-- [`avocet test`](avocet_test.md) · [`avocet build`](avocet_build.md)
+- [`avocet test`](avocet-test.md) · [`avocet build`](avocet-build.md)

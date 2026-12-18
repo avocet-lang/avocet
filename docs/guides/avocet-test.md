@@ -49,7 +49,7 @@ test result: ok. 1 passed; 0 failed (jit compile 1.31 ms, total 1.38 ms)
 | `.avo` 파일 | 그 파일의 테스트. `use`로 가져오는 형제 모듈 파일은 함께 컴파일한다. |
 | 인자 없음, 디렉터리, `Avocet.toml`, `--manifest-path` | 해당 작업 공간 |
 
-입력 규칙은 [`avocet check`](avocet_check.md#입력-선택)와 같습니다. 작업 공간 실행은 의존성을 해석하므로 `Avocet.lock`을 갱신할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet_pkg.md#잠금-파일이-바뀌는-시점)
+입력 규칙은 [`avocet check`](avocet-check.md#입력-선택)와 같습니다. 작업 공간 실행은 의존성을 해석하므로 `Avocet.lock`을 갱신할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet-pkg.md#잠금-파일이-바뀌는-시점)
 
 ### 작업 공간의 패키지
 
@@ -105,7 +105,7 @@ test result: FAILED. 0 passed; 2 failed (jit compile 1.84 ms, total 1.94 ms)
 ### 컴파일 오류의 범위
 
 - 오류가 **테스트 블록 안**에만 있으면 그 테스트만 실패로 처리하고 나머지 테스트는 실행합니다.
-- 오류가 테스트 밖의 함수나 타입에 있으면 테스트를 하나도 실행하지 않고 진단만 출력합니다. 이때는 [`avocet check`](avocet_check.md)와 같은 결과입니다.
+- 오류가 테스트 밖의 함수나 타입에 있으면 테스트를 하나도 실행하지 않고 진단만 출력합니다. 이때는 [`avocet check`](avocet-check.md)와 같은 결과입니다.
 - 경고는 출력하고 테스트는 실행합니다.
 
 ## 표준 출력
@@ -118,7 +118,7 @@ test result: FAILED. 0 passed; 2 failed (jit compile 1.84 ms, total 1.94 ms)
 avocet test --error-format ai-json
 ```
 
-결과는 [AI-JSON v1.0](../spec/ai-json-v1.0.schema.json) 보고서 하나입니다. 실패한 각 테스트와 컴파일 오류가 `diagnostics`에 들어가고, 모두 통과하면 `status`가 `ok`이고 `diagnostics`는 비어 있습니다. 통과한 테스트의 목록은 포함하지 않으므로, 테스트별 통과·실패와 실행 시간이 필요하면 [`avocet mcp`](avocet_mcp.md)의 `avocet_run_tests`를 씁니다. 필드 설명은 [`avocet check`의 AI-JSON 절](avocet_check.md#ai-json-출력)을 봅니다.
+결과는 [AI-JSON v1.0](../spec/ai-json-v1.0.schema.json) 보고서 하나입니다. 실패한 각 테스트와 컴파일 오류가 `diagnostics`에 들어가고, 모두 통과하면 `status`가 `ok`이고 `diagnostics`는 비어 있습니다. 통과한 테스트의 목록은 포함하지 않으므로, 테스트별 통과·실패와 실행 시간이 필요하면 [`avocet mcp`](avocet-mcp.md)의 `avocet_run_tests`를 씁니다. 필드 설명은 [`avocet check`의 AI-JSON 절](avocet-check.md#ai-json-출력)을 봅니다.
 
 ## 종료 코드
 
@@ -163,5 +163,5 @@ avocet test
 
 ## 함께 보기
 
-- [`avocet check`](avocet_check.md) · [`avocet build`](avocet_build.md)
+- [`avocet check`](avocet-check.md) · [`avocet build`](avocet-build.md)
 - [튜토리얼 7장: 계약과 defer](tutorials/07-contracts-and-defer.md)

@@ -49,7 +49,7 @@ Built [debug] hello.exe (10680 bytes obj, compile 1.18 ms, link 391.79 ms, total
 
 정할 수 없으면 후보 이름과 함께 `--package`나 `default-member`를 지정하라는 오류로 끝납니다. `default-member` 작성법은 [매니페스트 표준](../spec/package-manifest.ko.md#3-workspace)에 있습니다.
 
-작업 공간 빌드는 의존성을 해석하므로 `Avocet.lock`을 갱신하고 Git 의존성을 체크아웃할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet_pkg.md#잠금-파일이-바뀌는-시점)
+작업 공간 빌드는 의존성을 해석하므로 `Avocet.lock`을 갱신하고 Git 의존성을 체크아웃할 수 있습니다. [잠금 파일이 바뀌는 시점](avocet-pkg.md#잠금-파일이-바뀌는-시점)
 
 ## 출력 위치
 
@@ -181,7 +181,7 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 
 ## 진단 형식
 
-컴파일 오류는 [`avocet check`](avocet_check.md)와 같은 형식으로 보고합니다. `--error-format ai-json`이면 성공해도 결과 줄 대신 `"status": "ok"`인 AI-JSON 보고서를 출력합니다.
+컴파일 오류는 [`avocet check`](avocet-check.md)와 같은 형식으로 보고합니다. `--error-format ai-json`이면 성공해도 결과 줄 대신 `"status": "ok"`인 AI-JSON 보고서를 출력합니다.
 
 ## 종료 코드
 
@@ -206,4 +206,4 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 ## 함께 보기
 
 - [튜토리얼 10장: 진단과 네이티브 빌드](tutorials/10-diagnostics-and-builds.md)
-- [`avocet check`](avocet_check.md) · [`avocet test`](avocet_test.md) · [`avocet pkg`](avocet_pkg.md)
+- [`avocet check`](avocet-check.md) · [`avocet test`](avocet-test.md) · [`avocet pkg`](avocet-pkg.md)

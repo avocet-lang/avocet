@@ -129,7 +129,7 @@ dependencies = []
 
 ### 잠금 파일이 바뀌는 시점
 
-`pkg add`, `pkg lock` 외에도 작업 공간을 대상으로 하는 [`check`](avocet_check.md), [`test`](avocet_test.md), [`build`](avocet_build.md), `run`이 해석 결과로 `Avocet.lock`을 다시 씁니다. 의존 패키지를 고친 뒤 이 명령들을 실행하면 잠금 파일의 체크섬이 갱신되므로 변경 사항을 함께 커밋합니다.
+`pkg add`, `pkg lock` 외에도 작업 공간을 대상으로 하는 [`check`](avocet-check.md), [`test`](avocet-test.md), [`build`](avocet-build.md), `run`이 해석 결과로 `Avocet.lock`을 다시 씁니다. 의존 패키지를 고친 뒤 이 명령들을 실행하면 잠금 파일의 체크섬이 갱신되므로 변경 사항을 함께 커밋합니다.
 
 현재 해석은 `Avocet.lock`을 입력으로 읽지 않습니다. Git 의존성은 매번 매니페스트의 참조대로 체크아웃하므로, 같은 커밋으로 빌드해야 한다면 `branch` 대신 `tag`나 `rev`를 지정합니다. 잠금 파일은 해석 결과를 기록하고 `--check`로 변경을 감지하는 데 씁니다.
 

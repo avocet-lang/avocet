@@ -385,3 +385,96 @@ fn unsigned_negation_and_wide_compound_operations_trap() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn const_arithmetic_diagnostics_match_across_commands() {
+    let dir = std::env::temp_dir().join(format!("avocet_cor6_const_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("const.avo");
+    for (ty, base, expression, code) in [
+        ("i8", "127", "BASE + 1", "E3021"),
+        ("i16", "32767", "BASE + 1", "E3021"),
+        ("i32", "2147483647", "BASE + 1", "E3021"),
+        ("i64", "-9223372036854775808", "-BASE", "E3021"),
+        ("i64", "-9223372036854775808", "BASE / -1", "E3021"),
+        ("u8", "255", "BASE + 1", "E3021"),
+        ("u16", "65535", "BASE + 1", "E3021"),
+        ("u32", "4294967295", "BASE + 1", "E3021"),
+        ("u64", "18446744073709551615", "BASE * BASE", "E3021"),
+        ("u64", "0", "BASE - 1", "E3021"),
+        ("u8", "0", "u8(256)", "E3021"),
+        ("i64", "0", "1 / BASE", "E3020"),
+        ("u64", "0", "1 % BASE", "E3020"),
+    ] {
+        for local in [false, true] {
+            let base = format!("const BASE: {ty} = {base}");
+            let invalid = format!("const INVALID: {ty} = {expression}");
+            let program = if local {
+                format!(
+                    "pub fn main() {{\n    {base}\n    if false {{\n        {invalid}\n    }}\n}}\n"
+                )
+            } else {
+                format!("{base}\n{invalid}\npub fn main() {{}}\n")
+            };
+            fs::write(&source, &program).unwrap();
+            let mut expected = None;
+            for flags in [
+                &["check"][..],
+                &["run"],
+                &["build"],
+                &["build", "--release"],
+                &["build", "--target=wasm32-wasip2"],
+            ] {
+                let output = avocet()
+                    .args(flags)
+                    .arg("--error-format=ai-json")
+                    .arg(&source)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+                    .unwrap_or_else(|_| panic!("{}", text(&output)));
+                let diagnostics = report["diagnostics"].as_array().unwrap();
+                assert_eq!(diagnostics.len(), 1, "{program}\n{report}");
+                let diagnostic = &diagnostics[0];
+                assert_eq!(diagnostic["code"], code, "{program}\n{report}");
+                let span = &diagnostic["spans"][0];
+                assert_eq!(span["role"], "primary", "{report}");
+                assert_eq!(span["line"], if local { 4 } else { 2 }, "{report}");
+                let column = invalid.find(expression).unwrap() + if local { 9 } else { 1 };
+                assert_eq!(span["col_start"], column, "{report}");
+                assert_eq!(span["col_end"], column + expression.len(), "{report}");
+                if let Some(expected) = &expected {
+                    assert_eq!(&report, expected, "{flags:?}\n{program}");
+                } else {
+                    expected = Some(report);
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn const_arithmetic_keeps_valid_boundaries_and_short_circuiting() {
+    let dir = std::env::temp_dir().join(format!("avocet_cor6_const_ok_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("const_ok.avo");
+    fs::write(
+        &source,
+        r#"const MIN: i64 = -9223372036854775808
+const MAX: u64 = 18446744073709551615
+const SAFE: bool = false and (1 / 0 == 0)
+pub fn main() {
+    const REM: i64 = MIN % -1
+    const TOP: u64 = MAX / 1
+    println(REM == 0 and TOP == MAX and not SAFE)
+}
+"#,
+    )
+    .unwrap();
+    let output = avocet().arg("run").arg(&source).output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(output.stdout, b"true\n", "{}", text(&output));
+    fs::remove_dir_all(dir).unwrap();
+}

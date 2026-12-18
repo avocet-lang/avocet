@@ -46,8 +46,8 @@
 | `E3012` | `requires` 위반, 경계 초과 |
 | `E3013` | `ensures` 위반 |
 | `E3014` | `invariant` 위반 |
-| `E3020` | 0으로 나눔 |
-| `E3021` | 정수 산술·변환의 범위 초과 ([산술 규칙](../adr/0007-checked-integer-arithmetic.md), [COR-6 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)) |
+| `E3020` | 실행 또는 `const` 평가 중 정수를 0으로 나누거나 나머지를 구함 |
+| `E3021` | 실행 또는 `const` 평가 중 정수 산술·변환의 범위 초과 ([산술 규칙](../adr/0007-checked-integer-arithmetic.md), [COR-6 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)) |
 | `E3022` | 해제된 콜백 호출 |
 | `E3099` | `assert` 실패 |
 

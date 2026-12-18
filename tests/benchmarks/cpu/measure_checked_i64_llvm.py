@@ -1,4 +1,4 @@
-"""Compare baseline and checked i64 LLVM IR using a Windows MSVC baseline checkout."""
+"""Measure checked i64 LLVM IR using Windows MSVC builds."""
 
 import argparse
 import hashlib
@@ -104,11 +104,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, help="baseline checkout with a release build of avocet-cli and avocet-rt")
     parser.add_argument("clang", type=Path, help="path to the MSVC clang executable")
+    parser.add_argument("--target-dir", type=Path, help="Cargo target directory for checkout (defaults to checkout/target)")
     parser.add_argument("--actual", action="store_true", help="measure the implemented COR-6 lowering without inserting synthetic checks")
+    parser.add_argument("--baseline", type=Path, help="v0.1.1 checkout with a release build, for paired measurement with --actual")
     args = parser.parse_args()
+    if args.baseline and not args.actual:
+        parser.error("--baseline requires --actual")
     checkout, clang = args.checkout.resolve(), args.clang.resolve()
-    release = checkout / "target/release"
-    with tempfile.TemporaryDirectory(prefix="checked-i64-", dir=checkout / "target") as scratch:
+    target = args.target_dir.resolve() if args.target_dir else checkout / "target"
+    release = target / "release"
+    baseline = args.baseline.resolve() if args.baseline else None
+    with tempfile.TemporaryDirectory(prefix="checked-i64-", dir=target) as scratch:
         out = Path(scratch)
         linker_args = out / "rustc.args"
         dependencies = [release / "deps", *release.glob("build/*/*/out")]
@@ -129,11 +135,23 @@ def main():
                 if "@llvm.sadd.with.overflow.i64" not in ir:
                     raise RuntimeError(f"No checked i64 addition in {name}")
                 expected = run([program])
-                actual = link(ir, out / f"{name}_actual.exe", clang, release, linker_args)
-                samples = time_programs({"actual": actual}, expected)["actual"]
+                programs = {}
+                if baseline:
+                    baseline_source = baseline / "tests/benchmarks/cpu" / f"{name}.avo"
+                    if baseline_source.read_text(encoding="utf-8") != source.read_text(encoding="utf-8"):
+                        raise RuntimeError(f"Benchmark source differs across checkouts: {name}")
+                    baseline_ir, baseline_functions = emit_ir(
+                        baseline_source, out / f"{name}_baseline_cli.exe", baseline / "target/release", clang
+                    )
+                    print(f"{name} baseline: LLVM {baseline_functions}/{baseline_functions}")
+                    programs["baseline"] = link(
+                        baseline_ir, out / f"{name}_baseline.exe", clang, release, linker_args
+                    )
+                programs["actual"] = link(ir, out / f"{name}_actual.exe", clang, release, linker_args)
                 print(f"{name}: LLVM {functions}/{functions}; stdout={expected.decode().strip()}, "
                       f"SHA-256={hashlib.sha256(expected).hexdigest()}")
-                print(f"actual: {statistics.median(samples):.3f} ms [{min(samples):.3f}, {max(samples):.3f}]")
+                for variant, samples in time_programs(programs, expected).items():
+                    print(f"{variant}: {statistics.median(samples):.3f} ms [{min(samples):.3f}, {max(samples):.3f}]")
             return
         baseline_output = run([out / "overflow_plain.exe"]).strip()
         if baseline_output != b"-9223372036854775808":

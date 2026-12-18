@@ -108,7 +108,7 @@ avocet mcp (Streamable HTTP) listening on http://127.0.0.1:8765/mcp
 | `include_patches` | `true` | `false`이면 진단에서 수정 패치를 뺀다. |
 | `approve_contract_changes` | `false` | 사용자가 계약 삭제·약화를 승인했을 때만 `true`로 보낸다. |
 
-결과는 [`avocet check --error-format ai-json`](avocet_check.md#ai-json-출력)과 같은 보고서에 `latency_ms`가 더해진 것입니다. 같은 오류가 반복되면 `escalation_recommended: true`가 붙습니다.
+결과는 [`avocet check --error-format ai-json`](avocet-check.md#ai-json-출력)과 같은 보고서에 `latency_ms`가 더해진 것입니다. 같은 오류가 반복되면 `escalation_recommended: true`가 붙습니다.
 
 ### `avocet_apply_patch`
 
@@ -253,4 +253,4 @@ curl -s -i -X POST http://127.0.0.1:8765/mcp \
 ## 함께 보기
 
 - [튜토리얼 10장: 에디터와 AI 도구에 연결하기](tutorials/10-diagnostics-and-builds.md#에디터와-ai-도구에-연결하기)
-- [`avocet check`](avocet_check.md) · [`avocet test`](avocet_test.md) · [`avocet doc`](avocet_doc.md)
+- [`avocet check`](avocet-check.md) · [`avocet test`](avocet-test.md) · [`avocet doc`](avocet-doc.md)

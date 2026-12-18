@@ -3,9 +3,9 @@ title: 정수 산술의 범위 검사 통일
 id: ADR-0007
 type: adr
 status: active
-implementation: partial
+implementation: verified
 since: v0.1.2
-last-reviewed: 2026-12-17
+last-reviewed: 2026-12-18
 related: [RFC-0007, DESIGN-CG-001, DESIGN-CG-005]
 ---
 
@@ -36,6 +36,7 @@ related: [RFC-0007, DESIGN-CG-001, DESIGN-CG-005]
 
 - 기존 `i64::MIN / -1` 순환 결과 픽스처는 COR-6 구현 시 실패 진단 회귀로 이관한다. 명세에는 승인된 규칙과 구현 범위의 차이를 명시한다.
 - JIT, Cranelift Debug, 실제 LLVM Release, WASM에서 [RFC-0007 검증 행렬](../rfcs/0007-checked-integer-arithmetic.md#verification)을 통과하고 기존 성능 기준과 비교해야 한다. 명시적인 순환 연산의 도입과 GPU 검사 하강은 구현·검증 단계의 별도 문제다.
+- 현재 실행 대상의 검증 결과와 상수 초기화 진단, 기준선과의 성능 비교는 [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)에 기록했다.
 
 ## Related Documents
 

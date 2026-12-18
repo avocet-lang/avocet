@@ -6,7 +6,7 @@
 | [milestone.md](milestone.md) | 지금 진행하는 작업의 목표, 완료 조건, 상태 |
 | [improvement-plan-after-v0.1.1.md](improvement-plan-after-v0.1.1.md) | 0.1.1 이후의 정확성, 성능, 기능 개선 순서와 완료 조건 |
 | [weekly-schedule-0.1.2.md](weekly-schedule-0.1.2.md) | 0.1.2의 주별 작업, 검증, 릴리스 계획 |
-| [0.1.2-w4-cor6-remaining-tasks.md](0.1.2-w4-cor6-remaining-tasks.md) | 0.1.2-w4 COR-6의 완료 보류 사유, 필수 잔여 작업, 후속 최적화 분리 범위 |
+| [0.1.2-w4-cor6-remaining-tasks.md](0.1.2-w4-cor6-remaining-tasks.md) | 0.1.2-w4 COR-6의 잔여 작업 검증 결과와 후속 최적화 범위 |
 | [weekly-schedule-0.1.4.md](weekly-schedule-0.1.4.md) | 0.1.4 LANG-7 범용 맵 저장의 주별 작업 제안 |
 | [backlog.md](backlog.md) | 아직 버전을 정하지 않은 기능과 검증 |
 | [technical-debt.md](technical-debt.md) | 임시 구현, 구조 문제, 설계 문서가 없는 영역 |

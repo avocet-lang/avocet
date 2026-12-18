@@ -1,0 +1,237 @@
+//! Evaluation of scalar constant initializers before backend lowering.
+
+use avocet_diag::{
+    ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
+};
+use avocet_parser::{BinaryOp, UnaryOp};
+
+use crate::{HirCallee, HirExpr, HirExprKind, Ty, int_literal_value};
+
+#[derive(Clone, Debug)]
+pub enum ConstVal {
+    Int(i64),
+    F32(f32),
+    F64(f64),
+    Str(String),
+}
+
+#[derive(Debug)]
+pub enum ConstEvalError {
+    Overflow { span: ByteSpan, ty: Ty },
+    DivisionByZero { span: ByteSpan },
+    Unsupported(String),
+}
+
+impl ConstEvalError {
+    pub(crate) fn arithmetic_diagnostic(&self, source: &SourceFile) -> Option<Diagnostic> {
+        match self {
+            Self::Overflow { span, ty } => {
+                Some(build_integer_overflow(source, *span, &ty.to_string()))
+            }
+            Self::DivisionByZero { span } => Some(build_division_by_zero(source, *span)),
+            Self::Unsupported(_) => None,
+        }
+    }
+}
+
+impl From<String> for ConstEvalError {
+    fn from(message: String) -> Self {
+        Self::Unsupported(message)
+    }
+}
+
+impl std::fmt::Display for ConstEvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overflow { ty, .. } => {
+                write!(f, "E3021: integer overflow in const expression ({ty})")
+            }
+            Self::DivisionByZero { .. } => {
+                f.write_str("E3020: integer division by zero in const expression")
+            }
+            Self::Unsupported(message) => f.write_str(message),
+        }
+    }
+}
+
+// Evaluate source integer constants mathematically before placing them in a word.
+// A two-word intermediate suffices for any representable result; checked multiplication
+// also rejects a u64 product that does not fit the signed intermediate.
+fn const_integer_value(value: i64, ty: &Ty) -> i128 {
+    if *ty == Ty::U64 {
+        i128::from(value as u64)
+    } else {
+        i128::from(value)
+    }
+}
+
+fn checked_const_word(value: Option<i128>, expr: &HirExpr) -> Result<i64, ConstEvalError> {
+    let ty = &expr.ty;
+    let (min, max) = if *ty == Ty::U64 {
+        (0, i128::from(u64::MAX))
+    } else if let Some((min, max)) = ty.narrow_int_range() {
+        (i128::from(min), i128::from(max))
+    } else {
+        (i128::from(i64::MIN), i128::from(i64::MAX))
+    };
+    value
+        .filter(|v| (min..=max).contains(v))
+        .map(|v| v as i64)
+        .ok_or_else(|| ConstEvalError::Overflow {
+            span: expr.span,
+            ty: ty.clone(),
+        })
+}
+
+pub fn eval_const_expr(
+    expr: &HirExpr,
+    resolve: &impl Fn(&str, ByteSpan) -> Option<ConstVal>,
+) -> Result<ConstVal, ConstEvalError> {
+    match &expr.kind {
+        HirExprKind::IntLit(raw) => Ok(ConstVal::Int(parse_int_literal(raw)?)),
+        HirExprKind::FloatLit(raw) => {
+            if expr.ty == Ty::F32 {
+                Ok(ConstVal::F32(parse_float_literal(raw)?))
+            } else {
+                Ok(ConstVal::F64(parse_float_literal(raw)?))
+            }
+        }
+        HirExprKind::BoolLit(b) => Ok(ConstVal::Int(i64::from(*b))),
+        HirExprKind::StringLit(s) => Ok(ConstVal::Str(s.clone())),
+        HirExprKind::ConstRef { name, decl_span } => resolve(name, *decl_span)
+            .ok_or_else(|| format!("unknown constant '{name}' in const expression").into()),
+        HirExprKind::Unary { op, operand } => {
+            let v = eval_const_expr(operand, resolve)?;
+            match (op, v) {
+                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(checked_const_word(
+                    const_integer_value(n, &operand.ty).checked_neg(),
+                    expr,
+                )?)),
+                (UnaryOp::Neg, ConstVal::F32(f)) => Ok(ConstVal::F32(-f)),
+                (UnaryOp::Neg, ConstVal::F64(f)) => Ok(ConstVal::F64(-f)),
+                (UnaryOp::Not, ConstVal::Int(n)) => Ok(ConstVal::Int(i64::from(n == 0))),
+                _ => Err("unsupported unary op in const expression"
+                    .to_string()
+                    .into()),
+            }
+        }
+        HirExprKind::Binary { op, left, right } => {
+            let l = eval_const_expr(left, resolve)?;
+            if matches!((op, &l), (BinaryOp::And, ConstVal::Int(0)))
+                || matches!((op, &l), (BinaryOp::Or, ConstVal::Int(1)))
+            {
+                return Ok(l);
+            }
+            let r = eval_const_expr(right, resolve)?;
+            match (l, r) {
+                (ConstVal::Str(mut a), ConstVal::Str(b)) if *op == BinaryOp::Add => {
+                    a.push_str(&b);
+                    Ok(ConstVal::Str(a))
+                }
+                (ConstVal::Int(a), ConstVal::Int(b)) => {
+                    let a = const_integer_value(a, &left.ty);
+                    let b = const_integer_value(b, &right.ty);
+                    Ok(ConstVal::Int(match op {
+                        BinaryOp::Add => checked_const_word(a.checked_add(b), expr)?,
+                        BinaryOp::Sub => checked_const_word(a.checked_sub(b), expr)?,
+                        BinaryOp::Mul => checked_const_word(a.checked_mul(b), expr)?,
+                        BinaryOp::Div | BinaryOp::Mod if b == 0 => {
+                            return Err(ConstEvalError::DivisionByZero { span: expr.span });
+                        }
+                        BinaryOp::Div => checked_const_word(a.checked_div(b), expr)?,
+                        BinaryOp::Mod => checked_const_word(a.checked_rem(b), expr)?,
+                        BinaryOp::Eq => i64::from(a == b),
+                        BinaryOp::Ne => i64::from(a != b),
+                        BinaryOp::Lt => i64::from(a < b),
+                        BinaryOp::Le => i64::from(a <= b),
+                        BinaryOp::Gt => i64::from(a > b),
+                        BinaryOp::Ge => i64::from(a >= b),
+                        BinaryOp::And => i64::from(a != 0 && b != 0),
+                        BinaryOp::Or => i64::from(a != 0 || b != 0),
+                        BinaryOp::Coalesce => {
+                            return Err("'??' not valid in const".to_string().into());
+                        }
+                    }))
+                }
+                (ConstVal::F64(a), ConstVal::F64(b)) => Ok(match op {
+                    BinaryOp::Add => ConstVal::F64(a + b),
+                    BinaryOp::Sub => ConstVal::F64(a - b),
+                    BinaryOp::Mul => ConstVal::F64(a * b),
+                    BinaryOp::Div => ConstVal::F64(a / b),
+                    BinaryOp::Eq => ConstVal::Int(i64::from(a == b)),
+                    BinaryOp::Ne => ConstVal::Int(i64::from(a != b)),
+                    BinaryOp::Lt => ConstVal::Int(i64::from(a < b)),
+                    BinaryOp::Le => ConstVal::Int(i64::from(a <= b)),
+                    BinaryOp::Gt => ConstVal::Int(i64::from(a > b)),
+                    BinaryOp::Ge => ConstVal::Int(i64::from(a >= b)),
+                    _ => return Err("unsupported float op in const".to_string().into()),
+                }),
+                (ConstVal::F32(a), ConstVal::F32(b)) => Ok(match op {
+                    BinaryOp::Add => ConstVal::F32(a + b),
+                    BinaryOp::Sub => ConstVal::F32(a - b),
+                    BinaryOp::Mul => ConstVal::F32(a * b),
+                    BinaryOp::Div => ConstVal::F32(a / b),
+                    BinaryOp::Eq => ConstVal::Int(i64::from(a == b)),
+                    BinaryOp::Ne => ConstVal::Int(i64::from(a != b)),
+                    BinaryOp::Lt => ConstVal::Int(i64::from(a < b)),
+                    BinaryOp::Le => ConstVal::Int(i64::from(a <= b)),
+                    BinaryOp::Gt => ConstVal::Int(i64::from(a > b)),
+                    BinaryOp::Ge => ConstVal::Int(i64::from(a >= b)),
+                    _ => return Err("unsupported f32 op in const".to_string().into()),
+                }),
+                _ => Err("mismatched operand types in const expression"
+                    .to_string()
+                    .into()),
+            }
+        }
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinCast(target_ty),
+            args,
+        } => {
+            let arg = args
+                .first()
+                .ok_or_else(|| "cast in contract requires 1 argument".to_string())?;
+            let val = eval_const_expr(arg, resolve)?;
+            if target_ty.narrow_int_range().is_some() {
+                let value = match val {
+                    ConstVal::Int(n) => Some(const_integer_value(n, &arg.ty)),
+                    ConstVal::F32(f) => Some(i128::from(f as i64)),
+                    ConstVal::F64(f) => Some(i128::from(f as i64)),
+                    ConstVal::Str(_) => None,
+                };
+                return Ok(ConstVal::Int(checked_const_word(value, expr)?));
+            }
+            Ok(match (val, target_ty) {
+                (ConstVal::Int(n), Ty::F64) => ConstVal::F64(n as f64),
+                (ConstVal::Int(n), Ty::F32) => ConstVal::F32(n as f32),
+                (ConstVal::F64(f), t) if t.is_int() => ConstVal::Int(f as i64),
+                (ConstVal::F32(f), t) if t.is_int() => ConstVal::Int(f as i64),
+                (ConstVal::F32(f), Ty::F64) => ConstVal::F64(f64::from(f)),
+                (ConstVal::F64(f), Ty::F32) => ConstVal::F32(f as f32),
+                (v, _) => v,
+            })
+        }
+        other => Err(format!("unsupported const expression: {other:?}").into()),
+    }
+}
+
+/// The 64-bit word of an integer literal: `i64::MIN..=u64::MAX`, with `u64` values above
+/// `i64::MAX` as their bit pattern (HIR has checked the literal against its type).
+pub fn parse_int_literal(raw: &str) -> Result<i64, String> {
+    match int_literal_value(raw) {
+        Some(v) if i64::try_from(v).is_ok() => Ok(v as i64),
+        Some(v) if u64::try_from(v).is_ok() => Ok(v as u64 as i64),
+        _ => Err(format!(
+            "invalid integer literal '{raw}': outside i64::MIN..=u64::MAX"
+        )),
+    }
+}
+
+pub fn parse_float_literal<F: std::str::FromStr<Err = std::num::ParseFloatError>>(
+    raw: &str,
+) -> Result<F, String> {
+    let cleaned = raw.replace('_', "");
+    cleaned
+        .parse()
+        .map_err(|e| format!("invalid float literal '{raw}': {e}"))
+}

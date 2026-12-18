@@ -7,7 +7,6 @@
 | 항목 | 영향 | 해결 방향 |
 | --- | --- | --- |
 | WASM의 트랩 진단은 호스트 backtrace에 의존한다. | COR-1 필수 검증은 통과했으나 다른 트랩 및 소스 위치·AI-JSON 전달은 아직 통일되지 않았다. | [WASM 설계](../design/codegen/wasm.md)의 진단 전달 계약을 별도로 개선한다. |
-| COR-6 산술 검사 하강의 잔여 검증 | 모든 정수 폭의 실행 하강은 구현했으나 상수 초기화 평가의 오류 진단 전달과 최적화 경로의 추가 검증이 남아 있다. | [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)에 따라 확인한다. |
 | 검사된 정수 GPU 실행과 SIMD 정수 합 최적화 | 검사 없는 GPU 산술 실행은 선택하지 않으며, 정수 합은 중간 결과 오버플로를 보존하기 위해 순차 검사 경로를 사용한다. | [ADR-0007](../adr/0007-checked-integer-arithmetic.md)에 따라 정확한 검사 및 동일 진단을 보장하는 최적화를 검증한다. |
 | `check`의 네이티브 사전 검사가 트리 방출기가 있던 때의 구분을 따른다([`jit_project.rs`](../../crates/avocet-codegen-cranelift/src/jit_project.rs)의 `native_codegen_diagnostics`). 클로저·맵·태스크를 쓰는 본문만 `E4017`로 보고하고, 그 밖에 네이티브 경로가 거부하는 본문은 엄격 감사에서만 `W4019`("tree emitter")로 경고한다. | `check`가 통과한 프로그램이 `run`·`build`에서 실패할 수 있다. `W4019`의 메시지와 명세·설계 문서의 설명이 제거된 트리 방출기를 가리킨다. | 거부된 모든 본문을 `E4017`로 보고하고 `W4019`를 정리한다. 이 경우 항상 선택 분석을 수행하므로 `avocet-terminal`에서 `check`가 약 250 ms에서 740 ms로 느려진다. 명세(영문·한국어) 변경이 필요하다. 결정 대기: [ADR-0008](../adr/0008-native-check-rejected-bodies.md) |
 | 리스트의 리스트가 상자 원소를 담는 형태(`[[(i64, str)]]`, `[[i64?]]`)를 네이티브로 해제하지 못한다. | 트리 방출기 제거 전에는 실행되던 형태가 `run`·`build`에서 실패한다. | 안쪽 리스트를 원소 크기와 스캐너로 해제하는 런타임 함수를 추가한다. |
