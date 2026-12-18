@@ -185,6 +185,85 @@ fn utf8_iteration_compiles_every_function_with_llvm_and_matches_debug() {
     assert_value_fixture("strings_utf8_for", "2\n");
 }
 
+#[test]
+fn nested_list_reads_inline_both_levels_and_keep_bounds_behavior() {
+    let dir = scratch("nested_list_reads");
+    for (name, row, col, expected) in [
+        ("valid", 1, 1, "3.5\n"),
+        ("empty_row", 0, 0, "0\n"),
+        ("negative_row", -1, 0, "0\n"),
+        ("large_column", 1, 2, "0\n"),
+    ] {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            format!(
+                r#"fn read(xs: [[f64]], i: i64, j: i64) -> f64 {{
+    return xs[i][j]
+}}
+
+pub fn main() {{
+    let mut xs: [[f64]] = []
+    let empty: [f64] = []
+    let mut row: [f64] = []
+    row.push(1.25)
+    row.push(3.5)
+    xs.push(empty)
+    xs.push(row)
+    println(read(xs, {row}, {col}))
+}}
+"#
+            ),
+        )
+        .unwrap();
+
+        let debug_exe = exe(&dir, &format!("{name}_debug"));
+        debug(&source, &debug_exe);
+        let output = run(&debug_exe);
+        assert!(output.status.success(), "{name}: {}", text(&output));
+        assert_eq!(stdout(&output), expected, "{name}");
+
+        let release_exe = exe(&dir, &format!("{name}_release"));
+        let ir_path = dir.join(format!("{name}.ll"));
+        let build = avocet()
+            .args(["build", "--release", "--emit-llvm-ir"])
+            .arg(&ir_path)
+            .arg("-o")
+            .arg(&release_exe)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{name}: {}", text(&build));
+        if !stdout(&build).contains("[LLVM -O3:") {
+            assert!(
+                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                "{}",
+                text(&build)
+            );
+            continue;
+        }
+        assert_eq!(llvm_fns(&build), (2, 2), "{name}: {}", text(&build));
+        let ir = fs::read_to_string(ir_path).unwrap();
+        assert!(ir.contains("load ptr, ptr %list_elem"), "{ir}");
+        assert!(ir.contains("load double, ptr %list_elem"), "{ir}");
+        assert!(!ir.contains("@avocet_list_get"), "{ir}");
+
+        let output = run(&release_exe);
+        if name == "valid" {
+            assert!(output.status.success(), "{}", text(&output));
+            assert_eq!(stdout(&output), expected);
+        } else {
+            assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("trap_id=9001"),
+                "{name}: {}",
+                text(&output)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Builds `tests/llvm_values/<name>.avo` in Debug and Release. LLVM must compile every function
 /// and both executables must print `expected`.
 fn assert_value_fixture(name: &str, expected: &str) {

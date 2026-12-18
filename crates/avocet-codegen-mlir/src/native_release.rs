@@ -708,8 +708,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         )]
                     )
                 }
-                // An element of a list of one-word values, read as `avocet_list_get_bytes`
-                // copies it; MIR dups a heap element it keeps (Week 94).
+                // A typed load borrows a one-word element. MIR dups a heap element it keeps.
                 "avocet.index_get" => {
                     let int = |key: &str| {
                         attrs.iter().find_map(|(name, value)| match value {

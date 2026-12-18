@@ -1496,18 +1496,9 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if *elem_ty == MlirType::I64 {
-                            let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
-                            let stride = std::mem::size_of::<i64>();
-                            let data_field = self.fresh("list_data_ptr");
-                            let data = self.fresh("list_data");
-                            let offset = self.fresh("list_offset");
-                            let elem = self.fresh("list_elem");
-                            let _ = writeln!(
-                                out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  {} = load i64, ptr {elem}, align 8",
-                                format_llvm_val(result)
-                            );
+                        if self.executable || *elem_ty == MlirType::I64 {
+                            let stride = llvm_size_for_ty(elem_ty).max(align);
+                            self.emit_list_load_inline(out, result, &m, &iv, elem_ty, stride);
                         } else {
                             self.decls.insert(
                                 "declare void @avocet_list_get_bytes(ptr, i64, ptr, i64)".into(),
@@ -2135,6 +2126,22 @@ impl LlvmIrEmitter {
                         {
                             let list = self.resolve_val(list, remap);
                             let index = self.resolve_val(index, remap);
+                            let stride = generic_int_attr(attrs, "stride");
+                            let size = generic_int_attr(attrs, "elem_size");
+                            if self.executable
+                                && size == llvm_size_for_ty(ty) as i64
+                                && stride == size
+                            {
+                                self.emit_list_load_inline(
+                                    out,
+                                    res,
+                                    &list,
+                                    &index,
+                                    ty,
+                                    stride as usize,
+                                );
+                                continue;
+                            }
                             if *ty == MlirType::I64 {
                                 self.decls
                                     .insert("declare i64 @avocet_list_get(ptr, i64)".into());
@@ -4870,6 +4877,31 @@ entry:
                 "  call void @avocet_list_push_bytes(ptr {list}, ptr {slot}, i64 {elem_size})"
             );
         }
+    }
+
+    // Bounds have already been checked or proved by the preceding passes. The load borrows
+    // boxed values like the runtime getter; MIR controls ownership of the result.
+    fn emit_list_load_inline(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        list: &str,
+        index: &str,
+        ty: &MlirType,
+        stride: usize,
+    ) {
+        let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
+        let data_field = self.fresh("list_data_ptr");
+        let data = self.fresh("list_data");
+        let offset = self.fresh("list_offset");
+        let element = self.fresh("list_elem");
+        let result = format_llvm_val(result);
+        let llvm_ty = mlir_ty_to_llvm_ir(ty);
+        let align = llvm_align_for_ty(ty);
+        let _ = writeln!(
+            out,
+            "  {data_field} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {index}, {stride}\n  {element} = getelementptr i8, ptr {data}, i64 {offset}\n  {result} = load {llvm_ty}, ptr {element}, align {align}"
+        );
     }
 
     fn emit_list_push_inline(
