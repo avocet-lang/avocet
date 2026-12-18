@@ -112,7 +112,8 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
     let hir = avocet_hir::lower_project(&inputs);
     assert!(hir.diagnostics.is_empty(), "HIR: {:?}", hir.diagnostics);
     let mirs = sources.each_ref().map(|(name, source, _)| {
-        let result = avocet_mir::lower_and_check(source, &hir.modules[name]);
+        // Both execution paths need the native lowering of Python module calls.
+        let result = avocet_mir::lower_and_check_for_codegen(source, &hir.modules[name]);
         assert!(
             result.diagnostics.is_empty(),
             "MIR: {:?}",
