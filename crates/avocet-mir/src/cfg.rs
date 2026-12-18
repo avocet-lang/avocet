@@ -200,6 +200,11 @@ pub enum MirRvalue {
         fields: Vec<(String, MirOperand)>,
         preserved_fields: Vec<String>,
     },
+    /// Concatenates strings, consuming the left reference and borrowing the right.
+    StrAppendOwned {
+        left: MirOperand,
+        right: MirOperand,
+    },
 }
 
 impl fmt::Display for MirRvalue {
@@ -209,6 +214,9 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Unary { op, operand } => write!(f, "{op:?}({operand})"),
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
+            }
+            MirRvalue::StrAppendOwned { left, right } => {
+                write!(f, "str_append_owned({left}, {right})")
             }
             MirRvalue::Call { callee, args } => {
                 write!(f, "{callee}(")?;

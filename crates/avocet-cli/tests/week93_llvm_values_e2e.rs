@@ -100,6 +100,53 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
 }
 
 #[test]
+fn owned_string_append_preserves_values_in_jit_debug_and_llvm() {
+    let source = repo().join("tests/llvm_values/strings_owned_append.avo");
+    let dir = scratch("owned_append");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let debug_bin = exe(&dir, "debug");
+    debug(&source, &debug_bin);
+    let output = run(&debug_bin);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(stdout(&output), "한!한!?\n");
+
+    let llvm_bin = exe(&dir, "release");
+    let ir = dir.join("append.ll");
+    let build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir)
+        .arg("-o")
+        .arg(&llvm_bin)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    if stdout(&build).contains("[LLVM -O3:") {
+        let (compiled, total) = llvm_fns(&build);
+        assert_eq!(compiled, total, "{}", text(&build));
+        let ir = fs::read_to_string(ir).unwrap();
+        assert!(ir.contains("call ptr @avocet_str_append_owned("));
+        assert!(ir.contains("call ptr @avocet_str_concat("));
+    } else {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&build)
+        );
+    }
+    let output = run(&llvm_bin);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(stdout(&output), "한!한!?\n");
+}
+
+#[test]
 fn scalars_fixture_compiles_every_function_with_llvm_and_matches_debug() {
     assert_value_fixture(
         "scalars",
@@ -131,6 +178,11 @@ fn strings_contracts_fixture_compiles_every_function_with_llvm_and_matches_debug
         "strings_contracts",
         "[ADA] score=9.5 rank=3 ok=true\n.....a_b\n[]\n-1 1 0\n21\n",
     );
+}
+
+#[test]
+fn utf8_iteration_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture("strings_utf8_for", "2\n");
 }
 
 /// Builds `tests/llvm_values/<name>.avo` in Debug and Release. LLVM must compile every function

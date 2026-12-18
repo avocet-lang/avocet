@@ -1336,7 +1336,8 @@ fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
                     MirRvalue::Use(op) | MirRvalue::Unary { operand: op, .. } => {
                         collect_op_strings(op, out);
                     }
-                    MirRvalue::Binary { left, right, .. } => {
+                    MirRvalue::Binary { left, right, .. }
+                    | MirRvalue::StrAppendOwned { left, right } => {
                         collect_op_strings(left, out);
                         collect_op_strings(right, out);
                     }

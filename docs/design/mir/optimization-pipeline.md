@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-18
 related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005]
 ---
 
@@ -32,6 +32,8 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 | 11 | [`uniqueness`](../memory/copy-on-write.md) | 제자리 갱신 전에 `make_unique` 삽입 | 스택에 둔 값에는 검사가 필요 없다. |
 | 12 | `codegen_support` | 구현되지 않은 조합을 `E4017`, `W4019`로 보고 | 실제로 코드 생성할 형태를 본다. |
 
+CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 바이트 오프셋 루프로 하강한다. 순회 원본을 한 번 평가해 루프 동안 소유 참조를 보존하고, 연속 바이트는 건너뛴다. 바이트 읽기는 오프셋이 원본 길이보다 작다고 확인한 경로에서만 실행한다. 본문이 `str` 값을 사용하면 스칼라 하나의 바이트만 복사해 독립적인 문자열로 만든다. 바인딩의 모든 사용이 단일 ASCII 리터럴과의 동등 비교일 때는 첫 바이트로 비교한다. ASCII 바이트와 멀티바이트 스칼라의 첫 바이트 범위는 겹치지 않는다. 리스트 값으로 사용하는 `chars()` 호출은 기존 방식으로 하강한다. CFG 생성에서 도입한 참조와 문자 값의 수명은 Perceus가 분석한다.
+
 ## Invariants
 
 - 오류 검사는 사용자의 프로그램을 근거로 한다. 최적화가 진단을 바꾸지 않는다.
@@ -43,6 +45,8 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 ## Testing and Verification
 
 패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다.
+
+UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)와 [Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)가 확인한다.
 
 ## Implementation Status
 

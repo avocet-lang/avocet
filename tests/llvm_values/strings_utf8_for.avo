@@ -1,0 +1,58 @@
+fn count_a(text: str) -> i64 {
+    let mut count = 0
+    for c in text.chars() {
+        if "a" == c and c != "z" {
+            count += 1
+        }
+    }
+    return count
+}
+
+fn copy_while_reassigning(source: str) -> str {
+    let mut text = source + ""
+    let mut output = ""
+    for c in text.chars() {
+        text = "changed"
+        output = output + c
+    }
+    return output
+}
+
+fn first(text: str) -> str {
+    for c in text {
+        return c
+    }
+    return ""
+}
+
+test "byte comparison allocations" {
+    assert count_a("aé한🙂a\0") == 2
+    assert count_a("") == 0
+    let mut count = 0
+    for _ in "aé한🙂".chars() {
+        count += 1
+    }
+    assert count == 4
+}
+
+test "streamed str allocations" {
+    let mut bytes = 0
+    for c in "aé한🙂".chars() {
+        bytes += c.len
+    }
+    assert bytes == 10
+}
+
+test "stored list allocations" {
+    let chars = "aé한🙂".chars()
+    assert chars.len == 4
+    assert chars[0] == "a" and chars[1] == "é" and chars[2] == "한" and chars[3] == "🙂"
+}
+
+pub fn main() {
+    let text = "aé한🙂e\u{301}\0a"
+    assert copy_while_reassigning(text) == text
+    assert first("🙂한") == "🙂"
+    assert first("") == ""
+    println(count_a(text))
+}

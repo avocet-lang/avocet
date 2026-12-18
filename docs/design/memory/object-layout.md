@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-18
 related: [ARCH-MEM-001, DESIGN-MEM-006, DESIGN-RT-001, RFC-0001]
 ---
 
@@ -32,7 +32,7 @@ related: [ARCH-MEM-001, DESIGN-MEM-006, DESIGN-RT-001, RFC-0001]
 
 | 종류 | 본문 |
 | --- | --- |
-| 문자열 | `len: u64`, UTF-8 바이트, NUL 1바이트. NUL은 `len`에 포함하지 않으며 `as_c_str()`을 복사 없이 만든다. |
+| 문자열 | `len: u64`, UTF-8 바이트, NUL 1바이트. 네이티브 힙 문자열은 NUL 뒤에 여유 공간을 가질 수 있다. 정적 리터럴은 NUL까지 저장한다. |
 | 리스트 | 고정 크기 머리와 별도 원소 버퍼. 원소 간격은 [Value Layout](value-layout.md)이 정한다. |
 | 레코드, 튜플 | [Value Layout](value-layout.md)의 필드 오프셋 |
 | enum, 옵션, `Result` | `tag: i64`와 payload 슬롯. `Id<T>?`는 객체를 만들지 않는다([풀과 핸들](pool-and-handle.md)). |
@@ -43,6 +43,8 @@ related: [ARCH-MEM-001, DESIGN-MEM-006, DESIGN-RT-001, RFC-0001]
 - 헤더 전체가 `0`이면 단독 소유이고, 스레드 로컬이며, 고정되지 않았다. 제자리에서 고칠 수 있는 유일한 상태다. 다른 비트가 하나라도 있으면 복사 경로로 간다.
 - `kind`는 `00`에서 `01`로만 바뀐다.
 - 정적 상수의 헤더에는 쓰지 않는다.
+- 네이티브 힙 문자열의 UTF-8 용량은 길이 이상인 최소 2의 거듭제곱이다. 거듭제곱이 `isize::MAX / 2`를 넘으면 정확한 길이를 용량으로 사용한다. 할당·해제에 같은 계산을 적용하고, 제자리 연결은 계산된 용량이 그대로인 길이까지 허용한다. 여유 용량은 일반 힙 문자열에도 적용되며, 거듭제곱으로 반올림한 용량은 빈 문자열을 제외하면 길이의 두 배 미만이다.
+- `as_c_str()`는 길이 워드 바로 뒤의 바이트 주소를 반환한다. NUL과 여유 공간은 `len` 및 문자열 값에 포함되지 않는다. 연결이 끝날 때마다 새 길이 위치에 NUL을 쓴다.
 - 이 배치는 런타임, Cranelift, LLVM이 각자 읽고 쓰므로 세 곳이 함께 바뀌어야 한다.
 
 ## Testing and Verification

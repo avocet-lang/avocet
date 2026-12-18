@@ -2422,6 +2422,23 @@ impl<'a> FnLowerer<'a> {
                 let signs = [self.operand_signed(left), self.operand_signed(right)];
                 self.lower_binop(*op, (lv, lty), (rv, rty), signs, ops)
             }
+            MirRvalue::StrAppendOwned { left, right } => {
+                let left = self.lower_operand(left, ops);
+                let right = self.lower_operand(right, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: if self.wasm {
+                        "avocet.str_concat"
+                    } else {
+                        "avocet.str_append_owned"
+                    }
+                    .into(),
+                    result: Some((res.clone(), MlirType::AvocetStr)),
+                    operands: vec![left, right],
+                    attrs: vec![],
+                });
+                (res, MlirType::AvocetStr)
+            }
             MirRvalue::DropReuse { place, type_name } => {
                 let (val, val_ty) = self.lower_place_read(place, ops);
                 let res = self.fresh_val();
@@ -3091,6 +3108,32 @@ impl<'a> FnLowerer<'a> {
                         field: "len".into(),
                     };
                     return self.lower_place_read(&len, ops);
+                }
+                // These compiler-internal operations are reached only after a cursor bounds check.
+                if let (operation @ (".__utf8_byte" | ".__utf8_char"), [text, index]) =
+                    (callee.as_str(), args.as_slice())
+                {
+                    let byte = operation == ".__utf8_byte";
+                    let ty = if byte {
+                        MlirType::I64
+                    } else {
+                        MlirType::AvocetStr
+                    };
+                    let res = self.fresh_val();
+                    let text = self.lower_operand(&text.operand, ops);
+                    let index = self.lower_operand(&index.operand, ops);
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: if byte {
+                            "avocet.utf8_byte"
+                        } else {
+                            "avocet.utf8_char"
+                        }
+                        .into(),
+                        result: Some((res.clone(), ty.clone())),
+                        operands: vec![text, index],
+                        attrs: vec![],
+                    });
+                    return (res, ty);
                 }
                 // A built-in `str` method calls the runtime function Cranelift's native path
                 // calls; it borrows its arguments and returns a fresh value (Week 93).
@@ -5546,7 +5589,7 @@ fn collect_rvalue_slot_uses(
         | MirRvalue::VariantField { operand: op, .. } => {
             collect_operand_slot_uses(op, bb_idx, used_blocks)
         }
-        MirRvalue::Binary { left, right, .. } => {
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_slot_uses(left, bb_idx, used_blocks);
             collect_operand_slot_uses(right, bb_idx, used_blocks);
         }

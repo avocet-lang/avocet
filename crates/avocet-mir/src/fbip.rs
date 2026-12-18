@@ -18,12 +18,52 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_hir::Ty;
+use avocet_parser::BinaryOp;
 
 use crate::cfg::{
     BasicBlock, BlockId, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo,
     MirTerminator, ParamOwnership, TempId,
 };
 use crate::mir::MirProgram;
+
+pub(crate) fn run_string_append_pass(program: &mut MirProgram) {
+    let functions = program.functions.iter_mut().map(|f| &mut f.cfg);
+    let methods = program
+        .impls
+        .iter_mut()
+        .flat_map(|imp| imp.methods.iter_mut().map(|m| &mut m.cfg));
+    let tests = program.tests.iter_mut().map(|t| &mut t.cfg);
+    for body in functions.chain(methods).chain(tests) {
+        for block in &mut body.blocks {
+            let mut insts = std::mem::take(&mut block.insts).into_iter().peekable();
+            block.insts.reserve(insts.len());
+            while let Some(mut inst) = insts.next() {
+                if let MirInst::Assign { place, rvalue, .. } = &mut inst
+                    && let MirRvalue::Binary {
+                        op: BinaryOp::Add,
+                        left: MirOperand::Place(left),
+                        right,
+                    } = rvalue
+                    && let Some(MirInst::Drop {
+                        place: dropped,
+                        ty: Ty::Str,
+                    }) = insts.peek()
+                    && left == dropped
+                    && matches!(place, MirPlace::Temp(_))
+                    && place != left
+                    && matches!(left, MirPlace::Local { .. } | MirPlace::Temp(_))
+                {
+                    *rvalue = MirRvalue::StrAppendOwned {
+                        left: MirOperand::Place(left.clone()),
+                        right: right.clone(),
+                    };
+                    insts.next();
+                }
+                block.insts.push(inst);
+            }
+        }
+    }
+}
 
 /// Runs Perceus FBIP Reuse Analysis followed by RC Elision across all functions, impl methods,
 /// and inline tests in `program`.
@@ -543,6 +583,7 @@ fn rvalue_is_safe_for_rc_elision(
         MirRvalue::Use(op) | MirRvalue::UnwrapTry(op) | MirRvalue::PropagateTry(op) => {
             !op_touches(op)
         }
+        MirRvalue::StrAppendOwned { left, .. } => !op_touches(left),
         MirRvalue::StructInit { fields, .. }
         | MirRvalue::StackStructInit { fields, .. }
         | MirRvalue::AllocAt { fields, .. } => fields.iter().all(|(_, op)| !op_touches(op)),
@@ -635,7 +676,9 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
         | MirRvalue::IterNext(op)
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => op_reads(op),
-        MirRvalue::Binary { left, right, .. } => op_reads(left) || op_reads(right),
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+            op_reads(left) || op_reads(right)
+        }
         // A builtin method spells its receiver in the callee (`c.name.len()`), not in `args`.
         MirRvalue::Call { callee, args } => {
             callee_names_place(callee, target) || args.iter().any(|a| op_reads(&a.operand))

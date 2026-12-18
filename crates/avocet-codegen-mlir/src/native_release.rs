@@ -689,7 +689,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.const_str"
                 | "avocet.const_none"
                 | "avocet.token_is_valid" => true,
-                "avocet.str_concat" => matches!(
+                "avocet.str_concat" | "avocet.str_append_owned" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
@@ -867,6 +867,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.cmp_eq" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
+                ),
+                "avocet.utf8_byte" | "avocet.utf8_char" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetStr), (_, MlirType::I64)]
                 ),
                 "avocet.str_method" => string_attr(attrs, "method")
                     .and_then(crate::llvm_lower::str_method_sig)

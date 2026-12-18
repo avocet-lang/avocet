@@ -12,6 +12,10 @@ fn workspace_root() -> PathBuf {
 }
 
 fn run_file(rel: &str) -> avocet_codegen_cranelift::TestRunReport {
+    run_file_filtered(rel, None)
+}
+
+fn run_file_filtered(rel: &str, filter: Option<&str>) -> avocet_codegen_cranelift::TestRunReport {
     let path = workspace_root().join(rel);
     let content = fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
@@ -24,8 +28,25 @@ fn run_file(rel: &str) -> avocet_codegen_cranelift::TestRunReport {
     let mir = avocet_mir::lower_and_check(&source, &hir.program);
     assert!(mir.diagnostics.is_empty(), "MIR errors in {rel}");
 
-    avocet_codegen_cranelift::run_tests(&source, &mir.program, None)
+    avocet_codegen_cranelift::run_tests(&source, &mir.program, filter)
         .unwrap_or_else(|e| panic!("JIT error in {rel}: {e}"))
+}
+
+#[test]
+fn utf8_iteration_allocates_only_required_string_values() {
+    for (test, expected) in [
+        ("byte comparison allocations", 0),
+        ("streamed str allocations", 4),
+        ("stored list allocations", 5),
+    ] {
+        let before = avocet_rt::alloc_stats();
+        let report = run_file_filtered("tests/llvm_values/strings_utf8_for.avo", Some(test));
+        let after = avocet_rt::alloc_stats();
+        assert_eq!(report.passed_count(), 1, "{}", report.format_human());
+        assert!(report.all_passed(), "{}", report.format_human());
+        assert_eq!(after.alloc_count - before.alloc_count, expected, "{test}");
+        assert_eq!(after.live_objects, before.live_objects, "{test}");
+    }
 }
 
 #[test]

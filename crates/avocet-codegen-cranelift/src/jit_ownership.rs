@@ -381,7 +381,7 @@ pub(super) fn for_each_operand_mut(
             | MirRvalue::VariantTag(op)
             | MirRvalue::VariantField { operand: op, .. }
             | MirRvalue::IterNext(op) => f(op),
-            MirRvalue::Binary { left, right, .. } => {
+            MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
                 f(left);
                 f(right);
             }
@@ -593,7 +593,8 @@ pub(super) fn passes_str_literal(cfg: &avocet_mir::MirCfgBody) -> bool {
         .any(|inst| match inst {
             MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
                 MirRvalue::Call { args, .. } => args.iter().any(|a| literal(&a.operand)),
-                MirRvalue::Binary { left, right, .. } => literal(left) || literal(right),
+                MirRvalue::Binary { left, right, .. }
+                | MirRvalue::StrAppendOwned { left, right } => literal(left) || literal(right),
                 _ => false,
             },
             _ => false,
@@ -1741,6 +1742,12 @@ fn cfg_body_supported(
                                 _ => false,
                             }
                     }
+                    MirRvalue::StrAppendOwned { left, right } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && operand_ty(left) == Some(Ty::Str)
+                            && operand_ty(right) == Some(Ty::Str)
+                    }
                     MirRvalue::StructInit {
                         type_name, fields, ..
                     } => struct_supported(type_name, fields),
@@ -2596,6 +2603,8 @@ pub(super) fn native_method(
         (Ty::Str, "pad_left") => (Core("avocet_str_pad_left"), &[Int, Str], Ty::Str),
         (Ty::Str, "pad_right") => (Core("avocet_str_pad_right"), &[Int, Str], Ty::Str),
         (Ty::Str, "chars") => (Core("avocet_str_chars"), &[], str_list()),
+        (Ty::Str, "__utf8_byte") => (Core("avocet_str_utf8_byte"), &[Int], Ty::I64),
+        (Ty::Str, "__utf8_char") => (Core("avocet_str_utf8_char"), &[Int], Ty::Str),
         (Ty::Str, "split") => (Core("avocet_str_split"), &[Str], str_list()),
         (Ty::Str, "lines") => (Core("avocet_str_lines"), &[], str_list()),
         (Ty::Str, "__find") => (Core("avocet_str_find"), &[Str], Ty::I64),
@@ -2686,7 +2695,7 @@ fn rvalue_roots(rvalue: &MirRvalue, out: &mut Vec<Root>) {
     match rvalue {
         MirRvalue::Use(op) => operand_roots(op, out),
         MirRvalue::Call { args, .. } => args.iter().for_each(|a| operand_roots(&a.operand, out)),
-        MirRvalue::Binary { left, right, .. } => {
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             operand_roots(left, out);
             operand_roots(right, out);
         }

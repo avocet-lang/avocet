@@ -2506,6 +2506,31 @@ impl LlvmIrEmitter {
                             *cur_label = done;
                         }
                     }
+                    "avocet.utf8_byte" | "avocet.utf8_char" => {
+                        if let (Some((res, _)), [(text, _), (index, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let text = self.resolve_val(text, remap);
+                            let index = self.resolve_val(index, remap);
+                            let res = format_llvm_val(res);
+                            if op_name == "avocet.utf8_byte" {
+                                let data = self.fresh("utf8_data");
+                                let address = self.fresh("utf8_address");
+                                let byte = self.fresh("utf8_byte");
+                                let _ = writeln!(
+                                    out,
+                                    "  {data} = getelementptr i8, ptr {text}, i64 8\n  {address} = getelementptr i8, ptr {data}, i64 {index}\n  {byte} = load i8, ptr {address}, align 1\n  {res} = zext i8 {byte} to i64"
+                                );
+                            } else {
+                                self.decls
+                                    .insert("declare ptr @avocet_str_utf8_char(ptr, i64)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = call ptr @avocet_str_utf8_char(ptr {text}, i64 {index})"
+                                );
+                            }
+                        }
+                    }
                     "avocet.str_method" => {
                         let method = string_attr(attrs, "method").unwrap_or_default();
                         if let (Some((res, _)), Some((symbol, params, ret))) =
@@ -2545,17 +2570,22 @@ impl LlvmIrEmitter {
                             self.emit_str_interp(out, res, operands, remap);
                         }
                     }
-                    "avocet.str_concat" => {
+                    "avocet.str_concat" | "avocet.str_append_owned" => {
                         if let (Some((res, _)), [(left, _), (right, _)]) =
                             (result, operands.as_slice())
                         {
+                            let function = if op_name == "avocet.str_append_owned" {
+                                "avocet_str_append_owned"
+                            } else {
+                                "avocet_str_concat"
+                            };
                             self.decls
-                                .insert("declare ptr @avocet_str_concat(ptr, ptr)".into());
+                                .insert(format!("declare ptr @{function}(ptr, ptr)"));
                             let left = self.resolve_val(left, remap);
                             let right = self.resolve_val(right, remap);
                             let _ = writeln!(
                                 out,
-                                "  {} = call ptr @avocet_str_concat(ptr {left}, ptr {right})",
+                                "  {} = call ptr @{function}(ptr {left}, ptr {right})",
                                 format_llvm_val(res)
                             );
                         }

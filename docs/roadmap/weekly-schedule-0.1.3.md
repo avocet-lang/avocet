@@ -19,13 +19,13 @@
 
 ### 0.1.3-w2 — PERF-1 단독 소유 문자열 연결
 
-- [ ] [객체 배치](../design/memory/object-layout.md)와 [FBIP](../design/memory/fbip.md)의 소유권·FFI 조건을 검토하고 관련 설계를 갱신한 뒤 제자리 연결을 구현한다. 단독 소유, 공유·자기 별칭, 고정된 버퍼, 빈 문자열과 멀티바이트 문자열에서 연결 결과, 기존 값, 외부에 노출된 주소가 각 계약을 지키는지 검증한다.
-- [ ] `string_append`의 입력 크기별 실행 시간과 할당을 기준선과 비교해 시간이 크기에 비례하는지, Rust 대비 목표를 충족하는지 확인한다. 엄격 할당 감사와 ASAN 결과를 기록한다.
+- [x] [객체 배치](../design/memory/object-layout.md)와 [FBIP](../design/memory/fbip.md)의 소유권·FFI 조건을 설계에 반영하고 네이티브 제자리 연결을 구현했다. 단독 소유, 공유·자기 별칭, 고정된 버퍼, 빈 문자열과 멀티바이트 문자열의 결과 및 주소 보존을 검증했다. [PERF-1 검증 보고서](../reports/benchmarks/0.1.3-w2-owned-string-append.md)
+- [x] `string_append`는 입력이 8배 늘 때 실행 시간이 7.4배 늘었고 네 입력 크기에서 Rust의 2.28–2.58배를 기록했다. 20만 번 연결의 Perceus 할당이 20만 회에서 19회로 줄었다. 엄격 할당 감사와 런타임 ASAN이 통과했다. [측정 결과](../reports/benchmarks/0.1.3-w2-owned-string-append.md#실행-시간)
 
 ### 0.1.3-w3 — PERF-4 리스트 없는 문자 순회
 
-- [ ] [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md)을 검토하고 설계를 갱신한 뒤 `for c in s.chars()`에서 리스트 생성을 없앤다. `chars()`의 반환값을 리스트로 사용하는 기존 코드와 빈 문자열·ASCII·멀티바이트 입력의 문자 순서 및 결과를 검증한다.
-- [ ] 생성 코드와 할당 기록에서 순회용 리스트가 만들어지지 않음을 확인하고, `string_chars`의 출력과 Rust 대비 실행 시간을 비교한다.
+- [x] [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md)에 UTF-8 순회 하강 계약을 반영하고 `for c in s.chars()`에서 리스트 생성을 없앴다. `chars()`의 반환값을 리스트로 사용하는 기존 코드와 빈 문자열·ASCII·멀티바이트 입력의 문자 순서 및 결과를 검증했다. [PERF-4 검증 보고서](../reports/benchmarks/0.1.3-w3-streamed-string-iteration.md)
+- [x] 생성 코드에서 순회용 리스트 생성 호출이 사라졌고, JIT의 문자 비교 전용 순회에서 할당 0회를 확인했다. `string_chars`의 출력이 Rust와 일치했으며 두 입력 크기에서 실행 시간은 Rust의 1.97–2.30배였다. [측정 결과](../reports/benchmarks/0.1.3-w3-streamed-string-iteration.md#실행-시간)
 
 ### 0.1.3-w4 — PERF-3 중첩 리스트 읽기 인라인
 
@@ -55,4 +55,4 @@
 
 ## Status
 
-w1 기준선 측정과 병목 분석을 완료했다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
+w1 기준선과 w2 PERF-1, w3 PERF-4 검증을 완료했다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.

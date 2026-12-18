@@ -2416,6 +2416,12 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
+                "avocet.utf8_byte" | "avocet.utf8_char" => {
+                    if let (Some((res, _)), [(text, _), (index, _)]) = (result, operands.as_slice())
+                    {
+                        self.emit_utf8_cursor(res, text, index, op_name == "avocet.utf8_byte");
+                    }
+                }
                 "avocet.str_concat" | "avocet.str_interp" => {
                     if attrs.iter().any(|(key, value)| {
                         key == "has_format_spec" && matches!(value, MlirAttr::Bool(true))
@@ -3250,6 +3256,55 @@ impl<'a> WasmFnCompiler<'a> {
                 .unsupported
                 .push(format!("formatting {ty} as a string")),
         }
+    }
+
+    fn emit_utf8_cursor(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        index: &MlirValue,
+        byte: bool,
+    ) {
+        self.emit_get(text, WasmValType::I32);
+        self.emit_get(index, WasmValType::I64);
+        self.code.extend([0xA7, 0x6A]); // i32.wrap_i64, i32.add
+        if byte {
+            self.code.extend([0x2D, 0, 8, 0xAD]); // load8_u at byte offset 8, i64.extend_i32_u
+            self.emit_set(result, WasmValType::I64);
+            return;
+        }
+
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        let source = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x22, source);
+        self.code.extend([0x2D, 0, 0]); // i32.load8_u
+        let first = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x21, first);
+
+        // The caller visits only leading bytes, so each threshold adds one byte.
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]); // i32.ge_u, i32.add
+        }
+        let width = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x22, width);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0xAD);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, source);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0xFC, 10, 0, 0]); // memory.copy
     }
 
     fn emit_string_interp(&mut self, result: &MlirValue, parts: &[(MlirValue, MlirType)]) {

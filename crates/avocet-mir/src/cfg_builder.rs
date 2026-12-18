@@ -20,6 +20,7 @@ use crate::cfg::{
 use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt, MirStringPart};
 
 mod json;
+mod string_for;
 
 #[derive(Clone)]
 struct DeferEntry {
@@ -176,6 +177,7 @@ struct CfgFnBuilder<'a> {
     /// `ffi.CStr` temps produced by `s.as_c_str()`, mapped to the borrowed `str` place that
     /// must stay pinned while a foreign call reads it (RFC-0004 rule 1).
     cstr_pin_sources: HashMap<TempId, MirPlace>,
+    ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -209,6 +211,7 @@ impl<'a> CfgFnBuilder<'a> {
             in_defer_unwind: false,
             is_async: false,
             cstr_pin_sources: HashMap::new(),
+            ascii_comparison_bytes: HashMap::new(),
         }
     }
 
@@ -755,7 +758,11 @@ impl<'a> CfgFnBuilder<'a> {
                         HirPatternKind::Binding(_) | HirPatternKind::Wildcard
                     ) =>
             {
-                self.lower_list_for(pattern, iterable, body, *span);
+                if let Some(source) = string_for::source(iterable) {
+                    self.lower_string_for(pattern, source, body, *span);
+                } else {
+                    self.lower_list_for(pattern, iterable, body, *span);
+                }
             }
             MirStmt::For {
                 iterable,
@@ -825,7 +832,6 @@ impl<'a> CfgFnBuilder<'a> {
 
     /// `for x in xs` over a list, as the tree translator runs it: the list and its length are
     /// read once, then each pass binds element `idx` and advances `idx` before the body.
-    /// `for c in s` walks the one-character strings of `s.chars()` the same way.
     fn lower_list_for(
         &mut self,
         pattern: &HirPattern,
@@ -837,22 +843,11 @@ impl<'a> CfgFnBuilder<'a> {
         if self.terminated {
             return;
         }
-        let (list_ty, rvalue) = if iterable.ty == Ty::Str {
-            let call = MirRvalue::Call {
-                callee: ".chars".to_string(),
-                args: vec![MirCfgArg {
-                    operand: iter_op,
-                    pass_by_mut: false,
-                }],
-            };
-            (Ty::List(Box::new(Ty::Str)), call)
-        } else {
-            (iterable.ty.clone(), MirRvalue::Use(iter_op))
-        };
+        let list_ty = iterable.ty.clone();
         let list = self.new_temp(list_ty.clone());
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(list),
-            rvalue,
+            rvalue: MirRvalue::Use(iter_op),
             span,
         });
         let len = self.assign_temp(
@@ -1291,6 +1286,19 @@ impl<'a> CfgFnBuilder<'a> {
                 MirOperand::Place(MirPlace::Temp(result))
             }
             MirExprKind::Binary { op, left, right } => {
+                if let Some((id, ascii)) = string_for::ascii_comparison(expr)
+                    && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
+                {
+                    return self.assign_temp(
+                        Ty::Bool,
+                        MirRvalue::Binary {
+                            op: *op,
+                            left: byte,
+                            right: MirOperand::ConstInt(ascii.to_string()),
+                        },
+                        expr.span,
+                    );
+                }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {

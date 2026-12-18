@@ -19,10 +19,10 @@ use avocet_rt::{
     avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
     avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
     avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
-    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_concat, avocet_str_contains,
-    avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len,
-    avocet_str_new, avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field,
-    avocet_tagged_new1, avocet_tagged_tag,
+    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
+    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
+    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
+    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -284,6 +284,7 @@ pub(crate) struct RtFuncs {
     str_len: FuncId,
     str_eq: FuncId,
     str_concat: FuncId,
+    str_append_owned: FuncId,
     str_from_i64: FuncId,
     str_from_f64: FuncId,
     str_from_bool: FuncId,
@@ -369,6 +370,7 @@ struct LocalRtRefs {
     str_len: FuncRef,
     str_eq: FuncRef,
     str_concat: FuncRef,
+    str_append_owned: FuncRef,
     str_from_i64: FuncRef,
     str_from_f64: FuncRef,
     str_from_bool: FuncRef,
@@ -462,6 +464,7 @@ impl RtFuncs {
             str_len: module.declare_func_in_func(self.str_len, func),
             str_eq: module.declare_func_in_func(self.str_eq, func),
             str_concat: module.declare_func_in_func(self.str_concat, func),
+            str_append_owned: module.declare_func_in_func(self.str_append_owned, func),
             str_from_i64: module.declare_func_in_func(self.str_from_i64, func),
             str_from_f64: module.declare_func_in_func(self.str_from_f64, func),
             str_from_bool: module.declare_func_in_func(self.str_from_bool, func),
@@ -2082,6 +2085,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     jit_builder.symbol("avocet_str_eq", avocet_str_eq as *const u8);
     jit_builder.symbol("avocet_str_concat", avocet_str_concat as *const u8);
     jit_builder.symbol(
+        "avocet_str_append_owned",
+        avocet_str_append_owned as *const u8,
+    );
+    jit_builder.symbol(
         "avocet_aot_print_str",
         avocet_rt::avocet_aot_print_str as *const u8,
     );
@@ -2333,6 +2340,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         str_len: declare_import(module, "avocet_str_len", &[i64t], Some(i64t))?,
         str_eq: declare_import(module, "avocet_str_eq", &[i64t, i64t], Some(i64t))?,
         str_concat: declare_import(module, "avocet_str_concat", &[i64t, i64t], Some(i64t))?,
+        str_append_owned: declare_import(
+            module,
+            "avocet_str_append_owned",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
         str_from_i64: declare_import(module, "avocet_str_from_i64", &[i64t], Some(i64t))?,
         str_from_f64: declare_import(module, "avocet_str_from_f64", &[f64t], Some(i64t))?,
         str_from_bool: declare_import(module, "avocet_str_from_bool", &[i64t], Some(i64t))?,
@@ -3507,7 +3520,8 @@ fn compile_native_cfg_body<M: Module>(
                             | MirRvalue::Unary { operand: op, .. }
                             | MirRvalue::UnwrapTry(op)
                             | MirRvalue::PropagateTry(op) => count_op(op),
-                            MirRvalue::Binary { left, right, .. } => {
+                            MirRvalue::Binary { left, right, .. }
+                            | MirRvalue::StrAppendOwned { left, right } => {
                                 count_op(left);
                                 count_op(right);
                             }
@@ -6437,6 +6451,24 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
+                            }
+                            MirRvalue::StrAppendOwned { left, right } => {
+                                let (left, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (right, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let call = builder.ins().call(rt.str_append_owned, &[left, right]);
+                                builder.inst_results(call)[0]
                             }
                             MirRvalue::DropReuse {
                                 place: old_p,

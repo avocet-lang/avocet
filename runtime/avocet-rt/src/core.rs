@@ -269,6 +269,8 @@ core_fns! {
     avocet_str_split(I64, I64) -> I64;
     avocet_str_lines(I64) -> I64;
     avocet_str_chars(I64) -> I64;
+    avocet_str_utf8_byte(I64, I64) -> I64;
+    avocet_str_utf8_char(I64, I64) -> I64;
     avocet_str_slice(I64, I64, I64) -> I64;
     avocet_str_cmp(I64, I64) -> I64;
     avocet_str_is_int(I64) -> I64;
@@ -536,6 +538,29 @@ pub unsafe extern "C" fn avocet_str_lines(s: *const u8) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_str_chars(s: *const u8) -> *mut u8 {
     chars_list(unsafe { as_str(s) })
+}
+
+/// Reads the byte at the checked cursor of a compiler-generated UTF-8 loop.
+///
+/// # Safety
+/// `s` must be a live string and `offset` must be in bounds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_str_utf8_byte(s: *const u8, offset: usize) -> i64 {
+    i64::from(unsafe { avocet_str_bytes(s) }[offset])
+}
+
+/// Copies a single scalar into an owned string without materializing a list.
+///
+/// # Safety
+/// `s` must be a live UTF-8 string and `offset` must point to a scalar's leading byte.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_str_utf8_char(s: *const u8, offset: usize) -> *mut u8 {
+    let suffix = &unsafe { avocet_str_bytes(s) }[offset..];
+    let first = suffix[0];
+    let width =
+        1 + usize::from(first >= 0xC0) + usize::from(first >= 0xE0) + usize::from(first >= 0xF0);
+    let bytes = &suffix[..width];
+    unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) }
 }
 
 fn chars_list(s: &str) -> *mut u8 {
