@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.15
+spec_version: 0.4.16
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -35,7 +35,7 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | Immutable / Mutable | `let x = 10` / `let mut y = 0` | Immutable by default |
 | Destructuring | `let (a, b) = pair` / `let (x, (y, _)) = f()` | Tuple, name and `_` patterns, nested freely. A pattern that may not match (`Some(v)`, a variant, a literal) is `E4012`: use `match` |
 | Constant | `const MAX: u32 = 100` | Explicit type required |
-| Primitives | `i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `str` | UTF-8 strings. An integer literal must fit its type (`E4001`); `-` directly before a literal is part of it, so `-9223372036854775808` is `i64`'s minimum. `+ - * /`, negation and compound assignment on `i8`–`i32`/`u8`–`u32`, and conversions to them (`u8(n)`), trap with `E3021` when the result does not fit the type |
+| Primitives | `i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `str` | UTF-8 strings. An integer literal must fit its type (`E4001`); `-` directly before a literal is part of it, so `-9223372036854775808` is `i64`'s minimum. Integer arithmetic and conversions to narrower integers are range checked as specified below; the approved 64-bit extension is pending implementation |
 | Collections | `[T]` (list), `{K: V}` (map), `(A, B)` (tuple) | `[1, 2]`, `{"a": 1}`, empty map `{:}`. A one-element tuple is `(T,)`; `(T)` is `T` in parentheses, as `(x)` is `x` |
 | Interpolation | `"val={x}, fmt={y:.2}"` | Native in string literals (`{{`/`}}` escapes); `{...}` may hold string literals (`"{xs.join(",")}"`) |
 | String escapes | `\n` `\r` `\t` `\0` `\"` `\'` `\\` `\{` `\}`, `\x41`, `\u{AC00}` | `\xHH` is ASCII only (`00`–`7F`); `\u{...}` takes 1–6 hex digits of a Unicode scalar value. Any other escape is `E1005`. `\0` is an ordinary character, but C sees a string end there (`as_c_str`) |
@@ -264,8 +264,9 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 - `requires <expr>`: Precondition proven by caller (also used by MLIR to eliminate bounds checks).
 - `ensures <expr>`: Postcondition. Reference entry values with `old(expr)` and return value with `result`.
 - `invariant <expr>`: Checked when a native program constructs the struct or assigns directly to one of its fields, including assignments inside methods. A violation raises `E3014`.
-- Integer `/`, `%` and `/=` raise `E3020` for a zero divisor in native code.
-- Arithmetic on a sized integer narrower than 64 bits (`i8`–`i32`, `u8`–`u32`) and a conversion to one raise `E3021` (`integer_overflow`) when the result is outside the type's range.
+- Integer `+`, `-`, `*`, `/`, negation and corresponding compound assignments raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for all signed and unsigned widths. Conversions to narrower integers retain their existing range checks. Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`.
+- The same integer checks apply when evaluating module and local `const` initializers. The compiler reports the failing expression as a compile-time diagnostic.
+  The all-width arithmetic contract is approved in [ADR-0007](../adr/0007-checked-integer-arithmetic.md). COR-6 implements checked lowering for native and WASM arithmetic. Remaining conformance limitations and validation evidence are recorded in the [COR-6 report](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md).
 - C calling a retained callback after its `release()` raises `E3022` (`callback_released`) (§7.1).
 - `test "<name>" { ... }`: Co-located unit tests using `assert <expr>`. A test that does not compile (an error inside its block, or a construct code generation does not support) fails alone with its diagnostic; the other tests still run. An error outside every test stops the run.
 
@@ -343,9 +344,9 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 
 ### Current backend limitations
 
-Native `check` reports `E4017` for unsupported map and closure layouts, mutable closure captures, and unsupported async execution constructs. Map values support word-sized scalars, strings, scalar and string lists, native maps, callable values, and Python handles. Closure environments also support native records, tuples, enums, optionals, results, and lists of them. The `E4017` message names the unsupported value or operation, points at it and names the target. Function values are not yet supported on `wasm32-wasip2`: a build reports `E4017` at each function value it creates or calls, before emission. Map iteration remains outside native code generation. Collection adapters and inline `std.par` kernels support their documented lambda forms. `await` outside an async function or block is `E4018`. Core WebAssembly supports scalar function exports. Unsupported target operations fail the build.
+For the native host target, `check`, `run`, and `build` report `E4017` for unsupported map and closure layouts, mutable closure captures, and unsupported async execution constructs. Map values support word-sized scalars, strings, scalar and string lists, native maps, callable values, and Python handles. Closure environments also support native records, tuples, enums, optionals, results, and lists of them. The `E4017` message names the unsupported value or operation, points at it and names the target. Function values are not yet supported on `wasm32-wasip2`: a build reports `E4017` at each function value it creates or calls, before emission. Map iteration remains outside native code generation. Collection adapters and inline `std.par` kernels support their documented lambda forms. `await` outside an async function or block is `E4018`. Core WebAssembly supports scalar function exports. Unsupported target operations fail the build.
 
-With `AVOCET_STRICT_ALLOC_AUDIT=1`, `avocet check` reports heap-using bodies selected for the tree emitter. It emits `E4017` when the body has a `u64` binding or return type and `W4019` for other tree bodies with heap values. The warning preserves execution through the existing backend.
+With `AVOCET_STRICT_ALLOC_AUDIT=1`, `avocet check` reports `W4019` for heap-using bodies that still compile through the tree emitter. The ownership-aware path supports `u64` locals, parameters, and return values alongside heap values.
 
 ## 7. Zero-Cost C & Python FFI
 

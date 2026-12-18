@@ -1,0 +1,172 @@
+// 0.1.2-w2 (COR-5): Option<Struct> and Option<str> alongside function values on the native
+// ownership CFG path — struct fields (including `none` assignment), closure captures, lists,
+// tuples, enum payloads, and generic Elm-style App<State, Msg> records.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+struct State {
+    selected: Option<Item>
+    status: Option<str>
+    count: i64
+}
+
+struct App<S, M> {
+    init: S
+    update: fn(S, M) -> S
+}
+
+enum Msg {
+    Select(Option<Item>)
+    SetStatus(Option<str>)
+    Named { item: Option<Item>, tag: Option<str> }
+    Clear
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn make_item(id: i64, prefix: str) -> Item {
+    return Item { id: id, name: "{prefix}-{id}" }
+}
+
+fn update_state(s: State, m: Msg) -> State {
+    return match m {
+        Msg.Select(opt) => State { selected: opt, status: s.status, count: s.count + 1 },
+        Msg.SetStatus(opt) => State { selected: s.selected, status: opt, count: s.count + 1 },
+        Msg.Named { item, tag } => State { selected: item, status: tag, count: s.count + 1 },
+        Msg.Clear => State { selected: none, status: none, count: s.count + 1 },
+    }
+}
+
+fn replay(app: App<State, Msg>, msgs: [Msg]) -> State {
+    let mut s = app.init
+    for m in msgs {
+        s = app.update(s, m)
+    }
+    return s
+}
+
+fn clear_fields_with_fn(prefix: str) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut s = State {
+        selected: Some(make_item(10, prefix)),
+        status: Some("{prefix}:ready"),
+        count: 1,
+    }
+    let snapshot = s
+    s.status = none
+    s.selected = none
+    let snap_id = match snapshot.selected {
+        Some(it) => it.id + it.name.len(),
+        none => 0,
+    }
+    let cur_len = (s.status ?? "").len()
+    let snap_len = (snapshot.status ?? "").len()
+    return f(snap_id + cur_len + snap_len)
+}
+
+fn capture_option_struct(flag: bool, prefix: str) -> i64 {
+    let opt: Option<Item> = if flag { Some(make_item(7, prefix)) } else { none }
+    let f: fn(i64) -> i64 = |x: i64| match opt {
+        Some(it) => it.id + it.name.len() + x,
+        none => x,
+    }
+    return f(3)
+}
+
+fn list_and_tuple_option_struct(prefix: str) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let mut xs: [Option<Item>] = [Some(make_item(1, prefix)), none]
+    xs.push(Some(make_item(2, prefix)))
+    xs[0] = none
+    let pair: (Option<Item>, i64) = (Some(make_item(5, prefix)), xs.len())
+    let p_id = match pair.0 {
+        Some(it) => it.id + it.name.len(),
+        none => 0,
+    }
+    let last_id = match xs[2] {
+        Some(it) => it.id,
+        none => 0,
+    }
+    return f(p_id + pair.1 + last_id)
+}
+
+fn enum_payloads_with_fn(prefix: str) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let msgs = [
+        Msg.Select(Some(make_item(4, prefix))),
+        Msg.Select(none),
+        Msg.SetStatus(Some("{prefix}:ok")),
+        Msg.SetStatus(none),
+        Msg.Named { item: Some(make_item(6, prefix)), tag: none },
+    ]
+    let mut total = 0
+    for m in msgs {
+        let part = match m {
+            Msg.Select(Some(it)) => it.id,
+            Msg.Select(none) => 1,
+            Msg.SetStatus(Some(s)) => s.len(),
+            Msg.SetStatus(none) => 2,
+            Msg.Named { item, tag } => match item {
+                Some(it) => it.id + (tag ?? "").len(),
+                none => 0,
+            },
+            Msg.Clear => 0,
+        }
+        total = total + f(part)
+    }
+    return total
+}
+
+test "generic App with Option<Struct> and Option<str> fields" {
+    let app = App<State, Msg> {
+        init: State { selected: none, status: Some("init"), count: 0 },
+        update: update_state,
+    }
+    let final_s = replay(app, [
+        Msg.Select(Some(make_item(3, "box"))),
+        Msg.SetStatus(Some("done")),
+        Msg.Clear,
+        Msg.Named { item: Some(make_item(9, "end")), tag: Some("ok") },
+    ])
+    assert final_s.count == 4
+    assert (final_s.status ?? "") == "ok"
+    let id = match final_s.selected {
+        Some(it) => it.id,
+        none => -1,
+    }
+    assert id == 9
+}
+
+test "assigning none to Option<str> and Option<Struct> fields with COW" {
+    // snap_id = 10 + "go-10".len(5) = 15, cur_len = 0, snap_len = "go:ready".len(8) = 8 => f(23) = 24
+    assert clear_fields_with_fn("go") == 24
+}
+
+test "capturing Option<Struct> in a closure" {
+    // 7 + "hi-7".len(4) + 3 = 14
+    assert capture_option_struct(true, "hi") == 14
+    assert capture_option_struct(false, "hi") == 3
+}
+
+test "lists and tuples of Option<Struct> with function values" {
+    // p_id = 5 + "ab-5".len(4) = 9, pair.1 = 3, last_id = 2 => f(14) = 15
+    assert list_and_tuple_option_struct("ab") == 15
+}
+
+test "enum payloads of Option<Struct> and Option<str> with function values" {
+    // parts: 4, 1, "xy:ok".len(5), 2, 6 => each +1 => 5 + 2 + 6 + 3 + 7 = 23
+    assert enum_payloads_with_fn("xy") == 23
+}
+
+pub fn main() {
+    println(clear_fields_with_fn("go"))
+    println(capture_option_struct(true, "hi"))
+    println(capture_option_struct(false, "hi"))
+    println(list_and_tuple_option_struct("ab"))
+    println(enum_payloads_with_fn("xy"))
+}

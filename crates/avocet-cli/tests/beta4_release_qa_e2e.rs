@@ -79,7 +79,7 @@ fn release7_artifacts_are_synced() {
     let report = fs::read_to_string(root.join(&report_rel)).expect("Phase 4A report");
     assert!(report.contains(historical_tag));
     assert!(
-        report.contains(&format!("**Language spec**: `v{}`", en["spec_version"])),
+        report.contains("**Language spec**: `v0.4.10`"),
         "{report_rel} must name the shipped language spec"
     );
     assert!(report.contains("beta4_release_qa_e2e"));

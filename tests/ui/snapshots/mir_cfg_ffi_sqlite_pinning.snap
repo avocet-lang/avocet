@@ -6,11 +6,13 @@ fn query_version(db_path: str) -> Result<str, DbError> {
   bb0 (entry):
     StorageLive(db)
     db = none
-    _t0 = .as_c_str(db_path)
+    dup(db_path)
+    _t0 = db_path
     _t1 = ffi.addr_of(mut db)
-    ffi_pin(db_path) // for c:sqlite3.h.sqlite3_open
+    ffi_pin(_t0) // for c:sqlite3.h.sqlite3_open
     _t2 = c:sqlite3.h.sqlite3_open(_t0, _t1)
-    ffi_unpin(db_path) // after c:sqlite3.h.sqlite3_open
+    ffi_unpin(_t0) // after c:sqlite3.h.sqlite3_open
+    drop(_t0)
     StorageLive(rc)
     rc = _t2
     switch_try(db) -> [ok: bb1, err: bb2]
@@ -63,10 +65,12 @@ fn query_version(db_path: str) -> Result<str, DbError> {
 
 fn env_value(name: str) -> str? {
   bb0 (entry):
-    _t0 = .as_c_str(name)
-    ffi_pin(name) // for c:avocet_demo_libc.h.getenv
+    dup(name)
+    _t0 = name
+    ffi_pin(_t0) // for c:avocet_demo_libc.h.getenv
     _t1 = c:avocet_demo_libc.h.getenv(_t0)
-    ffi_unpin(name) // after c:avocet_demo_libc.h.getenv
+    ffi_unpin(_t0) // after c:avocet_demo_libc.h.getenv
+    drop(_t0)
     switch_try(_t1) -> [ok: bb1, err: bb2]
   bb1 (coalesce.some):
     _t2 = unwrap_try(_t1)

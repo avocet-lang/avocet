@@ -1,0 +1,31 @@
+// Case 4: Function value fn(...) and a struct holding Option<str> field.
+
+struct State {
+    status: Option<str>
+    count: i64
+}
+
+struct App {
+    init: State
+    update: fn(State, i64) -> State
+}
+
+fn step(s: State, delta: i64) -> State {
+    return State {
+        status: s.status,
+        count: s.count + delta,
+    }
+}
+
+pub fn main() {
+    let app = App {
+        init: State {
+            status: Some("ready"),
+            count: 0,
+        },
+        update: step,
+    }
+    let next = app.update(app.init, 5)
+    let label = next.status ?? "unknown"
+    println("{next.count}:{label}")
+}

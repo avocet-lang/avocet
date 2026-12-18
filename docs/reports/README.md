@@ -6,6 +6,10 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
+| [0.1.2-w4-checked-integer-arithmetic.md](release-validation/0.1.2-w4-checked-integer-arithmetic.md) | COR-6 정수 산술 검사와 백엔드 일치 검증 |
+| [0.1.2-w3-wasmtime-verification.md](release-validation/0.1.2-w3-wasmtime-verification.md) | Wasmtime 필수 실행 COR-1 재검증 및 COR-6 산술 규칙 승인 |
+| [0.1.2-w3-wasm-contract-checks.md](release-validation/0.1.2-w3-wasm-contract-checks.md) | WASM 계약·좁은 정수 경계 및 필수 검증의 부분 판정 |
 | [v0.1.1-release-gate.md](release-validation/v0.1.1-release-gate.md) | 0.1.1 게이트와 0.1.0 대비 성능 |
 | [v0.1.0-week84-rc-release-readiness.md](release-validation/v0.1.0-week84-rc-release-readiness.md) | 0.1.0 배포 준비 |
 | [v0.1.0-week83-rc-gate.md](release-validation/v0.1.0-week83-rc-gate.md) | 0.1.0 RC 조건별 판정 |
@@ -27,6 +31,8 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.2-w1-checked-i64-llvm.md](benchmarks/0.1.2-w1-checked-i64-llvm.md) | 0.1.1 LLVM `i64` 산술 검사 후보의 동작과 실행 비용 |
+| [v0.1.1-language-feature-performance-review.md](benchmarks/v0.1.1-language-feature-performance-review.md) | 0.1.1의 C·Rust 대비 성능과 기능 공백 |
 | [week68-llm-self-healing-100-tasks.md](benchmarks/week68-llm-self-healing-100-tasks.md) | LLM이 진단으로 코드를 고치는 비율 |
 | [week58-cpu-and-simd-performance.md](benchmarks/week58-cpu-and-simd-performance.md) | C 대비 CPU와 SIMD |
 | [week49-arena-cache-locality.md](benchmarks/week49-arena-cache-locality.md) | `Pool` 순회의 캐시 지역성 |

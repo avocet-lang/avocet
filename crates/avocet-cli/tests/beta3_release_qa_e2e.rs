@@ -301,7 +301,7 @@ fn c_ffi_libc_fixture_passes_under_the_cli_jit() {
         .unwrap();
     assert_success(&out, "avocet test jit_ffi_libc.avo");
     assert!(
-        stdout_of(&out).contains("6 passed; 0 failed"),
+        stdout_of(&out).contains("7 passed; 0 failed"),
         "{}",
         stdout_of(&out)
     );

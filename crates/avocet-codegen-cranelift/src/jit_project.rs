@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_diag::{Diagnostic, ErrorCode, Patch, SourceFile, SpanRole};
+use avocet_diag::{Diagnostic, ErrorCode, SourceFile, SpanRole};
 use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
@@ -130,7 +130,6 @@ pub fn native_codegen_diagnostics(
                 methods,
                 imported_fns: imported_fns.clone(),
                 fn_ids,
-                unique_fbip_fns: HashMap::new(),
                 foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
@@ -169,8 +168,7 @@ pub fn native_codegen_diagnostics(
                     !meta.owned_cfg_fns.contains(id)
                         && !(native_ids.contains(id)
                             && (super::use_fbip_cfg_path(f)
-                                || super::contracted_fbip_general(f).is_some()
-                                || super::jit_ownership::par_kernel_fn(f)))
+                                || super::contracted_fbip_general(f).is_some()))
                 })
                 .map(|(f, _)| (&f.cfg, f.sig.span))
                 .chain(
@@ -201,34 +199,25 @@ pub fn native_codegen_diagnostics(
                 if !heap || !reported.insert(span) {
                     continue;
                 }
-                let u64_binding = cfg.return_type == Ty::U64
-                    || cfg.params.iter().any(|p| p.ty == Ty::U64)
-                    || cfg.locals.iter().any(|l| l.ty == Ty::U64);
-                let (code, message) = if u64_binding {
-                    (ErrorCode::E4017, "Strict allocation auditing cannot track heap values in a body with u64 bindings.".to_string())
-                } else {
-                    (
-                        ErrorCode::W4019,
-                        format!(
-                            "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
-                            cfg.name
-                        ),
-                    )
-                };
-                let diagnostic = Diagnostic::builder(code, message);
-                let diagnostic = if u64_binding {
-                    diagnostic.with_patch(Patch::review_unsupported_operation(
-                    "Review the unsigned calculation boundary",
-                    "Consider isolating u64 arithmetic in a function that handles only scalars so heap values can stay in code covered by the strict allocation audit. Keep the unsigned range and overflow behavior.",
-                ))
+                let diagnostic = Diagnostic::builder(
+                    ErrorCode::W4019,
+                    format!(
+                        "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
+                        cfg.name
+                    ),
+                )
+                .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true));
+                let diagnostic = if let Some(rejection) = super::jit_ownership::rejection(cfg) {
+                    diagnostic.with_span(source.diagnostic_span(
+                        rejection.span.unwrap_or(span),
+                        SpanRole::Secondary,
+                        Some(rejection.what.clone()),
+                        true,
+                    ))
                 } else {
                     diagnostic
                 };
-                diagnostics.push(
-                    diagnostic
-                        .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true))
-                        .build(),
-                );
+                diagnostics.push(diagnostic.build());
             }
             imported_native.extend(meta.native_exports(name, mir));
             for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
@@ -396,6 +385,9 @@ pub(crate) fn foreign_methods<'a>(
         }
         let local = local_types(mir);
         for (imp_idx, imp) in mir.impls.iter().enumerate() {
+            if !imp.generic_params.is_empty() {
+                continue;
+            }
             let own_type_name = target_type_name(&imp.target_type);
             let key_type = target_type_name(&qualify_ty(&imp.target_type, module, &local));
             for (meth_idx, m) in imp.methods.iter().enumerate() {

@@ -47,7 +47,10 @@ pub(super) const FN_LIST_PUSH: u32 = 5;
 pub(super) const FN_LIST_UNIQUE: u32 = 6;
 const FN_FORMAT_INT: u32 = 7;
 const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
-const FN_WRITE_STDOUT: u32 = FN_STR_EQ + 1; // only present when the module imports fd_write
+const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
+const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
+const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
+const FN_WRITE_STDOUT: u32 = FN_DIV_ZERO_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 const DATA_START: i32 = 32;
@@ -251,6 +254,16 @@ pub(crate) fn emit_wasm_module(
         results: vec![I32],
     }));
     code_bodies.push(encode_string_eq_body());
+    // Named trap frames preserve the Avocet diagnostic in Wasmtime backtraces without
+    // introducing a host import into pure Core or component functions.
+    let trap_sig = intern_sig(WasmFuncSig {
+        params: vec![],
+        results: vec![],
+    });
+    for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
+        func_type_indices.push(trap_sig);
+        code_bodies.push(vec![0, 0x00, 0x0B]); // no locals; unreachable; end
+    }
     if has_stdout {
         func_type_indices.push(intern_sig(WasmFuncSig {
             params: vec![WasmValType::I32; 2],
@@ -436,6 +449,21 @@ pub(crate) fn emit_wasm_module(
     write_name(&mut wit_sec, "avocet.wit");
     wit_sec.extend_from_slice(wit.wit_text.as_bytes());
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
+
+    let mut names = Vec::new();
+    write_u32_leb(&mut names, 3);
+    for (index, name) in [
+        (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
+        (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
+        (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+    ] {
+        write_u32_leb(&mut names, imports + index);
+        write_name(&mut names, name);
+    }
+    let mut name_section = Vec::new();
+    write_name(&mut name_section, "name");
+    write_section(&mut name_section, 1, &names); // function names subsection
+    write_section(&mut wasm, SEC_CUSTOM, &name_section);
 
     wasmparser::Validator::new()
         .validate_all(&wasm)
@@ -1400,6 +1428,107 @@ impl<'a> WasmFnCompiler<'a> {
         }
     }
 
+    // The condition on the stack denotes failure, not success.
+    fn emit_integer_trap_if(&mut self, trap: u32) {
+        self.code.extend([0x04, 0x40]); // if void
+        self.call_runtime(trap);
+        self.code.extend([0x00, 0x0B]); // unreachable; end
+    }
+
+    fn emit_i64_const(&mut self, value: i64) {
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, value);
+    }
+
+    /// WASM has no overflow flags. For multiplication, verify the quotient of
+    /// the product, excluding zero and the signed exceptional division first.
+    fn emit_checked_int(
+        &mut self,
+        result: &MlirValue,
+        lhs: &MlirValue,
+        rhs: &MlirValue,
+        op: &str,
+        signed: bool,
+    ) {
+        const WORD: WasmValType = WasmValType::I64;
+        if matches!(op, "div" | "rem") {
+            self.emit_get(rhs, WORD);
+            self.code.push(0x50); // i64.eqz
+            self.emit_integer_trap_if(FN_DIV_ZERO_TRAP);
+            if signed && op == "div" {
+                self.emit_get(lhs, WORD);
+                self.emit_i64_const(i64::MIN);
+                self.code.push(0x51); // i64.eq
+                self.emit_get(rhs, WORD);
+                self.emit_i64_const(-1);
+                self.code.extend([0x51, 0x71]); // eq; i32.and
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            self.emit_get(lhs, WORD);
+            self.emit_get(rhs, WORD);
+            self.code.push(match (op, signed) {
+                ("div", true) => 0x7F,
+                ("div", false) => 0x80,
+                ("rem", true) => 0x81,
+                ("rem", false) => 0x82,
+                _ => unreachable!(),
+            });
+            self.emit_set(result, WORD);
+            return;
+        }
+        self.emit_get(lhs, WORD);
+        self.emit_get(rhs, WORD);
+        self.code.push(match op {
+            "add" => 0x7C,
+            "sub" => 0x7D,
+            "mul" => 0x7E,
+            _ => unreachable!(),
+        });
+        self.emit_set(result, WORD);
+        match (op, signed) {
+            ("add" | "sub", true) => {
+                // Addition: (a ^ result) & (b ^ result) < 0.
+                // Subtraction: (a ^ b) & (a ^ result) < 0.
+                self.emit_get(lhs, WORD);
+                self.emit_get(if op == "add" { result } else { rhs }, WORD);
+                self.code.push(0x85);
+                self.emit_get(if op == "add" { rhs } else { lhs }, WORD);
+                self.emit_get(result, WORD);
+                self.code.extend([0x85, 0x83]);
+                self.emit_i64_const(0);
+                self.code.push(0x53); // i64.lt_s
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            ("add", false) | ("sub", false) => {
+                self.emit_get(if op == "add" { result } else { lhs }, WORD);
+                self.emit_get(if op == "add" { lhs } else { rhs }, WORD);
+                self.code.push(0x54); // i64.lt_u
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+            }
+            ("mul", _) => {
+                self.emit_get(rhs, WORD);
+                self.code.extend([0x50, 0x45, 0x04, 0x40]); // if rhs != 0
+                if signed {
+                    self.emit_get(result, WORD);
+                    self.emit_i64_const(i64::MIN);
+                    self.code.push(0x51);
+                    self.emit_get(rhs, WORD);
+                    self.emit_i64_const(-1);
+                    self.code.extend([0x51, 0x71]);
+                    self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                }
+                self.emit_get(result, WORD);
+                self.emit_get(rhs, WORD);
+                self.code.push(if signed { 0x7F } else { 0x80 });
+                self.emit_get(lhs, WORD);
+                self.code.push(0x52); // i64.ne
+                self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                self.code.push(0x0B);
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn emit_ops(&mut self, ops: &[MlirOp]) {
         for op in ops {
             self.emit_op(op);
@@ -1737,8 +1866,17 @@ impl<'a> WasmFnCompiler<'a> {
                             .push(format!("call to {callee} with incorrect arity"));
                         return;
                     }
+                    let mut param_index = 0;
                     for (v, ty) in args {
-                        self.emit_get_typed(v, ty);
+                        let parts = mlir_ty_to_wasm_parts(ty).len();
+                        if parts == 1 {
+                            // Integer literals can reach a narrow parameter as i64 SSA values.
+                            // The call must use the callee's actual WASM carrier (i32).
+                            self.emit_get(v, sig.params[param_index]);
+                        } else {
+                            self.emit_get_typed(v, ty);
+                        }
+                        param_index += parts;
                     }
                     self.code.push(0x10); // call
                     write_u32_leb(&mut self.code, *fn_idx);
@@ -1785,17 +1923,27 @@ impl<'a> WasmFnCompiler<'a> {
                     self.emit_store_typed(result, fv, fty, offset);
                 }
             }
-            MlirOp::AvocetAssert { cond, .. } => {
-                // Runtime contract enforcement in WASM: trap with `unreachable` on false!
+            MlirOp::AvocetAssert {
+                cond,
+                contract_kind,
+                ..
+            } => {
+                // An assumption is valid only after checking the precondition at runtime.
                 self.emit_get(cond, WasmValType::I32);
                 self.code.push(0x45); // i32.eqz
                 self.code.push(0x04); // if void
                 self.code.push(0x40);
+                match contract_kind.as_str() {
+                    "requires" => self.call_runtime(FN_CONTRACT_TRAP),
+                    "integer_overflow" => self.call_runtime(FN_OVERFLOW_TRAP),
+                    "division_by_zero" => self.call_runtime(FN_DIV_ZERO_TRAP),
+                    _ => {}
+                }
                 self.code.push(0x00); // unreachable
                 self.code.push(0x0B); // end
             }
             MlirOp::AvocetAssume { .. } => {
-                // Static optimization hint: 0 runtime cost.
+                // The WASM lowerer emits a checked assertion before the optimization fact.
             }
             MlirOp::AvocetGeneric {
                 op_name,
@@ -1803,6 +1951,18 @@ impl<'a> WasmFnCompiler<'a> {
                 operands,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.checked_int" => {
+                    if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
+                        let op = attr_str(attrs, "operation").expect("checked integer operation");
+                        let signed = attrs
+                            .iter()
+                            .any(|(key, value)| key == "signed" && *value == MlirAttr::Bool(true));
+                        self.emit_checked_int(res, lhs, rhs, op, signed);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked integer operation".into());
+                    }
+                }
                 "avocet.wasm_rc_inc" => {
                     if let Some((v, _)) = operands.first() {
                         self.emit_get(v, WasmValType::I32);
@@ -2140,7 +2300,39 @@ impl<'a> WasmFnCompiler<'a> {
                             return;
                         }
                         let wt = mlir_ty_to_wasm(rty);
-                        self.emit_get(src, wt);
+                        let source_ty = &operands[0].1;
+                        if wt == WasmValType::I64
+                            && matches!(source_ty, MlirType::F32 | MlirType::F64)
+                            && attrs.iter().any(|(key, value)| {
+                                key == "saturating" && matches!(value, MlirAttr::Bool(true))
+                            })
+                        {
+                            self.emit_get(src, mlir_ty_to_wasm(source_ty));
+                            self.code
+                                .extend([0xFC, if *source_ty == MlirType::F32 { 4 } else { 6 }]);
+                        } else if wt == WasmValType::I64
+                            && matches!(source_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                        {
+                            self.emit_get(src, WasmValType::I32);
+                            let signed = !attrs.iter().any(|(key, value)| {
+                                key == "signed" && matches!(value, MlirAttr::Bool(false))
+                            });
+                            // Narrow loads are unsigned; normalize the declared width before widening.
+                            let shift = match source_ty {
+                                MlirType::I8 => 24,
+                                MlirType::I16 => 16,
+                                _ => 0,
+                            };
+                            if shift != 0 {
+                                wasm_i32(&mut self.code, shift);
+                                self.code.push(0x74); // i32.shl
+                                wasm_i32(&mut self.code, shift);
+                                self.code.push(if signed { 0x75 } else { 0x76 });
+                            }
+                            self.code.push(if signed { 0xAC } else { 0xAD });
+                        } else {
+                            self.emit_get(src, wt);
+                        }
                         self.emit_set(res, wt);
                     }
                 }

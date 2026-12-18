@@ -676,6 +676,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 result,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.checked_int" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::I64), (_, MlirType::I64)]
+                ),
                 "avocet.alloca"
                 | "avocet.load"
                 | "avocet.store"

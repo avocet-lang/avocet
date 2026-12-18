@@ -1,0 +1,45 @@
+// Case 6: Option methods (unwrap_or, map) with fn(...) in the same body.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn unwrap_or_option_struct(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<Item> = if flag { Some(Item { id: 4, name: "four" }) } else { none }
+    let it = opt.unwrap_or(Item { id: 0, name: "zero" })
+    return f(it.id)
+}
+
+fn unwrap_or_option_str(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<str> = if flag { Some("hi") } else { none }
+    let s = opt.unwrap_or("fallback")
+    return f(s.len())
+}
+
+fn map_option_struct(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<Item> = if flag { Some(Item { id: 4, name: "four" }) } else { none }
+    let mapped = opt.map(|it: Item| it.id)
+    return f(mapped ?? 0)
+}
+
+fn map_option_str(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<str> = if flag { Some("hi") } else { none }
+    let mapped = opt.map(|s: str| s.len())
+    return f(mapped ?? 0)
+}
+
+pub fn main() {
+    println(unwrap_or_option_struct(true))
+    println(unwrap_or_option_str(true))
+    println(map_option_struct(true))
+    println(map_option_str(true))
+}

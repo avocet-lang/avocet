@@ -1,5 +1,5 @@
-// `==` on optionals, results and lists compares structurally when it decides a branch, as
-// it does as a value. Each function has a `u64` binding, which keeps it on the tree MIR path.
+// `==` on optionals, results and lists compares structurally in branch conditions. The `u64`
+// bindings exercise unsigned locals alongside those heap values under the allocation audit.
 
 fn same_opt(a: i64, b: i64) -> bool {
     let w: u64 = 1

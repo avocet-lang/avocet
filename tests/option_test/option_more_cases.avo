@@ -1,0 +1,102 @@
+// Case 8: Generic App<S, M>, recursive Option<Self>, Option<T> as fn param, equality, Map values.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+struct Node {
+    val: i64
+    next: Option<Node>
+}
+
+struct StrState {
+    status: Option<str>
+}
+
+struct GenericApp<S, M> {
+    init: S
+    update: fn(S, M) -> S
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn take_opt_struct(opt: Option<Item>) -> i64 {
+    return match opt {
+        Some(it) => it.id,
+        none => 0,
+    }
+}
+
+fn take_opt_str(opt: Option<str>) -> i64 {
+    return match opt {
+        Some(s) => s.len(),
+        none => 0,
+    }
+}
+
+fn update_str_state(s: StrState, msg: str) -> StrState {
+    return StrState { status: Some(msg) }
+}
+
+// 8a: Recursive Option<Self> struct field + fn(...)
+fn recursive_option_self() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let n = Node { val: 1, next: Some(Node { val: 2, next: none }) }
+    return match n.next {
+        Some(child) => f(child.val),
+        none => f(n.val),
+    }
+}
+
+// 8b: fn(Option<Struct>) -> i64 and fn(Option<str>) -> i64
+fn fn_taking_options() -> i64 {
+    let f1: fn(Option<Item>) -> i64 = take_opt_struct
+    let f2: fn(Option<str>) -> i64 = take_opt_str
+    return f1(Some(Item { id: 10, name: "x" })) + f2(Some("hi"))
+}
+
+// 8c: Generic App<StrState, str> with Option<str> inside S
+fn generic_app_with_opt_str() -> i64 {
+    let app = GenericApp<StrState, str> {
+        init: StrState { status: none },
+        update: update_str_state,
+    }
+    let next = app.update(app.init, "ok")
+    let s = next.status ?? ""
+    return s.len()
+}
+
+// 8d: Structural equality `opt == Some(...)` with fn(...)
+fn structural_eq_opt_str() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let a: Option<str> = Some("hi")
+    if a == Some("hi") {
+        return f(1)
+    }
+    return f(0)
+}
+
+// 8e: {str: Option<str>} and {str: Option<Item>} with fn(...)
+fn map_opt_str() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let m: {str: Option<str>} = {"a": Some("hi")}
+    return f(m.len)
+}
+
+fn map_opt_struct() -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let m: {str: Option<Item>} = {"a": Some(Item { id: 1, name: "a" })}
+    return f(m.len)
+}
+
+pub fn main() {
+    println(recursive_option_self())
+    println(fn_taking_options())
+    println(generic_app_with_opt_str())
+    println(structural_eq_opt_str())
+    println(map_opt_str())
+    println(map_opt_struct())
+}

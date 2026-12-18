@@ -113,6 +113,15 @@ fn plain_values_convert_to_optionals_in_every_backend() {
     }
 }
 
+#[test]
+fn option_struct_and_str_with_fn_values_run_in_every_backend() {
+    let fixture = repo().join("tests/ui/pass/option_struct_and_str_fn_values.avo");
+    let dir = scratch("option_struct_str");
+    for (backend, stdout) in every_backend(&[fixture.as_os_str()], &dir, "5 passed; 0 failed") {
+        assert_eq!(stdout, "24\n14\n3\n15\n23\n", "{backend}");
+    }
+}
+
 // The Elm acceptance example links a C library since Week 92; `week92_ffi_callbacks_e2e`
 // builds it and runs the example in every backend.
 
@@ -176,11 +185,11 @@ fn function_value_equality_and_printing_are_rejected() {
 
 #[test]
 fn unsupported_native_bodies_name_the_value_location_and_target() {
-    let source = "fn inc(x: i64) -> i64 {\n    return x + 1\n}\n\ntest \"u64\" {\n    let f = inc\n    let big: u64 = 3\n    let m = {1: big}\n    assert f(1) == 2\n}\n";
+    let source = "fn inc(x: i64) -> i64 {\n    return x + 1\n}\n\ntest \"unsupported map value\" {\n    let f = inc\n    let m: {i64: i64?} = {1: Some(3)}\n    assert f(1) == 2\n}\n";
     let out = check_fails(source, "e4017");
     assert!(out.contains("E4017"), "{out}");
     assert!(
-        out.contains("does not support the binding 'big' of type 'u64' in this body yet"),
+        out.contains("does not support the binding 'm' of type '{i64: i64?}' in this body yet"),
         "{out}"
     );
     assert!(out.contains("main.avo:7:5"), "{out}");
@@ -201,7 +210,7 @@ fn unsupported_native_bodies_name_the_value_location_and_target() {
     let test = avocet().arg("test").arg(&path).output().unwrap();
     let test = text(&test);
     assert!(
-        test.contains("does not support the binding 'big' of type 'u64' in this test yet"),
+        test.contains("does not support the binding 'm' of type '{i64: i64?}' in this test yet"),
         "{test}"
     );
     assert!(!test.contains("cross-module"), "{test}");

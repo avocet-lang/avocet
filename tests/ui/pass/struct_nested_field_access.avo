@@ -13,3 +13,11 @@ pub fn deposit_primary(w: mut Wallet, amount: i64) -> i64
     w.primary.balance += amount
     return w.primary.balance
 }
+
+test "a nested compound assignment preserves the other wallet" {
+    let mut wallet = Wallet { primary: Account { balance: 10 } }
+    let before = wallet
+    assert deposit_primary(wallet, 5) == 15
+    assert wallet.primary.balance == 15
+    assert before.primary.balance == 10
+}

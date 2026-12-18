@@ -48,14 +48,22 @@ fn jit_calls_c_runtime_functions_constants_and_struct_fields() {
     let called: Vec<&str> = foreign.functions.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
         called,
-        ["abs", "free", "getenv", "localeconv", "malloc", "strlen"]
+        [
+            "abs",
+            "free",
+            "getenv",
+            "localeconv",
+            "malloc",
+            "strlen",
+            "strncmp"
+        ]
     );
     assert_eq!(foreign.link, None);
     assert!(FfiLinkOptions::default().libraries_for(&mir).is_empty());
 
     let report = run_tests_with_ffi(&source, &mir, None, &FfiLinkOptions::default()).unwrap();
     assert!(report.all_passed(), "{}", report.format_human());
-    assert_eq!(report.passed_count(), 6);
+    assert_eq!(report.passed_count(), 7);
 }
 
 /// Copies the system SQLite header as `sqlite3.h` into a temp include dir, returning the dir
@@ -190,4 +198,18 @@ pub fn unknown_constant() -> i32 {
             .any(|m| m.starts_with("E4002") && m.contains("Undefined C constant 'NOT_A_MACRO'")),
         "{msgs:?}"
     );
+}
+
+#[test]
+fn ffi_fixtures_pass_strict_allocation_audit_on_cfg_path() {
+    let include = workspace_root().join("tests/ui/include");
+    for rel in [
+        "tests/ui/pass/jit_ffi_libc.avo",
+        "tests/ui/pass/ffi_sqlite_pinning.avo",
+    ] {
+        let (source, mir) = lower(rel, &include);
+        let diagnostics =
+            avocet_codegen_cranelift::native_codegen_diagnostics(&[("", &source, &mir)], true);
+        assert!(diagnostics.is_empty(), "{rel}: {diagnostics:#?}");
+    }
 }

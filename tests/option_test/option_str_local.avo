@@ -1,0 +1,43 @@
+// Case 2: Function value fn(...) and local Option<str> in the same body.
+
+fn decorate(s: str) -> str {
+    return "[{s}]"
+}
+
+fn find_label(flag: bool) -> Option<str> {
+    if flag {
+        return Some("hello")
+    }
+    return none
+}
+
+fn run_with_match(flag: bool) -> str {
+    let f: fn(str) -> str = decorate
+    let opt: Option<str> = find_label(flag)
+    return match opt {
+        Some(s) => f(s),
+        none => f("none"),
+    }
+}
+
+fn run_with_coalesce(flag: bool) -> str {
+    let f: fn(str) -> str = decorate
+    let opt: Option<str> = find_label(flag)
+    let text = opt ?? "default"
+    return f(text)
+}
+
+fn run_with_fn_param_and_return(flag: bool) -> str {
+    let make: fn(bool) -> Option<str> = find_label
+    let opt = make(flag)
+    return opt ?? "empty"
+}
+
+pub fn main() {
+    println(run_with_match(true))
+    println(run_with_match(false))
+    println(run_with_coalesce(true))
+    println(run_with_coalesce(false))
+    println(run_with_fn_param_and_return(true))
+    println(run_with_fn_param_and_return(false))
+}

@@ -21,7 +21,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 - LLVM에서 만드는 함수는 모든 타입과 연산에 실행 가능한 하강이 있어야 한다. 하나라도 없으면 함수 전체를 Cranelift로 보낸다.
 - Cranelift에 남긴 함수는 이름과 이유를 항상 보고한다. 조용히 바꾸지 않는다.
 - 실행용 IR에는 증명된 속성만 붙인다. 참조 카운팅 호출의 영향을 받는 포인터에는 `noalias`를 생략한다.
-- 64비트보다 좁은 정수의 오버플로, 0으로 나누기, 경계 초과는 Debug와 같은 진단으로 끝난다.
+- 정수 산술의 범위 초과와 0으로 나누기는 [공통 검사 하강 계약](value-representation.md)에 따라 Debug와 같은 진단으로 끝나야 한다.
 
 ## Algorithms
 
@@ -56,6 +56,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
 
 - 비동기 함수
+- 맵의 값을 읽는 함수(`m[key]`). 위 테스트는 맵을 읽지 않아 이 전환을 검사하지 않는다.
 - 문자열의 `chars`, `split`, `lines`와 슬라이스
 - `std.path`, `std.time`, `std.fs`, `std.env`, `std.io`
 - 동적 값 메서드(`value.__fmt` 등)

@@ -40,14 +40,8 @@ fn ui_pass_dir() -> PathBuf {
 }
 
 fn run_ui_fixture(command: &str, name: &str) -> Output {
-    // This fixture deliberately exercises structural equality in the tree emitter.
-    let strict = if name == "structural_eq_conditions.avo" {
-        "0"
-    } else {
-        "1"
-    };
     avocet()
-        .env("AVOCET_STRICT_ALLOC_AUDIT", strict)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
         .args([command, "--error-format", "ai-json"])
         .arg(ui_pass_dir().join(name))
         .output()
@@ -114,6 +108,12 @@ fn assert_ui_shard_executes(shard: usize) {
         let check = run_ui_fixture("check", name);
         let checked = report(&check);
         assert!(check.status.success(), "{name}: {checked}");
+        for diagnostic in checked["diagnostics"].as_array().unwrap() {
+            assert!(
+                !matches!(diagnostic["code"].as_str(), Some("E4017" | "W4019")),
+                "{name}: {diagnostic}"
+            );
+        }
 
         let test = run_ui_fixture("test", name);
         let tested = report(&test);
@@ -127,29 +127,148 @@ fn assert_ui_shard_executes(shard: usize) {
 }
 
 #[test]
-fn strict_check_diagnoses_heap_values_in_u64_tree_bodies() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/ui/pass/structural_eq_conditions.avo");
-    let checked = avocet()
+fn structural_comparisons_with_u64_bindings_pass_strict_audit() {
+    for command in ["check", "test"] {
+        let output = run_ui_fixture(command, "structural_eq_conditions.avo");
+        let report = report(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+    }
+}
+
+#[test]
+fn u64_arguments_returns_and_heap_values_share_the_ownership_path() {
+    let dir = std::env::temp_dir().join(format!("avocet_u64_ownership_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("ownership.avo");
+    fs::write(
+        &source,
+        r#"
+const MAX: u64 = 0xffff_ffff_ffff_ffff
+
+fn choose(n: u64, early: bool) -> u64 {
+    let message = "value {n}"
+    let values: [u64] = [MAX, n]
+    if early and message.len() > 0 {
+        return values[0]
+    }
+    let mut result = values[1]
+    result += 1
+    return result
+}
+
+test "unsigned values survive both exits under the allocation audit" {
+    assert choose(10, true) == MAX
+    assert choose(10, false) == 11
+    assert choose(MAX - 1, false) == MAX
+    let values: [u64] = [MAX, 1]
+    let sorted = values.sorted()
+    assert sorted[0] == 1
+    assert sorted[1] == MAX
+}
+
+pub fn main() {
+    println(choose(10, true))
+    println(choose(10, false))
+}
+"#,
+    )
+    .unwrap();
+    for command in ["check", "test"] {
+        let output = avocet()
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .args([command, "--error-format", "ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let report = report(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+    }
+    for flags in [&[][..], &["--release"][..]] {
+        let output = avocet()
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .arg("run")
+            .args(flags)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(stdout, "18446744073709551615\n11\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs `fixture` with `run` under the strict audit and as Debug and Release executables, and
+/// asserts each prints `expected`.
+fn assert_fixture_output_in_every_backend(fixture: &str, expected: &str) {
+    let source = ui_pass_dir().join(fixture);
+    let stdout = |output: &Output| String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let run = avocet()
         .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-        .args(["check", "--error-format", "ai-json"])
-        .arg(source)
+        .arg("run")
+        .arg(&source)
         .output()
         .unwrap();
-    let report = report(&checked);
-    assert_eq!(checked.status.code(), Some(1), "{report}");
-    let diagnostics = report["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 4, "{report}");
     assert!(
-        diagnostics.iter().all(|diagnostic| {
-            diagnostic["code"] == "E4017"
-                && diagnostic["spans"][0]["role"] == "primary"
-                && diagnostic["message"]
-                    == "Strict allocation auditing cannot track heap values in a body with u64 bindings."
-                && diagnostic["patches"][0]["safe_auto_apply"] == false
-                && diagnostic["patches"][0]["edits"].is_null()
-        }),
-        "{report}"
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(stdout(&run), expected, "run");
+    let dir = std::env::temp_dir().join(format!(
+        "avocet_cor5_{}_{}",
+        fixture.trim_end_matches(".avo"),
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let executable = dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&executable)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "{profile}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let output = Command::new(&executable).output().unwrap();
+        assert!(output.status.success(), "{profile}");
+        assert_eq!(stdout(&output), expected, "{profile}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// COR-5: literal patterns of every integer width and of floats lower to explicit CFG tests,
+/// which the native path compiles; they no longer depend on the removed tree emitter.
+#[test]
+fn literal_patterns_of_every_width_run_natively() {
+    assert_fixture_output_in_every_backend(
+        "literal_patterns_all_widths.avo",
+        "a-min b-min c-min d-zero e-max f-max\na-max b-max c-max d-max e f-five\nminus one\nunknown\nzero\nseven\nsecond\nthree\nnegative\none and a half\n",
+    );
+}
+
+/// COR-5: optionals and `Result`s nested in each other, in record fields, tuple elements,
+/// list elements and enum payloads, generic enum payloads such as `[Msg]`, and copies of
+/// small records run natively under the strict audit.
+#[test]
+fn nested_tagged_values_run_natively() {
+    assert_fixture_output_in_every_backend(
+        "nested_tagged_values.avo",
+        "text 2\nnone\nresize 2x4\nsome none\nnegative\nok 6\nno number\n2\n3 true 0.5 unset one 2 2 2 2 2 2 2\ntrue\n",
     );
 }
 
@@ -184,31 +303,25 @@ fn unsupported_map_iteration_has_source_scoped_review_guidance() {
 }
 
 #[test]
-fn strict_check_reports_other_heap_bodies_selected_for_the_tree_emitter() {
+fn heap_bodies_can_divide_by_a_runtime_value_under_strict_audit() {
     let dir = std::env::temp_dir().join(format!("avocet_strict_coverage_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let file = dir.join("coverage.avo");
     fs::write(
         &file,
-        "fn legacy(d: i64) -> i64 {\n    let value = \"number {d}\"\n    return value.len() / d\n}\n\nfn native(n: i64) -> str {\n    return \"number {n}\"\n}\n",
+        "fn divide(d: i64) -> i64 {\n    let value = \"number {d}\"\n    return value.len() / d\n}\n\ntest \"division releases the string\" {\n    assert divide(2) == 4\n}\n",
     )
     .unwrap();
-    for (strict, count) in [("1", 1), ("0", 0)] {
-        let checked = avocet()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", strict)
-            .args(["check", "--error-format", "ai-json"])
+    for command in ["check", "test"] {
+        let output = avocet()
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .args([command, "--error-format", "ai-json"])
             .arg(&file)
             .output()
             .unwrap();
-        let report = report(&checked);
-        assert!(checked.status.success(), "{report}");
-        let diagnostics = report["diagnostics"].as_array().unwrap();
-        assert_eq!(diagnostics.len(), count, "{report}");
-        if let Some(diagnostic) = diagnostics.first() {
-            assert_eq!(diagnostic["code"], "W4019", "{report}");
-            assert_eq!(diagnostic["severity"], "warning", "{report}");
-            assert_eq!(diagnostic["spans"][0]["line"], 1, "{report}");
-        }
+        let report = report(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

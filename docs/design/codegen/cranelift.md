@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-18
 related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ---
 
@@ -17,6 +17,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Algorithms
 
+- **소유권 CFG 단일 경로.** 모든 사용자 함수·메서드·`test` 본문을 소유권 분석이 끝난 CFG MIR로만 하강한다. `requires`/`ensures`/`old(...)` 계약은 독립 네이티브 계약 래퍼(`jit_contracts.rs`)가 감싸고, `std.par`의 SIMD·GPU·스칼라 커널은 CFG 안에서 직접 하강한다(`jit_par.rs`). 레거시 트리 방출기는 제거했다.
 - **JIT.** `test` 블록을 실행한다. 런타임 함수는 프로세스 안의 심볼로 등록하고, C 라이브러리는 실행할 때 연다.
 - **AOT.** 재배치 가능한 오브젝트와 문자열 구역을 만들고 시스템 링커로 런타임과 묶는다.
 - **증분 컴파일.** 함수마다 위치를 제외한 MIR의 지문을 계산하고, `(모듈, 심볼, 지문)`으로 오브젝트를 기억한다. 바뀐 함수만 다시 만든다.
@@ -24,13 +25,18 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ## Invariants
 
 - MIR의 소유권 명령을 그대로 옮긴다. 별도로 해제를 추가하지 않는다.
+- 정수 산술은 [공통 검사 하강 계약](value-representation.md)을 따르며 계약식, FBIP 고유 인자 경로 및 `std.par` 정수 합에도 검사를 보존한다.
+- `u64`는 소유권 CFG에서도 한 워드로 전달하며 값의 타입을 유지해 64비트 리터럴과 부호 없는 출력 형식을 보존한다.
+- 옵션과 `Result`는 레코드 필드, 튜플 원소, 리스트 원소, enum 페이로드, 다른 옵션·`Result`의 페이로드에서도 자신의 16바이트 상자를 가리키는 한 워드다(`none`은 0). 소유자의 스캐너는 그 상자를 상자 타입의 스캐너로 해제한다.
+- 레코드·튜플·태그 상자는 필드 정렬과 관계없이 8바이트 정렬로 할당하고 해제한다. 쓰기 시 복사도 같다.
+- 레코드의 튜플 필드는 바인딩이 만든 워드 튜플을 가리킨다. 좁은 정수 원소도 워드로 저장하고 읽는다.
 - JIT와 AOT의 관찰 가능한 결과가 같다.
 - 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
-- 지원하지 않는 형태는 `check`가 먼저 `E4017`로 보고한다.
+- 호스트 대상의 `check`, `run`, `build`는 지원하지 않는 형태를 공통 사전 검사에서 `E4017`로 보고한다.
 
 ## Testing and Verification
 
-[`crates/avocet-codegen-cranelift/tests`](../../../crates/avocet-codegen-cranelift/tests)가 JIT, AOT, FFI, 증분 빌드를 검사한다. CI는 같은 테스트 일부를 ASAN에서 실행한다.
+[`crates/avocet-codegen-cranelift/tests`](../../../crates/avocet-codegen-cranelift/tests)가 JIT, AOT, FFI, 증분 빌드를 검사한다. CI는 같은 테스트 일부를 ASAN에서 실행한다. [`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)는 `tests/ui/pass`의 모든 픽스처를 엄격 할당 감사로 실행하고, 리터럴 패턴과 중첩 옵션·`Result` 픽스처를 `run`·Debug·Release에서 비교한다.
 
 ## Implementation Status
 
@@ -38,7 +44,6 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Known Limitations
 
-- CFG로 만들지 못하는 일부 본문은 트리 방출기를 사용한다. [기술 부채](../../roadmap/technical-debt.md)
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - `[native]` 설정이 있는 작업 공간은 빌드 캐시를 쓰지 않는다.
 

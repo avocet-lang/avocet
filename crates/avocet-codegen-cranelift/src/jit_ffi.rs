@@ -17,16 +17,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use avocet_ffi::{
-    CFnPtr, CFnSig, CType, FFI_BUILTIN_MODULE, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW,
-};
+use avocet_ffi::{CFnPtr, CFnSig, CType, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW};
 
 use super::jit_c_abi::{
     ArgPlan, CPart, CRecord, CallPlan, RetPlan, StructPass, buffer_size, clif_ext, clif_scalar,
     plan_call, target_of,
 };
-use avocet_hir::{HirPattern, Ty};
-use avocet_mir::{MirCallArg, MirCallee, MirExpr, MirExprKind, MirProgram};
+use avocet_hir::Ty;
+use avocet_mir::MirProgram;
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     AbiParam, ArgumentExtension, FuncRef, Function, InstBuilder, MemFlags, StackSlotData,
@@ -36,7 +34,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::JITBuilder;
 use cranelift_module::{FuncId, Linkage, Module};
 
-use super::{FnTranslator, ProgramMeta};
+use super::ProgramMeta;
 
 /// Native libraries and search paths for `use c` imports.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -286,9 +284,8 @@ pub(crate) fn declare_foreign_fns<M: Module>(
 /// FFI calls the native ownership path emits (see [`emit_native_c_call`]): `Some(supported)`
 /// for `ffi.callback`, `ffi.poll_callbacks`, `Callback.release()` and C functions, `None`
 /// for other callees. `args` gives each argument's type, `None` for a `none` constant. A C call
-/// is native when every argument is a C scalar, a pointer word, a function value or callback for
-/// a callback parameter, and no struct crosses by value; lists and `str.as_c_str()` arguments
-/// stay on the tree translator, which pins them.
+/// supports C scalars, pointer words, function values, callbacks and by-value C records.
+/// The CFG represents a direct `str.as_c_str()` argument by its string owner.
 pub(super) fn native_ffi_call(
     foreigns: &ForeignFnTable,
     callee: &str,
@@ -304,7 +301,12 @@ pub(super) fn native_ffi_call(
             });
         }
         "ffi.poll_callbacks" => return Some(args.is_empty()),
-        "ffi.c_str_view" | "ffi.is_null" => return Some(args.len() == 1),
+        "ffi.c_str_view" | "ffi.is_null" | "ffi.pin" | "ffi.addr_of" => {
+            return Some(args.len() == 1);
+        }
+        c if c == "ffi.read_field" || c.starts_with("ffi.read_field$") => {
+            return Some(args.len() == 2);
+        }
         ".to_owned" | ".len"
             if args
                 .first()
@@ -316,7 +318,7 @@ pub(super) fn native_ffi_call(
             return args
                 .first()
                 .and_then(|ty| ty.as_ref())
-                .filter(|ty| named_is(ty, FFI_CALLBACK))
+                .filter(|ty| named_is(ty, FFI_CALLBACK) || named_is(ty, FFI_PIN_GUARD))
                 .map(|_| args.len() == 1);
         }
         _ => {}
@@ -352,12 +354,41 @@ pub(super) fn native_ffi_call(
         match ty {
             None => foreign.sig.params[k].ty.is_pointer(),
             Some(ty) if foreign.sig.params[k].ty.is_pointer() => {
-                pointer_word(ty) || matches!(ty, Ty::List(_))
+                pointer_word(ty) || matches!(ty, Ty::List(_) | Ty::Str)
             }
             Some(Ty::F32 | Ty::F64) => target.is_float(),
-            Some(ty) => (ty.is_int() || *ty == Ty::Bool) && target.is_int() && *ty != Ty::U64,
+            Some(ty) => (ty.is_int() || *ty == Ty::Bool) && target.is_int(),
         }
     }))
+}
+
+/// Loads a `c_layout` struct field of Avocet type `ty` at `base + offset`.
+pub(super) fn load_c_field(
+    builder: &mut FunctionBuilder<'_>,
+    ptr_ty: Type,
+    base: Value,
+    offset: i32,
+    ty: &Ty,
+) -> Value {
+    let flags = MemFlags::trusted();
+    match ty {
+        Ty::I8 => builder.ins().sload8(types::I64, flags, base, offset),
+        Ty::U8 | Ty::Bool => builder.ins().uload8(types::I64, flags, base, offset),
+        Ty::I16 => builder.ins().sload16(types::I64, flags, base, offset),
+        Ty::U16 => builder.ins().uload16(types::I64, flags, base, offset),
+        Ty::I32 => builder.ins().sload32(flags, base, offset),
+        Ty::U32 => builder.ins().uload32(flags, base, offset),
+        Ty::F32 => builder.ins().load(types::F32, flags, base, offset),
+        Ty::F64 => builder.ins().load(types::F64, flags, base, offset),
+        _ => {
+            let v = builder.ins().load(ptr_ty, flags, base, offset);
+            if ptr_ty == types::I64 {
+                v
+            } else {
+                builder.ins().uextend(types::I64, v)
+            }
+        }
+    }
 }
 
 /// A stack buffer for the C copy of `record`, 16-byte aligned.
@@ -506,8 +537,8 @@ fn c_struct_result(
 /// Emits a C call of the native ownership path: `args` are the evaluated arguments, of the
 /// types [`native_ffi_call`] accepted. A function value passes the synchronous trampoline and
 /// itself, an `ffi.Callback` the retained trampoline and its handle, `none` null pointers. A
-/// list passes its element buffer, pinned with `pin` (enter, exit) for the call (RFC-0004
-/// rule 1); a `mut` list was made unique before.
+/// list or string passes its data buffer, pinned with `pin` (enter, exit) for the call
+/// (RFC-0004 rule 1); a `mut` list was made unique before.
 pub(super) fn emit_native_c_call(
     b: &mut FunctionBuilder<'_>,
     (meta, ptr_ty, alloc): (&ProgramMeta<'_>, Type, FuncRef),
@@ -569,6 +600,12 @@ pub(super) fn emit_native_c_call(
             by_param[k].push(data);
             continue;
         }
+        if *ty == Ty::Str {
+            b.ins().call(pin_enter, &[v]);
+            pinned.push(v);
+            by_param[k].push(b.ins().iadd_imm(v, 8));
+            continue;
+        }
         let from = b.func.dfg.value_type(v);
         let v = match (from, target) {
             (types::F64, types::F32) => b.ins().fdemote(types::F32, v),
@@ -583,8 +620,8 @@ pub(super) fn emit_native_c_call(
         .collect();
     let call = b.ins().call(*func_ref, &vals);
     let results = b.inst_results(call).to_vec();
-    for list in pinned.into_iter().rev() {
-        b.ins().call(pin_exit, &[list]);
+    for owner in pinned.into_iter().rev() {
+        b.ins().call(pin_exit, &[owner]);
     }
     // The result record is a new value the caller owns.
     if let Some(record) =
@@ -908,412 +945,4 @@ pub(crate) fn is_niche_optional(ty: &Ty) -> bool {
 
 fn named_is(ty: &Ty, name: &str) -> bool {
     matches!(ty, Ty::Named { name: n, .. } if n == name)
-}
-
-impl FnTranslator<'_, '_, '_> {
-    /// `Some(p)` against a niche `ffi.Ptr<T>?`: the payload is the pointer itself.
-    pub(super) fn emit_niche_inner_match(
-        &mut self,
-        is_some: Value,
-        val: Value,
-        inner_pat: &HirPattern,
-        inner_ty: &Ty,
-    ) -> Result<Value, String> {
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        let check_bb = self.builder.create_block();
-        let done_bb = self.builder.create_block();
-        self.builder.append_block_param(done_bb, types::I64);
-        self.builder
-            .ins()
-            .brif(is_some, check_bb, &[], done_bb, &[zero]);
-        self.builder.switch_to_block(check_bb);
-        let ok = self.emit_pattern_match(inner_pat, val, inner_ty)?;
-        self.builder.ins().jump(done_bb, &[ok]);
-        self.builder.switch_to_block(done_bb);
-        Ok(self.builder.block_params(done_bb)[0])
-    }
-
-    /// Widens / narrows an integer SSA value to `to`.
-    fn fit_int(&mut self, v: Value, to: Type, signed: bool) -> Value {
-        let from = self.builder.func.dfg.value_type(v);
-        if from == to || !from.is_int() || !to.is_int() {
-            v
-        } else if from.bits() > to.bits() {
-            self.builder.ins().ireduce(to, v)
-        } else if signed {
-            self.builder.ins().sextend(to, v)
-        } else {
-            self.builder.ins().uextend(to, v)
-        }
-    }
-
-    /// Translates `s.as_c_str()`: static NUL-terminated data for literals, else the payload
-    /// byte pointer of the heap string (`s + 8`). Returns `(c_ptr, Some(string))` when the
-    /// heap string should be pinned around a foreign call.
-    fn translate_as_c_str(&mut self, receiver: &MirExpr) -> Result<(Value, Option<Value>), String> {
-        if let MirExprKind::StringLit(s) = &receiver.kind {
-            let ptr_ty = self.ptr_ty;
-            let payload = self
-                .strings
-                .emit_static_string(&mut self.builder, ptr_ty, s)?;
-            let pv = self.builder.ins().iadd_imm(payload, 8);
-            return Ok((pv, None));
-        }
-        let s = self.translate_expr(receiver)?;
-        let c = self.builder.ins().iadd_imm(s, 8);
-        Ok((c, Some(s)))
-    }
-
-    /// Built-in FFI methods. Returns `None` when `receiver.method` is not one of them.
-    pub(super) fn try_translate_ffi_method(
-        &mut self,
-        receiver: &MirExpr,
-        method: &str,
-    ) -> Result<Option<Value>, String> {
-        match (&receiver.ty, method) {
-            (Ty::Str, "as_c_str") => Ok(Some(self.translate_as_c_str(receiver)?.0)),
-            (ty, "to_owned") if named_is(ty, FFI_VIEW) => {
-                let p = self.translate_expr(receiver)?;
-                let c = self.builder.ins().call(self.rt.str_from_c, &[p]);
-                Ok(Some(self.builder.inst_results(c)[0]))
-            }
-            (ty, "len") if named_is(ty, FFI_VIEW) => {
-                let p = self.translate_expr(receiver)?;
-                let c = self.builder.ins().call(self.rt.c_strlen, &[p]);
-                Ok(Some(self.builder.inst_results(c)[0]))
-            }
-            (ty, "release") if named_is(ty, FFI_CALLBACK) => {
-                let handle = self.translate_expr(receiver)?;
-                let release = self.core_fn("avocet_callback_release");
-                self.builder.ins().call(release, &[handle]);
-                if !self.is_aot {
-                    self.emit_trap_unwind_check();
-                }
-                Ok(Some(self.builder.ins().iconst(types::I64, 0)))
-            }
-            (Ty::Named { name, args }, "release") if name == FFI_PIN_GUARD => {
-                let g = self.translate_expr(receiver)?;
-                if args.first().is_some_and(avocet_mir::needs_rc) {
-                    self.builder.ins().call(self.rt.pin_exit, &[g]);
-                }
-                Ok(Some(self.builder.ins().iconst(types::I64, 0)))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Built-in `ffi.*` functions (`addr_of`, `c_str_view`, `is_null`, `pin`, `read_field`).
-    pub(super) fn translate_ffi_builtin(
-        &mut self,
-        name: &str,
-        args: &[MirCallArg],
-        ret_ty: &Ty,
-    ) -> Result<Value, String> {
-        if name == "poll_callbacks" {
-            let poll = self.core_fn("avocet_callback_poll");
-            let call = self.builder.ins().call(poll, &[]);
-            let ran = self.builder.inst_results(call)[0];
-            if !self.is_aot {
-                self.emit_trap_unwind_check();
-            }
-            return Ok(ran);
-        }
-        let arg = args
-            .first()
-            .ok_or_else(|| format!("'ffi.{name}' expects an argument"))?;
-        match name {
-            // FFI-8: registers the closure; C calling it after `release()` traps with E3022
-            // pointing here.
-            "callback" => {
-                let closure = self.translate_expr(&arg.expr)?;
-                let id = self.traps.register_callback_released(arg.expr.span);
-                let operand = if self.is_aot {
-                    self.traps.aot_operand(id)
-                } else {
-                    i64::from(id)
-                };
-                let operand = self.builder.ins().iconst(types::I64, operand);
-                let new = self.core_fn("avocet_callback_new");
-                let call = self.builder.ins().call(new, &[closure, operand]);
-                Ok(self.builder.inst_results(call)[0])
-            }
-            "addr_of" => {
-                let MirExprKind::Local(id) = arg.expr.kind else {
-                    return Err("'ffi.addr_of' requires a local variable".to_string());
-                };
-                Ok(self.addr_of_local(id))
-            }
-            "c_str_view" => self.translate_expr(&arg.expr),
-            "is_null" => {
-                let v = self.translate_expr(&arg.expr)?;
-                let null = self.builder.ins().icmp_imm(IntCC::Equal, v, 0);
-                Ok(self.builder.ins().uextend(types::I64, null))
-            }
-            "pin" => {
-                let v = self.translate_expr(&arg.expr)?;
-                if avocet_mir::needs_rc(&arg.expr.ty) {
-                    self.builder.ins().call(self.rt.pin_enter, &[v]);
-                }
-                Ok(v)
-            }
-            "read_field" => {
-                let base = self.translate_expr(&arg.expr)?;
-                let offset = match args.get(1).map(|a| &a.expr.kind) {
-                    Some(MirExprKind::IntLit(raw)) => raw
-                        .parse::<i32>()
-                        .map_err(|e| format!("invalid C field offset '{raw}': {e}"))?,
-                    _ => return Err("'ffi.read_field' requires a constant offset".to_string()),
-                };
-                Ok(self.load_c_field(base, offset, ret_ty))
-            }
-            other => Err(format!(
-                "unknown built-in 'ffi.{other}' in Cranelift codegen"
-            )),
-        }
-    }
-
-    fn core_fn(&self, symbol: &str) -> FuncRef {
-        let index = avocet_rt::core_fn_index(symbol)
-            .unwrap_or_else(|| panic!("runtime symbol '{symbol}' is not in CORE_FNS"));
-        self.core_rt[index]
-    }
-
-    /// FFI-7/FFI-8: the function pointer and user data of a callback argument. A function value
-    /// passes the synchronous trampoline and itself, an `ffi.Callback` the retained trampoline
-    /// and its handle, and `none` two null pointers.
-    fn translate_callback_arg(
-        &mut self,
-        arg: &MirCallArg,
-        (sync, retained): (FuncRef, FuncRef),
-    ) -> Result<(Value, Value), String> {
-        let ptr_ty = self.ptr_ty;
-        if matches!(arg.expr.kind, MirExprKind::NoneLit) {
-            let null = self.builder.ins().iconst(ptr_ty, 0);
-            return Ok((null, null));
-        }
-        let trampoline = match &arg.expr.ty {
-            Ty::Fn { .. } => sync,
-            ty if named_is(ty, FFI_CALLBACK) => retained,
-            other => {
-                return Err(format!(
-                    "a C callback takes a function or an ffi.Callback, found '{other}'"
-                ));
-            }
-        };
-        let data = self.translate_expr(&arg.expr)?;
-        let address = self.builder.ins().func_addr(ptr_ty, trampoline);
-        Ok((address, data))
-    }
-
-    /// Loads a `c_layout` struct field of Avocet type `ty` at `base + offset`.
-    fn load_c_field(&mut self, base: Value, offset: i32, ty: &Ty) -> Value {
-        let flags = MemFlags::trusted();
-        match ty {
-            Ty::I8 => self.builder.ins().sload8(types::I64, flags, base, offset),
-            Ty::U8 | Ty::Bool => self.builder.ins().uload8(types::I64, flags, base, offset),
-            Ty::I16 => self.builder.ins().sload16(types::I64, flags, base, offset),
-            Ty::U16 => self.builder.ins().uload16(types::I64, flags, base, offset),
-            Ty::I32 => self.builder.ins().sload32(flags, base, offset),
-            Ty::U32 => self.builder.ins().uload32(flags, base, offset),
-            Ty::F32 => self.builder.ins().load(types::F32, flags, base, offset),
-            Ty::F64 => self.builder.ins().load(types::F64, flags, base, offset),
-            _ => {
-                let ptr_ty = self.ptr_ty;
-                let v = self.builder.ins().load(ptr_ty, flags, base, offset);
-                self.fit_int(v, types::I64, false)
-            }
-        }
-    }
-
-    /// The element buffer C receives for `list`. An empty list may have no buffer; C then gets
-    /// a non-null pointer it must not dereference (the list object itself), never `NULL`.
-    fn c_list_data(&mut self, list: Value) -> Value {
-        let ptr_ty = self.ptr_ty;
-        let data = self.builder.ins().load(ptr_ty, MemFlags::new(), list, 16);
-        let missing = self.builder.ins().icmp_imm(IntCC::Equal, data, 0);
-        self.builder.ins().select(missing, list, data)
-    }
-
-    /// A stack buffer for the C copy of `record`, 16-byte aligned.
-    fn c_struct_buffer(&mut self, record: &CRecord) -> Value {
-        c_struct_buffer(&mut self.builder, self.ptr_ty, record)
-    }
-
-    /// Calls a C function with the platform C ABI, pinning `.as_c_str()` source strings and
-    /// list arguments for the duration of the call. By-value structs are copied into C layout
-    /// buffers and passed as [`CallPlan`] says (FFI-6).
-    pub(super) fn translate_foreign_call(
-        &mut self,
-        func_ref: FuncRef,
-        foreign: &ForeignFn,
-        trampolines: &[(FuncRef, FuncRef)],
-        args: &[MirCallArg],
-    ) -> Result<Value, String> {
-        let sig = &foreign.sig;
-        let mut pinned: Vec<Value> = Vec::new();
-        let mut vals = Vec::with_capacity(args.len() + 1);
-        let sret = match &foreign.plan.ret {
-            RetPlan::Sret(record) => {
-                let buffer = self.c_struct_buffer(record);
-                vals.push(buffer);
-                Some(buffer)
-            }
-            _ => None,
-        };
-        // The values of each C parameter: a callback's user data fills the `void *` parameter
-        // that has no Avocet argument (FFI-7).
-        let mut by_param: Vec<Vec<Value>> = vec![Vec::new(); foreign.plan.params.len()];
-        let visible: Vec<usize> = (0..foreign.plan.params.len())
-            .filter(|k| !foreign.callbacks.iter().any(|c| c.context == *k))
-            .collect();
-        let has_callbacks = !foreign.callbacks.is_empty();
-        for (i, arg) in args.iter().enumerate() {
-            let k = *visible
-                .get(i)
-                .ok_or_else(|| format!("too many arguments to C function '{}'", sig.name))?;
-            let vals = &mut by_param[k];
-            if let Some(c) = foreign.callbacks.iter().position(|c| c.param == k) {
-                let (address, data) = self.translate_callback_arg(arg, trampolines[c])?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                by_param[k].push(address);
-                by_param[foreign.callbacks[c].context].push(data);
-                continue;
-            }
-            let plan = &foreign.plan.params[k];
-            if let ArgPlan::Struct(record, pass) = plan {
-                let value = self.translate_expr(&arg.expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                pass_c_struct(
-                    &mut self.builder,
-                    self.meta,
-                    self.ptr_ty,
-                    (record, pass),
-                    value,
-                    vals,
-                )?;
-                continue;
-            }
-            if matches!(arg.expr.ty, Ty::Map { .. }) {
-                return Err(format!(
-                    "argument {} to C function '{}': maps cannot be passed to C",
-                    i + 1,
-                    sig.name
-                ));
-            }
-            // FFI-5: a list passes its element buffer without copying, pinned for the call. A
-            // `mut` list is made unique first, so C writes reach only the binding it names.
-            if matches!(arg.expr.ty, Ty::List(_)) {
-                let list = if arg.pass_by_mut {
-                    self.unique_path(&arg.expr)?
-                } else {
-                    self.translate_expr(&arg.expr)?
-                };
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                self.builder.ins().call(self.rt.pin_enter, &[list]);
-                pinned.push(list);
-                vals.push(self.c_list_data(list));
-                continue;
-            }
-            let v = match &arg.expr.kind {
-                MirExprKind::Call {
-                    callee:
-                        MirCallee::Method {
-                            receiver, method, ..
-                        },
-                    ..
-                } if method == "as_c_str" && receiver.ty == Ty::Str => {
-                    let (c, owner) = self.translate_as_c_str(receiver)?;
-                    if let Some(s) = owner {
-                        self.builder.ins().call(self.rt.pin_enter, &[s]);
-                        pinned.push(s);
-                    }
-                    c
-                }
-                _ => self.translate_expr(&arg.expr)?,
-            };
-            if self.terminated {
-                return Ok(Value::from_u32(0));
-            }
-            let ArgPlan::Scalar(target, ext) = *plan else {
-                unreachable!("struct arguments are handled above")
-            };
-            let signed = matches!(ext, ArgumentExtension::Sext);
-            let v = if target.is_int() {
-                self.fit_int(v, target, signed)
-            } else {
-                v
-            };
-            vals.push(v);
-        }
-        vals.extend(by_param.into_iter().flatten());
-
-        let call = self.builder.ins().call(func_ref, &vals);
-        let results = self.builder.inst_results(call).to_vec();
-
-        for s in pinned.into_iter().rev() {
-            self.builder.ins().call(self.rt.pin_exit, &[s]);
-        }
-        // A callback that trapped returned a zero to C; the trap surfaces once C returns.
-        if has_callbacks && !self.is_aot {
-            self.emit_trap_unwind_check();
-        }
-
-        if let Some(record) = c_struct_result(
-            &mut self.builder,
-            self.meta,
-            (self.ptr_ty, self.rt.alloc),
-            &foreign.plan.ret,
-            &results,
-            sret,
-        )? {
-            return Ok(record);
-        }
-        let Some(&raw) = results.first() else {
-            return Ok(self.builder.ins().iconst(types::I64, 0));
-        };
-        let signed = match &sig.ret {
-            CType::Int { signed, .. } => *signed,
-            CType::Char { signed } => signed.unwrap_or(true),
-            _ => false,
-        };
-        let ty = self.builder.func.dfg.value_type(raw);
-        Ok(if ty.is_int() {
-            self.fit_int(raw, types::I64, signed)
-        } else {
-            raw
-        })
-    }
-
-    /// Dispatches `ImportedFunction` calls on the `ffi` namespace and `use c` modules.
-    pub(super) fn try_translate_ffi_call(
-        &mut self,
-        module: &str,
-        name: &str,
-        args: &[MirCallArg],
-        ret_ty: &Ty,
-    ) -> Result<Option<Value>, String> {
-        if module == FFI_BUILTIN_MODULE {
-            return self.translate_ffi_builtin(name, args, ret_ty).map(Some);
-        }
-        if !module.starts_with(avocet_ffi::C_MODULE_PREFIX) {
-            return Ok(None);
-        }
-        let Some((func_ref, foreign, trampolines)) = self
-            .foreign_fn_refs
-            .get(&(module.to_string(), name.to_string()))
-            .cloned()
-        else {
-            return Err(format!(
-                "C function '{name}' from '{module}' has no resolved prototype; check the header is on the include path"
-            ));
-        };
-        self.translate_foreign_call(func_ref, &foreign, &trampolines, args)
-            .map(Some)
-    }
 }

@@ -1,0 +1,14 @@
+fn run(n: i64) -> i64 {
+    let mut s = "abcdefgh".repeat(n / 8)
+    let mut c = 0
+    for ch in s.chars() {
+        if ch == "c" {
+            c += 1
+        }
+    }
+    return c
+}
+
+fn main() {
+    println(run(SIZE))
+}

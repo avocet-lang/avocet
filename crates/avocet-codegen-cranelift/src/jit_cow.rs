@@ -1,4 +1,4 @@
-//! MVS copy-on-write (`make_unique`) for the native CFG and tree translators.
+//! MVS copy-on-write (`make_unique`) for the native CFG translator.
 //!
 //! A record, tuple, list or pool that two bindings share is copied before an in-place update
 //! writes into it, so the update reaches only the binding it names (see
@@ -137,9 +137,10 @@ pub(super) fn copy_value(
     let size = layout
         .as_ref()
         .map_or(words.len().max(1) * 8, |layout| layout.size);
-    let align = layout.as_ref().map_or(8, |layout| layout.align);
+    // Record and tuple boxes are allocated and released 8-aligned, whatever their fields'
+    // alignment (`struct Flags { a: bool }` has 1): the copy is released like the original.
     let size = builder.ins().iconst(types::I64, size as i64);
-    let align = builder.ins().iconst(types::I64, align as i64);
+    let align = builder.ins().iconst(types::I64, 8);
     let call = builder.ins().call(rt.alloc, &[size, align]);
     let copy = builder.inst_results(call)[0];
     for (i, word_ty) in words.iter().enumerate() {
@@ -168,31 +169,4 @@ fn generic_arg(ty: &Ty, generics: &[String], args: &[Ty]) -> Ty {
             .map_or_else(|| ty.clone(), |i| args.get(i).cloned().unwrap_or(Ty::Str)),
         _ => ty.clone(),
     }
-}
-
-/// Releases the reference the updated binding held to the shared object `old`, for the tree
-/// translator, which releases no children: a copy-on-write always leaves `old` with another
-/// owner unless it is a shared-atomic or pinned object, which the runtime frees or parks.
-pub(super) fn release_shared(
-    builder: &mut FunctionBuilder<'_>,
-    rt: &LocalRtRefs,
-    meta: &ProgramMeta<'_>,
-    old: Value,
-    ty: &Ty,
-) {
-    if matches!(ty, Ty::List(_)) {
-        builder.ins().call(rt.list_drop, &[old]);
-        return;
-    }
-    if jit_ownership::pool_elem(ty).is_some() {
-        // A pool keeps its slots alive for every other owner; its words are not released here.
-        return;
-    }
-    let words = match ty {
-        Ty::Tuple(elems) => elems.len(),
-        _ => meta.struct_def(ty).map_or(1, |def| def.fields.len()),
-    };
-    let size = builder.ins().iconst(types::I64, (words.max(1) * 8) as i64);
-    let align = builder.ins().iconst(types::I64, 8);
-    builder.ins().call(rt.drop, &[old, size, align]);
 }

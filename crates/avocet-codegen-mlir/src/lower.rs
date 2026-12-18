@@ -790,6 +790,7 @@ impl<'a> FnLowerer<'a> {
         let arg_ty = |this: &Self, arg: &avocet_mir::MirCfgArg| match &arg.operand {
             MirOperand::Place(place) => this.place_avo_ty(place),
             MirOperand::ConstInt(_) => Some(Ty::I64),
+            MirOperand::ConstU64(_) => Some(Ty::U64),
             MirOperand::ConstFloat(_) => Some(Ty::F64),
             MirOperand::ConstFloat32(_) => Some(Ty::F32),
             MirOperand::ConstBool(_) => Some(Ty::Bool),
@@ -940,6 +941,7 @@ impl<'a> FnLowerer<'a> {
                 match &ty {
                     _ if matches!(arg.operand, MirOperand::ConstNone) => "none",
                     Some(Ty::List(_)) => "list",
+                    Some(Ty::Str) => "cstr",
                     // A raw C pointer, null for `none` (Week 96).
                     Some(Ty::Named { name, .. }) if name == avocet_ffi::FFI_PTR => "ptr",
                     Some(Ty::Optional(inner)) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == avocet_ffi::FFI_PTR) => {
@@ -1477,7 +1479,7 @@ impl<'a> FnLowerer<'a> {
                     .iter()
                     .find(|(n, _)| n == field)
                     .map(|(_, ty)| ty.clone()),
-                Ty::Tuple(elems) if self.native_release => {
+                Ty::Tuple(elems) if self.native_release || self.wasm => {
                     elems.get(field.parse::<usize>().ok()?).cloned()
                 }
                 _ => None,
@@ -1599,6 +1601,13 @@ impl<'a> FnLowerer<'a> {
                     let wide = self.coerce_int(res, &field_ty, &MlirType::I64, Some(signed), ops);
                     return (wide, MlirType::I64);
                 }
+                if self.wasm
+                    && matches!(field_ty, MlirType::I8 | MlirType::I16)
+                    && self.place_avo_ty(place).as_ref().and_then(int_signed) == Some(true)
+                {
+                    let v = self.normalize_wasm_signed_load(res, &field_ty, ops);
+                    return (v, field_ty);
+                }
                 (res, field_ty)
             }
             MirPlace::Index { base, index } => {
@@ -1656,6 +1665,13 @@ impl<'a> FnLowerer<'a> {
                     let wide = self.coerce_int(res, &elem_ty, &MlirType::I64, Some(signed), ops);
                     return (wide, MlirType::I64);
                 }
+                if self.wasm
+                    && matches!(elem_ty, MlirType::I8 | MlirType::I16)
+                    && elem_avo_ty.and_then(int_signed) == Some(true)
+                {
+                    let v = self.normalize_wasm_signed_load(res, &elem_ty, ops);
+                    return (v, elem_ty);
+                }
                 (res, elem_ty)
             }
         }
@@ -1670,6 +1686,13 @@ impl<'a> FnLowerer<'a> {
                 operands: vec![(slot_ptr, MlirType::AvocetPtr)],
                 attrs: Vec::new(),
             });
+            if self.wasm
+                && matches!(ty, MlirType::I8 | MlirType::I16)
+                && self.avo_tys.get(&key).and_then(int_signed) == Some(true)
+            {
+                let v = self.normalize_wasm_signed_load(res, &ty, ops);
+                return (v, ty);
+            }
             return (res, ty);
         }
         if let Some(pair) = self.direct_ssa.get(&key).cloned() {
@@ -1989,6 +2012,7 @@ impl<'a> FnLowerer<'a> {
     fn operand_signed(&self, op: &MirOperand) -> Option<bool> {
         match op {
             MirOperand::ConstInt(_) => Some(true),
+            MirOperand::ConstU64(_) => Some(false),
             MirOperand::Place(place) => self.place_avo_ty(place).and_then(|ty| int_signed(&ty)),
             _ => None,
         }
@@ -2006,7 +2030,7 @@ impl<'a> FnLowerer<'a> {
     ) -> (MlirValue, MlirType) {
         match op {
             MirOperand::Place(place) => self.lower_place_read(place, ops),
-            MirOperand::ConstInt(raw) => {
+            MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw) => {
                 let cleaned: String = raw.chars().filter(|&c| c != '_').collect();
                 let v = literal_word(&cleaned);
                 let res = self.fresh_val();
@@ -2271,7 +2295,30 @@ impl<'a> FnLowerer<'a> {
                 let (v, ty) = self.lower_operand(operand, ops);
                 match op {
                     UnaryOp::Neg => {
+                        if self.wasm
+                            && let Some(target) =
+                                expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
+                        {
+                            let zero = self.emit_default_value(&MlirType::I64, ops);
+                            return self.lower_wasm_narrow_binop(
+                                BinaryOp::Sub,
+                                (zero, MlirType::I64),
+                                (v, ty),
+                                target,
+                                ops,
+                            );
+                        }
                         let zero = self.emit_default_value(&ty, ops);
+                        if (self.wasm || self.native_release) && ty == MlirType::I64 {
+                            let signed = self.operand_signed(operand);
+                            return self.lower_binop(
+                                BinaryOp::Sub,
+                                (zero, ty.clone()),
+                                (v, ty),
+                                [signed; 2],
+                                ops,
+                            );
+                        }
                         let res = self.fresh_val();
                         if matches!(ty, MlirType::F32 | MlirType::F64) {
                             ops.push(MlirOp::ArithFloatBin {
@@ -2329,6 +2376,20 @@ impl<'a> FnLowerer<'a> {
             MirRvalue::Binary { op, left, right } => {
                 let (lv, lty) = self.lower_operand(left, ops);
                 let (rv, rty) = self.lower_operand(right, ops);
+                if self.wasm
+                    && matches!(
+                        op,
+                        BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Mod
+                    )
+                    && let Some(target) =
+                        expected_avo_ty.filter(|ty| ty.narrow_int_range().is_some())
+                {
+                    return self.lower_wasm_narrow_binop(*op, (lv, lty), (rv, rty), target, ops);
+                }
                 if self.wasm
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && let Some(ty) = [left, right].into_iter().find_map(|operand| {
@@ -2653,7 +2714,7 @@ impl<'a> FnLowerer<'a> {
                         // A narrow integer field formats as its `i64` value (Week 96).
                         let value = match value {
                             (v, ty @ (MlirType::I8 | MlirType::I16 | MlirType::I32))
-                                if self.native_release =>
+                                if self.native_release || self.wasm =>
                             {
                                 let signed = self.operand_signed(part);
                                 let v = self.coerce_int(v, &ty, &MlirType::I64, signed, ops);
@@ -2693,6 +2754,7 @@ impl<'a> FnLowerer<'a> {
                             .place_avo_ty(place)
                             .map_or_else(|| "?".to_string(), |ty| ty.to_string()),
                         MirOperand::ConstInt(_)
+                        | MirOperand::ConstU64(_)
                         | MirOperand::ConstFloat(_)
                         | MirOperand::ConstFloat32(_)
                         | MirOperand::ConstBool(_)
@@ -2845,6 +2907,26 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetTaskHandle)
             }
             MirRvalue::Call { callee, args } => {
+                if self.wasm
+                    && let Some(target) =
+                        Ty::from_primitive_name(callee).filter(|ty| ty.narrow_int_range().is_some())
+                    && let [arg] = args.as_slice()
+                {
+                    let (value, ty) = self.lower_operand(&arg.operand, ops);
+                    let signed = self.operand_signed(&arg.operand);
+                    let wide = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
+                    if matches!(ty, MlirType::F32 | MlirType::F64)
+                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+                    {
+                        // Native conversions saturate to i64 first, then check the narrow range.
+                        attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+                    }
+                    if ty == MlirType::I64 && signed == Some(false) {
+                        // A u64 with its high bit set cannot fit any narrow signed conversion.
+                        self.int_range_assert(&wide, 0, CmpIPred::Sge, &target, ops);
+                    }
+                    return self.check_wasm_narrow_result(wide, &target, ops);
+                }
                 // A function value (Week 95): `value.__closure$f(captures)` builds a runtime
                 // closure whose entry is an adapter of `f`; `value.__invoke(c, args)` calls
                 // through that entry with the Cranelift word ABI.
@@ -3379,6 +3461,86 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    /// Narrow arithmetic must check the mathematical result before narrowing the representation.
+    /// Two signed or unsigned operands of at most 32 bits fit in a 64-bit product; for an unsigned
+    /// product with the top bit set, the signed range check also rejects it (the minimum is zero).
+    fn lower_wasm_narrow_binop(
+        &mut self,
+        op: BinaryOp,
+        (lhs, lhs_ty): (MlirValue, MlirType),
+        (rhs, rhs_ty): (MlirValue, MlirType),
+        target: &Ty,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let signed = int_signed(target);
+        let lhs = self.coerce_int(lhs, &lhs_ty, &MlirType::I64, signed, ops);
+        let rhs = self.coerce_int(rhs, &rhs_ty, &MlirType::I64, signed, ops);
+        let (wide, _) = self.lower_binop(
+            op,
+            (lhs, MlirType::I64),
+            (rhs, MlirType::I64),
+            [signed; 2],
+            ops,
+        );
+        self.check_wasm_narrow_result(wide, target, ops)
+    }
+
+    // Memory loads are unsigned byte/halfword loads in the WASM encoder. Recover the
+    // signed language value without changing the slot type or function ABI.
+    fn normalize_wasm_signed_load(
+        &mut self,
+        value: MlirValue,
+        ty: &MlirType,
+        ops: &mut Vec<MlirOp>,
+    ) -> MlirValue {
+        let wide = self.coerce_int(value, ty, &MlirType::I64, Some(true), ops);
+        self.coerce_type(wide, &MlirType::I64, ty, ops)
+    }
+
+    fn check_wasm_narrow_result(
+        &mut self,
+        value: MlirValue,
+        target: &Ty,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (min, max) = target.narrow_int_range().expect("narrow integer required");
+        for (bound, pred) in [(min, CmpIPred::Sge), (max, CmpIPred::Sle)] {
+            self.int_range_assert(&value, bound, pred, target, ops);
+        }
+        let ty = ty_to_mlir(target);
+        let value = self.coerce_type(value, &MlirType::I64, &ty, ops);
+        (value, ty)
+    }
+
+    fn int_range_assert(
+        &mut self,
+        value: &MlirValue,
+        bound: i64,
+        pred: CmpIPred,
+        target: &Ty,
+        ops: &mut Vec<MlirOp>,
+    ) {
+        let limit = self.fresh_val();
+        ops.push(MlirOp::ConstInt {
+            result: limit.clone(),
+            value: bound,
+            ty: MlirType::I64,
+        });
+        let valid = self.fresh_val();
+        ops.push(MlirOp::CmpI {
+            result: valid.clone(),
+            pred,
+            lhs: value.clone(),
+            rhs: limit,
+            ty: MlirType::I64,
+        });
+        ops.push(MlirOp::AvocetAssert {
+            cond: valid,
+            contract_kind: "integer_overflow".into(),
+            expr_text: format!("result fits {target}"),
+        });
+    }
+
     /// `signs` tells whether each integer operand is signed, when its type is known, so an
     /// operand narrower than the other is widened as Cranelift holds it (Week 95).
     fn lower_binop(
@@ -3431,6 +3593,28 @@ impl<'a> FnLowerer<'a> {
                     let ity = ensure_int_ty(&lty);
                     let lhs = self.coerce_int(lv, &lty, &ity, signs[0], ops);
                     let rhs = self.coerce_int(rv, &rty, &ity, signs[1], ops);
+                    if (self.wasm || self.native_release) && ity == MlirType::I64 {
+                        let res = self.fresh_val();
+                        let operation = match op {
+                            BinaryOp::Add => "add",
+                            BinaryOp::Sub => "sub",
+                            BinaryOp::Mul => "mul",
+                            BinaryOp::Div => "div",
+                            BinaryOp::Mod => "rem",
+                            _ => unreachable!(),
+                        };
+                        let signed = signs[0].or(signs[1]).unwrap_or(true);
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.checked_int".into(),
+                            result: Some((res.clone(), ity.clone())),
+                            operands: vec![(lhs, ity.clone()), (rhs, ity.clone())],
+                            attrs: vec![
+                                ("operation".into(), MlirAttr::Str(operation.into())),
+                                ("signed".into(), MlirAttr::Bool(signed)),
+                            ],
+                        });
+                        return (res, ity);
+                    }
                     let iop = match op {
                         BinaryOp::Add => ArithIntBinOp::AddI,
                         BinaryOp::Sub => ArithIntBinOp::SubI,
@@ -3516,6 +3700,34 @@ impl<'a> FnLowerer<'a> {
                     MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I64
                 ) {
                     let rhs = self.coerce_int(rv, &rty, &lty, signs[1], ops);
+                    let (lv, rhs, lty) = if signs[0] == Some(false)
+                        && matches!(
+                            op,
+                            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                        ) {
+                        let lv = self.coerce_int(lv, &lty, &MlirType::I64, Some(false), ops);
+                        let rhs = self.coerce_int(rhs, &lty, &MlirType::I64, Some(false), ops);
+                        let bias = self.fresh_val();
+                        ops.push(MlirOp::ConstInt {
+                            result: bias.clone(),
+                            value: i64::MIN,
+                            ty: MlirType::I64,
+                        });
+                        let mut flip = |value| {
+                            let result = self.fresh_val();
+                            ops.push(MlirOp::ArithIntBin {
+                                result: result.clone(),
+                                op: ArithIntBinOp::XorI,
+                                lhs: value,
+                                rhs: bias.clone(),
+                                ty: MlirType::I64,
+                            });
+                            result
+                        };
+                        (flip(lv), flip(rhs), MlirType::I64)
+                    } else {
+                        (lv, rhs, lty)
+                    };
                     let pred = match op {
                         BinaryOp::Eq => CmpIPred::Eq,
                         BinaryOp::Ne => CmpIPred::Ne,
@@ -3665,13 +3877,9 @@ impl<'a> FnLowerer<'a> {
         expr: &HirExpr,
         ops: &mut Vec<MlirOp>,
     ) -> Option<(MlirValue, MlirType)> {
-        // `u64` compares and divides unsigned, which the signed MLIR operations do not express.
-        if expr.ty == Ty::U64 {
-            return None;
-        }
         match &expr.kind {
             HirExprKind::IntLit(text) => {
-                let value = text.replace('_', "").parse::<i64>().ok()?;
+                let value = literal_word(text);
                 let res = self.fresh_val();
                 ops.push(MlirOp::ConstInt {
                     result: res.clone(),
@@ -3739,6 +3947,21 @@ impl<'a> FnLowerer<'a> {
                         ty,
                     },
                 });
+                if *op == UnaryOp::Neg && (self.native_release || self.wasm) {
+                    let signed = int_signed(&operand.ty);
+                    let (res, ty) = self.lower_binop(
+                        BinaryOp::Sub,
+                        (konst, ty.clone()),
+                        (value, ty),
+                        [signed; 2],
+                        ops,
+                    );
+                    if let Some((min, max)) = expr.ty.narrow_int_range() {
+                        self.int_range_assert(&res, min, CmpIPred::Sge, &expr.ty, ops);
+                        self.int_range_assert(&res, max, CmpIPred::Sle, &expr.ty, ops);
+                    }
+                    return Some((res, ty));
+                }
                 let res = self.fresh_val();
                 let (l, r) = if rhs_op == ArithIntBinOp::XorI {
                     (value, konst)
@@ -3755,9 +3978,6 @@ impl<'a> FnLowerer<'a> {
                 Some((res, ty))
             }
             HirExprKind::Binary { op, left, right } => {
-                if left.ty == Ty::U64 || right.ty == Ty::U64 {
-                    return None;
-                }
                 let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
                 let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
                 let scalar = |ty: &MlirType| {
@@ -3783,7 +4003,24 @@ impl<'a> FnLowerer<'a> {
                 if !supported {
                     return None;
                 }
-                Some(self.lower_binop(*op, (lv, lty), (rv, rty), [None, None], ops))
+                let result = self.lower_binop(
+                    *op,
+                    (lv, lty),
+                    (rv, rty),
+                    [int_signed(&left.ty), int_signed(&right.ty)],
+                    ops,
+                );
+                if (self.native_release || self.wasm)
+                    && matches!(
+                        op,
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
+                    )
+                    && let Some((min, max)) = expr.ty.narrow_int_range()
+                {
+                    self.int_range_assert(&result.0, min, CmpIPred::Sge, &expr.ty, ops);
+                    self.int_range_assert(&result.0, max, CmpIPred::Sle, &expr.ty, ops);
+                }
+                Some(result)
             }
             _ => None,
         }
@@ -4641,6 +4878,21 @@ fn lower_cfg_body(
                         lowerer.place_avo_ty(place).and_then(|ty| int_signed(&ty)),
                         lowerer.operand_signed(operand),
                     ];
+                    if lowerer.wasm
+                        && let Some(target) = lowerer
+                            .place_avo_ty(place)
+                            .filter(|ty| ty.narrow_int_range().is_some())
+                    {
+                        let (value, ty) = lowerer.lower_wasm_narrow_binop(
+                            bin_op,
+                            (cur_v, cur_ty),
+                            (rhs_v, rhs_ty),
+                            &target,
+                            &mut ops,
+                        );
+                        lowerer.write_place(place, value, ty, &mut ops);
+                        continue;
+                    }
                     let (mut next_v, next_ty) = lowerer.lower_binop(
                         bin_op,
                         (cur_v, cur_ty),
@@ -4733,6 +4985,13 @@ fn lower_cfg_body(
                     };
                     match kind {
                         ContractCheckKind::Requires => {
+                            if wasm {
+                                ops.push(MlirOp::AvocetAssert {
+                                    cond: cond_v.clone(),
+                                    contract_kind: "requires".to_string(),
+                                    expr_text: condition.clone(),
+                                });
+                            }
                             ops.push(MlirOp::AvocetAssume {
                                 cond: cond_v,
                                 contract_kind: "requires".to_string(),

@@ -82,9 +82,8 @@ test "struct invariants compare string contents" {
     assert mode.name == "safe"
 }
 
-test "integer division by minus one wraps instead of faulting" {
+test "integer remainder by minus one is zero without overflowing the quotient" {
     let min = -9223372036854775807 - 1
-    assert quotient(min, -1) == min
     assert remainder(min, -1) == 0
     assert quotient(7, -2) == -3
     assert remainder(-7, 2) == -1

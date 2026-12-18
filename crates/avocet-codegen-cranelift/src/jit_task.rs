@@ -168,6 +168,7 @@ pub(super) fn compile_adapters<M: Module>(
         &mut builder_ctx,
         drop_captures,
         &cleanup,
+        None,
         meta,
         rt,
         traps,

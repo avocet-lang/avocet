@@ -1,0 +1,14 @@
+fn run(n: i64) -> i64 {
+    let mut xs: [i64] = []
+    let mut i = 0
+    while i < n {
+        xs.push(i)
+        i += 1
+    }
+    let ys = xs.map(|x| x * 3).filter(|x| x % 2 == 0)
+    return ys.fold(0, |a, x| a + x)
+}
+
+fn main() {
+    println(run(SIZE))
+}

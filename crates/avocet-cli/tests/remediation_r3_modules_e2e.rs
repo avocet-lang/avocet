@@ -213,6 +213,47 @@ fn a_use_without_a_module_file_is_e4002() {
 }
 
 #[test]
+fn standard_library_imports_must_name_existing_modules() {
+    let dir = scratch("stdlib_imports");
+    let source = dir.join("main.avo");
+    let manifest = dir.join("Avocet.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.avo\"\n",
+    )
+    .unwrap();
+    for (import, succeeds) in [
+        ("std.fs as fs", true),
+        ("std.env", true),
+        ("std.regex as rx", false),
+    ] {
+        fs::write(&source, format!("use {import}\npub fn main() {{}}\n")).unwrap();
+        for args in [
+            vec![source.as_os_str()],
+            vec!["--manifest-path".as_ref(), manifest.as_os_str()],
+        ] {
+            let check = avocet()
+                .args(["check", "--error-format", "ai-json"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(check.status.success(), succeeds, "{}", text(&check));
+            let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+            if !succeeds {
+                assert_eq!(report["diagnostics"][0]["code"], "E4002", "{report}");
+                assert!(
+                    report["diagnostics"][0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("std.regex")
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn records_of_a_dependency_package_compile_and_the_lock_is_relative() {
     let dir = scratch("packages");
     for args in [&["init", "app"][..], &["init", "--lib", "shared"][..]] {

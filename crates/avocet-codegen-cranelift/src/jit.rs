@@ -2,15 +2,16 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use avocet_diag::{ByteSpan, SourceFile};
+pub(crate) use avocet_hir::const_eval::{ConstVal, parse_int_literal};
+use avocet_hir::const_eval::{eval_const_expr, parse_float_literal};
 use avocet_hir::{
-    EnumId, FnId, HirCallee, HirContract, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind,
-    HirPattern, HirPatternKind, HirStruct, LocalId, LocalInfo, StructId, Ty,
+    EnumId, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, LocalId, Ty,
 };
 use avocet_mir::{
-    MirBlock, MirCallArg, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirMatchArm,
-    MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirStringPart, MirTerminator, MirTest,
+    MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
+    MirRvalue, MirStmt, MirTerminator, MirTest,
 };
-use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
+use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
     avocet_list_get_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
@@ -35,6 +36,8 @@ use cranelift_module::{DataId, FuncId, Linkage, Module};
 
 #[path = "jit_c_abi.rs"]
 mod jit_c_abi;
+#[path = "jit_contracts.rs"]
+pub(crate) mod jit_contracts;
 #[path = "jit_core.rs"]
 mod jit_core;
 #[path = "jit_cow.rs"]
@@ -43,6 +46,8 @@ mod jit_cow;
 pub mod jit_ffi;
 #[path = "jit_ownership.rs"]
 mod jit_ownership;
+#[path = "jit_par.rs"]
+mod jit_par;
 #[path = "jit_project.rs"]
 pub(crate) mod jit_project;
 #[path = "jit_task.rs"]
@@ -63,26 +68,88 @@ pub(crate) fn is_native_builtin_import(module: &str, name: &str) -> bool {
 }
 
 /// The constants of `mir` that can be inlined into the CFG as literals.
+fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperand> {
+    match (val, ty) {
+        (ConstVal::Int(n), Ty::Bool) => Some(avocet_mir::MirOperand::ConstBool(*n != 0)),
+        (ConstVal::Int(n), Ty::U64) => {
+            Some(avocet_mir::MirOperand::ConstU64((*n as u64).to_string()))
+        }
+        (ConstVal::Int(n), ty) if ty.is_int() => {
+            Some(avocet_mir::MirOperand::ConstInt(n.to_string()))
+        }
+        (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
+            Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}")))
+        }
+        (ConstVal::F32(f), Ty::F32) if f.is_finite() => {
+            Some(avocet_mir::MirOperand::ConstFloat32(format!("{f:?}")))
+        }
+        (ConstVal::Str(s), Ty::Str) => Some(avocet_mir::MirOperand::ConstStr(s.clone())),
+        _ => None,
+    }
+}
+
+fn collect_local_consts(
+    block: &MirBlock,
+    env: &mut HashMap<String, ConstVal>,
+    out: &mut HashMap<String, avocet_mir::MirOperand>,
+) {
+    for stmt in &block.stmts {
+        match stmt {
+            MirStmt::Const(c) => {
+                if let Ok(val) = eval_const_expr(&c.value, &|name, _| env.get(name).cloned()) {
+                    if let Some(op) = const_val_to_operand(&val, &c.ty) {
+                        out.insert(c.name.clone(), op);
+                    }
+                    env.insert(c.name.clone(), val);
+                }
+            }
+            MirStmt::While { body, .. } | MirStmt::For { body, .. } => {
+                collect_local_consts(body, env, out);
+            }
+            MirStmt::Expr(e) | MirStmt::Let { value: e, .. } => {
+                collect_local_consts_expr(e, env, out);
+            }
+            _ => {}
+        }
+    }
+    if let Some(tail) = &block.tail_expr {
+        collect_local_consts_expr(tail, env, out);
+    }
+}
+
+fn collect_local_consts_expr(
+    expr: &MirExpr,
+    env: &mut HashMap<String, ConstVal>,
+    out: &mut HashMap<String, avocet_mir::MirOperand>,
+) {
+    match &expr.kind {
+        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => collect_local_consts(b, env, out),
+        MirExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_local_consts(then_branch, env, out);
+            if let Some(eb) = else_branch {
+                collect_local_consts_expr(eb, env, out);
+            }
+        }
+        MirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_local_consts_expr(&arm.body, env, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn const_literals(mir: &MirProgram) -> HashMap<String, avocet_mir::MirOperand> {
     eval_consts(mir)
         .map(|values| {
             mir.consts
                 .iter()
                 .filter_map(|c| {
-                    let literal = match (values.get(&c.name)?, &c.ty) {
-                        (ConstVal::Int(n), Ty::Bool) => avocet_mir::MirOperand::ConstBool(*n != 0),
-                        (ConstVal::Int(n), ty) if ty.is_int() && *ty != Ty::U64 => {
-                            avocet_mir::MirOperand::ConstInt(n.to_string())
-                        }
-                        (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
-                            avocet_mir::MirOperand::ConstFloat(format!("{f:?}"))
-                        }
-                        (ConstVal::F32(f), Ty::F32) if f.is_finite() => {
-                            avocet_mir::MirOperand::ConstFloat32(format!("{f:?}"))
-                        }
-                        (ConstVal::Str(s), Ty::Str) => avocet_mir::MirOperand::ConstStr(s.clone()),
-                        _ => return None,
-                    };
+                    let literal = const_val_to_operand(values.get(&c.name)?, &c.ty)?;
                     Some((c.name.clone(), literal))
                 })
                 .collect()
@@ -143,21 +210,27 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
             .filter(|def| def.name.starts_with(avocet_ffi::C_MODULE_PREFIX))
             .cloned(),
     );
+    let base_env = eval_consts(&mir).unwrap_or_default();
     let literals = const_literals(&mir);
     let structs = mir.structs.clone();
     let bodies = mir
         .functions
         .iter_mut()
         .chain(mir.impls.iter_mut().flat_map(|i| i.methods.iter_mut()))
-        .map(|f| &mut f.cfg)
-        .chain(mir.tests.iter_mut().map(|t| &mut t.cfg));
-    for cfg in bodies {
+        .map(|f| (&f.body, &mut f.cfg))
+        .chain(mir.tests.iter_mut().map(|t| (&t.body, &mut t.cfg)));
+    for (source_body, cfg) in bodies {
+        let mut local_literals = HashMap::new();
+        let mut env = base_env.clone();
+        collect_local_consts(source_body, &mut env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
         jit_ownership::resolve_shadowed_receivers(cfg);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef(name) = op
-                && let Some(literal) = literals.get(name.as_str())
+                && let Some(literal) = local_literals
+                    .get(name.as_str())
+                    .or_else(|| literals.get(name.as_str()))
             {
                 *op = literal.clone();
             }
@@ -241,7 +314,6 @@ pub(crate) struct RtFuncs {
     par_zip_binop_f64: FuncId,
     par_reduce_sum_f64: FuncId,
     par_reduce_sum_f32: FuncId,
-    par_reduce_sum_i64: FuncId,
     par_dot_f64: FuncId,
     // RFC-0004 C FFI runtime (Week 42)
     str_from_c: FuncId,
@@ -271,6 +343,7 @@ pub(crate) struct RtFuncs {
 #[derive(Copy, Clone)]
 #[allow(dead_code)]
 struct LocalRtRefs {
+    riscv64: bool,
     set_cs: FuncRef,
     trap: FuncRef,
     has_trap: FuncRef,
@@ -326,7 +399,6 @@ struct LocalRtRefs {
     par_zip_binop_f64: FuncRef,
     par_reduce_sum_f64: FuncRef,
     par_reduce_sum_f32: FuncRef,
-    par_reduce_sum_i64: FuncRef,
     par_dot_f64: FuncRef,
     str_from_c: FuncRef,
     c_strlen: FuncRef,
@@ -350,23 +422,13 @@ struct LocalRtRefs {
 }
 
 impl RtFuncs {
-    fn import_core<M: Module>(
-        &self,
-        module: &mut M,
-        func: &mut cranelift_codegen::ir::Function,
-    ) -> Vec<FuncRef> {
-        self.core
-            .iter()
-            .map(|id| module.declare_func_in_func(*id, func))
-            .collect()
-    }
-
     fn import_into<M: Module>(
         &self,
         module: &mut M,
         func: &mut cranelift_codegen::ir::Function,
     ) -> LocalRtRefs {
         LocalRtRefs {
+            riscv64: module.isa().name() == "riscv64",
             set_cs: module.declare_func_in_func(self.set_call_site, func),
             trap: module.declare_func_in_func(self.trap, func),
             has_trap: module.declare_func_in_func(self.has_trap, func),
@@ -438,7 +500,6 @@ impl RtFuncs {
             par_zip_binop_f64: module.declare_func_in_func(self.par_zip_binop_f64, func),
             par_reduce_sum_f64: module.declare_func_in_func(self.par_reduce_sum_f64, func),
             par_reduce_sum_f32: module.declare_func_in_func(self.par_reduce_sum_f32, func),
-            par_reduce_sum_i64: module.declare_func_in_func(self.par_reduce_sum_i64, func),
             par_dot_f64: module.declare_func_in_func(self.par_dot_f64, func),
             str_from_c: module.declare_func_in_func(self.str_from_c, func),
             c_strlen: module.declare_func_in_func(self.c_strlen, func),
@@ -553,24 +614,6 @@ impl LocalStringSource<'_> {
     }
 }
 
-#[derive(Copy, Clone)]
-enum LocalStorage {
-    /// SSA register-promoted local variable (zero stack loads/stores in tight loops).
-    Reg(Variable, Type),
-    /// Owned value stored in an 8-byte stack slot (only when address-taken for `mut` arg passing).
-    Slot(StackSlot, Type),
-    /// Mutable parameter passed by pointer; holds the pointer `Variable` and pointee Cranelift type.
-    MutPtr(Variable, Type),
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum ConstVal {
-    Int(i64),
-    F32(f32),
-    F64(f64),
-    Str(String),
-}
-
 #[derive(Clone, Debug)]
 pub struct NativeExport {
     pub return_type: Ty,
@@ -589,8 +632,6 @@ pub(crate) struct ProgramMeta<'a> {
     /// Cross-module imported functions: `(module_name, fn_name) -> FuncId`
     pub(crate) imported_fns: HashMap<(String, String), FuncId>,
     pub(crate) fn_ids: Vec<Option<FuncId>>,
-    /// Zero-branch leaf `$unique` specializations for single-site FBIP updaters (`fn_idx -> FuncId`).
-    pub(crate) unique_fbip_fns: HashMap<usize, FuncId>,
     /// C functions imported through `use c` (Week 42).
     pub(crate) foreign_fns: ForeignFnTable,
     /// Functions emitted from ownership-annotated CFG MIR (filled by [`Self::select_owned_cfg`]).
@@ -632,6 +673,7 @@ impl<'a> ProgramMeta<'a> {
         };
         let own_method_params: Vec<_> = impls
             .iter()
+            .filter(|imp| imp.generic_params.is_empty())
             .flat_map(|imp| {
                 let tname = target_type_name(&imp.target_type);
                 imp.methods
@@ -653,7 +695,11 @@ impl<'a> ProgramMeta<'a> {
         // Perceus gives every `.m(...)` call site the parameter modes of the first method
         // named `m`; a method whose own modes differ would be called with the wrong protocol.
         let mut call_modes: HashMap<&str, Vec<avocet_mir::ParamOwnership>> = HashMap::new();
-        for m in impls.iter().flat_map(|imp| &imp.methods) {
+        for m in impls
+            .iter()
+            .filter(|imp| imp.generic_params.is_empty())
+            .flat_map(|imp| &imp.methods)
+        {
             call_modes
                 .entry(m.sig.name.as_str())
                 .or_insert_with(|| m.cfg.params.iter().map(|p| p.ownership).collect());
@@ -783,26 +829,6 @@ impl<'a> ProgramMeta<'a> {
         }
     }
 
-    /// The name of the enum a variant expression of type `ty` (or a constructor returning
-    /// it) belongs to. An enum of another module carries that module's `enum_id`, so the
-    /// type's name decides when it names a known enum.
-    fn enum_name_of(&self, enum_id: EnumId, ty: &Ty) -> &'a str {
-        let named = match ty {
-            Ty::Fn { ret, .. } => ret.as_ref(),
-            other => other,
-        };
-        if let Ty::Named { name, .. } = named
-            && let Some(e) = self.enum_by_name.get(name).and_then(|&i| self.enums.get(i))
-        {
-            return &e.name;
-        }
-        self.enums.get(enum_id.0).map_or("", |e| e.name.as_str())
-    }
-
-    fn struct_by_id(&self, id: StructId) -> Option<&'a HirStruct> {
-        self.structs.get(id.0)
-    }
-
     fn struct_payload_size(&self, name: &str) -> usize {
         let ty = Ty::Named {
             name: name.to_string(),
@@ -838,7 +864,13 @@ impl<'a> ProgramMeta<'a> {
                 let offset = avocet_hir::ValueLayouts::new(self.structs)
                     .field_offset(ty, idx)
                     .ok()?;
-                Some((offset, field_ty.clone()))
+                // A tuple field points to the tuple its binding built, whose narrow elements
+                // are words (see `jit_ownership::cfg_place_ty`).
+                let field_ty = match field_ty {
+                    Ty::Tuple(_) => jit_ownership::widened(field_ty),
+                    _ => field_ty.clone(),
+                };
+                Some((offset, field_ty))
             }
         }
     }
@@ -868,36 +900,11 @@ impl<'a> ProgramMeta<'a> {
                 (i as i64, arity)
             })
     }
-
-    fn enum_struct_variant_field_index(
-        &self,
-        enum_id: Option<EnumId>,
-        enum_name: &str,
-        variant: &str,
-        field: &str,
-    ) -> Option<(usize, &'a Ty)> {
-        // By name first, as `enum_variant_tag` does: an enum of another module carries that
-        // module's id, which indexes a different enum here once this module declares its own.
-        let e = self
-            .enum_by_name
-            .get(enum_name)
-            .and_then(|&idx| self.enums.get(idx))
-            .or_else(|| enum_id.and_then(|eid| self.enums.get(eid.0)))?;
-        let v = e.variants.iter().find(|v| v.name == variant)?;
-        if let HirEnumVariantKind::Struct(fields) = &v.kind {
-            fields
-                .iter()
-                .enumerate()
-                .find(|(_, f)| f.name == field)
-                .map(|(i, f)| (i, &f.ty))
-        } else {
-            None
-        }
-    }
 }
 
 /// Computes Granlund–Montgomery `(magic, shift, add_lhs)` for exact signed 64-bit
 /// division by any positive constant `d >= 2` (Hacker's Delight §10-3).
+#[cfg(test)]
 pub(crate) fn signed_magic_i64(d: i64) -> (i64, u32, bool) {
     debug_assert!(d >= 2);
     let ad = d as u128;
@@ -1335,6 +1342,9 @@ pub(crate) fn compile_and_run_tests(
     let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
     let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
     for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
         let tname = target_type_name(&imp.target_type);
         for (m_idx, m) in imp.methods.iter().enumerate() {
             if !m.sig.generic_params.is_empty() {
@@ -1373,7 +1383,6 @@ pub(crate) fn compile_and_run_tests(
         methods,
         imported_fns: HashMap::new(),
         fn_ids,
-        unique_fbip_fns: HashMap::new(),
         foreign_fns,
         owned_cfg_fns: HashSet::new(),
         cfg_callees: HashMap::new(),
@@ -1471,7 +1480,6 @@ pub(crate) fn compile_and_run_tests(
             test,
             &meta,
             &rt_funcs,
-            &const_values,
             &mut traps,
             &mut string_pool,
             ptr_ty,
@@ -1742,6 +1750,9 @@ pub(crate) fn compile_and_run_project_tests(
         let mut methods: HashMap<(String, String), (FuncId, Ty, bool)> = HashMap::new();
         let mut method_entries: Vec<(FuncId, &MirFn)> = Vec::new();
         for (imp_idx, imp) in mir.impls.iter().enumerate() {
+            if !imp.generic_params.is_empty() {
+                continue;
+            }
             let tname = target_type_name(&imp.target_type);
             for (meth_idx, m) in imp.methods.iter().enumerate() {
                 if !m.sig.generic_params.is_empty() {
@@ -1829,7 +1840,6 @@ pub(crate) fn compile_and_run_project_tests(
                 methods: decl.methods.clone(),
                 imported_fns: all_exported_fns.clone(),
                 fn_ids: decl.fn_ids.clone(),
-                unique_fbip_fns: HashMap::new(),
                 foreign_fns: declare_foreign_fns(&mut jit_mod, mir, ptr_ty)?,
                 owned_cfg_fns: HashSet::new(),
                 cfg_callees: HashMap::new(),
@@ -1876,7 +1886,6 @@ pub(crate) fn compile_and_run_project_tests(
             methods: decl.methods,
             imported_fns: all_exported_fns.clone(),
             fn_ids: decl.fn_ids,
-            unique_fbip_fns: HashMap::new(),
             foreign_fns: declare_foreign_fns(&mut jit_mod, mir, ptr_ty)?,
             owned_cfg_fns: HashSet::new(),
             cfg_callees: HashMap::new(),
@@ -1941,7 +1950,6 @@ pub(crate) fn compile_and_run_project_tests(
                 test,
                 &meta,
                 &rt_funcs,
-                &decl.const_values,
                 &mut traps,
                 &mut string_pool,
                 ptr_ty,
@@ -2451,12 +2459,6 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             &[i64t, types::F32],
             Some(types::F32),
         )?,
-        par_reduce_sum_i64: declare_import(
-            module,
-            "avocet_par_reduce_sum_i64",
-            &[i64t, i64t],
-            Some(i64t),
-        )?,
         par_dot_f64: declare_import(
             module,
             "avocet_par_dot_f64",
@@ -2561,6 +2563,7 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
     if !matches!(merge_bb.terminator, MirTerminator::Return { .. }) {
         return false;
     }
+    // The hot path remains call-free; checked arithmetic may branch to a cold trap.
     let block_is_call_free = |insts: &[MirInst]| {
         insts.iter().all(|inst| {
             matches!(
@@ -2568,7 +2571,6 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
                 MirInst::Assign {
                     rvalue: MirRvalue::Use(_)
                         | MirRvalue::Binary { .. }
-                        | MirRvalue::Unary { .. }
                         | MirRvalue::DropReuse { .. }
                         | MirRvalue::AllocAt { token: Some(_), .. },
                     ..
@@ -2581,7 +2583,7 @@ pub(crate) fn is_leaf_fbip_candidate(mir_fn: &MirFn) -> bool {
         && block_is_call_free(&merge_bb.insts)
 }
 
-/// Compiles a zero-call, zero-branch, zero-frame `$unique` leaf specialization of a validated
+/// Compiles a call-free hot-path `$unique` specialization (with cold arithmetic traps) of a validated
 /// single-site FBIP updater (`is_leaf_fbip_candidate`). Dispatched only when the caller statically
 /// proves parameter 0 has unique ownership (`rc == 0`, `ThreadLocal`, unpinned).
 #[allow(clippy::too_many_arguments)]
@@ -2592,6 +2594,8 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
     func_id: FuncId,
     mir_fn: &MirFn,
     meta: &ProgramMeta<'_>,
+    rt_funcs: &RtFuncs,
+    traps: &mut TrapTable,
     string_data_ids: &HashMap<String, DataId>,
     ptr_ty: Type,
 ) -> Result<(), String> {
@@ -2607,6 +2611,8 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
     ctx.func.signature.returns.push(AbiParam::new(ret_clif_ty));
 
     let mut local_strings = StringSource::Aot(string_data_ids).bind_in_func(module, &mut ctx.func);
+    let riscv64 = module.isa().name() == "riscv64";
+    let trap = module.declare_func_in_func(rt_funcs.trap, &mut ctx.func);
 
     let bb0 = &cfg.blocks[0];
     let MirInst::Assign {
@@ -2743,7 +2749,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
             }
         };
 
-        // Zero calls, zero branches, zero stack frame: mutate changed fields in-place and `ret`!
+        // Mutate uniquely owned fields in-place; only arithmetic failure needs a cold call.
         let (old_ptr, _) = eval_place(&mut builder, old_p, &local_vars, &temp_vars)?;
         if let MirPlace::Temp(tid) = tok_place {
             builder.def_var(temp_vars[&tid.0].0, old_ptr);
@@ -2753,7 +2759,12 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
             .chain(fast_cfg_bb.insts.iter())
             .chain(merge_cfg_bb.insts.iter())
         {
-            if let MirInst::Assign { place, rvalue, .. } = inst {
+            if let MirInst::Assign {
+                place,
+                rvalue,
+                span,
+            } = inst
+            {
                 let val = match rvalue {
                     MirRvalue::Use(op) => {
                         eval_op(
@@ -2780,7 +2791,30 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                        if lty.is_int() {
+                            let id = traps.register_integer_overflow(*span, lty.to_string());
+                            let overflow = traps.aot_operand(id);
+                            let division = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+                                let id = traps.register_division_by_zero(*span);
+                                Some(traps.aot_operand(id))
+                            } else {
+                                None
+                            };
+                            emit_checked_integer_binop(
+                                &mut builder,
+                                trap,
+                                riscv64,
+                                ret_clif_ty,
+                                *op,
+                                lv,
+                                rv,
+                                lty == Ty::U64,
+                                Some(overflow),
+                                division,
+                            )
+                        } else {
+                            emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                        }
                     }
                     MirRvalue::AllocAt {
                         type_name, fields, ..
@@ -2910,7 +2944,7 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
             MirRvalue::Use(op) => operand_ok(op),
             MirRvalue::Binary { op, left, right } => {
                 // `/` and `%` need the general translator's divide-by-zero trap (E3020) and
-                // `i64::MIN / -1` wrap unless the divisor is a constant other than 0 and -1.
+                // `i64::MIN / -1` overflow unless the divisor is a constant other than 0 and -1.
                 let divisor_safe = || match right {
                     MirOperand::ConstInt(v) => v
                         .replace('_', "")
@@ -3007,6 +3041,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
             builder_ctx,
             poll,
             cfg,
+            Some(&mir_fn.body),
             meta,
             rt_funcs,
             traps,
@@ -3074,6 +3109,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
         builder_ctx,
         func_id,
         &mir_fn.cfg,
+        Some(&mir_fn.body),
         meta,
         rt_funcs,
         traps,
@@ -3096,6 +3132,7 @@ fn compile_native_cfg_body<M: Module>(
     builder_ctx: &mut FunctionBuilderContext,
     func_id: FuncId,
     cfg: &MirCfgBody,
+    source_body: Option<&MirBlock>,
     meta: &ProgramMeta<'_>,
     rt_funcs: &RtFuncs,
     traps: &mut TrapTable,
@@ -3214,6 +3251,8 @@ fn compile_native_cfg_body<M: Module>(
     let mut assert_traps: HashMap<*const MirInst, i64> = HashMap::new();
     // Sized integer arithmetic and conversions: the trap operand and the type's range.
     let mut narrow_checks: HashMap<*const MirInst, (i64, i64, i64)> = HashMap::new();
+    let mut division_checks = HashMap::new();
+    let mut arithmetic_checks = HashMap::new();
     // A violated `invariant` names the struct literal that built the value, like the tree
     // translator's `construct` traps.
     let mut invariant_checks: HashMap<
@@ -3222,6 +3261,62 @@ fn compile_native_cfg_body<M: Module>(
     > = HashMap::new();
     let mut struct_sites: HashMap<String, ByteSpan> = HashMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+        let arithmetic = match inst {
+            MirInst::Assign {
+                place,
+                span,
+                rvalue:
+                    MirRvalue::Binary {
+                        op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div,
+                        ..
+                    }
+                    | MirRvalue::Unary {
+                        op: UnaryOp::Neg, ..
+                    },
+            }
+            | MirInst::CompoundAssign { place, span, .. } => {
+                jit_ownership::cfg_place_ty(cfg, meta, place)
+                    .filter(Ty::is_int)
+                    .map(|ty| (ty, *span))
+            }
+            _ => None,
+        };
+        if let Some((ty, span)) = arithmetic {
+            let id = traps.register_integer_overflow(span, ty.to_string());
+            arithmetic_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
+        if let MirInst::Assign {
+            rvalue:
+                MirRvalue::Binary {
+                    op: BinaryOp::Div | BinaryOp::Mod,
+                    ..
+                },
+            span,
+            ..
+        }
+        | MirInst::CompoundAssign {
+            op: AssignOp::DivAssign,
+            span,
+            ..
+        } = inst
+        {
+            let id = traps.register_division_by_zero(*span);
+            division_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
         if let MirInst::Assign {
             place,
             rvalue: MirRvalue::StructInit { .. } | MirRvalue::StackStructInit { .. },
@@ -3302,6 +3397,10 @@ fn compile_native_cfg_body<M: Module>(
                 rvalue: MirRvalue::Call { callee, .. },
                 span,
                 ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, .. },
+                span,
             } => Ty::from_primitive_name(callee).map(|ty| (ty, *span)),
             MirInst::CompoundAssign { place, span, .. } => {
                 jit_ownership::cfg_place_ty(cfg, meta, place).map(|ty| (ty, *span))
@@ -3334,6 +3433,114 @@ fn compile_native_cfg_body<M: Module>(
     ctx.func.signature.returns.push(AbiParam::new(ret_clif_ty));
 
     let rt = rt_funcs.import_into(module, &mut ctx.func);
+    let par_lambdas_by_span = source_body
+        .map(jit_par::collect_par_lambdas)
+        .unwrap_or_default();
+    let mut par_lambda_temps: HashMap<usize, (&[avocet_hir::HirLambdaParam], &MirExpr)> =
+        HashMap::new();
+    // Fused `std.par.reduce(std.par.zip_map(a, b, |x, y| x * y), init, |acc, v| acc + v)` on `[f64]`:
+    // skip materializing the intermediate product list when its sole non-drop use is the sum reduce.
+    let fused_dot_temps: HashSet<usize> = {
+        let mut lam_by_temp: HashMap<usize, ByteSpan> = HashMap::new();
+        let mut mul_zips: HashSet<usize> = HashSet::new();
+        for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+            if let MirInst::Assign {
+                place: MirPlace::Temp(tid),
+                rvalue: MirRvalue::Lambda { .. },
+                span,
+            } = inst
+            {
+                lam_by_temp.insert(tid.0, *span);
+            }
+        }
+        for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+            if let MirInst::Assign {
+                place: MirPlace::Temp(tid),
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } = inst
+                && callee == "std.par.zip_map"
+                && args.len() == 3
+                && matches!(cfg.temps.get(tid.0).map(|t| &t.ty), Some(Ty::List(e)) if **e == Ty::F64)
+                && let MirOperand::Place(MirPlace::Temp(lam_tid)) = &args[2].operand
+                && let Some(span) = lam_by_temp.get(&lam_tid.0)
+                && let Some(&(params, body)) = par_lambdas_by_span.get(span)
+                && params.len() == 2
+                && match_zip_binop_expr(body, params[0].local_id, params[1].local_id) == Some(2)
+            {
+                mul_zips.insert(tid.0);
+            }
+        }
+        let mut use_counts: HashMap<usize, usize> = HashMap::new();
+        let mut reduce_candidates: HashSet<usize> = HashSet::new();
+        for bb in &cfg.blocks {
+            for inst in &bb.insts {
+                if let MirInst::Assign {
+                    place,
+                    rvalue: MirRvalue::Call { callee, args },
+                    ..
+                } = inst
+                    && callee == "std.par.reduce"
+                    && args.len() == 3
+                    && jit_ownership::cfg_place_ty(cfg, meta, place) == Some(Ty::F64)
+                    && let MirOperand::Place(MirPlace::Temp(z_tid)) = &args[0].operand
+                    && mul_zips.contains(&z_tid.0)
+                    && let MirOperand::Place(MirPlace::Temp(lam_tid)) = &args[2].operand
+                    && let Some(span) = lam_by_temp.get(&lam_tid.0)
+                    && let Some(&(params, body)) = par_lambdas_by_span.get(span)
+                    && params.len() == 2
+                    && match_reduce_add_expr(body, params[0].local_id, params[1].local_id)
+                {
+                    reduce_candidates.insert(z_tid.0);
+                }
+                if !matches!(inst, MirInst::Drop { .. }) {
+                    let mut count_op = |op: &MirOperand| {
+                        if let MirOperand::Place(MirPlace::Temp(id)) = op
+                            && mul_zips.contains(&id.0)
+                        {
+                            *use_counts.entry(id.0).or_insert(0) += 1;
+                        }
+                    };
+                    if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst {
+                        match rvalue {
+                            MirRvalue::Use(op)
+                            | MirRvalue::Unary { operand: op, .. }
+                            | MirRvalue::UnwrapTry(op)
+                            | MirRvalue::PropagateTry(op) => count_op(op),
+                            MirRvalue::Binary { left, right, .. } => {
+                                count_op(left);
+                                count_op(right);
+                            }
+                            MirRvalue::Call { args, .. } => {
+                                args.iter().for_each(|a| count_op(&a.operand));
+                            }
+                            MirRvalue::ListInit(ops)
+                            | MirRvalue::StackListInit(ops)
+                            | MirRvalue::TupleInit(ops) => ops.iter().for_each(&mut count_op),
+                            MirRvalue::StructInit { fields, .. }
+                            | MirRvalue::StackStructInit { fields, .. }
+                            | MirRvalue::AllocAt { fields, .. } => {
+                                fields.iter().for_each(|(_, op)| count_op(op));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if let MirTerminator::Return {
+                value: Some(MirOperand::Place(MirPlace::Temp(id))),
+            } = &bb.terminator
+                && mul_zips.contains(&id.0)
+            {
+                *use_counts.entry(id.0).or_insert(0) += 1;
+            }
+        }
+        reduce_candidates
+            .into_iter()
+            .filter(|id| use_counts.get(id).copied() == Some(1))
+            .collect()
+    };
+    let mut fused_dot_inputs: HashMap<usize, (Value, Value)> = HashMap::new();
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let mut local_strings = string_src.bind_in_func(module, &mut ctx.func);
     let mut struct_scanners = HashMap::new();
@@ -3343,10 +3550,51 @@ fn compile_native_cfg_body<M: Module>(
     let mut list_elems: HashMap<String, (i64, Option<FuncRef>)> = HashMap::new();
     // Lists of leaf enums: the boxes differ in size by variant, so each element is measured.
     let mut list_enum_elems: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
-    for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
-        let MirInst::Drop { ty, .. } = inst else {
-            continue;
-        };
+    // Heap fields and list elements overwritten in place, plus heap fields released when
+    // `DropReuse` reuses a record, are dropped through `emit_value_drop` even when no local
+    // or temp of their type appears in the body (e.g. `b.status = none`).
+    let displaced_drop_types: Vec<Ty> = cfg
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .flat_map(|inst| match inst {
+            MirInst::Assign {
+                place: place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
+                ..
+            } => jit_ownership::cfg_place_ty(cfg, meta, place)
+                .filter(avocet_mir::needs_rc)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            MirInst::Assign {
+                rvalue: MirRvalue::DropReuse { type_name, .. },
+                ..
+            } => meta
+                .struct_by_name
+                .get(type_name.as_str())
+                .into_iter()
+                .flat_map(|&id| &meta.structs[id].fields)
+                .filter(|f| avocet_mir::needs_rc(&f.ty))
+                .map(|f| f.ty.clone())
+                .collect(),
+            _ => Vec::new(),
+        })
+        .chain(
+            cfg.params
+                .iter()
+                .filter(|p| p.is_mut && avocet_mir::needs_rc(&p.ty))
+                .map(|p| p.ty.clone()),
+        )
+        .collect();
+    for ty in cfg
+        .blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter_map(|inst| match inst {
+            MirInst::Drop { ty, .. } => Some(ty),
+            _ => None,
+        })
+        .chain(displaced_drop_types.iter())
+    {
         match ty {
             Ty::Tuple(elems)
                 if jit_ownership::tuple_needs_scanner(elems)
@@ -3379,7 +3627,7 @@ fn compile_native_cfg_body<M: Module>(
             }
             Ty::List(elem) if !list_elems.contains_key(&ty.to_string()) => {
                 let layout = match elem.as_ref() {
-                    Ty::Tuple(tys) => {
+                    Ty::Tuple(tys) if !jit_ownership::native_tuple(meta, elem) => {
                         let scan = if jit_ownership::tuple_needs_scanner(tys) {
                             Some(jit_ownership::compile_tuple_scanner(
                                 module, rt_funcs, meta, tys, ptr_ty,
@@ -3389,15 +3637,15 @@ fn compile_native_cfg_body<M: Module>(
                         };
                         Some(((tys.len() * 8) as i64, scan))
                     }
-                    // `Some`/`Ok`/`Err` boxes are one tag and one payload slot.
-                    tagged @ (Ty::Optional(_) | Ty::Result { .. })
-                        if !jit_ffi::is_niche_optional(tagged)
-                            && jit_ownership::tagged_variants(meta, tagged).is_some() =>
-                    {
-                        let scan = jit_ownership::compile_tagged_scanner(
-                            module, rt_funcs, meta, tagged, ptr_ty,
-                        )?;
-                        Some((16, scan))
+                    boxed if jit_ownership::boxed_list_elem(meta, boxed) => {
+                        Some(jit_ownership::compile_boxed_list_elem(
+                            module, rt_funcs, meta, boxed, ptr_ty,
+                        )?)
+                    }
+                    Ty::Optional(inner) if meta.struct_def(inner).is_some() => {
+                        let def = meta.struct_def(inner).unwrap();
+                        let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
+                        Some((16, Some(scan)))
                     }
                     other => match meta.struct_def(other) {
                         Some(def) => {
@@ -3455,6 +3703,7 @@ fn compile_native_cfg_body<M: Module>(
                 .map(|f| &f.ty)
                 .filter(|ty| matches!(ty, Ty::Optional(_))),
         )
+        .chain(displaced_drop_types.iter())
         .collect();
     for ty in drop_types {
         let Some(s) = meta.struct_def(optional_inner(ty)) else {
@@ -3486,6 +3735,7 @@ fn compile_native_cfg_body<M: Module>(
         .map(|l| &l.ty)
         .chain(cfg.temps.iter().map(|t| &t.ty))
         .chain(std::iter::once(&cfg.return_type))
+        .chain(displaced_drop_types.iter())
     {
         let key = ty.to_string();
         if tagged_layouts.contains_key(&key) {
@@ -3675,6 +3925,11 @@ fn compile_native_cfg_body<M: Module>(
             let scan =
                 jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
             (2, 16, scan)
+        } else if let Ty::Optional(inner) = &elem
+            && let Some(def) = meta.struct_def(inner)
+        {
+            let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
+            (2, 16, Some(scan))
         } else if let Some(def) = meta.struct_def(&elem) {
             let scan = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
                 Some(compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.0)
@@ -3741,6 +3996,54 @@ fn compile_native_cfg_body<M: Module>(
         let ret_var = Variable::from_u32(next_var);
         builder.declare_var(ret_var, ret_clif_ty);
 
+        // Locals whose address C takes via `ffi.addr_of(mut x)` live in stack slots so foreign
+        // writes through the pointer are observed by every subsequent read.
+        let mut addr_of_slots: HashMap<usize, StackSlot> = HashMap::new();
+        for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
+            if let MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } = inst
+                && callee == "ffi.addr_of"
+                && let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
+                    args.first().map(|a| &a.operand)
+                && !addr_of_slots.contains_key(&id.0)
+            {
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                addr_of_slots.insert(id.0, slot);
+            }
+        }
+        let read_local = |builder: &mut FunctionBuilder<'_>,
+                          id: usize,
+                          local_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Value {
+            let (v, ct, _) = local_vars[&id];
+            if let Some(&slot) = addr_of_slots.get(&id) {
+                builder.ins().stack_load(ct, slot, 0)
+            } else {
+                builder.use_var(v)
+            }
+        };
+        let write_local =
+            |builder: &mut FunctionBuilder<'_>,
+             id: usize,
+             val: Value,
+             local_vars: &HashMap<usize, (Variable, Type, Ty)>| {
+                if let Some(&slot) = addr_of_slots.get(&id) {
+                    builder.ins().stack_store(val, slot, 0);
+                } else {
+                    builder.def_var(local_vars[&id].0, val);
+                }
+            };
+
         // Bind incoming parameters in bb0. A `mut` parameter arrives as the address of the
         // caller's slot: the body works on a copy that every `return` writes back.
         builder.switch_to_block(entry);
@@ -3756,7 +4059,8 @@ fn compile_native_cfg_body<M: Module>(
                 builder.def_var(Variable::from_u32(index), value);
             }
         };
-        let mut mut_params: Vec<(Variable, Value)> = Vec::new();
+        let mut mut_params: Vec<(usize, Value)> = Vec::new();
+        let mut mut_heap_param_ids: HashSet<usize> = HashSet::new();
         if let Some(frame) = frame {
             let state = builder.ins().load(types::I64, MemFlags::new(), frame, 8);
             let mut dispatch = Switch::new();
@@ -3782,21 +4086,24 @@ fn compile_native_cfg_body<M: Module>(
             builder.def_var(ret_var, zero);
         }
         for (idx, p) in cfg.params.iter().enumerate().filter(|_| !polling) {
-            if let Some(&(v, ct, _)) = local_vars.get(&p.local.0) {
+            if let Some(&(_, ct, _)) = local_vars.get(&p.local.0) {
                 if p.is_mut {
                     let value = builder
                         .ins()
                         .load(ct, MemFlags::new(), entry_params[idx], 0);
-                    builder.def_var(v, value);
-                    mut_params.push((v, entry_params[idx]));
+                    write_local(&mut builder, p.local.0, value, &local_vars);
+                    mut_params.push((p.local.0, entry_params[idx]));
+                    if avocet_mir::needs_rc(&p.ty) {
+                        mut_heap_param_ids.insert(p.local.0);
+                    }
                 } else {
-                    builder.def_var(v, entry_params[idx]);
+                    write_local(&mut builder, p.local.0, entry_params[idx], &local_vars);
                 }
             }
         }
         let write_back = |builder: &mut FunctionBuilder<'_>| {
-            for &(v, ptr) in &mut_params {
-                let value = builder.use_var(v);
+            for &(id, ptr) in &mut_params {
+                let value = read_local(builder, id, &local_vars);
                 builder.ins().store(MemFlags::new(), value, ptr, 0);
             }
         };
@@ -3817,7 +4124,7 @@ fn compile_native_cfg_body<M: Module>(
                     builder.ins().iconst(types::I64, parse_int_literal(raw)?)
                 }
                 MirOperand::Place(MirPlace::Local { id, .. }) => {
-                    builder.use_var(local_vars[&id.0].0)
+                    read_local(builder, id.0, local_vars)
                 }
                 MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                 other => return Err(format!("unsupported CFG list index {other}")),
@@ -3857,13 +4164,17 @@ fn compile_native_cfg_body<M: Module>(
                 path.push(field.as_str());
                 root = base.as_ref();
             }
-            let (var, _, ty) = match root {
-                MirPlace::Local { id, .. } => &local_vars[&id.0],
-                MirPlace::Temp(id) => &temp_vars[&id.0],
+            let (mut list, mut list_ty) = match root {
+                MirPlace::Local { id, .. } => (
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                ),
+                MirPlace::Temp(id) => (
+                    builder.use_var(temp_vars[&id.0].0),
+                    temp_vars[&id.0].2.clone(),
+                ),
                 _ => return Err("unsupported CFG list base".to_string()),
             };
-            let mut list = builder.use_var(*var);
-            let mut list_ty = ty.clone();
             for step in path.into_iter().rev() {
                 let (offset, fty) = meta
                     .record_slot(&list_ty, step)
@@ -3889,10 +4200,10 @@ fn compile_native_cfg_body<M: Module>(
                 root = base.as_ref();
             }
             let (mut base_ptr, mut base_ty) = match root {
-                MirPlace::Local { id, .. } => {
-                    let (v, _, ref ty) = local_vars[&id.0];
-                    (builder.use_var(v), ty.clone())
-                }
+                MirPlace::Local { id, .. } => (
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                ),
                 MirPlace::Temp(tid) => {
                     let (v, _, ref ty) = temp_vars[&tid.0];
                     (builder.use_var(v), ty.clone())
@@ -3972,10 +4283,10 @@ fn compile_native_cfg_body<M: Module>(
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
             match place {
-                MirPlace::Local { id, .. } => {
-                    let (v, _, ref ty) = local_vars[&id.0];
-                    Ok((builder.use_var(v), ty.clone()))
-                }
+                MirPlace::Local { id, .. } => Ok((
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                )),
                 MirPlace::Temp(tid) => {
                     let (v, _, ref ty) = temp_vars[&tid.0];
                     Ok((builder.use_var(v), ty.clone()))
@@ -4019,6 +4330,10 @@ fn compile_native_cfg_body<M: Module>(
                     builder.ins().iconst(types::I64, parse_int_literal(s)?),
                     Ty::I64,
                 )),
+                MirOperand::ConstU64(s) => Ok((
+                    builder.ins().iconst(types::I64, parse_int_literal(s)?),
+                    Ty::U64,
+                )),
                 MirOperand::ConstFloat(s) => Ok((
                     builder.ins().f64const(parse_float_literal::<f64>(s)?),
                     Ty::F64,
@@ -4056,6 +4371,32 @@ fn compile_native_cfg_body<M: Module>(
                 other => Err(format!("unsupported operand in FBIP CFG: {other}")),
             }
         };
+
+        let emit_compound =
+            |builder: &mut FunctionBuilder<'_>, inst: &MirInst, op: AssignOp, lhs, rhs, ty: &Ty| {
+                let binary = match op {
+                    AssignOp::AddAssign => BinaryOp::Add,
+                    AssignOp::SubAssign => BinaryOp::Sub,
+                    AssignOp::MulAssign => BinaryOp::Mul,
+                    AssignOp::DivAssign => BinaryOp::Div,
+                    _ => return Err("unsupported CFG compound assignment operator".to_string()),
+                };
+                if ty.is_int() {
+                    return Ok(emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        rt.riscv64,
+                        ret_clif_ty,
+                        binary,
+                        lhs,
+                        rhs,
+                        *ty == Ty::U64,
+                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                        division_checks.get(&(inst as *const MirInst)).copied(),
+                    ));
+                }
+                emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
+            };
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
         let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
@@ -4181,7 +4522,7 @@ fn compile_native_cfg_body<M: Module>(
             let copy = jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty)?;
             emit_value_drop(builder, old, &ty);
             match place {
-                MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, copy),
+                MirPlace::Local { id, .. } => write_local(builder, id.0, copy, local_vars),
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
                 MirPlace::Field { base, field } => {
                     let (record, record_ty) = eval_place(builder, base, local_vars, temp_vars)?;
@@ -4237,12 +4578,13 @@ fn compile_native_cfg_body<M: Module>(
         // already inserted the `dup`/`drop` instructions for each argument's mode.
         // In the JIT a callee reports a contract violation through the trap state; unwind
         // like the tree translator does, leaving teardown to reclaim the live values.
-        let mut emit_call = |builder: &mut FunctionBuilder<'_>,
-                             strings: &mut LocalStringSource<'_>,
-                             callee: &str,
-                             args: &[(Value, Ty)],
-                             result_ty: &Ty,
-                             span: ByteSpan|
+        let emit_call = |builder: &mut FunctionBuilder<'_>,
+                         traps: &mut TrapTable,
+                         strings: &mut LocalStringSource<'_>,
+                         callee: &str,
+                         args: &[(Value, Ty)],
+                         result_ty: &Ty,
+                         span: ByteSpan|
          -> Result<Value, String> {
             // FFI-7/FFI-8: C calls with callbacks and the callback built-ins.
             let ffi_call = if let Some(foreign) = c_refs.get(callee) {
@@ -4274,6 +4616,12 @@ fn compile_native_cfg_body<M: Module>(
                         let null = builder.ins().icmp_imm(IntCC::Equal, args[0].0, 0);
                         Some((builder.ins().uextend(types::I64, null), false))
                     }
+                    "ffi.pin" => {
+                        if avocet_mir::needs_rc(&args[0].1) {
+                            builder.ins().call(rt.pin_enter, &[args[0].0]);
+                        }
+                        Some((args[0].0, false))
+                    }
                     ".to_owned" | ".len"
                         if args.first().is_some_and(|(_, ty)| {
                             ty.named_type_name() == Some(avocet_ffi::FFI_VIEW)
@@ -4300,6 +4648,20 @@ fn compile_native_cfg_body<M: Module>(
                             .ins()
                             .call(core_refs["avocet_callback_release"], &[args[0].0]);
                         Some((builder.ins().iconst(types::I64, 0), true))
+                    }
+                    ".release"
+                        if args.first().is_some_and(|(_, ty)| {
+                            ty.named_type_name() == Some(avocet_ffi::FFI_PIN_GUARD)
+                        }) =>
+                    {
+                        if let Ty::Named {
+                            args: type_args, ..
+                        } = &args[0].1
+                            && type_args.first().is_some_and(avocet_mir::needs_rc)
+                        {
+                            builder.ins().call(rt.pin_exit, &[args[0].0]);
+                        }
+                        Some((builder.ins().iconst(types::I64, 0), false))
                     }
                     _ => None,
                 }
@@ -5156,7 +5518,6 @@ fn compile_native_cfg_body<M: Module>(
                             .iter()
                             .enumerate()
                             .map(|(i, f)| {
-                                let ty = clif_val_ty(&f.ty);
                                 let record_ty = Ty::Named {
                                     name: def.name.clone(),
                                     args: Vec::new(),
@@ -5165,7 +5526,7 @@ fn compile_native_cfg_body<M: Module>(
                                     .field_offset(&record_ty, i)
                                     .unwrap_or(i * 8)
                                     as i32;
-                                let value = builder.ins().load(ty, MemFlags::new(), ptr, offset);
+                                let value = load_layout_value(&mut builder, ptr, offset, &f.ty);
                                 (value, f.ty.clone())
                             })
                             .collect();
@@ -5176,6 +5537,9 @@ fn compile_native_cfg_body<M: Module>(
                             &rt,
                             &mut local_strings,
                             ptr_ty,
+                            ret_clif_ty,
+                            traps,
+                            is_aot_src,
                         )?;
                         let pass = builder.create_block();
                         let fail = builder.create_block();
@@ -5197,6 +5561,11 @@ fn compile_native_cfg_body<M: Module>(
                         builder.ins().call(rt.dup, &[val]);
                     }
                     MirInst::Drop { place, ty } => {
+                        if let MirPlace::Temp(tid) = place
+                            && par_lambda_temps.contains_key(&tid.0)
+                        {
+                            continue;
+                        }
                         let (val, _) = eval_place(&mut builder, place, &local_vars, &temp_vars)?;
                         emit_value_drop(&mut builder, val, ty);
                     }
@@ -5227,18 +5596,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let op = match op {
-                            AssignOp::AddAssign => BinaryOp::Add,
-                            AssignOp::SubAssign => BinaryOp::Sub,
-                            AssignOp::MulAssign => BinaryOp::Mul,
-                            _ => {
-                                return Err(
-                                    "unsupported CFG compound assignment operator".to_string()
-                                );
-                            }
-                        };
-                        let mut result =
-                            emit_cfg_binop(&mut builder, op, lhs, rhs, fty.is_float())?;
+                        let mut result = emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5273,18 +5631,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let op = match op {
-                            AssignOp::AddAssign => BinaryOp::Add,
-                            AssignOp::SubAssign => BinaryOp::Sub,
-                            AssignOp::MulAssign => BinaryOp::Mul,
-                            _ => {
-                                return Err(
-                                    "unsupported CFG compound assignment operator".to_string()
-                                );
-                            }
-                        };
-                        let is_float = elem_ty.is_float();
-                        let result = emit_cfg_binop(&mut builder, op, lhs, rhs, is_float)?;
+                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5311,9 +5658,8 @@ fn compile_native_cfg_body<M: Module>(
                         let MirPlace::Local { id, .. } = place else {
                             return Err("unsupported CFG compound assignment target".to_string());
                         };
-                        let (dst, _, ref dst_ty) = local_vars[&id.0];
-                        let is_float = dst_ty.is_float();
-                        let lhs = builder.use_var(dst);
+                        let (_, _, ref dst_ty) = local_vars[&id.0];
+                        let lhs = read_local(&mut builder, id.0, &local_vars);
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -5321,17 +5667,7 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let op = match op {
-                            AssignOp::AddAssign => BinaryOp::Add,
-                            AssignOp::SubAssign => BinaryOp::Sub,
-                            AssignOp::MulAssign => BinaryOp::Mul,
-                            _ => {
-                                return Err(
-                                    "unsupported CFG compound assignment operator".to_string()
-                                );
-                            }
-                        };
-                        let result = emit_cfg_binop(&mut builder, op, lhs, rhs, is_float)?;
+                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?;
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5341,7 +5677,7 @@ fn compile_native_cfg_body<M: Module>(
                                 check,
                             );
                         }
-                        builder.def_var(dst, result);
+                        write_local(&mut builder, id.0, result, &local_vars);
                     }
                     // RFC-0004 rule 1: the native C call pins its list arguments itself, after
                     // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.
@@ -5362,6 +5698,39 @@ fn compile_native_cfg_body<M: Module>(
                         rvalue: MirRvalue::Call { callee, args },
                         span,
                     } => {
+                        if let Some(target) = jit_ownership::numeric_cast(callee) {
+                            let (v, from) = eval_op(
+                                &mut builder,
+                                &args[0].operand,
+                                &mut local_strings,
+                                &local_vars,
+                                &temp_vars,
+                            )?;
+                            let converted = match (from, target) {
+                                (Ty::I64 | Ty::U64, Ty::F64) => {
+                                    builder.ins().fcvt_from_sint(types::F64, v)
+                                }
+                                (Ty::I64 | Ty::U64, Ty::F32) => {
+                                    builder.ins().fcvt_from_sint(types::F32, v)
+                                }
+                                (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
+                                    builder.ins().fcvt_to_sint_sat(types::I64, v)
+                                }
+                                (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
+                                (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, v),
+                                _ => v,
+                            };
+                            if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
+                                emit_native_narrow_check(
+                                    &mut builder,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    converted,
+                                    check,
+                                );
+                            }
+                            continue;
+                        }
                         if let Some(&(state, resume)) = resume_sites.get(&(inst as *const MirInst))
                         {
                             let frame = frame.expect("a resume site has a frame");
@@ -5418,10 +5787,18 @@ fn compile_native_cfg_body<M: Module>(
                         let spills = if c_refs.contains_key(callee.as_str()) {
                             Vec::new()
                         } else {
-                            spill_mut_args(&mut builder, &args, &mut values, &local_vars, ptr_ty)?
+                            spill_mut_args(
+                                &mut builder,
+                                &args,
+                                &mut values,
+                                &local_vars,
+                                &addr_of_slots,
+                                ptr_ty,
+                            )?
                         };
                         emit_call(
                             &mut builder,
+                            traps,
                             &mut local_strings,
                             &callee,
                             &values,
@@ -5600,7 +5977,7 @@ fn compile_native_cfg_body<M: Module>(
                                 }
                             }
                             MirRvalue::Unary { op, operand } => {
-                                let (value, _) = eval_op(
+                                let (value, operand_ty) = eval_op(
                                     &mut builder,
                                     operand,
                                     &mut local_strings,
@@ -5613,7 +5990,27 @@ fn compile_native_cfg_body<M: Module>(
                                     {
                                         builder.ins().fneg(value)
                                     }
-                                    UnaryOp::Neg => builder.ins().ineg(value),
+                                    UnaryOp::Neg => {
+                                        if let Some(&check) =
+                                            arithmetic_checks.get(&(inst as *const MirInst))
+                                        {
+                                            let zero = builder.ins().iconst(types::I64, 0);
+                                            emit_checked_integer_binop(
+                                                &mut builder,
+                                                rt.trap,
+                                                rt.riscv64,
+                                                ret_clif_ty,
+                                                BinaryOp::Sub,
+                                                zero,
+                                                value,
+                                                operand_ty == Ty::U64,
+                                                Some(check),
+                                                None,
+                                            )
+                                        } else {
+                                            builder.ins().ineg(value)
+                                        }
+                                    }
                                     UnaryOp::Not => builder.ins().bxor_imm(value, 1),
                                     UnaryOp::Await if polling => value,
                                     UnaryOp::Await => {
@@ -5748,13 +6145,13 @@ fn compile_native_cfg_body<M: Module>(
                                     &temp_vars,
                                 )?;
                                 let converted = match (from, target) {
-                                    (Ty::I64, Ty::F64) => {
+                                    (Ty::I64 | Ty::U64, Ty::F64) => {
                                         builder.ins().fcvt_from_sint(types::F64, v)
                                     }
-                                    (Ty::I64, Ty::F32) => {
+                                    (Ty::I64 | Ty::U64, Ty::F32) => {
                                         builder.ins().fcvt_from_sint(types::F32, v)
                                     }
-                                    (Ty::F64 | Ty::F32, Ty::I64) => {
+                                    (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
                                         builder.ins().fcvt_to_sint_sat(types::I64, v)
                                     }
                                     (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
@@ -5771,6 +6168,139 @@ fn compile_native_cfg_body<M: Module>(
                                     );
                                 }
                                 converted
+                            }
+                            MirRvalue::Lambda { .. } => {
+                                if let MirPlace::Temp(tid) = place
+                                    && let Some(&lambda) = par_lambdas_by_span.get(span)
+                                {
+                                    par_lambda_temps.insert(tid.0, lambda);
+                                }
+                                builder.ins().iconst(types::I64, 0)
+                            }
+                            MirRvalue::OldSnapshot(_) => {
+                                let dest_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .unwrap_or(Ty::I64);
+                                zero_value(&mut builder, clif_val_ty(&dest_ty))
+                            }
+                            MirRvalue::Call { callee, args }
+                                if matches!(
+                                    callee.as_str(),
+                                    "std.par.map" | "std.par.zip_map" | "std.par.reduce"
+                                ) =>
+                            {
+                                let par_name = callee.strip_prefix("std.par.").unwrap();
+                                let kernel_idx = if par_name == "map" { 1 } else { 2 };
+                                let Some(MirOperand::Place(MirPlace::Temp(tid))) =
+                                    args.get(kernel_idx).map(|a| &a.operand)
+                                else {
+                                    return Err("std.par requires an inline lambda temp".into());
+                                };
+                                let lambda = *par_lambda_temps
+                                    .get(&tid.0)
+                                    .ok_or("missing inline std.par lambda body")?;
+                                let mut values = Vec::with_capacity(args.len());
+                                for (idx, arg) in args.iter().enumerate() {
+                                    if idx == kernel_idx {
+                                        values
+                                            .push((builder.ins().iconst(types::I64, 0), Ty::Unit));
+                                    } else {
+                                        values.push(eval_op(
+                                            &mut builder,
+                                            &arg.operand,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?);
+                                    }
+                                }
+                                if par_name == "zip_map"
+                                    && let MirPlace::Temp(dst_tid) = place
+                                    && fused_dot_temps.contains(&dst_tid.0)
+                                {
+                                    fused_dot_inputs.insert(dst_tid.0, (values[0].0, values[1].0));
+                                    builder.ins().iconst(types::I64, 0)
+                                } else if par_name == "reduce"
+                                    && let MirOperand::Place(MirPlace::Temp(z_tid)) =
+                                        &args[0].operand
+                                    && let Some(&(a_ptr, b_ptr)) = fused_dot_inputs.get(&z_tid.0)
+                                {
+                                    let call = builder
+                                        .ins()
+                                        .call(rt.par_dot_f64, &[a_ptr, b_ptr, values[1].0]);
+                                    builder.inst_results(call)[0]
+                                } else {
+                                    let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                        .unwrap_or(Ty::Unit);
+                                    let mut read_outer =
+                                        |b: &mut FunctionBuilder<'_>, id: usize| {
+                                            if local_vars.contains_key(&id) {
+                                                Ok(read_local(b, id, &local_vars))
+                                            } else {
+                                                Err(format!(
+                                                    "unknown outer local #{id} in std.par kernel"
+                                                ))
+                                            }
+                                        };
+                                    jit_par::emit_std_par_call(
+                                        &mut builder,
+                                        meta,
+                                        &rt,
+                                        ptr_ty,
+                                        par_name,
+                                        &values,
+                                        lambda,
+                                        &result_ty,
+                                        *span,
+                                        ret_clif_ty,
+                                        traps,
+                                        is_aot_src,
+                                        &mut read_outer,
+                                    )?
+                                }
+                            }
+                            MirRvalue::Call { callee, args } if callee == "ffi.addr_of" => {
+                                let Some(MirOperand::Place(MirPlace::Local { id, .. })) =
+                                    args.first().map(|a| &a.operand)
+                                else {
+                                    return Err("'ffi.addr_of' requires a local variable".into());
+                                };
+                                builder.ins().stack_addr(ptr_ty, addr_of_slots[&id.0], 0)
+                            }
+                            MirRvalue::Call { callee, args }
+                                if callee == "ffi.read_field"
+                                    || callee.starts_with("ffi.read_field$") =>
+                            {
+                                let (base, _) = eval_op(
+                                    &mut builder,
+                                    &args[0].operand,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let offset = match args.get(1).map(|a| &a.operand) {
+                                    Some(MirOperand::ConstInt(raw)) => {
+                                        raw.parse::<i32>().map_err(|e| {
+                                            format!("invalid C field offset '{raw}': {e}")
+                                        })?
+                                    }
+                                    _ => {
+                                        return Err(
+                                            "'ffi.read_field' requires a constant offset".into()
+                                        );
+                                    }
+                                };
+                                let field_ty = match callee.strip_prefix("ffi.read_field$") {
+                                    Some("i8") => Ty::I8,
+                                    Some("u8") => Ty::U8,
+                                    Some("i16") => Ty::I16,
+                                    Some("u16") => Ty::U16,
+                                    Some("i32") => Ty::I32,
+                                    Some("u32") => Ty::U32,
+                                    Some("bool") => Ty::Bool,
+                                    _ => jit_ownership::cfg_place_ty(cfg, meta, place)
+                                        .unwrap_or(Ty::I64),
+                                };
+                                jit_ffi::load_c_field(&mut builder, ptr_ty, base, offset, &field_ty)
                             }
                             MirRvalue::Call { callee, args } => {
                                 let (callee, args) =
@@ -5808,6 +6338,7 @@ fn compile_native_cfg_body<M: Module>(
                                         &args,
                                         &mut values,
                                         &local_vars,
+                                        &addr_of_slots,
                                         ptr_ty,
                                     )?
                                 };
@@ -5815,6 +6346,7 @@ fn compile_native_cfg_body<M: Module>(
                                     .unwrap_or(Ty::Unit);
                                 let result = emit_call(
                                     &mut builder,
+                                    traps,
                                     &mut local_strings,
                                     &callee,
                                     &values,
@@ -5872,6 +6404,36 @@ fn compile_native_cfg_body<M: Module>(
                                     } else {
                                         result
                                     }
+                                } else if lty.is_int()
+                                    && matches!(
+                                        op,
+                                        BinaryOp::Add
+                                            | BinaryOp::Sub
+                                            | BinaryOp::Mul
+                                            | BinaryOp::Div
+                                            | BinaryOp::Mod
+                                    )
+                                {
+                                    emit_checked_integer_binop(
+                                        &mut builder,
+                                        rt.trap,
+                                        rt.riscv64,
+                                        ret_clif_ty,
+                                        *op,
+                                        lv,
+                                        rv,
+                                        lty == Ty::U64,
+                                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                                        division_checks.get(&(inst as *const MirInst)).copied(),
+                                    )
+                                } else if lty == Ty::U64
+                                    && matches!(
+                                        op,
+                                        BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+                                    )
+                                {
+                                    let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
+                                    builder.ins().uextend(types::I64, cmp)
                                 } else {
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
@@ -6271,15 +6833,28 @@ fn compile_native_cfg_body<M: Module>(
                                 // fields stay untouched in-place!). In `fbip.cow`, `fields` has all fields.
                                 // Every operand is read before any store: on `fbip.fast` an operand
                                 // may read a field of the record being overwritten.
+                                let record_ty = Ty::Named {
+                                    name: type_name.clone(),
+                                    args: Vec::new(),
+                                };
                                 let mut values = Vec::with_capacity(fields.len());
                                 for (fname, fop) in fields {
-                                    let (fval, _) = eval_op(
-                                        &mut builder,
-                                        fop,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let fval = if matches!(fop, MirOperand::ConstNone) {
+                                        let (_, field_ty) =
+                                            meta.record_slot(&record_ty, fname).ok_or_else(
+                                                || format!("unknown field '{type_name}.{fname}'"),
+                                            )?;
+                                        zero_value(&mut builder, clif_val_ty(&field_ty))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            fop,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     values.push((fname, fval));
                                 }
                                 let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
@@ -6307,7 +6882,16 @@ fn compile_native_cfg_body<M: Module>(
 
                         match place {
                             MirPlace::Local { id, .. } => {
-                                builder.def_var(local_vars[&id.0].0, val);
+                                let displaced = mut_heap_param_ids.contains(&id.0).then(|| {
+                                    (
+                                        read_local(&mut builder, id.0, &local_vars),
+                                        local_vars[&id.0].2.clone(),
+                                    )
+                                });
+                                write_local(&mut builder, id.0, val, &local_vars);
+                                if let Some((old, ty)) = displaced {
+                                    emit_value_drop(&mut builder, old, &ty);
+                                }
                             }
                             MirPlace::Temp(tid) => {
                                 builder.def_var(temp_vars[&tid.0].0, val);
@@ -6429,7 +7013,9 @@ fn compile_native_cfg_body<M: Module>(
 
                 builder.switch_to_block(fast_tramp);
                 match tok_place {
-                    MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, old_ptr),
+                    MirPlace::Local { id, .. } => {
+                        write_local(&mut builder, id.0, old_ptr, &local_vars);
+                    }
                     MirPlace::Temp(tid) => builder.def_var(temp_vars[&tid.0].0, old_ptr),
                     MirPlace::ReturnSlot => builder.def_var(ret_var, old_ptr),
                     other => {
@@ -6442,7 +7028,9 @@ fn compile_native_cfg_body<M: Module>(
                 let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
                 let slow_tok = builder.inst_results(call)[0];
                 match tok_place {
-                    MirPlace::Local { id, .. } => builder.def_var(local_vars[&id.0].0, slow_tok),
+                    MirPlace::Local { id, .. } => {
+                        write_local(&mut builder, id.0, slow_tok, &local_vars);
+                    }
                     MirPlace::Temp(tid) => builder.def_var(temp_vars[&tid.0].0, slow_tok),
                     MirPlace::ReturnSlot => builder.def_var(ret_var, slow_tok),
                     other => {
@@ -6556,6 +7144,7 @@ fn compile_native_cfg_body<M: Module>(
 
 /// Evaluates a struct `invariant` condition in a native body; `fields` are the struct's field
 /// values in declaration order. [`jit_ownership::native_invariants`] admits the conditions.
+#[allow(clippy::too_many_arguments)]
 fn emit_invariant_condition(
     builder: &mut FunctionBuilder<'_>,
     expr: &HirExpr,
@@ -6563,8 +7152,23 @@ fn emit_invariant_condition(
     rt: &LocalRtRefs,
     strings: &mut LocalStringSource<'_>,
     ptr_ty: Type,
+    ret_clif_ty: Type,
+    traps: &mut TrapTable,
+    is_aot: bool,
 ) -> Result<(Value, Ty), String> {
-    let mut eval = |e: &HirExpr| emit_invariant_condition(builder, e, fields, rt, strings, ptr_ty);
+    let mut eval = |e: &HirExpr| {
+        emit_invariant_condition(
+            builder,
+            e,
+            fields,
+            rt,
+            strings,
+            ptr_ty,
+            ret_clif_ty,
+            traps,
+            is_aot,
+        )
+    };
     Ok(match &expr.kind {
         HirExprKind::Local(id) => fields
             .get(id.0)
@@ -6572,7 +7176,7 @@ fn emit_invariant_condition(
             .ok_or_else(|| format!("invariant field #{} out of range", id.0))?,
         HirExprKind::IntLit(s) => (
             builder.ins().iconst(types::I64, parse_int_literal(s)?),
-            Ty::I64,
+            expr.ty.clone(),
         ),
         HirExprKind::FloatLit(s) => (
             builder.ins().f64const(parse_float_literal::<f64>(s)?),
@@ -6584,7 +7188,27 @@ fn emit_invariant_condition(
             let (value, ty) = eval(operand)?;
             let value = match op {
                 UnaryOp::Neg if ty == Ty::F64 => builder.ins().fneg(value),
-                UnaryOp::Neg => builder.ins().ineg(value),
+                UnaryOp::Neg => {
+                    let id = traps.register_integer_overflow(expr.span, ty.to_string());
+                    let check = if is_aot {
+                        traps.aot_operand(id)
+                    } else {
+                        i64::from(id)
+                    };
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        rt.riscv64,
+                        ret_clif_ty,
+                        BinaryOp::Sub,
+                        zero,
+                        value,
+                        ty == Ty::U64,
+                        Some(check),
+                        None,
+                    )
+                }
                 UnaryOp::Not => builder.ins().bxor_imm(value, 1),
                 UnaryOp::Await => return Err("'await' in invariant".to_string()),
             };
@@ -6614,6 +7238,30 @@ fn emit_invariant_condition(
                         _ => return Err("unsupported string operator in invariant".to_string()),
                     }
                 }
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if lty.is_int() => {
+                    let id = traps.register_integer_overflow(expr.span, lty.to_string());
+                    let check = if is_aot {
+                        traps.aot_operand(id)
+                    } else {
+                        i64::from(id)
+                    };
+                    emit_checked_integer_binop(
+                        builder,
+                        rt.trap,
+                        rt.riscv64,
+                        ret_clif_ty,
+                        *op,
+                        lv,
+                        rv,
+                        lty == Ty::U64,
+                        Some(check),
+                        None,
+                    )
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if lty == Ty::U64 => {
+                    let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
+                    builder.ins().uextend(types::I64, cmp)
+                }
                 _ => emit_cfg_binop(builder, *op, lv, rv, lty == Ty::F64)?,
             };
             (value, if comparison { Ty::Bool } else { lty })
@@ -6635,6 +7283,7 @@ fn spill_mut_args(
     args: &[avocet_mir::MirCfgArg],
     values: &mut [(Value, Ty)],
     local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+    addr_of_slots: &HashMap<usize, StackSlot>,
     ptr_ty: Type,
 ) -> Result<Vec<(Variable, StackSlot, Type)>, String> {
     let mut spills = Vec::new();
@@ -6645,6 +7294,10 @@ fn spill_mut_args(
         let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {
             return Err(format!("unsupported native 'mut' argument {}", arg.operand));
         };
+        if let Some(&slot) = addr_of_slots.get(&id.0) {
+            value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+            continue;
+        }
         let (var, ct, _) = local_vars[&id.0];
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
@@ -6677,16 +7330,151 @@ fn emit_native_narrow_check(
     let fits = builder
         .ins()
         .icmp_imm(IntCC::UnsignedLessThanOrEqual, offset, max - min);
+    emit_native_check(builder, trap, ret_ty, fits, operand);
+}
+
+fn emit_native_check(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    ret_ty: Type,
+    condition: Value,
+    operand: i64,
+) {
     let pass = builder.create_block();
     let fail = builder.create_block();
     builder.set_cold_block(fail);
-    builder.ins().brif(fits, pass, &[], fail, &[]);
+    builder.ins().brif(condition, pass, &[], fail, &[]);
     builder.switch_to_block(fail);
     let id = builder.ins().iconst(types::I64, operand);
     builder.ins().call(trap, &[id]);
     let zero = zero_value(builder, ret_ty);
     builder.ins().return_(&[zero]);
     builder.switch_to_block(pass);
+}
+
+/// Checked integer arithmetic on the native word carrier. Narrow results are
+/// subsequently checked against their declared range before publication.
+#[allow(clippy::too_many_arguments)]
+fn emit_checked_integer_binop(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    riscv64: bool,
+    ret_ty: Type,
+    op: BinaryOp,
+    lhs: Value,
+    rhs: Value,
+    unsigned: bool,
+    overflow: Option<i64>,
+    division: Option<i64>,
+) -> Value {
+    if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
+        let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
+        emit_native_check(
+            builder,
+            trap,
+            ret_ty,
+            nonzero,
+            division.expect("division trap"),
+        );
+        if unsigned {
+            return if op == BinaryOp::Mod {
+                builder.ins().urem(lhs, rhs)
+            } else {
+                builder.ins().udiv(lhs, rhs)
+            };
+        }
+        if op == BinaryOp::Mod {
+            // Avoid the hardware MIN % -1 exceptional case.
+            let neg1 = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+            let one = builder.ins().iconst(types::I64, 1);
+            let safe = builder.ins().select(neg1, one, rhs);
+            return builder.ins().srem(lhs, safe);
+        }
+        let min = builder.ins().icmp_imm(IntCC::Equal, lhs, i64::MIN);
+        let neg1 = builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+        let bad = builder.ins().band(min, neg1);
+        let valid = builder.ins().bxor_imm(bad, 1);
+        emit_native_check(
+            builder,
+            trap,
+            ret_ty,
+            valid,
+            overflow.expect("overflow trap"),
+        );
+        return builder.ins().sdiv(lhs, rhs);
+    }
+    let (value, bad) = match (op, unsigned, riscv64) {
+        (BinaryOp::Add, false, false) => builder.ins().sadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, false, false) => builder.ins().ssub_overflow(lhs, rhs),
+        (BinaryOp::Mul, false, false) => builder.ins().smul_overflow(lhs, rhs),
+        (BinaryOp::Add, true, false) => builder.ins().uadd_overflow(lhs, rhs),
+        (BinaryOp::Sub, true, false) => builder.ins().usub_overflow(lhs, rhs),
+        (BinaryOp::Mul, true, false) => builder.ins().umul_overflow(lhs, rhs),
+        // The RISC-V backend in Cranelift 0.116 cannot lower the overflow
+        // instructions above. Derive the same flags from the word result.
+        (BinaryOp::Add, false, true) => {
+            let value = builder.ins().iadd(lhs, rhs);
+            let changed_lhs = builder.ins().bxor(lhs, value);
+            let changed_rhs = builder.ins().bxor(rhs, value);
+            let sign = builder.ins().band(changed_lhs, changed_rhs);
+            (
+                value,
+                builder.ins().icmp_imm(IntCC::SignedLessThan, sign, 0),
+            )
+        }
+        (BinaryOp::Sub, false, true) => {
+            let value = builder.ins().isub(lhs, rhs);
+            let different = builder.ins().bxor(lhs, rhs);
+            let changed_lhs = builder.ins().bxor(lhs, value);
+            let sign = builder.ins().band(different, changed_lhs);
+            (
+                value,
+                builder.ins().icmp_imm(IntCC::SignedLessThan, sign, 0),
+            )
+        }
+        (BinaryOp::Mul, false, true) => {
+            let value = builder.ins().imul(lhs, rhs);
+            let high = builder.ins().smulhi(lhs, rhs);
+            let sign = builder.ins().sshr_imm(value, 63);
+            (value, builder.ins().icmp(IntCC::NotEqual, high, sign))
+        }
+        (BinaryOp::Add, true, true) => {
+            let value = builder.ins().iadd(lhs, rhs);
+            (
+                value,
+                builder.ins().icmp(IntCC::UnsignedLessThan, value, lhs),
+            )
+        }
+        (BinaryOp::Sub, true, true) => {
+            let value = builder.ins().isub(lhs, rhs);
+            (value, builder.ins().icmp(IntCC::UnsignedLessThan, lhs, rhs))
+        }
+        (BinaryOp::Mul, true, true) => {
+            let value = builder.ins().imul(lhs, rhs);
+            let high = builder.ins().umulhi(lhs, rhs);
+            (value, builder.ins().icmp_imm(IntCC::NotEqual, high, 0))
+        }
+        _ => unreachable!("not integer arithmetic"),
+    };
+    let valid = builder.ins().bxor_imm(bad, 1);
+    emit_native_check(
+        builder,
+        trap,
+        ret_ty,
+        valid,
+        overflow.expect("overflow trap"),
+    );
+    value
+}
+
+fn unsigned_order(op: BinaryOp) -> IntCC {
+    match op {
+        BinaryOp::Lt => IntCC::UnsignedLessThan,
+        BinaryOp::Le => IntCC::UnsignedLessThanOrEqual,
+        BinaryOp::Gt => IntCC::UnsignedGreaterThan,
+        BinaryOp::Ge => IntCC::UnsignedGreaterThanOrEqual,
+        _ => unreachable!(),
+    }
 }
 
 fn zero_value(builder: &mut FunctionBuilder<'_>, ty: Type) -> Value {
@@ -6892,268 +7680,35 @@ pub(crate) fn compile_user_fn<M: Module>(
         )?;
         native_body = Some(body_id);
     }
-    compile_tree_fn(
-        module,
-        ctx,
-        builder_ctx,
-        func_id,
-        mir_fn,
-        meta,
-        rt_funcs,
-        const_values,
-        traps,
-        string_src,
-        ptr_ty,
-        native_body,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn compile_tree_fn<M: Module>(
-    module: &mut M,
-    ctx: &mut cranelift_codegen::Context,
-    builder_ctx: &mut FunctionBuilderContext,
-    func_id: FuncId,
-    mir_fn: &MirFn,
-    meta: &ProgramMeta<'_>,
-    rt_funcs: &RtFuncs,
-    const_values: &HashMap<String, ConstVal>,
-    traps: &mut TrapTable,
-    string_src: StringSource<'_>,
-    ptr_ty: Type,
-    unique_body: Option<FuncId>,
-) -> Result<(), String> {
-    let ret_clif_ty = clif_val_ty(&mir_fn.sig.return_type);
-    ctx.clear();
-    ctx.func.signature = module.make_signature();
-    for p in &mir_fn.sig.params {
-        let param_ty = if p.is_mut { ptr_ty } else { clif_val_ty(&p.ty) };
-        ctx.func.signature.params.push(AbiParam::new(param_ty));
-    }
-    ctx.func.signature.returns.push(AbiParam::new(ret_clif_ty));
-
-    let rt = rt_funcs.import_into(module, &mut ctx.func);
-    let core_rt = rt_funcs.import_core(module, &mut ctx.func);
-    let local_strings = string_src.bind_in_func(module, &mut ctx.func);
-    let unique_body = unique_body.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-    let local_fn_refs: Vec<Option<FuncRef>> = meta
-        .fn_ids
-        .iter()
-        .map(|opt| opt.map(|id| module.declare_func_in_func(id, &mut ctx.func)))
-        .collect();
-    let local_method_refs: HashMap<(String, String), (FuncRef, Ty, bool)> = meta
-        .methods
-        .iter()
-        .map(|(k, (fid, rty, is_mut))| {
-            (
-                k.clone(),
-                (
-                    module.declare_func_in_func(*fid, &mut ctx.func),
-                    rty.clone(),
-                    *is_mut,
-                ),
-            )
-        })
-        .collect();
-    let local_imported_refs: HashMap<(String, String), FuncRef> = meta
-        .imported_fns
-        .iter()
-        .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
-        .collect();
-    let local_foreign_refs = jit_ffi::foreign_refs(module, &mut ctx.func, &meta.foreign_fns);
-    let local_unique_fbip_refs: HashMap<usize, FuncRef> = meta
-        .unique_fbip_fns
-        .iter()
-        .map(|(&fn_idx, &fid)| (fn_idx, module.declare_func_in_func(fid, &mut ctx.func)))
-        .collect();
-
-    {
-        let mut builder = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let entry_block = builder.create_block();
-        builder.append_block_params_for_function_params(entry_block);
-        builder.switch_to_block(entry_block);
-
-        let epilogue_block = builder.create_block();
-        builder.append_block_param(epilogue_block, ret_clif_ty);
-
-        let mut next_var = 0u32;
-        let mut addr_taken = HashSet::new();
-        collect_addr_taken_in_block(&mir_fn.body, &mut addr_taken);
-        let storage = allocate_locals(
-            &mut builder,
-            &mir_fn.locals,
-            mir_fn.sig.params.len(),
-            &addr_taken,
-            ptr_ty,
-            &mut next_var,
-        );
-
-        // Bind incoming ABI parameters into local storage
-        let entry_params: Vec<Value> = builder.block_params(entry_block).to_vec();
-        for (idx, param) in mir_fn.sig.params.iter().enumerate() {
-            let val = entry_params[idx];
-            match storage[param.local_id.0] {
-                LocalStorage::Reg(var, _) | LocalStorage::MutPtr(var, _) => {
-                    builder.def_var(var, val);
-                }
-                LocalStorage::Slot(slot, _) => {
-                    builder.ins().stack_store(val, slot, 0);
-                }
-            }
-        }
-
-        let cow = jit_cow::CowRefs::from_core(|symbol| {
-            avocet_rt::core_fn_index(symbol).map(|idx| core_rt[idx])
-        })?;
-        let cached_list_params =
-            hoist_stable_list_params(&mut builder, mir_fn, &storage, ptr_ty, (&rt, &cow, meta))?;
-
-        let (non_neg_locals, list_le_len, list_lt_len, entry_in_bounds) =
-            extract_contract_bce_facts(mir_fn, &cached_list_params);
-
-        let is_aot = matches!(local_strings, LocalStringSource::Aot(_));
-        let unique_owned_locals = if is_aot && !meta.unique_fbip_fns.is_empty() {
-            find_unique_owned_fbip_locals(mir_fn, &addr_taken, &meta.unique_fbip_fns)
-        } else {
-            HashSet::new()
-        };
-        let mut tr = FnTranslator {
-            builder,
-            storage,
-            cached_list_params,
-            fn_refs: local_fn_refs,
-            unique_fbip_refs: local_unique_fbip_refs,
-            unique_owned_locals,
-            method_refs: local_method_refs,
-            imported_fn_refs: local_imported_refs,
-            foreign_fn_refs: local_foreign_refs,
+    if let Some(body_id) = native_body {
+        return jit_contracts::compile_contract_wrapper(
+            module,
+            ctx,
+            builder_ctx,
+            func_id,
+            mir_fn,
+            body_id,
             meta,
-            rt,
-            cow,
-            core_rt,
-            const_values: const_values.clone(),
+            rt_funcs,
+            const_values,
             traps,
-            strings: local_strings,
-            is_aot,
-            epilogue_block,
-            ret_clif_ty,
-            old_vars: Vec::new(),
-            old_cursor: 0,
-            result_val: None,
-            test_name: None,
+            string_src,
             ptr_ty,
-            terminated: false,
-            defer_scopes: vec![Vec::new()],
-            in_defer_unwind: false,
-            known_true_flags: HashSet::new(),
-            loop_exit_flags: HashMap::new(),
-            non_neg_locals,
-            list_le_len,
-            list_lt_len,
-            proven_in_bounds: entry_in_bounds,
-            invariant_fields: None,
-        };
-
-        let ctx_sym = mir_fn.sig.to_context_symbol();
-
-        // 1. Check `requires` preconditions at entry
-        for clause in &mir_fn.contracts {
-            if clause.kind != ContractKind::Requires {
-                continue;
-            }
-            let trap_id = tr.traps.register_precondition(
-                mir_fn.sig.name.clone(),
-                clause.raw_text.clone(),
-                clause.span,
-                ctx_sym.clone(),
-            );
-            let cond = tr.translate_hir_expr(&clause.condition)?;
-            if !tr.terminated {
-                tr.emit_check_or_trap(cond, trap_id);
-            }
-        }
-
-        // 2. Snapshot all `old(...)` subexpressions in `ensures` clauses BEFORE body executes
-        let mut old_exprs: Vec<&HirExpr> = Vec::new();
-        for clause in &mir_fn.contracts {
-            if clause.kind == ContractKind::Ensures {
-                collect_old_exprs(&clause.condition, &mut old_exprs);
-            }
-        }
-        for old_inner in old_exprs {
-            let val = tr.translate_hir_expr(old_inner)?;
-            let var_ty = clif_val_ty(&old_inner.ty);
-            let var = Variable::from_u32(next_var);
-            next_var += 1;
-            tr.builder.declare_var(var, var_ty);
-            tr.builder.def_var(var, val);
-            tr.old_vars.push(var);
-        }
-
-        // 3. Translate function body
-        let body_val = if let Some(body) = unique_body {
-            let call = tr.builder.ins().call(body, &entry_params);
-            Some(tr.builder.inst_results(call)[0])
-        } else {
-            let value = tr.translate_block(&mir_fn.body)?;
-            // The result is stored by the caller: it takes a reference (`translate_stored`).
-            if let (Some(value), Some(tail)) = (value, &mir_fn.body.tail_expr)
-                && !tr.terminated
-                && tr.shareable(&tail.ty)
-                && !fresh_value(tail)
-            {
-                tr.builder.ins().call(tr.rt.dup, &[value]);
-            }
-            value
-        };
-        if !tr.terminated {
-            let ret_v = body_val.unwrap_or_else(|| tr.zero_val(tr.ret_clif_ty));
-            tr.emit_all_defers_lifo()?;
-            if !tr.terminated {
-                tr.builder.ins().jump(tr.epilogue_block, &[ret_v]);
-                tr.terminated = true;
-            }
-        }
-
-        // 4. Epilogue: verify `ensures` postconditions with `result` & `old(...)` snapshots
-        tr.builder.switch_to_block(tr.epilogue_block);
-        tr.terminated = false;
-        let ret_val = tr.builder.block_params(tr.epilogue_block)[0];
-        tr.result_val = Some(ret_val);
-        tr.old_cursor = 0;
-
-        for clause in &mir_fn.contracts {
-            if clause.kind != ContractKind::Ensures {
-                continue;
-            }
-            let trap_id = tr.traps.register_postcondition(
-                mir_fn.sig.name.clone(),
-                clause.raw_text.clone(),
-                clause.span,
-                mir_fn.sig.span,
-                ctx_sym.clone(),
-            );
-            let cond = tr.translate_hir_expr(&clause.condition)?;
-            if !tr.terminated {
-                tr.emit_check_or_trap(cond, trap_id);
-            }
-        }
-
-        if !tr.terminated {
-            tr.builder.ins().return_(&[ret_val]);
-        }
-
-        tr.builder.seal_all_blocks();
-        tr.builder.finalize();
+        );
     }
-
-    module
-        .define_function(func_id, ctx)
-        .map_err(|e| format!("failed to JIT compile function '{}': {e}", mir_fn.sig.name))
+    Err(match jit_ownership::rejection(&mir_fn.cfg) {
+        Some(rejection) => format!(
+            "native code generation does not support {} in '{}' yet",
+            rejection.what, mir_fn.sig.name
+        ),
+        None => format!(
+            "native code generation does not support '{}' yet",
+            mir_fn.sig.name
+        ),
+    })
 }
 
-/// Compiles one inline `test` and returns whether its body was emitted natively (see
-/// `check_jit_audit`).
+/// Compiles one inline `test` on the native ownership CFG path and returns `Ok(true)`.
 #[allow(clippy::too_many_arguments)]
 fn compile_test_fn(
     module: &mut JITModule,
@@ -7163,349 +7718,31 @@ fn compile_test_fn(
     test: &MirTest,
     meta: &ProgramMeta<'_>,
     rt_funcs: &RtFuncs,
-    const_values: &HashMap<String, ConstVal>,
     traps: &mut TrapTable,
     string_pool: &mut StringPool,
     ptr_ty: Type,
 ) -> Result<bool, String> {
-    let native = jit_ownership::use_owned_cfg_test(&test.cfg, meta);
-    compile_test_body(
+    if !jit_ownership::use_owned_cfg_test(&test.cfg, meta) {
+        return Err(match jit_ownership::rejection(&test.cfg) {
+            Some(rejection) => format!("{} is not supported yet", rejection.what),
+            None => format!("test '{}' is not supported yet", test.name),
+        });
+    }
+    compile_native_cfg_body(
         module,
         ctx,
         builder_ctx,
         func_id,
-        test,
+        &test.cfg,
+        Some(&test.body),
         meta,
         rt_funcs,
-        const_values,
         traps,
-        string_pool,
+        StringSource::Jit(string_pool),
         ptr_ty,
+        false,
     )?;
-    Ok(native)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compile_test_body(
-    module: &mut JITModule,
-    ctx: &mut cranelift_codegen::Context,
-    builder_ctx: &mut FunctionBuilderContext,
-    func_id: FuncId,
-    test: &MirTest,
-    meta: &ProgramMeta<'_>,
-    rt_funcs: &RtFuncs,
-    const_values: &HashMap<String, ConstVal>,
-    traps: &mut TrapTable,
-    string_pool: &mut StringPool,
-    ptr_ty: Type,
-) -> Result<(), String> {
-    // A test body that only calls natively lowered functions releases its own heap values.
-    if jit_ownership::use_owned_cfg_test(&test.cfg, meta) {
-        return compile_native_cfg_body(
-            module,
-            ctx,
-            builder_ctx,
-            func_id,
-            &test.cfg,
-            meta,
-            rt_funcs,
-            traps,
-            StringSource::Jit(string_pool),
-            ptr_ty,
-            false,
-        );
-    }
-    ctx.clear();
-    ctx.func.signature = module.make_signature();
-    ctx.func.signature.returns.push(AbiParam::new(types::I64));
-
-    let rt = rt_funcs.import_into(module, &mut ctx.func);
-    let core_rt = rt_funcs.import_core(module, &mut ctx.func);
-    let local_strings = StringSource::Jit(string_pool).bind_in_func(module, &mut ctx.func);
-    let local_fn_refs: Vec<Option<FuncRef>> = meta
-        .fn_ids
-        .iter()
-        .map(|opt| opt.map(|id| module.declare_func_in_func(id, &mut ctx.func)))
-        .collect();
-    let local_method_refs: HashMap<(String, String), (FuncRef, Ty, bool)> = meta
-        .methods
-        .iter()
-        .map(|(k, (fid, rty, is_mut))| {
-            (
-                k.clone(),
-                (
-                    module.declare_func_in_func(*fid, &mut ctx.func),
-                    rty.clone(),
-                    *is_mut,
-                ),
-            )
-        })
-        .collect();
-    let local_imported_refs: HashMap<(String, String), FuncRef> = meta
-        .imported_fns
-        .iter()
-        .map(|(k, fid)| (k.clone(), module.declare_func_in_func(*fid, &mut ctx.func)))
-        .collect();
-    let local_foreign_refs = jit_ffi::foreign_refs(module, &mut ctx.func, &meta.foreign_fns);
-    let local_unique_fbip_refs: HashMap<usize, FuncRef> = meta
-        .unique_fbip_fns
-        .iter()
-        .map(|(&fn_idx, &fid)| (fn_idx, module.declare_func_in_func(fid, &mut ctx.func)))
-        .collect();
-
-    {
-        let mut builder = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let entry_block = builder.create_block();
-        builder.switch_to_block(entry_block);
-
-        let epilogue_block = builder.create_block();
-        builder.append_block_param(epilogue_block, types::I64);
-
-        let mut next_var = 0u32;
-        let mut addr_taken = HashSet::new();
-        collect_addr_taken_in_block(&test.body, &mut addr_taken);
-        let storage = allocate_locals(
-            &mut builder,
-            &test.locals,
-            0,
-            &addr_taken,
-            ptr_ty,
-            &mut next_var,
-        );
-        let cow = jit_cow::CowRefs::from_core(|symbol| {
-            avocet_rt::core_fn_index(symbol).map(|idx| core_rt[idx])
-        })?;
-
-        let mut tr = FnTranslator {
-            builder,
-            storage,
-            cached_list_params: HashMap::new(),
-            fn_refs: local_fn_refs,
-            unique_fbip_refs: local_unique_fbip_refs,
-            unique_owned_locals: HashSet::new(),
-            method_refs: local_method_refs,
-            imported_fn_refs: local_imported_refs,
-            foreign_fn_refs: local_foreign_refs,
-            meta,
-            rt,
-            cow,
-            core_rt,
-            const_values: const_values.clone(),
-            traps,
-            strings: local_strings,
-            is_aot: false,
-            epilogue_block,
-            ret_clif_ty: types::I64,
-            old_vars: Vec::new(),
-            old_cursor: 0,
-            result_val: None,
-            test_name: Some(test.name.clone()),
-            ptr_ty,
-            terminated: false,
-            defer_scopes: vec![Vec::new()],
-            in_defer_unwind: false,
-            known_true_flags: HashSet::new(),
-            loop_exit_flags: HashMap::new(),
-            non_neg_locals: HashSet::new(),
-            list_le_len: HashMap::new(),
-            list_lt_len: HashMap::new(),
-            proven_in_bounds: HashSet::new(),
-            invariant_fields: None,
-        };
-
-        let _ = tr.translate_block(&test.body)?;
-        if !tr.terminated {
-            tr.emit_all_defers_lifo()?;
-            if !tr.terminated {
-                let zero = tr.builder.ins().iconst(types::I64, 0);
-                tr.builder.ins().jump(tr.epilogue_block, &[zero]);
-            }
-        }
-
-        tr.builder.switch_to_block(tr.epilogue_block);
-        let ret_val = tr.builder.block_params(tr.epilogue_block)[0];
-        tr.builder.ins().return_(&[ret_val]);
-
-        tr.builder.seal_all_blocks();
-        tr.builder.finalize();
-    }
-
-    module
-        .define_function(func_id, ctx)
-        .map_err(|e| format!("failed to JIT compile test '{}': {e}", test.name))
-}
-
-fn allocate_locals(
-    builder: &mut FunctionBuilder<'_>,
-    locals: &[LocalInfo],
-    param_count: usize,
-    addr_taken: &HashSet<usize>,
-    ptr_ty: Type,
-    next_var: &mut u32,
-) -> Vec<LocalStorage> {
-    locals
-        .iter()
-        .enumerate()
-        .map(|(idx, info)| {
-            let val_ty = clif_val_ty(&info.ty);
-            if idx < param_count && info.is_mut {
-                let var = Variable::from_u32(*next_var);
-                *next_var += 1;
-                builder.declare_var(var, ptr_ty);
-                LocalStorage::MutPtr(var, val_ty)
-            } else if addr_taken.contains(&idx) {
-                let slot_size = (val_ty.bits() / 8).max(8);
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    slot_size,
-                    3,
-                ));
-                LocalStorage::Slot(slot, val_ty)
-            } else {
-                let var = Variable::from_u32(*next_var);
-                *next_var += 1;
-                builder.declare_var(var, val_ty);
-                if idx >= param_count {
-                    let zero = if val_ty == types::F32 {
-                        builder.ins().f32const(0.0)
-                    } else if val_ty == types::F64 {
-                        builder.ins().f64const(0.0)
-                    } else {
-                        zero_value(builder, val_ty)
-                    };
-                    builder.def_var(var, zero);
-                }
-                LocalStorage::Reg(var, val_ty)
-            }
-        })
-        .collect()
-}
-
-fn collect_addr_taken_in_block(block: &MirBlock, out: &mut HashSet<usize>) {
-    for stmt in &block.stmts {
-        match stmt {
-            MirStmt::Let { value, .. } => collect_addr_taken_in_expr(value, out),
-            MirStmt::Assign { target, value, .. } => {
-                collect_addr_taken_in_expr(target, out);
-                collect_addr_taken_in_expr(value, out);
-            }
-            MirStmt::Return { value: Some(v), .. } | MirStmt::Expr(v) => {
-                collect_addr_taken_in_expr(v, out);
-            }
-            MirStmt::Assert {
-                condition, message, ..
-            } => {
-                collect_addr_taken_in_expr(condition, out);
-                if let Some(m) = message {
-                    collect_addr_taken_in_expr(m, out);
-                }
-            }
-            MirStmt::While {
-                condition, body, ..
-            } => {
-                collect_addr_taken_in_expr(condition, out);
-                collect_addr_taken_in_block(body, out);
-            }
-            MirStmt::For { iterable, body, .. } => {
-                collect_addr_taken_in_expr(iterable, out);
-                collect_addr_taken_in_block(body, out);
-            }
-            MirStmt::Defer { body, .. } => collect_addr_taken_in_expr(body, out),
-            MirStmt::Return { value: None, .. } | MirStmt::Const(_) => {}
-        }
-    }
-    if let Some(tail) = &block.tail_expr {
-        collect_addr_taken_in_expr(tail, out);
-    }
-}
-
-fn collect_addr_taken_in_expr(expr: &MirExpr, out: &mut HashSet<usize>) {
-    match &expr.kind {
-        MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-            collect_addr_taken_in_expr(operand, out);
-        }
-        MirExprKind::Binary { left, right, .. } => {
-            collect_addr_taken_in_expr(left, out);
-            collect_addr_taken_in_expr(right, out);
-        }
-        MirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_addr_taken_in_expr(condition, out);
-            collect_addr_taken_in_block(then_branch, out);
-            if let Some(eb) = else_branch {
-                collect_addr_taken_in_expr(eb, out);
-            }
-        }
-        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
-            collect_addr_taken_in_block(b, out);
-        }
-        MirExprKind::StructLit { fields, .. } => {
-            for f in fields {
-                collect_addr_taken_in_expr(&f.value, out);
-            }
-        }
-        MirExprKind::Field { base, .. } => collect_addr_taken_in_expr(base, out),
-        MirExprKind::ListLit(es) | MirExprKind::TupleLit(es) => {
-            for e in es {
-                collect_addr_taken_in_expr(e, out);
-            }
-        }
-        MirExprKind::MapLit(entries) => {
-            for e in entries {
-                collect_addr_taken_in_expr(&e.key, out);
-                collect_addr_taken_in_expr(&e.value, out);
-            }
-        }
-        MirExprKind::Index { base, index } => {
-            collect_addr_taken_in_expr(base, out);
-            collect_addr_taken_in_expr(index, out);
-        }
-        MirExprKind::Match { scrutinee, arms } => {
-            collect_addr_taken_in_expr(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_addr_taken_in_expr(g, out);
-                }
-                collect_addr_taken_in_expr(&arm.body, out);
-            }
-        }
-        MirExprKind::StringInterp(parts) => {
-            for p in parts {
-                if let MirStringPart::Expr { expr: e, .. } = p {
-                    collect_addr_taken_in_expr(e, out);
-                }
-            }
-        }
-        MirExprKind::Lambda { body, .. } => collect_addr_taken_in_expr(body, out),
-        MirExprKind::Call { callee, args } => {
-            match callee {
-                MirCallee::Method {
-                    receiver,
-                    is_mut_self,
-                    ..
-                } => {
-                    if *is_mut_self && let MirExprKind::Local(id) = receiver.kind {
-                        out.insert(id.0);
-                    }
-                    collect_addr_taken_in_expr(receiver, out);
-                }
-                MirCallee::Dynamic(inner) => collect_addr_taken_in_expr(inner, out),
-                _ => {}
-            }
-            for a in args {
-                if a.pass_by_mut
-                    && let MirExprKind::Local(id) = a.expr.kind
-                {
-                    out.insert(id.0);
-                }
-                collect_addr_taken_in_expr(&a.expr, out);
-            }
-        }
-        _ => {}
-    }
+    Ok(true)
 }
 
 fn collect_old_exprs<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
@@ -7542,5452 +7779,14 @@ fn collect_old_exprs<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
     }
 }
 
-/// Hoists `(len, data_ptr)` of stable list parameters (`xs: [T]` or `xs: mut [T]` that are
-/// never reassigned, never `.push(...)`-ed, and never forwarded as `mut` arguments) into
-/// entry-block SSA registers so tight sorting/parsing/numerical loops avoid reloading
-/// `AvocetList` header fields on every element access.
-///
-/// A cached list whose elements the body assigns is made unique once, at entry (MVS
-/// copy-on-write), so its element writes need no check of their own. It is cached only if the
-/// body never hands the list itself on (to a binding, a call or a field): no other binding can
-/// then come to share it.
-fn hoist_stable_list_params(
-    builder: &mut FunctionBuilder<'_>,
-    mir_fn: &MirFn,
-    storage: &[LocalStorage],
-    ptr_ty: Type,
-    (rt, cow, meta): (&LocalRtRefs, &jit_cow::CowRefs, &ProgramMeta<'_>),
-) -> Result<HashMap<usize, (Value, Value)>, String> {
-    let mut candidate_ids: HashMap<usize, Ty> = HashMap::new();
-    for p in &mir_fn.sig.params {
-        if matches!(p.ty, Ty::List(_)) {
-            candidate_ids.insert(p.local_id.0, p.ty.clone());
-        }
-    }
-    if candidate_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let mut invalidated: HashSet<usize> = HashSet::new();
-    find_invalidated_lists_in_block(&mir_fn.body, &mut invalidated);
-    let (written, handed_on) = list_param_uses(&mir_fn.body);
-
-    let mut cached = HashMap::new();
-    for (id, ty) in candidate_ids {
-        if invalidated.contains(&id) || written.contains(&id) && handed_on.contains(&id) {
-            continue;
-        }
-        let load = |builder: &mut FunctionBuilder<'_>| match storage[id] {
-            LocalStorage::Reg(var, _) => builder.use_var(var),
-            LocalStorage::Slot(slot, ty) => builder.ins().stack_load(ty, slot, 0),
-            LocalStorage::MutPtr(var, ty) => {
-                let p = builder.use_var(var);
-                builder.ins().load(ty, MemFlags::new(), p, 0)
-            }
-        };
-        let mut list_ptr = load(builder);
-        if written.contains(&id) {
-            let (_, done) = jit_cow::branch_if_shared(builder, list_ptr);
-            let copy = jit_cow::copy_value(builder, rt, cow, meta, list_ptr, &ty)?;
-            jit_cow::release_shared(builder, rt, meta, list_ptr, &ty);
-            match storage[id] {
-                LocalStorage::Reg(var, _) => builder.def_var(var, copy),
-                LocalStorage::Slot(slot, _) => {
-                    builder.ins().stack_store(copy, slot, 0);
-                }
-                LocalStorage::MutPtr(var, _) => {
-                    let p = builder.use_var(var);
-                    builder.ins().store(MemFlags::new(), copy, p, 0);
-                }
-            }
-            builder.ins().jump(done, &[]);
-            builder.switch_to_block(done);
-            list_ptr = load(builder);
-        }
-        let len = builder.ins().load(types::I64, MemFlags::new(), list_ptr, 0);
-        let data = builder.ins().load(ptr_ty, MemFlags::new(), list_ptr, 16);
-        cached.insert(id, (len, data));
-    }
-    Ok(cached)
-}
-
-/// `(written, handed_on)` locals of a body: those an element assignment writes into
-/// (`xs[i] = v`), and those used as a value other than the list an element or the length is
-/// read from.
-fn list_param_uses(body: &MirBlock) -> (HashSet<usize>, HashSet<usize>) {
-    let mut written = HashSet::new();
-    let mut all: HashMap<usize, usize> = HashMap::new();
-    let mut read_through: HashMap<usize, usize> = HashMap::new();
-    fn path_root(expr: &MirExpr) -> Option<usize> {
-        match &expr.kind {
-            MirExprKind::Local(id) => Some(id.0),
-            MirExprKind::Field { base, .. } | MirExprKind::Index { base, .. } => path_root(base),
-            _ => None,
-        }
-    }
-    // An update below the list (`xs[i] = v`, `xs[i].x = v`) may replace it by a copy.
-    avocet_mir::visit_block_stmts(body, &mut |stmt| {
-        if let MirStmt::Assign { target, .. } = stmt
-            && matches!(
-                target.kind,
-                MirExprKind::Index { .. } | MirExprKind::Field { .. }
-            )
-            && let Some(id) = path_root(target)
-        {
-            written.insert(id);
-        }
-    });
-    avocet_mir::visit_block_exprs(body, &mut |e| {
-        if let MirExprKind::Call {
-            callee: MirCallee::Method { receiver, .. },
-            ..
-        } = &e.kind
-            && let Some(id) = path_root(receiver)
-        {
-            written.insert(id);
-        }
-    });
-    avocet_mir::visit_block_exprs(body, &mut |e| {
-        let base = match &e.kind {
-            MirExprKind::Local(id) => {
-                *all.entry(id.0).or_default() += 1;
-                return;
-            }
-            MirExprKind::Index { base, .. } | MirExprKind::Field { base, .. } => base,
-            MirExprKind::Call {
-                callee:
-                    MirCallee::Method {
-                        receiver, method, ..
-                    },
-                ..
-            } if method == "len" => receiver,
-            _ => return,
-        };
-        if let MirExprKind::Local(id) = base.kind {
-            *read_through.entry(id.0).or_default() += 1;
-        }
-    });
-    let handed_on = all
-        .into_iter()
-        .filter(|(id, n)| read_through.get(id).copied().unwrap_or(0) < *n)
-        .map(|(id, _)| id)
-        .collect();
-    (written, handed_on)
-}
-
-/// A value no binding holds yet: a construction, or the result of a call (which returns a
-/// value of its own: see `translate_stored`).
-fn fresh_value(expr: &MirExpr) -> bool {
-    matches!(
-        expr.kind,
-        MirExprKind::StructLit { .. }
-            | MirExprKind::ListLit(_)
-            | MirExprKind::TupleLit(_)
-            | MirExprKind::Call {
-                callee: MirCallee::Function(_) | MirCallee::ImportedFunction { .. },
-                ..
-            }
-    )
-}
-
-fn find_invalidated_lists_in_block(block: &MirBlock, out: &mut HashSet<usize>) {
-    for stmt in &block.stmts {
-        match stmt {
-            MirStmt::Let { value, .. } => find_invalidated_lists_in_expr(value, out),
-            MirStmt::Assign { target, value, .. } => {
-                if let MirExprKind::Local(id) = target.kind {
-                    out.insert(id.0);
-                }
-                find_invalidated_lists_in_expr(target, out);
-                find_invalidated_lists_in_expr(value, out);
-            }
-            MirStmt::Return { value: Some(v), .. } | MirStmt::Expr(v) => {
-                find_invalidated_lists_in_expr(v, out);
-            }
-            MirStmt::Assert {
-                condition, message, ..
-            } => {
-                find_invalidated_lists_in_expr(condition, out);
-                if let Some(m) = message {
-                    find_invalidated_lists_in_expr(m, out);
-                }
-            }
-            MirStmt::While {
-                condition, body, ..
-            } => {
-                find_invalidated_lists_in_expr(condition, out);
-                find_invalidated_lists_in_block(body, out);
-            }
-            MirStmt::For { iterable, body, .. } => {
-                find_invalidated_lists_in_expr(iterable, out);
-                find_invalidated_lists_in_block(body, out);
-            }
-            MirStmt::Defer { body, .. } => find_invalidated_lists_in_expr(body, out),
-            MirStmt::Return { value: None, .. } | MirStmt::Const(_) => {}
-        }
-    }
-    if let Some(tail) = &block.tail_expr {
-        find_invalidated_lists_in_expr(tail, out);
-    }
-}
-
-fn find_invalidated_lists_in_expr(expr: &MirExpr, out: &mut HashSet<usize>) {
-    match &expr.kind {
-        MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-            find_invalidated_lists_in_expr(operand, out);
-        }
-        MirExprKind::Binary { left, right, .. } => {
-            find_invalidated_lists_in_expr(left, out);
-            find_invalidated_lists_in_expr(right, out);
-        }
-        MirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            find_invalidated_lists_in_expr(condition, out);
-            find_invalidated_lists_in_block(then_branch, out);
-            if let Some(eb) = else_branch {
-                find_invalidated_lists_in_expr(eb, out);
-            }
-        }
-        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
-            find_invalidated_lists_in_block(b, out);
-        }
-        MirExprKind::StructLit { fields, .. } => {
-            for f in fields {
-                find_invalidated_lists_in_expr(&f.value, out);
-            }
-        }
-        MirExprKind::Field { base, .. } => find_invalidated_lists_in_expr(base, out),
-        MirExprKind::ListLit(es) | MirExprKind::TupleLit(es) => {
-            for e in es {
-                find_invalidated_lists_in_expr(e, out);
-            }
-        }
-        MirExprKind::MapLit(entries) => {
-            for e in entries {
-                find_invalidated_lists_in_expr(&e.key, out);
-                find_invalidated_lists_in_expr(&e.value, out);
-            }
-        }
-        MirExprKind::Index { base, index } => {
-            find_invalidated_lists_in_expr(base, out);
-            find_invalidated_lists_in_expr(index, out);
-        }
-        MirExprKind::Match { scrutinee, arms } => {
-            find_invalidated_lists_in_expr(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    find_invalidated_lists_in_expr(g, out);
-                }
-                find_invalidated_lists_in_expr(&arm.body, out);
-            }
-        }
-        MirExprKind::Call { callee, args } => {
-            match callee {
-                MirCallee::Method {
-                    receiver,
-                    method,
-                    is_mut_self,
-                } => {
-                    if (*is_mut_self || method == "push")
-                        && let MirExprKind::Local(id) = receiver.kind
-                    {
-                        out.insert(id.0);
-                    }
-                    find_invalidated_lists_in_expr(receiver, out);
-                }
-                MirCallee::Dynamic(inner) => {
-                    // Method-style calls on list locals lowered as `Dynamic(Field { base, .. })`
-                    // (e.g. `log.push(0)` on a `mut [T]` parameter) may mutate the list header.
-                    if let MirExprKind::Field { base, .. } = &inner.kind
-                        && let MirExprKind::Local(id) = base.kind
-                    {
-                        out.insert(id.0);
-                    }
-                    find_invalidated_lists_in_expr(inner, out);
-                }
-                _ => {}
-            }
-            for a in args {
-                if a.pass_by_mut
-                    && let MirExprKind::Local(id) = a.expr.kind
-                {
-                    out.insert(id.0);
-                }
-                find_invalidated_lists_in_expr(&a.expr, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-struct FnTranslator<'a, 'b, 'c> {
-    builder: FunctionBuilder<'a>,
-    storage: Vec<LocalStorage>,
-    cached_list_params: HashMap<usize, (Value, Value)>,
-    fn_refs: Vec<Option<FuncRef>>,
-    unique_fbip_refs: HashMap<usize, FuncRef>,
-    unique_owned_locals: HashSet<usize>,
-    method_refs: HashMap<(String, String), (FuncRef, Ty, bool)>,
-    imported_fn_refs: HashMap<(String, String), FuncRef>,
-    /// RFC-0004 `use c` functions: `(module, name) -> (FuncRef, C prototype)` (Week 42).
-    foreign_fn_refs: HashMap<(String, String), jit_ffi::ForeignRef>,
-    meta: &'c ProgramMeta<'c>,
-    rt: LocalRtRefs,
-    /// Per-function refs to `avocet_rt::CORE_FNS` (Week 49 `std.core` / `std.collections`).
-    core_rt: Vec<FuncRef>,
-    /// The runtime copies of MVS copy-on-write (see [`FnTranslator::unique_path`]).
-    cow: jit_cow::CowRefs,
-    const_values: HashMap<String, ConstVal>,
-    traps: &'b mut TrapTable,
-    strings: LocalStringSource<'b>,
-    is_aot: bool,
-    epilogue_block: Block,
-    ret_clif_ty: Type,
-    old_vars: Vec<Variable>,
-    old_cursor: usize,
-    result_val: Option<Value>,
-    test_name: Option<String>,
-    ptr_ty: Type,
-    terminated: bool,
-    defer_scopes: Vec<Vec<MirExpr>>,
-    in_defer_unwind: bool,
-    /// Locals currently known to hold boolean `true` at the current straight-line point
-    /// (enables flag-loop jump threading without needing a `break` keyword).
-    known_true_flags: HashSet<usize>,
-    /// Active loop-exit flag locals mapped directly to their enclosing `while` exit block.
-    loop_exit_flags: HashMap<usize, Block>,
-    /// Locals proven `>= 0` across the function (via `requires` contracts or monotone non-neg defs).
-    non_neg_locals: HashSet<usize>,
-    /// Stable list parameters paired with locals proven `<= list.len` (via `requires` contracts).
-    list_le_len: HashMap<usize, HashSet<usize>>,
-    /// Stable list parameters paired with locals proven `< list.len` (via `requires` contracts).
-    list_lt_len: HashMap<usize, HashSet<usize>>,
-    /// `(list_local_id, idx_local_id)` pairs currently proven `0 <= idx < list.len` at this point.
-    proven_in_bounds: HashSet<(usize, usize)>,
-    /// Field values of the struct whose `invariant` is being evaluated: inside an invariant,
-    /// `HirExprKind::Local(i)` names field `i` (see [`Self::emit_invariant_checks`]).
-    invariant_fields: Option<Vec<Value>>,
-}
-
-impl<'a, 'b, 'c> FnTranslator<'a, 'b, 'c> {
-    fn zero_val(&mut self, ty: Type) -> Value {
-        if ty == types::F32 {
-            self.builder.ins().f32const(0.0)
-        } else if ty == types::F64 {
-            self.builder.ins().f64const(0.0)
-        } else if ty == types::I128 {
-            let zero = self.builder.ins().iconst(types::I64, 0);
-            self.builder.ins().uextend(types::I128, zero)
-        } else {
-            self.builder.ins().iconst(ty, 0)
-        }
-    }
-
-    fn box_to_i64(&mut self, val: Value, ty: &Ty) -> Value {
-        match clif_val_ty(ty) {
-            types::F64 => self.builder.ins().bitcast(types::I64, MemFlags::new(), val),
-            types::F32 => {
-                let b32 = self.builder.ins().bitcast(types::I32, MemFlags::new(), val);
-                self.builder.ins().uextend(types::I64, b32)
-            }
-            _ => val,
-        }
-    }
-
-    fn unbox_from_i64(&mut self, val: Value, ty: &Ty) -> Value {
-        match clif_val_ty(ty) {
-            types::F64 => self.builder.ins().bitcast(types::F64, MemFlags::new(), val),
-            types::F32 => {
-                let b32 = self.builder.ins().ireduce(types::I32, val);
-                self.builder.ins().bitcast(types::F32, MemFlags::new(), b32)
-            }
-            _ => sign_extend_narrow(&mut self.builder, val, ty),
-        }
-    }
-
-    fn elem_stride(&self, ty: &Ty) -> usize {
-        list_element_stride(ty, self.meta.structs)
-    }
-
-    fn emit_list_len_inline(&mut self, list_ptr: Value) -> Value {
-        let non_null_bb = self.builder.create_block();
-        let null_bb = self.builder.create_block();
-        let merge_bb = self.builder.create_block();
-        self.builder.append_block_param(merge_bb, types::I64);
-
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        let is_valid = self.builder.ins().icmp(IntCC::NotEqual, list_ptr, zero);
-        self.builder
-            .ins()
-            .brif(is_valid, non_null_bb, &[], null_bb, &[]);
-
-        self.builder.switch_to_block(non_null_bb);
-        let len = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), list_ptr, 0);
-        self.builder.ins().jump(merge_bb, &[len]);
-
-        self.builder.switch_to_block(null_bb);
-        let z = self.builder.ins().iconst(types::I64, 0);
-        self.builder.ins().jump(merge_bb, &[z]);
-
-        self.builder.switch_to_block(merge_bb);
-        self.builder.block_params(merge_bb)[0]
-    }
-
-    /// Inline fast-path for `list.push(val)`: when `len < cap`, writes `data[len] = val`
-    /// and increments `list.len` directly without a C-ABI call; calls `avocet_list_push`
-    /// only on geometric capacity growth (`O(log N)` calls total).
-    fn emit_list_push_inline(&mut self, list_ptr: Value, boxed_val: Value, stride: usize) {
-        let fast_bb = self.builder.create_block();
-        let grow_bb = self.builder.create_block();
-        self.builder.set_cold_block(grow_bb);
-        let done_bb = self.builder.create_block();
-
-        let len = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), list_ptr, 0);
-        let cap = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), list_ptr, 8);
-        let has_cap = self.builder.ins().icmp(IntCC::UnsignedLessThan, len, cap);
-        self.builder.ins().brif(has_cap, fast_bb, &[], grow_bb, &[]);
-
-        self.builder.switch_to_block(fast_bb);
-        let data_ptr = self
-            .builder
-            .ins()
-            .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, len, stride);
-        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
-        let new_len = self.builder.ins().iadd_imm(len, 1);
-        self.builder
-            .ins()
-            .store(MemFlags::new(), new_len, list_ptr, 0);
-        self.builder.ins().jump(done_bb, &[]);
-
-        self.builder.switch_to_block(grow_bb);
-        self.builder
-            .ins()
-            .call(self.rt.list_push, &[list_ptr, boxed_val]);
-        self.builder.ins().jump(done_bb, &[]);
-
-        self.builder.switch_to_block(done_bb);
-    }
-
-    /// Branchless unchecked element load used ONLY when contract/control-flow BCE has
-    /// statically proven `0 <= idx < list.len` (zero merge blocks -> enables Cranelift GVN!).
-    fn emit_list_get_unchecked(&mut self, data_ptr: Value, idx_val: Value, stride: usize) -> Value {
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        load_elem_word(&mut self.builder, elem_ptr, stride)
-    }
-
-    /// Branchless unchecked element store used ONLY when `0 <= idx < list.len` is proven.
-    fn emit_list_set_unchecked(
-        &mut self,
-        data_ptr: Value,
-        idx_val: Value,
-        boxed_val: Value,
-        stride: usize,
-    ) {
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
-    }
-
-    fn emit_list_get_cached(
-        &mut self,
-        len: Value,
-        data_ptr: Value,
-        idx_val: Value,
-        stride: usize,
-    ) -> Value {
-        let fast_bb = self.builder.create_block();
-        let oob_bb = self.builder.create_block();
-        self.builder.set_cold_block(oob_bb);
-        let merge_bb = self.builder.create_block();
-        self.builder.append_block_param(merge_bb, types::I64);
-
-        let in_bounds = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, idx_val, len);
-        self.builder
-            .ins()
-            .brif(in_bounds, fast_bb, &[], oob_bb, &[]);
-
-        self.builder.switch_to_block(fast_bb);
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        let val = load_elem_word(&mut self.builder, elem_ptr, stride);
-        self.builder.ins().jump(merge_bb, &[val]);
-
-        self.builder.switch_to_block(oob_bb);
-        let fallback = self.builder.ins().iconst(types::I64, 0);
-        self.builder.ins().jump(merge_bb, &[fallback]);
-
-        self.builder.switch_to_block(merge_bb);
-        self.builder.block_params(merge_bb)[0]
-    }
-
-    fn emit_list_set_cached(
-        &mut self,
-        len: Value,
-        data_ptr: Value,
-        idx_val: Value,
-        boxed_val: Value,
-        stride: usize,
-    ) {
-        let fast_bb = self.builder.create_block();
-        let done_bb = self.builder.create_block();
-
-        let in_bounds = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, idx_val, len);
-        self.builder
-            .ins()
-            .brif(in_bounds, fast_bb, &[], done_bb, &[]);
-
-        self.builder.switch_to_block(fast_bb);
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
-        self.builder.ins().jump(done_bb, &[]);
-
-        self.builder.switch_to_block(done_bb);
-    }
-
-    /// Inline fast-path for `list[idx]` directly accessing `AvocetList { len@0, cap@8, data@16 }`
-    /// with a single unsigned bounds check (0 C-ABI calls in hot sorting/parsing/numeric loops).
-    fn emit_list_get_inline(&mut self, list_ptr: Value, idx_val: Value, stride: usize) -> Value {
-        let fast_bb = self.builder.create_block();
-        let oob_bb = self.builder.create_block();
-        self.builder.set_cold_block(oob_bb);
-        let merge_bb = self.builder.create_block();
-        self.builder.append_block_param(merge_bb, types::I64);
-
-        let len = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), list_ptr, 0);
-        let in_bounds = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, idx_val, len);
-        self.builder
-            .ins()
-            .brif(in_bounds, fast_bb, &[], oob_bb, &[]);
-
-        self.builder.switch_to_block(fast_bb);
-        let data_ptr = self
-            .builder
-            .ins()
-            .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        let val = load_elem_word(&mut self.builder, elem_ptr, stride);
-        self.builder.ins().jump(merge_bb, &[val]);
-
-        self.builder.switch_to_block(oob_bb);
-        let fallback = self.builder.ins().iconst(types::I64, 0);
-        self.builder.ins().jump(merge_bb, &[fallback]);
-
-        self.builder.switch_to_block(merge_bb);
-        self.builder.block_params(merge_bb)[0]
-    }
-
-    fn emit_list_get_typed(&mut self, list_ptr: Value, idx_val: Value, ty: &Ty) -> Value {
-        let stride = list_element_stride(ty, self.meta.structs);
-        if stride <= 8 {
-            let raw = self.emit_list_get_inline(list_ptr, idx_val, stride);
-            return self.unbox_from_i64(raw, ty);
-        }
-        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            stride as u32,
-            3,
-        ));
-        let out = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
-        let size = self.builder.ins().iconst(types::I64, stride as i64);
-        self.builder
-            .ins()
-            .call(self.rt.list_get_bytes, &[list_ptr, idx_val, out, size]);
-        self.builder.ins().stack_load(clif_val_ty(ty), slot, 0)
-    }
-
-    fn emit_list_set_typed(&mut self, list_ptr: Value, idx_val: Value, val: Value, ty: &Ty) {
-        let stride = list_element_stride(ty, self.meta.structs);
-        if stride <= 8 {
-            let boxed = self.box_to_i64(val, ty);
-            self.emit_list_set_inline(list_ptr, idx_val, boxed, stride);
-            return;
-        }
-        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            stride as u32,
-            3,
-        ));
-        self.builder.ins().stack_store(val, slot, 0);
-        let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
-        let size = self.builder.ins().iconst(types::I64, stride as i64);
-        self.builder.ins().call(
-            self.rt.list_set_bytes,
-            &[list_ptr, idx_val, value_ptr, size],
-        );
-    }
-
-    /// Inline fast-path for `list[idx] = val` directly writing `AvocetList.data[idx]`.
-    fn emit_list_set_inline(
-        &mut self,
-        list_ptr: Value,
-        idx_val: Value,
-        boxed_val: Value,
-        stride: usize,
-    ) {
-        let fast_bb = self.builder.create_block();
-        let done_bb = self.builder.create_block();
-
-        let len = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlags::new(), list_ptr, 0);
-        let in_bounds = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, idx_val, len);
-        self.builder
-            .ins()
-            .brif(in_bounds, fast_bb, &[], done_bb, &[]);
-
-        self.builder.switch_to_block(fast_bb);
-        let data_ptr = self
-            .builder
-            .ins()
-            .load(self.ptr_ty, MemFlags::new(), list_ptr, 16);
-        let elem_ptr = list_elem_addr(&mut self.builder, data_ptr, idx_val, stride);
-        store_elem_word(&mut self.builder, boxed_val, elem_ptr, stride);
-        self.builder.ins().jump(done_bb, &[]);
-
-        self.builder.switch_to_block(done_bb);
-    }
-
-    fn emit_string_literal(&mut self, s: &str) -> Result<Value, String> {
-        let payload = self
-            .strings
-            .emit_static_string(&mut self.builder, self.ptr_ty, s)?;
-        let pv = self.builder.ins().iadd_imm(payload, 8);
-        let lv = self.builder.ins().iconst(types::I64, s.len() as i64);
-        let call = self.builder.ins().call(self.rt.str_new, &[pv, lv]);
-        Ok(self.builder.inst_results(call)[0])
-    }
-
-    fn local_clif_ty(&self, id: LocalId) -> Type {
-        match self.storage[id.0] {
-            LocalStorage::Reg(_, ty) | LocalStorage::Slot(_, ty) | LocalStorage::MutPtr(_, ty) => {
-                ty
-            }
-        }
-    }
-
-    fn load_local(&mut self, id: LocalId) -> Value {
-        match self.storage[id.0] {
-            LocalStorage::Reg(var, _) => self.builder.use_var(var),
-            LocalStorage::Slot(slot, ty) => self.builder.ins().stack_load(ty, slot, 0),
-            LocalStorage::MutPtr(var, ty) => {
-                let ptr = self.builder.use_var(var);
-                self.builder.ins().load(ty, MemFlags::new(), ptr, 0)
-            }
-        }
-    }
-
-    fn store_local(&mut self, id: LocalId, val: Value) {
-        match self.storage[id.0] {
-            LocalStorage::Reg(var, _) => {
-                self.builder.def_var(var, val);
-            }
-            LocalStorage::Slot(slot, _) => {
-                self.builder.ins().stack_store(val, slot, 0);
-            }
-            LocalStorage::MutPtr(var, _) => {
-                let ptr = self.builder.use_var(var);
-                self.builder.ins().store(MemFlags::new(), val, ptr, 0);
-            }
-        }
-    }
-
-    /// Whether a value of type `ty` is a record, tuple, list or pool: an object an in-place
-    /// update may write into, which MVS copy-on-write must see shared when it is.
-    fn shareable(&self, ty: &Ty) -> bool {
-        matches!(ty, Ty::List(_))
-            || matches!(ty, Ty::Tuple(elems) if !elems.is_empty())
-            || self.meta.struct_def(ty).is_some()
-            || jit_ownership::pool_elem(ty).is_some()
-    }
-
-    /// Translates a value that is stored: in a binding, a field, an element, a constructor or
-    /// the result. The tree translator counts no other references, so a stored value that some
-    /// other binding may also hold (anything but a fresh construction or a call result) takes a
-    /// reference here, and copy-on-write ([`Self::unique_path`]) sees it shared.
-    fn translate_stored(&mut self, expr: &MirExpr) -> Result<Value, String> {
-        let value = self.translate_expr(expr)?;
-        if !self.terminated && self.shareable(&expr.ty) && !fresh_value(expr) {
-            self.builder.ins().call(self.rt.dup, &[value]);
-        }
-        Ok(value)
-    }
-
-    /// MVS copy-on-write of the target of an in-place update: makes each record, tuple, list or
-    /// pool on the path of `expr` unique, root first (`o`, `o.inner`, `o.inner.items` for
-    /// `o.inner.items[i] = v`). A shared one is replaced, where the path holds it, by a copy of
-    /// its own. Returns the value of `expr`, each sub-expression evaluated once.
-    pub(super) fn unique_path(&mut self, expr: &MirExpr) -> Result<Value, String> {
-        match &expr.kind {
-            MirExprKind::Local(id) => {
-                let id = *id;
-                let value = self.load_local(id);
-                if !self.shareable(&expr.ty) {
-                    return Ok(value);
-                }
-                let (copy, done) = self.begin_copy(value, &expr.ty)?;
-                self.store_local(id, copy);
-                self.finish_copy(done);
-                Ok(self.load_local(id))
-            }
-            MirExprKind::Field { base, field } => {
-                let record = self.unique_path(base)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let index = match &base.ty {
-                    Ty::Tuple(_) => field.parse::<usize>().ok(),
-                    ty => self
-                        .meta
-                        .struct_field_index(&target_type_name(ty), field)
-                        .map(|(i, _)| i),
-                }
-                .ok_or_else(|| format!("unknown field '{field}' of {}", base.ty))?;
-                let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
-                    .field_offset(&base.ty, index)
-                    .unwrap_or(index * 8) as i32;
-                let clif = clif_val_ty(&expr.ty);
-                let value = self
-                    .builder
-                    .ins()
-                    .load(clif, MemFlags::new(), record, offset);
-                if !self.shareable(&expr.ty) {
-                    return Ok(value);
-                }
-                let (copy, done) = self.begin_copy(value, &expr.ty)?;
-                self.builder
-                    .ins()
-                    .store(MemFlags::new(), copy, record, offset);
-                self.finish_copy(done);
-                Ok(self
-                    .builder
-                    .ins()
-                    .load(clif, MemFlags::new(), record, offset))
-            }
-            MirExprKind::Index { base, index } => {
-                let list = self.unique_path(base)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let idx = self.translate_expr(index)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let stride = self.elem_stride(&expr.ty);
-                let raw = self.emit_list_get_inline(list, idx, stride);
-                if !self.shareable(&expr.ty) {
-                    return Ok(self.unbox_from_i64(raw, &expr.ty));
-                }
-                let (copy, done) = self.begin_copy(raw, &expr.ty)?;
-                self.emit_list_set_inline(list, idx, copy, stride);
-                self.finish_copy(done);
-                Ok(self.emit_list_get_inline(list, idx, stride))
-            }
-            _ => self.translate_expr(expr),
-        }
-    }
-
-    /// Starts the copy of `value` if it is shared: returns the copy, in a block that the caller
-    /// ends by storing the copy where `value` was and calling [`Self::finish_copy`].
-    fn begin_copy(&mut self, value: Value, ty: &Ty) -> Result<(Value, Block), String> {
-        let (_, done) = jit_cow::branch_if_shared(&mut self.builder, value);
-        let copy =
-            jit_cow::copy_value(&mut self.builder, &self.rt, &self.cow, self.meta, value, ty)?;
-        jit_cow::release_shared(&mut self.builder, &self.rt, self.meta, value, ty);
-        Ok((copy, done))
-    }
-
-    fn finish_copy(&mut self, done: Block) {
-        self.builder.ins().jump(done, &[]);
-        self.builder.switch_to_block(done);
-    }
-
-    fn addr_of_local(&mut self, id: LocalId) -> Value {
-        match self.storage[id.0] {
-            LocalStorage::Slot(slot, _) => self.builder.ins().stack_addr(self.ptr_ty, slot, 0),
-            LocalStorage::MutPtr(var, _) => self.builder.use_var(var),
-            LocalStorage::Reg(_, _) => {
-                unreachable!("address-taken local must be allocated as Slot or MutPtr")
-            }
-        }
-    }
-
-    fn emit_scope_defers_lifo(&mut self, defers: Vec<MirExpr>) -> Result<(), String> {
-        if defers.is_empty() || self.in_defer_unwind {
-            return Ok(());
-        }
-        let prev = self.in_defer_unwind;
-        self.in_defer_unwind = true;
-        for expr in defers.into_iter().rev() {
-            if self.terminated {
-                break;
-            }
-            let _ = self.translate_expr(&expr)?;
-        }
-        self.in_defer_unwind = prev;
-        Ok(())
-    }
-
-    fn emit_all_defers_lifo(&mut self) -> Result<(), String> {
-        if self.in_defer_unwind {
-            return Ok(());
-        }
-        let all: Vec<MirExpr> = self
-            .defer_scopes
-            .iter()
-            .rev()
-            .flat_map(|s| s.iter().rev().cloned())
-            .collect();
-        if all.is_empty() {
-            return Ok(());
-        }
-        let prev = self.in_defer_unwind;
-        self.in_defer_unwind = true;
-        for expr in all {
-            if self.terminated {
-                break;
-            }
-            let _ = self.translate_expr(&expr)?;
-        }
-        self.in_defer_unwind = prev;
-        Ok(())
-    }
-
-    /// Evaluates every `invariant` of struct `struct_name` against the value at `ptr` and traps
-    /// with `E3014` on the first false one. `site_span` is the construction or assignment that
-    /// produced the value; `phase` is `"construct"` or `"field_assign"`.
-    fn emit_invariant_checks(
-        &mut self,
-        struct_name: &str,
-        ptr: Value,
-        site_span: ByteSpan,
-        phase: &str,
-    ) -> Result<(), String> {
-        let meta = self.meta;
-        let Some(sdef) = meta
-            .struct_by_name
-            .get(struct_name)
-            .and_then(|&idx| meta.structs.get(idx))
-        else {
-            return Ok(());
-        };
-        if sdef.invariants.is_empty() {
-            return Ok(());
-        }
-        let record_ty = Ty::Named {
-            name: struct_name.to_string(),
-            args: Vec::new(),
-        };
-        let layouts = avocet_hir::ValueLayouts::new(meta.structs);
-        let fields: Vec<Value> = sdef
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let offset = layouts.field_offset(&record_ty, i).unwrap_or(i * 8) as i32;
-                load_layout_value(&mut self.builder, ptr, offset, &f.ty)
-            })
-            .collect();
-        let outer = self.invariant_fields.replace(fields);
-        let mut result = Ok(());
-        for inv in &sdef.invariants {
-            let trap_id = self.traps.register_invariant(
-                sdef.name.clone(),
-                inv.raw_text.clone(),
-                inv.span,
-                site_span,
-                phase.to_string(),
-            );
-            match self.translate_hir_expr(&inv.condition) {
-                Ok(cond) if !self.terminated => self.emit_check_or_trap(cond, trap_id),
-                Ok(_) => break,
-                Err(e) => {
-                    result = Err(e);
-                    break;
-                }
-            }
-        }
-        self.invariant_fields = outer;
-        result
-    }
-
-    /// Integer `/` and `%` with run-time checks: a zero divisor raises `E3020`, and
-    /// `i64::MIN / -1` wraps (quotient `i64::MIN`, remainder `0`) instead of faulting the CPU.
-    fn emit_checked_idiv(&mut self, lhs: Value, rhs: Value, is_rem: bool, span: ByteSpan) -> Value {
-        let trap_id = self.traps.register_division_by_zero(span);
-        let nonzero = self.builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
-        self.emit_check_or_trap(nonzero, trap_id);
-        let ty = self.builder.func.dfg.value_type(rhs);
-        let is_neg1 = self.builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
-        let one = self.builder.ins().iconst(ty, 1);
-        let safe = self.builder.ins().select(is_neg1, one, rhs);
-        if is_rem {
-            let r = self.builder.ins().srem(lhs, safe);
-            let zero = self.builder.ins().iconst(ty, 0);
-            self.builder.ins().select(is_neg1, zero, r)
-        } else {
-            let q = self.builder.ins().sdiv(lhs, safe);
-            let neg = self.builder.ins().ineg(lhs);
-            self.builder.ins().select(is_neg1, neg, q)
-        }
-    }
-
-    /// Raises `E3021` unless `val`, the exact result of arithmetic on `ty`, lies in its range.
-    /// Values of a sized integer type narrower than 64 bits live in 64-bit registers, where
-    /// `+`, `-`, `*`, `/` and negation of in-range operands never wrap (an unsigned 32-bit
-    /// product is exact as an unsigned 64-bit value), so one unsigned comparison of
-    /// `val - min` against `max - min` decides it. Other types are left alone.
-    fn emit_narrow_int_check(&mut self, val: Value, ty: &Ty, span: ByteSpan) {
-        let Some((min, max)) = ty.narrow_int_range() else {
-            return;
-        };
-        if self.terminated {
-            return;
-        }
-        let trap_id = self.traps.register_integer_overflow(span, ty.to_string());
-        let offset = self.builder.ins().iadd_imm(val, min.wrapping_neg());
-        let in_range =
-            self.builder
-                .ins()
-                .icmp_imm(IntCC::UnsignedLessThanOrEqual, offset, max - min);
-        self.emit_check_or_trap(in_range, trap_id);
-    }
-
-    /// [`Self::apply_assign_op`] for statement sites that know the right-hand side's span, so
-    /// an integer `/=` gets the divide-by-zero check of [`Self::emit_checked_idiv`]. `target`
-    /// is the assigned place's type and the statement's span: a compound assignment to a sized
-    /// integer gets the range check of [`Self::emit_narrow_int_check`].
-    fn apply_assign_op_at(
-        &mut self,
-        op: AssignOp,
-        lhs: Value,
-        rhs: Value,
-        is_float: bool,
-        rhs_span: ByteSpan,
-        target: (&Ty, ByteSpan),
-    ) -> Value {
-        let val = if op == AssignOp::DivAssign && !is_float {
-            self.emit_checked_idiv(lhs, rhs, false, rhs_span)
-        } else {
-            self.apply_assign_op(op, lhs, rhs, is_float)
-        };
-        if op != AssignOp::Assign {
-            self.emit_narrow_int_check(val, target.0, target.1);
-        }
-        val
-    }
-
-    fn emit_check_or_trap(&mut self, cond: Value, trap_id: u32) {
-        let pass_block = self.builder.create_block();
-        let fail_block = self.builder.create_block();
-        self.builder.set_cold_block(fail_block);
-        self.builder
-            .ins()
-            .brif(cond, pass_block, &[], fail_block, &[]);
-
-        self.builder.switch_to_block(fail_block);
-        let operand = if self.is_aot {
-            self.traps.aot_operand(trap_id)
-        } else {
-            i64::from(trap_id)
-        };
-        let id_val = self.builder.ins().iconst(types::I64, operand);
-        self.builder.ins().call(self.rt.trap, &[id_val]);
-        let zero = self.zero_val(self.ret_clif_ty);
-        self.builder.ins().return_(&[zero]);
-
-        self.builder.switch_to_block(pass_block);
-        self.terminated = false;
-    }
-
-    fn emit_trap_unwind_check(&mut self) {
-        let call = self.builder.ins().call(self.rt.has_trap, &[]);
-        let trapped = self.builder.inst_results(call)[0];
-        let abort_block = self.builder.create_block();
-        self.builder.set_cold_block(abort_block);
-        let cont_block = self.builder.create_block();
-        self.builder
-            .ins()
-            .brif(trapped, abort_block, &[], cont_block, &[]);
-
-        self.builder.switch_to_block(abort_block);
-        let zero = self.zero_val(self.ret_clif_ty);
-        self.builder.ins().return_(&[zero]);
-
-        self.builder.switch_to_block(cont_block);
-        self.terminated = false;
-    }
-
-    fn translate_block(&mut self, block: &MirBlock) -> Result<Option<Value>, String> {
-        self.defer_scopes.push(Vec::new());
-        for (idx, stmt) in block.stmts.iter().enumerate() {
-            if self.terminated {
-                break;
-            }
-            let remaining = &block.stmts[idx + 1..];
-            self.translate_stmt_with_rest(stmt, remaining, block.tail_expr.as_deref())?;
-        }
-        let tail = if self.terminated {
-            None
-        } else if let Some(tail) = &block.tail_expr {
-            Some(self.translate_expr(tail)?)
-        } else {
-            None
-        };
-        let scope_defers = self.defer_scopes.pop().unwrap_or_default();
-        if !self.terminated {
-            self.emit_scope_defers_lifo(scope_defers)?;
-        }
-        Ok(tail)
-    }
-
-    fn translate_stmt_with_rest(
-        &mut self,
-        stmt: &MirStmt,
-        remaining_stmts: &[MirStmt],
-        tail_expr: Option<&MirExpr>,
-    ) -> Result<(), String> {
-        match stmt {
-            MirStmt::Let {
-                local_id, value, ..
-            } => {
-                let val = self.translate_stored(value)?;
-                if !self.terminated {
-                    if matches!(value.kind, MirExprKind::BoolLit(true)) {
-                        self.known_true_flags.insert(local_id.0);
-                    } else {
-                        self.known_true_flags.remove(&local_id.0);
-                    }
-                    self.update_in_bounds_on_write(local_id.0, AssignOp::Assign, value);
-                    self.store_local(*local_id, val);
-                }
-            }
-            MirStmt::Const(c) => {
-                let val = eval_const_expr(&c.value, &self.const_values)?;
-                self.const_values.insert(c.name.clone(), val);
-            }
-            MirStmt::Assign {
-                target, op, value, ..
-            } => {
-                // Flag-loop jump threading: `flag = false` inside an active flag-threaded `while`
-                // jumps directly to the loop exit block (zero flag write, zero header re-check!).
-                if *op == AssignOp::Assign
-                    && matches!(value.kind, MirExprKind::BoolLit(false))
-                    && let MirExprKind::Local(local_id) = target.kind
-                    && let Some(&exit_bb) = self.loop_exit_flags.get(&local_id.0)
-                {
-                    self.builder.ins().jump(exit_bb, &[]);
-                    self.terminated = true;
-                    return Ok(());
-                }
-                if let MirExprKind::Local(local_id) = target.kind {
-                    if *op == AssignOp::Assign && matches!(value.kind, MirExprKind::BoolLit(true)) {
-                        self.known_true_flags.insert(local_id.0);
-                    } else {
-                        self.known_true_flags.remove(&local_id.0);
-                    }
-                }
-                let rhs = if *op == AssignOp::Assign {
-                    self.translate_stored(value)?
-                } else {
-                    self.translate_expr(value)?
-                };
-                if self.terminated {
-                    return Ok(());
-                }
-                if let MirExprKind::Local(local_id) = target.kind {
-                    self.update_in_bounds_on_write(local_id.0, *op, value);
-                }
-                match &target.kind {
-                    MirExprKind::Local(local_id) => {
-                        let local_ty = self.local_clif_ty(*local_id);
-                        let is_float = local_ty == types::F32 || local_ty == types::F64;
-                        let lhs = if *op == AssignOp::Assign {
-                            rhs
-                        } else {
-                            self.load_local(*local_id)
-                        };
-                        let new_val = self.apply_assign_op_at(
-                            *op,
-                            lhs,
-                            rhs,
-                            is_float,
-                            value.span,
-                            (&target.ty, target.span.merge(value.span)),
-                        );
-                        self.store_local(*local_id, new_val);
-                    }
-                    MirExprKind::Field { base, field } => {
-                        let base_ptr = self.unique_path(base)?;
-                        if self.terminated {
-                            return Ok(());
-                        }
-                        let sname = target_type_name(&base.ty);
-                        let (field_offset, fty) =
-                            self.meta.record_slot(&base.ty, field).ok_or_else(|| {
-                                format!("unknown field '{sname}.{field}' in JIT assign")
-                            })?;
-                        let offset = field_offset as i32;
-                        let fclif = clif_val_ty(&fty);
-                        let is_float = fclif == types::F32 || fclif == types::F64;
-                        let lhs = if *op == AssignOp::Assign {
-                            rhs
-                        } else {
-                            load_layout_value(&mut self.builder, base_ptr, offset, &fty)
-                        };
-                        let new_val = self.apply_assign_op_at(
-                            *op,
-                            lhs,
-                            rhs,
-                            is_float,
-                            value.span,
-                            (&target.ty, target.span.merge(value.span)),
-                        );
-                        if matches!(base.ty, Ty::Tuple(_)) {
-                            // Tuple elements are whole words (see `box_to_i64`).
-                            let word = self.box_to_i64(new_val, &fty);
-                            self.builder
-                                .ins()
-                                .store(MemFlags::new(), word, base_ptr, offset);
-                        } else {
-                            store_layout_value(&mut self.builder, new_val, base_ptr, offset, &fty);
-                            self.emit_invariant_checks(
-                                &sname,
-                                base_ptr,
-                                target.span,
-                                "field_assign",
-                            )?;
-                        }
-                    }
-                    MirExprKind::Index { base, index } => {
-                        let cached = if let MirExprKind::Local(id) = base.kind {
-                            self.cached_list_params.get(&id.0).copied()
-                        } else {
-                            None
-                        };
-                        let list_ptr = if cached.is_some() {
-                            Value::from_u32(0)
-                        } else {
-                            let lp = self.unique_path(base)?;
-                            if self.terminated {
-                                return Ok(());
-                            }
-                            lp
-                        };
-                        let idx_val = self.translate_expr(index)?;
-                        if self.terminated {
-                            return Ok(());
-                        }
-                        let elem_ty = match &base.ty {
-                            Ty::List(e) => e.as_ref().clone(),
-                            _ => Ty::I64,
-                        };
-                        let is_float = elem_ty.is_float();
-                        let is_proven_oob_free = matches!(
-                            (&base.kind, &index.kind),
-                            (MirExprKind::Local(lid), MirExprKind::Local(iid))
-                                if self.proven_in_bounds.contains(&(lid.0, iid.0))
-                        );
-                        let new_val = if *op == AssignOp::Assign {
-                            rhs
-                        } else {
-                            let cur = if list_element_stride(&elem_ty, self.meta.structs) > 8 {
-                                self.emit_list_get_typed(list_ptr, idx_val, &elem_ty)
-                            } else {
-                                let stride = self.elem_stride(&elem_ty);
-                                let raw = if let Some((len, data)) = cached {
-                                    if is_proven_oob_free {
-                                        self.emit_list_get_unchecked(data, idx_val, stride)
-                                    } else {
-                                        self.emit_list_get_cached(len, data, idx_val, stride)
-                                    }
-                                } else {
-                                    self.emit_list_get_inline(list_ptr, idx_val, stride)
-                                };
-                                self.unbox_from_i64(raw, &elem_ty)
-                            };
-                            self.apply_assign_op_at(
-                                *op,
-                                cur,
-                                rhs,
-                                is_float,
-                                value.span,
-                                (&target.ty, target.span.merge(value.span)),
-                            )
-                        };
-                        if list_element_stride(&elem_ty, self.meta.structs) > 8 {
-                            self.emit_list_set_typed(list_ptr, idx_val, new_val, &elem_ty);
-                        } else {
-                            let boxed = self.box_to_i64(new_val, &elem_ty);
-                            let stride = self.elem_stride(&elem_ty);
-                            if let Some((len, data)) = cached {
-                                if is_proven_oob_free {
-                                    self.emit_list_set_unchecked(data, idx_val, boxed, stride);
-                                } else {
-                                    self.emit_list_set_cached(len, data, idx_val, boxed, stride);
-                                }
-                            } else {
-                                self.emit_list_set_inline(list_ptr, idx_val, boxed, stride);
-                            }
-                        }
-                    }
-                    _ => {
-                        return Err(
-                            "Cranelift JIT only supports assignments to locals, fields, and list elements"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            MirStmt::Return { value, .. } => {
-                let val = match value {
-                    Some(expr) => self.translate_stored(expr)?,
-                    None => self.zero_val(self.ret_clif_ty),
-                };
-                if !self.terminated {
-                    self.emit_all_defers_lifo()?;
-                    if !self.terminated {
-                        self.builder.ins().jump(self.epilogue_block, &[val]);
-                        self.terminated = true;
-                    }
-                }
-            }
-            MirStmt::Assert {
-                condition,
-                message,
-                span,
-            } => {
-                let cond = self.translate_expr(condition)?;
-                if self.terminated {
-                    return Ok(());
-                }
-                let msg = message.as_ref().and_then(|m| match &m.kind {
-                    MirExprKind::StringLit(s) => Some(s.clone()),
-                    _ => None,
-                });
-                let test_name = self
-                    .test_name
-                    .clone()
-                    .unwrap_or_else(|| "<function>".to_string());
-                let trap_id = self.traps.register_assertion(test_name, *span, msg);
-                self.emit_check_or_trap(cond, trap_id);
-            }
-            MirStmt::While {
-                condition, body, ..
-            } => {
-                let header_block = self.builder.create_block();
-                let body_block = self.builder.create_block();
-                let exit_block = self.builder.create_block();
-
-                // Flag-loop jump threading: detect `while flag` or `while flag and rest`
-                // where `flag` starts `true`, is only ever set to `false` inside `body`,
-                // and is never read elsewhere.
-                let threaded = detect_flag_loop_exit(condition).and_then(|(flag_id, rest)| {
-                    if self.known_true_flags.contains(&flag_id)
-                        && !block_has_defer(body)
-                        && flag_only_assigned_false_in_block(flag_id, body)
-                        && !local_is_read_in_stmts(flag_id, remaining_stmts)
-                        && tail_expr.is_none_or(|t| !local_is_read_in_expr(flag_id, t))
-                    {
-                        Some((flag_id, rest))
-                    } else {
-                        None
-                    }
-                });
-
-                self.known_true_flags.clear();
-                let mutated_in_loop = collect_assigned_locals_in_block(body);
-                // Keep proven-in-bounds facts across loop backedge only for locals NOT mutated
-                // in the loop, OR locals whose loop writes are all bounded (`root = swap_idx`).
-                let pre_loop_bounds = self.proven_in_bounds.clone();
-                let preserved_loop_bounds: HashSet<(usize, usize)> = pre_loop_bounds
-                    .iter()
-                    .copied()
-                    .filter(|&(list_id, idx_id)| {
-                        !mutated_in_loop.contains(&idx_id)
-                            || loop_writes_stay_in_bounds(
-                                list_id,
-                                idx_id,
-                                body,
-                                &self.non_neg_locals,
-                                &self.list_lt_len,
-                            )
-                    })
-                    .collect();
-                self.proven_in_bounds = preserved_loop_bounds.clone();
-
-                self.builder.ins().jump(header_block, &[]);
-
-                self.builder.switch_to_block(header_block);
-                self.terminated = false;
-                if let Some((flag_id, rest_cond)) = threaded {
-                    if let Some(rest) = rest_cond {
-                        self.translate_cond(rest, body_block, exit_block)?;
-                    } else {
-                        self.builder.ins().jump(body_block, &[]);
-                    }
-                    let prev_flag = self.loop_exit_flags.insert(flag_id, exit_block);
-                    self.builder.switch_to_block(body_block);
-                    self.terminated = false;
-                    self.proven_in_bounds = preserved_loop_bounds.clone();
-                    if let Some(rest) = rest_cond {
-                        self.apply_cond_true_bounds(rest);
-                    }
-                    let _ = self.translate_block(body)?;
-                    if let Some(old_bb) = prev_flag {
-                        self.loop_exit_flags.insert(flag_id, old_bb);
-                    } else {
-                        self.loop_exit_flags.remove(&flag_id);
-                    }
-                } else {
-                    self.translate_cond(condition, body_block, exit_block)?;
-                    self.builder.switch_to_block(body_block);
-                    self.terminated = false;
-                    self.proven_in_bounds = preserved_loop_bounds.clone();
-                    self.apply_cond_true_bounds(condition);
-                    let _ = self.translate_block(body)?;
-                }
-
-                if !self.terminated {
-                    self.builder.ins().jump(header_block, &[]);
-                }
-
-                self.builder.switch_to_block(exit_block);
-                self.terminated = false;
-                self.known_true_flags.clear();
-                self.proven_in_bounds = preserved_loop_bounds;
-            }
-            MirStmt::For {
-                pattern,
-                iterable,
-                body,
-                ..
-            } => {
-                let list_ptr = self.translate_expr(iterable)?;
-                if self.terminated {
-                    return Ok(());
-                }
-                // `for c in s` walks the one-character strings of `s.chars()`.
-                let list_ptr = if iterable.ty == Ty::Str {
-                    self.call_core("avocet_str_chars", &[list_ptr])?
-                } else {
-                    list_ptr
-                };
-                let len_call = self.builder.ins().call(self.rt.list_len, &[list_ptr]);
-                let len_val = self.builder.inst_results(len_call)[0];
-                let idx_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
-                ));
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                self.builder.ins().stack_store(zero, idx_slot, 0);
-
-                let header_block = self.builder.create_block();
-                let body_block = self.builder.create_block();
-                let exit_block = self.builder.create_block();
-                self.builder.ins().jump(header_block, &[]);
-
-                self.builder.switch_to_block(header_block);
-                self.terminated = false;
-                let idx_cur = self.builder.ins().stack_load(types::I64, idx_slot, 0);
-                let cmp = self
-                    .builder
-                    .ins()
-                    .icmp(IntCC::SignedLessThan, idx_cur, len_val);
-                self.builder
-                    .ins()
-                    .brif(cmp, body_block, &[], exit_block, &[]);
-
-                self.builder.switch_to_block(body_block);
-                self.terminated = false;
-                let elem_ty = match &iterable.ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    Ty::Str => Ty::Str,
-                    _ => Ty::I64,
-                };
-                let elem_val = self.emit_list_get_typed(list_ptr, idx_cur, &elem_ty);
-                let next_block = self.builder.create_block();
-                if let HirPatternKind::Binding(local_id) = pattern.kind {
-                    self.store_local(local_id, elem_val);
-                } else {
-                    // Destructuring (`for (a, b) in pairs`) binds through the `match` pattern
-                    // code; an element a refutable pattern does not match is skipped.
-                    let matched = self.emit_pattern_match(pattern, elem_val, &elem_ty)?;
-                    let bound_block = self.builder.create_block();
-                    self.builder
-                        .ins()
-                        .brif(matched, bound_block, &[], next_block, &[]);
-                    self.builder.switch_to_block(bound_block);
-                }
-                let _ = self.translate_block(body)?;
-                if !self.terminated {
-                    self.builder.ins().jump(next_block, &[]);
-                }
-                self.builder.switch_to_block(next_block);
-                self.terminated = false;
-                let one = self.builder.ins().iconst(types::I64, 1);
-                let next_idx = self.builder.ins().iadd(idx_cur, one);
-                self.builder.ins().stack_store(next_idx, idx_slot, 0);
-                self.builder.ins().jump(header_block, &[]);
-
-                self.builder.switch_to_block(exit_block);
-                self.terminated = false;
-            }
-            MirStmt::Defer { body, .. } => {
-                if let Some(scope) = self.defer_scopes.last_mut() {
-                    scope.push(body.clone());
-                }
-            }
-            MirStmt::Expr(e) => {
-                let _ = self.translate_expr(e)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn apply_assign_op(&mut self, op: AssignOp, lhs: Value, rhs: Value, is_float: bool) -> Value {
-        match op {
-            AssignOp::Assign => rhs,
-            AssignOp::AddAssign => {
-                if is_float {
-                    self.builder.ins().fadd(lhs, rhs)
-                } else {
-                    self.builder.ins().iadd(lhs, rhs)
-                }
-            }
-            AssignOp::SubAssign => {
-                if is_float {
-                    self.builder.ins().fsub(lhs, rhs)
-                } else {
-                    self.builder.ins().isub(lhs, rhs)
-                }
-            }
-            AssignOp::MulAssign => {
-                if is_float {
-                    self.builder.ins().fmul(lhs, rhs)
-                } else {
-                    self.builder.ins().imul(lhs, rhs)
-                }
-            }
-            AssignOp::DivAssign => {
-                if is_float {
-                    self.builder.ins().fdiv(lhs, rhs)
-                } else {
-                    self.builder.ins().sdiv(lhs, rhs)
-                }
-            }
-        }
-    }
-
-    fn translate_expr(&mut self, expr: &MirExpr) -> Result<Value, String> {
-        match &expr.kind {
-            MirExprKind::IntLit(raw) => {
-                let n = parse_int_literal(raw)?;
-                Ok(self.builder.ins().iconst(types::I64, n))
-            }
-            MirExprKind::FloatLit(raw) => {
-                if expr.ty == Ty::F32 {
-                    Ok(self
-                        .builder
-                        .ins()
-                        .f32const(parse_float_literal::<f32>(raw)?))
-                } else {
-                    Ok(self
-                        .builder
-                        .ins()
-                        .f64const(parse_float_literal::<f64>(raw)?))
-                }
-            }
-            MirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
-            MirExprKind::NoneLit => Ok(self.zero_val(clif_val_ty(&expr.ty))),
-            MirExprKind::StringLit(s) => self.emit_string_literal(s),
-            MirExprKind::StringInterp(parts) => {
-                let mut acc = self.emit_string_literal("")?;
-                for part in parts {
-                    let piece = match part {
-                        MirStringPart::Literal(lit) => self.emit_string_literal(lit)?,
-                        MirStringPart::Expr { expr: inner, .. } => {
-                            let val = self.translate_expr(inner)?;
-                            if self.terminated {
-                                return Ok(Value::from_u32(0));
-                            }
-                            match inner.ty {
-                                Ty::Str => val,
-                                Ty::F64 => {
-                                    let c = self.builder.ins().call(self.rt.str_from_f64, &[val]);
-                                    self.builder.inst_results(c)[0]
-                                }
-                                Ty::F32 => {
-                                    let d = self.builder.ins().fpromote(types::F64, val);
-                                    let c = self.builder.ins().call(self.rt.str_from_f64, &[d]);
-                                    self.builder.inst_results(c)[0]
-                                }
-                                Ty::Bool => {
-                                    let c = self.builder.ins().call(self.rt.str_from_bool, &[val]);
-                                    self.builder.inst_results(c)[0]
-                                }
-                                _ => {
-                                    let c = self.builder.ins().call(self.rt.str_from_i64, &[val]);
-                                    self.builder.inst_results(c)[0]
-                                }
-                            }
-                        }
-                    };
-                    let call = self.builder.ins().call(self.rt.str_concat, &[acc, piece]);
-                    acc = self.builder.inst_results(call)[0];
-                }
-                Ok(acc)
-            }
-            MirExprKind::Local(id) => Ok(self.load_local(*id)),
-            MirExprKind::ConstRef { name, .. } => {
-                let val = self
-                    .const_values
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| format!("unresolved constant '{name}' in JIT"))?;
-                Ok(match val {
-                    ConstVal::Int(n) => self.builder.ins().iconst(types::I64, n),
-                    ConstVal::F32(f) => self.builder.ins().f32const(f),
-                    ConstVal::F64(f) => self.builder.ins().f64const(f),
-                    ConstVal::Str(s) => self.emit_string_literal(&s)?,
-                })
-            }
-            MirExprKind::ResultRef => self
-                .result_val
-                .ok_or_else(|| "'result' is only valid inside 'ensures' clauses".to_string()),
-            MirExprKind::StructLit {
-                struct_id,
-                enum_variant,
-                fields,
-            } => {
-                if let Some((eid, vname)) = enum_variant {
-                    let ename = self.meta.enum_name_of(*eid, &expr.ty);
-                    let (tag, arity) = self
-                        .meta
-                        .enum_variant_tag(Some(*eid), ename, vname)
-                        .ok_or_else(|| format!("unknown enum struct variant '{ename}.{vname}'"))?;
-                    let tag_v = self.builder.ins().iconst(types::I64, tag);
-                    let ar_v = self.builder.ins().iconst(types::I64, arity as i64);
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.rt.tagged_alloc, &[tag_v, ar_v]);
-                    let ptr = self.builder.inst_results(call)[0];
-                    for f in fields {
-                        let fval = self.translate_stored(&f.value)?;
-                        if self.terminated {
-                            return Ok(Value::from_u32(0));
-                        }
-                        let (fidx, fty) = self
-                            .meta
-                            .enum_struct_variant_field_index(Some(*eid), ename, vname, &f.name)
-                            .ok_or_else(|| {
-                                format!("unknown field '{}' of variant '{ename}.{vname}'", f.name)
-                            })?;
-                        let boxed = self.box_to_i64(fval, fty);
-                        self.builder.ins().store(
-                            MemFlags::new(),
-                            boxed,
-                            ptr,
-                            ((1 + fidx) * 8) as i32,
-                        );
-                    }
-                    return Ok(ptr);
-                }
-
-                // By name first: the id of another module's struct indexes that module's table.
-                let sdef = self
-                    .meta
-                    .struct_def(&expr.ty)
-                    .or_else(|| struct_id.and_then(|sid| self.meta.struct_by_id(sid)))
-                    .ok_or_else(|| format!("unknown struct '{}' in JIT", expr.ty))?;
-                let payload_size = avocet_hir::ValueLayouts::new(self.meta.structs)
-                    .record_layout(&expr.ty)
-                    .map_or(sdef.fields.len().max(1) * 8, |layout| layout.size)
-                    as i64;
-                let sz_v = self.builder.ins().iconst(types::I64, payload_size);
-                let al_v = self.builder.ins().iconst(types::I64, 8);
-                let call = self.builder.ins().call(self.rt.alloc, &[sz_v, al_v]);
-                let ptr = self.builder.inst_results(call)[0];
-
-                // Store defaults for omitted fields, then explicit field values.
-                let provided: HashMap<&str, &MirExpr> =
-                    fields.iter().map(|f| (f.name.as_str(), &f.value)).collect();
-                for (fidx, fdef) in sdef.fields.iter().enumerate() {
-                    let fval = if let Some(val_expr) = provided.get(fdef.name.as_str()) {
-                        self.translate_stored(val_expr)?
-                    } else if let Some(def_hir) = &fdef.default {
-                        self.translate_hir_expr(def_hir)?
-                    } else {
-                        self.zero_val(clif_val_ty(&fdef.ty))
-                    };
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
-                        .field_offset(&expr.ty, fidx)
-                        .unwrap_or(fidx * 8) as i32;
-                    store_layout_value(&mut self.builder, fval, ptr, offset, &fdef.ty);
-                }
-                if !sdef.invariants.is_empty() {
-                    let sname = sdef.name.clone();
-                    self.emit_invariant_checks(&sname, ptr, expr.span, "construct")?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                }
-                Ok(ptr)
-            }
-            MirExprKind::EnumVariant { enum_id, variant } => {
-                let ename = self.meta.enum_name_of(*enum_id, &expr.ty);
-                let (tag, arity) = self
-                    .meta
-                    .enum_variant_tag(Some(*enum_id), ename, variant)
-                    .ok_or_else(|| format!("unknown enum variant '{ename}.{variant}'"))?;
-                let tag_v = self.builder.ins().iconst(types::I64, tag);
-                let ar_v = self.builder.ins().iconst(types::I64, arity as i64);
-                let call = self
-                    .builder
-                    .ins()
-                    .call(self.rt.tagged_alloc, &[tag_v, ar_v]);
-                Ok(self.builder.inst_results(call)[0])
-            }
-            MirExprKind::ListLit(elems) => {
-                let cap_v = self.builder.ins().iconst(types::I64, elems.len() as i64);
-                let stride = match &expr.ty {
-                    Ty::List(elem) => list_element_stride(elem, self.meta.structs),
-                    _ => 8,
-                };
-                let stride_v = self.builder.ins().iconst(types::I64, stride as i64);
-                let call = self
-                    .builder
-                    .ins()
-                    .call(self.rt.list_new_layout, &[cap_v, stride_v]);
-                let list_ptr = self.builder.inst_results(call)[0];
-                for e in elems {
-                    let v = self.translate_stored(e)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    if stride > 8 {
-                        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            stride as u32,
-                            3,
-                        ));
-                        self.builder.ins().stack_store(v, slot, 0);
-                        let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
-                        let size = self.builder.ins().iconst(types::I64, stride as i64);
-                        self.builder
-                            .ins()
-                            .call(self.rt.list_push_bytes, &[list_ptr, value_ptr, size]);
-                        continue;
-                    }
-                    let boxed = self.box_to_i64(v, &e.ty);
-                    self.builder
-                        .ins()
-                        .call(self.rt.list_push, &[list_ptr, boxed]);
-                }
-                Ok(list_ptr)
-            }
-            // `()` is the unit value 0, like the result of a unit-returning call.
-            MirExprKind::TupleLit(elems) if elems.is_empty() => {
-                Ok(self.builder.ins().iconst(types::I64, 0))
-            }
-            MirExprKind::TupleLit(elems) => {
-                let tuple_ty = Ty::Tuple(elems.iter().map(|elem| elem.ty.clone()).collect());
-                let tuple_layout = avocet_hir::ValueLayouts::new(self.meta.structs)
-                    .record_layout(&tuple_ty)
-                    .map_err(|e| format!("invalid tuple layout: {e}"))?;
-                let sz = tuple_layout.size as i64;
-                let sz_v = self.builder.ins().iconst(types::I64, sz);
-                let al_v = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, tuple_layout.align as i64);
-                let call = self.builder.ins().call(self.rt.alloc, &[sz_v, al_v]);
-                let ptr = self.builder.inst_results(call)[0];
-                for (i, e) in elems.iter().enumerate() {
-                    let v = self.translate_stored(e)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let offset = tuple_layout.field_offsets[i] as i32;
-                    self.builder.ins().store(MemFlags::new(), v, ptr, offset);
-                }
-                Ok(ptr)
-            }
-            MirExprKind::Field { base, field } => {
-                let base_val = self.translate_expr(base)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                if field == "len" {
-                    if base.ty == Ty::Str {
-                        let c = self.builder.ins().call(self.rt.str_len, &[base_val]);
-                        return Ok(self.builder.inst_results(c)[0]);
-                    }
-                    if matches!(base.ty, Ty::List(_)) {
-                        if let MirExprKind::Local(id) = base.kind
-                            && let Some((len, _)) = self.cached_list_params.get(&id.0).copied()
-                        {
-                            return Ok(len);
-                        }
-                        return Ok(self.emit_list_len_inline(base_val));
-                    }
-                }
-                if matches!(&base.ty, Ty::Named { name, .. } if name == jit_core::ARENA_ID)
-                    && let Some(v) = self.translate_arena_id_field(base_val, field)
-                {
-                    return Ok(v);
-                }
-                if let Ty::Tuple(elems) = &base.ty
-                    && let Ok(idx) = field.parse::<usize>()
-                    && let Some(ety) = elems.get(idx)
-                {
-                    let raw = load_layout_value(
-                        &mut self.builder,
-                        base_val,
-                        avocet_hir::ValueLayouts::new(self.meta.structs)
-                            .field_offset(&base.ty, idx)
-                            .unwrap_or(idx * 8) as i32,
-                        ety,
-                    );
-                    return Ok(raw);
-                }
-                let sname = target_type_name(&base.ty);
-                let (fidx, fty) = self
-                    .meta
-                    .struct_field_index(&sname, field)
-                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in JIT"))?;
-                Ok(load_layout_value(
-                    &mut self.builder,
-                    base_val,
-                    self.meta
-                        .record_slot(&base.ty, field)
-                        .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
-                    fty,
-                ))
-            }
-            MirExprKind::Index { base, index } => {
-                if let MirExprKind::Local(id) = base.kind
-                    && let Some((len, data)) = self.cached_list_params.get(&id.0).copied()
-                {
-                    let idx_val = self.translate_expr(index)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let is_proven = matches!(
-                        index.kind,
-                        MirExprKind::Local(iid) if self.proven_in_bounds.contains(&(id.0, iid.0))
-                    );
-                    let stride = self.elem_stride(&expr.ty);
-                    let raw = if is_proven {
-                        self.emit_list_get_unchecked(data, idx_val, stride)
-                    } else {
-                        self.emit_list_get_cached(len, data, idx_val, stride)
-                    };
-                    return Ok(self.unbox_from_i64(raw, &expr.ty));
-                }
-                let list_ptr = self.translate_expr(base)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let idx_val = self.translate_expr(index)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let elem_ty = match &base.ty {
-                    Ty::List(elem) => elem.as_ref(),
-                    _ => &expr.ty,
-                };
-                Ok(self.emit_list_get_typed(list_ptr, idx_val, elem_ty))
-            }
-            MirExprKind::Try(inner) => {
-                let scr = self.translate_expr(inner)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let ok_block = self.builder.create_block();
-                let err_block = self.builder.create_block();
-                match &inner.ty {
-                    Ty::Optional(_) => {
-                        let zero_ty = self.builder.func.dfg.value_type(scr);
-                        let zero = self.builder.ins().iconst(zero_ty, 0);
-                        let is_some = self.builder.ins().icmp(IntCC::NotEqual, scr, zero);
-                        self.builder
-                            .ins()
-                            .brif(is_some, ok_block, &[], err_block, &[]);
-
-                        self.builder.switch_to_block(err_block);
-                        self.terminated = false;
-                        self.emit_all_defers_lifo()?;
-                        if !self.terminated {
-                            let none_v = self.builder.ins().iconst(types::I64, 0);
-                            self.builder.ins().jump(self.epilogue_block, &[none_v]);
-                            self.terminated = true;
-                        }
-
-                        self.builder.switch_to_block(ok_block);
-                        self.terminated = false;
-                        if jit_ffi::is_niche_optional(&inner.ty) {
-                            return Ok(scr);
-                        }
-                        let f0 = self.builder.ins().iconst(types::I64, 0);
-                        let call = self.builder.ins().call(self.rt.tagged_field, &[scr, f0]);
-                        let raw = self.builder.inst_results(call)[0];
-                        Ok(self.unbox_from_i64(raw, &expr.ty))
-                    }
-                    Ty::Result { .. } => {
-                        let tag_call = self.builder.ins().call(self.rt.tagged_tag, &[scr]);
-                        let tag = self.builder.inst_results(tag_call)[0];
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let is_ok = self.builder.ins().icmp(IntCC::Equal, tag, zero);
-                        self.builder
-                            .ins()
-                            .brif(is_ok, ok_block, &[], err_block, &[]);
-
-                        self.builder.switch_to_block(err_block);
-                        self.terminated = false;
-                        self.emit_all_defers_lifo()?;
-                        if !self.terminated {
-                            // Propagate the `Err(...)` box directly to the function epilogue!
-                            self.builder.ins().jump(self.epilogue_block, &[scr]);
-                            self.terminated = true;
-                        }
-
-                        self.builder.switch_to_block(ok_block);
-                        self.terminated = false;
-                        let f0 = self.builder.ins().iconst(types::I64, 0);
-                        let call = self.builder.ins().call(self.rt.tagged_field, &[scr, f0]);
-                        let raw = self.builder.inst_results(call)[0];
-                        Ok(self.unbox_from_i64(raw, &expr.ty))
-                    }
-                    _ => Err(format!("'?' unsupported on type '{}'", inner.ty)),
-                }
-            }
-            MirExprKind::Match { scrutinee, arms } => {
-                self.translate_match(scrutinee, arms, &expr.ty)
-            }
-            MirExprKind::Unary { op, operand } => {
-                let val = self.translate_expr(operand)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                match op {
-                    UnaryOp::Neg => {
-                        if operand.ty.is_float() {
-                            Ok(self.builder.ins().fneg(val))
-                        } else {
-                            let neg = self.builder.ins().ineg(val);
-                            self.emit_narrow_int_check(neg, &operand.ty, expr.span);
-                            Ok(neg)
-                        }
-                    }
-                    UnaryOp::Not => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let cmp = self.builder.ins().icmp(IntCC::Equal, val, zero);
-                        Ok(self.builder.ins().uextend(types::I64, cmp))
-                    }
-                    UnaryOp::Await => Err("'await' is not yet supported in sync JIT".to_string()),
-                }
-            }
-            MirExprKind::Binary { op, left, right } => {
-                self.translate_binary(*op, left, right, &expr.ty)
-            }
-            MirExprKind::Call { callee, args } => {
-                self.translate_call(callee, args, &expr.ty, expr.span)
-            }
-            MirExprKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => self.translate_if(condition, then_branch, else_branch.as_deref(), &expr.ty),
-            MirExprKind::Block(block) => {
-                let val = self.translate_block(block)?;
-                if self.terminated {
-                    Ok(Value::from_u32(0))
-                } else {
-                    let bty = clif_val_ty(&block.ty);
-                    Ok(val.unwrap_or_else(|| self.zero_val(bty)))
-                }
-            }
-            other => Err(format!(
-                "unsupported MIR expression in Cranelift JIT: {other:?}"
-            )),
-        }
-    }
-
-    fn translate_match(
-        &mut self,
-        scrutinee: &MirExpr,
-        arms: &[MirMatchArm],
-        result_ty: &Ty,
-    ) -> Result<Value, String> {
-        let scr_val = self.translate_expr(scrutinee)?;
-        if self.terminated {
-            return Ok(Value::from_u32(0));
-        }
-
-        let merge_ty = clif_val_ty(result_ty);
-        let merge_block = self.builder.create_block();
-        self.builder.append_block_param(merge_block, merge_ty);
-
-        let mut any_fell_through = false;
-
-        for arm in arms {
-            let body_block = self.builder.create_block();
-            let next_block = self.builder.create_block();
-
-            let matched = self.emit_pattern_match(&arm.pattern, scr_val, &scrutinee.ty)?;
-            if let Some(guard) = &arm.guard {
-                let guard_block = self.builder.create_block();
-                self.builder
-                    .ins()
-                    .brif(matched, guard_block, &[], next_block, &[]);
-                self.builder.switch_to_block(guard_block);
-                self.terminated = false;
-                let gv = self.translate_expr(guard)?;
-                if !self.terminated {
-                    self.builder
-                        .ins()
-                        .brif(gv, body_block, &[], next_block, &[]);
-                }
-            } else {
-                self.builder
-                    .ins()
-                    .brif(matched, body_block, &[], next_block, &[]);
-            }
-
-            self.builder.switch_to_block(body_block);
-            self.terminated = false;
-            let body_val = self.translate_expr(&arm.body)?;
-            if !self.terminated {
-                any_fell_through = true;
-                self.builder.ins().jump(merge_block, &[body_val]);
-            }
-
-            self.builder.switch_to_block(next_block);
-            self.terminated = false;
-        }
-
-        // Fallthrough if no arm matched (unreachable in exhaustive matches)
-        let default_v = self.zero_val(merge_ty);
-        self.builder.ins().jump(merge_block, &[default_v]);
-
-        self.builder.switch_to_block(merge_block);
-        self.terminated = false;
-        if !any_fell_through && arms.is_empty() {
-            return Ok(self.zero_val(merge_ty));
-        }
-        Ok(self.builder.block_params(merge_block)[0])
-    }
-
-    /// Emits pattern matching + variable bindings for `pat` against `(val, ty)`, returning
-    /// an `I64` boolean (`1` = matched, `0` = did not match).
-    fn emit_pattern_match(
-        &mut self,
-        pat: &HirPattern,
-        val: Value,
-        ty: &Ty,
-    ) -> Result<Value, String> {
-        let one = self.builder.ins().iconst(types::I64, 1);
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        match &pat.kind {
-            HirPatternKind::Wildcard | HirPatternKind::Error => Ok(one),
-            HirPatternKind::Binding(local_id) => {
-                self.store_local(*local_id, val);
-                Ok(one)
-            }
-            HirPatternKind::IntLit(raw) => {
-                let n = parse_int_literal(raw)?;
-                let c = self.builder.ins().iconst(types::I64, n);
-                let eq = self.builder.ins().icmp(IntCC::Equal, val, c);
-                Ok(self.builder.ins().uextend(types::I64, eq))
-            }
-            HirPatternKind::BoolLit(b) => {
-                let c = self.builder.ins().iconst(types::I64, i64::from(*b));
-                let eq = self.builder.ins().icmp(IntCC::Equal, val, c);
-                Ok(self.builder.ins().uextend(types::I64, eq))
-            }
-            HirPatternKind::StringLit(s) => {
-                let lit = self.emit_string_literal(s)?;
-                let call = self.builder.ins().call(self.rt.str_eq, &[val, lit]);
-                Ok(self.builder.inst_results(call)[0])
-            }
-            HirPatternKind::NoneLit => {
-                let zero_ty = self.builder.func.dfg.value_type(val);
-                let zero = self.builder.ins().iconst(zero_ty, 0);
-                let eq = self.builder.ins().icmp(IntCC::Equal, val, zero);
-                Ok(self.builder.ins().uextend(types::I64, eq))
-            }
-            HirPatternKind::Some(inner_pat) => {
-                let inner_ty = match ty {
-                    Ty::Optional(t) => t.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let zero_ty = self.builder.func.dfg.value_type(val);
-                let zero = self.builder.ins().iconst(zero_ty, 0);
-                let is_some = self.builder.ins().icmp(IntCC::NotEqual, val, zero);
-                if jit_ffi::is_niche_optional(ty) {
-                    return self.emit_niche_inner_match(is_some, val, inner_pat, &inner_ty);
-                }
-                self.emit_tagged_inner_match(is_some, val, 0, inner_pat, &inner_ty)
-            }
-            HirPatternKind::Ok(inner_pat) => {
-                let inner_ty = match ty {
-                    Ty::Result { ok, .. } => ok.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let tag_call = self.builder.ins().call(self.rt.tagged_tag, &[val]);
-                let tag = self.builder.inst_results(tag_call)[0];
-                let is_ok = self.builder.ins().icmp(IntCC::Equal, tag, zero);
-                self.emit_tagged_inner_match(is_ok, val, 0, inner_pat, &inner_ty)
-            }
-            HirPatternKind::Err(inner_pat) => {
-                let inner_ty = match ty {
-                    Ty::Result { err, .. } => err.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let tag_call = self.builder.ins().call(self.rt.tagged_tag, &[val]);
-                let tag = self.builder.inst_results(tag_call)[0];
-                let is_err = self.builder.ins().icmp(IntCC::Equal, tag, one);
-                self.emit_tagged_inner_match(is_err, val, 0, inner_pat, &inner_ty)
-            }
-            HirPatternKind::EnumVariant {
-                enum_id,
-                enum_name,
-                variant,
-                args,
-            } => {
-                let (expected_tag, _) = self
-                    .meta
-                    .enum_variant_tag(*enum_id, enum_name, variant)
-                    .ok_or_else(|| {
-                        format!("unknown enum variant '{enum_name}.{variant}' in match")
-                    })?;
-                let tag_call = self.builder.ins().call(self.rt.tagged_tag, &[val]);
-                let tag = self.builder.inst_results(tag_call)[0];
-                let exp_v = self.builder.ins().iconst(types::I64, expected_tag);
-                let tag_ok = self.builder.ins().icmp(IntCC::Equal, tag, exp_v);
-
-                if args.is_empty() {
-                    return Ok(self.builder.ins().uextend(types::I64, tag_ok));
-                }
-
-                let check_args_bb = self.builder.create_block();
-                let done_bb = self.builder.create_block();
-                self.builder.append_block_param(done_bb, types::I64);
-                self.builder
-                    .ins()
-                    .brif(tag_ok, check_args_bb, &[], done_bb, &[zero]);
-
-                self.builder.switch_to_block(check_args_bb);
-                let mut acc = one;
-                for (i, sub_pat) in args.iter().enumerate() {
-                    let fidx = self.builder.ins().iconst(types::I64, i as i64);
-                    let fcall = self.builder.ins().call(self.rt.tagged_field, &[val, fidx]);
-                    let raw = self.builder.inst_results(fcall)[0];
-                    let sub_val = self.unbox_from_i64(raw, &sub_pat.ty);
-                    let sub_ok = self.emit_pattern_match(sub_pat, sub_val, &sub_pat.ty)?;
-                    acc = self.builder.ins().band(acc, sub_ok);
-                }
-                self.builder.ins().jump(done_bb, &[acc]);
-                self.builder.switch_to_block(done_bb);
-                Ok(self.builder.block_params(done_bb)[0])
-            }
-            HirPatternKind::StructVariant {
-                enum_id,
-                enum_name,
-                variant,
-                fields,
-            } => {
-                let (expected_tag, _) = self
-                    .meta
-                    .enum_variant_tag(*enum_id, enum_name, variant)
-                    .ok_or_else(|| {
-                        format!("unknown struct variant '{enum_name}.{variant}' in match")
-                    })?;
-                let tag_call = self.builder.ins().call(self.rt.tagged_tag, &[val]);
-                let tag = self.builder.inst_results(tag_call)[0];
-                let exp_v = self.builder.ins().iconst(types::I64, expected_tag);
-                let tag_ok = self.builder.ins().icmp(IntCC::Equal, tag, exp_v);
-
-                let check_bb = self.builder.create_block();
-                let done_bb = self.builder.create_block();
-                self.builder.append_block_param(done_bb, types::I64);
-                self.builder
-                    .ins()
-                    .brif(tag_ok, check_bb, &[], done_bb, &[zero]);
-
-                self.builder.switch_to_block(check_bb);
-                let mut acc = one;
-                for (fname, sub_pat) in fields {
-                    let (fidx, fty) = self
-                        .meta
-                        .enum_struct_variant_field_index(*enum_id, enum_name, variant, fname)
-                        .ok_or_else(|| {
-                            format!("unknown field '{fname}' of variant '{enum_name}.{variant}'")
-                        })?;
-                    let idx_v = self.builder.ins().iconst(types::I64, fidx as i64);
-                    let fcall = self.builder.ins().call(self.rt.tagged_field, &[val, idx_v]);
-                    let raw = self.builder.inst_results(fcall)[0];
-                    let sub_val = self.unbox_from_i64(raw, fty);
-                    let sub_ok = self.emit_pattern_match(sub_pat, sub_val, fty)?;
-                    acc = self.builder.ins().band(acc, sub_ok);
-                }
-                self.builder.ins().jump(done_bb, &[acc]);
-                self.builder.switch_to_block(done_bb);
-                Ok(self.builder.block_params(done_bb)[0])
-            }
-            HirPatternKind::Tuple(elems) => {
-                let mut acc = one;
-                let elem_tys: Vec<Ty> = match ty {
-                    Ty::Tuple(ts) => ts.clone(),
-                    _ => elems.iter().map(|p| p.ty.clone()).collect(),
-                };
-                for (i, sub_pat) in elems.iter().enumerate() {
-                    let ety = elem_tys.get(i).unwrap_or(&sub_pat.ty);
-                    let tuple_ty = Ty::Tuple(elem_tys.clone());
-                    let offset = avocet_hir::ValueLayouts::new(self.meta.structs)
-                        .field_offset(&tuple_ty, i)
-                        .unwrap_or(i * 8) as i32;
-                    let sub_val = load_layout_value(&mut self.builder, val, offset, ety);
-                    let sub_ok = self.emit_pattern_match(sub_pat, sub_val, ety)?;
-                    acc = self.builder.ins().band(acc, sub_ok);
-                }
-                Ok(acc)
-            }
-            HirPatternKind::FloatLit(raw) => {
-                let f = parse_float_literal::<f64>(raw)?;
-                let c = self.builder.ins().f64const(f);
-                let eq = self.builder.ins().fcmp(FloatCC::Equal, val, c);
-                Ok(self.builder.ins().uextend(types::I64, eq))
-            }
-        }
-    }
-
-    fn emit_tagged_inner_match(
-        &mut self,
-        tag_cond: Value,
-        box_ptr: Value,
-        field_idx: i64,
-        inner_pat: &HirPattern,
-        inner_ty: &Ty,
-    ) -> Result<Value, String> {
-        let zero = self.builder.ins().iconst(types::I64, 0);
-        let check_bb = self.builder.create_block();
-        let done_bb = self.builder.create_block();
-        self.builder.append_block_param(done_bb, types::I64);
-        self.builder
-            .ins()
-            .brif(tag_cond, check_bb, &[], done_bb, &[zero]);
-
-        self.builder.switch_to_block(check_bb);
-        let idx_v = self.builder.ins().iconst(types::I64, field_idx);
-        let fcall = self
-            .builder
-            .ins()
-            .call(self.rt.tagged_field, &[box_ptr, idx_v]);
-        let raw = self.builder.inst_results(fcall)[0];
-        let inner_val = self.unbox_from_i64(raw, inner_ty);
-        let ok = self.emit_pattern_match(inner_pat, inner_val, inner_ty)?;
-        self.builder.ins().jump(done_bb, &[ok]);
-
-        self.builder.switch_to_block(done_bb);
-        Ok(self.builder.block_params(done_bb)[0])
-    }
-
-    fn translate_binary(
-        &mut self,
-        op: BinaryOp,
-        left: &MirExpr,
-        right: &MirExpr,
-        result_ty: &Ty,
-    ) -> Result<Value, String> {
-        // Short-circuit `??` coalescing on `Option<T>` / `Result<T, E>`
-        if op == BinaryOp::Coalesce {
-            let lhs = self.translate_expr(left)?;
-            if self.terminated {
-                return Ok(Value::from_u32(0));
-            }
-            let ok_bb = self.builder.create_block();
-            let fallback_bb = self.builder.create_block();
-            let merge_bb = self.builder.create_block();
-            let res_clif = clif_val_ty(result_ty);
-            self.builder.append_block_param(merge_bb, res_clif);
-
-            let zero_ty = self.builder.func.dfg.value_type(lhs);
-            let zero = zero_value(&mut self.builder, zero_ty);
-            let is_present = match &left.ty {
-                Ty::Optional(_) => self.builder.ins().icmp(IntCC::NotEqual, lhs, zero),
-                Ty::Result { .. } => {
-                    let tc = self.builder.ins().call(self.rt.tagged_tag, &[lhs]);
-                    let tag = self.builder.inst_results(tc)[0];
-                    self.builder.ins().icmp(IntCC::Equal, tag, zero)
-                }
-                _ => self.builder.ins().icmp(IntCC::NotEqual, lhs, zero),
-            };
-            self.builder
-                .ins()
-                .brif(is_present, ok_bb, &[], fallback_bb, &[]);
-
-            self.builder.switch_to_block(ok_bb);
-            self.terminated = false;
-            let unwrapped = if jit_ffi::is_niche_optional(&left.ty) {
-                lhs
-            } else {
-                let f0 = self.builder.ins().iconst(types::I64, 0);
-                let fc = self.builder.ins().call(self.rt.tagged_field, &[lhs, f0]);
-                self.unbox_from_i64(self.builder.inst_results(fc)[0], result_ty)
-            };
-            self.builder.ins().jump(merge_bb, &[unwrapped]);
-
-            self.builder.switch_to_block(fallback_bb);
-            self.terminated = false;
-            let rhs = self.translate_expr(right)?;
-            if !self.terminated {
-                self.builder.ins().jump(merge_bb, &[rhs]);
-            }
-
-            self.builder.switch_to_block(merge_bb);
-            self.terminated = false;
-            return Ok(self.builder.block_params(merge_bb)[0]);
-        }
-
-        // Short-circuit logical `and` / `or`
-        if matches!(op, BinaryOp::And | BinaryOp::Or) {
-            let lhs = self.translate_expr(left)?;
-            if self.terminated {
-                return Ok(Value::from_u32(0));
-            }
-            let rhs_block = self.builder.create_block();
-            let merge_block = self.builder.create_block();
-            self.builder.append_block_param(merge_block, types::I64);
-
-            match op {
-                BinaryOp::And => {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    self.builder
-                        .ins()
-                        .brif(lhs, rhs_block, &[], merge_block, &[zero]);
-                }
-                BinaryOp::Or => {
-                    let one = self.builder.ins().iconst(types::I64, 1);
-                    self.builder
-                        .ins()
-                        .brif(lhs, merge_block, &[one], rhs_block, &[]);
-                }
-                _ => unreachable!(),
-            }
-
-            self.builder.switch_to_block(rhs_block);
-            self.terminated = false;
-            let rhs = self.translate_expr(right)?;
-            if !self.terminated {
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                let rhs_b = self.builder.ins().icmp(IntCC::NotEqual, rhs, zero);
-                let rhs_i64 = self.builder.ins().uextend(types::I64, rhs_b);
-                self.builder.ins().jump(merge_block, &[rhs_i64]);
-            }
-
-            self.builder.switch_to_block(merge_block);
-            self.terminated = false;
-            return Ok(self.builder.block_params(merge_block)[0]);
-        }
-
-        // Week 31: Strength-reduce signed integer `/` and `%` by positive constant divisors
-        // using Granlund-Montgomery magic multiplication (replaces 35-cycle `idiv` with ~5 cycles).
-        if !left.ty.is_float()
-            && matches!(op, BinaryOp::Div | BinaryOp::Mod)
-            && let MirExprKind::IntLit(raw) = &right.kind
-            && let Ok(d) = raw.replace('_', "").parse::<i64>()
-            && d >= 2
-        {
-            let lhs = self.translate_expr(left)?;
-            if self.terminated {
-                return Ok(Value::from_u32(0));
-            }
-            return Ok(self.emit_sdiv_srem_by_const(lhs, d, op == BinaryOp::Mod));
-        }
-
-        let lhs = self.translate_expr(left)?;
-        if self.terminated {
-            return Ok(Value::from_u32(0));
-        }
-        let rhs = self.translate_expr(right)?;
-        if self.terminated {
-            return Ok(Value::from_u32(0));
-        }
-
-        let op_span = left.span.merge(right.span);
-        self.emit_binary_values(op, lhs, rhs, &left.ty, right.span, op_span)
-    }
-
-    fn emit_binary_values(
-        &mut self,
-        op: BinaryOp,
-        lhs: Value,
-        rhs: Value,
-        left_ty: &Ty,
-        divisor_span: ByteSpan,
-        op_span: ByteSpan,
-    ) -> Result<Value, String> {
-        // String equality / inequality / concatenation
-        if *left_ty == Ty::Str {
-            return match op {
-                BinaryOp::Eq => {
-                    let c = self.builder.ins().call(self.rt.str_eq, &[lhs, rhs]);
-                    Ok(self.builder.inst_results(c)[0])
-                }
-                BinaryOp::Ne => {
-                    let c = self.builder.ins().call(self.rt.str_eq, &[lhs, rhs]);
-                    let eq = self.builder.inst_results(c)[0];
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    let ne = self.builder.ins().icmp(IntCC::Equal, eq, zero);
-                    Ok(self.builder.ins().uextend(types::I64, ne))
-                }
-                BinaryOp::Add => {
-                    let c = self.builder.ins().call(self.rt.str_concat, &[lhs, rhs]);
-                    Ok(self.builder.inst_results(c)[0])
-                }
-                _ => Err(format!("unsupported string binary op {op:?}")),
-            };
-        }
-
-        // Structural `==` / `!=` on boxed optionals, results and lists
-        // (`s.find(x) == Some(7)`, `fs.write_text(p, t) == Ok(())`, `xs == [1, 2]`).
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && Self::needs_structural_eq(left_ty) {
-            let eq = self.emit_boxed_eq(lhs, rhs, left_ty);
-            if op == BinaryOp::Eq {
-                return Ok(eq);
-            }
-            let ne = self.builder.ins().icmp_imm(IntCC::Equal, eq, 0);
-            return Ok(self.builder.ins().uextend(types::I64, ne));
-        }
-
-        let val = self.emit_scalar_binary(op, lhs, rhs, left_ty.is_float(), divisor_span)?;
-        if matches!(
-            op,
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div
-        ) {
-            self.emit_narrow_int_check(val, left_ty, op_span);
-        }
-        Ok(val)
-    }
-
-    /// Does `==` on `ty` need a structural comparison rather than comparing the 8-byte value?
-    fn needs_structural_eq(ty: &Ty) -> bool {
-        needs_structural_eq(ty)
-    }
-
-    /// See [`emit_boxed_eq`].
-    fn emit_boxed_eq(&mut self, lhs: Value, rhs: Value, ty: &Ty) -> Value {
-        let idx =
-            avocet_rt::core_fn_index("avocet_list_eq").expect("avocet_list_eq is in CORE_FNS");
-        let list_eq = self.core_rt[idx];
-        emit_boxed_eq(&mut self.builder, self.rt.str_eq, list_eq, lhs, rhs, ty)
-    }
-
-    fn emit_scalar_binary(
-        &mut self,
-        op: BinaryOp,
-        lhs: Value,
-        rhs: Value,
-        is_float: bool,
-        divisor_span: ByteSpan,
-    ) -> Result<Value, String> {
-        let val = if is_float {
-            match op {
-                BinaryOp::Add => self.builder.ins().fadd(lhs, rhs),
-                BinaryOp::Sub => self.builder.ins().fsub(lhs, rhs),
-                BinaryOp::Mul => self.builder.ins().fmul(lhs, rhs),
-                BinaryOp::Div => self.builder.ins().fdiv(lhs, rhs),
-                BinaryOp::Eq => {
-                    let c = self.builder.ins().fcmp(FloatCC::Equal, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Ne => {
-                    let c = self.builder.ins().fcmp(FloatCC::NotEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Lt => {
-                    let c = self.builder.ins().fcmp(FloatCC::LessThan, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Le => {
-                    let c = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Gt => {
-                    let c = self.builder.ins().fcmp(FloatCC::GreaterThan, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Ge => {
-                    let c = self
-                        .builder
-                        .ins()
-                        .fcmp(FloatCC::GreaterThanOrEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Mod => return Err("modulo '%' is not supported on floats".to_string()),
-                BinaryOp::Coalesce | BinaryOp::And | BinaryOp::Or => {
-                    return Err("invalid binary op on floats".to_string());
-                }
-            }
-        } else {
-            match op {
-                BinaryOp::Add => self.builder.ins().iadd(lhs, rhs),
-                BinaryOp::Sub => self.builder.ins().isub(lhs, rhs),
-                BinaryOp::Mul => self.builder.ins().imul(lhs, rhs),
-                BinaryOp::Div => self.emit_checked_idiv(lhs, rhs, false, divisor_span),
-                BinaryOp::Mod => self.emit_checked_idiv(lhs, rhs, true, divisor_span),
-                BinaryOp::Eq => {
-                    let c = self.builder.ins().icmp(IntCC::Equal, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Ne => {
-                    let c = self.builder.ins().icmp(IntCC::NotEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Lt => {
-                    let c = self.builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Le => {
-                    let c = self
-                        .builder
-                        .ins()
-                        .icmp(IntCC::SignedLessThanOrEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Gt => {
-                    let c = self.builder.ins().icmp(IntCC::SignedGreaterThan, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Ge => {
-                    let c = self
-                        .builder
-                        .ins()
-                        .icmp(IntCC::SignedGreaterThanOrEqual, lhs, rhs);
-                    self.builder.ins().uextend(types::I64, c)
-                }
-                BinaryOp::Coalesce | BinaryOp::And | BinaryOp::Or => unreachable!(),
-            }
-        };
-        Ok(val)
-    }
-
-    /// Emits exact signed division or remainder by positive constant `d >= 2` using
-    /// Granlund–Montgomery magic multiplication (Hacker's Delight §10-3), avoiding x86 `idiv`.
-    fn emit_sdiv_srem_by_const(&mut self, lhs: Value, d: i64, is_rem: bool) -> Value {
-        let q = if d > 0 && (d & (d - 1)) == 0 {
-            let k = d.trailing_zeros() as i64;
-            let sign = self.builder.ins().sshr_imm(lhs, 63);
-            let bias = self.builder.ins().ushr_imm(sign, 64 - k);
-            let adj = self.builder.ins().iadd(lhs, bias);
-            self.builder.ins().sshr_imm(adj, k)
-        } else {
-            let (magic, shift, add_lhs) = signed_magic_i64(d);
-            let mval = self.builder.ins().iconst(types::I64, magic);
-            let mut q = self.builder.ins().smulhi(lhs, mval);
-            if add_lhs {
-                q = self.builder.ins().iadd(q, lhs);
-            }
-            if shift > 0 {
-                q = self.builder.ins().sshr_imm(q, i64::from(shift));
-            }
-            let sign = self.builder.ins().ushr_imm(q, 63);
-            self.builder.ins().iadd(q, sign)
-        };
-        if is_rem {
-            let prod = self.builder.ins().imul_imm(q, d);
-            self.builder.ins().isub(lhs, prod)
-        } else {
-            q
-        }
-    }
-
-    /// `u8(n)`, `f64(n)`, …: integers convert to floats exactly and floats to integers with
-    /// saturation. A value that does not fit a sized integer target narrower than 64 bits
-    /// raises `E3021`, so such values always lie in their type's range.
-    fn emit_numeric_cast(&mut self, val: Value, from_ty: &Ty, to_ty: &Ty, span: ByteSpan) -> Value {
-        let converted = self.emit_numeric_conversion(val, from_ty, to_ty);
-        if from_ty != to_ty {
-            self.emit_narrow_int_check(converted, to_ty, span);
-        }
-        converted
-    }
-
-    fn emit_numeric_conversion(&mut self, val: Value, from_ty: &Ty, to_ty: &Ty) -> Value {
-        let from_clif = clif_val_ty(from_ty);
-        let to_clif = clif_val_ty(to_ty);
-        match (from_clif, to_clif) {
-            (a, b) if a == b => val,
-            (types::I64, types::F64) => self.builder.ins().fcvt_from_sint(types::F64, val),
-            (types::I64, types::F32) => self.builder.ins().fcvt_from_sint(types::F32, val),
-            (types::F64, types::I64) | (types::F32, types::I64) => {
-                self.builder.ins().fcvt_to_sint_sat(types::I64, val)
-            }
-            (types::F32, types::F64) => self.builder.ins().fpromote(types::F64, val),
-            (types::F64, types::F32) => self.builder.ins().fdemote(types::F32, val),
-            _ => val,
-        }
-    }
-
-    fn translate_call(
-        &mut self,
-        callee: &MirCallee,
-        args: &[MirCallArg],
-        _ret_ty: &Ty,
-        call_span: avocet_diag::ByteSpan,
-    ) -> Result<Value, String> {
-        match callee {
-            MirCallee::Function(FnId(idx)) => {
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg in args {
-                    if arg.pass_by_mut {
-                        let MirExprKind::Local(local_id) = arg.expr.kind else {
-                            return Err("mut call argument must be a local variable".to_string());
-                        };
-                        arg_vals.push(self.addr_of_local(local_id));
-                    } else {
-                        let v = self.translate_expr(&arg.expr)?;
-                        if self.terminated {
-                            return Ok(Value::from_u32(0));
-                        }
-                        arg_vals.push(v);
-                    }
-                }
-
-                if !self.is_aot {
-                    let cs_id = self.traps.register_call_site(call_span);
-                    let cs_val = self.builder.ins().iconst(types::I64, i64::from(cs_id));
-                    self.builder.ins().call(self.rt.set_cs, &[cs_val]);
-                }
-
-                let use_unique_leaf = self.is_aot
-                    && args
-                        .first()
-                        .is_some_and(|a| !a.pass_by_mut && matches!(a.expr.kind, MirExprKind::Local(id) if self.unique_owned_locals.contains(&id.0)));
-                let func_ref = if use_unique_leaf
-                    && let Some(&uniq_ref) = self.unique_fbip_refs.get(idx)
-                {
-                    uniq_ref
-                } else {
-                    // An `owned` parameter consumes its argument; this caller counts no
-                    // references, so it hands the callee one of its own.
-                    if let Some(owned) = self.meta.owned_params.get(*idx) {
-                        for (value, _) in arg_vals.iter().zip(owned).filter(|(_, owned)| **owned) {
-                            self.builder.ins().call(self.rt.dup, &[*value]);
-                        }
-                    }
-                    self.fn_refs[*idx].ok_or_else(|| {
-                        format!("attempted to call unmonomorphized generic function #{idx}")
-                    })?
-                };
-                let call = self.builder.ins().call(func_ref, &arg_vals);
-                let result = self.builder.inst_results(call)[0];
-
-                if !self.is_aot {
-                    self.emit_trap_unwind_check();
-                }
-                Ok(result)
-            }
-            MirCallee::Method {
-                receiver,
-                method,
-                is_mut_self,
-            } => {
-                if let Some(v) = self.try_translate_py_method(receiver, method, args)? {
-                    return Ok(v);
-                }
-                // 0. RFC-0004 FFI methods (`as_c_str`, `View.to_owned`, `PinGuard.release`)
-                if let Some(v) = self.try_translate_ffi_method(receiver, method)? {
-                    return Ok(v);
-                }
-                // 0b. Week 49 `std.core` / `std.collections` runtime methods and `std.arena.Pool`
-                if let Some(v) = self.try_translate_core_method(receiver, method, args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.try_translate_time_method(receiver, method, args)? {
-                    return Ok(v);
-                }
-                // 1. Built-in string & list methods
-                if receiver.ty == Ty::Str {
-                    let recv_val = self.translate_expr(receiver)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    match method.as_str() {
-                        "len" => {
-                            let c = self.builder.ins().call(self.rt.str_len, &[recv_val]);
-                            return Ok(self.builder.inst_results(c)[0]);
-                        }
-                        "contains" => {
-                            let a0 = self.translate_expr(&args[0].expr)?;
-                            let c = self
-                                .builder
-                                .ins()
-                                .call(self.rt.str_contains, &[recv_val, a0]);
-                            return Ok(self.builder.inst_results(c)[0]);
-                        }
-                        "starts_with" => {
-                            let a0 = self.translate_expr(&args[0].expr)?;
-                            let c = self
-                                .builder
-                                .ins()
-                                .call(self.rt.str_starts_with, &[recv_val, a0]);
-                            return Ok(self.builder.inst_results(c)[0]);
-                        }
-                        "clone" => {
-                            self.builder.ins().call(self.rt.dup, &[recv_val]);
-                            return Ok(recv_val);
-                        }
-                        _ => {}
-                    }
-                }
-                if let Ty::List(elem_ty) = &receiver.ty {
-                    // `push` updates the list in place: MVS copy-on-write first.
-                    let recv_val = if method == "push" {
-                        self.unique_path(receiver)?
-                    } else {
-                        self.translate_expr(receiver)?
-                    };
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    match method.as_str() {
-                        "len" => {
-                            return Ok(self.emit_list_len_inline(recv_val));
-                        }
-                        "push" => {
-                            let v = self.translate_stored(&args[0].expr)?;
-                            let stride = list_element_stride(elem_ty, self.meta.structs);
-                            if stride > 8 {
-                                let slot =
-                                    self.builder.create_sized_stack_slot(StackSlotData::new(
-                                        StackSlotKind::ExplicitSlot,
-                                        stride as u32,
-                                        3,
-                                    ));
-                                self.builder.ins().stack_store(v, slot, 0);
-                                let value_ptr = self.builder.ins().stack_addr(self.ptr_ty, slot, 0);
-                                let size = self.builder.ins().iconst(types::I64, stride as i64);
-                                self.builder
-                                    .ins()
-                                    .call(self.rt.list_push_bytes, &[recv_val, value_ptr, size]);
-                                return Ok(self.builder.ins().iconst(types::I64, 0));
-                            }
-                            let boxed = self.box_to_i64(v, elem_ty);
-                            self.emit_list_push_inline(recv_val, boxed, stride);
-                            return Ok(self.builder.ins().iconst(types::I64, 0));
-                        }
-                        _ => {}
-                    }
-                }
-                if method == "clone" {
-                    let recv_val = self.translate_expr(receiver)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    if avocet_mir::needs_rc(&receiver.ty) {
-                        self.builder.ins().call(self.rt.dup, &[recv_val]);
-                    }
-                    return Ok(recv_val);
-                }
-
-                // 2. Compiled `impl` / `trait` methods
-                let tname = target_type_name(&receiver.ty);
-                let (func_ref, _, method_is_mut_self) = self
-                    .method_refs
-                    .get(&(tname.clone(), method.clone()))
-                    .cloned()
-                    .ok_or_else(|| format!("unresolved method '{tname}.{method}' in JIT"))?;
-
-                let mut arg_vals = Vec::with_capacity(args.len() + 1);
-                if *is_mut_self || method_is_mut_self {
-                    let MirExprKind::Local(local_id) = receiver.kind else {
-                        return Err(format!(
-                            "'mut self' method '{tname}.{method}' requires a local variable receiver"
-                        ));
-                    };
-                    arg_vals.push(self.addr_of_local(local_id));
-                } else {
-                    let rv = self.translate_expr(receiver)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    arg_vals.push(rv);
-                }
-
-                for arg in args {
-                    if arg.pass_by_mut {
-                        let MirExprKind::Local(local_id) = arg.expr.kind else {
-                            return Err("mut method argument must be a local variable".to_string());
-                        };
-                        arg_vals.push(self.addr_of_local(local_id));
-                    } else {
-                        let v = self.translate_expr(&arg.expr)?;
-                        if self.terminated {
-                            return Ok(Value::from_u32(0));
-                        }
-                        arg_vals.push(v);
-                    }
-                }
-
-                // An `owned` parameter consumes its argument; hand it a reference of its own.
-                if let Some(owned) = self.meta.owned_method_params.get(&(tname, method.clone())) {
-                    for (value, _) in arg_vals.iter().zip(owned).filter(|(_, owned)| **owned) {
-                        self.builder.ins().call(self.rt.dup, &[*value]);
-                    }
-                }
-
-                if !self.is_aot {
-                    let cs_id = self.traps.register_call_site(call_span);
-                    let cs_val = self.builder.ins().iconst(types::I64, i64::from(cs_id));
-                    self.builder.ins().call(self.rt.set_cs, &[cs_val]);
-                }
-
-                let call = self.builder.ins().call(func_ref, &arg_vals);
-                let result = self.builder.inst_results(call)[0];
-                if !self.is_aot {
-                    self.emit_trap_unwind_check();
-                }
-                Ok(result)
-            }
-            MirCallee::BuiltinCast(target_ty) => {
-                if let Some(arg) = args.first() {
-                    let val = self.translate_expr(&arg.expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    Ok(self.emit_numeric_cast(val, &arg.expr.ty, target_ty, call_span))
-                } else {
-                    Ok(self.zero_val(clif_val_ty(target_ty)))
-                }
-            }
-            MirCallee::BuiltinPrint { newline } => {
-                let arg = args.first().ok_or("print expects one argument")?;
-                let mut value = self.translate_expr(&arg.expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let print = match arg.expr.ty {
-                    Ty::Str => self.rt.print_str,
-                    Ty::F32 => {
-                        value = self.builder.ins().fpromote(types::F64, value);
-                        self.rt.print_f64
-                    }
-                    Ty::F64 => self.rt.print_f64,
-                    Ty::Bool => self.rt.print_bool,
-                    _ => self.rt.print_i64,
-                };
-                let newline = self.builder.ins().iconst(types::I64, i64::from(*newline));
-                if let Some(print) = print {
-                    self.builder.ins().call(print, &[value, newline]);
-                }
-                Ok(self.builder.ins().iconst(types::I64, 0))
-            }
-            MirCallee::BuiltinOk => {
-                let v = self.translate_stored(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let boxed = self.box_to_i64(v, &args[0].expr.ty);
-                let tag = self.builder.ins().iconst(types::I64, 0);
-                let c = self.builder.ins().call(self.rt.tagged_new1, &[tag, boxed]);
-                Ok(self.builder.inst_results(c)[0])
-            }
-            MirCallee::BuiltinErr => {
-                let v = self.translate_stored(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let boxed = self.box_to_i64(v, &args[0].expr.ty);
-                let tag = self.builder.ins().iconst(types::I64, 1);
-                let c = self.builder.ins().call(self.rt.tagged_new1, &[tag, boxed]);
-                Ok(self.builder.inst_results(c)[0])
-            }
-            MirCallee::BuiltinSome => {
-                let v = self.translate_stored(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                if jit_ffi::is_niche_optional(_ret_ty) {
-                    return Ok(v);
-                }
-                let boxed = self.box_to_i64(v, &args[0].expr.ty);
-                let tag = self.builder.ins().iconst(types::I64, 1);
-                let c = self.builder.ins().call(self.rt.tagged_new1, &[tag, boxed]);
-                Ok(self.builder.inst_results(c)[0])
-            }
-            MirCallee::Dynamic(callee_expr) => {
-                // Tuple enum variant constructor: `ConfigError.NotFound(msg)`
-                if let MirExprKind::EnumVariant { enum_id, variant } = &callee_expr.kind {
-                    let ename = self.meta.enum_name_of(*enum_id, &callee_expr.ty);
-                    let (tag, arity) = self
-                        .meta
-                        .enum_variant_tag(Some(*enum_id), ename, variant)
-                        .ok_or_else(|| {
-                        format!("unknown enum tuple variant '{ename}.{variant}'")
-                    })?;
-                    let tag_v = self.builder.ins().iconst(types::I64, tag);
-                    let ar_v = self.builder.ins().iconst(types::I64, arity as i64);
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.rt.tagged_alloc, &[tag_v, ar_v]);
-                    let ptr = self.builder.inst_results(call)[0];
-                    for (i, arg) in args.iter().enumerate() {
-                        let v = self.translate_stored(&arg.expr)?;
-                        if self.terminated {
-                            return Ok(Value::from_u32(0));
-                        }
-                        let boxed = self.box_to_i64(v, &arg.expr.ty);
-                        self.builder
-                            .ins()
-                            .store(MemFlags::new(), boxed, ptr, ((1 + i) * 8) as i32);
-                    }
-                    return Ok(ptr);
-                }
-                // Built-in or dynamic method call lowered as `Dynamic(Field { base, field })`
-                // (e.g., `s.starts_with(...)`, `s.contains(...)`, `list.push(...)`).
-                if let MirExprKind::Field { base, field } = &callee_expr.kind {
-                    return self.translate_call(
-                        &MirCallee::Method {
-                            receiver: base.clone(),
-                            method: field.clone(),
-                            is_mut_self: false,
-                        },
-                        args,
-                        _ret_ty,
-                        call_span,
-                    );
-                }
-                Err("indirect closure calls are not yet supported in Cranelift JIT".to_string())
-            }
-            MirCallee::ImportedFunction { module, name } => {
-                if let Some(v) = self.try_translate_arena_call(module, name, args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.try_translate_std_sys_call(module, name, args)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.try_translate_ffi_call(module, name, args, _ret_ty)? {
-                    return Ok(v);
-                }
-                if let Some(v) = self.try_translate_py_call(module, name, args, _ret_ty)? {
-                    return Ok(v);
-                }
-                if avocet_mir::kernel_safety::kernel_arg_index(module, name).is_some() {
-                    return self.translate_std_par_call(name, args, _ret_ty, call_span);
-                }
-                let Some(&func_ref) = self.imported_fn_refs.get(&(module.clone(), name.clone()))
-                else {
-                    // Function values are only built and called on the native ownership path.
-                    if module == "value" {
-                        return Err(match jit_values::closure_target(&format!("{module}.{name}")) {
-                            Some(target) if target.starts_with('$') => {
-                                "a lambda value needs the native ownership path".to_string()
-                            }
-                            Some(target) => format!(
-                                "the function value '{target}' needs the native ownership path"
-                            ),
-                            None => "a call through a function value needs the native ownership path".to_string(),
-                        });
-                    }
-                    return Err(format!(
-                        "unresolved cross-module call '{module}.{name}' in Cranelift codegen"
-                    ));
-                };
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg in args {
-                    if arg.pass_by_mut {
-                        let MirExprKind::Local(local_id) = arg.expr.kind else {
-                            return Err("mut call argument must be a local variable".to_string());
-                        };
-                        arg_vals.push(self.addr_of_local(local_id));
-                    } else {
-                        let v = self.translate_expr(&arg.expr)?;
-                        if self.terminated {
-                            return Ok(Value::from_u32(0));
-                        }
-                        arg_vals.push(v);
-                    }
-                }
-                if let Some(export) = self.meta.imported_native.get(&format!("{module}.{name}")) {
-                    for (value, _) in arg_vals
-                        .iter()
-                        .zip(&export.owned_params)
-                        .filter(|(_, owned)| **owned)
-                    {
-                        self.builder.ins().call(self.rt.dup, &[*value]);
-                    }
-                }
-                if !self.is_aot {
-                    let cs_id = self.traps.register_call_site(call_span);
-                    let cs_val = self.builder.ins().iconst(types::I64, i64::from(cs_id));
-                    self.builder.ins().call(self.rt.set_cs, &[cs_val]);
-                }
-
-                let call = self.builder.ins().call(func_ref, &arg_vals);
-                let result = self.builder.inst_results(call)[0];
-                if !self.is_aot {
-                    self.emit_trap_unwind_check();
-                }
-                Ok(result)
-            }
-        }
-    }
-
-    /// Lowers `std.par.map`, `std.par.zip_map`, and `std.par.reduce` to hardware SIMD kernels
-    /// (`avocet-rt::simd` AVX2+FMA / NEON) for canonical numerical patterns, with a zero-growth
-    /// inline native loop fallback for arbitrary lambdas (Week 37).
-    fn begin_gpu_dispatch(&mut self, span: ByteSpan, a: Value, b: Option<Value>) -> Option<Block> {
-        let (id, captures) = *self.meta.gpu_sites.get(&span)?;
-        let dispatch = self.rt.gpu_dispatch?;
-        let null = self.builder.ins().iconst(self.ptr_ty, 0);
-        let ptr = if captures.is_empty() {
-            null
-        } else {
-            let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                (captures.len() * 8) as u32,
-                3,
-            ));
-            for (idx, &local) in captures.iter().enumerate() {
-                let value = self.load_local(LocalId(local));
-                let value = match self.builder.func.dfg.value_type(value) {
-                    types::F32 => {
-                        let bits = self
-                            .builder
-                            .ins()
-                            .bitcast(types::I32, MemFlags::new(), value);
-                        self.builder.ins().uextend(types::I64, bits)
-                    }
-                    types::F64 => self
-                        .builder
-                        .ins()
-                        .bitcast(types::I64, MemFlags::new(), value),
-                    _ => value,
-                };
-                self.builder
-                    .ins()
-                    .stack_store(value, slot, (idx * 8) as i32);
-            }
-            self.builder.ins().stack_addr(self.ptr_ty, slot, 0)
-        };
-        let id = self.builder.ins().iconst(types::I64, id as i64);
-        let call = self
-            .builder
-            .ins()
-            .call(dispatch, &[id, a, b.unwrap_or(null), ptr]);
-        let result = self.builder.inst_results(call)[0];
-        let gpu_succeeded = self.builder.ins().icmp_imm(IntCC::NotEqual, result, 0);
-        let cpu = self.builder.create_block();
-        let join = self.builder.create_block();
-        self.builder.append_block_param(join, self.ptr_ty);
-        self.builder
-            .ins()
-            .brif(gpu_succeeded, join, &[result], cpu, &[]);
-        self.builder.switch_to_block(cpu);
-        Some(join)
-    }
-
-    fn finish_gpu_dispatch(&mut self, join: Option<Block>, result: Value) -> Value {
-        if let Some(join) = join {
-            self.builder.ins().jump(join, &[result]);
-            self.builder.switch_to_block(join);
-            self.builder.block_params(join)[0]
-        } else {
-            result
-        }
-    }
-
-    fn translate_std_par_call(
-        &mut self,
-        name: &str,
-        args: &[MirCallArg],
-        ret_ty: &Ty,
-        span: ByteSpan,
-    ) -> Result<Value, String> {
-        match name {
-            "zip_map" => {
-                if args.len() != 3 {
-                    return Err(format!(
-                        "std.par.zip_map expects 3 arguments, got {}",
-                        args.len()
-                    ));
-                }
-                let a_ptr = self.translate_expr(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let b_ptr = self.translate_expr(&args[1].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let MirExprKind::Lambda { params, body } = &args[2].expr.kind else {
-                    return Err("std.par.zip_map requires an inline lambda kernel".to_string());
-                };
-                if params.len() != 2 {
-                    return Err("std.par.zip_map lambda must take 2 parameters".to_string());
-                }
-                let x_id = params[0].local_id;
-                let y_id = params[1].local_id;
-                let a_elem = match &args[0].expr.ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let b_elem = match &args[1].expr.ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let out_elem = match ret_ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => a_elem.clone(),
-                };
-                let gpu = self.begin_gpu_dispatch(span, a_ptr, Some(b_ptr));
-
-                // SIMD Fast-Path 1: `scale_add` (`alpha * x + y` on `[f64]` or `[f32]`)
-                if a_elem == b_elem
-                    && a_elem == out_elem
-                    && matches!(a_elem, Ty::F64 | Ty::F32)
-                    && let Some((alpha_expr, swapped)) = match_scale_add_expr(body, x_id, y_id)
-                {
-                    let alpha_val = self.translate_expr(alpha_expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let (first, second) = if swapped {
-                        (b_ptr, a_ptr)
-                    } else {
-                        (a_ptr, b_ptr)
-                    };
-                    let func = match (a_elem, gpu.is_some()) {
-                        (Ty::F64, true) => self.rt.gpu_scale_add_f64.expect("fat AOT"),
-                        (Ty::F64, false) => self.rt.par_scale_add_f64,
-                        (_, true) => self.rt.gpu_scale_add_f32.expect("fat AOT"),
-                        (_, false) => self.rt.par_scale_add_f32,
-                    };
-                    let call = self.builder.ins().call(func, &[first, second, alpha_val]);
-                    return Ok(self.finish_gpu_dispatch(gpu, self.builder.inst_results(call)[0]));
-                }
-
-                // SIMD Fast-Path 2: `zip_map(a, b, |x, y| x <op> y)` on `[f64]`
-                if a_elem == Ty::F64
-                    && b_elem == Ty::F64
-                    && out_elem == Ty::F64
-                    && let Some(op_code) = match_zip_binop_expr(body, x_id, y_id)
-                {
-                    let op_v = self.builder.ins().iconst(types::I64, op_code);
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.rt.par_zip_binop_f64, &[a_ptr, b_ptr, op_v]);
-                    return Ok(self.finish_gpu_dispatch(gpu, self.builder.inst_results(call)[0]));
-                }
-
-                // General zero-growth inline loop fallback for any lambda `|x, y| body`
-                self.ensure_lambda_local_storage(x_id, &a_elem);
-                self.ensure_lambda_local_storage(y_id, &b_elem);
-                let len_a = self.emit_list_len_inline(a_ptr);
-                let len_b = self.emit_list_len_inline(b_ptr);
-                let a_lt_b = self.builder.ins().icmp(IntCC::SignedLessThan, len_a, len_b);
-                let n = self.builder.ins().select(a_lt_b, len_a, len_b);
-                let out_stride = self.elem_stride(&out_elem);
-                let out_stride_v = self.builder.ins().iconst(types::I64, out_stride as i64);
-                let alloc_call = self
-                    .builder
-                    .ins()
-                    .call(self.rt.par_alloc_list_layout, &[n, out_stride_v]);
-                let out_ptr = self.builder.inst_results(alloc_call)[0];
-                let a_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), a_ptr, 16);
-                let b_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), b_ptr, 16);
-                let out_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), out_ptr, 16);
-
-                let hdr_bb = self.builder.create_block();
-                let body_bb = self.builder.create_block();
-                let exit_bb = self.builder.create_block();
-                self.builder.append_block_param(hdr_bb, types::I64);
-
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                self.builder.ins().jump(hdr_bb, &[zero]);
-
-                self.builder.switch_to_block(hdr_bb);
-                let idx = self.builder.block_params(hdr_bb)[0];
-                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, idx, n);
-                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
-
-                self.builder.switch_to_block(body_bb);
-                let (a_stride, b_stride) = (self.elem_stride(&a_elem), self.elem_stride(&b_elem));
-                let raw_x = self.emit_list_get_unchecked(a_data, idx, a_stride);
-                let raw_y = self.emit_list_get_unchecked(b_data, idx, b_stride);
-                let vx = self.unbox_from_i64(raw_x, &a_elem);
-                let vy = self.unbox_from_i64(raw_y, &b_elem);
-                self.store_local(x_id, vx);
-                self.store_local(y_id, vy);
-                let out_v = self.translate_expr(body)?;
-                if !self.terminated {
-                    let boxed = self.box_to_i64(out_v, &out_elem);
-                    self.emit_list_set_unchecked(out_data, idx, boxed, out_stride);
-                    let next = self.builder.ins().iadd_imm(idx, 1);
-                    self.builder.ins().jump(hdr_bb, &[next]);
-                }
-
-                self.builder.switch_to_block(exit_bb);
-                self.terminated = false;
-                Ok(self.finish_gpu_dispatch(gpu, out_ptr))
-            }
-            "map" => {
-                if args.len() != 2 {
-                    return Err(format!(
-                        "std.par.map expects 2 arguments, got {}",
-                        args.len()
-                    ));
-                }
-                let xs_ptr = self.translate_expr(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let MirExprKind::Lambda { params, body } = &args[1].expr.kind else {
-                    return Err("std.par.map requires an inline lambda kernel".to_string());
-                };
-                if params.len() != 1 {
-                    return Err("std.par.map lambda must take 1 parameter".to_string());
-                }
-                let x_id = params[0].local_id;
-                let in_elem = match &args[0].expr.ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => Ty::I64,
-                };
-                let owns_input = !avocet_mir::needs_rc(&in_elem)
-                    && matches!(&args[0].expr.kind, MirExprKind::Call {
-                        callee: MirCallee::ImportedFunction { module, name }, ..
-                    } if module == "std.par" && name == "map");
-                let out_elem = match ret_ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => in_elem.clone(),
-                };
-                let gpu = self.begin_gpu_dispatch(span, xs_ptr, None);
-
-                // SIMD Fast-Path: affine map `alpha * x + beta` on `[f64]`
-                if in_elem == Ty::F64
-                    && out_elem == Ty::F64
-                    && let Some((alpha_opt, beta_opt)) = match_map_affine_expr(body, x_id)
-                    && (gpu.is_none() || (alpha_opt.is_some() && beta_opt.is_some()))
-                {
-                    let alpha_v = match alpha_opt {
-                        Some(ae) => self.translate_expr(ae)?,
-                        None => self.builder.ins().f64const(1.0),
-                    };
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let beta_v = match beta_opt {
-                        Some(be) => self.translate_expr(be)?,
-                        None => self.builder.ins().f64const(0.0),
-                    };
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let func = if gpu.is_some() {
-                        self.rt.gpu_map_affine_f64.expect("fat AOT")
-                    } else {
-                        self.rt.par_map_affine_f64
-                    };
-                    let call = self.builder.ins().call(func, &[xs_ptr, alpha_v, beta_v]);
-                    let value = self.finish_gpu_dispatch(gpu, self.builder.inst_results(call)[0]);
-                    if owns_input {
-                        self.builder.ins().call(self.rt.list_drop, &[xs_ptr]);
-                    }
-                    return Ok(value);
-                }
-
-                // General zero-growth inline loop fallback for any lambda `|x| body`
-                self.ensure_lambda_local_storage(x_id, &in_elem);
-                let n = self.emit_list_len_inline(xs_ptr);
-                let out_stride = self.elem_stride(&out_elem);
-                let out_stride_v = self.builder.ins().iconst(types::I64, out_stride as i64);
-                let alloc_call = self
-                    .builder
-                    .ins()
-                    .call(self.rt.par_alloc_list_layout, &[n, out_stride_v]);
-                let out_ptr = self.builder.inst_results(alloc_call)[0];
-                let xs_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), xs_ptr, 16);
-                let out_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), out_ptr, 16);
-
-                let hdr_bb = self.builder.create_block();
-                let body_bb = self.builder.create_block();
-                let exit_bb = self.builder.create_block();
-                self.builder.append_block_param(hdr_bb, types::I64);
-
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                self.builder.ins().jump(hdr_bb, &[zero]);
-
-                self.builder.switch_to_block(hdr_bb);
-                let idx = self.builder.block_params(hdr_bb)[0];
-                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, idx, n);
-                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
-
-                self.builder.switch_to_block(body_bb);
-                let in_stride = self.elem_stride(&in_elem);
-                let raw_x = self.emit_list_get_unchecked(xs_data, idx, in_stride);
-                let vx = self.unbox_from_i64(raw_x, &in_elem);
-                self.store_local(x_id, vx);
-                let out_v = self.translate_expr(body)?;
-                if !self.terminated {
-                    let boxed = self.box_to_i64(out_v, &out_elem);
-                    self.emit_list_set_unchecked(out_data, idx, boxed, out_stride);
-                    let next = self.builder.ins().iadd_imm(idx, 1);
-                    self.builder.ins().jump(hdr_bb, &[next]);
-                }
-
-                self.builder.switch_to_block(exit_bb);
-                self.terminated = false;
-                let value = self.finish_gpu_dispatch(gpu, out_ptr);
-                if owns_input {
-                    self.builder.ins().call(self.rt.list_drop, &[xs_ptr]);
-                }
-                Ok(value)
-            }
-            "reduce" => {
-                if args.len() != 3 {
-                    return Err(format!(
-                        "std.par.reduce expects 3 arguments, got {}",
-                        args.len()
-                    ));
-                }
-                let MirExprKind::Lambda { params, body } = &args[2].expr.kind else {
-                    return Err("std.par.reduce requires an inline lambda kernel".to_string());
-                };
-                if params.len() != 2 {
-                    return Err("std.par.reduce lambda must take 2 parameters".to_string());
-                }
-                let acc_id = params[0].local_id;
-                let x_id = params[1].local_id;
-                let elem_ty = match &args[0].expr.ty {
-                    Ty::List(e) => e.as_ref().clone(),
-                    _ => ret_ty.clone(),
-                };
-                let is_add = match_reduce_add_expr(body, acc_id, x_id);
-
-                // SIMD Fast-Path 1: Fused dot product `reduce(zip_map(a, b, |x, y| x * y), init, |acc, v| acc + v)`
-                if is_add
-                    && *ret_ty == Ty::F64
-                    && let MirExprKind::Call {
-                        callee: MirCallee::ImportedFunction { module, name },
-                        args: zargs,
-                    } = &args[0].expr.kind
-                    && module == "std.par"
-                    && name == "zip_map"
-                    && zargs.len() == 3
-                    && let MirExprKind::Lambda {
-                        params: zp,
-                        body: zb,
-                    } = &zargs[2].expr.kind
-                    && zp.len() == 2
-                    && match_zip_binop_expr(zb, zp[0].local_id, zp[1].local_id) == Some(2)
-                {
-                    let a_ptr = self.translate_expr(&zargs[0].expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let b_ptr = self.translate_expr(&zargs[1].expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let init_v = self.translate_expr(&args[1].expr)?;
-                    if self.terminated {
-                        return Ok(Value::from_u32(0));
-                    }
-                    let call = self
-                        .builder
-                        .ins()
-                        .call(self.rt.par_dot_f64, &[a_ptr, b_ptr, init_v]);
-                    return Ok(self.builder.inst_results(call)[0]);
-                }
-
-                let xs_ptr = self.translate_expr(&args[0].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-                let init_v = self.translate_expr(&args[1].expr)?;
-                if self.terminated {
-                    return Ok(Value::from_u32(0));
-                }
-
-                // SIMD Fast-Path 2: Sum reduction `|acc, x| acc + x` on `[f64]` / `[f32]` / `[i64]`
-                if is_add && elem_ty == *ret_ty {
-                    let rt_fn = match ret_ty {
-                        Ty::F64 => Some(self.rt.par_reduce_sum_f64),
-                        Ty::F32 => Some(self.rt.par_reduce_sum_f32),
-                        Ty::I64 => Some(self.rt.par_reduce_sum_i64),
-                        _ => None,
-                    };
-                    if let Some(func) = rt_fn {
-                        let call = self.builder.ins().call(func, &[xs_ptr, init_v]);
-                        return Ok(self.builder.inst_results(call)[0]);
-                    }
-                }
-
-                // General inline reduction loop fallback
-                self.ensure_lambda_local_storage(acc_id, ret_ty);
-                self.ensure_lambda_local_storage(x_id, &elem_ty);
-                let n = self.emit_list_len_inline(xs_ptr);
-                let xs_data = self
-                    .builder
-                    .ins()
-                    .load(self.ptr_ty, MemFlags::new(), xs_ptr, 16);
-                let acc_clif_ty = clif_val_ty(ret_ty);
-
-                let hdr_bb = self.builder.create_block();
-                let body_bb = self.builder.create_block();
-                let exit_bb = self.builder.create_block();
-                self.builder.append_block_param(hdr_bb, types::I64);
-                self.builder.append_block_param(hdr_bb, acc_clif_ty);
-
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                self.builder.ins().jump(hdr_bb, &[zero, init_v]);
-
-                self.builder.switch_to_block(hdr_bb);
-                let idx = self.builder.block_params(hdr_bb)[0];
-                let cur_acc = self.builder.block_params(hdr_bb)[1];
-                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, idx, n);
-                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
-
-                self.builder.switch_to_block(body_bb);
-                let x_stride = self.elem_stride(&elem_ty);
-                let raw_x = self.emit_list_get_unchecked(xs_data, idx, x_stride);
-                let vx = self.unbox_from_i64(raw_x, &elem_ty);
-                self.store_local(acc_id, cur_acc);
-                self.store_local(x_id, vx);
-                let next_acc = self.translate_expr(body)?;
-                if !self.terminated {
-                    let next_idx = self.builder.ins().iadd_imm(idx, 1);
-                    self.builder.ins().jump(hdr_bb, &[next_idx, next_acc]);
-                }
-
-                self.builder.switch_to_block(exit_bb);
-                self.terminated = false;
-                Ok(cur_acc)
-            }
-            other => Err(format!("unknown std.par function '{other}'")),
-        }
-    }
-
-    fn ensure_lambda_local_storage(&mut self, id: LocalId, ty: &Ty) {
-        let cty = clif_val_ty(ty);
-        while self.storage.len() <= id.0 {
-            let var = Variable::from_u32((self.storage.len() + self.old_vars.len() + 1024) as u32);
-            self.builder.declare_var(var, cty);
-            self.storage.push(LocalStorage::Reg(var, cty));
-        }
-    }
-
-    /// Directly lowers a boolean condition expression into control flow (`brif` / `jump`)
-    /// without materializing `i64` booleans via `uextend` or short-circuit block parameters.
-    ///
-    /// Includes the unsigned range-check peephole:
-    /// `x >= a and x <= b` (or `x >= a and x < b`) → `(x - a) <=u (b - a)` (single compare!).
-    fn translate_cond(
-        &mut self,
-        expr: &MirExpr,
-        true_bb: Block,
-        false_bb: Block,
-    ) -> Result<(), String> {
-        match &expr.kind {
-            MirExprKind::BoolLit(true) => {
-                self.builder.ins().jump(true_bb, &[]);
-                return Ok(());
-            }
-            MirExprKind::BoolLit(false) => {
-                self.builder.ins().jump(false_bb, &[]);
-                return Ok(());
-            }
-            MirExprKind::Unary {
-                op: UnaryOp::Not,
-                operand,
-            } => {
-                return self.translate_cond(operand, false_bb, true_bb);
-            }
-            MirExprKind::Block(block) if block.tail_expr.is_some() => {
-                self.defer_scopes.push(Vec::new());
-                for (idx, stmt) in block.stmts.iter().enumerate() {
-                    if self.terminated {
-                        break;
-                    }
-                    let rest = &block.stmts[idx + 1..];
-                    self.translate_stmt_with_rest(stmt, rest, block.tail_expr.as_deref())?;
-                }
-                let scope_defers = self.defer_scopes.pop().unwrap_or_default();
-                if self.terminated {
-                    return Ok(());
-                }
-                if scope_defers.is_empty()
-                    && let Some(tail) = &block.tail_expr
-                {
-                    return self.translate_cond(tail, true_bb, false_bb);
-                }
-                let val = if let Some(tail) = &block.tail_expr {
-                    self.translate_expr(tail)?
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                if !self.terminated {
-                    self.emit_scope_defers_lifo(scope_defers)?;
-                }
-                if !self.terminated {
-                    self.builder.ins().brif(val, true_bb, &[], false_bb, &[]);
-                }
-                return Ok(());
-            }
-            MirExprKind::Binary {
-                op: BinaryOp::And,
-                left,
-                right,
-            } => {
-                // Range-check peephole: `x >= lo and x <= hi` → `(x - lo) <=u (hi - lo)`.
-                if let Some((local_id, lo, span_u)) = match_int_range_and(left, right) {
-                    let v = self.load_local(local_id);
-                    let shifted = if lo == 0 {
-                        v
-                    } else {
-                        let lo_v = self.builder.ins().iconst(types::I64, lo);
-                        self.builder.ins().isub(v, lo_v)
-                    };
-                    let limit = self.builder.ins().iconst(types::I64, span_u as i64);
-                    let cmp =
-                        self.builder
-                            .ins()
-                            .icmp(IntCC::UnsignedLessThanOrEqual, shifted, limit);
-                    self.builder.ins().brif(cmp, true_bb, &[], false_bb, &[]);
-                    return Ok(());
-                }
-                let rhs_bb = self.builder.create_block();
-                let pre_bounds = self.proven_in_bounds.clone();
-                self.translate_cond(left, rhs_bb, false_bb)?;
-                self.builder.switch_to_block(rhs_bb);
-                self.terminated = false;
-                self.apply_cond_true_bounds(left);
-                let res = self.translate_cond(right, true_bb, false_bb);
-                self.proven_in_bounds = pre_bounds;
-                return res;
-            }
-            MirExprKind::Binary {
-                op: BinaryOp::Or,
-                left,
-                right,
-            } => {
-                let rhs_bb = self.builder.create_block();
-                self.translate_cond(left, true_bb, rhs_bb)?;
-                self.builder.switch_to_block(rhs_bb);
-                self.terminated = false;
-                return self.translate_cond(right, true_bb, false_bb);
-            }
-            _ => {}
-        }
-
-        if let Some(cmp_i1) = self.try_translate_cond_i1(expr)? {
-            if !self.terminated {
-                self.builder.ins().brif(cmp_i1, true_bb, &[], false_bb, &[]);
-            }
-            return Ok(());
-        }
-
-        let cond = self.translate_expr(expr)?;
-        if !self.terminated {
-            self.builder.ins().brif(cond, true_bb, &[], false_bb, &[]);
-        }
-        Ok(())
-    }
-
-    /// Evaluates a scalar comparison (or range-check peephole) directly into a Cranelift `i8`
-    /// (`b1` predicate) suitable for `brif` or `select` (`cmov`) without `uextend`.
-    fn try_translate_cond_i1(&mut self, expr: &MirExpr) -> Result<Option<Value>, String> {
-        if let MirExprKind::Binary { op, left, right } = &expr.kind {
-            if *op == BinaryOp::And
-                && let Some((local_id, lo, span_u)) = match_int_range_and(left, right)
-            {
-                let v = self.load_local(local_id);
-                let shifted = if lo == 0 {
-                    v
-                } else {
-                    let lo_v = self.builder.ins().iconst(types::I64, lo);
-                    self.builder.ins().isub(v, lo_v)
-                };
-                let limit = self.builder.ins().iconst(types::I64, span_u as i64);
-                let cmp = self
-                    .builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThanOrEqual, shifted, limit);
-                return Ok(Some(cmp));
-            }
-            // Strings, optionals, results and lists compare structurally (`emit_binary_values`).
-            if left.ty != Ty::Str
-                && !Self::needs_structural_eq(&left.ty)
-                && matches!(
-                    op,
-                    BinaryOp::Eq
-                        | BinaryOp::Ne
-                        | BinaryOp::Lt
-                        | BinaryOp::Le
-                        | BinaryOp::Gt
-                        | BinaryOp::Ge
-                )
-            {
-                let lhs = self.translate_expr(left)?;
-                if self.terminated {
-                    return Ok(Some(Value::from_u32(0)));
-                }
-                let rhs = self.translate_expr(right)?;
-                if self.terminated {
-                    return Ok(Some(Value::from_u32(0)));
-                }
-                let (lhs, rhs) = if !left.ty.is_float() {
-                    let lhs_ty = self.builder.func.dfg.value_type(lhs);
-                    let rhs_ty = self.builder.func.dfg.value_type(rhs);
-                    let target = if lhs_ty.bits() >= rhs_ty.bits() {
-                        lhs_ty
-                    } else {
-                        rhs_ty
-                    };
-                    let fit = |builder: &mut FunctionBuilder<'_>, value, from: Type| {
-                        if from == target {
-                            value
-                        } else if from.bits() < target.bits() {
-                            builder.ins().sextend(target, value)
-                        } else {
-                            builder.ins().ireduce(target, value)
-                        }
-                    };
-                    (
-                        fit(&mut self.builder, lhs, lhs_ty),
-                        fit(&mut self.builder, rhs, rhs_ty),
-                    )
-                } else {
-                    (lhs, rhs)
-                };
-                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && self.builder.func.dfg.value_type(lhs) == types::I128
-                    && (jit_ownership::arena_id(&left.ty) || jit_ffi::is_niche_optional(&left.ty))
-                {
-                    let lhs_low = self.builder.ins().ireduce(types::I64, lhs);
-                    let lhs_high = self.builder.ins().ushr_imm(lhs, 64);
-                    let lhs_high = self.builder.ins().ireduce(types::I64, lhs_high);
-                    let rhs_low = self.builder.ins().ireduce(types::I64, rhs);
-                    let rhs_high = self.builder.ins().ushr_imm(rhs, 64);
-                    let rhs_high = self.builder.ins().ireduce(types::I64, rhs_high);
-                    let low_eq = self.builder.ins().icmp(IntCC::Equal, lhs_low, rhs_low);
-                    let high_eq = self.builder.ins().icmp(IntCC::Equal, lhs_high, rhs_high);
-                    let eq = self.builder.ins().band(low_eq, high_eq);
-                    let result = if *op == BinaryOp::Eq {
-                        eq
-                    } else {
-                        self.builder.ins().bnot(eq)
-                    };
-                    return Ok(Some(result));
-                }
-                let cmp = if left.ty.is_float() {
-                    let cc = match op {
-                        BinaryOp::Eq => FloatCC::Equal,
-                        BinaryOp::Ne => FloatCC::NotEqual,
-                        BinaryOp::Lt => FloatCC::LessThan,
-                        BinaryOp::Le => FloatCC::LessThanOrEqual,
-                        BinaryOp::Gt => FloatCC::GreaterThan,
-                        BinaryOp::Ge => FloatCC::GreaterThanOrEqual,
-                        _ => unreachable!(),
-                    };
-                    self.builder.ins().fcmp(cc, lhs, rhs)
-                } else {
-                    let cc = match op {
-                        BinaryOp::Eq => IntCC::Equal,
-                        BinaryOp::Ne => IntCC::NotEqual,
-                        BinaryOp::Lt => IntCC::SignedLessThan,
-                        BinaryOp::Le => IntCC::SignedLessThanOrEqual,
-                        BinaryOp::Gt => IntCC::SignedGreaterThan,
-                        BinaryOp::Ge => IntCC::SignedGreaterThanOrEqual,
-                        _ => unreachable!(),
-                    };
-                    self.builder.ins().icmp(cc, lhs, rhs)
-                };
-                return Ok(Some(cmp));
-            }
-        }
-        Ok(None)
-    }
-
-    /// If-conversion (`cmov` / `select`): lowers simple branchless scalar assignments
-    /// (`if cond { v = rhs }` or `if cond { v op1= rhs1 } else { v op2= rhs2 }`) into
-    /// a single Cranelift `select` instruction to avoid unpredictable branch mispredictions.
-    fn try_translate_if_as_select(
-        &mut self,
-        condition: &MirExpr,
-        then_branch: &MirBlock,
-        else_branch: Option<&MirExpr>,
-    ) -> Result<bool, String> {
-        let Some((dst_then, op_then, rhs_then)) = extract_simple_scalar_assign(then_branch) else {
-            return Ok(false);
-        };
-        if !matches!(self.storage[dst_then.0], LocalStorage::Reg(_, _))
-            || self.loop_exit_flags.contains_key(&dst_then.0)
-        {
-            return Ok(false);
-        }
-
-        match else_branch {
-            None => {
-                // `if cond { dst op= rhs }` -> `dst = select(cond, new_val, old_val)`
-                if !is_pure_cheap_scalar_expr(rhs_then) {
-                    return Ok(false);
-                }
-                let Some(cond_i1) = self.try_translate_cond_i1(condition)? else {
-                    return Ok(false);
-                };
-                if self.terminated {
-                    return Ok(true);
-                }
-                let old_val = self.load_local(dst_then);
-                let rhs_val = self.translate_expr(rhs_then)?;
-                if self.terminated {
-                    return Ok(true);
-                }
-                let ty = self.local_clif_ty(dst_then);
-                let is_float = ty == types::F32 || ty == types::F64;
-                let new_val = self.apply_assign_op(op_then, old_val, rhs_val, is_float);
-                let selected = self.builder.ins().select(cond_i1, new_val, old_val);
-                self.store_local(dst_then, selected);
-                self.known_true_flags.remove(&dst_then.0);
-                // Preserve `proven_in_bounds` for `dst` if the conditional update assigns
-                // another local that is ALSO proven in-bounds (e.g. `swap_idx = left`).
-                if op_then == AssignOp::Assign
-                    && let MirExprKind::Local(src_id) = rhs_then.kind
-                {
-                    let preserved: HashSet<(usize, usize)> = self
-                        .proven_in_bounds
-                        .iter()
-                        .copied()
-                        .filter(|&(lid, iid)| {
-                            iid != dst_then.0 || self.proven_in_bounds.contains(&(lid, src_id.0))
-                        })
-                        .collect();
-                    self.proven_in_bounds = preserved;
-                } else {
-                    self.proven_in_bounds.retain(|&(_, iid)| iid != dst_then.0);
-                }
-                Ok(true)
-            }
-            Some(else_expr) => {
-                let MirExprKind::Block(else_block) = &else_expr.kind else {
-                    return Ok(false);
-                };
-                let Some((dst_else, op_else, rhs_else)) = extract_simple_scalar_assign(else_block)
-                else {
-                    return Ok(false);
-                };
-                if dst_else != dst_then
-                    || !is_pure_cheap_scalar_expr(rhs_then)
-                    || !is_pure_cheap_scalar_expr(rhs_else)
-                {
-                    return Ok(false);
-                }
-                let Some(cond_i1) = self.try_translate_cond_i1(condition)? else {
-                    return Ok(false);
-                };
-                if self.terminated {
-                    return Ok(true);
-                }
-                let old_val = self.load_local(dst_then);
-                let r1 = self.translate_expr(rhs_then)?;
-                let r2 = self.translate_expr(rhs_else)?;
-                if self.terminated {
-                    return Ok(true);
-                }
-                let ty = self.local_clif_ty(dst_then);
-                let is_float = ty == types::F32 || ty == types::F64;
-                let v1 = self.apply_assign_op(op_then, old_val, r1, is_float);
-                let v2 = self.apply_assign_op(op_else, old_val, r2, is_float);
-                let selected = self.builder.ins().select(cond_i1, v1, v2);
-                self.store_local(dst_then, selected);
-                self.known_true_flags.remove(&dst_then.0);
-                self.proven_in_bounds.retain(|&(_, iid)| iid != dst_then.0);
-                Ok(true)
-            }
-        }
-    }
-
-    fn translate_if(
-        &mut self,
-        condition: &MirExpr,
-        then_branch: &MirBlock,
-        else_branch: Option<&MirExpr>,
-        result_ty: &Ty,
-    ) -> Result<Value, String> {
-        // Attempt branchless `select` (`cmov`) lowering for pure scalar assignments.
-        if *result_ty == Ty::Unit
-            && self.try_translate_if_as_select(condition, then_branch, else_branch)?
-        {
-            return Ok(self.zero_val(types::I64));
-        }
-
-        // Statement-style `if cond { ... }` with no `else`: branch directly to `merge_block`
-        // without creating an empty `else_block` or block parameter!
-        if *result_ty == Ty::Unit && else_branch.is_none() {
-            let then_block = self.builder.create_block();
-            let merge_block = self.builder.create_block();
-
-            let pre_bounds = self.proven_in_bounds.clone();
-            self.translate_cond(condition, then_block, merge_block)?;
-            self.known_true_flags.clear();
-
-            self.builder.switch_to_block(then_block);
-            self.terminated = false;
-            self.proven_in_bounds = pre_bounds.clone();
-            self.apply_cond_true_bounds(condition);
-            let _ = self.translate_block(then_branch)?;
-            let then_bounds = self.proven_in_bounds.clone();
-            let then_fell_through = !self.terminated;
-            if then_fell_through {
-                self.builder.ins().jump(merge_block, &[]);
-            }
-
-            self.builder.switch_to_block(merge_block);
-            self.terminated = false;
-            self.known_true_flags.clear();
-            // Intersect bounds across the taken and not-taken paths into merge_block!
-            let mut else_bounds = pre_bounds;
-            self.proven_in_bounds = else_bounds.clone();
-            self.apply_cond_false_bounds(condition);
-            else_bounds = self.proven_in_bounds.clone();
-            if then_fell_through {
-                self.proven_in_bounds = then_bounds.intersection(&else_bounds).copied().collect();
-            } else {
-                self.proven_in_bounds = else_bounds;
-            }
-            return Ok(self.zero_val(types::I64));
-        }
-
-        let merge_ty = clif_val_ty(result_ty);
-        let then_block = self.builder.create_block();
-        let else_block = self.builder.create_block();
-        let merge_block = self.builder.create_block();
-        self.builder.append_block_param(merge_block, merge_ty);
-
-        let pre_bounds = self.proven_in_bounds.clone();
-        self.translate_cond(condition, then_block, else_block)?;
-        self.known_true_flags.clear();
-
-        // Then branch
-        self.builder.switch_to_block(then_block);
-        self.terminated = false;
-        self.proven_in_bounds = pre_bounds.clone();
-        self.apply_cond_true_bounds(condition);
-        let then_val = self.translate_block(then_branch)?;
-        let then_bounds = self.proven_in_bounds.clone();
-        let then_fell_through = !self.terminated;
-        if then_fell_through {
-            let v = then_val.unwrap_or_else(|| self.zero_val(merge_ty));
-            self.builder.ins().jump(merge_block, &[v]);
-        }
-
-        // Else branch
-        self.builder.switch_to_block(else_block);
-        self.terminated = false;
-        self.proven_in_bounds = pre_bounds;
-        self.apply_cond_false_bounds(condition);
-        let else_val = match else_branch {
-            Some(expr) => Some(self.translate_expr(expr)?),
-            None => None,
-        };
-        let else_bounds = self.proven_in_bounds.clone();
-        let else_fell_through = !self.terminated;
-        if else_fell_through {
-            let v = else_val.unwrap_or_else(|| self.zero_val(merge_ty));
-            self.builder.ins().jump(merge_block, &[v]);
-        }
-
-        self.known_true_flags.clear();
-        self.proven_in_bounds = match (then_fell_through, else_fell_through) {
-            (true, true) => then_bounds.intersection(&else_bounds).copied().collect(),
-            (true, false) => then_bounds,
-            (false, true) => else_bounds,
-            (false, false) => HashSet::new(),
-        };
-        if then_fell_through || else_fell_through {
-            self.builder.switch_to_block(merge_block);
-            self.terminated = false;
-            Ok(self.builder.block_params(merge_block)[0])
-        } else {
-            self.builder.switch_to_block(merge_block);
-            let zero = self.zero_val(self.ret_clif_ty);
-            self.builder.ins().return_(&[zero]);
-            self.terminated = true;
-            Ok(Value::from_u32(0))
-        }
-    }
-
-    fn update_in_bounds_on_write(&mut self, dst: usize, op: AssignOp, value: &MirExpr) {
-        if op == AssignOp::Assign
-            && let MirExprKind::Local(src) = value.kind
-        {
-            let copied: Vec<(usize, usize)> = self
-                .proven_in_bounds
-                .iter()
-                .filter(|&&(_, iid)| iid == src.0)
-                .map(|&(lid, _)| (lid, dst))
-                .collect();
-            self.proven_in_bounds.retain(|&(_, iid)| iid != dst);
-            self.proven_in_bounds.extend(copied);
-        } else {
-            self.proven_in_bounds.retain(|&(_, iid)| iid != dst);
-        }
-    }
-
-    fn apply_cond_true_bounds(&mut self, cond: &MirExpr) {
-        match &cond.kind {
-            MirExprKind::Binary {
-                op: BinaryOp::And,
-                left,
-                right,
-            } => {
-                self.apply_cond_true_bounds(left);
-                self.apply_cond_true_bounds(right);
-            }
-            MirExprKind::Binary {
-                op: BinaryOp::Lt,
-                left,
-                right,
-            } => {
-                if let (MirExprKind::Local(idx), MirExprKind::Local(bound)) =
-                    (&left.kind, &right.kind)
-                    && self.non_neg_locals.contains(&idx.0)
-                {
-                    let lists: Vec<usize> = self
-                        .list_le_len
-                        .iter()
-                        .filter(|(_, bs)| bs.contains(&bound.0))
-                        .map(|(&lid, _)| lid)
-                        .chain(
-                            self.list_lt_len
-                                .iter()
-                                .filter(|(_, bs)| bs.contains(&bound.0))
-                                .map(|(&lid, _)| lid),
-                        )
-                        .collect();
-                    for lid in lists {
-                        self.proven_in_bounds.insert((lid, idx.0));
-                    }
-                }
-            }
-            MirExprKind::Binary {
-                op: BinaryOp::Le,
-                left,
-                right,
-            } => {
-                if let (MirExprKind::Local(idx), MirExprKind::Local(bound)) =
-                    (&left.kind, &right.kind)
-                    && self.non_neg_locals.contains(&idx.0)
-                {
-                    let lists: Vec<usize> = self
-                        .list_lt_len
-                        .iter()
-                        .filter(|(_, bs)| bs.contains(&bound.0))
-                        .map(|(&lid, _)| lid)
-                        .collect();
-                    for lid in lists {
-                        self.proven_in_bounds.insert((lid, idx.0));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn apply_cond_false_bounds(&mut self, cond: &MirExpr) {
-        // When `if idx > bound` is FALSE, we know `idx <= bound`!
-        if let MirExprKind::Binary {
-            op: BinaryOp::Gt,
-            left,
-            right,
-        } = &cond.kind
-            && let (MirExprKind::Local(idx), MirExprKind::Local(bound)) = (&left.kind, &right.kind)
-            && self.non_neg_locals.contains(&idx.0)
-        {
-            let lists: Vec<usize> = self
-                .list_lt_len
-                .iter()
-                .filter(|(_, bs)| bs.contains(&bound.0))
-                .map(|(&lid, _)| lid)
-                .collect();
-            for lid in lists {
-                self.proven_in_bounds.insert((lid, idx.0));
-            }
-        }
-    }
-
-    /// Translates an HIR contract expression (`requires` / `ensures`, supporting `old(...)`, `result`, and field access).
-    fn translate_hir_expr(&mut self, expr: &HirExpr) -> Result<Value, String> {
-        match &expr.kind {
-            HirExprKind::IntLit(raw) => {
-                let n = parse_int_literal(raw)?;
-                Ok(self.builder.ins().iconst(types::I64, n))
-            }
-            HirExprKind::FloatLit(raw) => {
-                if expr.ty == Ty::F32 {
-                    Ok(self
-                        .builder
-                        .ins()
-                        .f32const(parse_float_literal::<f32>(raw)?))
-                } else {
-                    Ok(self
-                        .builder
-                        .ins()
-                        .f64const(parse_float_literal::<f64>(raw)?))
-                }
-            }
-            HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I64, i64::from(*b))),
-            HirExprKind::StringLit(s) => self.emit_string_literal(s),
-            HirExprKind::NoneLit => Ok(self.builder.ins().iconst(types::I64, 0)),
-            HirExprKind::Local(id) => match &self.invariant_fields {
-                Some(fields) => fields
-                    .get(id.0)
-                    .copied()
-                    .ok_or_else(|| format!("invariant field #{} out of range", id.0)),
-                None => Ok(self.load_local(*id)),
-            },
-            HirExprKind::ConstRef { name, .. } => {
-                let val = self
-                    .const_values
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| format!("unresolved constant '{name}' in contract"))?;
-                Ok(match val {
-                    ConstVal::Int(n) => self.builder.ins().iconst(types::I64, n),
-                    ConstVal::F32(f) => self.builder.ins().f32const(f),
-                    ConstVal::F64(f) => self.builder.ins().f64const(f),
-                    ConstVal::Str(s) => self.emit_string_literal(&s)?,
-                })
-            }
-            HirExprKind::ResultRef => self
-                .result_val
-                .ok_or_else(|| "'result' is only valid inside 'ensures' clauses".to_string()),
-            HirExprKind::Field { base, field, .. } => {
-                if field == "len" {
-                    if matches!(base.ty, Ty::List(_)) {
-                        if self.invariant_fields.is_none()
-                            && let HirExprKind::Local(id) = base.kind
-                            && let Some((len, _)) = self.cached_list_params.get(&id.0).copied()
-                        {
-                            return Ok(len);
-                        }
-                        let base_val = self.translate_hir_expr(base)?;
-                        return Ok(self.emit_list_len_inline(base_val));
-                    }
-                    if base.ty == Ty::Str {
-                        let base_val = self.translate_hir_expr(base)?;
-                        let c = self.builder.ins().call(self.rt.str_len, &[base_val]);
-                        return Ok(self.builder.inst_results(c)[0]);
-                    }
-                }
-                let base_val = self.translate_hir_expr(base)?;
-                let sname = target_type_name(&base.ty);
-                let (fidx, fty) = self
-                    .meta
-                    .struct_field_index(&sname, field)
-                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
-                Ok(load_layout_value(
-                    &mut self.builder,
-                    base_val,
-                    self.meta
-                        .record_slot(&base.ty, field)
-                        .map_or((fidx * 8) as i32, |(offset, _)| offset as i32),
-                    fty,
-                ))
-            }
-            HirExprKind::Old { .. } => {
-                let var = self
-                    .old_vars
-                    .get(self.old_cursor)
-                    .copied()
-                    .ok_or_else(|| "missing pre-evaluated 'old(...)' snapshot".to_string())?;
-                self.old_cursor += 1;
-                Ok(self.builder.use_var(var))
-            }
-            HirExprKind::Unary { op, operand } => {
-                let val = self.translate_hir_expr(operand)?;
-                match op {
-                    UnaryOp::Neg => {
-                        if operand.ty.is_float() {
-                            Ok(self.builder.ins().fneg(val))
-                        } else {
-                            Ok(self.builder.ins().ineg(val))
-                        }
-                    }
-                    UnaryOp::Not => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let cmp = self.builder.ins().icmp(IntCC::Equal, val, zero);
-                        Ok(self.builder.ins().uextend(types::I64, cmp))
-                    }
-                    UnaryOp::Await => Err("'await' is not allowed inside contracts".to_string()),
-                }
-            }
-            HirExprKind::Binary { op, left, right } => self.translate_hir_binary(*op, left, right),
-            HirExprKind::Call {
-                callee: HirCallee::BuiltinCast(target_ty),
-                args,
-            } => {
-                let arg = args
-                    .first()
-                    .ok_or_else(|| "cast in contract requires 1 argument".to_string())?;
-                let val = self.translate_hir_expr(arg)?;
-                Ok(self.emit_numeric_cast(val, &arg.ty, target_ty, arg.span))
-            }
-            other => Err(format!(
-                "unsupported expression in contract clause: {other:?}"
-            )),
-        }
-    }
-
-    fn translate_hir_binary(
-        &mut self,
-        op: BinaryOp,
-        left: &HirExpr,
-        right: &HirExpr,
-    ) -> Result<Value, String> {
-        if matches!(op, BinaryOp::And | BinaryOp::Or) {
-            let lhs = self.translate_hir_expr(left)?;
-            let rhs_block = self.builder.create_block();
-            let merge_block = self.builder.create_block();
-            self.builder.append_block_param(merge_block, types::I64);
-            match op {
-                BinaryOp::And => {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    self.builder
-                        .ins()
-                        .brif(lhs, rhs_block, &[], merge_block, &[zero]);
-                }
-                BinaryOp::Or => {
-                    let one = self.builder.ins().iconst(types::I64, 1);
-                    self.builder
-                        .ins()
-                        .brif(lhs, merge_block, &[one], rhs_block, &[]);
-                }
-                _ => unreachable!(),
-            }
-            self.builder.switch_to_block(rhs_block);
-            let rhs = self.translate_hir_expr(right)?;
-            let zero = self.builder.ins().iconst(types::I64, 0);
-            let rhs_b = self.builder.ins().icmp(IntCC::NotEqual, rhs, zero);
-            let rhs_i64 = self.builder.ins().uextend(types::I64, rhs_b);
-            self.builder.ins().jump(merge_block, &[rhs_i64]);
-            self.builder.switch_to_block(merge_block);
-            return Ok(self.builder.block_params(merge_block)[0]);
-        }
-
-        let lhs = self.translate_hir_expr(left)?;
-        let rhs = self.translate_hir_expr(right)?;
-        let op_span = left.span.merge(right.span);
-        self.emit_binary_values(op, lhs, rhs, &left.ty, right.span, op_span)
-    }
-}
-
 pub(crate) fn eval_consts(mir: &MirProgram) -> Result<HashMap<String, ConstVal>, String> {
     let mut map = HashMap::new();
     for c in &mir.consts {
-        let val = eval_const_expr(&c.value, &map)?;
+        let val = eval_const_expr(&c.value, &|name, _| map.get(name).cloned())
+            .map_err(|err| err.to_string())?;
         map.insert(c.name.clone(), val);
     }
     Ok(map)
-}
-
-fn eval_const_expr(expr: &HirExpr, env: &HashMap<String, ConstVal>) -> Result<ConstVal, String> {
-    match &expr.kind {
-        HirExprKind::IntLit(raw) => Ok(ConstVal::Int(parse_int_literal(raw)?)),
-        HirExprKind::FloatLit(raw) => {
-            if expr.ty == Ty::F32 {
-                Ok(ConstVal::F32(parse_float_literal(raw)?))
-            } else {
-                Ok(ConstVal::F64(parse_float_literal(raw)?))
-            }
-        }
-        HirExprKind::BoolLit(b) => Ok(ConstVal::Int(i64::from(*b))),
-        HirExprKind::StringLit(s) => Ok(ConstVal::Str(s.clone())),
-        HirExprKind::ConstRef { name, .. } => env
-            .get(name)
-            .cloned()
-            .ok_or_else(|| format!("unknown constant '{name}' in const expression")),
-        HirExprKind::Unary { op, operand } => {
-            let v = eval_const_expr(operand, env)?;
-            match (op, v) {
-                (UnaryOp::Neg, ConstVal::Int(n)) => Ok(ConstVal::Int(-n)),
-                (UnaryOp::Neg, ConstVal::F32(f)) => Ok(ConstVal::F32(-f)),
-                (UnaryOp::Neg, ConstVal::F64(f)) => Ok(ConstVal::F64(-f)),
-                (UnaryOp::Not, ConstVal::Int(n)) => Ok(ConstVal::Int(i64::from(n == 0))),
-                _ => Err("unsupported unary op in const expression".to_string()),
-            }
-        }
-        HirExprKind::Binary { op, left, right } => {
-            let l = eval_const_expr(left, env)?;
-            let r = eval_const_expr(right, env)?;
-            match (l, r) {
-                (ConstVal::Str(mut a), ConstVal::Str(b)) if *op == BinaryOp::Add => {
-                    a.push_str(&b);
-                    Ok(ConstVal::Str(a))
-                }
-                (ConstVal::Int(a), ConstVal::Int(b)) => Ok(ConstVal::Int(match op {
-                    BinaryOp::Add => a.wrapping_add(b),
-                    BinaryOp::Sub => a.wrapping_sub(b),
-                    BinaryOp::Mul => a.wrapping_mul(b),
-                    BinaryOp::Div | BinaryOp::Mod if b == 0 => {
-                        return Err("integer division by zero in const expression".to_string());
-                    }
-                    BinaryOp::Div => a.wrapping_div(b),
-                    BinaryOp::Mod => a.wrapping_rem(b),
-                    BinaryOp::Eq => i64::from(a == b),
-                    BinaryOp::Ne => i64::from(a != b),
-                    BinaryOp::Lt => i64::from(a < b),
-                    BinaryOp::Le => i64::from(a <= b),
-                    BinaryOp::Gt => i64::from(a > b),
-                    BinaryOp::Ge => i64::from(a >= b),
-                    BinaryOp::And => i64::from(a != 0 && b != 0),
-                    BinaryOp::Or => i64::from(a != 0 || b != 0),
-                    BinaryOp::Coalesce => return Err("'??' not valid in const".to_string()),
-                })),
-                (ConstVal::F64(a), ConstVal::F64(b)) => Ok(match op {
-                    BinaryOp::Add => ConstVal::F64(a + b),
-                    BinaryOp::Sub => ConstVal::F64(a - b),
-                    BinaryOp::Mul => ConstVal::F64(a * b),
-                    BinaryOp::Div => ConstVal::F64(a / b),
-                    BinaryOp::Eq => ConstVal::Int(i64::from(a == b)),
-                    BinaryOp::Ne => ConstVal::Int(i64::from(a != b)),
-                    BinaryOp::Lt => ConstVal::Int(i64::from(a < b)),
-                    BinaryOp::Le => ConstVal::Int(i64::from(a <= b)),
-                    BinaryOp::Gt => ConstVal::Int(i64::from(a > b)),
-                    BinaryOp::Ge => ConstVal::Int(i64::from(a >= b)),
-                    _ => return Err("unsupported float op in const".to_string()),
-                }),
-                (ConstVal::F32(a), ConstVal::F32(b)) => Ok(match op {
-                    BinaryOp::Add => ConstVal::F32(a + b),
-                    BinaryOp::Sub => ConstVal::F32(a - b),
-                    BinaryOp::Mul => ConstVal::F32(a * b),
-                    BinaryOp::Div => ConstVal::F32(a / b),
-                    BinaryOp::Eq => ConstVal::Int(i64::from(a == b)),
-                    BinaryOp::Ne => ConstVal::Int(i64::from(a != b)),
-                    BinaryOp::Lt => ConstVal::Int(i64::from(a < b)),
-                    BinaryOp::Le => ConstVal::Int(i64::from(a <= b)),
-                    BinaryOp::Gt => ConstVal::Int(i64::from(a > b)),
-                    BinaryOp::Ge => ConstVal::Int(i64::from(a >= b)),
-                    _ => return Err("unsupported f32 op in const".to_string()),
-                }),
-                _ => Err("mismatched operand types in const expression".to_string()),
-            }
-        }
-        HirExprKind::Call {
-            callee: HirCallee::BuiltinCast(target_ty),
-            args,
-        } => {
-            let arg = args
-                .first()
-                .ok_or_else(|| "cast in contract requires 1 argument".to_string())?;
-            let val = eval_const_expr(arg, env)?;
-            Ok(match (val, target_ty) {
-                (ConstVal::Int(n), Ty::F64) => ConstVal::F64(n as f64),
-                (ConstVal::Int(n), Ty::F32) => ConstVal::F32(n as f32),
-                (ConstVal::F64(f), t) if t.is_int() => ConstVal::Int(f as i64),
-                (ConstVal::F32(f), t) if t.is_int() => ConstVal::Int(f as i64),
-                (ConstVal::F32(f), Ty::F64) => ConstVal::F64(f64::from(f)),
-                (ConstVal::F64(f), Ty::F32) => ConstVal::F32(f as f32),
-                (v, _) => v,
-            })
-        }
-        other => Err(format!("unsupported const expression: {other:?}")),
-    }
-}
-
-/// The 64-bit word of an integer literal: `i64::MIN..=u64::MAX`, with `u64` values above
-/// `i64::MAX` as their bit pattern (HIR has checked the literal against its type).
-pub(crate) fn parse_int_literal(raw: &str) -> Result<i64, String> {
-    match avocet_hir::int_literal_value(raw) {
-        Some(v) if i64::try_from(v).is_ok() => Ok(v as i64),
-        Some(v) if u64::try_from(v).is_ok() => Ok(v as u64 as i64),
-        _ => Err(format!(
-            "invalid integer literal '{raw}': outside i64::MIN..=u64::MAX"
-        )),
-    }
-}
-
-fn parse_float_literal<F: std::str::FromStr<Err = std::num::ParseFloatError>>(
-    raw: &str,
-) -> Result<F, String> {
-    let cleaned = raw.replace('_', "");
-    cleaned
-        .parse()
-        .map_err(|e| format!("invalid float literal '{raw}': {e}"))
-}
-
-/// Matches integer range checks `x >= lo and x <= hi` (or `x >= lo and x < hi`, in either
-/// operand order) where `x` is the same local variable and `lo <= hi`, returning
-/// `(local_id, lo, hi - lo)` so Cranelift emits a single unsigned `(x - lo) <=u (hi - lo)`.
-fn match_int_range_and(left: &MirExpr, right: &MirExpr) -> Option<(LocalId, i64, u64)> {
-    fn extract_bound(expr: &MirExpr) -> Option<(LocalId, i64, bool)> {
-        // Returns `(local_id, inclusive_bound, is_lower_bound)`
-        let MirExprKind::Binary {
-            op,
-            left: l,
-            right: r,
-        } = &expr.kind
-        else {
-            return None;
-        };
-        if l.ty.is_float() || l.ty == Ty::Str {
-            return None;
-        }
-        match (&l.kind, *op, &r.kind) {
-            (MirExprKind::Local(id), BinaryOp::Ge, MirExprKind::IntLit(s)) => {
-                Some((*id, parse_int_literal(s).ok()?, true))
-            }
-            (MirExprKind::Local(id), BinaryOp::Gt, MirExprKind::IntLit(s)) => {
-                Some((*id, parse_int_literal(s).ok()?.checked_add(1)?, true))
-            }
-            (MirExprKind::Local(id), BinaryOp::Le, MirExprKind::IntLit(s)) => {
-                Some((*id, parse_int_literal(s).ok()?, false))
-            }
-            (MirExprKind::Local(id), BinaryOp::Lt, MirExprKind::IntLit(s)) => {
-                Some((*id, parse_int_literal(s).ok()?.checked_sub(1)?, false))
-            }
-            (MirExprKind::IntLit(s), BinaryOp::Le, MirExprKind::Local(id)) => {
-                Some((*id, parse_int_literal(s).ok()?, true))
-            }
-            (MirExprKind::IntLit(s), BinaryOp::Lt, MirExprKind::Local(id)) => {
-                Some((*id, parse_int_literal(s).ok()?.checked_add(1)?, true))
-            }
-            (MirExprKind::IntLit(s), BinaryOp::Ge, MirExprKind::Local(id)) => {
-                Some((*id, parse_int_literal(s).ok()?, false))
-            }
-            (MirExprKind::IntLit(s), BinaryOp::Gt, MirExprKind::Local(id)) => {
-                Some((*id, parse_int_literal(s).ok()?.checked_sub(1)?, false))
-            }
-            _ => None,
-        }
-    }
-
-    let (id1, b1, is_lo1) = extract_bound(left)?;
-    let (id2, b2, is_lo2) = extract_bound(right)?;
-    if id1 != id2 || is_lo1 == is_lo2 {
-        return None;
-    }
-    let (lo, hi) = if is_lo1 { (b1, b2) } else { (b2, b1) };
-    if lo > hi {
-        return None;
-    }
-    let span = (i128::from(hi) - i128::from(lo)) as u64;
-    if span <= i64::MAX as u64 {
-        Some((id1, lo, span))
-    } else {
-        None
-    }
-}
-
-fn extract_simple_scalar_assign(block: &MirBlock) -> Option<(LocalId, AssignOp, &MirExpr)> {
-    if block.tail_expr.is_some() || block.stmts.len() != 1 {
-        return None;
-    }
-    if let MirStmt::Assign {
-        target, op, value, ..
-    } = &block.stmts[0]
-        && let MirExprKind::Local(id) = target.kind
-        && *op != AssignOp::DivAssign
-        // A sized integer's range check traps, so it must not run speculatively.
-        && (*op == AssignOp::Assign || target.ty.narrow_int_range().is_none())
-    {
-        return Some((id, *op, value));
-    }
-    None
-}
-
-fn is_pure_cheap_scalar_expr(expr: &MirExpr) -> bool {
-    match &expr.kind {
-        MirExprKind::Local(_)
-        | MirExprKind::IntLit(_)
-        | MirExprKind::FloatLit(_)
-        | MirExprKind::BoolLit(_) => true,
-        // Arithmetic on a sized integer may trap (`E3021`), so it is not speculated.
-        MirExprKind::Unary { operand, .. } => {
-            operand.ty.narrow_int_range().is_none() && is_pure_cheap_scalar_expr(operand)
-        }
-        MirExprKind::Binary { op, left, right } => {
-            !matches!(
-                op,
-                BinaryOp::Div | BinaryOp::Mod | BinaryOp::And | BinaryOp::Or | BinaryOp::Coalesce
-            ) && left.ty != Ty::Str
-                && left.ty.narrow_int_range().is_none()
-                && is_pure_cheap_scalar_expr(left)
-                && is_pure_cheap_scalar_expr(right)
-        }
-        _ => false,
-    }
-}
-
-/// Detects `while flag` or `while flag and rest` (or `while rest and flag`).
-fn detect_flag_loop_exit(cond: &MirExpr) -> Option<(usize, Option<&MirExpr>)> {
-    match &cond.kind {
-        MirExprKind::Local(id) => Some((id.0, None)),
-        MirExprKind::Binary {
-            op: BinaryOp::And,
-            left,
-            right,
-        } => {
-            if let MirExprKind::Local(id) = left.kind {
-                Some((id.0, Some(right)))
-            } else if let MirExprKind::Local(id) = right.kind {
-                Some((id.0, Some(left)))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-fn block_has_defer(block: &MirBlock) -> bool {
-    for stmt in &block.stmts {
-        match stmt {
-            MirStmt::Defer { .. } => return true,
-            MirStmt::While { body, .. } | MirStmt::For { body, .. } if block_has_defer(body) => {
-                return true;
-            }
-            MirStmt::Expr(e) if expr_has_defer(e) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-    block.tail_expr.as_deref().is_some_and(expr_has_defer)
-}
-
-fn expr_has_defer(expr: &MirExpr) -> bool {
-    match &expr.kind {
-        MirExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => block_has_defer(then_branch) || else_branch.as_deref().is_some_and(expr_has_defer),
-        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => block_has_defer(b),
-        _ => false,
-    }
-}
-
-/// Verifies that inside `block`, `flag_id` is NEVER read anywhere and every assignment to
-/// `flag_id` is `flag = false` (and there are no statements executing after `flag = false`
-/// inside the same block that could depend on control continuing until the header).
-fn flag_only_assigned_false_in_block(flag_id: usize, block: &MirBlock) -> bool {
-    for (idx, stmt) in block.stmts.iter().enumerate() {
-        match stmt {
-            MirStmt::Assign {
-                target, op, value, ..
-            } => {
-                if let MirExprKind::Local(id) = target.kind
-                    && id.0 == flag_id
-                {
-                    if *op != AssignOp::Assign || !matches!(value.kind, MirExprKind::BoolLit(false))
-                    {
-                        return false;
-                    }
-                    // Safe to immediately `jump exit_block` only if nothing follows in this block.
-                    if idx + 1 != block.stmts.len() || block.tail_expr.is_some() {
-                        return false;
-                    }
-                    continue;
-                }
-                if local_is_read_in_expr(flag_id, target) || local_is_read_in_expr(flag_id, value) {
-                    return false;
-                }
-            }
-            MirStmt::Let { value, .. } => {
-                if local_is_read_in_expr(flag_id, value) {
-                    return false;
-                }
-            }
-            MirStmt::Return { value, .. } => {
-                if value
-                    .as_ref()
-                    .is_some_and(|v| local_is_read_in_expr(flag_id, v))
-                {
-                    return false;
-                }
-            }
-            MirStmt::Assert {
-                condition, message, ..
-            } => {
-                if local_is_read_in_expr(flag_id, condition)
-                    || message
-                        .as_ref()
-                        .is_some_and(|m| local_is_read_in_expr(flag_id, m))
-                {
-                    return false;
-                }
-            }
-            MirStmt::While {
-                condition, body, ..
-            } => {
-                // Only allow nested loops if they don't touch `flag_id` at all.
-                if local_is_read_in_expr(flag_id, condition)
-                    || local_is_mentioned_in_block(flag_id, body)
-                {
-                    return false;
-                }
-            }
-            MirStmt::For { iterable, body, .. } => {
-                if local_is_read_in_expr(flag_id, iterable)
-                    || local_is_mentioned_in_block(flag_id, body)
-                {
-                    return false;
-                }
-            }
-            MirStmt::Expr(e) => {
-                if !flag_only_assigned_false_in_expr(
-                    flag_id,
-                    e,
-                    idx + 1 == block.stmts.len() && block.tail_expr.is_none(),
-                ) {
-                    return false;
-                }
-            }
-            MirStmt::Defer { .. } => return false,
-            MirStmt::Const(_) => {}
-        }
-    }
-    block
-        .tail_expr
-        .as_deref()
-        .is_none_or(|t| flag_only_assigned_false_in_expr(flag_id, t, true))
-}
-
-fn flag_only_assigned_false_in_expr(flag_id: usize, expr: &MirExpr, at_block_end: bool) -> bool {
-    match &expr.kind {
-        MirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            if local_is_read_in_expr(flag_id, condition) {
-                return false;
-            }
-            if !at_block_end {
-                // If statements follow this `if` in the enclosing block, only allow if neither
-                // branch assigns `flag_id` at all!
-                return !local_is_mentioned_in_block(flag_id, then_branch)
-                    && else_branch
-                        .as_deref()
-                        .is_none_or(|e| !local_is_mentioned_in_expr(flag_id, e));
-            }
-            flag_only_assigned_false_in_block(flag_id, then_branch)
-                && else_branch
-                    .as_deref()
-                    .is_none_or(|e| flag_only_assigned_false_in_expr(flag_id, e, true))
-        }
-        MirExprKind::Block(b) => {
-            if !at_block_end {
-                !local_is_mentioned_in_block(flag_id, b)
-            } else {
-                flag_only_assigned_false_in_block(flag_id, b)
-            }
-        }
-        _ => !local_is_read_in_expr(flag_id, expr),
-    }
-}
-
-fn local_is_mentioned_in_block(local_id: usize, block: &MirBlock) -> bool {
-    local_is_read_in_stmts(local_id, &block.stmts)
-        || block
-            .tail_expr
-            .as_deref()
-            .is_some_and(|e| local_is_mentioned_in_expr(local_id, e))
-}
-
-fn local_is_mentioned_in_expr(local_id: usize, expr: &MirExpr) -> bool {
-    local_is_read_in_expr(local_id, expr)
-}
-
-fn local_is_read_in_stmts(local_id: usize, stmts: &[MirStmt]) -> bool {
-    for stmt in stmts {
-        match stmt {
-            MirStmt::Let { value, .. } => {
-                if local_is_read_in_expr(local_id, value) {
-                    return true;
-                }
-            }
-            MirStmt::Assign { target, value, .. } => {
-                if local_is_read_in_expr(local_id, target) || local_is_read_in_expr(local_id, value)
-                {
-                    return true;
-                }
-            }
-            MirStmt::Return { value: Some(v), .. } | MirStmt::Expr(v) => {
-                if local_is_read_in_expr(local_id, v) {
-                    return true;
-                }
-            }
-            MirStmt::Assert {
-                condition, message, ..
-            } => {
-                if local_is_read_in_expr(local_id, condition)
-                    || message
-                        .as_ref()
-                        .is_some_and(|m| local_is_read_in_expr(local_id, m))
-                {
-                    return true;
-                }
-            }
-            MirStmt::While {
-                condition, body, ..
-            } => {
-                if local_is_read_in_expr(local_id, condition)
-                    || local_is_mentioned_in_block(local_id, body)
-                {
-                    return true;
-                }
-            }
-            MirStmt::For { iterable, body, .. } => {
-                if local_is_read_in_expr(local_id, iterable)
-                    || local_is_mentioned_in_block(local_id, body)
-                {
-                    return true;
-                }
-            }
-            MirStmt::Defer { body, .. } => {
-                if local_is_read_in_expr(local_id, body) {
-                    return true;
-                }
-            }
-            MirStmt::Return { value: None, .. } | MirStmt::Const(_) => {}
-        }
-    }
-    false
-}
-
-fn local_is_read_in_expr(local_id: usize, expr: &MirExpr) -> bool {
-    match &expr.kind {
-        MirExprKind::Local(id) => id.0 == local_id,
-        MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-            local_is_read_in_expr(local_id, operand)
-        }
-        MirExprKind::Binary { left, right, .. } => {
-            local_is_read_in_expr(local_id, left) || local_is_read_in_expr(local_id, right)
-        }
-        MirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            local_is_read_in_expr(local_id, condition)
-                || local_is_mentioned_in_block(local_id, then_branch)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| local_is_read_in_expr(local_id, e))
-        }
-        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
-            local_is_mentioned_in_block(local_id, b)
-        }
-        MirExprKind::StructLit { fields, .. } => fields
-            .iter()
-            .any(|f| local_is_read_in_expr(local_id, &f.value)),
-        MirExprKind::Field { base, .. } => local_is_read_in_expr(local_id, base),
-        MirExprKind::ListLit(es) | MirExprKind::TupleLit(es) => {
-            es.iter().any(|e| local_is_read_in_expr(local_id, e))
-        }
-        MirExprKind::MapLit(entries) => entries.iter().any(|e| {
-            local_is_read_in_expr(local_id, &e.key) || local_is_read_in_expr(local_id, &e.value)
-        }),
-        MirExprKind::Index { base, index } => {
-            local_is_read_in_expr(local_id, base) || local_is_read_in_expr(local_id, index)
-        }
-        MirExprKind::Match { scrutinee, arms } => {
-            local_is_read_in_expr(local_id, scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard
-                        .as_ref()
-                        .is_some_and(|g| local_is_read_in_expr(local_id, g))
-                        || local_is_read_in_expr(local_id, &a.body)
-                })
-        }
-        MirExprKind::StringInterp(parts) => parts.iter().any(|p| match p {
-            MirStringPart::Expr { expr: e, .. } => local_is_read_in_expr(local_id, e),
-            MirStringPart::Literal(_) => false,
-        }),
-        MirExprKind::Lambda { body, .. } => local_is_read_in_expr(local_id, body),
-        MirExprKind::Call { callee, args } => {
-            let callee_reads = match callee {
-                MirCallee::Method { receiver, .. } => local_is_read_in_expr(local_id, receiver),
-                MirCallee::Dynamic(inner) => local_is_read_in_expr(local_id, inner),
-                _ => false,
-            };
-            callee_reads
-                || args
-                    .iter()
-                    .any(|a| local_is_read_in_expr(local_id, &a.expr))
-        }
-        _ => false,
-    }
-}
-
-/// Extracts verified bounds facts from a function's `requires` contracts and monotone non-negative
-/// local definitions so Cranelift can eliminate redundant bounds checks & merge blocks.
-#[allow(clippy::type_complexity)]
-fn extract_contract_bce_facts(
-    mir_fn: &MirFn,
-    cached_lists: &HashMap<usize, (Value, Value)>,
-) -> (
-    HashSet<usize>,
-    HashMap<usize, HashSet<usize>>,
-    HashMap<usize, HashSet<usize>>,
-    HashSet<(usize, usize)>,
-) {
-    let mut non_neg: HashSet<usize> = HashSet::new();
-    let mut list_le_len: HashMap<usize, HashSet<usize>> = HashMap::new();
-    let mut list_lt_len: HashMap<usize, HashSet<usize>> = HashMap::new();
-    let mut entry_in_bounds: HashSet<(usize, usize)> = HashSet::new();
-
-    if cached_lists.is_empty() {
-        return (non_neg, list_le_len, list_lt_len, entry_in_bounds);
-    }
-
-    let mutated = collect_assigned_locals_in_block(&mir_fn.body);
-
-    // 1. Harvest facts from runtime-checked `requires` preconditions.
-    let mut param_le_pairs: Vec<(usize, usize)> = Vec::new();
-    for clause in &mir_fn.contracts {
-        if clause.kind != ContractKind::Requires {
-            continue;
-        }
-        if let HirExprKind::Binary { op, left, right } = &clause.condition.kind {
-            match (&left.kind, *op, &right.kind) {
-                (HirExprKind::Local(id), BinaryOp::Ge | BinaryOp::Gt, HirExprKind::IntLit(s))
-                    if parse_int_literal(s).is_ok_and(|v| v >= 0) =>
-                {
-                    if !mutated.contains(&id.0) {
-                        non_neg.insert(id.0);
-                    }
-                }
-                (
-                    HirExprKind::Local(bound_id),
-                    BinaryOp::Le | BinaryOp::Eq,
-                    HirExprKind::Field { base, field, .. },
-                ) if field == "len" => {
-                    if let HirExprKind::Local(list_id) = base.kind
-                        && cached_lists.contains_key(&list_id.0)
-                        && !mutated.contains(&bound_id.0)
-                    {
-                        list_le_len.entry(list_id.0).or_default().insert(bound_id.0);
-                    }
-                }
-                (
-                    HirExprKind::Local(bound_id),
-                    BinaryOp::Lt,
-                    HirExprKind::Field { base, field, .. },
-                ) if field == "len" => {
-                    if let HirExprKind::Local(list_id) = base.kind
-                        && cached_lists.contains_key(&list_id.0)
-                        && !mutated.contains(&bound_id.0)
-                    {
-                        list_lt_len.entry(list_id.0).or_default().insert(bound_id.0);
-                        list_le_len.entry(list_id.0).or_default().insert(bound_id.0);
-                    }
-                }
-                (HirExprKind::Local(a), BinaryOp::Le, HirExprKind::Local(b)) => {
-                    param_le_pairs.push((a.0, b.0));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    // Propagate `non_neg` across `requires a <= b` when `a >= 0` and `b` is immutable.
-    for &(a, b) in &param_le_pairs {
-        if non_neg.contains(&a) && !mutated.contains(&b) {
-            non_neg.insert(b);
-        }
-    }
-
-    // 2. Greatest-fixpoint `non_neg` inference over non-parameter integer locals.
-    //    Handles mutually-dependent cycles like `root = start | swap_idx`,
-    //    `left = root * 2 + 1`, `right = left + 1`, `swap_idx = root | left | right`!
-    let mut writes: HashMap<usize, Vec<(AssignOp, &MirExpr)>> = HashMap::new();
-    collect_local_writes_in_block(&mir_fn.body, &mut writes);
-    let param_count = mir_fn.sig.params.len();
-    let mut candidate_non_neg: Vec<usize> = Vec::new();
-    for (idx, info) in mir_fn.locals.iter().enumerate() {
-        if idx >= param_count
-            && matches!(
-                info.ty,
-                Ty::I64 | Ty::I32 | Ty::I16 | Ty::I8 | Ty::U64 | Ty::U32 | Ty::U16 | Ty::U8
-            )
-            && writes.get(&idx).is_some_and(|w| !w.is_empty())
-        {
-            non_neg.insert(idx);
-            candidate_non_neg.push(idx);
-        }
-    }
-    loop {
-        let mut removed = false;
-        for &lid in &candidate_non_neg {
-            if !non_neg.contains(&lid) {
-                continue;
-            }
-            let wlist = &writes[&lid];
-            let all_non_neg = wlist.iter().all(|(op, expr)| match op {
-                AssignOp::Assign | AssignOp::AddAssign => expr_is_non_neg(expr, &non_neg, lid),
-                _ => false,
-            });
-            if !all_non_neg {
-                non_neg.remove(&lid);
-                removed = true;
-            }
-        }
-        if !removed {
-            break;
-        }
-    }
-
-    // 3. Seed `entry_in_bounds` from `requires start >= 0`, `requires start <= end`, `requires end < xs.len`.
-    for (&list_id, lt_vars) in &list_lt_len {
-        for &v in lt_vars {
-            if non_neg.contains(&v) {
-                entry_in_bounds.insert((list_id, v));
-            }
-        }
-        for &(a, b) in &param_le_pairs {
-            if non_neg.contains(&a) && lt_vars.contains(&b) {
-                entry_in_bounds.insert((list_id, a));
-            }
-        }
-    }
-
-    (non_neg, list_le_len, list_lt_len, entry_in_bounds)
-}
-
-fn expr_is_non_neg(expr: &MirExpr, non_neg: &HashSet<usize>, self_id: usize) -> bool {
-    match &expr.kind {
-        MirExprKind::IntLit(s) => parse_int_literal(s).is_ok_and(|v| v >= 0),
-        MirExprKind::Local(id) => id.0 == self_id || non_neg.contains(&id.0),
-        MirExprKind::Binary {
-            op: BinaryOp::Add | BinaryOp::Mul,
-            left,
-            right,
-        } => expr_is_non_neg(left, non_neg, self_id) && expr_is_non_neg(right, non_neg, self_id),
-        _ => false,
-    }
-}
-
-fn collect_assigned_locals_in_block(block: &MirBlock) -> HashSet<usize> {
-    let mut out = HashSet::new();
-    fn visit_block(block: &MirBlock, out: &mut HashSet<usize>) {
-        for stmt in &block.stmts {
-            match stmt {
-                MirStmt::Assign { target, value, .. } => {
-                    if let MirExprKind::Local(id) = target.kind {
-                        out.insert(id.0);
-                    }
-                    visit_expr(value, out);
-                }
-                MirStmt::Let { value, .. } => visit_expr(value, out),
-                MirStmt::While { body, .. } | MirStmt::For { body, .. } => visit_block(body, out),
-                MirStmt::Expr(e) => visit_expr(e, out),
-                _ => {}
-            }
-        }
-        if let Some(t) = &block.tail_expr {
-            visit_expr(t, out);
-        }
-    }
-    fn visit_expr(expr: &MirExpr, out: &mut HashSet<usize>) {
-        match &expr.kind {
-            MirExprKind::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                visit_block(then_branch, out);
-                if let Some(e) = else_branch {
-                    visit_expr(e, out);
-                }
-            }
-            MirExprKind::Block(b) => visit_block(b, out),
-            _ => {}
-        }
-    }
-    visit_block(block, &mut out);
-    out
-}
-
-fn collect_local_writes_in_block<'a>(
-    block: &'a MirBlock,
-    out: &mut HashMap<usize, Vec<(AssignOp, &'a MirExpr)>>,
-) {
-    for stmt in &block.stmts {
-        match stmt {
-            MirStmt::Let {
-                local_id, value, ..
-            } => {
-                out.entry(local_id.0)
-                    .or_default()
-                    .push((AssignOp::Assign, value));
-                collect_local_writes_in_expr(value, out);
-            }
-            MirStmt::Assign {
-                target, op, value, ..
-            } => {
-                if let MirExprKind::Local(id) = target.kind {
-                    out.entry(id.0).or_default().push((*op, value));
-                }
-                collect_local_writes_in_expr(value, out);
-            }
-            MirStmt::While { body, .. } | MirStmt::For { body, .. } => {
-                collect_local_writes_in_block(body, out);
-            }
-            MirStmt::Expr(e) => collect_local_writes_in_expr(e, out),
-            _ => {}
-        }
-    }
-    if let Some(t) = &block.tail_expr {
-        collect_local_writes_in_expr(t, out);
-    }
-}
-
-fn collect_local_writes_in_expr<'a>(
-    expr: &'a MirExpr,
-    out: &mut HashMap<usize, Vec<(AssignOp, &'a MirExpr)>>,
-) {
-    match &expr.kind {
-        MirExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            collect_local_writes_in_block(then_branch, out);
-            if let Some(e) = else_branch {
-                collect_local_writes_in_expr(e, out);
-            }
-        }
-        MirExprKind::Block(b) => collect_local_writes_in_block(b, out),
-        _ => {}
-    }
-}
-
-/// Verifies whether every reassignment to `var_id` inside `body` assigns a local that is
-/// itself proven `0 <= x <= end < list.len` (e.g. `root = swap_idx` in Heapsort `sift_down`!).
-fn loop_writes_stay_in_bounds(
-    list_id: usize,
-    var_id: usize,
-    body: &MirBlock,
-    non_neg: &HashSet<usize>,
-    list_lt_len: &HashMap<usize, HashSet<usize>>,
-) -> bool {
-    let Some(lt_vars) = list_lt_len.get(&list_id) else {
-        return false;
-    };
-    let mut writes: HashMap<usize, Vec<(AssignOp, &MirExpr)>> = HashMap::new();
-    collect_local_writes_in_block(body, &mut writes);
-    let Some(var_writes) = writes.get(&var_id) else {
-        return true;
-    };
-    // Check if every write to `var_id` is `var = src` where every write to `src` inside `body`
-    // is either `var_id` itself OR guarded by `src <= end` (i.e. inside an `if src <= end` or
-    // `else` of `if src > end`).
-    var_writes.iter().all(|(op, expr)| {
-        if *op != AssignOp::Assign {
-            return false;
-        }
-        let MirExprKind::Local(src_id) = expr.kind else {
-            return false;
-        };
-        let mut bounded_here = HashSet::new();
-        bounded_here.insert(var_id);
-        verify_local_writes_bounded_in_block(src_id.0, body, &bounded_here, non_neg, lt_vars)
-    })
-}
-
-fn verify_local_writes_bounded_in_block(
-    target_id: usize,
-    block: &MirBlock,
-    bounded: &HashSet<usize>,
-    non_neg: &HashSet<usize>,
-    lt_vars: &HashSet<usize>,
-) -> bool {
-    let mut cur = bounded.clone();
-    for stmt in &block.stmts {
-        match stmt {
-            MirStmt::Let {
-                local_id, value, ..
-            } => {
-                let ok_src = matches!(value.kind, MirExprKind::Local(s) if cur.contains(&s.0));
-                if local_id.0 == target_id && !ok_src {
-                    return false;
-                }
-                if ok_src {
-                    cur.insert(local_id.0);
-                } else {
-                    cur.remove(&local_id.0);
-                }
-            }
-            MirStmt::Assign {
-                target, op, value, ..
-            } => {
-                if let MirExprKind::Local(id) = target.kind {
-                    let ok_src = *op == AssignOp::Assign
-                        && matches!(value.kind, MirExprKind::Local(s) if cur.contains(&s.0));
-                    if id.0 == target_id && !ok_src {
-                        return false;
-                    }
-                    if ok_src {
-                        cur.insert(id.0);
-                    } else {
-                        cur.remove(&id.0);
-                    }
-                }
-            }
-            MirStmt::Expr(e)
-                if !verify_local_writes_bounded_in_expr(target_id, e, &cur, non_neg, lt_vars) =>
-            {
-                return false;
-            }
-            MirStmt::While { body, .. } | MirStmt::For { body, .. }
-                if !verify_local_writes_bounded_in_block(
-                    target_id, body, &cur, non_neg, lt_vars,
-                ) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    true
-}
-
-fn verify_local_writes_bounded_in_expr(
-    target_id: usize,
-    expr: &MirExpr,
-    bounded: &HashSet<usize>,
-    non_neg: &HashSet<usize>,
-    lt_vars: &HashSet<usize>,
-) -> bool {
-    match &expr.kind {
-        MirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            let mut then_b = bounded.clone();
-            let mut else_b = bounded.clone();
-            if let MirExprKind::Binary { op, left, right } = &condition.kind
-                && let (MirExprKind::Local(idx), MirExprKind::Local(bound)) =
-                    (&left.kind, &right.kind)
-                && non_neg.contains(&idx.0)
-                && lt_vars.contains(&bound.0)
-            {
-                if matches!(op, BinaryOp::Le | BinaryOp::Lt) {
-                    then_b.insert(idx.0);
-                } else if *op == BinaryOp::Gt {
-                    else_b.insert(idx.0);
-                }
-            }
-            verify_local_writes_bounded_in_block(target_id, then_branch, &then_b, non_neg, lt_vars)
-                && else_branch.as_deref().is_none_or(|e| {
-                    verify_local_writes_bounded_in_expr(target_id, e, &else_b, non_neg, lt_vars)
-                })
-        }
-        MirExprKind::Block(b) => {
-            verify_local_writes_bounded_in_block(target_id, b, bounded, non_neg, lt_vars)
-        }
-        _ => true,
-    }
-}
-
-// Keep unused import check satisfied
-const _: Option<HirContract> = None;
-
-/// Finds non-parameter struct locals in `mir_fn` statically proven to have unique ownership
-/// (`rc == 0`, `ThreadLocal`, unpinned) at every call site `x = fbip_fn(x, ...)`:
-/// - initialized once via `StructLit` (freshly allocated with `rc == 0`)
-/// - never address-taken, never aliased/escaped/copied/returned
-/// - only mutated via `x = fbip_fn(x, ...)` for `fbip_fn in unique_fbip_fns`
-/// - only otherwise read via scalar primitive field projections (e.g. `x.val`)
-fn find_unique_owned_fbip_locals(
-    mir_fn: &MirFn,
-    addr_taken: &HashSet<usize>,
-    unique_fbip_fns: &HashMap<usize, FuncId>,
-) -> HashSet<usize> {
-    let param_count = mir_fn.sig.params.len();
-    let mut candidates: HashSet<usize> = HashSet::new();
-    let mut disqualified: HashSet<usize> = HashSet::new();
-    for (idx, info) in mir_fn.locals.iter().enumerate() {
-        if idx >= param_count && !addr_taken.contains(&idx) && matches!(info.ty, Ty::Named { .. }) {
-            candidates.insert(idx);
-        }
-    }
-    if candidates.is_empty() {
-        return HashSet::new();
-    }
-
-    let mut initialized_fresh: HashSet<usize> = HashSet::new();
-
-    fn is_scalar_ty(ty: &Ty) -> bool {
-        matches!(
-            ty,
-            Ty::I8
-                | Ty::I16
-                | Ty::I32
-                | Ty::I64
-                | Ty::U8
-                | Ty::U16
-                | Ty::U32
-                | Ty::U64
-                | Ty::F32
-                | Ty::F64
-                | Ty::Bool
-                | Ty::Unit
-        )
-    }
-
-    fn visit_block(
-        block: &MirBlock,
-        candidates: &HashSet<usize>,
-        unique_fbip_fns: &HashMap<usize, FuncId>,
-        initialized_fresh: &mut HashSet<usize>,
-        disqualified: &mut HashSet<usize>,
-    ) {
-        for stmt in &block.stmts {
-            match stmt {
-                MirStmt::Let {
-                    local_id, value, ..
-                } => {
-                    if candidates.contains(&local_id.0) {
-                        if matches!(value.kind, MirExprKind::StructLit { .. }) {
-                            initialized_fresh.insert(local_id.0);
-                        } else {
-                            disqualified.insert(local_id.0);
-                        }
-                    }
-                    visit_expr(
-                        value,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::Assign {
-                    target, op, value, ..
-                } => {
-                    if *op == AssignOp::Assign
-                        && let MirExprKind::Local(dst) = target.kind
-                        && candidates.contains(&dst.0)
-                        && let MirExprKind::Call {
-                            callee: MirCallee::Function(FnId(fid)),
-                            args,
-                        } = &value.kind
-                        && unique_fbip_fns.contains_key(fid)
-                        && let Some(first_arg) = args.first()
-                        && !first_arg.pass_by_mut
-                        && matches!(first_arg.expr.kind, MirExprKind::Local(a0) if a0 == dst)
-                    {
-                        for extra in &args[1..] {
-                            visit_expr(
-                                &extra.expr,
-                                candidates,
-                                unique_fbip_fns,
-                                initialized_fresh,
-                                disqualified,
-                            );
-                        }
-                        continue;
-                    }
-                    visit_expr(
-                        target,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                    visit_expr(
-                        value,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::While {
-                    condition, body, ..
-                } => {
-                    visit_expr(
-                        condition,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                    visit_block(
-                        body,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::For { iterable, body, .. } => {
-                    visit_expr(
-                        iterable,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                    visit_block(
-                        body,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::Return { value: Some(v), .. } | MirStmt::Expr(v) => {
-                    visit_expr(
-                        v,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::Assert {
-                    condition, message, ..
-                } => {
-                    visit_expr(
-                        condition,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                    if let Some(m) = message {
-                        visit_expr(
-                            m,
-                            candidates,
-                            unique_fbip_fns,
-                            initialized_fresh,
-                            disqualified,
-                        );
-                    }
-                }
-                MirStmt::Defer { body, .. } => {
-                    visit_expr(
-                        body,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-                MirStmt::Return { value: None, .. } | MirStmt::Const(_) => {}
-            }
-        }
-        if let Some(tail) = &block.tail_expr {
-            visit_expr(
-                tail,
-                candidates,
-                unique_fbip_fns,
-                initialized_fresh,
-                disqualified,
-            );
-        }
-    }
-
-    fn visit_expr(
-        expr: &MirExpr,
-        candidates: &HashSet<usize>,
-        unique_fbip_fns: &HashMap<usize, FuncId>,
-        initialized_fresh: &mut HashSet<usize>,
-        disqualified: &mut HashSet<usize>,
-    ) {
-        match &expr.kind {
-            MirExprKind::Local(id) => {
-                if candidates.contains(&id.0) {
-                    disqualified.insert(id.0);
-                }
-            }
-            MirExprKind::Field { base, .. } => {
-                if matches!(base.kind, MirExprKind::Local(id) if candidates.contains(&id.0))
-                    && is_scalar_ty(&expr.ty)
-                {
-                    return;
-                }
-                visit_expr(
-                    base,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::Unary { operand, .. } | MirExprKind::Try(operand) => {
-                visit_expr(
-                    operand,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::Binary { left, right, .. } => {
-                visit_expr(
-                    left,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-                visit_expr(
-                    right,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                visit_expr(
-                    condition,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-                visit_block(
-                    then_branch,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-                if let Some(eb) = else_branch {
-                    visit_expr(
-                        eb,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
-                visit_block(
-                    b,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::StructLit { fields, .. } => {
-                for f in fields {
-                    visit_expr(
-                        &f.value,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            MirExprKind::ListLit(es) | MirExprKind::TupleLit(es) => {
-                for e in es {
-                    visit_expr(
-                        e,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            MirExprKind::MapLit(entries) => {
-                for e in entries {
-                    visit_expr(
-                        &e.key,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                    visit_expr(
-                        &e.value,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            MirExprKind::Index { base, index } => {
-                visit_expr(
-                    base,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-                visit_expr(
-                    index,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::Match { scrutinee, arms } => {
-                visit_expr(
-                    scrutinee,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        visit_expr(
-                            g,
-                            candidates,
-                            unique_fbip_fns,
-                            initialized_fresh,
-                            disqualified,
-                        );
-                    }
-                    visit_expr(
-                        &arm.body,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            MirExprKind::StringInterp(parts) => {
-                for p in parts {
-                    if let MirStringPart::Expr { expr: e, .. } = p {
-                        visit_expr(
-                            e,
-                            candidates,
-                            unique_fbip_fns,
-                            initialized_fresh,
-                            disqualified,
-                        );
-                    }
-                }
-            }
-            MirExprKind::Lambda { body, .. } => {
-                visit_expr(
-                    body,
-                    candidates,
-                    unique_fbip_fns,
-                    initialized_fresh,
-                    disqualified,
-                );
-            }
-            MirExprKind::Call { callee, args } => {
-                match callee {
-                    MirCallee::Method { receiver, .. } => {
-                        visit_expr(
-                            receiver,
-                            candidates,
-                            unique_fbip_fns,
-                            initialized_fresh,
-                            disqualified,
-                        );
-                    }
-                    MirCallee::Dynamic(inner) => {
-                        visit_expr(
-                            inner,
-                            candidates,
-                            unique_fbip_fns,
-                            initialized_fresh,
-                            disqualified,
-                        );
-                    }
-                    _ => {}
-                }
-                for a in args {
-                    visit_expr(
-                        &a.expr,
-                        candidates,
-                        unique_fbip_fns,
-                        initialized_fresh,
-                        disqualified,
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-
-    visit_block(
-        &mir_fn.body,
-        &candidates,
-        unique_fbip_fns,
-        &mut initialized_fresh,
-        &mut disqualified,
-    );
-    initialized_fresh
-        .difference(&disqualified)
-        .copied()
-        .collect()
 }
 
 fn expr_uses_local(expr: &MirExpr, id: LocalId) -> bool {

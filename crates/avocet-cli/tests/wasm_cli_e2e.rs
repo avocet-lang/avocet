@@ -476,15 +476,18 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
         "Wasmtime CLI is required for the multiword ID backend gate"
     );
     if wasmtime_available {
-        let cache = temp_file("week81_wasmtime_cache", "");
-        fs::create_dir_all(&cache).unwrap();
         let component = wasm.with_file_name(format!(
             "{}.component.wasm",
             wasm.file_stem().unwrap().to_string_lossy()
         ));
         let run = Command::new("wasmtime")
-            .env("XDG_CACHE_HOME", &cache)
-            .args(["run", "--invoke", "wasi:cli/run.run@0.2.3()"])
+            .args([
+                "run",
+                "-C",
+                "cache=n",
+                "--invoke",
+                "wasi:cli/run.run@0.2.3()",
+            ])
             .arg(component)
             .output()
             .unwrap();
@@ -496,7 +499,6 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
         let mut expected = debug_run.stdout;
         expected.extend_from_slice(b"ok\n");
         assert_eq!(run.stdout, expected);
-        fs::remove_dir_all(cache).unwrap();
     }
 
     let _ = fs::remove_file(&debug);
@@ -507,6 +509,88 @@ fn wasm_multiword_id_graph_matches_native_under_wasmtime_cli() {
         "{}.component.wasm",
         wasm.file_stem().unwrap().to_string_lossy()
     )));
+}
+
+#[test]
+fn wasm_contract_and_narrow_integer_diagnostics_match_native() {
+    let dir = TestTempDir::new("cor1_checks");
+    let source = dir.join("checks.avo");
+    let wasm = dir.join("checks.wasm");
+    let wasmtime_available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        wasmtime_available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required for COR-1"
+    );
+    for (body, error) in [
+        ("let value = positive(1)\n    println(\"{value}\")", None),
+        (
+            "let value = positive(0)\n    println(\"{value}\")",
+            Some("E3012"),
+        ),
+        (
+            "let value = add(127, 1)\n    println(\"{value}\")",
+            Some("E3021"),
+        ),
+        ("let value = add(126, 1)\n    println(\"{value}\")", None),
+    ] {
+        fs::write(&source, format!("fn positive(x: i64) -> i64\n    requires x > 0\n{{ return x }}\nfn add(a: i8, b: i8) -> i8 {{ return a + b }}\npub fn main() {{\n    {body}\n}}\ntest \"native check\" {{\n    {body}\n}}\n")).unwrap();
+        let native = Command::new(avocet_bin())
+            .arg("run")
+            .arg(&source)
+            .output()
+            .unwrap();
+        build_wasip2(&source, &wasm);
+        if let Some(code) = error {
+            assert!(!native.status.success(), "{body}");
+            let stderr = String::from_utf8_lossy(&native.stderr);
+            // The AOT runtime's generic contract-trap message does not carry an E3012 code.
+            // Compare the precise code against the JIT diagnostic as well as AOT termination.
+            assert!(
+                stderr.contains(code)
+                    || (code == "E3012" && stderr.contains("contract or assertion failed")),
+                "{native:?}"
+            );
+            let jit = Command::new(avocet_bin())
+                .args(["test", "--error-format=ai-json"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+            assert!(!jit.status.success(), "{jit:?}");
+            assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+        } else {
+            assert!(native.status.success(), "{native:?}");
+        }
+        if wasmtime_available {
+            let run = Command::new("wasmtime")
+                .args([
+                    "run",
+                    "-C",
+                    "cache=n",
+                    "--invoke",
+                    "wasi:cli/run.run@0.2.3()",
+                ])
+                .arg(wasm.with_extension("component.wasm"))
+                .output()
+                .unwrap();
+            if let Some(code) = error {
+                assert!(!run.status.success(), "{body}");
+                assert!(
+                    String::from_utf8_lossy(&run.stderr).contains(code),
+                    "{run:?}"
+                );
+            } else {
+                assert!(run.status.success(), "{run:?}");
+                // Explicit component invocation prints its `result` after guest stdout.
+                let mut expected = native.stdout;
+                expected.extend_from_slice(b"ok\n");
+                assert_eq!(run.stdout, expected, "{body}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,14 @@
+fn run(n: i64) -> i64 {
+    let mut xs: [str] = []
+    let mut i = 0
+    while i < n {
+        xs.push("item{i}")
+        i += 1
+    }
+    let t = xs.join(",")
+    return t.split(",").len + t.len
+}
+
+fn main() {
+    println(run(SIZE))
+}

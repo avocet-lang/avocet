@@ -1,0 +1,51 @@
+// Case 1: Function value fn(...) and local Option<Struct> in the same body.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+fn find_item(flag: bool) -> Option<Item> {
+    if flag {
+        return Some(Item { id: 10, name: "apple" })
+    }
+    return none
+}
+
+fn run_with_match(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<Item> = find_item(flag)
+    return match opt {
+        Some(it) => f(it.id),
+        none => f(0),
+    }
+}
+
+fn run_with_coalesce(flag: bool) -> i64 {
+    let f: fn(i64) -> i64 = inc
+    let opt: Option<Item> = find_item(flag)
+    let chosen = opt ?? Item { id: 0, name: "fallback" }
+    return f(chosen.id)
+}
+
+fn run_with_fn_param_and_return(flag: bool) -> i64 {
+    let make: fn(bool) -> Option<Item> = find_item
+    let opt = make(flag)
+    return match opt {
+        Some(it) => it.id,
+        none => -1,
+    }
+}
+
+pub fn main() {
+    println(run_with_match(true))
+    println(run_with_match(false))
+    println(run_with_coalesce(true))
+    println(run_with_coalesce(false))
+    println(run_with_fn_param_and_return(true))
+    println(run_with_fn_param_and_return(false))
+}

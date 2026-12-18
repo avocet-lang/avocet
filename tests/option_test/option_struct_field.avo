@@ -1,0 +1,35 @@
+// Case 3: Function value fn(...) and a struct holding Option<Struct> field.
+
+struct Item {
+    id: i64
+    name: str
+}
+
+struct State {
+    selected: Option<Item>
+    count: i64
+}
+
+struct App {
+    init: State
+    update: fn(State, i64) -> State
+}
+
+fn step(s: State, delta: i64) -> State {
+    return State {
+        selected: s.selected,
+        count: s.count + delta,
+    }
+}
+
+pub fn main() {
+    let app = App {
+        init: State {
+            selected: Some(Item { id: 1, name: "one" }),
+            count: 0,
+        },
+        update: step,
+    }
+    let next = app.update(app.init, 5)
+    println(next.count)
+}

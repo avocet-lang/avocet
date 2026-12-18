@@ -78,7 +78,11 @@ pub fn emit_fat_binary(
                             matches!(
                                 op,
                                 MlirOp::ArithIntBin {
-                                    op: ArithIntBinOp::DivSI | ArithIntBinOp::RemSI,
+                                    op: ArithIntBinOp::AddI
+                                        | ArithIntBinOp::SubI
+                                        | ArithIntBinOp::MulI
+                                        | ArithIntBinOp::DivSI
+                                        | ArithIntBinOp::RemSI,
                                     ..
                                 }
                             )

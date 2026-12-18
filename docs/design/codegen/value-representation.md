@@ -34,6 +34,11 @@ related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
 - 두 워드 값은 정수가 아니다. 산술과 크기 비교를 하지 않고 워드별로 같은지만 비교한다.
 - 포인터 여부는 [참조 카운팅 대상](../memory/perceus.md#data-structures)과 별개다. `ffi.Ptr<T>`는 포인터지만 참조 카운팅하지 않는다.
 - 메모리에서 읽은 좁은 정수는 워드로 확장한 상태로 다루고, 쓸 때 원래 폭으로 줄인다.
+- 정수 산술의 범위 검사와 부호는 [승인된 산술 계약](../../adr/0007-checked-integer-arithmetic.md)에 따른다. 산술 결과의 검사는 좁히기·저장 전에 이루어진다. 64비트에서는 백엔드가 수학적 범위 초과를 검출한다. [COR-6 검증 보고서](../../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)
+
+COR-6 하강 방식: Cranelift는 정수 연산의 결과와 오버플로 플래그를 함께 계산한다. Cranelift 0.116의 RISC-V 하강에서 플래그 연산을 지원하지 않으므로 덧셈·뺄셈의 부호나 자리올림과 곱셈의 상위 워드로 범위 초과를 검출한다. LLVM 실행 경로는 `llvm.*.with.overflow`를 사용한다. MLIR 실행 하강에서는 정수 연산과 부호를 명시하는 검사 연산을 유지하여 WASM에서 동등한 검사로 내린다. 부호 없는 64비트의 비교·나눗셈·나머지는 부호 없는 연산으로 처리한다. 나눗셈은 제수 0 검사 뒤 부호 있는 최솟값과 `-1`의 몫만 오버플로 처리한다. 검사를 제공하지 않는 최적화 경로는 실행 검사 경로를 사용해야 한다.
+
+[`const` 평가기](../../../crates/avocet-hir/src/const_eval.rs)는 정수 계산의 중간 결과를 `i128`로 표현하고 결과 타입의 범위를 확인한다. HIR 검사와 Cranelift의 상수 방출이 이 평가기를 공유한다. HIR은 산술 실패를 해당 식의 소스 위치와 함께 진단하므로 백엔드를 고르기 전에 CLI 명령에 전달된다.
 
 ## Backend-specific Considerations
 
@@ -45,7 +50,7 @@ related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
 
 ## Testing and Verification
 
-`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 검사한다.
+`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 배치를 검사한다. [COR-6 종단 간 테스트](../../../crates/avocet-cli/tests/cor6_integer_e2e.rs)는 정수 실행 경계와 상수 진단을 검사한다.
 
 ## Implementation Status
 

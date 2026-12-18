@@ -5,6 +5,7 @@ use avocet_parser as ast;
 
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
 
+use crate::const_eval::{ConstVal, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
@@ -121,6 +122,7 @@ pub(crate) struct Lowerer<'a> {
     fn_sigs: Vec<FnSig>,
     fn_map: HashMap<String, FnId>,
     const_map: HashMap<String, ConstSymbol>,
+    const_values: HashMap<ByteSpan, ConstVal>,
     structs: Vec<StructMeta>,
     struct_map: HashMap<String, StructId>,
     enums: Vec<EnumMeta>,
@@ -171,6 +173,7 @@ impl<'a> Lowerer<'a> {
             fn_sigs: Vec::new(),
             fn_map: HashMap::new(),
             const_map: HashMap::new(),
+            const_values: HashMap::new(),
             structs: Vec::new(),
             struct_map: HashMap::new(),
             enums: Vec::new(),
@@ -298,6 +301,19 @@ impl<'a> Lowerer<'a> {
 
                 // A module path starts with its package's name.
                 let package = segments[0].clone();
+                if package == "std"
+                    && !crate::stdlib::is_module(full_path)
+                    && self.registry.and_then(|reg| reg.get(full_path)).is_none()
+                {
+                    self.emit_error(
+                        ErrorCode::E4002,
+                        format!("Unknown standard library module '{full_path}'."),
+                        u.path.span,
+                        format!("cannot import '{written_path}'"),
+                    );
+                    self.unresolved_imports.insert(alias);
+                    continue;
+                }
                 if let Some(reg) = self.registry {
                     if let Some(reason) = reg.import_error(&written_path) {
                         self.emit_error(
@@ -582,8 +598,28 @@ impl<'a> Lowerer<'a> {
             }
         }
 
-        // Pass 2: type-check consts, structs/invariants, enums, traits, impls, functions, and tests.
+        // Check globals in declaration order before any body can refer to them.
         let mut consts = Vec::new();
+        for item in &program.items {
+            let ast::Item::Const(c) = item else {
+                continue;
+            };
+            let expected_ty = self.resolve_type(&c.ty);
+            let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+            let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
+            ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
+            coerce_optional(&mut value, &expected_ty);
+            ctx.validate_const_initializer(c.name.span, &value);
+            consts.push(HirConst {
+                is_pub: c.is_pub,
+                name: c.name.name.clone(),
+                ty: expected_ty,
+                value,
+                span: c.span,
+            });
+        }
+
+        // Pass 2: type-check structs/invariants, enums, traits, impls, functions, and tests.
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut traits = Vec::new();
@@ -597,21 +633,6 @@ impl<'a> Lowerer<'a> {
 
         for item in &program.items {
             match item {
-                ast::Item::Const(c) => {
-                    let expected_ty = self.resolve_type(&c.ty);
-                    let mut ctx = BodyChecker::new(self, Ty::Unit, false);
-                    let mut value = ctx.check_expr(&c.value, Some(&expected_ty));
-                    ctx.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
-                    coerce_optional(&mut value, &expected_ty);
-                    ctx.validate_const_expr(&value);
-                    consts.push(HirConst {
-                        is_pub: c.is_pub,
-                        name: c.name.name.clone(),
-                        ty: expected_ty,
-                        value,
-                        span: c.span,
-                    });
-                }
                 ast::Item::Struct(s) => {
                     let id = self.structs[struct_idx].id;
                     struct_idx += 1;
@@ -647,7 +668,7 @@ impl<'a> Lowerer<'a> {
                     let hir_test = self.lower_test(t);
                     tests.push(hir_test);
                 }
-                ast::Item::Use(_) => {}
+                ast::Item::Const(_) | ast::Item::Use(_) => {}
                 ast::Item::ExternFn(_) => {}
             }
         }
@@ -1901,6 +1922,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         None
     }
 
+    fn validate_const_initializer(&mut self, decl_span: ByteSpan, expr: &HirExpr) {
+        self.validate_const_expr(expr);
+        match eval_const_expr(expr, &|name, span| {
+            // Imported declarations use another file's byte offsets.
+            if name.contains('.') {
+                return None;
+            }
+            self.lowerer.const_values.get(&span).cloned()
+        }) {
+            Ok(value) => {
+                self.lowerer.const_values.insert(decl_span, value);
+            }
+            Err(error) => {
+                if let Some(diag) = error.arithmetic_diagnostic(self.lowerer.source) {
+                    self.lowerer.diagnostics.push(diag);
+                }
+            }
+        }
+    }
+
     fn validate_const_expr(&mut self, expr: &HirExpr) {
         match &expr.kind {
             HirExprKind::IntLit(_)
@@ -2216,7 +2257,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let expected_ty = self.lowerer.resolve_type(&c.ty);
                 let value = self.check_expr(&c.value, Some(&expected_ty));
                 self.expect_assignable(&expected_ty, &value.ty, value.span, "constant value");
-                self.validate_const_expr(&value);
+                self.validate_const_initializer(c.name.span, &value);
                 if let Some(scope) = self.local_consts.last_mut() {
                     scope.insert(
                         c.name.name.clone(),
