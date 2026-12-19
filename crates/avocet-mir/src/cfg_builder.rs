@@ -1404,20 +1404,33 @@ impl<'a> CfgFnBuilder<'a> {
                     MirCallee::BuiltinErr => ("Err".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::BuiltinSome => ("Some".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::Dynamic(inner) => {
-                        let op = self.lower_expr(inner);
-                        if self.ctx.native_tasks
-                            && matches!(inner.ty, Ty::Fn { .. })
-                            && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
+                        if let MirExprKind::Field { base, field } = &inner.kind
+                            && field == "__list_move"
                         {
+                            let recv = self.lower_expr(base);
                             (
-                                "value.__invoke".into(),
+                                ".__list_move".to_string(),
                                 vec![MirCfgArg {
-                                    operand: op,
+                                    operand: recv,
                                     pass_by_mut: false,
                                 }],
                             )
                         } else {
-                            (op.to_string(), Vec::with_capacity(args.len()))
+                            let op = self.lower_expr(inner);
+                            if self.ctx.native_tasks
+                                && matches!(inner.ty, Ty::Fn { .. })
+                                && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
+                            {
+                                (
+                                    "value.__invoke".into(),
+                                    vec![MirCfgArg {
+                                        operand: op,
+                                        pass_by_mut: false,
+                                    }],
+                                )
+                            } else {
+                                (op.to_string(), Vec::with_capacity(args.len()))
+                            }
                         }
                     }
                 };
@@ -1493,6 +1506,28 @@ impl<'a> CfgFnBuilder<'a> {
                             });
                         }
                     }
+                }
+                if callee_name == ".__list_move" && lowered_args.len() == 4 {
+                    let [dst, dst_index, src, src_index] = lowered_args.as_slice() else {
+                        unreachable!("list move has receiver and three arguments")
+                    };
+                    let (MirOperand::Place(dst), MirOperand::Place(src)) =
+                        (&dst.operand, &src.operand)
+                    else {
+                        unreachable!("sort work lists are places")
+                    };
+                    self.push_inst(MirInst::ListMove {
+                        dst: dst.clone(),
+                        dst_index: dst_index.operand.clone(),
+                        src: src.clone(),
+                        src_index: src_index.operand.clone(),
+                        site: {
+                            let pos = self.ctx.source.line_col(expr.span.start);
+                            (pos.line as u32, pos.col as u32)
+                        },
+                        span: expr.span,
+                    });
+                    return MirOperand::ConstUnit;
                 }
                 // Keep the concrete JSON type before the native ABI widens small integers.
                 let json_ty = match (callee_name.as_str(), &expr.ty) {

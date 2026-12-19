@@ -42,7 +42,7 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 인라인한 비교 클로저의 `mut` 없는 매개변수는 일반 함수의 기본 매개변수처럼 원소를 읽기 전용으로 빌린다([RFC-0011](../../rfcs/0011-borrowed-sort-comparator-elements.md)). HIR 하강은 해당 지역 변수에 `borrowed`를 표시하고, CFG 생성은 범위 검사하는 원소 위치를 임시 값 없이 그 지역 변수에 바로 묶는다. 클로저는 컴파일러가 만든 작업 목록을 이름으로 가리킬 수 없고, 비교가 끝날 때까지 작업 목록에 쓰지 않으므로 빌림은 비교 본문 동안 유효하다. Perceus의 처리는 [빌린 지역 변수](../memory/perceus.md#algorithms)에 있다. `mut` 매개변수는 기존처럼 원소의 복사본을 소유한다. 함수 이름 비교자는 일반 호출 규칙을 따른다.
 
-병합 쓰기는 지금 원소를 `dup`해 대입하고 밀려난 원소를 해제한다. 이를 참조 카운트 없는 이동으로 바꾸는 [RFC-0013](../../rfcs/0013-sort-merge-element-moves.md)은 승인되었고 아직 구현되지 않았다. 설계는 [`sort_by` 병합의 원소 이동](sort-merge-element-moves.md)에 있다.
+힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
 
 ## Invariants
 

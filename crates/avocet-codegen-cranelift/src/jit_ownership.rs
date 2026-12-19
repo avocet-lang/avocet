@@ -1263,6 +1263,16 @@ fn cfg_body_supported(
     cfg.blocks.iter().all(|bb| {
         bb.insts.iter().all(|inst| {
         let ok__ = match inst {
+            MirInst::ListMove { dst, src, dst_index, src_index, .. } => {
+                matches!(dst, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && matches!(src, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && matches!(binding_ty(dst), Some(Ty::List(elem)) if avocet_mir::needs_rc(&elem))
+                    && binding_ty(dst) == binding_ty(src)
+                    && matches!(operand_ty(dst_index), Some(Ty::I64))
+                    && matches!(operand_ty(src_index), Some(Ty::I64))
+                    && op_supported(dst_index)
+                    && op_supported(src_index)
+            }
             MirInst::StorageLive { .. }
             | MirInst::StorageDead { .. }
             | MirInst::ContractCheck {

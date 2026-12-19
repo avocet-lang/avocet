@@ -656,6 +656,22 @@ impl<'a> FnLowerer<'a> {
                         }
                         collect_operand_slot_uses(operand, bb_idx, &mut used_blocks);
                     }
+                    MirInst::ListMove {
+                        dst,
+                        dst_index,
+                        src,
+                        src_index,
+                        ..
+                    } => {
+                        for place in [dst, src] {
+                            if let Some(k) = place_root_slot(place) {
+                                used_blocks.entry(k).or_default().insert(bb_idx);
+                                *write_counts.entry(k).or_insert(0) += usize::from(place == dst);
+                            }
+                        }
+                        collect_operand_slot_uses(dst_index, bb_idx, &mut used_blocks);
+                        collect_operand_slot_uses(src_index, bb_idx, &mut used_blocks);
+                    }
                     // Copy-on-write may store a copy back into the place it reads.
                     MirInst::MakeUnique { place, .. } => {
                         if let Some(k) = place_root_slot(place) {
@@ -5032,6 +5048,41 @@ fn lower_cfg_body(
                         next_v = checked;
                     }
                     lowerer.write_place(place, next_v, next_ty, &mut ops);
+                }
+                MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    site,
+                    span: _,
+                } => {
+                    let (dst_v, dst_ty) = lowerer.lower_place_read(dst, &mut ops);
+                    let (dst_index_v, dst_index_ty) = lowerer.lower_operand(dst_index, &mut ops);
+                    let (src_v, src_ty) = lowerer.lower_place_read(src, &mut ops);
+                    let (src_index_v, src_index_ty) = lowerer.lower_operand(src_index, &mut ops);
+                    let elem_ty = match lowerer.place_avo_ty(dst) {
+                        Some(Ty::List(elem)) => *elem,
+                        _ => Ty::Error,
+                    };
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.list_move".to_string(),
+                        result: None,
+                        operands: vec![
+                            (dst_v, dst_ty),
+                            (dst_index_v, dst_index_ty),
+                            (src_v, src_ty),
+                            (src_index_v, src_index_ty),
+                        ],
+                        attrs: vec![
+                            ("elem_size".to_string(), MlirAttr::Int(8)),
+                            ("line".to_string(), MlirAttr::Int(site.0 as i64)),
+                            ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                            ("line".to_string(), MlirAttr::Int(site.0 as i64)),
+                            ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                            ("elem_ty".to_string(), MlirAttr::Str(elem_ty.to_string())),
+                        ],
+                    });
                 }
                 MirInst::ContractCheck {
                     kind,

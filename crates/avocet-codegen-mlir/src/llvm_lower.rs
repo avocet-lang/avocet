@@ -2410,6 +2410,50 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.list_move" if self.executable => {
+                        if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
+                            operands.as_slice()
+                        {
+                            let dst = self.resolve_val(dst, remap);
+                            let dst_index = self.resolve_val(dst_index, remap);
+                            let src = self.resolve_val(src, remap);
+                            let src_index = self.resolve_val(src_index, remap);
+                            self.decls.insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
+                            let line = generic_int_attr(attrs, "line");
+                            let col = generic_int_attr(attrs, "col");
+                            for (list, index) in [(&dst, &dst_index), (&src, &src_index)] {
+                                let len_ptr = self.fresh("move_len_ptr");
+                                let len = self.fresh("move_len");
+                                let valid = self.fresh("move_bounds");
+                                let ok = self.fresh("move_bounds_ok");
+                                let fail = self.fresh("move_bounds_fail");
+                                let _ = writeln!(
+                                    out,
+                                    "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})\n  unreachable\n{}:",
+                                    avocet_rt::AVOCET_LIST_LEN_OFFSET,
+                                    fail.trim_start_matches('%'),
+                                    ok.trim_start_matches('%')
+                                );
+                                *cur_label = ok;
+                            }
+                            let dst_data_field = self.fresh("move_dst_data_ptr");
+                            let dst_data = self.fresh("move_dst_data");
+                            let dst_offset = self.fresh("move_dst_offset");
+                            let dst_elem = self.fresh("move_dst_elem");
+                            let src_data_field = self.fresh("move_src_data_ptr");
+                            let src_data = self.fresh("move_src_data");
+                            let src_offset = self.fresh("move_src_offset");
+                            let src_elem = self.fresh("move_src_elem");
+                            let word = self.fresh("move_word");
+                            let _ = writeln!(
+                                out,
+                                "  {src_data_field} = getelementptr i8, ptr {src}, i64 {}\n  {src_data} = load ptr, ptr {src_data_field}, align 8{LIST_HEADER_TBAA}\n  {src_offset} = mul i64 {src_index}, 8\n  {src_elem} = getelementptr i8, ptr {src_data}, i64 {src_offset}\n  {word} = load i64, ptr {src_elem}, align 8{LIST_ELEM_TBAA}\n  {dst_data_field} = getelementptr i8, ptr {dst}, i64 {}\n  {dst_data} = load ptr, ptr {dst_data_field}, align 8{LIST_HEADER_TBAA}\n  {dst_offset} = mul i64 {dst_index}, 8\n  {dst_elem} = getelementptr i8, ptr {dst_data}, i64 {dst_offset}\n  store i64 {word}, ptr {dst_elem}, align 8{LIST_ELEM_TBAA}",
+                                avocet_rt::AVOCET_LIST_DATA_OFFSET,
+                                avocet_rt::AVOCET_LIST_DATA_OFFSET
+                            );
+                            self.bounds_trap_count += 2;
+                        }
+                    }
                     "avocet.call_builtin"
                         if self.executable && numeric_cast_target(attrs).is_some() =>
                     {

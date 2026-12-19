@@ -3,7 +3,7 @@ title: sort_by 병합은 힙 원소를 참조 카운트 없이 옮긴다
 id: ADR-0013
 type: adr
 status: active
-implementation: not-started
+implementation: partial
 since: v0.1.3
 last-reviewed: 2026-12-19
 related: [RFC-0013, RFC-0011, ADR-0009, ADR-0011, ADR-0012, DESIGN-MIR-001, DESIGN-MIR-002, DESIGN-MEM-002]

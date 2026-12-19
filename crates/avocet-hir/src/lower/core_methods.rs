@@ -22,9 +22,136 @@ use avocet_parser as ast;
 use super::BodyChecker;
 use crate::hir::{
     BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirMatchArm, HirPattern,
-    HirPatternKind, HirStmt, LocalId,
+    HirPatternKind, HirStmt, HirStringPart, LocalId,
 };
 use crate::ty::Ty;
+
+fn sort_elem_needs_rc(ty: &Ty) -> bool {
+    match ty {
+        Ty::I8
+        | Ty::I16
+        | Ty::I32
+        | Ty::I64
+        | Ty::U8
+        | Ty::U16
+        | Ty::U32
+        | Ty::U64
+        | Ty::F32
+        | Ty::F64
+        | Ty::Bool
+        | Ty::Unit
+        | Ty::Error => false,
+        Ty::Named { name, .. }
+            if name == "std.arena.Id"
+                || name == "TaskScope"
+                || name == "TaskHandle"
+                || name == "std.time.Duration"
+                || name == "std.time.Instant"
+                || name.starts_with("ffi.")
+                || avocet_ffi::is_foreign_module(name)
+                    && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
+        {
+            false
+        }
+        Ty::Optional(inner) => sort_elem_needs_rc(inner) || is_sort_inline_scalar(inner),
+        Ty::Result { ok, err } => {
+            sort_elem_needs_rc(ok)
+                || sort_elem_needs_rc(err)
+                || (is_sort_inline_scalar(ok) && is_sort_inline_scalar(err))
+        }
+        Ty::Tuple(items) => !items.is_empty(),
+        _ => true,
+    }
+}
+
+fn is_sort_inline_scalar(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::F32
+            | Ty::F64
+            | Ty::Bool
+            | Ty::Unit
+            | Ty::Error
+    )
+}
+
+fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
+    fn block(body: &HirBlock) -> bool {
+        body.stmts.iter().any(|stmt| match stmt {
+            HirStmt::Let { value, .. } | HirStmt::Expr(value) => expr(value),
+            HirStmt::Return { value, .. } => value.as_ref().is_some_and(expr),
+            HirStmt::Assert {
+                condition, message, ..
+            } => expr(condition) || message.as_ref().is_some_and(expr),
+            HirStmt::While {
+                condition, body, ..
+            } => expr(condition) || block(body),
+            HirStmt::For { iterable, body, .. } => expr(iterable) || block(body),
+            HirStmt::Defer { body, .. } => expr(body),
+            HirStmt::Assign { target, value, .. } => expr(target) || expr(value),
+            HirStmt::Const(_) => false,
+        }) || body.tail_expr.as_deref().is_some_and(expr)
+    }
+    fn expr(node: &HirExpr) -> bool {
+        match &node.kind {
+            HirExprKind::Unary {
+                op: UnaryOp::Await, ..
+            }
+            | HirExprKind::AsyncBlock(_) => true,
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Try(operand)
+            | HirExprKind::Old { inner: operand, .. }
+            | HirExprKind::Field { base: operand, .. } => expr(operand),
+            HirExprKind::Binary { left, right, .. } => expr(left) || expr(right),
+            HirExprKind::Call { callee, args } => {
+                matches!(callee, HirCallee::Method { method, .. } if method == "sleep_ms")
+                    || matches!(callee, HirCallee::ImportedFunction { module, name, .. } if module == "task" && name == "sleep_ms")
+                    || match callee {
+                        HirCallee::Method { receiver, .. } => expr(receiver),
+                        HirCallee::Dynamic(inner) => expr(inner),
+                        _ => false,
+                    }
+                    || args.iter().any(expr)
+            }
+            HirExprKind::Lambda { body, .. } => expr(body),
+            HirExprKind::Match { scrutinee, arms } => {
+                expr(scrutinee)
+                    || arms
+                        .iter()
+                        .any(|arm| arm.guard.as_ref().is_some_and(expr) || expr(&arm.body))
+            }
+            HirExprKind::ListLit(items) | HirExprKind::TupleLit(items) => items.iter().any(expr),
+            HirExprKind::MapLit(items) => items
+                .iter()
+                .any(|item| expr(&item.key) || expr(&item.value)),
+            HirExprKind::StructLit { fields, .. } => fields.iter().any(|field| expr(&field.value)),
+            HirExprKind::Index { base, index } => expr(base) || expr(index),
+            HirExprKind::StringInterp(parts) => parts.iter().any(|part| match part {
+                HirStringPart::Expr { expr: inner, .. } => expr(inner),
+                HirStringPart::Literal(_) => false,
+            }),
+            HirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => expr(condition) || block(then_branch) || else_branch.as_deref().is_some_and(expr),
+            HirExprKind::Block(inner) => block(inner),
+            _ => false,
+        }
+    }
+    match &node.kind {
+        HirExprKind::Lambda { body, .. } => expr(body),
+        _ => false,
+    }
+}
 
 /// Methods on `str`, with their parameter types and result.
 const STR_METHODS: &[&str] = &[
@@ -1378,6 +1505,24 @@ impl BodyChecker<'_, '_> {
         let min_n = |x: HirExpr| b.if_expr(b.bin(BinaryOp::Lt, x.clone(), v(n), Ty::Bool), x, v(n));
         let add = |x: HirExpr, y: HirExpr| b.bin(BinaryOp::Add, x, y, i64t.clone());
         let two_w = b.bin(BinaryOp::Mul, b.int(2), v(w), i64t.clone());
+        let move_elements = sort_elem_needs_rc(elem) && !sort_comparator_may_suspend(f);
+        let write_elem = |dst_index: HirExpr, src_index: HirExpr| {
+            if move_elements {
+                HirStmt::Expr(b.method(
+                    b.local(buf, &lt),
+                    "__list_move",
+                    vec![dst_index, b.local(a, &lt), src_index],
+                    Ty::Unit,
+                ))
+            } else {
+                b.set_index(
+                    b.local(buf, &lt),
+                    dst_index,
+                    elem,
+                    b.index(b.local(a, &lt), src_index, elem),
+                )
+            }
+        };
 
         // Like default parameters, immutable comparator parameters borrow their elements
         // (RFC-0011). The closure cannot name the work list `a`, which stays alive and unchanged
@@ -1410,24 +1555,8 @@ impl BodyChecker<'_, '_> {
         );
         let merge_step = b.if_stmt(
             take_left,
-            vec![
-                b.set_index(
-                    b.local(buf, &lt),
-                    v(k),
-                    elem,
-                    b.index(b.local(a, &lt), v(i), elem),
-                ),
-                b.incr(i),
-            ],
-            Some(vec![
-                b.set_index(
-                    b.local(buf, &lt),
-                    v(k),
-                    elem,
-                    b.index(b.local(a, &lt), v(j), elem),
-                ),
-                b.incr(j),
-            ]),
+            vec![write_elem(v(k), v(i)), b.incr(i)],
+            Some(vec![write_elem(v(k), v(j)), b.incr(j)]),
         );
         let inner = b.while_(
             b.bin(BinaryOp::Lt, v(lo), v(n), Ty::Bool),

@@ -541,6 +541,7 @@ fn inst_is_safe_for_rc_elision(
         | MirInst::FfiPin { place, .. }
         | MirInst::FfiUnpin { place, .. } => !touches_tracked(place),
         MirInst::CompoundAssign { place, .. } => !touches_tracked(place),
+        MirInst::ListMove { dst, src, .. } => !touches_tracked(dst) && !touches_tracked(src),
         MirInst::Assign { place, rvalue, .. } => {
             if touches_tracked(place) {
                 return false;

@@ -987,6 +987,19 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && (string_attr(attrs, "release").is_some()
                             || attrs.iter().any(|(key, _)| key == "writeback"))
                 }
+                "avocet.list_move" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetList),
+                            (_, MlirType::I64),
+                            (_, MlirType::AvocetList),
+                            (_, MlirType::I64)
+                        ]
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "elem_size" && *value == MlirAttr::Int(8))
+                }
                 // Without the layout attributes LLVM would read and write at offset 0.
                 "avocet.field_get" => attrs.iter().any(|(key, _)| key == "offset"),
                 // A scalar store, or a heap value whose field releases the value it displaces

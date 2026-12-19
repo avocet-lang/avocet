@@ -3,7 +3,7 @@ title: sort_by 병합의 원소 이동
 id: DESIGN-MIR-002
 type: design
 status: active
-implementation: not-started
+implementation: partial
 since: v0.1.3
 last-reviewed: 2026-12-19
 related: [RFC-0013, RFC-0011, ADR-0009, ADR-0011, ADR-0012, ADR-0013, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004, DESIGN-MEM-006, DESIGN-CG-003, DESIGN-CG-004, DESIGN-CG-005]
@@ -13,7 +13,7 @@ related: [RFC-0013, RFC-0011, ADR-0009, ADR-0011, ADR-0012, ADR-0013, DESIGN-MIR
 
 ## Overview
 
-[RFC-0013](../../rfcs/0013-sort-merge-element-moves.md)을 구현하는 설계다. 결정은 [ADR-0013](../../adr/0013-sort-merge-element-moves.md)에 있다. 아직 코드에 반영되지 않았다.
+[RFC-0013](../../rfcs/0013-sort-merge-element-moves.md)을 구현하는 설계다. 결정은 [ADR-0013](../../adr/0013-sort-merge-element-moves.md)에 있다. MIR, Cranelift 네이티브, LLVM Release 경로에 반영되어 있다.
 
 [`sort_by` 하강](optimization-pipeline.md)은 두 작업 목록 `a`와 `buf`를 번갈아 쓰는 bottom-up 병합 정렬이다. 현재 병합 쓰기 `buf[k] = a[i]`는 MIR에서 다음과 같다.
 
@@ -119,9 +119,9 @@ CFG 생성이 `__list_move` 호출을 이 명령으로 바꾼다. 덤프 형식�
 
 ## Backend-specific Considerations
 
-- **Cranelift(JIT, Debug AOT).** [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 지원 판정과 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)의 CFG 하강에 추가한다. 범위 검사는 기존 리스트 읽기의 부호 없는 비교를 재사용한다.
+- **Cranelift(JIT, Debug AOT).** [`jit_ownership.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 지원 판정과 [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs)의 CFG 하강에 추가했다. 범위 검사는 런타임의 기존 리스트 길이·범위 트랩 인터페이스를 쓴다.
 - **MLIR·LLVM Release.** [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 두 `AvocetBoundsCheck`와 `avocet.list_move` 연산을 만든다. [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)는 데이터 포인터 적재에 `list.header`, 원소 적재·저장에 `list.elem` 태그를 붙인다. [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs)는 두 리스트가 `AvocetList`이고 간격이 8일 때 받는다. 범위 검사의 제거는 기존 `bounds_flow` 규칙을 따른다.
-- **WASM.** [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 기존 `emit_memref_addr`로 두 주소를 계산해 적재·저장한다.
+- **WASM.** [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 기존 `emit_memref_addr`로 두 주소를 계산해 적재·저장한다. 다만 현재 WASM 하강은 작업 버퍼를 만드는 `__slice` 호출을 지원하지 않아, 힙 원소 `sort_by` 프로그램은 `list_move` 실행까지 도달하지 못한다.
 - 어느 백엔드든 하강할 수 없으면 기존 함수 단위 대체 규칙을 따른다.
 
 ## Performance Considerations
@@ -143,7 +143,7 @@ CFG 생성이 `__list_move` 호출을 이 명령으로 바꾼다. 덤프 형식�
 
 ## Implementation Status
 
-구현되지 않았다. 구현과 검증이 끝나면 이 문서의 상태를 갱신한다.
+MIR 형태·유일성 추적·Cranelift 및 LLVM Release 원소 이동을 구현했다. MIR 단위 테스트와 LLVM Release/Cranelift Debug 정렬 e2e가 통과했다. 성능 측정은 [RFC-0013 검증 보고서](../../reports/benchmarks/rfc-0013-sort-list-move.md)에 기록했으며 `record_sort` 두 입력에서 Rust 대비 2배 이내다. WASM에서 정렬을 막는 `__slice` 미지원 때문에 백엔드 일관성 검증은 끝나지 않았다. 엄격 할당 감사, 회수 감사, ASAN·LSAN 및 전체 릴리스 비교도 아직 수행하지 않았다.
 
 ## Known Limitations
 

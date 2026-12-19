@@ -541,6 +541,7 @@ fn keep_updated_shared_values_on_heap(
                     },
                 ),
                 MirInst::CompoundAssign { place, .. } => (place, None),
+                MirInst::ListMove { dst, .. } => (dst, None),
                 _ => continue,
             };
             if !matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. }) {
@@ -657,6 +658,15 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
                     whole_use(operand, &mut candidates);
                     continue;
                 }
+                MirInst::ListMove { dst, src, .. } => {
+                    if let Some(k) = root_key(dst) {
+                        candidates.remove(&k);
+                    }
+                    if let Some(k) = root_key(src) {
+                        candidates.remove(&k);
+                    }
+                    continue;
+                }
                 MirInst::ContractCheck {
                     operand: Some(op), ..
                 } => {
@@ -746,6 +756,18 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
             MirInst::CompoundAssign { place, operand, .. } => {
                 out.extend(root_key(place));
                 mark_operand_var(operand, &mut out);
+            }
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                out.extend(root_key(dst));
+                out.extend(root_key(src));
+                mark_operand_var(dst_index, &mut out);
+                mark_operand_var(src_index, &mut out);
             }
             MirInst::Dup { place, .. }
             | MirInst::Drop { place, .. }

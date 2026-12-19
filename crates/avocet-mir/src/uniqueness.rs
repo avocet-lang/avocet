@@ -76,9 +76,9 @@ fn insert_make_unique(body: &mut MirCfgBody, structs: &StructFields<'_>) {
         let mut insts = Vec::with_capacity(bb.insts.len());
         for inst in std::mem::take(&mut bb.insts) {
             let target = match &inst {
-                MirInst::Assign { place, .. } | MirInst::CompoundAssign { place, .. } => {
-                    Some(place)
-                }
+                MirInst::Assign { place, .. }
+                | MirInst::CompoundAssign { place, .. }
+                | MirInst::ListMove { dst: place, .. } => Some(place),
                 _ => None,
             };
             if let Some(place) = target
@@ -515,6 +515,13 @@ fn update_list_uniqueness(
                 if fresh {
                     unique.insert(b);
                 }
+            }
+        }
+        MirInst::ListMove { dst, .. } => {
+            if let Some(b) = binding(dst)
+                && !unique.contains(&b)
+            {
+                unique.clear();
             }
         }
         MirInst::Eval { rvalue, .. } => match rvalue {

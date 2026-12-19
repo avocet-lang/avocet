@@ -230,6 +230,20 @@ fn sort_by_work_buffers_remain_unique_across_merge_loops() {
         lower("fn sort(input: [i64]) -> [i64] {\n    return input.sort_by(|a, b| a < b)\n}\n");
     let body = cfg(&program, "sort");
     assert!(make_unique_places(body).is_empty(), "{}", body.dump());
+    assert!(
+        !body.dump().contains("list_move"),
+        "scalar elements need no RC move"
+    );
+}
+
+#[test]
+fn sort_by_with_a_suspending_comparator_keeps_owned_element_writes() {
+    let program = lower(
+        "struct Rec {\n    key: i64\n}\nasync fn wait_sort(input: [Rec]) -> [Rec] {\n    return input.sort_by(|a, b| {\n        task.sleep_ms(1)\n        a.key < b.key\n    })\n}\n",
+    );
+    let dump = cfg(&program, "wait_sort").dump();
+    assert!(!dump.contains("list_move"), "{dump}");
+    assert!(dump.contains("$b") && dump.contains("__slice"), "{dump}");
 }
 
 /// RFC-0011: immutable `sort_by` comparator parameters borrow their elements like default
@@ -278,9 +292,10 @@ fn by_scaled_key(input: [Rec]) -> [Rec] {
         "{}",
         by_key.dump()
     );
-    // Merge writes still duplicate the element they store; the comparison itself takes none.
+    // The comparison borrows its inputs, and merge writes transfer element words without RC.
     let dump = by_key.dump();
-    assert_eq!(dump.matches("dup($a").count(), 2, "{dump}");
+    assert_eq!(dump.matches("list_move(").count(), 2, "{dump}");
+    assert_eq!(dump.matches("dup($a").count(), 0, "{dump}");
     assert!(dump.contains("a = $a") && dump.contains("b = $a"), "{dump}");
     for local in ["a", "b"] {
         assert_eq!(rc_of(by_key, local).0 + rc_of(by_key, local).1, 0, "{dump}");

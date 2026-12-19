@@ -2157,6 +2157,31 @@ impl<'a> WasmFnCompiler<'a> {
                         }
                     }
                 }
+                "avocet.list_move" => {
+                    if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
+                        operands.as_slice()
+                    {
+                        for (list, index) in [(dst, dst_index), (src, src_index)] {
+                            self.emit_get(index, WasmValType::I64);
+                            self.emit_get(list, WasmValType::I32);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            self.code.push(0x5A); // i64.ge_u
+                            self.code.extend([0x04, 0x40]); // if (out of bounds)
+                            self.emit_get(index, WasmValType::I64);
+                            self.emit_get(list, WasmValType::I32);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            wasm_i32(&mut self.code, attr_int(attrs, "line").unwrap_or(0) as i32);
+                            wasm_i32(&mut self.code, attr_int(attrs, "col").unwrap_or(0) as i32);
+                            self.call_runtime(FN_BOUNDS_TRAP);
+                            self.code.push(0x00); // unreachable
+                            self.code.push(0x0B); // end if
+                        }
+                        self.emit_memref_addr(src, std::slice::from_ref(src_index));
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                        self.emit_memref_addr(dst, std::slice::from_ref(dst_index));
+                        self.emit_wasm_store(WasmValType::I64, 0);
+                    }
+                }
                 "avocet.alloc_struct" | "avocet.stack_struct" | "avocet.tuple" => {
                     if let Some((res, _)) = result {
                         if let Some(&tag) =

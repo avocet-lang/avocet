@@ -3019,6 +3019,13 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
             MirInst::Dup { place, .. }
             | MirInst::Drop { place, .. }
             | MirInst::PromoteAtomic { place, .. } => place_ok(place),
+            MirInst::ListMove {
+                dst,
+                src,
+                dst_index,
+                src_index,
+                ..
+            } => place_ok(dst) && place_ok(src) && operand_ok(dst_index) && operand_ok(src_index),
             MirInst::Assign { place, rvalue, .. } => {
                 matches!(
                     place,
@@ -5626,6 +5633,73 @@ fn compile_native_cfg_body<M: Module>(
                     }
                     MirInst::MakeUnique { place, .. } => {
                         emit_make_unique(&mut builder, place, &local_vars, &temp_vars)?;
+                    }
+                    MirInst::ListMove {
+                        dst,
+                        dst_index,
+                        src,
+                        src_index,
+                        site,
+                        ..
+                    } => {
+                        let (dst_list, _) = eval_place(&mut builder, dst, &local_vars, &temp_vars)?;
+                        let (src_list, _) = eval_place(&mut builder, src, &local_vars, &temp_vars)?;
+                        let (dst_idx, _) = eval_op(
+                            &mut builder,
+                            dst_index,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        let (src_idx, _) = eval_op(
+                            &mut builder,
+                            src_index,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        for (list, index) in [(dst_list, dst_idx), (src_list, src_idx)] {
+                            let len_ptr = builder
+                                .ins()
+                                .iadd_imm(list, avocet_rt::AVOCET_LIST_LEN_OFFSET as i64);
+                            let len = builder.ins().load(types::I64, MemFlags::new(), len_ptr, 0);
+                            let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+                            let pass = builder.create_block();
+                            let fail = builder.create_block();
+                            builder.set_cold_block(fail);
+                            builder.ins().brif(valid, pass, &[], fail, &[]);
+                            builder.switch_to_block(fail);
+                            let line = builder.ins().iconst(types::I32, i64::from(site.0));
+                            let col = builder.ins().iconst(types::I32, i64::from(site.1));
+                            builder.ins().call(rt.list_bounds, &[index, len, line, col]);
+                            if let Some(id) = bounds_id {
+                                let id = builder.ins().iconst(types::I64, i64::from(id));
+                                builder.ins().call(rt.trap, &[id]);
+                            }
+                            let zero = zero_value(&mut builder, ret_clif_ty);
+                            builder.ins().return_(&[zero]);
+                            builder.switch_to_block(pass);
+                        }
+                        let src_data_field = builder
+                            .ins()
+                            .iadd_imm(src_list, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+                        let src_data =
+                            builder
+                                .ins()
+                                .load(ptr_ty, MemFlags::new(), src_data_field, 0);
+                        let src_off = builder.ins().imul_imm(src_idx, 8);
+                        let src_addr = builder.ins().iadd(src_data, src_off);
+                        let word = builder.ins().load(types::I64, MemFlags::new(), src_addr, 0);
+                        let dst_data_field = builder
+                            .ins()
+                            .iadd_imm(dst_list, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+                        let dst_data =
+                            builder
+                                .ins()
+                                .load(ptr_ty, MemFlags::new(), dst_data_field, 0);
+                        let dst_off = builder.ins().imul_imm(dst_idx, 8);
+                        let dst_addr = builder.ins().iadd(dst_data, dst_off);
+                        builder.ins().store(MemFlags::new(), word, dst_addr, 0);
                     }
                     MirInst::CompoundAssign {
                         place:

@@ -405,6 +405,18 @@ pub enum MirInst {
         operand: MirOperand,
         span: ByteSpan,
     },
+    /// Moves one element word between the compiler-owned merge-sort work lists without
+    /// changing its reference count. Generated only by `sort_by` lowering.
+    ListMove {
+        dst: MirPlace,
+        dst_index: MirOperand,
+        src: MirPlace,
+        src_index: MirOperand,
+        /// Source location of the `sort_by` call used if either index is out of bounds.
+        #[serde(default)]
+        site: (u32, u32),
+        span: ByteSpan,
+    },
     ContractCheck {
         kind: ContractCheckKind,
         condition: String,
@@ -482,6 +494,15 @@ impl fmt::Display for MirInst {
             MirInst::CompoundAssign {
                 place, op, operand, ..
             } => write!(f, "{place} {} {operand}", fmt_assignop(*op)),
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")
+            }
             MirInst::ContractCheck {
                 kind,
                 condition,
@@ -743,6 +764,64 @@ impl MirCfgBody {
                         "CFG '{}' block {} jumps to out-of-range block {}",
                         self.name, bb.id, succ
                     ));
+                }
+            }
+            for inst in &bb.insts {
+                if let MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    ..
+                } = inst
+                {
+                    let place_ty = |place: &MirPlace| match place {
+                        MirPlace::Local { id, .. } => self
+                            .locals
+                            .iter()
+                            .find(|local| local.id == *id)
+                            .map(|local| &local.ty)
+                            .or_else(|| {
+                                self.params
+                                    .iter()
+                                    .find(|param| param.local == *id)
+                                    .map(|param| &param.ty)
+                            }),
+                        MirPlace::Temp(id) => self.temps.get(id.0).map(|temp| &temp.ty),
+                        _ => None,
+                    };
+                    let index_is_i64 = |op: &MirOperand| match op {
+                        MirOperand::Place(MirPlace::Local { id, .. }) => {
+                            self.locals
+                                .iter()
+                                .find(|local| local.id == *id)
+                                .map(|local| &local.ty)
+                                .or_else(|| {
+                                    self.params
+                                        .iter()
+                                        .find(|param| param.local == *id)
+                                        .map(|param| &param.ty)
+                                })
+                                == Some(&Ty::I64)
+                        }
+                        MirOperand::Place(MirPlace::Temp(id)) => {
+                            self.temps.get(id.0).is_some_and(|temp| temp.ty == Ty::I64)
+                        }
+                        MirOperand::ConstInt(_) => true,
+                        _ => false,
+                    };
+                    let dst_ty = place_ty(dst);
+                    let src_ty = place_ty(src);
+                    if !matches!((dst_ty, src_ty), (Some(Ty::List(a)), Some(Ty::List(b))) if a == b && crate::needs_rc(a))
+                        || !index_is_i64(dst_index)
+                        || !index_is_i64(src_index)
+                    {
+                        return Err(format!(
+                            "CFG '{}' has an invalid list_move in {bbid}",
+                            self.name,
+                            bbid = bb.id
+                        ));
+                    }
                 }
             }
         }
