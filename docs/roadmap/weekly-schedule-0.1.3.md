@@ -39,8 +39,8 @@
 
 ### 0.1.3-w6 — PERF-6 정렬 개선과 PERF-7 회귀 검사
 
-- [ ] **PERF-6.** w1 프로파일로 두 정렬의 병목을 확인하고 영향을 받는 설계를 갱신한 뒤 개선한다. 빈 입력·중복 키·이미 정렬된 입력을 검증하고, `sort_bench`의 C 대비 처리 속도와 `record_sort`의 Rust 대비 실행 시간을 개선 전후로 기록한다.
-- [ ] **PERF-7.** 언어 기능 벤치마크의 직전 버전과 후보 비교 절차를 릴리스 검증에 연결한다. 입력별 출력·체크섬 일치, 실행 시간 분포와 증감, LLVM 사용 여부를 재현 가능한 결과로 남기고 측정 변동이나 회귀의 근거를 기록한다.
+- [ ] **PERF-6.** w1 프로파일로 두 정렬의 병목을 확인하고 영향을 받는 설계를 갱신한 뒤 개선한다. 빈 입력·중복 키·이미 정렬된 입력을 검증하고, `sort_bench`의 C 대비 처리 속도와 `record_sort`의 Rust 대비 실행 시간을 개선 전후로 기록한다. [W6 보고서](../reports/benchmarks/0.1.3-w6-sort-performance.md)는 `record_sort` 개선을 기록했지만 양쪽 목표가 미달했으므로 완료 조건을 보류한다.
+- [x] **PERF-7.** [`compare_releases.py`](../../tests/benchmarks/language_features/compare_releases.py)를 릴리스 절차에 연결하고, v0.1.2와 W6 후보 사이 전체 18개 언어 기능 입력을 15회씩 paired 측정했다. 출력·체크섬, 시간 분포, 변화율과 LLVM 사용 여부를 [W6 보고서](../reports/benchmarks/0.1.3-w6-sort-performance.md) 및 [결과 JSON](../reports/benchmarks/0.1.3-w6-language-feature-comparison.json)에 기록했다.
 
 ### 0.1.3-w7 — 릴리스 후보 통합 검증
 
@@ -55,4 +55,4 @@
 
 ## Status
 
-w1 기준선과 w2 PERF-1, w3 PERF-4 검증을 완료했다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
+w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.

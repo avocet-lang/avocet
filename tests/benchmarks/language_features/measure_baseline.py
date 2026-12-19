@@ -81,6 +81,7 @@ def main():
     parser.add_argument("clang", type=Path, help="path to the Windows MSVC clang executable")
     parser.add_argument("output", type=Path, help="directory for emitted IR, build logs and samples.json")
     parser.add_argument("--runs", type=int, default=15)
+    parser.add_argument("--case", action="append", help="measure only this fixture (repeatable)")
     args = parser.parse_args()
     if args.runs < 3:
         parser.error("--runs must be at least 3")
@@ -96,6 +97,12 @@ def main():
         sources = {ext: (HERE / f"{name}.{ext}").read_text(encoding="utf-8") for ext in ("avo", "rs")}
         for size in sizes:
             fixtures[f"{name}_{size}"] = {ext: source.replace("SIZE", str(size)) for ext, source in sources.items()}
+
+    if args.case:
+        unknown = set(args.case) - fixtures.keys()
+        if unknown:
+            parser.error(f"unknown case(s): {', '.join(sorted(unknown))}")
+        fixtures = {"empty": fixtures["empty"], **{name: fixtures[name] for name in args.case}}
 
     builds = {}
     for name, sources in fixtures.items():

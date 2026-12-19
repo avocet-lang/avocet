@@ -2644,6 +2644,33 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.list_slice" if self.executable => {
+                        if let (Some((res, _)), [(list, _), (start, _), (end, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            self.decls
+                                .insert("declare ptr @avocet_list_slice(ptr, i64, i64)".into());
+                            let list = self.resolve_val(list, remap);
+                            let start = self.resolve_val(start, remap);
+                            let end = self.resolve_val(end, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_list_slice(ptr {list}, i64 {start}, i64 {end})",
+                                format_llvm_val(res)
+                            );
+                            if attrs.iter().any(|(key, value)| {
+                                key == "dup_elements" && matches!(value, MlirAttr::Bool(true))
+                            }) {
+                                self.decls
+                                    .insert("declare void @avocet_list_dup_elems(ptr)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_list_dup_elems(ptr {})",
+                                    format_llvm_val(res)
+                                );
+                            }
+                        }
+                    }
                     "avocet.call_builtin"
                         if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
                     {

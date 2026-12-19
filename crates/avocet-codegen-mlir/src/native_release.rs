@@ -674,6 +674,23 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                // `__slice` copies the requested range and preserves runtime stride. Its
+                // `dup_elements` metadata makes LLVM mirror Cranelift's CoreShared rule.
+                "avocet.list_slice" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetList),
+                            (_, MlirType::I64),
+                            (_, MlirType::I64)
+                        ]
+                    ) && result
+                        .as_ref()
+                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetList)
+                        && attrs.iter().any(|(key, value)| {
+                            key == "dup_elements" && matches!(value, MlirAttr::Bool(_))
+                        })
+                }
                 "avocet.call_builtin"
                     if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
                 {

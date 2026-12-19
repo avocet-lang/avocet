@@ -16,6 +16,8 @@ Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였�
 
 [`language_features/compare.py`](language_features/compare.py)는 문자열, 맵, `Result`, 중첩 리스트 등을 같은 알고리즘의 Rust 프로그램과 비교한다. [0.1.1 측정 결과](../../docs/reports/benchmarks/v0.1.1-language-feature-performance-review.md)
 
+[`language_features/compare_releases.py`](language_features/compare_releases.py)는 직전 릴리스와 후보의 동일한 언어 기능 입력을 교대로 측정한다. 출력과 체크섬이 같아야 비교를 완료하며, 원시 시간 분포, 시작 비용 보정 결과와 LLVM 함수 수를 JSON으로 남긴다. [릴리스 절차](../../docs/guides/contributing/release-process.md#2-게이트를-기록한다)에서 사용한다.
+
 ## 실제 LLM 자가 치유 (Week 68)
 
 [100개 과제 하네스와 재생 방법](self_healing/README.md) · [측정 보고서](../../docs/reports/benchmarks/week68-llm-self-healing-100-tasks.md)

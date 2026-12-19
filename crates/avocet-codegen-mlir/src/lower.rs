@@ -2929,6 +2929,47 @@ impl<'a> FnLowerer<'a> {
             }
             MirRvalue::Call { callee, args } => {
                 if self.native_release
+                    && callee.ends_with(".__slice")
+                    && let [start, end] = args.as_slice()
+                    && let Some(receiver) = callee.strip_suffix(".__slice")
+                    && let Some(&id) = self.name_to_local.get(receiver)
+                {
+                    let place = MirPlace::Local {
+                        id: avocet_hir::LocalId(id),
+                        name: receiver.to_string(),
+                    };
+                    let receiver_ty = self.place_avo_ty(&place);
+                    let list = self.lower_place_read(&place, ops);
+                    let operands = vec![
+                        list,
+                        self.lower_operand(&start.operand, ops),
+                        self.lower_operand(&end.operand, ops),
+                    ];
+                    if matches!(receiver_ty, Some(Ty::List(_)))
+                        && matches!(
+                            operands.as_slice(),
+                            [
+                                (_, MlirType::AvocetList),
+                                (_, MlirType::I64),
+                                (_, MlirType::I64)
+                            ]
+                        )
+                    {
+                        let result = self.fresh_val();
+                        let dup_elements = matches!(
+                            receiver_ty,
+                            Some(Ty::List(ref elem)) if avocet_mir::needs_rc(elem)
+                        );
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.list_slice".into(),
+                            result: Some((result.clone(), MlirType::AvocetList)),
+                            operands,
+                            attrs: vec![("dup_elements".into(), MlirAttr::Bool(dup_elements))],
+                        });
+                        return (result, MlirType::AvocetList);
+                    }
+                }
+                if self.native_release
                     && callee == "value.__map_get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand

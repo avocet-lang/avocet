@@ -1359,6 +1359,10 @@ impl BodyChecker<'_, '_> {
         let i64t = Ty::I64;
         let lt = list(elem.clone());
         let (mut stmts, src) = self.bind(b, "xs", recv);
+        let src_id = match &src.kind {
+            HirExprKind::Local(id) => *id,
+            _ => unreachable!("bind returns a local expression"),
+        };
         let n = self.tmp("n", &i64t, false, b.span);
         let a = self.tmp("a", &lt, true, b.span);
         let buf = self.tmp("b", &lt, true, b.span);
@@ -1449,8 +1453,10 @@ impl BodyChecker<'_, '_> {
         );
         stmts.extend([
             b.let_(n, b.len(src.clone())),
-            b.let_(a, copy(src.clone())),
-            b.let_(buf, copy(src)),
+            // The receiver is consumed into the first work list. If another binding still owns
+            // it, the first write's normal COW path makes `a` independent before mutation.
+            b.let_(buf, copy(src.clone())),
+            b.let_(a, b.local(src_id, &lt)),
             b.let_(w, b.int(1)),
             b.let_(lo, b.int(0)),
             b.let_(i, b.int(0)),

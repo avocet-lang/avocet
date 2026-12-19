@@ -6,6 +6,8 @@
 //!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
+//! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
+//!   inputs, and that sorting leaves its source list unchanged.
 //! - The `tests/ui/pass` functions Release still leaves to Cranelift are pinned with their
 //!   reasons (async functions, `str` iteration and slicing, `std.path`/`time`/`fs`/`env`/`io`
 //!   and dynamic value methods).
@@ -164,6 +166,61 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
         &[],
         Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\n"),
     );
+}
+
+#[test]
+fn sort_by_uses_llvm_for_empty_duplicate_and_sorted_inputs() {
+    let dir = scratch("sort_by");
+    let source = dir.join("sort_by.avo");
+    fs::write(
+        &source,
+        r#"struct Item {
+    pub key: i64
+    pub tag: i64
+}
+fn main() {
+    let empty: [Item] = []
+    println(empty.sort_by(|a, b| a.key < b.key).len)
+
+    let duplicates = [Item { key: 2, tag: 0 }, Item { key: 1, tag: 1 },
+        Item { key: 2, tag: 2 }, Item { key: 1, tag: 3 }]
+    let stable = duplicates.sort_by(|a, b| a.key < b.key)
+    println(stable[0].tag)
+    println(stable[1].tag)
+    println(stable[2].tag)
+    println(stable[3].tag)
+
+    let sorted = [Item { key: 1, tag: 4 }, Item { key: 2, tag: 5 }, Item { key: 3, tag: 6 }]
+    let result = sorted.sort_by(|a, b| a.key < b.key)
+    println(result[0].key)
+    println(result[2].key)
+    println(sorted[0].tag)
+}
+"#,
+    )
+    .unwrap();
+
+    let expected = "0\n1\n3\n0\n2\n1\n3\n4\n";
+    let debug_exe = exe(&dir, "debug");
+    build(&source, false, &debug_exe);
+    let debug = Command::new(&debug_exe).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(stdout(&debug), expected, "{}", text(&debug));
+
+    let release_exe = exe(&dir, "release");
+    let release_build = build(&source, true, &release_exe);
+    if used_llvm(&release_build) {
+        assert_eq!(
+            count(&release_build, "llvm-fns"),
+            (1, 1),
+            "{}",
+            text(&release_build)
+        );
+    }
+    let release = Command::new(&release_exe).output().unwrap();
+    assert!(release.status.success(), "{}", text(&release));
+    assert_eq!(stdout(&release), expected, "{}", text(&release));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

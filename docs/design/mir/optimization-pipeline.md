@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-18
+last-reviewed: 2026-12-19
 related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005]
 ---
 
@@ -37,6 +37,8 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 | 12 | `codegen_support` | 미지원 조합을 `E4017`로 보고 | 실제로 코드 생성할 형태를 본다. |
 
 CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 바이트 오프셋 루프로 하강한다. 순회 원본을 한 번 평가해 루프 동안 소유 참조를 보존하고, 연속 바이트는 건너뛴다. 바이트 읽기는 오프셋이 원본 길이보다 작다고 확인한 경로에서만 실행한다. 본문이 `str` 값을 사용하면 스칼라 하나의 바이트만 복사해 독립적인 문자열로 만든다. 바인딩의 모든 사용이 단일 ASCII 리터럴과의 동등 비교일 때는 첫 바이트로 비교한다. ASCII 바이트와 멀티바이트 스칼라의 첫 바이트 범위는 겹치지 않는다. 리스트 값으로 사용하는 `chars()` 호출은 기존 방식으로 하강한다. CFG 생성에서 도입한 참조와 문자 값의 수명은 Perceus가 분석한다.
+
+`sort_by`는 비교 함수를 인라인한 안정적인 bottom-up 병합 정렬로 하강한다. 수신자 목록을 첫 작업 목록으로 옮기고 두 번째 작업 목록만 복사한 뒤 번갈아 쓴다. 첫 작업 목록이 별칭과 공유되어 있으면 첫 쓰기에서 기존 COW 경로가 분리한다. 네이티브 Release에서 리스트 `__slice`는 LLVM의 `avocet.list_slice` 연산으로 런타임 범위 복사를 호출한다. 힙 원소의 참조는 `CoreShared` 메서드 계약에 따라 복사 결과에서 증가한다. 인덱스 검사는 증명된 범위만 제거하며, 나머지는 유지한다.
 
 ## Invariants
 
