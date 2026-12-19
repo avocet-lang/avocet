@@ -71,7 +71,12 @@ class AvocetLspClient {
       capabilities: {
         textDocument: {
           hover: { contentFormat: ["markdown", "plaintext"] },
-          completion: { completionItem: { snippetSupport: false } },
+          completion: {
+            completionItem: {
+              snippetSupport: false,
+              documentationFormat: ["markdown", "plaintext"],
+            },
+          },
           codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix"] } } },
         },
       },
@@ -220,6 +225,22 @@ function toVsDiagnostic(d) {
     );
   }
   return diag;
+}
+
+function lspMarkdown(value) {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(lspMarkdown).filter(Boolean).join("\n\n");
+  }
+  if (value && typeof value.value === "string") {
+    if (value.language) {
+      return `\`\`\`${value.language}\n${value.value}\n\`\`\``;
+    }
+    return value.value;
+  }
+  return "";
 }
 
 function mapCompletionKind(k) {
@@ -390,7 +411,9 @@ async function activate(context) {
           position: { line: pos.line, character: pos.character },
         });
         if (!res || !res.contents) return null;
-        const md = new vscode.MarkdownString(res.contents.value || String(res.contents));
+        const value = lspMarkdown(res.contents);
+        if (!value) return null;
+        const md = new vscode.MarkdownString(value);
         return new vscode.Hover(md, res.range ? toVsRange(res.range) : undefined);
       },
     }),
@@ -418,8 +441,9 @@ async function activate(context) {
           return raw.map((it) => {
             const ci = new vscode.CompletionItem(it.label, mapCompletionKind(it.kind));
             ci.detail = it.detail;
-            if (it.documentation && it.documentation.value) {
-              ci.documentation = new vscode.MarkdownString(it.documentation.value);
+            const documentation = lspMarkdown(it.documentation);
+            if (documentation) {
+              ci.documentation = new vscode.MarkdownString(documentation);
             }
             return ci;
           });

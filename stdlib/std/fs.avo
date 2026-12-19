@@ -1,25 +1,87 @@
-// Filesystem API declarations. Async text calls use the native worker pool.
+/// Reads an entire file as bytes without decoding or changing line endings.
+/// Returns the raw file contents, or an error such as `NotFound` or `PermissionDenied`.
 pub extern fn read_bytes(path: str) -> Result<[u8], str>
+
+/// Creates or truncates `path` and writes every byte from `bytes`.
+/// Returns an error if the file cannot be opened or fully written.
 pub extern fn write_bytes(path: str, bytes: [u8]) -> Result<(), str>
+
+/// Reads an entire file and decodes it as UTF-8, preserving its contents and line endings.
+/// Returns an error for filesystem failures or invalid UTF-8.
 pub extern fn read_text(path: str) -> Result<str, str>
+
+/// Reads and UTF-8 decodes a file on a native worker thread.
+/// Await the result; it has the same contents and errors as `read_text`.
 pub extern async fn read_text_async(path: str) -> Result<str, str>
+
+/// Reads a UTF-8 text file as lines, omitting each line's LF or CRLF terminator.
+/// Returns an error for filesystem failures or invalid UTF-8.
 pub extern fn read_lines(path: str) -> Result<[str], str>
+
+/// Creates or truncates `path` and writes `text` as UTF-8.
+/// Returns an error if the file cannot be opened or fully written.
 pub extern fn write_text(path: str, text: str) -> Result<(), str>
+
+/// Writes UTF-8 text on a native worker thread, creating or truncating `path`.
+/// Await the result; it has the same replacement and error behavior as `write_text`.
 pub extern async fn write_text_async(path: str, text: str) -> Result<(), str>
+
+/// Creates `path` exclusively and writes `text` as UTF-8 without replacing an existing file.
+/// Returns `AlreadyExists` if the destination exists; a later write failure may leave a partial file.
 pub extern fn write_new(path: str, text: str) -> Result<(), str>
+
+/// Moves `from` to `to` only when `to` does not already exist.
+/// Returns `AlreadyExists` without replacing the destination, or another filesystem error.
 pub extern fn rename_new(from: str, to: str) -> Result<(), str>
+
+/// Appends `text` as UTF-8 to `path`, creating the file if needed.
+/// Returns an error if the file cannot be opened or fully written.
 pub extern fn append_text(path: str, text: str) -> Result<(), str>
+
+/// Reports whether a filesystem entry exists; lookup failures also return `false`.
 pub extern fn exists(path: str) -> bool
+
+/// Reports whether `path` names a regular file; missing entries and lookup failures return `false`.
 pub extern fn is_file(path: str) -> bool
+
+/// Reports whether `path` names a directory; missing entries and lookup failures return `false`.
 pub extern fn is_dir(path: str) -> bool
+
+/// Creates `path` and any missing parent directories; an existing directory is accepted.
+/// Returns an error if a path component is not a directory or cannot be created.
 pub extern fn create_dir(path: str) -> Result<(), str>
+
+/// Lists the immediate entries in `path` as UTF-8 names in deterministic sorted order.
+/// Returns an error if the directory cannot be read or a name cannot be represented as UTF-8.
 pub extern fn list_dir(path: str) -> Result<[str], str>
+
+/// Returns the file length in bytes, or an error if metadata cannot be read.
 pub extern fn file_size(path: str) -> Result<i64, str>
+
+/// Returns the modification time as milliseconds since the Unix epoch.
+/// Returns an error if the timestamp is unavailable or cannot be represented.
 pub extern fn modified_ms(path: str) -> Result<i64, str>
+
+/// Copies `from` to `to`, replacing an existing destination, and returns the copied byte count.
+/// Returns an error if reading, writing, or metadata lookup fails.
 pub extern fn copy(from: str, to: str) -> Result<i64, str>
+
+/// Moves `from` to `to`, replacing an existing destination where the target supports it.
+/// Returns an error if the source or destination operation fails.
 pub extern fn rename(from: str, to: str) -> Result<(), str>
+
+/// Removes one file; directories and missing paths return an error.
 pub extern fn remove_file(path: str) -> Result<(), str>
+
+/// Removes an empty directory; non-empty directories return `DirectoryNotEmpty`.
 pub extern fn remove_dir(path: str) -> Result<(), str>
+
+/// Recursively removes a directory and its contents.
+/// Returns an error if any entry cannot be removed.
 pub extern fn remove_dir_all(path: str) -> Result<(), str>
+
+/// Returns the host's temporary-directory path; on WASI this is `/tmp`.
 pub extern fn temp_dir() -> str
+
+/// Returns the process's current working directory, or an error if it cannot be queried.
 pub extern fn current_dir() -> Result<str, str>

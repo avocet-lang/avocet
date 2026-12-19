@@ -1,10 +1,20 @@
-/// Completed child status and raw standard output and error bytes.
+/// Exit status and captured output of a child process that completed successfully.
+/// Standard output and error remain separate byte arrays and are not UTF-8 decoded.
 pub struct ProcessOutput {
+    /// Child's normal exit status; zero when it terminated from a signal.
     pub exit_code: i64
+    /// Terminating signal number, or zero when the child exited normally.
     pub signal: i64
+    /// Captured standard output, limited by `run`'s `max_output_bytes`.
     pub stdout: [u8]
+    /// Captured standard error, limited independently by `run`'s `max_output_bytes`.
     pub stderr: [u8]
 }
 
-/// Runs a child with a timeout in milliseconds and a byte limit for each output stream.
+/// Starts `program` directly with `args`, without invoking a shell, and captures its output.
+/// `input` supplies bytes to standard input; `none` closes stdin immediately. A positive
+/// `timeout_ms` bounds the child run, and positive `max_output_bytes` limits each output stream.
+/// On success, returns the exit status, terminating signal (zero for normal exit), and raw output.
+/// On failure, returns a message for launch/I/O errors, timeout, or an exceeded output limit.
+/// Available on native targets; WASI does not support child processes.
 pub extern async fn run(program: str, args: [str], input: [u8]?, timeout_ms: i64, max_output_bytes: i64) -> Result<ProcessOutput, str>

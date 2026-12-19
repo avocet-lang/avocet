@@ -396,5 +396,9 @@ pub fn index_virtual_file(
 ) -> Arc<ModuleIndex> {
     let analyzed = analyze_virtual_file(db, file, deps);
     let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    Arc::new(build_module_index(&source, &analyzed.hir_program))
+    let parsed = parse_virtual_file(db, file);
+    let mut index = build_module_index(&source, &analyzed.hir_program);
+    index.documentation =
+        avocet_hir::index_module_documentation(&index.module_name, &source, &parsed.program);
+    Arc::new(index)
 }

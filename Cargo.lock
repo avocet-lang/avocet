@@ -246,6 +246,7 @@ version = "0.1.2"
 dependencies = [
  "avocet-diag",
  "avocet-ffi",
+ "avocet-lexer",
  "avocet-parser",
  "insta",
  "salsa",

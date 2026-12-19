@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use avocet_diag::{ByteSpan, SourceFile};
+use avocet_diag::SourceFile;
 use avocet_hir::{HirProgram, ModuleIndex, ProjectSymbolIndex};
-use avocet_parser::{Item, Program, TypeKind};
+use avocet_parser::Program;
 use pulldown_cmark::{Event, Parser as MarkdownParser, Tag, TagEnd, html};
 
 pub(crate) fn index_module(
@@ -14,6 +14,7 @@ pub(crate) fn index_module(
     hir: &HirProgram,
 ) -> ModuleIndex {
     let mut index = avocet_hir::build_module_index(source, hir);
+    index.documentation = avocet_hir::index_module_documentation(module_name, source, parsed);
     if index.module_name != module_name {
         let previous = index.module_name.clone();
         index.module_name = module_name.to_string();
@@ -26,125 +27,6 @@ pub(crate) fn index_module(
                     .unwrap_or_else(|| format!("{module_name}.{}", symbol.name));
                 symbol.module = module_name.to_string();
             }
-        }
-    }
-    let comments = avocet_lexer::lex(source).comments;
-    for item in &parsed.items {
-        match item {
-            Item::Const(declaration) => add_documentation(
-                &mut index.documentation,
-                &format!("{module_name}.{}", declaration.name.name),
-                declaration.span,
-                source,
-                &comments,
-            ),
-            Item::Fn(declaration) => add_documentation(
-                &mut index.documentation,
-                &format!("{module_name}.{}", declaration.name.name),
-                declaration.span,
-                source,
-                &comments,
-            ),
-            Item::ExternFn(declaration) => add_documentation(
-                &mut index.documentation,
-                &format!("{module_name}.{}", declaration.signature.name.name),
-                declaration.span,
-                source,
-                &comments,
-            ),
-            Item::Struct(declaration) => {
-                let owner = format!("{module_name}.{}", declaration.name.name);
-                add_documentation(
-                    &mut index.documentation,
-                    &owner,
-                    declaration.span,
-                    source,
-                    &comments,
-                );
-                for field in &declaration.fields {
-                    if field.is_pub {
-                        add_documentation(
-                            &mut index.documentation,
-                            &format!("{owner}.{}", field.name.name),
-                            field.span,
-                            source,
-                            &comments,
-                        );
-                    }
-                }
-            }
-            Item::Enum(declaration) => {
-                let owner = format!("{module_name}.{}", declaration.name.name);
-                add_documentation(
-                    &mut index.documentation,
-                    &owner,
-                    declaration.span,
-                    source,
-                    &comments,
-                );
-                for variant in &declaration.variants {
-                    let variant_key = format!("{owner}.{}", variant.name.name);
-                    add_documentation(
-                        &mut index.documentation,
-                        &variant_key,
-                        variant.span,
-                        source,
-                        &comments,
-                    );
-                    if let avocet_parser::EnumVariantKind::Struct(fields) = &variant.kind {
-                        for field in fields {
-                            if field.is_pub {
-                                add_documentation(
-                                    &mut index.documentation,
-                                    &format!("{variant_key}.{}", field.name.name),
-                                    field.span,
-                                    source,
-                                    &comments,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            Item::Trait(declaration) => {
-                let owner = format!("{module_name}.{}", declaration.name.name);
-                add_documentation(
-                    &mut index.documentation,
-                    &owner,
-                    declaration.span,
-                    source,
-                    &comments,
-                );
-                for method in &declaration.methods {
-                    add_documentation(
-                        &mut index.documentation,
-                        &format!("{owner}.{}", method.name.name),
-                        method.span,
-                        source,
-                        &comments,
-                    );
-                }
-            }
-            Item::Impl(declaration) => {
-                let owner = match &declaration.target_type.kind {
-                    TypeKind::Named { path, .. } => {
-                        path.segments.last().map(|segment| segment.name.as_str())
-                    }
-                    _ => None,
-                };
-                if let Some(owner) = owner {
-                    for method in &declaration.methods {
-                        add_documentation(
-                            &mut index.documentation,
-                            &format!("{module_name}.{owner}.{}", method.name.name),
-                            method.span,
-                            source,
-                            &comments,
-                        );
-                    }
-                }
-            }
-            Item::Use(_) | Item::Test(_) => {}
         }
     }
     for declaration in &parsed.items {
@@ -183,114 +65,6 @@ pub(crate) fn index_module(
         });
     }
     index
-}
-
-fn add_documentation(
-    documentation: &mut BTreeMap<String, String>,
-    key: &str,
-    declaration: ByteSpan,
-    source: &SourceFile,
-    comments: &[ByteSpan],
-) {
-    if let Some(text) = documentation_before(source, declaration.start, comments) {
-        documentation.insert(key.to_string(), text);
-    }
-}
-
-fn documentation_before(
-    source: &SourceFile,
-    declaration_start: usize,
-    comments: &[ByteSpan],
-) -> Option<String> {
-    let text = source.content();
-    let mut next_start = declaration_start;
-    let mut pieces = Vec::new();
-
-    for span in comments.iter().rev() {
-        if span.end > next_start {
-            continue;
-        }
-        if !text[span.end..next_start].chars().all(char::is_whitespace) {
-            break;
-        }
-        let comment = &text[span.start..span.end];
-        if !is_documentation_comment(comment) {
-            break;
-        }
-        pieces.push(normalize_documentation_comment(comment));
-        next_start = span.start;
-    }
-
-    if pieces.is_empty() {
-        None
-    } else {
-        pieces.reverse();
-        Some(pieces.join("\n"))
-    }
-}
-
-fn is_documentation_comment(comment: &str) -> bool {
-    comment.starts_with("///") || comment.starts_with("/**")
-}
-
-fn normalize_documentation_comment(comment: &str) -> String {
-    if let Some(text) = comment.strip_prefix("///") {
-        return text.strip_prefix(' ').unwrap_or(text).to_string();
-    }
-
-    let mut body = if comment.len() >= 5 {
-        &comment[3..comment.len() - 2]
-    } else {
-        ""
-    };
-    if let Some(rest) = body.strip_prefix(' ') {
-        body = rest;
-    }
-    if let Some(rest) = body.strip_suffix(' ') {
-        body = rest;
-    }
-    let normalized = body.replace("\r\n", "\n");
-    let lines: Vec<_> = normalized.split('\n').collect();
-    let preserve_first_asterisk = comment.starts_with("/***");
-    let common_indent = lines
-        .iter()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            line.chars()
-                .take_while(|ch| matches!(ch, ' ' | '\t'))
-                .collect::<String>()
-        })
-        .reduce(|common, indent| {
-            common
-                .chars()
-                .zip(indent.chars())
-                .take_while(|(left, right)| left == right)
-                .map(|(ch, _)| ch)
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut lines: Vec<String> = lines
-        .into_iter()
-        .enumerate()
-        .map(|(index, line)| {
-            let line = line.strip_prefix(&common_indent).unwrap_or(line);
-            if index == 0 && preserve_first_asterisk {
-                line.to_string()
-            } else {
-                line.strip_prefix('*')
-                    .map(|line| line.strip_prefix(' ').unwrap_or(line))
-                    .unwrap_or(line)
-                    .to_string()
-            }
-        })
-        .collect();
-    while lines.first().is_some_and(|line| line.trim().is_empty()) {
-        lines.remove(0);
-    }
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
-    }
-    lines.join("\n")
 }
 
 pub(crate) fn generate(

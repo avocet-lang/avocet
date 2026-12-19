@@ -261,7 +261,10 @@ pub fn build_hover(
         let qualified_try = format!("{resolved_mod}.{word}");
         if let Some(sym) = find_exact_symbol(project_index, &qualified_try, &mod_index.module_name)
         {
-            return Some(hover_value(format_symbol_markdown(&sym), hover_range));
+            return Some(hover_value(
+                format_symbol_markdown(&sym, project_index),
+                hover_range,
+            ));
         }
 
         // 1b. Resolve receiver variable type (`var.field` or `var.method`)
@@ -270,7 +273,10 @@ pub fn build_hover(
         {
             let method_q = format!("{type_name}.{word}");
             if let Some(sym) = find_exact_symbol(project_index, &method_q, &mod_index.module_name) {
-                return Some(hover_value(format_symbol_markdown(&sym), hover_range));
+                return Some(hover_value(
+                    format_symbol_markdown(&sym, project_index),
+                    hover_range,
+                ));
             }
             if let Some(owner) = find_exact_symbol(project_index, type_name, &mod_index.module_name)
                 && let Some(member) = owner.members.iter().find(|m| m.name == word)
@@ -285,6 +291,12 @@ pub fn build_hover(
                         md.push_str(&format!("- `{c}`\n"));
                     }
                 }
+                if let Some(documentation) =
+                    project_index.documentation(&format!("{}.{}", owner.qualified_name, word))
+                {
+                    md.push_str("\n\n");
+                    md.push_str(documentation);
+                }
                 return Some(hover_value(md, hover_range));
             }
         }
@@ -297,6 +309,13 @@ pub fn build_hover(
                 "```avocet\n{}.{}\n```\n\nMember `{}` of `{}` (`{}`).",
                 owner.name, member.signature, member.kind, owner.qualified_name, owner.file
             );
+            let mut md = md;
+            if let Some(documentation) =
+                project_index.documentation(&format!("{}.{}", owner.qualified_name, word))
+            {
+                md.push_str("\n\n");
+                md.push_str(documentation);
+            }
             return Some(hover_value(md, hover_range));
         }
     }
@@ -318,7 +337,10 @@ pub fn build_hover(
 
     // 3. Project or stdlib symbol lookup (`withdraw`, `Temperature`, `Unit`, `MAX`, etc.)
     if let Some(sym) = find_exact_symbol(project_index, &word, &mod_index.module_name) {
-        return Some(hover_value(format_symbol_markdown(&sym), hover_range));
+        return Some(hover_value(
+            format_symbol_markdown(&sym, project_index),
+            hover_range,
+        ));
     }
 
     None
@@ -369,7 +391,12 @@ pub fn build_completion(
                         &member.name,
                         kind,
                         &member.signature,
-                        &member.contracts.join("\n"),
+                        &completion_documentation(
+                            project_index,
+                            &format!("{}.{}", owner.qualified_name, member.name),
+                            &member.contracts,
+                            &[],
+                        ),
                     ));
                 }
             }
@@ -394,7 +421,12 @@ pub fn build_completion(
                         &member.name,
                         kind,
                         &member.signature,
-                        &member.contracts.join("\n"),
+                        &completion_documentation(
+                            project_index,
+                            &format!("{}.{}", owner.qualified_name, member.name),
+                            &member.contracts,
+                            &[],
+                        ),
                     ));
                 }
             }
@@ -418,13 +450,12 @@ pub fn build_completion(
                 continue;
             }
             if seen.insert(short.to_string()) {
-                let mut doc = m.contracts.join("\n");
-                if !m.invariants.is_empty() {
-                    if !doc.is_empty() {
-                        doc.push('\n');
-                    }
-                    doc.push_str(&m.invariants.join("\n"));
-                }
+                let doc = completion_documentation(
+                    project_index,
+                    &m.qualified_name,
+                    &m.contracts,
+                    &m.invariants,
+                );
                 items.push(completion_item(
                     short,
                     lsp_completion_kind(m.kind),
@@ -464,13 +495,12 @@ pub fn build_completion(
             continue;
         }
         if seen.insert(sym.name.clone()) {
-            let mut doc = sym.contracts.join("\n");
-            if !sym.invariants.is_empty() {
-                if !doc.is_empty() {
-                    doc.push('\n');
-                }
-                doc.push_str(&sym.invariants.join("\n"));
-            }
+            let doc = completion_documentation(
+                project_index,
+                &sym.qualified_name,
+                &sym.contracts,
+                &sym.invariants,
+            );
             items.push(completion_item(
                 &sym.name,
                 lsp_completion_kind(sym.kind),
@@ -593,8 +623,12 @@ pub(crate) fn location_json(uri: &str, range: LspRange) -> Value {
     })
 }
 
-fn format_symbol_markdown(sym: &SymbolQueryMatch) -> String {
+fn format_symbol_markdown(sym: &SymbolQueryMatch, project_index: &ProjectSymbolIndex) -> String {
     let mut md = format!("```avocet\n{}\n```", sym.signature);
+    if let Some(documentation) = project_index.documentation(&sym.qualified_name) {
+        md.push_str("\n\n");
+        md.push_str(documentation);
+    }
     if !sym.contracts.is_empty() {
         md.push_str("\n\n**Contracts**\n");
         for c in &sym.contracts {
@@ -611,12 +645,36 @@ fn format_symbol_markdown(sym: &SymbolQueryMatch) -> String {
         md.push_str("\n\n**Members**\n");
         for m in sym.members.iter().take(8) {
             md.push_str(&format!("- `{}`\n", m.signature));
+            if let Some(documentation) =
+                project_index.documentation(&format!("{}.{}", sym.qualified_name, m.name))
+            {
+                md.push_str(&format!("  {documentation}\n"));
+            }
         }
     }
     if let Some(ex) = sym.usage_examples.first() {
         md.push_str(&format!("\n\n**Example**\n```avocet\n{ex}\n```"));
     }
     md
+}
+
+fn completion_documentation(
+    project_index: &ProjectSymbolIndex,
+    qualified_name: &str,
+    contracts: &[String],
+    invariants: &[String],
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(documentation) = project_index.documentation(qualified_name) {
+        parts.push(documentation.to_string());
+    }
+    for contract in contracts {
+        parts.push(format!("**Contract**\n```avocet\n{contract}\n```"));
+    }
+    for invariant in invariants {
+        parts.push(format!("**Invariant**\n```avocet\n{invariant}\n```"));
+    }
+    parts.join("\n\n")
 }
 
 fn completion_item(label: &str, kind: u32, detail: &str, docs: &str) -> Value {
@@ -632,7 +690,7 @@ fn completion_item(label: &str, kind: u32, detail: &str, docs: &str) -> Value {
             "documentation".to_string(),
             json!({
                 "kind": "markdown",
-                "value": format!("```avocet\n{docs}\n```")
+                "value": docs
             }),
         );
     }

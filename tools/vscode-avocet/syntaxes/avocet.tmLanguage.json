@@ -20,6 +20,18 @@
     "comments": {
       "patterns": [
         {
+          "name": "comment.line.documentation.avocet",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.block.documentation.avocet",
+          "begin": "/\\*\\*",
+          "end": "\\*/",
+          "patterns": [
+            { "include": "#comments" }
+          ]
+        },
+        {
           "name": "comment.line.double-slash.avocet",
           "match": "//.*$"
         },
