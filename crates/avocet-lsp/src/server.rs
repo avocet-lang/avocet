@@ -688,6 +688,7 @@ impl LspServer {
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
         let vdeps = self.deps_for(&key, vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
+        let parsed = parse_virtual_file(&self.db, vfile);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         let project_index = self.project_index();
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
@@ -697,6 +698,7 @@ impl LspServer {
             &analyzed.hir_program,
             &mod_index,
             &project_index,
+            &parsed.program,
             pos,
         )
     }

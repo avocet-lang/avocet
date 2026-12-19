@@ -6,7 +6,7 @@ use avocet_diag::{ByteSpan, Diagnostic, Severity, SourceFile, SpanRole};
 use avocet_hir::{
     HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind, SymbolQueryMatch, Ty,
 };
-use avocet_parser::{Item, Program};
+use avocet_parser::{Item, Program, TypeKind};
 use serde_json::{Value, json};
 
 use crate::protocol::{
@@ -247,11 +247,24 @@ pub fn build_hover(
     hir: &HirProgram,
     mod_index: &ModuleIndex,
     project_index: &ProjectSymbolIndex,
+    program: &Program,
     pos: LspPosition,
 ) -> Option<Value> {
     let offset = lsp_pos_to_byte_offset(source, pos);
     let (word, word_span) = extract_word_at(source.content(), offset)?;
     let hover_range = byte_span_to_lsp_range(source, word_span);
+
+    if let Some((qualified_name, signature)) =
+        declared_member_at(source, program, &mod_index.module_name, word_span)
+    {
+        let mut markdown = format!("```avocet\n{signature}\n```");
+        if let Some(documentation) = project_index.documentation(&qualified_name) {
+            markdown.push_str("\n\n");
+            markdown.push_str(documentation);
+        }
+        return Some(hover_value(markdown, hover_range));
+    }
+
     let prefix_chain = extract_dot_prefix_before(source.content(), word_span.start);
 
     // 1. Dot-member hover (`obj.field`, `obj.method`, `Enum.Variant`, `mod.sym`)
@@ -343,6 +356,79 @@ pub fn build_hover(
         ));
     }
 
+    None
+}
+
+fn declared_member_at(
+    source: &SourceFile,
+    program: &Program,
+    module_name: &str,
+    word_span: ByteSpan,
+) -> Option<(String, String)> {
+    for item in &program.items {
+        let member = match item {
+            Item::Struct(declaration) => declaration.fields.iter().find_map(|field| {
+                (field.name.span == word_span).then(|| {
+                    (
+                        format!(
+                            "{module_name}.{}.{}",
+                            declaration.name.name, field.name.name
+                        ),
+                        source.slice(field.span).trim().to_string(),
+                    )
+                })
+            }),
+            Item::Enum(declaration) => declaration.variants.iter().find_map(|variant| {
+                let avocet_parser::EnumVariantKind::Struct(fields) = &variant.kind else {
+                    return None;
+                };
+                fields.iter().find_map(|field| {
+                    (field.name.span == word_span).then(|| {
+                        (
+                            format!(
+                                "{module_name}.{}.{}.{}",
+                                declaration.name.name, variant.name.name, field.name.name
+                            ),
+                            source.slice(field.span).trim().to_string(),
+                        )
+                    })
+                })
+            }),
+            Item::Trait(declaration) => declaration.methods.iter().find_map(|method| {
+                (method.name.span == word_span).then(|| {
+                    (
+                        format!(
+                            "{module_name}.{}.{}",
+                            declaration.name.name, method.name.name
+                        ),
+                        source.slice(method.span).trim().to_string(),
+                    )
+                })
+            }),
+            Item::Impl(declaration) => {
+                let owner = match &declaration.target_type.kind {
+                    TypeKind::Named { path, .. } => {
+                        path.segments.last().map(|segment| segment.name.as_str())
+                    }
+                    _ => None,
+                };
+                owner.and_then(|owner| {
+                    declaration.methods.iter().find_map(|method| {
+                        (method.name.span == word_span).then(|| {
+                            (
+                                format!("{module_name}.{owner}.{}", method.name.name),
+                                source.slice(method.span).trim().to_string(),
+                            )
+                        })
+                    })
+                })
+            }
+            _ => None,
+        };
+        if member.is_some() {
+            return member;
+        }
+    }
     None
 }
 
