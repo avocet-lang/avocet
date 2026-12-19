@@ -255,3 +255,68 @@ fn release_bounds_traps_are_marked_noreturn_for_llvm() {
             .contains("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn")
     );
 }
+
+/// RFC-0012: list header fields and element buffers carry distinct TBAA tags, so LLVM knows an
+/// element store leaves the length and data pointer unchanged. No access carries both.
+#[test]
+fn list_header_and_element_accesses_carry_distinct_tbaa_tags() {
+    let report = compile_release(
+        "list_tbaa.avo",
+        "pub fn swap_first(xs: mut [i64], n: i64)
+    requires n < xs.len
+    requires n >= 0
+{
+    let tmp = xs[n]
+    xs[n] = xs[0]
+    xs[0] = tmp
+}
+
+pub fn fill(n: i64) -> [i64] {
+    let mut xs: [i64] = []
+    let mut i = 0
+    while i < n {
+        xs.push(i)
+        i += 1
+    }
+    return xs
+}
+",
+    );
+    let ir = &report.llvm.llvm_ir;
+    for node in [
+        "!9000 = !{!\"avocet tbaa\"}",
+        "!9003 = !{!\"list.header\", !9000, i64 0}",
+        "!9004 = !{!\"list.elem\", !9000, i64 0}",
+        "!9001 = !{!9003, !9003, i64 0}",
+        "!9002 = !{!9004, !9004, i64 0}",
+    ] {
+        assert!(ir.contains(node), "missing {node}\n{ir}");
+    }
+    let header = ", !tbaa !9001";
+    let elem = ", !tbaa !9002";
+    let mut counts = (0, 0);
+    for line in ir.lines().map(str::trim) {
+        assert!(!(line.contains(header) && line.contains(elem)), "{line}");
+        let through = |prefix: &str| line.contains(&format!("ptr %{prefix}"));
+        if (line.contains("= load") || line.starts_with("store "))
+            && (through("list_len_ptr") || through("list_data_ptr") || through("push_"))
+            && !through("push_elem")
+        {
+            assert!(
+                line.ends_with(header),
+                "header access without its tag: {line}"
+            );
+            counts.0 += 1;
+        }
+        if (line.contains("= load") || line.starts_with("store "))
+            && (through("list_elem") || through("push_elem"))
+        {
+            assert!(
+                line.ends_with(elem),
+                "element access without its tag: {line}"
+            );
+            counts.1 += 1;
+        }
+    }
+    assert!(counts.0 >= 3 && counts.1 >= 3, "{counts:?}\n{ir}");
+}

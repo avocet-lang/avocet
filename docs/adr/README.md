@@ -14,3 +14,4 @@
 | [0008](0008-native-check-rejected-bodies.md) | 네이티브 경로가 거부하는 본문을 `check`에서 `E4017`로 보고한다 |
 | [0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 |
 | [0010](0010-document-comments.md) | 문서 설명은 선언 앞의 `///` 및 `/** ... */` 주석으로 작성한다 |
+| [0011](0011-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |

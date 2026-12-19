@@ -6,7 +6,7 @@ status: active
 implementation: partial
 since: v0.1.0
 last-reviewed: 2026-12-19
-related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, RFC-0003]
+related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0011, RFC-0003, RFC-0012]
 ---
 
 # LLVM Release 백엔드
@@ -21,6 +21,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 - LLVM에서 만드는 함수는 모든 타입과 연산에 실행 가능한 하강이 있어야 한다. 하나라도 없으면 함수 전체를 Cranelift로 보낸다.
 - Cranelift에 남긴 함수는 이름과 이유를 항상 보고한다. 조용히 바꾸지 않는다.
 - 실행용 IR에는 증명된 속성만 붙인다. 참조 카운팅 호출의 영향을 받는 포인터에는 `noalias`를 생략한다.
+- 같은 바이트를 서로 다른 TBAA 태그로 접근하지 않는다. 리스트 헤더 바이트는 `list.header`로만, 원소 버퍼 바이트는 `list.elem`으로만 태그하고, 확신할 수 없는 접근에는 태그를 붙이지 않는다.
 - 정수 산술의 범위 초과와 0으로 나누기는 [공통 검사 하강 계약](value-representation.md)에 따라 Debug와 같은 진단으로 끝나야 한다.
 
 ## Algorithms
@@ -45,6 +46,8 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)에 따라 리스트 읽기 검사는 원본 위치를 보존하고 실패하면 인덱스와 실제 길이를 공통 헬퍼로 전달한다. 쓰기 실패 후에도 실행이 계속될 수 있으므로 쓰기 검사는 후속 읽기의 안전성을 증명하지 않는다.
 
+[ADR-0011](../../adr/0011-llvm-list-tbaa.md)에 따라 리스트 접근에 TBAA 메타데이터를 붙인다. 모듈은 루트 `avocet tbaa` 아래 `list.header`와 `list.elem` 스칼라 타입과 두 접근 태그를 한 번 내보낸다. 리스트 길이 적재, `push` 빠른 경로의 길이·용량 적재와 길이 저장, 원소 경로의 데이터 포인터 적재는 `list.header`를 받는다. 인라인 원소 읽기, `i64` 원소 쓰기, `push` 빠른 경로의 원소 저장은 `list.elem`을 받는다. 레코드 필드, 스택 슬롯, 스택 리스트 초기화, 참조 카운트 헤더, FFI 고정 경로처럼 그 밖의 접근은 태그 없이 둔다. 원소 쓰기가 헤더를 바꿀 수 없다는 사실로 LLVM은 반복문 안의 헤더 적재를 재사용하고 같은 길이를 쓰는 범위 검사를 정리한다. 런타임 호출은 여전히 메모리를 바꿀 수 있으므로 버퍼를 다시 할당하는 경로 뒤에는 헤더를 다시 읽는다.
+
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
 
 리스트 `__slice(start, end)`는 `avocet.list_slice`로 하강하고 `avocet_list_slice`를 호출한다. 상자 목록(`AvocetList`)과 고유 크기로 저장한 스칼라 목록(`[i64]`, `[f64]`, `[bool]`, `[i32]`, `[u8]` 등)을 받으며, 결과는 입력과 같은 목록 타입이다. 런타임이 원소 stride를 보존해 `start..end` 범위를 복사하며 경계는 런타임과 동일하게 입력 길이에 맞춰 제한한다. 원소가 참조 카운트 대상이면 결과 목록의 각 원소에 `avocet_list_dup_elems`를 호출한다. 이는 Cranelift의 `CoreShared` 메서드 호출 규칙과 같다. 이 연산을 포함한 정렬 함수도 함수 전체를 LLVM으로 내릴 수 있다.
@@ -53,7 +56,7 @@ LLVM 도구가 없거나, 하강할 수 있는 함수가 없거나, 네이티브
 
 ## Testing and Verification
 
-Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다.
+Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다.
 
 ## Implementation Status
 

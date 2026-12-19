@@ -32,6 +32,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [rfc-0012-llvm-list-alias-metadata.md](benchmarks/rfc-0012-llvm-list-alias-metadata.md) | LLVM 리스트 TBAA 메타데이터의 `sort_bench` 개선과 언어 기능 회귀 비교 |
 | [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |
 | [0.1.3-w7-sort-two-buffers.md](benchmarks/0.1.3-w7-sort-two-buffers.md) | `sort_by` 두 작업 버퍼의 COW 검사 제거와 paired 성능 비교 |
 | [0.1.3-w6-sort-performance.md](benchmarks/0.1.3-w6-sort-performance.md) | 안정 정렬의 LLVM 하강·복사 비용, PERF-6 목표 미달 및 PERF-7 릴리스 비교 절차 |

@@ -1103,6 +1103,14 @@ pub fn emit_llvm_ir_for_target(
     emit_llvm_module(module, target_triple, data_layout, false)
 }
 
+/// TBAA tag of a list header field access: length, capacity or element-buffer pointer
+/// (RFC-0012). Header bytes are never accessed with [`LIST_ELEM_TBAA`].
+const LIST_HEADER_TBAA: &str = ", !tbaa !9001";
+/// TBAA tag of a list element-buffer access (RFC-0012).
+const LIST_ELEM_TBAA: &str = ", !tbaa !9002";
+/// The TBAA nodes the two tags name, emitted once by a module that uses them.
+const LIST_TBAA_NODES: &str = "!9000 = !{!\"avocet tbaa\"}\n!9003 = !{!\"list.header\", !9000, i64 0}\n!9004 = !{!\"list.elem\", !9000, i64 0}\n!9001 = !{!9003, !9003, i64 0}\n!9002 = !{!9004, !9004, i64 0}\n";
+
 pub(crate) fn emit_llvm_module(
     module: &MlirModule,
     target_triple: &str,
@@ -1133,6 +1141,10 @@ pub(crate) fn emit_llvm_module(
         full.push('\n');
     }
     full.push_str(&body);
+    if body.contains(LIST_HEADER_TBAA) || body.contains(LIST_ELEM_TBAA) {
+        full.push('\n');
+        full.push_str(LIST_TBAA_NODES);
+    }
     (full, emitter.assume_count, emitter.bounds_trap_count)
 }
 
@@ -1499,7 +1511,7 @@ impl LlvmIrEmitter {
                     let len_offset = avocet_rt::AVOCET_LIST_LEN_OFFSET;
                     let _ = writeln!(
                         out,
-                        "  {field} = getelementptr i8, ptr {m}, i64 {len_offset}\n  {} = load i64, ptr {field}, align 8",
+                        "  {field} = getelementptr i8, ptr {m}, i64 {len_offset}\n  {} = load i64, ptr {field}, align 8{LIST_HEADER_TBAA}",
                         format_llvm_val(result)
                     );
                 }
@@ -1568,7 +1580,7 @@ impl LlvmIrEmitter {
                             let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8"
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8{LIST_ELEM_TBAA}"
                             );
                         } else {
                             self.decls.insert(
@@ -4989,7 +5001,7 @@ entry:
         let align = llvm_align_for_ty(ty);
         let _ = writeln!(
             out,
-            "  {data_field} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {index}, {stride}\n  {element} = getelementptr i8, ptr {data}, i64 {offset}\n  {result} = load {llvm_ty}, ptr {element}, align {align}"
+            "  {data_field} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {index}, {stride}\n  {element} = getelementptr i8, ptr {data}, i64 {offset}\n  {result} = load {llvm_ty}, ptr {element}, align {align}{LIST_ELEM_TBAA}"
         );
     }
 
@@ -5020,7 +5032,7 @@ entry:
         let stride = std::mem::size_of::<i64>();
         let _ = writeln!(
             out,
-            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
+            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8{LIST_HEADER_TBAA}\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
         );
         let data_ptr = self.fresh("push_data_ptr");
         let data = self.fresh("push_data");
@@ -5029,7 +5041,7 @@ entry:
         let next_len = self.fresh("push_next_len");
         let _ = writeln!(
             out,
-            "  {data_ptr} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_ptr}, align 8\n  {offset} = mul i64 {len}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {value}, ptr {elem}, align 8\n  {next_len} = add i64 {len}, 1\n  store i64 {next_len}, ptr {len_ptr}, align 8\n  br label %{done}\n{grow}:\n  call void @avocet_list_push(ptr {list}, i64 {value})\n  br label %{done}\n{done}:"
+            "  {data_ptr} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_ptr}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {len}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {value}, ptr {elem}, align 8{LIST_ELEM_TBAA}\n  {next_len} = add i64 {len}, 1\n  store i64 {next_len}, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  br label %{done}\n{grow}:\n  call void @avocet_list_push(ptr {list}, i64 {value})\n  br label %{done}\n{done}:"
         );
         *cur_label = done;
     }
