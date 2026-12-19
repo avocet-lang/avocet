@@ -6,6 +6,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | --- | --- | --- |
 | 프런트엔드 | [generics-and-type-inference.md](frontend/generics-and-type-inference.md) | 단형화, 모듈 간 인스턴스, 기대 타입 추론, 선언 기본값 |
 | MIR | [optimization-pipeline.md](mir/optimization-pipeline.md) | 검사와 변환 패스의 순서와 이유 |
+| MIR | [sort-merge-element-moves.md](mir/sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 (미구현) |
 | 메모리 | [object-layout.md](memory/object-layout.md) | 힙 객체 헤더와 종류별 본문 |
 | 메모리 | [perceus.md](memory/perceus.md) | 참조 카운트 삽입, 빌림, 상쇄, 원자적 승격 |
 | 메모리 | [fbip.md](memory/fbip.md) | 죽는 객체의 메모리 재사용 |

@@ -6,7 +6,7 @@ status: active
 implementation: verified
 since: v0.1.0
 last-reviewed: 2026-12-19
-related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, RFC-0001, RFC-0011]
+related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, ADR-0011, RFC-0001, RFC-0011, DESIGN-MIR-002]
 ---
 
 # Perceus 참조 카운팅
@@ -63,4 +63,4 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Related Documents
 
-[FBIP](fbip.md) · [Copy-on-Write](copy-on-write.md) · [객체 배치](object-layout.md) · [지연 해제](deferred-drop.md)
+[FBIP](fbip.md) · [`sort_by` 병합의 원소 이동(미구현)](../mir/sort-merge-element-moves.md) · [Copy-on-Write](copy-on-write.md) · [객체 배치](object-layout.md) · [지연 해제](deferred-drop.md)

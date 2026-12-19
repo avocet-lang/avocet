@@ -14,4 +14,6 @@
 | [0008](0008-native-check-rejected-bodies.md) | 네이티브 경로가 거부하는 본문을 `check`에서 `E4017`로 보고한다 |
 | [0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 |
 | [0010](0010-document-comments.md) | 문서 설명은 선언 앞의 `///` 및 `/** ... */` 주석으로 작성한다 |
-| [0011](0011-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
+| [0011](0011-borrowed-sort-comparator-elements.md) | 인라인 `sort_by` 비교자의 `mut` 없는 매개변수는 원소를 빌린다 |
+| [0012](0012-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
+| [0013](0013-sort-merge-element-moves.md) | `sort_by` 병합은 힙 원소를 참조 카운트 없이 옮긴다 |

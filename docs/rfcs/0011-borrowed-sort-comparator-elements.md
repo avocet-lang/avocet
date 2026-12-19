@@ -1,6 +1,6 @@
 # RFC-0011 — `sort_by` 클로저 매개변수의 읽기 전용 빌림
 
-- **상태:** Draft
+- **상태:** Accepted (2026-12-19) · [ADR-0011](../adr/0011-borrowed-sort-comparator-elements.md)
 - **작성일:** 2026-12-19
 - **관련 구성 요소:** HIR 컬렉션 메서드 하강, MIR 값 소유권·Perceus, COW, Cranelift, MLIR·LLVM, WASM
 

@@ -1,6 +1,6 @@
 # RFC-0012 — LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터
 
-- **상태** Accepted (2026-12-19) · [ADR-0011](../adr/0011-llvm-list-tbaa.md)
+- **상태** Accepted (2026-12-19) · [ADR-0012](../adr/0012-llvm-list-tbaa.md)
 - **작성일** 2026-12-19
 - **관련 구성 요소** MLIR·LLVM Release 백엔드(`avocet-codegen-mlir`의 `llvm_lower`)
 

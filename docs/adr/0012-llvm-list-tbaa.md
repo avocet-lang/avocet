@@ -1,6 +1,6 @@
 ---
 title: LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다
-id: ADR-0011
+id: ADR-0012
 type: adr
 status: active
 implementation: verified
@@ -9,7 +9,7 @@ last-reviewed: 2026-12-19
 related: [RFC-0012, DESIGN-CG-004]
 ---
 
-# ADR-0011 — LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다
+# ADR-0012 — LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다
 
 ## Context
 

@@ -12,7 +12,7 @@
 
 ## 기준
 
-- [RFC-0012](../../rfcs/0012-llvm-list-alias-metadata.md)의 검증 항목과 [ADR-0011](../../adr/0011-llvm-list-tbaa.md)
+- [RFC-0012](../../rfcs/0012-llvm-list-alias-metadata.md)의 검증 항목과 [ADR-0012](../../adr/0012-llvm-list-tbaa.md)
 - [성능 측정 규칙](../../quality/performance-targets.md#측정-규칙): 동일 입력, 예열, 교대 반복, 중앙값과 범위
 
 ## 결과

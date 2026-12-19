@@ -14,8 +14,9 @@
 | [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Draft | 승인 후 반영 |
 | [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
 | [RFC-0010](0010-document-comments.md) | 문서 주석과 API 문서 설명 | Accepted | [결정 기록](../adr/0010-document-comments.md) · [설계](../design/tooling/documentation-comments.md) |
-| [RFC-0011](0011-borrowed-sort-comparator-elements.md) | `sort_by` 클로저 매개변수의 읽기 전용 빌림 | Draft | 승인 대기 |
-| [RFC-0012](0012-llvm-list-alias-metadata.md) | LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터 | Accepted | [ADR-0011](../adr/0011-llvm-list-tbaa.md) · [LLVM 백엔드](../design/codegen/llvm.md) |
+| [RFC-0011](0011-borrowed-sort-comparator-elements.md) | `sort_by` 클로저 매개변수의 읽기 전용 빌림 | Accepted | [ADR-0011](../adr/0011-borrowed-sort-comparator-elements.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
+| [RFC-0012](0012-llvm-list-alias-metadata.md) | LLVM 리스트 헤더와 원소 저장소의 별칭 메타데이터 | Accepted | [ADR-0012](../adr/0012-llvm-list-tbaa.md) · [LLVM 백엔드](../design/codegen/llvm.md) |
+| [RFC-0013](0013-sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 | Accepted | [ADR-0013](../adr/0013-sort-merge-element-moves.md) · [설계(미구현)](../design/mir/sort-merge-element-moves.md) |
 
 ## 작성
 
