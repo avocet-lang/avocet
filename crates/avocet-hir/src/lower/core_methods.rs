@@ -1359,10 +1359,6 @@ impl BodyChecker<'_, '_> {
         let i64t = Ty::I64;
         let lt = list(elem.clone());
         let (mut stmts, src) = self.bind(b, "xs", recv);
-        let src_id = match &src.kind {
-            HirExprKind::Local(id) => *id,
-            _ => unreachable!("bind returns a local expression"),
-        };
         let n = self.tmp("n", &i64t, false, b.span);
         let a = self.tmp("a", &lt, true, b.span);
         let buf = self.tmp("b", &lt, true, b.span);
@@ -1383,6 +1379,14 @@ impl BodyChecker<'_, '_> {
         let add = |x: HirExpr, y: HirExpr| b.bin(BinaryOp::Add, x, y, i64t.clone());
         let two_w = b.bin(BinaryOp::Mul, b.int(2), v(w), i64t.clone());
 
+        // Like default parameters, immutable comparator parameters borrow their elements
+        // (RFC-0011). The closure cannot name the work list `a`, which stays alive and unchanged
+        // until the comparison ends. A `mut` parameter keeps its own copy.
+        if let HirExprKind::Lambda { params, .. } = &f.kind {
+            for p in params.iter().filter(|p| !p.is_mut) {
+                self.locals[p.local_id.0].borrowed = true;
+            }
+        }
         // `a[j]` goes first only when it is strictly less than `a[i]`: ties keep input order.
         let right_first = Self::apply(
             b,
@@ -1451,20 +1455,27 @@ impl BodyChecker<'_, '_> {
                 b.set(w, &i64t, AssignOp::MulAssign, b.int(2)),
             ],
         );
-        stmts.extend([
-            b.let_(n, b.len(src.clone())),
-            // The receiver is consumed into the first work list. If another binding still owns
-            // it, the first write's normal COW path makes `a` independent before mutation.
-            b.let_(buf, copy(src.clone())),
-            b.let_(a, b.local(src_id, &lt)),
-            b.let_(w, b.int(1)),
-            b.let_(lo, b.int(0)),
-            b.let_(i, b.int(0)),
-            b.let_(j, b.int(0)),
-            b.let_(k, b.int(0)),
-            outer,
-        ]);
-        b.block_expr(stmts, b.local(a, &lt))
+        let sort = b.block_expr(
+            vec![
+                // Keep the receiver read-only and alternate two independently-owned work lists.
+                // The uniqueness pass recognizes these full-range slices as fresh lists, so it
+                // can remove the per-element COW checks in the merge loops.
+                b.let_(a, copy(src.clone())),
+                b.let_(buf, copy(src.clone())),
+                b.let_(w, b.int(1)),
+                b.let_(lo, b.int(0)),
+                b.let_(i, b.int(0)),
+                b.let_(j, b.int(0)),
+                b.let_(k, b.int(0)),
+                outer,
+            ],
+            b.local(a, &lt),
+        );
+        stmts.push(b.let_(n, b.len(src.clone())));
+        b.block_expr(
+            stmts,
+            b.if_expr(b.bin(BinaryOp::Lt, v(n), b.int(2), Ty::Bool), src, sort),
+        )
     }
 
     /// Lowers `{value:spec}` to `value.__fmt("spec")`, validating the spec for the value's type

@@ -333,6 +333,7 @@ impl Outliner {
                 origin: BindingOrigin::Param {
                     insert_mut_at: span.start,
                 },
+                borrowed: false,
             });
             function_params.push(HirParam {
                 local_id,

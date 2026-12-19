@@ -32,6 +32,8 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |
+| [0.1.3-w7-sort-two-buffers.md](benchmarks/0.1.3-w7-sort-two-buffers.md) | `sort_by` 두 작업 버퍼의 COW 검사 제거와 paired 성능 비교 |
 | [0.1.3-w6-sort-performance.md](benchmarks/0.1.3-w6-sort-performance.md) | 안정 정렬의 LLVM 하강·복사 비용, PERF-6 목표 미달 및 PERF-7 릴리스 비교 절차 |
 | [0.1.3-w5-llvm-map-reads.md](benchmarks/0.1.3-w5-llvm-map-reads.md) | LLVM 맵 조회, 없는 키의 진단, 소유권과 벤치마크 검증 |
 | [0.1.3-w4-inline-nested-list-reads.md](benchmarks/0.1.3-w4-inline-nested-list-reads.md) | 중첩 리스트 읽기의 LLVM 생성 코드, 경계 동작과 성능 |

@@ -3,7 +3,7 @@
 //! return, scope exit, and `?` early propagation) and `requires`/`ensures`/`invariant`
 //! contract checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
@@ -178,6 +178,8 @@ struct CfgFnBuilder<'a> {
     /// must stay pinned while a foreign call reads it (RFC-0004 rule 1).
     cstr_pin_sources: HashMap<TempId, MirPlace>,
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
+    /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
+    borrowed_locals: HashSet<LocalId>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -212,6 +214,7 @@ impl<'a> CfgFnBuilder<'a> {
             is_async: false,
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
+            borrowed_locals: HashSet::new(),
         }
     }
 
@@ -228,6 +231,7 @@ impl<'a> CfgFnBuilder<'a> {
                 is_mut: l.is_mut,
                 is_param: param_ids.contains(&l.id),
                 stack_promoted: false,
+                borrowed: self.borrowed_locals.contains(&l.id),
             })
             .collect();
         MirCfgBody {
@@ -591,9 +595,25 @@ impl<'a> CfgFnBuilder<'a> {
                 span,
             } => {
                 let name = self.local_name(*local_id);
-                let val_op = self.lower_expr(value);
+                // A borrowed binding (RFC-0011) names the element place itself: the bounds-checked
+                // read moves no reference into a temp. Any other value is bound as an owned one.
+                let borrowed = self
+                    .locals
+                    .get(local_id.0)
+                    .is_some_and(|l| l.borrowed && !l.is_mut)
+                    && matches!(&value.kind, MirExprKind::Index { base, .. }
+                        if matches!(base.ty, Ty::List(_))
+                            && matches!(base.kind, MirExprKind::Local(_)));
+                let val_op = if borrowed {
+                    MirOperand::Place(self.lower_place(value))
+                } else {
+                    self.lower_expr(value)
+                };
                 if self.terminated {
                     return;
+                }
+                if borrowed {
+                    self.borrowed_locals.insert(*local_id);
                 }
                 self.push_inst(MirInst::StorageLive {
                     local: *local_id,

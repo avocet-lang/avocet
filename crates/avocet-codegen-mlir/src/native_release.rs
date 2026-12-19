@@ -676,20 +676,27 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 ),
                 // `__slice` copies the requested range and preserves runtime stride. Its
                 // `dup_elements` metadata makes LLVM mirror Cranelift's CoreShared rule.
+                // A scalar list (`[i64]`, `[f64]`, `[bool]`) keeps its element size and needs
+                // no element references.
                 "avocet.list_slice" => {
-                    matches!(
-                        operands.as_slice(),
-                        [
-                            (_, MlirType::AvocetList),
-                            (_, MlirType::I64),
-                            (_, MlirType::I64)
-                        ]
-                    ) && result
-                        .as_ref()
-                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetList)
-                        && attrs.iter().any(|(key, value)| {
-                            key == "dup_elements" && matches!(value, MlirAttr::Bool(_))
-                        })
+                    let dup_elements = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Bool(dup) if key == "dup_elements" => Some(*dup),
+                        _ => None,
+                    });
+                    match (operands.as_slice(), result) {
+                        (
+                            [
+                                (_, MlirType::AvocetList),
+                                (_, MlirType::I64),
+                                (_, MlirType::I64),
+                            ],
+                            Some((_, MlirType::AvocetList)),
+                        ) => dup_elements.is_some(),
+                        ([(_, list), (_, MlirType::I64), (_, MlirType::I64)], Some((_, out))) => {
+                            is_scalar_list(list) && out == list && dup_elements == Some(false)
+                        }
+                        _ => false,
+                    }
                 }
                 "avocet.call_builtin"
                     if matches!(builtin_name(attrs), Some("$print" | "$println")) =>

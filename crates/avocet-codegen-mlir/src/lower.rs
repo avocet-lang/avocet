@@ -2945,16 +2945,16 @@ impl<'a> FnLowerer<'a> {
                         self.lower_operand(&start.operand, ops),
                         self.lower_operand(&end.operand, ops),
                     ];
-                    if matches!(receiver_ty, Some(Ty::List(_)))
-                        && matches!(
-                            operands.as_slice(),
-                            [
-                                (_, MlirType::AvocetList),
-                                (_, MlirType::I64),
-                                (_, MlirType::I64)
-                            ]
-                        )
-                    {
+                    // A list of boxes or of scalars stored at their natural size (`[i64]`,
+                    // `[f64]`, `[bool]`): the runtime copies each element by the list's stride.
+                    if let Some(list_ty) = match operands.as_slice() {
+                        [
+                            (_, list_ty @ (MlirType::AvocetList | MlirType::TensorDyn(_))),
+                            (_, MlirType::I64),
+                            (_, MlirType::I64),
+                        ] if matches!(receiver_ty, Some(Ty::List(_))) => Some(list_ty.clone()),
+                        _ => None,
+                    } {
                         let result = self.fresh_val();
                         let dup_elements = matches!(
                             receiver_ty,
@@ -2962,11 +2962,11 @@ impl<'a> FnLowerer<'a> {
                         );
                         ops.push(MlirOp::AvocetGeneric {
                             op_name: "avocet.list_slice".into(),
-                            result: Some((result.clone(), MlirType::AvocetList)),
+                            result: Some((result.clone(), list_ty.clone())),
                             operands,
                             attrs: vec![("dup_elements".into(), MlirAttr::Bool(dup_elements))],
                         });
-                        return (result, MlirType::AvocetList);
+                        return (result, list_ty);
                     }
                 }
                 if self.native_release

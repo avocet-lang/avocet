@@ -125,6 +125,7 @@ pub(super) fn compile_adapters<M: Module>(
             is_mut: false,
             is_param: true,
             stack_promoted: false,
+            borrowed: false,
         })
         .collect();
     let insts = params

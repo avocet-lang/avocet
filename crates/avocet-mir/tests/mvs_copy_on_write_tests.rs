@@ -225,6 +225,85 @@ fn checked(input: [i64], n: i64) -> [i64] {
 }
 
 #[test]
+fn sort_by_work_buffers_remain_unique_across_merge_loops() {
+    let program =
+        lower("fn sort(input: [i64]) -> [i64] {\n    return input.sort_by(|a, b| a < b)\n}\n");
+    let body = cfg(&program, "sort");
+    assert!(make_unique_places(body).is_empty(), "{}", body.dump());
+}
+
+/// RFC-0011: immutable `sort_by` comparator parameters borrow their elements like default
+/// parameters. Reading fields takes no reference; an owning use duplicates the borrow; a `mut`
+/// parameter keeps its own copy.
+#[test]
+fn sort_by_comparator_parameters_borrow_their_elements() {
+    let program = lower(
+        "struct Rec {
+    key: i64
+    name: str
+}
+
+fn by_key(input: [Rec]) -> [Rec] {
+    return input.sort_by(|a, b| a.key < b.key)
+}
+
+fn keeps(input: [Rec]) -> i64 {
+    let mut kept: [Rec] = []
+    let sorted = input.sort_by(|a, b| {
+        let saved = a
+        kept.push(b)
+        saved.key < b.key
+    })
+    return sorted.len() + kept.len()
+}
+
+fn by_scaled_key(input: [Rec]) -> [Rec] {
+    return input.sort_by(|a: mut Rec, b| {
+        a.key = a.key * 2
+        a.key < b.key
+    })
+}
+",
+    );
+    let rc_of = |body: &MirCfgBody, local: &str| {
+        let dump = body.dump();
+        let dups = dump.matches(&format!("dup({local})")).count();
+        let drops = dump.matches(&format!("drop({local})")).count();
+        (dups, drops, dump)
+    };
+    let by_key = cfg(&program, "by_key");
+    assert!(
+        by_key.locals.iter().any(|l| l.name == "a" && l.borrowed)
+            && by_key.locals.iter().any(|l| l.name == "b" && l.borrowed),
+        "{}",
+        by_key.dump()
+    );
+    // Merge writes still duplicate the element they store; the comparison itself takes none.
+    let dump = by_key.dump();
+    assert_eq!(dump.matches("dup($a").count(), 2, "{dump}");
+    assert!(dump.contains("a = $a") && dump.contains("b = $a"), "{dump}");
+    for local in ["a", "b"] {
+        assert_eq!(rc_of(by_key, local).0 + rc_of(by_key, local).1, 0, "{dump}");
+    }
+
+    let keeps = cfg(&program, "keeps");
+    let (dups, drops, dump) = rc_of(keeps, "a");
+    assert_eq!((dups, drops), (1, 0), "{dump}");
+    let (_, saved_drops, dump) = rc_of(keeps, "saved");
+    assert_eq!(saved_drops, 1, "{dump}");
+
+    let scaled = cfg(&program, "by_scaled_key");
+    assert!(
+        scaled.locals.iter().any(|l| l.name == "a" && !l.borrowed)
+            && scaled.locals.iter().any(|l| l.name == "b" && l.borrowed),
+        "{}",
+        scaled.dump()
+    );
+    let (_, drops, dump) = rc_of(scaled, "a");
+    assert_eq!(drops, 1, "{dump}");
+}
+
+#[test]
 fn a_record_that_takes_a_heap_value_in_place_stays_on_the_heap() {
     let program = lower(&format!(
         "{RECORDS}

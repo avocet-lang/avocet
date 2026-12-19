@@ -923,6 +923,7 @@ fn inline_in_expr(
                 insert_mut_at: arg.span.start,
             },
             decl_span: arg.span,
+            borrowed: false,
         });
         stmts.push(MirStmt::Let {
             local_id: new_id,
@@ -943,6 +944,8 @@ fn inline_in_expr(
                 insert_mut_at: expr.span.start,
             },
             decl_span: expr.span,
+            // The borrowed element's list is remapped with it and keeps the same lifetime.
+            borrowed: l_info.borrowed,
         });
     }
 

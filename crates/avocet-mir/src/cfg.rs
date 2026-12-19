@@ -691,6 +691,11 @@ pub struct MirCfgLocal {
     pub is_param: bool,
     #[serde(default)]
     pub stack_promoted: bool,
+    /// Holds a read-only borrow of a list element, like a default parameter, and owns no
+    /// reference: an inlined `sort_by` comparator parameter (RFC-0011). Perceus inserts no
+    /// `dup`/`drop` for it and duplicates it only where it reaches an owning sink.
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 /// Parameter metadata for a [`MirCfgBody`].

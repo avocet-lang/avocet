@@ -99,7 +99,7 @@ fn promote_non_escaping_in_body(
     for l in &body.locals {
         let k = VarKey::Local(l.id.0);
         var_types.entry(k).or_insert_with(|| l.ty.clone());
-        if l.is_param {
+        if l.is_param || l.borrowed {
             non_promotable.insert(k);
         }
     }

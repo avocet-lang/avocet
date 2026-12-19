@@ -111,6 +111,8 @@ struct VarMeta {
     place: MirPlace,
     ty: Ty,
     is_owned_var: bool,
+    /// A borrowed local (RFC-0011): binding it to its element is not an owning sink.
+    is_borrowed_local: bool,
 }
 
 /// Runs Perceus Borrowing Inference and Exact Liveness RC insertion across every function,
@@ -311,6 +313,7 @@ fn transform_body(
                     },
                     ty: p.ty.clone(),
                     is_owned_var: p.ownership == ParamOwnership::Owned,
+                    is_borrowed_local: false,
                 },
             );
         }
@@ -325,7 +328,9 @@ fn transform_body(
                         name: l.name.clone(),
                     },
                     ty: l.ty.clone(),
-                    is_owned_var: true,
+                    // A borrowed local is a read-only borrow like a `Borrowed` parameter.
+                    is_owned_var: !l.borrowed,
+                    is_borrowed_local: l.borrowed,
                 },
             );
         }
@@ -338,6 +343,7 @@ fn transform_body(
                     place: MirPlace::Temp(t.id),
                     ty: t.ty.clone(),
                     is_owned_var: true,
+                    is_borrowed_local: false,
                 },
             );
         }
@@ -947,6 +953,15 @@ fn collect_owning_sources(
         MirInst::Eval { rvalue, .. } => (None, rvalue),
         _ => return out,
     };
+
+    // Binding a borrowed local to its element takes no reference.
+    if dest_place
+        .and_then(exact_var_key)
+        .and_then(|key| vars.get(&key))
+        .is_some_and(|m| m.is_borrowed_local)
+    {
+        return out;
+    }
 
     let dest_needs_rc = dest_place.is_none_or(|p| match p {
         MirPlace::ReturnSlot => needs_rc(return_type),

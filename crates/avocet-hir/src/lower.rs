@@ -2017,6 +2017,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ty,
             decl_span,
             origin,
+            borrowed: false,
         });
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name, id);
