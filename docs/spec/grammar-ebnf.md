@@ -125,6 +125,10 @@ MULTILINE_STRING = '"""' { MultilineStringItem } '"""' ;
 
 shebang은 토큰을 만들지 않으므로 `Program` 생성 규칙은 그대로다. `avocet fmt`는 줄 내용을 보존하고 첫 위치에 둔다. Avocet 도구는 줄의 내용을 실행 명령이나 옵션으로 해석하지 않는다.
 
+### 문서 주석 (제안)
+
+문서 주석 문법과 선언 연결 규칙은 [RFC-0010](../rfcs/0010-document-comments.md)을 따른다. `///` 줄 주석과 `/** ... */` 블록 주석은 파서의 `Program` 생성 규칙에 포함되지 않는 렉서 메타데이터다. `avocet fmt`는 이 주석을 원문 그대로 보존하며 연결된 선언 바로 앞에 둔다. `avocet doc`은 공개 API의 문서 설명을 HTML과 `llms.txt`에 생성한다.
+
 ---
 
 ## 2. 기능별 상세 코드 예시

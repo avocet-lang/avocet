@@ -108,6 +108,34 @@ fn f() -> i64 {
 }
 
 #[test]
+fn fmt_preserves_documentation_comments_and_keeps_them_attached() {
+    let source = SourceFile::new(
+        "doc_comments.avo",
+        r#"/// Computes the requested value.
+/**
+ * The prose stays attached to the declaration.
+ */
+pub   fn compute( value:i64)->i64 {value}
+
+pub struct User {
+    /// Display name for the user.
+    pub   name:str
+}
+"#,
+    );
+
+    let formatted = format_source(&source).unwrap();
+    let result = SourceFile::new("doc_comments.avo", &formatted);
+
+    assert_eq!(comments(&source), comments(&result));
+    assert!(formatted.contains(
+        "/// Computes the requested value.\n/**\n * The prose stays attached to the declaration.\n */\npub fn compute(value: i64) -> i64 {"
+    ));
+    assert!(formatted.contains("    /// Display name for the user.\n    pub name: str"));
+    assert_eq!(format_source(&result).unwrap(), formatted);
+}
+
+#[test]
 fn shebang_preserves_its_first_line_without_changing_source_positions() {
     for ending in ["\n", "\r\n"] {
         let directive = "#!/bin/avocet # 한글\t ";

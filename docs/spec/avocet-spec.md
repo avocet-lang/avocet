@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.16
+spec_version: 0.4.17
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -49,6 +49,10 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | API Signature | `pub extern fn read_text(path: str) -> Result<str, str>` | Top-level metadata declaration. `avocet doc` includes declarations marked `pub` |
 | Packages | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | Local path & Git deps, multi-package workspaces, `[native]` C library settings ([manifest standard](package-manifest.md)) |
 | Canonical Format | `avocet fmt <paths> [--check]` | Idempotent One-Obvious-Way AST formatter. Preserves one blank line between sibling statements, fields, and variants as a visual separator; collapses runs of blank lines to one |
+
+### Documentation Comments
+
+[RFC-0010](../rfcs/0010-document-comments.md) defines outer documentation comments: `///` line comments and `/** ... */` block comments. A run attaches to the next declaration in the same lexical container when only whitespace separates them; blank lines are allowed, while an intervening ordinary comment breaks the attachment. The text is Markdown metadata and has no effect on program behavior. `avocet fmt` preserves the comment form and keeps attached comments immediately before their declaration. `avocet doc` includes descriptions for documented public API entries in generated HTML and `llms.txt`. Raw HTML in Markdown is emitted as escaped text. Links and images activate only relative URLs and the `http`, `https`, and `mailto` schemes. `//!` and `/*! ... */` are not module documentation forms.
 
 ### First-Line Shebang
 

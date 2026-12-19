@@ -13,3 +13,4 @@
 | [0007](0007-checked-integer-arithmetic.md) | 정수 산술 범위 검사 통일 |
 | [0008](0008-native-check-rejected-bodies.md) | 네이티브 경로가 거부하는 본문을 `check`에서 `E4017`로 보고한다 |
 | [0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 |
+| [0010](0010-document-comments.md) | 문서 설명은 선언 앞의 `///` 및 `/** ... */` 주석으로 작성한다 |

@@ -120,6 +120,8 @@ pub struct ModuleIndex {
     pub imports: Vec<IndexedImport>,
     pub symbols: Vec<IndexedSymbol>,
     pub usage_sites: Vec<UsageSite>,
+    /// Markdown documentation keyed by fully qualified symbol or member name.
+    pub documentation: BTreeMap<String, String>,
 }
 
 /// Derives a canonical Avocet dot-separated module name from a source file path.
@@ -328,6 +330,7 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
         imports,
         symbols,
         usage_sites,
+        documentation: BTreeMap::new(),
     }
 }
 

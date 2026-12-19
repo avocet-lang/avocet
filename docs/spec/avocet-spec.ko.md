@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.16-ko
+spec_version: 0.4.17-ko
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -50,6 +50,10 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
 | 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬·Git 의존성, 멀티 패키지 워크스페이스, `[native]` C 라이브러리 설정([매니페스트 표준](package-manifest.ko.md)) 지원 |
 | 정규 포매터 | `avocet fmt <paths> [--check]` | 멱등 AST 기반 One-Obvious-Way 포매터. 문장·필드 등 형제 항목 사이의 빈 줄 하나는 시각적 구분으로 보존하며, 여러 빈 줄은 하나로 줄인다 |
+
+### 문서 주석
+
+[RFC-0010](../rfcs/0010-document-comments.md)은 바깥쪽 문서 주석을 정의한다. 줄 문서 주석은 `///`, 블록 문서 주석은 `/** ... */`를 사용한다. 문서 주석이 연속해서 나오면 같은 어휘 범위에서 다음 선언에 연결한다. 사이에 공백과 빈 줄은 허용하지만 일반 주석이 끼면 연결이 끊긴다. 주석 내용은 프로그램 동작에 영향을 주지 않는 Markdown 메타데이터다. `avocet fmt`는 주석 형식과 내용을 보존하고 연결된 선언 바로 앞에 둔다. `avocet doc`은 문서화된 공개 API 설명을 HTML과 `llms.txt`에 포함한다. Markdown의 원시 HTML은 이스케이프해 텍스트로 출력한다. 링크와 이미지는 상대 URL, `http`, `https`, `mailto` 스킴만 활성화한다. `//!`와 `/*! ... */`는 모듈 문서 형식이 아니다.
 
 ### 첫 줄 shebang
 

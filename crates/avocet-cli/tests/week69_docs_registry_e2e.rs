@@ -92,6 +92,97 @@ fn doc_generates_standard_library_html_and_llms_index() {
 }
 
 #[test]
+fn doc_renders_documentation_comments_and_escapes_raw_html() {
+    let root = temp_dir("doc-comments");
+    fs::create_dir_all(&root).unwrap();
+    let source = root.join("doc_sample.avo");
+    fs::write(
+        &source,
+        r#"/// Public API summary.
+/**
+ * Returns <T> & <script>alert("x")</script>.
+ *
+ * **Rich text** stays formatted.
+ *
+ * [Unsafe link](javascript:alert(1)) and [safe link](https://example.test).
+ */
+pub fn documented(value: i64) -> i64 { value }
+
+pub struct User {
+    /// Public display name.
+    pub name: str
+    /// Private token must not be published.
+    token: str
+}
+
+pub enum State {
+    /// The operation completed.
+    Ready
+    Details {
+        /// Result code details.
+        pub code: i64
+    }
+}
+
+pub trait Reader {
+    /// Reads the next value.
+    fn read(self) -> str
+}
+
+/// Records an external API signature.
+pub extern fn external(path: str) -> Result<str, str>
+
+/*** Leading star is part of this documentation. */
+pub const STAR_DOC: str = "star"
+
+/// This private description must not be published.
+fn private_api() {}
+
+/// This description is detached.
+// The ordinary comment breaks the association.
+pub fn detached() {}
+"#,
+    )
+    .unwrap();
+    let output_dir = root.join("api");
+
+    let result = cli()
+        .arg("doc")
+        .arg(&source)
+        .args(["--output"])
+        .arg(&output_dir)
+        .output()
+        .unwrap();
+    assert_success(&result);
+
+    let page = fs::read_to_string(output_dir.join("doc_sample.html")).unwrap();
+    let llms = fs::read_to_string(output_dir.join("llms.txt")).unwrap();
+    assert!(page.contains("doc_sample.documented"));
+    assert!(page.contains("Public API summary."));
+    assert!(page.contains("&lt;T&gt; &amp; &lt;script&gt;"));
+    assert!(page.contains("<strong>Rich text</strong>"));
+    assert!(!page.contains("<script>"));
+    assert!(!page.contains("href=\"javascript:"));
+    assert!(page.contains("href=\"https://example.test\""));
+    assert!(page.contains("Public display name."));
+    assert!(page.contains("The operation completed."));
+    assert!(page.contains("Result code details."));
+    assert!(page.contains("Reads the next value."));
+    assert!(page.contains("Records an external API signature."));
+    assert!(!page.contains("Private token must not be published."));
+    assert!(llms.contains("Returns <T> & <script>alert(\"x\")</script>."));
+    assert!(llms.contains("Result code details."));
+    assert!(llms.contains("Records an external API signature."));
+    assert!(llms.contains("* Leading star is part of this documentation."));
+    assert!(!page.contains("private description"));
+    assert!(!llms.contains("private description"));
+    assert!(!page.contains("This description is detached."));
+    assert!(!llms.contains("This description is detached."));
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn build_cache_distinguishes_packages_with_the_same_output_path() {
     let root = temp_dir("build-cache-package");
     for name in ["first", "second"] {

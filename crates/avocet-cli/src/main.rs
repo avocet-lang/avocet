@@ -396,7 +396,7 @@ enum Commands {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Format Avocet (`.avo`) source files into canonical ("One Obvious Way") style.
+    /// Format Avocet (`.avo`) source files into canonical style, preserving documentation comments.
     Fmt {
         /// Paths to `.avo` files or directories to format.
         #[arg(required = true)]
