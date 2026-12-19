@@ -34,8 +34,8 @@
 
 ### 0.1.3-w5 — PERF-5 맵 읽기의 LLVM 하강
 
-- [ ] [LLVM Release 설계](../design/codegen/llvm.md)에서 현행 맵 조회의 하강 계약을 정리한 뒤 `m[key]`를 지원한다. 정수·문자열 키의 조회 성공과 없는 키의 진단, 지원 값의 소유권·해제를 검증한다. 후속 범용 맵 저장과의 접점은 [0.1.4 LANG-7 계획](weekly-schedule-0.1.4.md)에 연결한다.
-- [ ] `map_int_insert_lookup`과 `map_str_insert_lookup`에서 실제 조회 결과를 비교하고, Release 빌드 요약의 `llvm-fns`로 두 벤치마크의 모든 함수가 LLVM으로 컴파일됐는지 확인한다.
+- [x] [LLVM Release 설계](../design/codegen/llvm.md)에 따라 `m[key]`를 하강했다. 복사 후 변경, 정수·문자열 키의 조회와 누락 진단, 힙 값의 수명과 해제를 검증했다. [PERF-5 보고서](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md) · [0.1.4 LANG-7 후속 작업](weekly-schedule-0.1.4.md)
+- [x] `map_int_insert_lookup`과 `map_str_insert_lookup`의 네 입력에서 `llvm-fns=2/2`와 실제 런타임 조회 호출을 확인했다. 출력이 Rust 및 예상 합계와 일치했다. [측정 결과](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md#실행-시간)
 
 ### 0.1.3-w6 — PERF-6 정렬 개선과 PERF-7 회귀 검사
 

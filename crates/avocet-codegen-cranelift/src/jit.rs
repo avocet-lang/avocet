@@ -4939,15 +4939,14 @@ fn compile_native_cfg_body<M: Module>(
                 let absent = builder.create_block();
                 builder.ins().brif(found, present, &[], absent, &[]);
                 builder.switch_to_block(absent);
-                let id = traps.register_assertion(
-                    assert_owner.to_string(),
-                    span,
-                    Some("map key not found".into()),
-                );
                 let trap = if is_aot {
-                    traps.aot_operand(id)
+                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0)
                 } else {
-                    i64::from(id)
+                    i64::from(traps.register_assertion(
+                        assert_owner.to_string(),
+                        span,
+                        Some("map key not found".into()),
+                    ))
                 };
                 let trap = builder.ins().iconst(types::I64, trap);
                 builder.ins().call(rt.trap, &[trap]);

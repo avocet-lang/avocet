@@ -50,7 +50,7 @@
 | `E3021` | 실행 또는 `const` 평가 중 정수 산술·변환의 범위 초과 ([산술 규칙](../adr/0007-checked-integer-arithmetic.md), [COR-6 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)) |
 | `E3023` | [리스트 읽기 범위 위반](../adr/0009-list-index-out-of-bounds.md) (`index_out_of_bounds`, 정적 오류 또는 동적 트랩) |
 | `E3022` | 해제된 콜백 호출 |
-| `E3099` | `assert` 실패 |
+| `E3099` | `assert` 실패 또는 네이티브 맵에서 없는 키 읽기(`map key not found`) |
 
 ## E40xx 이름과 타입
 

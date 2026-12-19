@@ -2294,6 +2294,34 @@ impl LlvmIrEmitter {
                             }
                         }
                     }
+                    "avocet.map_get" if self.executable => {
+                        if let (Some((res, ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let key = self.emit_bits_word(out, &key, key_ty);
+                            let slot = self.fresh("map_slot");
+                            let status = self.fresh("map_status");
+                            let found = self.fresh("map_found");
+                            self.decls
+                                .insert("declare i64 @avocet_map_get(ptr, i64, ptr)".into());
+                            let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                            let _ = writeln!(
+                                out,
+                                "  {status} = call i64 @avocet_map_get(ptr {map}, i64 {key}, ptr {slot})"
+                            );
+                            let _ = writeln!(out, "  {found} = icmp ne i64 {status}, 0");
+                            self.emit_trap_unless(
+                                out,
+                                &found,
+                                avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                                cur_label,
+                            );
+                            // The runtime has already duplicated the value for the caller.
+                            self.emit_word_load(out, res, ty, &slot, 0);
+                        }
+                    }
                     "avocet.map_insert" => {
                         if let [(map, _), (key, key_ty), (value, value_ty)] = operands.as_slice() {
                             let map = self.resolve_val(map, remap);

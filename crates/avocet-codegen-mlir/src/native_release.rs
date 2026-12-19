@@ -936,6 +936,15 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
                         && operands.iter().all(|(_, ty)| box_payload(ty))
                 }
+                "avocet.map_get" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                }
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]

@@ -69,6 +69,7 @@ pub enum AotTrapKind {
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
     CallbackReleased = 3022,
+    MapKeyNotFound = 3099,
 }
 
 impl AotTrapKind {
@@ -101,6 +102,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::CallbackReleased as u32 => {
             "E3022: C called a callback after its release"
         }
+        code if code == AotTrapKind::MapKeyNotFound as u32 => "E3099: map key not found",
         _ => "contract or assertion failed",
     };
     eprintln!("avocet runtime error: {cause} (trap_id={trap_id}, call_site={cs})");

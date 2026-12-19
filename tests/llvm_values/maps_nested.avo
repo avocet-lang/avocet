@@ -31,7 +31,8 @@ fn maps(i: i64) -> i64 {
     m["k"] = 2
     let copy = m
     m["z"] = 3
-    return m.len + copy.len
+    m["k"] = i + 3
+    return m.len + copy.len + m["k"] + copy["k"] + copy["a {i}"]
 }
 
 fn main() {

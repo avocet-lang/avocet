@@ -120,6 +120,7 @@ fn debug_and_release(
             assert!(!stderr.contains("leaves"), "{}", text(&out));
         }
         let release = Command::new(&release_exe).output().unwrap();
+        assert!(release.status.success(), "{}", text(&release));
         assert_eq!(stdout(&release), stdout(&debug), "{}", text(&release));
     }
     let _ = fs::remove_dir_all(&dir);
@@ -142,7 +143,116 @@ fn id_handles_cross_the_cranelift_boundary_with_llvm() {
 #[test]
 fn maps_and_nested_lists_compile_with_llvm_and_match_debug() {
     let source = repo().join("tests/llvm_values/maps_nested.avo");
-    debug_and_release("maps", &source, 4, 4, &[], Some("280 9 11 5\n"));
+    debug_and_release("maps", &source, 4, 4, &[], Some("472 9 11 18\n"));
+}
+
+#[test]
+fn map_lookup_preserves_owned_values_and_scalar_bits() {
+    let source = repo().join("tests/llvm_values/map_reads.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_reads",
+        &source,
+        2,
+        2,
+        &[],
+        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\n"),
+    );
+}
+
+#[test]
+fn missing_map_keys_trap_in_jit_debug_and_llvm() {
+    let dir = scratch("map_missing");
+    for (name, key, missing) in [("int", "1", "2"), ("str", "\"a\"", "\"b\"")] {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            format!(
+                r#"fn miss() -> i64 {{
+    let m = {{{key}: 0}}
+    return m[{missing}]
+}}
+fn main() {{ println(miss()) }}
+test "missing" {{ println(miss()) }}
+"#
+            ),
+        )
+        .unwrap();
+        let jit = avocet()
+            .args(["test", "--error-format=ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+        assert!(!jit.status.success(), "{report}");
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["code"], "E3099", "{report}");
+        assert!(
+            diag["message"]
+                .as_str()
+                .unwrap()
+                .contains("map key not found"),
+            "{report}"
+        );
+        for release in [false, true] {
+            let bin = exe(&dir, &format!("{name}_{release}"));
+            let out = build(&source, release, &bin);
+            if release && used_llvm(&out) {
+                assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+            }
+            let run = Command::new(bin).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+            assert!(
+                run.stdout.is_empty()
+                    && String::from_utf8_lossy(&run.stderr).contains("E3099: map key not found"),
+                "{}",
+                text(&run)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn map_benchmarks_run_the_lookup_loop_in_llvm() {
+    let dir = scratch("map_bench");
+    for name in ["map_int_insert_lookup", "map_str_insert_lookup"] {
+        let template = repo().join(format!("tests/benchmarks/language_features/{name}.avo"));
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            fs::read_to_string(template)
+                .unwrap()
+                .replace("SIZE", "1000"),
+        )
+        .unwrap();
+        let dest = exe(&dir, name);
+        let ir = dir.join(format!("{name}.ll"));
+        let out = avocet()
+            .args(["build", "--release", "--emit-llvm-ir"])
+            .arg(&ir)
+            .arg("-o")
+            .arg(&dest)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        if used_llvm(&out) {
+            assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+            let ir = fs::read_to_string(ir).unwrap();
+            assert!(ir.contains("call i64 @avocet_map_get("), "{name}");
+        }
+        let run = Command::new(dest).output().unwrap();
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(stdout(&run), "499500\n", "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// FBIP once recycled a removed pool value for the record passed to `set` while

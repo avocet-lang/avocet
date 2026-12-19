@@ -2928,6 +2928,28 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetTaskHandle)
             }
             MirRvalue::Call { callee, args } => {
+                if self.native_release
+                    && callee == "value.__map_get"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && map_slot_kind(&ty).is_some()
+                    && let Ty::Map { value, .. } = ty
+                {
+                    let result = self.fresh_val();
+                    let ty = ty_to_mlir(&value);
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_get".into(),
+                        result: Some((result.clone(), ty.clone())),
+                        operands,
+                        attrs: Vec::new(),
+                    });
+                    return (result, ty);
+                }
                 if self.wasm
                     && let Some(target) =
                         Ty::from_primitive_name(callee).filter(|ty| ty.narrow_int_range().is_some())

@@ -1,0 +1,40 @@
+// The returned string must survive both replacement and destruction of the map.
+fn retain(i: i64) -> str {
+    let mut words = {i: "word {i}"}
+    let saved = words[i]
+    words[i] = "new"
+    return saved
+}
+
+fn main() {
+    let mut numbers = {42: 123}
+    numbers[-7] = 0
+    let flags = {true: false, false: true}
+    let floats = {"pi": 3.25}
+    let small: {i64: f32} = {1: 1.5}
+    let arrays = {1: [2, 3]}
+    let names = {1: ["ab", "cd"]}
+    let nested = {1: {"x": 9}}
+    let row = arrays[1]
+    let labels = names[1]
+    let inner = nested[1]
+    println(numbers[-7])
+    println(numbers[42])
+    println(flags[false])
+    println(floats["pi"])
+    println(small[1])
+    println(row[1])
+    println(labels[0])
+    println(inner["x"])
+    println(retain(5))
+}
+
+test "map values remain owned after replacement" {
+    assert retain(7) == "word 7"
+    let mut lists = {"key": ["before"]}
+    let saved = lists["key"]
+    lists["key"] = ["after"]
+    assert saved[0] == "before"
+    let current = lists["key"]
+    assert current[0] == "after"
+}

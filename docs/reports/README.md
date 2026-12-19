@@ -32,6 +32,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.3-w5-llvm-map-reads.md](benchmarks/0.1.3-w5-llvm-map-reads.md) | LLVM 맵 조회, 없는 키의 진단, 소유권과 벤치마크 검증 |
 | [0.1.3-w4-inline-nested-list-reads.md](benchmarks/0.1.3-w4-inline-nested-list-reads.md) | 중첩 리스트 읽기의 LLVM 생성 코드, 경계 동작과 성능 |
 | [0.1.3-w3-streamed-string-iteration.md](benchmarks/0.1.3-w3-streamed-string-iteration.md) | 리스트 없는 UTF-8 문자 순회의 실행 의미, 할당과 성능 |
 | [0.1.3-w2-owned-string-append.md](benchmarks/0.1.3-w2-owned-string-append.md) | 단독 소유 문자열 연결의 정확성, 할당 및 성능 검증 |
