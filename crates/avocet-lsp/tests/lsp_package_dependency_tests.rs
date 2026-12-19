@@ -558,8 +558,8 @@ fn symlink_uri_and_real_uri_share_open_document_and_definition_identity() {
 }
 
 /// Week 90 (NAT-4): `use c` finds its header through the package's `[native] include-dirs`,
-/// with no `-I`. An unresolved header leaves its calls unchecked, so a call with too few
-/// arguments is reported only once the header is found.
+/// without extra flags. Native selection rejects an unresolved call. Once the
+/// header is found, type checking reports the argument count instead.
 #[test]
 fn native_include_dirs_resolve_c_headers() {
     let dir = scratch("native_include");
@@ -577,7 +577,14 @@ fn native_include_dirs_resolve_c_headers() {
     let mut server = LspServer::new();
     server.load_workspace_dir(&dir.join("sys")).unwrap();
     let unresolved = open(&mut server, &lib);
-    assert!(unresolved.is_empty(), "{unresolved:?}");
+    assert_eq!(unresolved.len(), 1, "{unresolved:?}");
+    assert_eq!(unresolved[0]["code"], "E4017");
+    assert!(
+        unresolved[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mathx_add")
+    );
 
     write(
         &dir.join("sys/Avocet.toml"),
@@ -587,9 +594,10 @@ fn native_include_dirs_resolve_c_headers() {
     server.load_workspace_dir(&dir.join("sys")).unwrap();
     let diagnostics = open(&mut server, &lib);
     assert!(
-        diagnostics.iter().any(|d| d["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("mathx_add"))),
+        diagnostics.iter().any(|d| d["code"] != "E4017"
+            && d["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("mathx_add"))),
         "{diagnostics:?}"
     );
     fs::remove_dir_all(dir).unwrap();

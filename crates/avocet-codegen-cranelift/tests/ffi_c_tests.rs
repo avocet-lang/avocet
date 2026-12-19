@@ -209,7 +209,7 @@ fn ffi_fixtures_pass_strict_allocation_audit_on_cfg_path() {
     ] {
         let (source, mir) = lower(rel, &include);
         let diagnostics =
-            avocet_codegen_cranelift::native_codegen_diagnostics(&[("", &source, &mir)], true);
+            avocet_codegen_cranelift::native_codegen_diagnostics(&[("", &source, &mir)]);
         assert!(diagnostics.is_empty(), "{rel}: {diagnostics:#?}");
     }
 }

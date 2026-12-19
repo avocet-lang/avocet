@@ -582,25 +582,6 @@ pub(super) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMet
     cfg_body_supported(cfg, meta, &callees, false)
 }
 
-/// Whether a call in `cfg` passes a string literal or an operator reads one (`s == "ok"`).
-/// The tree translator allocates such a literal and never releases it, so even an otherwise
-/// scalar body is emitted natively.
-pub(super) fn passes_str_literal(cfg: &avocet_mir::MirCfgBody) -> bool {
-    let literal = |op: &MirOperand| matches!(op, MirOperand::ConstStr(_));
-    cfg.blocks
-        .iter()
-        .flat_map(|bb| &bb.insts)
-        .any(|inst| match inst {
-            MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
-                MirRvalue::Call { args, .. } => args.iter().any(|a| literal(&a.operand)),
-                MirRvalue::Binary { left, right, .. }
-                | MirRvalue::StrAppendOwned { left, right } => literal(left) || literal(right),
-                _ => false,
-            },
-            _ => false,
-        })
-}
-
 /// Restricts general CFG emission to operations with complete native and ownership semantics.
 /// The analysed CFG still contains placeholders for pattern bindings and contracts.
 /// `callees` maps each function this body may call to its return type.
@@ -1852,13 +1833,20 @@ pub(crate) fn rejection(cfg: &avocet_mir::MirCfgBody) -> Option<Rejection> {
     REJECTIONS.with(|r| r.borrow().get(&(cfg as *const _ as usize)).cloned())
 }
 
-/// The span of the first instruction that assigns `place`.
-fn assignment_span(cfg: &avocet_mir::MirCfgBody, place: &MirPlace) -> Option<ByteSpan> {
+/// The first instruction that assigns `place`.
+fn assignment<'a>(
+    cfg: &'a avocet_mir::MirCfgBody,
+    place: &MirPlace,
+) -> Option<(&'a MirRvalue, ByteSpan)> {
     cfg.blocks
         .iter()
         .flat_map(|bb| &bb.insts)
         .find_map(|inst| match inst {
-            MirInst::Assign { place: p, span, .. } if p == place => Some(*span),
+            MirInst::Assign {
+                place: p,
+                span,
+                rvalue,
+            } if p == place => Some((rvalue, *span)),
             _ => None,
         })
 }
@@ -1885,16 +1873,23 @@ fn unsupported_binding(
         };
         return Some((
             format!("the binding '{}' of type '{}'", l.name, l.ty),
-            assignment_span(cfg, &place),
+            assignment(cfg, &place).map(|(_, span)| span),
         ));
     }
     let t = cfg
         .temps
         .iter()
         .find(|t| !supported_ty(&t.ty) && !reuse_tokens.contains(&t.id.0))?;
+    let assigned = assignment(cfg, &MirPlace::Temp(t.id));
+    // A call without a resolved signature has no user-facing result type.
+    if t.ty == Ty::Error
+        && let Some((MirRvalue::Call { callee, .. }, span)) = assigned
+    {
+        return Some((format!("the call '{callee}'"), Some(span)));
+    }
     Some((
         format!("a value of type '{}'", t.ty),
-        assignment_span(cfg, &MirPlace::Temp(t.id)),
+        assigned.map(|(_, span)| span),
     ))
 }
 

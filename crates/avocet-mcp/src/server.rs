@@ -242,7 +242,7 @@ impl McpServer {
                 cached.clone()
             } else if let Some(&vfile) = self.files.get(key) {
                 let vdeps = self.deps_for(key, vfile);
-                let checked = check_virtual_file(&self.db, vfile, vdeps);
+                let checked = self.check_native_file(vfile, vdeps);
                 let rep = AiJsonReport::from_diagnostics(checked.diagnostics);
                 self.last_reports.insert(key.clone(), rep.clone());
                 rep
@@ -426,6 +426,15 @@ impl McpServer {
             }
             dir = d.parent();
         }
+    }
+
+    fn check_native_file(
+        &mut self,
+        file: VirtualFile,
+        deps: VirtualDeps,
+    ) -> crate::db::CheckedFile {
+        let modules = self.module_closure(file, deps);
+        crate::db::check_native_modules(&self.db, &modules)
     }
 
     /// `file` and the files it reaches through `use`, dependencies first.
@@ -722,7 +731,7 @@ impl McpServer {
 
         for (key, vfile) in batch {
             let vdeps = self.deps_for(&key, vfile);
-            let checked = check_virtual_file(&self.db, vfile, vdeps);
+            let checked = self.check_native_file(vfile, vdeps);
             let mut diags = checked.diagnostics;
 
             // Enforce RFC-0002 `W9001: contract_weakened` guardrail against established baseline.
@@ -789,7 +798,7 @@ impl McpServer {
 
         // Re-validate immediately (including W9001 contract-weakening guardrail)
         let vdeps = self.deps_for(&key, vfile);
-        let checked = check_virtual_file(&self.db, vfile, vdeps);
+        let checked = self.check_native_file(vfile, vdeps);
         let mut recheck_diags = checked.diagnostics;
         let contract_warnings = self.check_contract_guardrail(&key, vfile, false);
         recheck_diags.extend(contract_warnings);

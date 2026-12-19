@@ -18,7 +18,8 @@ pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgra
     jit::prepare_program(raw)
 }
 pub use jit::jit_ffi::FfiLinkOptions;
-pub use jit::jit_project::{memory_coverage_diagnostics, native_codegen_diagnostics};
+pub use jit::jit_project::native_codegen_diagnostics;
+pub use jit::jit_project::native_codegen_diagnostics as memory_coverage_diagnostics;
 pub use linker::{
     BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
     project_native_exports,

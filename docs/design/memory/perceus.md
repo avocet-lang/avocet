@@ -57,7 +57,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Known Limitations
 
-CFG 경로 밖의 트리 방출기 본문은 이 분석을 받지 않는다. [기술 부채](../../roadmap/technical-debt.md)
+네이티브 소유권 CFG로 처리할 수 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 사전 검사에서 거부한다.
 
 ## Related Documents
 

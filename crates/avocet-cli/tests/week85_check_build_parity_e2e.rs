@@ -369,3 +369,83 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn rejected_bodies_have_identical_native_errors_with_or_without_allocation_auditing() {
+    let dir = scratch("native_rejection");
+    let source = dir.join("main.avo");
+    fs::write(&source, "fn bad() -> i64 {\n    let rows: [[i64?]] = [[Some(1)]]\n    return rows.len\n}\nfn main() { println(bad()) }\n").unwrap();
+    let mut expected = None;
+    for audit in [None, Some("0"), Some("1")] {
+        for command in ["check", "run", "build"] {
+            let mut cmd = avocet();
+            cmd.env_remove("AVOCET_STRICT_ALLOC_AUDIT");
+            if let Some(value) = audit {
+                cmd.env("AVOCET_STRICT_ALLOC_AUDIT", value);
+            }
+            let output = cmd
+                .args([command, "--error-format", "ai-json"])
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["summary"]["warnings"], 0);
+            let errors = report["diagnostics"].as_array().unwrap();
+            assert_eq!(errors.len(), 2, "{report}");
+            assert!(errors.iter().all(|d| d["code"] == "E4017"));
+            assert!(
+                errors[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("binding 'rows' of type '[[i64?]]'")
+            );
+            assert_eq!(errors[0]["spans"][0]["line"], 2);
+            assert_eq!(errors[0]["spans"][0]["col_start"], 5);
+            assert!(
+                errors[1]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("call 'bad'")
+            );
+            assert_eq!(expected.get_or_insert_with(|| report.clone()), &report);
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_check_includes_uncalled_methods_and_inline_tests() {
+    let dir = scratch("native_method_test");
+    let source = dir.join("main.avo");
+    fs::write(
+        &source,
+        r#"struct Sample { value: i64 }
+impl Sample {
+    fn size(self) -> i64 {
+        let rows: [[i64?]] = [[Some(self.value)]]
+        return rows.len
+    }
+}
+test "rejected test" {
+    let rows: [[i64?]] = [[Some(1)]]
+    assert rows.len == 1
+}
+fn main() {}"#,
+    )
+    .unwrap();
+    let output = avocet()
+        .args(["check", "--error-format", "ai-json"])
+        .arg(&source)
+        .env_remove("AVOCET_STRICT_ALLOC_AUDIT")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors = report["diagnostics"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{report}");
+    assert!(errors.iter().all(|d| d["code"] == "E4017"));
+    assert_eq!(errors[0]["spans"][0]["line"], 4);
+    assert_eq!(errors[1]["spans"][0]["line"], 9);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -78,7 +78,6 @@ pub enum ErrorCode {
     E4016,
     E4017,
     E4018,
-    W4019,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -150,7 +149,6 @@ impl ErrorCode {
             Self::E4016 => "E4016",
             Self::E4017 => "E4017",
             Self::E4018 => "E4018",
-            Self::W4019 => "W4019",
             Self::E5010 => "E5010",
             Self::E6010 => "E6010",
             Self::E6022 => "E6022",
@@ -162,9 +160,7 @@ impl ErrorCode {
 
     pub const fn severity(self) -> Severity {
         match self {
-            Self::W4013 | Self::W4019 | Self::W5011 | Self::W6030 | Self::W9001 => {
-                Severity::Warning
-            }
+            Self::W4013 | Self::W5011 | Self::W6030 | Self::W9001 => Severity::Warning,
             _ => Severity::Error,
         }
     }
@@ -220,7 +216,6 @@ impl ErrorCode {
             Self::E4016 => "invalid_format_spec",
             Self::E4017 => "not_yet_compiled",
             Self::E4018 => "await_outside_async",
-            Self::W4019 => "tree_heap_body",
             Self::E5010 => "dynamic_rc_in_kernel",
             Self::E6010 => "ffi_view_escape",
             Self::E6022 => "ffi_unchecked_null",

@@ -352,6 +352,40 @@ pub fn check_virtual_file(
     }
 }
 
+/// Check a dependency-first closure, reporting diagnostics for its final file only.
+/// Keep native selection outside the per-file query since it needs imported bodies.
+pub fn check_native_modules(
+    db: &dyn salsa::Database,
+    modules: &[(VirtualFile, VirtualDeps)],
+) -> CheckedFile {
+    let (&(root, deps), imports) = modules.split_last().expect("missing root module");
+    let mut checked = check_virtual_file(db, root, deps);
+    let Some(mir) = &checked.mir_program else {
+        return checked;
+    };
+    let source = |file: VirtualFile| SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    let mut programs = Vec::with_capacity(imports.len());
+    for &(file, deps) in imports {
+        let Some(program) = check_virtual_file(db, file, deps).mir_program else {
+            // An incomplete project cannot reliably resolve native callees.
+            return checked;
+        };
+        programs.push((file.module(db).as_str(), source(file), program));
+    }
+    let root_source = source(root);
+    let mut project: Vec<_> = programs
+        .iter()
+        .map(|(name, src, mir)| (*name, src, mir))
+        .collect();
+    project.push((root.module(db).as_str(), &root_source, mir));
+    checked.diagnostics.extend(
+        avocet_codegen_cranelift::native_codegen_diagnostics(&project)
+            .into_iter()
+            .filter(|d| d.spans.first().is_some_and(|s| &s.file == root.path(db))),
+    );
+    checked
+}
+
 /// Incremental `salsa` query: extracts the memoized [`ModuleIndex`] (symbols, contracts,
 /// invariants, call graph, and usage sites) for a single [`VirtualFile`].
 #[salsa::tracked]

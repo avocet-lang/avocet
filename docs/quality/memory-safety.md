@@ -32,4 +32,4 @@ related: [ARCH-MEM-001, DESIGN-MEM-002, DESIGN-MEM-003, QUALITY-TEST-001]
 ## 알려진 예외
 
 - CPython 자체의 할당은 LSAN에서 제외한다([`lsan-suppressions.txt`](../../.github/lsan-suppressions.txt)).
-- 트리 방출기로 컴파일되는 본문은 엄격 감사에서 경고한다. [기술 부채](../roadmap/technical-debt.md)
+- [ADR-0008](../adr/0008-native-check-rejected-bodies.md)에 따른 네이티브 사전 검사는 엄격 감사 설정과 관계없이 수행한다.

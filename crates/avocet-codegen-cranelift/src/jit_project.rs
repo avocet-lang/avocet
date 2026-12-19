@@ -8,39 +8,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avocet_diag::{Diagnostic, ErrorCode, SourceFile, SpanRole};
+use avocet_diag::{Diagnostic, SourceFile};
 use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
 
 use crate::jit::{ProgramMeta, inline_imported_consts, prepare_program, target_type_name};
 
-/// Reports heap-using bodies selected for the tree emitter without compiling or running code.
-pub fn memory_coverage_diagnostics(
-    modules: &[(&str, &SourceFile, &MirProgram)],
-) -> Vec<Diagnostic> {
-    native_codegen_diagnostics(modules, true)
-}
-
-/// Checks async lowering and optionally reports heap-using bodies that use the tree emitter.
-pub fn native_codegen_diagnostics(
-    modules: &[(&str, &SourceFile, &MirProgram)],
-    strict_memory: bool,
-) -> Vec<Diagnostic> {
-    if !strict_memory
-        && modules.iter().all(|(_, _, mir)| {
-            mir.functions
-                .iter()
-                .chain(mir.impls.iter().flat_map(|imp| &imp.methods))
-                .all(|f| !f.sig.is_async && !super::jit_values::requires_native(&f.cfg))
-                && mir
-                    .tests
-                    .iter()
-                    .all(|test| !super::jit_values::requires_native(&test.cfg))
-        })
-    {
-        return Vec::new();
-    }
+/// Apply the host's ownership CFG selection without emitting code. Allocation
+/// auditing controls runtime accounting only, never whether a body is supported.
+pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) -> Vec<Diagnostic> {
     let raw: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
     let prepared: Vec<_> = raw
         .iter()
@@ -139,24 +116,6 @@ pub fn native_codegen_diagnostics(
                 owned_imports: &mir.owned_imports,
             };
             meta.select_owned_cfg(&mir.functions, &mir.impls);
-            let mut async_spans = HashSet::new();
-            for (f, id) in mir
-                .functions
-                .iter()
-                .zip(&meta.fn_ids)
-                .filter_map(|(f, id)| Some((f, (*id)?)))
-                .chain(method_bodies.iter().copied())
-            {
-                if f.sig.is_async
-                    && !meta.owned_cfg_fns.contains(&id)
-                    && async_spans.insert(f.sig.span)
-                {
-                    diagnostics.push(Diagnostic::builder(
-                    ErrorCode::E4017,
-                    "This async body uses an operation or call unavailable in a native poll frame.",
-                ).with_span(source.diagnostic_span(f.sig.span, SpanRole::Primary, None, true)).build());
-                }
-            }
             let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
             let bodies = mir
                 .functions
@@ -179,45 +138,9 @@ pub fn native_codegen_diagnostics(
                 );
             let mut reported = HashSet::new();
             for (cfg, span) in bodies {
-                if !async_spans.contains(&span)
-                    && (super::jit_task::uses_task_closures(cfg)
-                        || super::jit_values::requires_native(cfg))
-                {
+                if reported.insert(span) {
                     diagnostics.push(unsupported_body(source, cfg, span));
-                    continue;
                 }
-                if !strict_memory || async_spans.contains(&span) {
-                    continue;
-                }
-                use super::jit_ownership::passes_str_literal;
-                use avocet_mir::needs_rc;
-                let heap = needs_rc(&cfg.return_type)
-                    || cfg.params.iter().any(|p| needs_rc(&p.ty))
-                    || cfg.locals.iter().any(|l| needs_rc(&l.ty))
-                    || cfg.temps.iter().any(|t| needs_rc(&t.ty))
-                    || passes_str_literal(cfg);
-                if !heap || !reported.insert(span) {
-                    continue;
-                }
-                let diagnostic = Diagnostic::builder(
-                    ErrorCode::W4019,
-                    format!(
-                        "Heap values in '{}' use the tree emitter and are outside Perceus reference tracking.",
-                        cfg.name
-                    ),
-                )
-                .with_span(source.diagnostic_span(span, SpanRole::Primary, None, true));
-                let diagnostic = if let Some(rejection) = super::jit_ownership::rejection(cfg) {
-                    diagnostic.with_span(source.diagnostic_span(
-                        rejection.span.unwrap_or(span),
-                        SpanRole::Secondary,
-                        Some(rejection.what.clone()),
-                        true,
-                    ))
-                } else {
-                    diagnostic
-                };
-                diagnostics.push(diagnostic.build());
             }
             imported_native.extend(meta.native_exports(name, mir));
             for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
@@ -474,7 +397,7 @@ pub(crate) fn unsupported_body(
     let Some(rejection) = super::jit_ownership::rejection(cfg) else {
         return Diagnostic::builder(
             ErrorCode::E4017,
-            format!("This body uses a task, map, callable value, JSON, or network operation that native code for '{target}' does not support yet."),
+            format!("Native code for '{target}' does not support this body yet."),
         )
         .with_span(source.diagnostic_span(body_span, SpanRole::Primary, None, true))
         .with_patch(unsupported_patch())
