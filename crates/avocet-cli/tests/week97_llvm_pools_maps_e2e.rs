@@ -170,15 +170,8 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
             "'task_named' (operation 'task.__fmt')",
         ],
     ),
-    (
-        "remediation_r2_checked",
-        6,
-        4,
-        &[
-            "'vowels' (operation '.chars')",
-            "'reverse' (operation '.chars')",
-        ],
-    ),
+    // Streaming character loops keep both vowels and reverse in LLVM.
+    ("remediation_r2_checked", 6, 6, &[]),
     (
         "remediation_r2_collections",
         5,
