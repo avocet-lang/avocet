@@ -354,6 +354,7 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                 // Before a native element write marked `oob_skip`, an out-of-bounds index
                 // skips the write instead, as Cranelift's `avocet_list_set` does (Week 95).
                 MlirOp::AvocetBoundsCheck {
+                    read_site,
                     base,
                     base_ty,
                     index,
@@ -435,8 +436,8 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                     new_ops.push(MlirOp::CmpI {
                         result: ge_len.clone(),
                         pred: CmpIPred::Sge,
-                        lhs: idx_val,
-                        rhs: len_i64,
+                        lhs: idx_val.clone(),
+                        rhs: len_i64.clone(),
                         ty: MlirType::I64,
                     });
                     new_ops.push(MlirOp::ArithIntBin {
@@ -455,8 +456,19 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                         then_ops: vec![MlirOp::AvocetGeneric {
                             op_name: "avocet.bounds_trap".to_string(),
                             result: None,
-                            operands: Vec::new(),
-                            attrs: Vec::new(),
+                            operands: if read_site.is_some() {
+                                vec![(idx_val, MlirType::I64), (len_i64, MlirType::I64)]
+                            } else {
+                                Vec::new()
+                            },
+                            attrs: read_site
+                                .map(|(line, col)| {
+                                    vec![
+                                        ("line".into(), MlirAttr::Int(line.into())),
+                                        ("col".into(), MlirAttr::Int(col.into())),
+                                    ]
+                                })
+                                .unwrap_or_default(),
                         }],
                         else_ops: Vec::new(),
                     });

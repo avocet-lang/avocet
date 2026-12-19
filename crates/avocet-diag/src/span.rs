@@ -60,6 +60,13 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    /// Locate the opening bracket between the receiver and the index expression.
+    pub fn index_bracket(&self, base: ByteSpan, index: ByteSpan) -> Option<ByteSpan> {
+        let gap = self.content.get(base.end..index.start)?;
+        let start = base.end + gap.find('[')?;
+        Some(ByteSpan::new(start, start + 1))
+    }
+
     pub fn new(name: impl Into<String>, content: impl Into<String>) -> Self {
         let content = content.into();
         let mut line_starts = vec![0];
@@ -108,6 +115,16 @@ impl SourceFile {
             line: line_idx + 1,
             col: col_chars + 1,
         }
+    }
+
+    /// Map a one-based Unicode position back to the source character.
+    pub fn character_span(&self, line: usize, col: usize) -> Option<ByteSpan> {
+        let base = *self.line_starts.get(line.checked_sub(1)?)?;
+        let (offset, ch) = self
+            .line_text(line)
+            .char_indices()
+            .nth(col.checked_sub(1)?)?;
+        Some(ByteSpan::new(base + offset, base + offset + ch.len_utf8()))
     }
 
     /// Returns the source line text for a 1-based line number (without trailing newline).

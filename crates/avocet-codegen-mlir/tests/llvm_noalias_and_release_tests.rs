@@ -131,7 +131,7 @@ pub fn dot_product(a: [f64], b: [f64]) -> f64
     assert!(ll.contains("fmul double "));
     assert!(ll.contains("fadd double "));
     assert_eq!(report.llvm.bounds_traps, 0);
-    assert!(!ll.contains("avocet_aot_trap(i64 9001)"));
+    assert!(!ll.contains("avocet_trap_list_bounds(i64"));
 }
 
 #[test]
@@ -252,6 +252,6 @@ fn release_bounds_traps_are_marked_noreturn_for_llvm() {
         report
             .llvm
             .llvm_ir
-            .contains("declare void @avocet_aot_trap(i64) noreturn")
+            .contains("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn")
     );
 }

@@ -190,9 +190,9 @@ fn nested_list_reads_inline_both_levels_and_keep_bounds_behavior() {
     let dir = scratch("nested_list_reads");
     for (name, row, col, expected) in [
         ("valid", 1, 1, "3.5\n"),
-        ("empty_row", 0, 0, "0\n"),
-        ("negative_row", -1, 0, "0\n"),
-        ("large_column", 1, 2, "0\n"),
+        ("empty_row", 0, 0, "at 2:17 (index=0, len=0)"),
+        ("negative_row", -1, 0, "at 2:14 (index=-1, len=2)"),
+        ("large_column", 1, 2, "at 2:17 (index=2, len=2)"),
     ] {
         let source = dir.join(format!("{name}.avo"));
         fs::write(
@@ -219,9 +219,21 @@ pub fn main() {{
 
         let debug_exe = exe(&dir, &format!("{name}_debug"));
         debug(&source, &debug_exe);
-        let output = run(&debug_exe);
-        assert!(output.status.success(), "{name}: {}", text(&output));
-        assert_eq!(stdout(&output), expected, "{name}");
+        let verify = |output: Output| {
+            if name == "valid" {
+                assert!(output.status.success(), "{name}: {}", text(&output));
+                assert_eq!(stdout(&output), expected, "{name}");
+            } else {
+                assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains(&format!("E3023 index_out_of_bounds {expected}")),
+                    "{name}: {}",
+                    text(&output)
+                );
+            }
+        };
+        verify(run(&debug_exe));
 
         let release_exe = exe(&dir, &format!("{name}_release"));
         let ir_path = dir.join(format!("{name}.ll"));
@@ -248,18 +260,8 @@ pub fn main() {{
         assert!(ir.contains("load double, ptr %list_elem"), "{ir}");
         assert!(!ir.contains("@avocet_list_get"), "{ir}");
 
-        let output = run(&release_exe);
-        if name == "valid" {
-            assert!(output.status.success(), "{}", text(&output));
-            assert_eq!(stdout(&output), expected);
-        } else {
-            assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
-            assert!(
-                String::from_utf8_lossy(&output.stderr).contains("trap_id=9001"),
-                "{name}: {}",
-                text(&output)
-            );
-        }
+        assert!(ir.contains("call void @avocet_trap_list_bounds("));
+        verify(run(&release_exe));
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -408,6 +410,141 @@ pub fn main() {
         let release_run = run(&release_exe);
         assert!(release_run.status.success(), "{}", text(&release_run));
         assert_eq!(stdout(&release_run), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_bounds_static_and_jit_diagnostics() {
+    let dir = scratch("list_bounds");
+    let path = dir.join("bounds.avo");
+    for (body, detail) in [
+        ("let xs = [0, 1] let i = 2 return xs[i]", "index=2 len=2"),
+        ("let xs: [i64] = [] return xs[i]", "len=0"),
+        ("return values[-1]", "index=-1"),
+        (
+            "let rows = [[0], [1, 2]] return rows[0][1]",
+            "index=1 len=1",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!("fn bad(values: [i64], i: i64) -> i64 {{ {body} }}"),
+        )
+        .unwrap();
+        for args in [&["check"][..], &["build"], &["build", "--release"]] {
+            let out = avocet().args(args).arg(&path).output().unwrap();
+            assert!(
+                !out.status.success()
+                    && text(&out).contains("E3023")
+                    && text(&out).contains(detail),
+                "{}",
+                text(&out)
+            );
+        }
+    }
+    fs::write(
+        &path,
+        r#"fn read(xs: [i64], i: i64) -> i64 {
+    return xs[i]
+}
+test "safe" {
+    let xs = [0]
+    assert xs.get(-1) == none
+    assert xs.get(1) == none
+    assert xs.get(0) == Some(0)
+    if false { println(xs[1]) }
+    assert true or xs[2] == 0
+}
+test "bounds" { println(read([0], -1)) }
+"#,
+    )
+    .unwrap();
+    let jit = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+    assert!(!jit.status.success(), "{report}");
+    assert_eq!(report["summary"]["errors"], 1, "{report}");
+    let diag = &report["diagnostics"][0];
+    assert_eq!(diag["code"], "E3023", "{report}");
+    assert_eq!(diag["category"], "index_out_of_bounds");
+    assert_eq!(diag["spans"][0]["line"], 2);
+    assert_eq!(diag["spans"][0]["col_start"], 14);
+    assert!(
+        diag["message"]
+            .as_str()
+            .unwrap()
+            .contains("index=-1, len=1")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unused_nested_read_traps_before_column_side_effect() {
+    let dir = scratch("list_bounds_order");
+    let path = dir.join("order.avo");
+    fs::write(
+        &path,
+        r#"fn column() -> i64 { println(99) return 0 }
+fn read(rows: [[i64]], i: i64) {
+    rows[i][column()]
+}
+pub fn main() {
+    let mut rows: [[i64]] = []
+    rows.push([42])
+    read(rows, 1)
+}
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        let bin = exe(&dir, if optimized { "release" } else { "debug" });
+        if optimized {
+            if release(&path, &bin).is_none() {
+                continue;
+            }
+        } else {
+            debug(&path, &bin);
+        }
+        let out = run(&bin);
+        assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+        assert!(
+            stdout(&out).is_empty() && text(&out).contains("E3023"),
+            "{}",
+            text(&out)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn skipped_write_does_not_prove_a_later_read_safe() {
+    let dir = scratch("list_bounds_write");
+    let path = dir.join("write.avo");
+    fs::write(
+        &path,
+        r#"fn read(i: i64) -> i64 {
+    let mut xs = [0]
+    xs[i] = 8
+    return xs[i]
+}
+pub fn main() { println(read(1)) }
+"#,
+    )
+    .unwrap();
+    let bin = exe(&dir, "write");
+    if let Some(build) = release(&path, &bin) {
+        assert_eq!(llvm_fns(&build), (2, 2), "{}", text(&build));
+        let out = run(&bin);
+        assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+        assert!(
+            text(&out).contains("E3023 index_out_of_bounds at 4:14 (index=1, len=1)"),
+            "{}",
+            text(&out)
+        );
     }
     let _ = fs::remove_dir_all(&dir);
 }

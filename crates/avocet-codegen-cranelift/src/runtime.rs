@@ -9,11 +9,20 @@ use avocet_diag::{
 thread_local! {
     /// Records `(trap_id, call_site_id)` for the first contract/assertion failure in a test run.
     static ACTIVE_TRAP: Cell<Option<(u32, i32)>> = const { Cell::new(None) };
+    static BOUNDS: Cell<Option<(i64,i64,u32,u32)>> = const { Cell::new(None) };
     /// Tracks the active call-site ID immediately prior to a user function call.
     static CURRENT_CALL_SITE: Cell<i32> = const { Cell::new(-1) };
 }
 
+// The JIT unwinds to its caller via avocet_rt_trap instead of exiting the host.
+pub(crate) extern "C" fn jit_list_bounds(index: i64, len: i64, line: u32, col: u32) {
+    if avocet_rt_has_trap() == 0 {
+        BOUNDS.set(Some((index, len, line, col)));
+    }
+}
+
 pub(crate) fn clear_trap_state() {
+    BOUNDS.set(None);
     ACTIVE_TRAP.with(|cell| cell.set(None));
     CURRENT_CALL_SITE.with(|cell| cell.set(-1));
 }
@@ -90,12 +99,20 @@ pub(crate) enum TrapEntry {
         message: Option<String>,
     },
     /// Integer `/` or `%` (or `/=`) with a zero divisor; `span` covers the divisor.
-    DivisionByZero { span: ByteSpan },
+    DivisionByZero {
+        span: ByteSpan,
+    },
     /// C called an `ffi.callback(...)` registered at `span` after its release (FFI-8).
-    CallbackReleased { span: ByteSpan },
+    CallbackReleased {
+        span: ByteSpan,
+    },
     /// Arithmetic on a sized integer type (`u8`, `i32`, …) whose result left its range;
     /// `span` covers the operation.
-    IntegerOverflow { span: ByteSpan, ty: String },
+    IntegerOverflow {
+        span: ByteSpan,
+        ty: String,
+    },
+    ListBounds,
     /// A struct `invariant` that was false at a construct, field-assign or method-exit site.
     Invariant {
         type_name: String,
@@ -206,6 +223,13 @@ impl TrapTable {
         id
     }
 
+    pub(crate) fn register_list_bounds(&mut self) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::ListBounds);
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
     pub(crate) fn register_integer_overflow(&mut self, span: ByteSpan, ty: String) -> u32 {
         let id = self.traps.len() as u32;
         self.traps.push(TrapEntry::IntegerOverflow { span, ty });
@@ -240,6 +264,21 @@ impl TrapTable {
         call_site_id: Option<u32>,
     ) -> Diagnostic {
         match &self.traps[trap_id as usize] {
+            TrapEntry::ListBounds => {
+                use avocet_diag::{ErrorCode, SpanRole};
+                let mut message = String::from("index_out_of_bounds");
+                let mut span = None;
+                if let Some((index, len, line, col)) = BOUNDS.take() {
+                    message.push_str(&format!(" (index={index}, len={len})"));
+                    span = source.character_span(line as usize, col as usize);
+                }
+                let mut diag = Diagnostic::builder(ErrorCode::E3023, message);
+                if let Some(span) = span {
+                    diag =
+                        diag.with_span(source.diagnostic_span(span, SpanRole::Primary, None, true));
+                }
+                diag.build()
+            }
             TrapEntry::Precondition {
                 fn_name,
                 contract_text,

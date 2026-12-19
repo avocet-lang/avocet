@@ -48,6 +48,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 ## Known Limitations
 
+- [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)의 리스트 읽기 실패는 코어 모듈 내부의 `E3023: index_out_of_bounds` 함수에서 종료한다. 호스트는 트랩 직후 `avocet.trap.code` 전역의 3023과 `E3023.index_out_of_bounds.` 뒤에 `index`, `len`, `line`, `col`을 붙인 전역을 읽을 수 있다. 앞의 두 값은 i64, 뒤의 두 값은 i32다. 이는 코어 인스턴스의 마지막 진단 정보로 WIT 공개 API에는 포함하지 않는다. [실행 테스트](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 - COR-1에서는 `requires`의 가정 앞에 실제 검사 연산을 추가하고, 좁은 정수 산술의 확장된 결과를 저장 전에 검사한다. 트랩은 호스트 입출력 의존성을 추가하지 않는 `E3012`, `E3021`, 정수 나눗셈 `E3020` 이름의 함수로 하강한다. 호스트가 함수 이름을 표시하는 backtrace에서 코드를 확인할 수 있다. 소스 위치 및 AI-JSON 전달과 다른 트랩의 진단 통일은 별도 과제다. Wasmtime CLI와 네이티브의 필수 비교 테스트 전에는 COR-1을 완료로 판정하지 않는다.
 - `?` 전파, `defer`, 전역 `const`, 맵, 트레이트 메서드 호출, `old(...)`, `invariant`, 대부분의 문자열 메서드를 하강하지 못한다.
 

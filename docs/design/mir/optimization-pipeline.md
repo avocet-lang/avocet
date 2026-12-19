@@ -15,6 +15,10 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 모든 백엔드는 같은 패스를 거친 MIR을 받는다. 순서는 [`lower_with_imports`](../../../crates/avocet-mir/src/lib.rs)가 정한다. 아래 순서를 바꾸는 것은 설계 변경이다.
 
+## 리스트 읽기
+
+[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기는 위치를 가지며 결과를 버려도 실패 효과를 보존한다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 증명될 때만 제거한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+
 ## Algorithms
 
 | 순서 | 패스 | 하는 일 | 이 위치에 있는 이유 |

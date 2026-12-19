@@ -51,8 +51,10 @@ fn stack_small_array() -> i64 {
     _t0 = stack [10, 20, 30, 40]
     StorageLive(xs)
     xs = _t0
-    _t1 = xs[0] + xs[3]
-    _ret = _t1
+    _t1 = xs[0]
+    _t2 = xs[3]
+    _t3 = _t1 + _t2
+    _ret = _t3
     StorageDead(xs)
     return _ret
 }
@@ -72,9 +74,11 @@ fn heap_large_array() -> i64 {
     _t0 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     StorageLive(big)
     big = _t0
-    _t1 = big[0] + big[19]
+    _t1 = big[0]
+    _t2 = big[19]
     drop(big)
-    _ret = _t1
+    _t3 = _t1 + _t2
+    _ret = _t3
     StorageDead(big)
     return _ret
 }

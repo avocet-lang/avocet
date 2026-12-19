@@ -176,7 +176,7 @@ pub fn dot_unchecked(a: [f64], b: [f64]) -> f64 {
     assert_eq!(counts.scf_if, 1);
     assert_eq!(counts.bounds_trap, 1);
     assert!(text.contains("scf.if "));
-    assert!(text.contains("\"avocet.bounds_trap\"()"));
+    assert!(text.contains("\"avocet.bounds_trap\"(%"));
 }
 
 #[test]

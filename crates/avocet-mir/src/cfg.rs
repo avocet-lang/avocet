@@ -59,6 +59,9 @@ pub enum MirPlace {
     Index {
         base: Box<MirPlace>,
         index: Box<MirOperand>,
+        /// Reads are checked before loading. (0, 0) denotes a synthetic projection.
+        #[serde(default)]
+        site: (u32, u32),
     },
     ReturnSlot,
 }
@@ -69,7 +72,7 @@ impl fmt::Display for MirPlace {
             MirPlace::Local { name, .. } => write!(f, "{name}"),
             MirPlace::Temp(t) => write!(f, "{t}"),
             MirPlace::Field { base, field } => write!(f, "{base}.{field}"),
-            MirPlace::Index { base, index } => write!(f, "{base}[{index}]"),
+            MirPlace::Index { base, index, .. } => write!(f, "{base}[{index}]"),
             MirPlace::ReturnSlot => write!(f, "_ret"),
         }
     }

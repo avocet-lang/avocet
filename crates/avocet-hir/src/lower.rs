@@ -1872,6 +1872,12 @@ impl<'a> Lowerer<'a> {
     }
 }
 
+// Share nested facts across aliases without copying the elements of flat lists.
+struct ListShape {
+    len: usize,
+    rows: Vec<Option<std::rc::Rc<ListShape>>>,
+}
+
 struct BodyChecker<'a, 'b> {
     lowerer: &'b mut Lowerer<'a>,
     return_type: Ty,
@@ -1885,6 +1891,11 @@ struct BodyChecker<'a, 'b> {
     active_defaults: Vec<ByteSpan>,
     /// `let cb = ffi.callback(f, user_data: N)` locals with their `N` (FFI-7).
     callback_user_data: HashMap<LocalId, u32>,
+    // Immutable locals only. Mutable bindings cannot carry facts across calls or joins.
+    list_shapes: HashMap<LocalId, std::rc::Rc<ListShape>>,
+    integer_values: HashMap<LocalId, i64>,
+    unreachable_bounds: bool,
+    write_target: Option<ByteSpan>,
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
@@ -1900,6 +1911,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             async_depth: 0,
             active_defaults: Vec::new(),
             callback_user_data: HashMap::new(),
+            list_shapes: HashMap::new(),
+            integer_values: HashMap::new(),
+            unreachable_bounds: false,
+            write_target: None,
         }
     }
 
@@ -2120,6 +2135,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
 
     fn check_block(&mut self, block: &ast::Block, expect_ty: Option<&Ty>) -> HirBlock {
         self.push_scope();
+        let was_dead = self.unreachable_bounds;
         let mut stmts = Vec::with_capacity(block.stmts.len());
         for stmt in &block.stmts {
             if let ast::Stmt::Let(l) = stmt
@@ -2129,11 +2145,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 continue;
             }
             stmts.push(self.check_stmt(stmt));
+            self.unreachable_bounds |= matches!(stmt, ast::Stmt::Return(_));
         }
         let tail_expr = block
             .tail_expr
             .as_deref()
             .map(|e| Box::new(self.check_expr(e, expect_ty)));
+        self.unreachable_bounds = was_dead;
         self.pop_scope();
 
         let ty = tail_expr.as_ref().map_or(Ty::Unit, |e| e.ty.clone());
@@ -2215,6 +2233,43 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    fn list_shape(&self, expr: &HirExpr) -> Option<std::rc::Rc<ListShape>> {
+        let Ty::List(elem) = &expr.ty else {
+            return None;
+        };
+        match &expr.kind {
+            HirExprKind::ListLit(items) => Some(std::rc::Rc::new(ListShape {
+                len: items.len(),
+                rows: if matches!(elem.as_ref(), Ty::List(_)) {
+                    items.iter().map(|item| self.list_shape(item)).collect()
+                } else {
+                    Vec::new()
+                },
+            })),
+            HirExprKind::Local(id) => self.list_shapes.get(id).cloned(),
+            HirExprKind::Index { base, index } => {
+                let row = usize::try_from(self.known_integer(index)?).ok()?;
+                self.list_shape(base)?.rows.get(row)?.clone()
+            }
+            _ => None,
+        }
+    }
+
+    fn known_integer(&self, expr: &HirExpr) -> Option<i64> {
+        if let HirExprKind::Local(id) = &expr.kind {
+            return self.integer_values.get(id).copied();
+        }
+        match eval_const_expr(expr, &|name, span| {
+            if name.contains('.') {
+                return None;
+            }
+            self.lowerer.const_values.get(&span).cloned()
+        }) {
+            Ok(ConstVal::Int(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     fn check_stmt(&mut self, stmt: &ast::Stmt) -> HirStmt {
         match stmt {
             ast::Stmt::Let(l) => {
@@ -2236,6 +2291,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         insert_mut_at: l.name.span.start,
                     },
                 );
+                if !l.is_mut {
+                    if let Some(shape) = self.list_shape(&value) {
+                        self.list_shapes.insert(local_id, shape);
+                    }
+                    if matches!(value.ty, Ty::I64 | Ty::Bool)
+                        && let Some(i) = self.known_integer(&value)
+                    {
+                        self.integer_values.insert(local_id, i);
+                    }
+                }
                 if let HirExprKind::Call {
                     callee: HirCallee::ImportedFunction { module, name, .. },
                     args,
@@ -2351,7 +2416,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::Stmt::While(w) => {
                 let condition = self.check_expr(&w.condition, Some(&Ty::Bool));
                 self.expect_assignable(&Ty::Bool, &condition.ty, condition.span, "while condition");
+                let was_dead = self.unreachable_bounds;
+                self.unreachable_bounds |= self.known_integer(&condition) == Some(0);
                 let body = self.check_block(&w.body, None);
+                self.unreachable_bounds = was_dead;
                 HirStmt::While {
                     condition,
                     body,
@@ -2395,7 +2463,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 HirStmt::Defer { body, span: d.span }
             }
             ast::Stmt::Assign(a) => {
+                let previous = self.write_target.replace(a.target.span);
                 let target = self.check_expr(&a.target, None);
+                self.write_target = previous;
                 let mut value = self.check_expr(&a.value, Some(&target.ty));
                 match a.op {
                     ast::AssignOp::Assign => {
@@ -2843,6 +2913,36 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 if let Some(exp_idx) = &index_expect {
                     self.expect_assignable(exp_idx, &checked_index.ty, checked_index.span, "index");
                 }
+                if !self.unreachable_bounds
+                    && self.write_target != Some(expr.span)
+                    && matches!(checked_base.ty, Ty::List(_))
+                    && checked_index.ty == Ty::I64
+                {
+                    let len = self.list_shape(&checked_base).map(|shape| shape.len);
+                    let i = self.known_integer(&checked_index);
+                    if len == Some(0)
+                        || i.is_some_and(|n| n < 0 || len.is_some_and(|l| n as u64 >= l as u64))
+                    {
+                        let mut message = String::from("index_out_of_bounds");
+                        if let Some(i) = i {
+                            message.push_str(&format!(" index={i}"));
+                        }
+                        if let Some(len) = len {
+                            message.push_str(&format!(" len={len}"));
+                        }
+                        let site = self
+                            .lowerer
+                            .source
+                            .index_bracket(base.span, index.span)
+                            .unwrap_or(index.span);
+                        self.lowerer.emit_error(
+                            ErrorCode::E3023,
+                            message,
+                            site,
+                            "list index out of bounds",
+                        );
+                    }
+                }
                 HirExpr {
                     kind: HirExprKind::Index {
                         base: Box::new(checked_base),
@@ -2882,7 +2982,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             } => {
                 let cond = self.check_expr(condition, Some(&Ty::Bool));
                 self.expect_assignable(&Ty::Bool, &cond.ty, cond.span, "'if' condition");
+                let was_dead = self.unreachable_bounds;
+                let truth = self.known_integer(&cond);
+                self.unreachable_bounds |= truth == Some(0);
                 let then_hir = self.check_block(then_branch, expect_ty);
+                self.unreachable_bounds = was_dead || truth == Some(1);
                 let else_hir = else_branch.as_ref().map(|eb| match eb {
                     ast::ElseBranch::Block(b) => {
                         let blk = self.check_block(b, Some(&then_hir.ty));
@@ -2897,6 +3001,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     ast::ElseBranch::If(e) => Box::new(self.check_expr(e, Some(&then_hir.ty))),
                 });
 
+                self.unreachable_bounds = was_dead;
                 let ty = if let Some(el) = &else_hir {
                     if then_hir.ty == Ty::Unit || el.ty == Ty::Unit {
                         Ty::Unit
@@ -4086,7 +4191,13 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         match op {
             ast::BinaryOp::And | ast::BinaryOp::Or => {
                 let l = self.check_expr(left, Some(&Ty::Bool));
+                let was_dead = self.unreachable_bounds;
+                self.unreachable_bounds |= matches!(
+                    (op, self.known_integer(&l)),
+                    (ast::BinaryOp::And, Some(0)) | (ast::BinaryOp::Or, Some(1))
+                );
                 let r = self.check_expr(right, Some(&Ty::Bool));
+                self.unreachable_bounds = was_dead;
                 self.expect_assignable(&Ty::Bool, &l.ty, l.span, "logical operator LHS");
                 self.expect_assignable(&Ty::Bool, &r.ty, r.span, "logical operator RHS");
                 HirExpr {

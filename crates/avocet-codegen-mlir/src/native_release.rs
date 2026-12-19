@@ -472,26 +472,7 @@ fn prepare(
             func.blocks.clear();
         }
     }
-    let mut checks = ContractOptStats::default();
-    for func in &mut module.functions {
-        if func.blocks.is_empty() {
-            continue;
-        }
-        let redundant = crate::bounds_flow::redundant_checks(func);
-        for (block_idx, block) in func.blocks.iter_mut().enumerate() {
-            let mut op_idx = 0;
-            block.ops.retain(|op| {
-                let remove = redundant.contains(&(block_idx, op_idx));
-                op_idx += 1;
-                if matches!(op, MlirOp::AvocetBoundsCheck { .. }) {
-                    checks.total_bounds_checks += 1;
-                    checks.eliminated_bounds_checks += usize::from(remove);
-                    checks.retained_bounds_checks += usize::from(!remove);
-                }
-                !remove
-            });
-        }
-    }
+    let checks = crate::bounds_flow::eliminate_redundant_checks(&mut module);
     crate::scf_memref_lower::lower_scf_memref(&mut module, false);
     // Release executables use this prepared module directly. Apply the same LLVM hot-loop
     // attributes/folding as the analysis emitter so inlining hints reach the actual object.

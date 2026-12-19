@@ -727,7 +727,7 @@ fn collect_place_uses(
             }
         }
         MirPlace::Field { base, .. } => collect_place_uses(base, vars, out),
-        MirPlace::Index { base, index } => {
+        MirPlace::Index { base, index, .. } => {
             collect_place_uses(base, vars, out);
             collect_operand_uses(index, vars, out);
         }
@@ -832,7 +832,7 @@ fn collect_inst_uses(inst: &MirInst, vars: &BTreeMap<VarKey, VarMeta>, out: &mut
             // If assigning to a field/index (`p.x = v`), `p` itself is used as a base!
             match place {
                 MirPlace::Field { base, .. } => collect_place_uses(base, vars, out),
-                MirPlace::Index { base, index } => {
+                MirPlace::Index { base, index, .. } => {
                     collect_place_uses(base, vars, out);
                     collect_operand_uses(index, vars, out);
                 }

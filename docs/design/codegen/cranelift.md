@@ -13,6 +13,8 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Overview
 
+[리스트 범위 위반](../../adr/0009-list-index-out-of-bounds.md)은 공통 CFG의 위치와 함께 인덱스·길이를 전달한다. AOT 헬퍼는 101로 종료한다. JIT는 같은 인자를 스레드별로 보관하고 기존 트랩 전파 경로로 호스트에 복귀해 [AI-JSON 진단](../../../crates/avocet-codegen-cranelift/src/runtime.rs)을 생성한다. [회귀 테스트](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+
 `test`의 JIT와 Debug의 AOT를 담당하고, Release에서 LLVM이 하강하지 못하는 함수를 만든다. JIT와 AOT는 같은 하강 코드를 사용하며 결과를 메모리에 올리는지 오브젝트로 쓰는지만 다르다.
 
 ## Algorithms

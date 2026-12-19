@@ -29,7 +29,7 @@
 
 ### 0.1.3-w4 — PERF-3 중첩 리스트 읽기 인라인
 
-- [x] [LLVM Release 설계](../design/codegen/llvm.md)에 따라 행 포인터와 원소를 직접 읽도록 구현했다. 정상 입력에서 두 백엔드의 출력이 일치했다. 빈 행과 범위 초과에서 Cranelift가 0을 반환하고 LLVM이 트랩하는 기존 차이는 [기술 부채](technical-debt.md)에 기록했다. [PERF-3 검증 보고서](../reports/benchmarks/0.1.3-w4-inline-nested-list-reads.md)
+- [x] [LLVM Release 설계](../design/codegen/llvm.md)에 따라 행 포인터와 원소를 직접 읽도록 구현했다. 정상 입력에서 두 백엔드의 출력이 일치했다. 빈 행과 범위 초과에서 발견한 백엔드 차이는 후속 [RFC-0009 검증](../reports/release-validation/rfc-0009-list-index-out-of-bounds.md)에서 다룬다. [PERF-3 검증 보고서](../reports/benchmarks/0.1.3-w4-inline-nested-list-reads.md)
 - [x] `nested_list_matmul`의 안쪽 반복문에서 정상 경로의 런타임 호출이 사라졌다. 출력은 Rust와 일치했고 실행 시간 중앙값은 크기 150에서 Rust의 1.44배, 300에서 1.46배였다. [측정 결과](../reports/benchmarks/0.1.3-w4-inline-nested-list-reads.md#실행-시간)
 
 ### 0.1.3-w5 — PERF-5 맵 읽기의 LLVM 하강

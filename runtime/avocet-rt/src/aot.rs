@@ -77,6 +77,18 @@ impl AotTrapKind {
     }
 }
 
+/// A failed list read must not return a fabricated element.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_trap_list_bounds(index: i64, len: i64, line: u32, col: u32) -> ! {
+    let site = if line == 0 {
+        String::new()
+    } else {
+        format!(" at {line}:{col}")
+    };
+    eprintln!("E3023 index_out_of_bounds{site} (index={index}, len={len})");
+    process::exit(101);
+}
+
 /// Reports a failed runtime check and terminates the AOT process.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_aot_trap(trap: i64) {
@@ -302,9 +314,10 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 28] = [
+    let aot_syms: [*const u8; 29] = [
         avocet_aot_set_call_site as *const u8,
         avocet_aot_trap as *const u8,
+        avocet_trap_list_bounds as *const u8,
         avocet_aot_has_trap as *const u8,
         avocet_aot_print_str as *const u8,
         avocet_aot_print_i64 as *const u8,

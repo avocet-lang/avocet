@@ -236,7 +236,7 @@ pub fn emit_wasm_component(
     let wit = generate_wit(program, &WitOptions::for_module(&options.module_name))?;
     let mut module = lower::lower_mir_for_wasm(program, options);
     verify_mlir_module(&module)?;
-    let contract_opt = run_contract_range_opt_pass(&mut module);
+    let contract_opt = bounds_flow::eliminate_redundant_checks(&mut module);
     verify_mlir_module(&module)?;
     let scf_memref = lower_avocet_to_scf_memref(&mut module);
     verify_mlir_module(&module)?;

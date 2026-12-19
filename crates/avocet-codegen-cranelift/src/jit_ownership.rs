@@ -637,8 +637,8 @@ fn cfg_body_supported(
                 other => simple_place(other),
             },
             // `xs[i]`, an element of a list field such as `r.items[i]`, or of an inner list
-            // (`xss[i][j]`). Out-of-range reads yield 0 on both paths (`avocet_list_get`).
-            MirPlace::Index { base, index } => {
+            // (`xss[i][j]`). Each read checks the selected list before loading.
+            MirPlace::Index { base, index, .. } => {
                 (simple_place(base)
                     || matches!(**base, MirPlace::Field { .. } | MirPlace::Index { .. })
                         && place_supported(base))
@@ -2008,6 +2008,7 @@ fn receiver_path<'a>(
                 MirOperand::Place(binding(index)?)
             };
             MirPlace::Index {
+                site: (0, 0),
                 base: Box::new(binding(list)?),
                 index: Box::new(index),
             }
@@ -2655,7 +2656,7 @@ fn place_roots(place: &MirPlace, out: &mut Vec<Root>) {
         MirPlace::Local { id, .. } => out.push(Root::Local(id.0)),
         MirPlace::Temp(id) => out.push(Root::Temp(id.0)),
         MirPlace::Field { base, .. } => place_roots(base, out),
-        MirPlace::Index { base, index } => {
+        MirPlace::Index { base, index, .. } => {
             place_roots(base, out);
             operand_roots(index, out);
         }

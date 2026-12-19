@@ -303,6 +303,10 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     let _ = writeln!(out, "  llvm.func @avocet_aot_trap(i64)");
     let _ = writeln!(
         out,
+        "  llvm.func @avocet_trap_list_bounds(i64, i64, i32, i32)"
+    );
+    let _ = writeln!(
+        out,
         "  llvm.func @avocet_cow_record(!llvm.ptr, i64, i64) -> !llvm.ptr"
     );
     let _ = writeln!(
@@ -823,6 +827,21 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         "    {res} = llvm.call {callee}({}) : ({}) -> !llvm.ptr",
                         operands.join(", "),
                         tys.join(", ")
+                    );
+                } else if op_name == "avocet.bounds_trap" && operands.len() == 2 {
+                    let id = *lbl_counter;
+                    *lbl_counter += 1;
+                    for key in ["line", "col"] {
+                        let n = generic_int_attr(attrs, key);
+                        let _ = writeln!(
+                            out,
+                            "    %bc_{key}_{id} = llvm.mlir.constant({n} : i32) : i32"
+                        );
+                    }
+                    let _ = writeln!(
+                        out,
+                        "    llvm.call @avocet_trap_list_bounds({}, {}, %bc_line_{id}, %bc_col_{id}) : (i64, i64, i32, i32) -> ()",
+                        operands[0].0, operands[1].0
                     );
                 } else if op_name == "avocet.bounds_trap" {
                     let c = format!("trap_id_{}", *lbl_counter);
@@ -2817,6 +2836,21 @@ impl LlvmIrEmitter {
                                     writeln!(out, "  {r} = select i1 true, {lty} {v}, {lty} {v}");
                             }
                         }
+                    }
+                    "avocet.bounds_trap" if operands.len() == 2 => {
+                        self.decls.insert(
+                            "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn"
+                                .into(),
+                        );
+                        let index = format_llvm_val(&operands[0].0);
+                        let len = format_llvm_val(&operands[1].0);
+                        let line = generic_int_attr(attrs, "line");
+                        let col = generic_int_attr(attrs, "col");
+                        let _ = writeln!(
+                            out,
+                            "  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})"
+                        );
+                        self.bounds_trap_count += 1;
                     }
                     "avocet.bounds_trap" | "avocet.trap" if self.executable => {
                         self.decls

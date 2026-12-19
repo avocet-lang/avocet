@@ -887,6 +887,7 @@ impl<'a> CfgFnBuilder<'a> {
 
         self.switch_to(body_bb);
         let elem = MirOperand::Place(MirPlace::Index {
+            site: (0, 0),
             base: Box::new(MirPlace::Temp(list)),
             index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
         });
@@ -953,6 +954,16 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(exit_bb);
     }
 
+    fn index_site(&self, base: &MirExpr, index: &MirExpr) -> (u32, u32) {
+        let source = self.ctx.source;
+        source
+            .index_bracket(base.span, index.span)
+            .map_or((0, 0), |span| {
+                let pos = source.line_col(span.start);
+                (pos.line as u32, pos.col as u32)
+            })
+    }
+
     fn lower_place(&mut self, expr: &MirExpr) -> MirPlace {
         match &expr.kind {
             MirExprKind::Local(id) => MirPlace::Local {
@@ -972,6 +983,7 @@ impl<'a> CfgFnBuilder<'a> {
                 MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
+                    site: self.index_site(base, index),
                 }
             }
             _ => {
@@ -1538,12 +1550,36 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
-                let base_place = self.lower_place(base);
+                // A local or literal column has no effects. Keep the row borrowed
+                // through this load; otherwise finish the row read before the column.
+                let base_place = if matches!(base.kind, MirExprKind::Index { .. })
+                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_))
+                {
+                    let operand = self.lower_expr(base);
+                    if self.terminated {
+                        return MirOperand::ConstUnit;
+                    }
+                    let MirOperand::Place(place) = operand else {
+                        unreachable!("a list read produces a place")
+                    };
+                    place
+                } else {
+                    self.lower_place(base)
+                };
                 let idx_op = self.lower_expr(index);
-                MirOperand::Place(MirPlace::Index {
+                if self.terminated {
+                    return MirOperand::ConstUnit;
+                }
+                let read = MirOperand::Place(MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
-                })
+                    site: self.index_site(base, index),
+                });
+                if matches!(base.ty, Ty::List(_)) {
+                    self.assign_temp(expr.ty.clone(), MirRvalue::Use(read), expr.span)
+                } else {
+                    read
+                }
             }
             MirExprKind::Try(inner) => {
                 let scrutinee = self.lower_expr(inner);
