@@ -8,6 +8,7 @@
 | --- | --- |
 | [rfc-0009-list-index-out-of-bounds.md](release-validation/rfc-0009-list-index-out-of-bounds.md) | 리스트 읽기의 정적 검사, 백엔드 진단과 PERF-3 재측정 |
 | [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
+| [0.1.3-w7-release-candidate.md](release-validation/0.1.3-w7-release-candidate.md) | 0.1.3 W7 통합 후보 검증과 미충족 릴리스 게이트 |
 | [0.1.2-w4-checked-integer-arithmetic.md](release-validation/0.1.2-w4-checked-integer-arithmetic.md) | COR-6 정수 산술 검사와 백엔드 일치 검증 |
 | [0.1.2-w3-wasmtime-verification.md](release-validation/0.1.2-w3-wasmtime-verification.md) | Wasmtime 필수 실행 COR-1 재검증 및 COR-6 산술 규칙 승인 |
 | [0.1.2-w3-wasm-contract-checks.md](release-validation/0.1.2-w3-wasm-contract-checks.md) | WASM 계약·좁은 정수 경계 및 필수 검증의 부분 판정 |

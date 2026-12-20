@@ -44,8 +44,8 @@
 
 ### 0.1.3-w7 — 릴리스 후보 통합 검증
 
-- [ ] 후보 커밋에서 CPU·언어 기능 벤치마크를 다시 실행한다. JIT·Debug·실제 LLVM Release와 WASM에서 각 백엔드가 지원하는 변경 경로의 결과와 진단을 비교한다. [COR-6 정수 산술 회귀](../../crates/avocet-cli/tests/cor6_integer_e2e.rs), 엄격 할당 감사 및 관련 ASAN 검사로 기존 검사와 소유권 계약을 검증한다.
-- [ ] 항목별 판단과 재현 명령을 성능·릴리스 검증 보고서에 남긴다. [릴리스 절차](../guides/contributing/release-process.md)에 따라 태그 대상 커밋의 CI, 문서 검사, 패키지 스모크를 확인한 뒤 배포 파일과 체크섬을 검증한다.
+- [ ] 후보 CPU·언어 기능 벤치마크와 JIT·Debug·실제 LLVM Release·WASM 목록 쓰기 검증을 실행했다. COR-6 14/14, 엄격 할당 감사, LLVM 최적화 회귀 및 WASM core 경계 검사가 통과했다. ASAN은 Linux nightly/WSL 환경이 없어 미실행이다. [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)
+- [ ] 재현 명령, 성능 판단과 원시 측정 결과를 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 남겼다. Windows x86_64 로컬 패키지 스모크와 SHA-256 대조는 통과했다. 문서 검사를 실행하고 전체 테스트 실패를 해소하며, v0.1.3 버전/태그·원격 CI와 나머지 배포 타깃을 확인하기 전까지 릴리스 검증은 미완료다.
 
 ## Acceptance Criteria
 
@@ -55,4 +55,4 @@
 
 ## Status
 
-w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
+w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 후보 검증은 로컬 성능·백엔드·패키지 검사를 수행했지만 전체 테스트 실패와 ASAN·Wasmtime·원격 CI·버전 정합성 미확인으로 릴리스 게이트를 보류한다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.

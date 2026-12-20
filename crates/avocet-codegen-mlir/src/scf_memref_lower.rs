@@ -169,8 +169,8 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
     // Phase B: Lower each basic block's ops from `avocet` -> `memref` + `scf` + `arith`.
     for bb in &mut func.blocks {
         let mut new_ops = Vec::with_capacity(bb.ops.len() * 2);
-        let mut ops = std::mem::take(&mut bb.ops).into_iter().peekable();
-        while let Some(op) = ops.next() {
+        let ops = std::mem::take(&mut bb.ops);
+        for op in ops {
             match op {
                 MlirOp::AvocetGeneric {
                     op_name,
