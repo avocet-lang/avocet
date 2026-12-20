@@ -19,6 +19,7 @@
 | [RFC-0013](0013-sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 | Accepted | [ADR-0013](../adr/0013-sort-merge-element-moves.md) · [설계(미구현)](../design/mir/sort-merge-element-moves.md) |
 | [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
 | [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Proposed | [ADR-0015 검토안](../adr/0015-incremental-mcp-native-selection.md) |
+| [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
 
 ## 작성
 
