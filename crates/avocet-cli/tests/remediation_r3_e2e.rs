@@ -89,7 +89,7 @@ fn check_reports_operations_unavailable_in_an_async_frame() {
     let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(check.status.code(), Some(1), "{report}");
     assert_eq!(report["diagnostics"][0]["code"], "E4017", "{report}");
-    assert_eq!(report["diagnostics"][0]["spans"][0]["line"], 1, "{report}");
+    assert_eq!(report["diagnostics"][0]["spans"][0]["line"], 2, "{report}");
     fs::remove_dir_all(dir).unwrap();
 }
 
