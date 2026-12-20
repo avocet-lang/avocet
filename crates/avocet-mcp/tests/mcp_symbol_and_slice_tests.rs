@@ -301,15 +301,20 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     // test binaries in parallel, so the KPI uses the median of several genuine edits: each round
     // changes the body, which invalidates the salsa inputs before the slice is re-derived.
     let mut samples = Vec::new();
+    let mut check_samples = Vec::new();
+    let mut reported_check_samples = Vec::new();
     let mut inc_slice = Value::Null;
     for round in 1..=5 {
         let content = edited_mod24.replace("prev + 1", &format!("prev + {round}"));
-        let _ = server
+        let t_check = Instant::now();
+        let checked = server
             .tool_check(json!({
                 "files": [{ "path": "src/mod_24.avo", "content": content }],
                 "include_patches": false
             }))
             .unwrap();
+        reported_check_samples.push(checked["latency_ms"].as_f64().unwrap_or_default());
+        check_samples.push(t_check.elapsed().as_secs_f64() * 1000.0);
 
         let t_inc = Instant::now();
         inc_slice = server
@@ -323,6 +328,18 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     }
     samples.sort_by(f64::total_cmp);
     let inc_ms = samples[samples.len() / 2];
+    check_samples.sort_by(f64::total_cmp);
+    let check_ms = check_samples[check_samples.len() / 2];
+    reported_check_samples.sort_by(f64::total_cmp);
+    let reported_check_ms = reported_check_samples[reported_check_samples.len() / 2];
+    let check_limit_ms = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
+    eprintln!(
+        "[MCP W7] 10k incremental avocet_check p50 wall={check_ms:.2}ms server={reported_check_ms:.2}ms"
+    );
+    assert!(
+        check_ms < check_limit_ms,
+        "10k incremental avocet_check must be <{check_limit_ms:.0}ms in this profile, took {check_ms:.2}ms"
+    );
     assert!(
         inc_slice["context_code"]
             .as_str()
@@ -336,7 +353,7 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     );
 
     println!(
-        "[MCP WEEK 33 BENCH] lines={total_lines} modules={NUM_MODULES} | query_symbol={query_ms:.2}ms | slice_context={slice_ms:.2}ms (tokens={est_tokens}/400) | post_edit_slice={inc_ms:.2}ms"
+        "[MCP WEEK 33 BENCH] lines={total_lines} modules={NUM_MODULES} | check={check_ms:.2}ms | query_symbol={query_ms:.2}ms | slice_context={slice_ms:.2}ms (tokens={est_tokens}/400) | post_edit_slice={inc_ms:.2}ms"
     );
 }
 

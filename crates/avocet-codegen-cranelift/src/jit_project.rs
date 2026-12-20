@@ -15,8 +15,11 @@ use cranelift_module::FuncId;
 
 use crate::jit::{ProgramMeta, inline_imported_consts, prepare_program, target_type_name};
 
-/// Apply the host's ownership CFG selection without emitting code. Allocation
-/// auditing controls runtime accounting only, never whether a body is supported.
+/// Apply the host's ownership CFG selection without emitting code.
+///
+/// `modules` must be dependency-first: this permits each module to consume native exports from
+/// its imports in one pass. Allocation auditing controls runtime accounting only, never whether
+/// a body is supported.
 pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) -> Vec<Diagnostic> {
     let raw: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
     let prepared: Vec<_> = raw
@@ -27,10 +30,25 @@ pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) 
             mir
         })
         .collect();
-    let project: Vec<_> = raw
+    let prepared: Vec<_> = prepared.iter().collect();
+    native_codegen_diagnostics_prepared(modules, &prepared)
+}
+
+/// Selects native bodies from already prepared, dependency-first project MIR.
+///
+/// The caller may memoize preparation per module. The MIR must have gone through
+/// [`crate::prepare_module_mir`] with its resolved direct imports.
+pub fn native_codegen_diagnostics_prepared(
+    modules: &[(&str, &SourceFile, &MirProgram)],
+    prepared: &[&MirProgram],
+) -> Vec<Diagnostic> {
+    if modules.len() != prepared.len() {
+        return native_codegen_diagnostics(modules);
+    }
+    let project: Vec<_> = modules
         .iter()
-        .zip(&prepared)
-        .map(|((name, _), mir)| (*name, mir))
+        .zip(prepared)
+        .map(|((name, _, _), mir)| (*name, *mir))
         .collect();
     // Selection needs unique IDs to associate call sites with definitions. No symbols or
     // machine code are generated for these IDs.
@@ -39,126 +57,248 @@ pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) 
     let mut method_ids = HashMap::new();
     let mut fn_id_cache: HashMap<(usize, usize), FuncId> = HashMap::new();
     let mut diagnostics = Vec::new();
-    // Each module sees the native exports of every other one, as the JIT does: a round runs
-    // with the exports the previous one found, until they no longer change.
-    let mut seen_native: HashMap<String, crate::jit::NativeExport> = HashMap::new();
-    for _ in 0..=modules.len() {
-        diagnostics.clear();
-        let mut imported_native = seen_native.clone();
-        for (index, ((name, source, _), mir)) in modules.iter().zip(&prepared).enumerate() {
-            let (structs, enums) = project_types(index, &project);
-            let mut methods = HashMap::new();
-            let mut owned_method_params = HashMap::new();
-            add_foreign_methods(
-                &foreign_methods(index, &project),
-                |method| {
-                    method_ids
-                        .get(&(method.module, method.imp_idx, method.meth_idx))
-                        .copied()
-                },
-                &mut methods,
-                &mut owned_method_params,
-            );
-            let mut method_bodies = Vec::new();
-            for (imp_idx, imp) in mir.impls.iter().enumerate() {
-                if !imp.generic_params.is_empty() {
-                    continue;
-                }
-                let ty = target_type_name(&imp.target_type);
-                for (meth_idx, method) in imp.methods.iter().enumerate() {
-                    if method.sig.generic_params.is_empty() {
-                        let id = *method_ids
-                            .entry((index, imp_idx, meth_idx))
-                            .or_insert_with(|| ids.next().unwrap());
-                        methods.insert(
-                            (ty.clone(), method.sig.name.clone()),
-                            (id, method.sig.return_type.clone(), false),
-                        );
-                        method_bodies.push((method, id));
-                    }
-                }
+    // `modules` is dependency-first. A module can only import modules before it, so their
+    // native exports are available when the importer is selected and one pass is sufficient.
+    let mut imported_native: HashMap<String, crate::jit::NativeExport> = HashMap::new();
+    for (index, ((name, source, _), mir)) in modules.iter().zip(prepared).enumerate() {
+        let (structs, enums) = project_types(index, &project);
+        let mut methods = HashMap::new();
+        let mut owned_method_params = HashMap::new();
+        add_foreign_methods(
+            &foreign_methods(index, &project),
+            |method| {
+                method_ids
+                    .get(&(method.module, method.imp_idx, method.meth_idx))
+                    .copied()
+            },
+            &mut methods,
+            &mut owned_method_params,
+        );
+        let mut method_bodies = Vec::new();
+        for (imp_idx, imp) in mir.impls.iter().enumerate() {
+            if !imp.generic_params.is_empty() {
+                continue;
             }
-            let fn_ids = mir
-                .functions
-                .iter()
-                .enumerate()
-                .map(|(i, f)| {
-                    f.sig.generic_params.is_empty().then(|| {
-                        *fn_id_cache
-                            .entry((index, i))
-                            .or_insert_with(|| ids.next().unwrap())
-                    })
-                })
-                .collect();
-            let mut meta = ProgramMeta {
-                gpu_sites: HashMap::new(),
-                structs: &structs,
-                struct_by_name: structs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (s.name.clone(), i))
-                    .collect(),
-                enums: &enums,
-                enum_by_name: enums
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| (e.name.clone(), i))
-                    .collect(),
-                methods,
-                imported_fns: imported_fns.clone(),
-                fn_ids,
-                foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
-                owned_cfg_fns: HashSet::new(),
-                cfg_callees: HashMap::new(),
-                owned_params: Vec::new(),
-                owned_method_params,
-                imported_native: imported_native.clone(),
-                owned_imports: &mir.owned_imports,
-            };
-            meta.select_owned_cfg(&mir.functions, &mir.impls);
-            let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
-            let bodies = mir
-                .functions
-                .iter()
-                .zip(&meta.fn_ids)
-                .filter_map(|(f, id)| Some((f, (*id)?)))
-                .chain(method_bodies)
-                .filter(|(f, id)| {
-                    !meta.owned_cfg_fns.contains(id)
-                        && !(native_ids.contains(id)
-                            && (super::use_fbip_cfg_path(f)
-                                || super::contracted_fbip_general(f).is_some()))
-                })
-                .map(|(f, _)| (&f.cfg, f.sig.span))
-                .chain(
-                    mir.tests
-                        .iter()
-                        .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
-                        .map(|test| (&test.cfg, test.span)),
-                );
-            let mut reported = HashSet::new();
-            for (cfg, span) in bodies {
-                if reported.insert(span) {
-                    diagnostics.push(unsupported_body(source, cfg, span));
-                }
-            }
-            imported_native.extend(meta.native_exports(name, mir));
-            for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
-                if let Some(id) = id
-                    && (f.sig.is_pub || f.sig.is_default_thunk())
-                {
-                    imported_fns.insert((name.to_string(), f.sig.name.clone()), id);
+            let ty = target_type_name(&imp.target_type);
+            for (meth_idx, method) in imp.methods.iter().enumerate() {
+                if method.sig.generic_params.is_empty() {
+                    let id = *method_ids
+                        .entry((index, imp_idx, meth_idx))
+                        .or_insert_with(|| ids.next().unwrap());
+                    methods.insert(
+                        (ty.clone(), method.sig.name.clone()),
+                        (id, method.sig.return_type.clone(), false),
+                    );
+                    method_bodies.push((method, id));
                 }
             }
         }
-        let stable = imported_native.len() == seen_native.len()
-            && imported_native.keys().all(|k| seen_native.contains_key(k));
-        seen_native = imported_native;
-        if stable {
-            break;
+        let fn_ids = mir
+            .functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                f.sig.generic_params.is_empty().then(|| {
+                    *fn_id_cache
+                        .entry((index, i))
+                        .or_insert_with(|| ids.next().unwrap())
+                })
+            })
+            .collect();
+        let mut meta = ProgramMeta {
+            gpu_sites: HashMap::new(),
+            structs: &structs,
+            struct_by_name: structs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.name.clone(), i))
+                .collect(),
+            enums: &enums,
+            enum_by_name: enums
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.name.clone(), i))
+                .collect(),
+            methods,
+            imported_fns: imported_fns.clone(),
+            fn_ids,
+            foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
+            owned_cfg_fns: HashSet::new(),
+            cfg_callees: HashMap::new(),
+            owned_params: Vec::new(),
+            owned_method_params,
+            imported_native: imported_native.clone(),
+            owned_imports: &mir.owned_imports,
+        };
+        meta.select_owned_cfg(&mir.functions, &mir.impls);
+        let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
+        let bodies = mir
+            .functions
+            .iter()
+            .zip(&meta.fn_ids)
+            .filter_map(|(f, id)| Some((f, (*id)?)))
+            .chain(method_bodies)
+            .filter(|(f, id)| {
+                !meta.owned_cfg_fns.contains(id)
+                    && !(native_ids.contains(id)
+                        && (super::use_fbip_cfg_path(f)
+                            || super::contracted_fbip_general(f).is_some()))
+            })
+            .map(|(f, _)| (&f.cfg, f.sig.span))
+            .chain(
+                mir.tests
+                    .iter()
+                    .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
+                    .map(|test| (&test.cfg, test.span)),
+            );
+        let mut reported = HashSet::new();
+        for (cfg, span) in bodies {
+            if reported.insert(span) {
+                diagnostics.push(unsupported_body(source, cfg, span));
+            }
+        }
+        imported_native.extend(meta.native_exports(name, mir));
+        for (f, id) in mir.functions.iter().zip(meta.fn_ids) {
+            if let Some(id) = id
+                && (f.sig.is_pub || f.sig.is_default_thunk())
+            {
+                imported_fns.insert((name.to_string(), f.sig.name.clone()), id);
+            }
         }
     }
     diagnostics
+}
+
+/// Selects one module using cached exports from its dependency-first project prefix.
+/// Returns the current module's span-bearing diagnostics and span-free native exports separately.
+pub fn native_module_selection(
+    modules: &[(&str, &SourceFile, &MirProgram)],
+    dependency_exports: &HashMap<String, crate::jit::NativeExport>,
+) -> (HashMap<String, crate::jit::NativeExport>, Vec<Diagnostic>) {
+    let Some((name, source, mir)) = modules.last().copied() else {
+        return (HashMap::new(), Vec::new());
+    };
+    let project: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
+    let own = modules.len() - 1;
+    let mut ids = (0..).map(FuncId::from_u32);
+    let mut imported_fns = HashMap::new();
+    let mut method_ids = HashMap::new();
+    let mut own_fn_ids = Vec::with_capacity(mir.functions.len());
+
+    for (index, (module, _, program)) in modules.iter().enumerate() {
+        for (imp_idx, imp) in program.impls.iter().enumerate() {
+            if imp.generic_params.is_empty() {
+                for (meth_idx, method) in imp.methods.iter().enumerate() {
+                    if method.sig.generic_params.is_empty() {
+                        method_ids.insert((index, imp_idx, meth_idx), ids.next().unwrap());
+                    }
+                }
+            }
+        }
+        let fn_ids: Vec<_> = program
+            .functions
+            .iter()
+            .map(|f| f.sig.generic_params.is_empty().then(|| ids.next().unwrap()))
+            .collect();
+        if index == own {
+            own_fn_ids = fn_ids;
+        } else {
+            for (function, id) in program.functions.iter().zip(fn_ids) {
+                if let Some(id) = id
+                    && (function.sig.is_pub || function.sig.is_default_thunk())
+                {
+                    imported_fns.insert((module.to_string(), function.sig.name.clone()), id);
+                }
+            }
+        }
+    }
+
+    let (structs, enums) = project_types(own, &project);
+    let mut methods = HashMap::new();
+    let mut owned_method_params = HashMap::new();
+    add_foreign_methods(
+        &foreign_methods(own, &project),
+        |method| {
+            method_ids
+                .get(&(method.module, method.imp_idx, method.meth_idx))
+                .copied()
+        },
+        &mut methods,
+        &mut owned_method_params,
+    );
+    let mut method_bodies = Vec::new();
+    for (imp_idx, imp) in mir.impls.iter().enumerate() {
+        if !imp.generic_params.is_empty() {
+            continue;
+        }
+        let ty = target_type_name(&imp.target_type);
+        for (meth_idx, method) in imp.methods.iter().enumerate() {
+            if method.sig.generic_params.is_empty() {
+                let Some(&id) = method_ids.get(&(own, imp_idx, meth_idx)) else {
+                    continue;
+                };
+                methods.insert(
+                    (ty.clone(), method.sig.name.clone()),
+                    (id, method.sig.return_type.clone(), false),
+                );
+                method_bodies.push((method, id));
+            }
+        }
+    }
+    let mut meta = ProgramMeta {
+        gpu_sites: HashMap::new(),
+        structs: &structs,
+        struct_by_name: structs
+            .iter()
+            .enumerate()
+            .map(|(index, structure)| (structure.name.clone(), index))
+            .collect(),
+        enums: &enums,
+        enum_by_name: enums
+            .iter()
+            .enumerate()
+            .map(|(index, enumeration)| (enumeration.name.clone(), index))
+            .collect(),
+        methods,
+        imported_fns,
+        fn_ids: own_fn_ids,
+        foreign_fns: super::jit_ffi::plan_foreign_fns(mir, &mut ids),
+        owned_cfg_fns: HashSet::new(),
+        cfg_callees: HashMap::new(),
+        owned_params: Vec::new(),
+        owned_method_params,
+        imported_native: dependency_exports.clone(),
+        owned_imports: &mir.owned_imports,
+    };
+    meta.select_owned_cfg(&mir.functions, &mir.impls);
+    let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
+    let bodies = mir
+        .functions
+        .iter()
+        .zip(&meta.fn_ids)
+        .filter_map(|(function, id)| Some((function, (*id)?)))
+        .chain(method_bodies)
+        .filter(|(function, id)| {
+            !meta.owned_cfg_fns.contains(id)
+                && !(native_ids.contains(id)
+                    && (super::use_fbip_cfg_path(function)
+                        || super::contracted_fbip_general(function).is_some()))
+        })
+        .map(|(function, _)| (&function.cfg, function.sig.span))
+        .chain(
+            mir.tests
+                .iter()
+                .filter(|test| !super::jit_ownership::use_owned_cfg_test(&test.cfg, &meta))
+                .map(|test| (&test.cfg, test.span)),
+        );
+    let mut diagnostics = Vec::new();
+    let mut reported = HashSet::new();
+    for (cfg, span) in bodies {
+        if reported.insert(span) {
+            diagnostics.push(unsupported_body(source, cfg, span));
+        }
+    }
+    (meta.native_exports(name, mir), diagnostics)
 }
 
 /// `ty` as another module spells it: a struct or enum `local` to `module` becomes

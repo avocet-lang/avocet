@@ -352,34 +352,246 @@ pub fn check_virtual_file(
     }
 }
 
+/// Incremental Cranelift preparation for one module. Salsa records the module's MIR and direct
+/// imported MIR queries as dependencies, so unrelated modules in the closure are not prepared
+/// again when this module's inputs are unchanged.
+#[salsa::tracked]
+fn prepare_native_module(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Option<Arc<MirProgram>> {
+    let raw = check_virtual_file(db, file, deps).mir_program?;
+    let mut imported = Vec::with_capacity(deps.imports(db).len());
+    for import in deps.imports(db) {
+        let dependency_deps = import.deps?;
+        let dependency = check_virtual_file(db, import.file, dependency_deps).mir_program?;
+        imported.push((import.file.module(db).clone(), dependency));
+    }
+    let project: Vec<_> = imported
+        .iter()
+        .map(|(name, mir)| (name.clone(), mir))
+        .collect();
+    Some(Arc::new(avocet_codegen_cranelift::prepare_module_mir(
+        file.module(db),
+        &raw,
+        &project,
+    )))
+}
+
+#[derive(Clone, Debug)]
+struct NativeSelectionModule {
+    module: String,
+    mir: Arc<MirProgram>,
+    exports: HashMap<String, avocet_codegen_cranelift::NativeExport>,
+}
+
+impl PartialEq for NativeSelectionModule {
+    fn eq(&self, other: &Self) -> bool {
+        self.module == other.module
+            && self.exports == other.exports
+            && native_selection_interface_eq(&self.mir, &other.mir)
+    }
+}
+
+impl Eq for NativeSelectionModule {}
+
+/// Compare only dependency data that can affect a downstream module's selection. Function and
+/// method bodies are represented by `exports`; private body edits therefore cut off propagation.
+fn native_selection_interface_eq(a: &MirProgram, b: &MirProgram) -> bool {
+    a.structs == b.structs
+        && a.enums == b.enums
+        && a.imported_structs == b.imported_structs
+        && a.imported_enums == b.imported_enums
+        && a.functions.len() == b.functions.len()
+        && a.functions.iter().zip(&b.functions).all(|(a, b)| {
+            a.sig.name == b.sig.name
+                && a.sig.is_pub == b.sig.is_pub
+                && a.sig.is_default_thunk() == b.sig.is_default_thunk()
+                && a.sig.generic_params == b.sig.generic_params
+        })
+        && a.impls.len() == b.impls.len()
+        && a.impls.iter().zip(&b.impls).all(|(a, b)| {
+            a.generic_params == b.generic_params
+                && a.target_type == b.target_type
+                && a.methods.len() == b.methods.len()
+                && a.methods.iter().zip(&b.methods).all(|(a, b)| {
+                    a.sig.name == b.sig.name
+                        && a.sig.is_pub == b.sig.is_pub
+                        && a.sig.generic_params == b.sig.generic_params
+                        && a.sig.return_type == b.sig.return_type
+                        && a.sig.params.len() == b.sig.params.len()
+                        && a.sig.params.iter().zip(&b.sig.params).all(|(a, b)| {
+                            a.name == b.name
+                                && a.is_mut == b.is_mut
+                                && a.is_self == b.is_self
+                                && a.ty == b.ty
+                                && a.has_default == b.has_default
+                        })
+                        && a.cfg.params.iter().map(|p| (&p.ty, p.ownership)).eq(b
+                            .cfg
+                            .params
+                            .iter()
+                            .map(|p| (&p.ty, p.ownership)))
+                })
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NativeSelectionSummary {
+    /// Dependency-first transitive closure, including the module described by this summary.
+    modules: Vec<NativeSelectionModule>,
+}
+
+/// Memoizes span-free native exports for a module and its dependency closure. Recursive calls
+/// follow the acyclic import graph, so unchanged dependency summaries remain Salsa cutoffs.
+#[salsa::tracked]
+fn native_selection_summary(
+    db: &dyn salsa::Database,
+    file: VirtualFile,
+    deps: VirtualDeps,
+) -> Option<Arc<NativeSelectionSummary>> {
+    let mir = prepare_native_module(db, file, deps)?;
+    let mut modules = Vec::new();
+    let mut seen = HashSet::new();
+    for import in deps.imports(db) {
+        let import_deps = import.deps?;
+        let summary = native_selection_summary(db, import.file, import_deps)?;
+        for dependency in &summary.modules {
+            if seen.insert(dependency.module.clone()) {
+                modules.push(dependency.clone());
+            }
+        }
+    }
+
+    let dependency_exports = modules
+        .iter()
+        .flat_map(|module| {
+            module
+                .exports
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+        })
+        .collect();
+    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    let mut project: Vec<_> = modules
+        .iter()
+        .map(|module| (module.module.as_str(), &source, module.mir.as_ref()))
+        .collect();
+    // Diagnostics are intentionally discarded here: a cached export summary has no source spans.
+    project.push((file.module(db).as_str(), &source, mir.as_ref()));
+    let (exports, _) =
+        avocet_codegen_cranelift::native_module_selection(&project, &dependency_exports);
+    modules.push(NativeSelectionModule {
+        module: file.module(db).clone(),
+        mir,
+        exports,
+    });
+    Some(Arc::new(NativeSelectionSummary { modules }))
+}
+
+fn full_native_diagnostics(
+    db: &dyn salsa::Database,
+    modules: &[(VirtualFile, VirtualDeps)],
+    root: VirtualFile,
+) -> Option<Vec<Diagnostic>> {
+    let mut raw_project = Vec::with_capacity(modules.len());
+    for &(file, deps) in modules {
+        let program = check_virtual_file(db, file, deps).mir_program?;
+        let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+        raw_project.push((file.module(db).clone(), source, program));
+    }
+    let project: Vec<_> = raw_project
+        .iter()
+        .map(|(name, source, mir)| (name.as_str(), source, mir))
+        .collect();
+    Some(
+        avocet_codegen_cranelift::native_codegen_diagnostics(&project)
+            .into_iter()
+            .filter(|diagnostic| {
+                diagnostic
+                    .spans
+                    .first()
+                    .is_some_and(|span| &span.file == root.path(db))
+            })
+            .collect(),
+    )
+}
+
 /// Check a dependency-first closure, reporting diagnostics for its final file only.
 /// Keep native selection outside the per-file query since it needs imported bodies.
 pub fn check_native_modules(
     db: &dyn salsa::Database,
     modules: &[(VirtualFile, VirtualDeps)],
 ) -> CheckedFile {
-    let (&(root, deps), imports) = modules.split_last().expect("missing root module");
+    let &(root, deps) = modules.last().expect("missing root module");
     let mut checked = check_virtual_file(db, root, deps);
-    let Some(mir) = &checked.mir_program else {
+    let Some(_) = &checked.mir_program else {
         return checked;
     };
-    let source = |file: VirtualFile| SourceFile::new(file.path(db).clone(), file.text(db).clone());
-    let mut programs = Vec::with_capacity(imports.len());
-    for &(file, deps) in imports {
-        let Some(program) = check_virtual_file(db, file, deps).mir_program else {
-            // An incomplete project cannot reliably resolve native callees.
-            return checked;
+    let mut dependency_summaries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut summary_complete = true;
+    for import in deps.imports(db) {
+        let Some(import_deps) = import.deps else {
+            summary_complete = false;
+            break;
         };
-        programs.push((file.module(db).as_str(), source(file), program));
+        let Some(summary) = native_selection_summary(db, import.file, import_deps) else {
+            summary_complete = false;
+            break;
+        };
+        for module in &summary.modules {
+            if seen.insert(module.module.clone()) {
+                dependency_summaries.push(module.clone());
+            }
+        }
     }
-    let root_source = source(root);
-    let mut project: Vec<_> = programs
+    if !summary_complete
+        || dependency_summaries.len() + 1 != modules.len()
+        || dependency_summaries
+            .iter()
+            .zip(&modules[..modules.len() - 1])
+            .any(|(summary, (file, _))| summary.module != *file.module(db))
+    {
+        if let Some(diagnostics) = full_native_diagnostics(db, modules, root) {
+            checked.diagnostics.extend(diagnostics);
+        }
+        return checked;
+    }
+    let mirs: Option<Vec<_>> = modules
         .iter()
-        .map(|(name, src, mir)| (*name, src, mir))
+        .map(|(file, deps)| prepare_native_module(db, *file, *deps))
         .collect();
-    project.push((root.module(db).as_str(), &root_source, mir));
+    let Some(mirs) = mirs else {
+        if let Some(diagnostics) = full_native_diagnostics(db, modules, root) {
+            checked.diagnostics.extend(diagnostics);
+        }
+        return checked;
+    };
+    let source_files: Vec<_> = modules
+        .iter()
+        .map(|(file, _)| SourceFile::new(file.path(db).clone(), file.text(db).clone()))
+        .collect();
+    let project: Vec<_> = modules
+        .iter()
+        .zip(&source_files)
+        .zip(&mirs)
+        .map(|(((file, _), source), mir)| (file.module(db).as_str(), source, mir.as_ref()))
+        .collect();
+    let dependency_exports = dependency_summaries
+        .iter()
+        .flat_map(|module| {
+            module
+                .exports
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+        })
+        .collect();
+    let (_, diagnostics) =
+        avocet_codegen_cranelift::native_module_selection(&project, &dependency_exports);
     checked.diagnostics.extend(
-        avocet_codegen_cranelift::native_codegen_diagnostics(&project)
+        diagnostics
             .into_iter()
             .filter(|d| d.spans.first().is_some_and(|s| &s.file == root.path(db))),
     );

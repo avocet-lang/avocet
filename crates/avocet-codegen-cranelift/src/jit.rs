@@ -620,7 +620,7 @@ impl LocalStringSource<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeExport {
     pub return_type: Ty,
     pub owned_params: Vec<bool>,

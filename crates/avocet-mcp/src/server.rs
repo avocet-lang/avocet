@@ -392,7 +392,7 @@ impl McpServer {
                 resolved.push(VirtualImport {
                     written: imp.clone(),
                     file: dep_vf,
-                    deps: None,
+                    deps: self.file_deps.get(dep_key).copied(),
                 });
             }
         }
@@ -457,9 +457,35 @@ impl McpServer {
                 let key = file.path(&server.db).clone();
                 server.deps_for(&key, file)
             });
-            for dep in deps.imports(&server.db).clone() {
+            let imports = deps.imports(&server.db).clone();
+            for dep in &imports {
                 visit(server, dep.file, dep.deps, seen, out);
             }
+            // Bind each resolved import to the dependency Salsa input discovered by this walk.
+            // Native selection summaries can then depend on direct module summaries instead of
+            // falling back whenever the initial resolver only had a file handle.
+            let errors = deps.errors(&server.db).clone();
+            let c_include_dirs = deps.c_include_dirs(&server.db).clone();
+            let imports = imports
+                .into_iter()
+                .map(|mut import| {
+                    if import.deps.is_none() {
+                        import.deps = out
+                            .iter()
+                            .find(|(dependency, _)| *dependency == import.file)
+                            .map(|(_, deps)| *deps);
+                    }
+                    import
+                })
+                .collect();
+            let deps = update_virtual_deps(
+                &mut server.db,
+                &mut server.file_deps,
+                file,
+                imports,
+                errors,
+                c_include_dirs,
+            );
             out.push((file, deps));
         }
         let mut out = Vec::new();
