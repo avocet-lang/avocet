@@ -33,7 +33,7 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 - native export 값은 span을 포함하지 않는다. `E4017` 등 진단은 현재 MIR과 현재 `SourceFile`로 다시 만든다.
 - 모듈 summary 동치에는 downstream 선택에 영향을 주는 타입·함수·메서드 인터페이스와 native export를 비교한다. 함수 본문만 달라지고 이 인터페이스와 export가 같으면 후속 모듈 전파는 Salsa early cutoff로 멈춘다.
 - 누락된 직접 의존 DB 또는 closure/summary 순서 불일치는 전체 `native_codegen_diagnostics` 경로로 폴백한다.
-- 비순환 그래프는 dependency-first 한 번의 선택 패스로 처리한다. 그래프 생성기는 직접 import를 순환 탐색할 수 없게 하며 전체 project caller도 dependency-first 모듈 순서를 제공한다.
+- generic 본문이 없는 비순환 그래프는 dependency-first 한 번의 선택 패스로 처리한다. generic 본문은 importer가 제공하는 구체 타입으로 특수화되어 dependency에 native export를 되돌려 보낼 수 있으므로, 해당 closure는 전체 export가 안정될 때까지 고정점 경로를 사용한다.
 
 ## Data Structures
 
@@ -46,7 +46,7 @@ MCP와 LSP가 공유하는 가상 파일 Salsa 데이터베이스에서 Cranelif
 1. import closure의 각 모듈에 대해 `prepare_native_module`을 호출한다. Salsa는 각 모듈 및 직접 import MIR query 의존성을 기록한다.
 2. 각 모듈의 `native_selection_summary`는 직접 의존 summary를 dependency-first 순서로 합치고, 현재 모듈만 선택해 native exports를 계산한다.
 3. summary 출력이 인터페이스와 native export에서 같으면 Salsa early cutoff가 importer 재계산을 멈춘다. export 변경은 해당 역의존 경로에 전파된다.
-4. 검사 루트는 cached dependency exports와 현재 준비 MIR로 한 번 선택한다. 진단을 summary에 넣지 않고 현재 source spans로 생성한다.
+4. generic 본문이 없는 검사 루트는 cached dependency exports와 현재 준비 MIR로 한 번 선택한다. generic 본문이 있는 closure는 importer의 concrete implementation이 dependency의 generic specialization을 지원할 수 있도록 전체 export 고정점 경로를 사용한다. 진단을 summary에 넣지 않고 현재 source spans로 생성한다.
 5. summary 입력이 불완전하거나 closure 순서와 결과가 맞지 않으면 전체 계산 경로로 돌아간다.
 
 MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에 연결한다. `deps_for`는 `file_deps`의 기존 Salsa dependency 입력을 보존해 매 검사마다 그래프가 불필요하게 다시 바뀌지 않게 한다.
@@ -67,11 +67,12 @@ MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에
 
 - [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)는 imported unsupported body, dependency native export 변경 전파, 편집 후 진단 span 갱신을 검사한다.
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k fixture에서 incremental `avocet_check` 지연 게이트를 측정한다.
+- [`week89_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.
 - [`ffi_c_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ffi_c_tests.rs)는 strict allocation audit 경로를 검사한다.
 
 ## Implementation Status
 
-`avocet-mcp::db`가 Salsa MIR 준비와 dependency summary를 캐시한다. `avocet-mcp::server`가 closure dependency 연결을 보존하고, `avocet-codegen-cranelift::jit_project`가 one-pass module selection을 수행한다. Cranelift 전체 테스트와 MCP 테스트(10k symbol/slice 성능 테스트 제외)는 통과했다. 해당 10k 테스트 안의 증분 `avocet_check` gate는 통과했지만 별도 slice-context 10ms assertion은 Windows 실행에서 실패했다. 전체 differential matrix 및 Linux ASAN/LSAN은 아직 미검증이다.
+`avocet-mcp::db`가 Salsa MIR 준비와 dependency summary를 캐시한다. `avocet-mcp::server`가 closure dependency 연결을 보존한다. `avocet-codegen-cranelift::jit_project`는 generic 본문이 없는 closure에서 dependency-first one-pass selection을 수행하고, generic 본문이 있으면 전체 export 고정점 경로로 폴백한다. Cranelift 전체 테스트와 MCP 테스트(10k symbol/slice 성능 테스트 제외)는 통과했다. 해당 10k 테스트 안의 증분 `avocet_check` gate는 통과했지만 별도 slice-context 10ms assertion은 Windows 실행에서 실패했다. 전체 differential matrix 및 Linux ASAN/LSAN은 아직 미검증이다.
 
 ## Known Limitations
 

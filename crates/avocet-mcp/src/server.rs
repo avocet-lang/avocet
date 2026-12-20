@@ -545,10 +545,9 @@ impl McpServer {
             };
             let resolutions =
                 Self::package_import_resolutions(&workspace.workspace, owner, imports);
-            let changed = imports != &cached.imports
+            imports != &cached.imports
                 || vfile.module(&self.db) != &cached.module
-                || resolutions != cached.resolutions;
-            changed
+                || resolutions != cached.resolutions
         });
         let local_cache = self
             .local_deps_cache
