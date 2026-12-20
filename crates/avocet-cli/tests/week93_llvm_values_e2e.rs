@@ -521,30 +521,91 @@ pub fn main() {
 }
 
 #[test]
-fn skipped_write_does_not_prove_a_later_read_safe() {
+fn list_index_write_traps_with_read_bounds_diagnostic() {
     let dir = scratch("list_bounds_write");
     let path = dir.join("write.avo");
     fs::write(
         &path,
-        r#"fn read(i: i64) -> i64 {
+        r#"fn value() -> i64 { println(99) return 8 }
+fn read(i: i64) -> i64 {
     let mut xs = [0]
-    xs[i] = 8
-    return xs[i]
+    xs[i] = value()
+    return xs[0]
 }
 pub fn main() { println(read(1)) }
 "#,
     )
     .unwrap();
-    let bin = exe(&dir, "write");
-    if let Some(build) = release(&path, &bin) {
-        assert_eq!(llvm_fns(&build), (2, 2), "{}", text(&build));
-        let out = run(&bin);
+    let debug_bin = exe(&dir, "debug");
+    debug(&path, &debug_bin);
+    let debug_out = run(&debug_bin);
+    assert_eq!(debug_out.status.code(), Some(101), "{}", text(&debug_out));
+    assert_eq!(stdout(&debug_out), "99\n", "{}", text(&debug_out));
+    assert!(
+        text(&debug_out).contains("E3023 index_out_of_bounds at 4:7 (index=1, len=1)"),
+        "{}",
+        text(&debug_out)
+    );
+
+    let release_bin = exe(&dir, "release");
+    if let Some(build) = release(&path, &release_bin) {
+        assert_eq!(llvm_fns(&build), (3, 3), "{}", text(&build));
+        let out = run(&release_bin);
         assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+        assert_eq!(stdout(&out), "99\n", "{}", text(&out));
         assert!(
-            text(&out).contains("E3023 index_out_of_bounds at 4:14 (index=1, len=1)"),
+            text(&out).contains("E3023 index_out_of_bounds at 4:7 (index=1, len=1)"),
             "{}",
             text(&out)
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn statically_invalid_list_index_write_is_a_compile_error() {
+    let dir = scratch("list_bounds_static_write");
+    let path = dir.join("write.avo");
+    fs::write(&path, "pub fn main() { let mut xs = [0] xs[-1] = 8 }\n").unwrap();
+    let out = avocet()
+        .args(["check", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["summary"]["errors"], 1, "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "E3023", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["category"], "index_out_of_bounds",
+        "{report}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jit_list_index_write_traps_with_original_site() {
+    let dir = scratch("list_bounds_jit_write");
+    let path = dir.join("write.avo");
+    fs::write(
+        &path,
+        r#"fn write(i: i64) {
+    let mut xs = [0]
+    xs[i] = 8
+}
+test "out of bounds write" { write(1) }
+"#,
+    )
+    .unwrap();
+    let out = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "E3023", "{report}");
+    assert_eq!(report["diagnostics"][0]["category"], "index_out_of_bounds");
+    assert_eq!(report["diagnostics"][0]["spans"][0]["line"], 3);
     let _ = fs::remove_dir_all(&dir);
 }

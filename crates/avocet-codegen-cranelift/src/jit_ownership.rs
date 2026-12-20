@@ -1391,10 +1391,10 @@ fn cfg_body_supported(
                     && (operand_ty(op) == field_ty || is_none_opt)
                     && op_supported(op)
             }
-            // Elements of a list change in place; out-of-range writes do nothing on both
-            // paths (`avocet_list_set`). A heap element takes a value Perceus made owned and
-            // releases the one it displaces (`avocet_list_replace`); string literals are
-            // shared constants, so a heap element comes from a binding.
+            // Elements of a list change in place after the CFG bounds check. A heap element
+            // takes a value Perceus made owned and releases the one it displaces
+            // (`avocet_list_replace`); string literals are shared constants, so a heap element
+            // comes from a binding.
             MirInst::Assign {
                 place: place @ MirPlace::Index { base, .. },
                 rvalue: MirRvalue::Use(op),

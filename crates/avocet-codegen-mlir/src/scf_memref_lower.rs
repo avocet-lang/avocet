@@ -170,8 +170,6 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
     for bb in &mut func.blocks {
         let mut new_ops = Vec::with_capacity(bb.ops.len() * 2);
         let mut ops = std::mem::take(&mut bb.ops).into_iter().peekable();
-        // The out-of-bounds flag of a native element write that skips instead of trapping.
-        let mut skip_if: Option<MlirValue> = None;
         while let Some(op) = ops.next() {
             match op {
                 MlirOp::AvocetGeneric {
@@ -309,9 +307,6 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                     && operands.len() == 3
                     && matches!(bufferize_ty(&operands[0].1), MlirType::MemRefDyn(_)) =>
                 {
-                    let outer = skip_if
-                        .take()
-                        .map(|oob| (oob, std::mem::take(&mut new_ops)));
                     let arr = operands[0].0.clone();
                     let arr_ty = bufferize_ty(&operands[0].1);
                     let idx_i64 = operands[1].0.clone();
@@ -341,36 +336,16 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                         elem_ty,
                     });
                     stats.memref_stores += 1;
-                    if let Some((oob, mut before)) = outer {
-                        before.push(MlirOp::ScfIf {
-                            cond: oob,
-                            then_ops: Vec::new(),
-                            else_ops: std::mem::take(&mut new_ops),
-                        });
-                        new_ops = before;
-                    }
                 }
-                // Any retained (unproven) bounds check lowers to explicit `scf.if` + trap!
-                // Before a native element write marked `oob_skip`, an out-of-bounds index
-                // skips the write instead, as Cranelift's `avocet_list_set` does (Week 95).
+                // Any retained (unproven) bounds check lowers to explicit `scf.if` + trap.
                 MlirOp::AvocetBoundsCheck {
-                    read_site,
+                    site,
                     base,
                     base_ty,
                     index,
                     index_ty,
                     ..
                 } => {
-                    let skips = matches!(ops.peek(), Some(MlirOp::AvocetGeneric { op_name, operands, attrs, .. })
-                        if op_name == "avocet.index_set"
-                            && operands.len() == 3
-                            && operands[0].0 == base
-                            && operands[1].0 == index
-                            && attrs.iter().any(|(key, _)| key == "oob_skip"));
-                    if skips && !matches!(bufferize_ty(&base_ty), MlirType::MemRefDyn(_)) {
-                        // The runtime write already ignores an out-of-bounds index.
-                        continue;
-                    }
                     let buf_ty = bufferize_ty(&base_ty);
                     let len_i64 = if matches!(buf_ty, MlirType::MemRefDyn(_)) {
                         let c0_idx = fresh.next("bc_c0_");
@@ -447,21 +422,13 @@ fn lower_func_to_scf_memref(func: &mut MlirFunc, lift_loops: bool) -> ScfMemRefL
                         rhs: ge_len,
                         ty: MlirType::I1,
                     });
-                    if skips {
-                        skip_if = Some(oob);
-                        continue;
-                    }
                     new_ops.push(MlirOp::ScfIf {
                         cond: oob,
                         then_ops: vec![MlirOp::AvocetGeneric {
                             op_name: "avocet.bounds_trap".to_string(),
                             result: None,
-                            operands: if read_site.is_some() {
-                                vec![(idx_val, MlirType::I64), (len_i64, MlirType::I64)]
-                            } else {
-                                Vec::new()
-                            },
-                            attrs: read_site
+                            operands: vec![(idx_val, MlirType::I64), (len_i64, MlirType::I64)],
+                            attrs: site
                                 .map(|(line, col)| {
                                     vec![
                                         ("line".into(), MlirAttr::Int(line.into())),

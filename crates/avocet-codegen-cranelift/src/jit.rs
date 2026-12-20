@@ -7073,7 +7073,7 @@ fn compile_native_cfg_body<M: Module>(
                                 }
                             }
                             // An element of a list (see `cfg_body_supported`).
-                            MirPlace::Index { base, index, .. } => {
+                            MirPlace::Index { base, index, site } => {
                                 let (list, list_ty) =
                                     eval_place(&mut builder, base, &local_vars, &temp_vars)?;
                                 let (index, key_ty) = eval_op(
@@ -7094,6 +7094,26 @@ fn compile_native_cfg_body<M: Module>(
                                         .call(core_refs["avocet_map_insert"], &[list, index, val]);
                                     continue;
                                 }
+                                // Reads and writes share the same unsigned bounds test; a
+                                // negative i64 therefore fails before any element access.
+                                let call = builder.ins().call(rt.list_len, &[list]);
+                                let len = builder.inst_results(call)[0];
+                                let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+                                let pass = builder.create_block();
+                                let fail = builder.create_block();
+                                builder.set_cold_block(fail);
+                                builder.ins().brif(valid, pass, &[], fail, &[]);
+                                builder.switch_to_block(fail);
+                                let line = builder.ins().iconst(types::I32, i64::from(site.0));
+                                let col = builder.ins().iconst(types::I32, i64::from(site.1));
+                                builder.ins().call(rt.list_bounds, &[index, len, line, col]);
+                                if let Some(id) = bounds_id {
+                                    let id = builder.ins().iconst(types::I64, i64::from(id));
+                                    builder.ins().call(rt.trap, &[id]);
+                                }
+                                let zero = zero_value(&mut builder, ret_clif_ty);
+                                builder.ins().return_(&[zero]);
+                                builder.switch_to_block(pass);
                                 match &list_ty {
                                     // The list takes the new element, which Perceus made owned,
                                     // and the displaced one is released.

@@ -17,3 +17,4 @@
 | [0011](0011-borrowed-sort-comparator-elements.md) | 인라인 `sort_by` 비교자의 `mut` 없는 매개변수는 원소를 빌린다 |
 | [0012](0012-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
 | [0013](0013-sort-merge-element-moves.md) | `sort_by` 병합은 힙 원소를 참조 카운트 없이 옮긴다 |
+| [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |

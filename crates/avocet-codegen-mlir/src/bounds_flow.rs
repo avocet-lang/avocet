@@ -115,9 +115,9 @@ fn transfer<'a>(
             MlirOp::AvocetBoundsCheck {
                 base,
                 index: offset,
-                // A skipped out-of-bounds write can reach its successor.
-                // Only a successful read proves the pair valid there.
-                read_site: Some(_),
+                // Writes and mutable borrows trap on failure too, so a surviving
+                // check proves the pair valid on every reachable successor.
+                site: Some(_),
                 ..
             } => {
                 if let (Some(&base), Some(&offset)) =

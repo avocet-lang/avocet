@@ -39,7 +39,7 @@ call i1 @avocet_drop_deferred(ptr %old_ptr, ...)
 
 `list_move(dst, k, src, i)`는 다음을 수행한다.
 
-1. `i`가 `src`의 범위 안인지, `k`가 `dst`의 범위 안인지 검사한다. 실패하면 [ADR-0009](../adr/0009-list-index-out-of-bounds.md)의 리스트 범위 트랩(`E3023`)을 `sort_by` 호출 위치로 보고한다. 원소 쓰기처럼 범위 밖 쓰기를 무시하지 않는다. 쓰기를 건너뛰면 아래 순열 조건이 깨진다.
+1. `i`가 `src`의 범위 안인지, `k`가 `dst`의 범위 안인지 검사한다. 실패하면 [ADR-0009](../adr/0009-list-index-out-of-bounds.md)의 리스트 범위 트랩(`E3023`)을 `sort_by` 호출 위치로 보고한다. 사용자 인덱스 쓰기도 [ADR-0014](../adr/0014-list-index-write-bounds.md)에 따라 범위 밖에서 트랩한다. 쓰기를 건너뛰면 아래 순열 조건이 깨진다.
 2. `src[i]`의 값 표현을 [값 배치](../design/memory/value-layout.md)의 원소 간격만큼 `dst[k]`에 복사한다. 참조 카운팅 대상 원소는 모두 한 워드 포인터이므로 한 워드 복사다.
 3. 옮긴 원소의 참조를 증가하지 않고, 밀려난 원소의 참조를 감소하지 않는다.
 

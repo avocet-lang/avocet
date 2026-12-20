@@ -82,6 +82,11 @@ pub fn list_read(i: i64) -> i64 {
     let values = [0, 7]
     return values[i]
 }
+pub fn list_write(i: i64) -> i64 {
+    let mut values = [0, 7]
+    values[i] = 9
+    return values[1]
+}
 pub fn list_i8(a: i8, b: i8) -> i8 {
     let mut values: [i8] = [a]
     values[0] += b
@@ -121,6 +126,13 @@ for (const [i, j, index, len, col] of [
   assert.deepEqual([field('index'), field('len'), field('col')], [index, len, col]);
 }
 assert.equal(f.list_read(1n), 7n);
+assert.equal(f.list_write(1n), 9n);
+traps(() => f.list_write(2n), 'E3023');
+assert.equal(f['avocet.trap.code'].value, 3023);
+assert.equal(f['E3023.index_out_of_bounds.index'].value, 2n);
+assert.equal(f['E3023.index_out_of_bounds.len'].value, 2n);
+traps(() => f.list_write(-1n), 'E3023');
+assert.equal(f['E3023.index_out_of_bounds.index'].value, -1n);
 traps(() => f.overwritten_index(0n), 'E3023');
 assert.equal(f.safe_read(0n), 0n);
 assert.equal(f.safe_read(2n), -1n);

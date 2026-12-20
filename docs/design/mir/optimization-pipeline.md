@@ -17,7 +17,7 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 ## 리스트 읽기
 
-[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기는 위치를 가지며 결과를 버려도 실패 효과를 보존한다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 증명될 때만 제거한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기·쓰기 검사는 원본 대괄호 위치를 갖는다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 모든 유입 경로에서 증명될 때만 중복 검사를 제거한다. 검사와 저장 사이에는 사용자 호출이 없고, 인덱스 대입의 기존 순서대로 수신자·인덱스, RHS, 검사, 저장을 실행한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
 
 ## Algorithms
 

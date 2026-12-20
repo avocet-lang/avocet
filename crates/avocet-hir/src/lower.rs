@@ -1895,7 +1895,6 @@ struct BodyChecker<'a, 'b> {
     list_shapes: HashMap<LocalId, std::rc::Rc<ListShape>>,
     integer_values: HashMap<LocalId, i64>,
     unreachable_bounds: bool,
-    write_target: Option<ByteSpan>,
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
@@ -1914,7 +1913,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             list_shapes: HashMap::new(),
             integer_values: HashMap::new(),
             unreachable_bounds: false,
-            write_target: None,
         }
     }
 
@@ -2464,9 +2462,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 HirStmt::Defer { body, span: d.span }
             }
             ast::Stmt::Assign(a) => {
-                let previous = self.write_target.replace(a.target.span);
                 let target = self.check_expr(&a.target, None);
-                self.write_target = previous;
                 let mut value = self.check_expr(&a.value, Some(&target.ty));
                 match a.op {
                     ast::AssignOp::Assign => {
@@ -2915,7 +2911,6 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     self.expect_assignable(exp_idx, &checked_index.ty, checked_index.span, "index");
                 }
                 if !self.unreachable_bounds
-                    && self.write_target != Some(expr.span)
                     && matches!(checked_base.ty, Ty::List(_))
                     && checked_index.ty == Ty::I64
                 {

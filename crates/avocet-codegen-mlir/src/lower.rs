@@ -1629,10 +1629,10 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Index { base, index, site } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
-                // Emit explicit `avocet.bounds_check` before every array/list load so Week 28
-                // `avocet.assume` range propagation can statically prove and eliminate it.
+                // Emit an explicit check before each array/list load so range propagation can
+                // prove and eliminate it when safe.
                 ops.push(MlirOp::AvocetBoundsCheck {
-                    read_site: Some(*site),
+                    site: Some(*site),
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
                     base_name: place_symbolic_name(base),
@@ -1807,7 +1807,7 @@ impl<'a> FnLowerer<'a> {
                     attrs: vec![("key_str".to_string(), MlirAttr::Bool(key_str))],
                 });
             }
-            MirPlace::Index { base, index, .. } => {
+            MirPlace::Index { base, index, site } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
                 let (val, val_ty) = match self.place_avo_ty(base) {
@@ -1852,7 +1852,7 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 ops.push(MlirOp::AvocetBoundsCheck {
-                    read_site: None,
+                    site: Some(*site),
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
                     base_name: place_symbolic_name(base),
@@ -1860,12 +1860,6 @@ impl<'a> FnLowerer<'a> {
                     index_ty: idx_ty.clone(),
                     index_name: operand_symbolic_name(index),
                 });
-                // A native write past the end does nothing, as Cranelift's does (Week 95).
-                let skip = if self.native_release {
-                    vec![("oob_skip".to_string(), MlirAttr::Bool(true))]
-                } else {
-                    Vec::new()
-                };
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_set".to_string(),
                     result: None,
@@ -1873,7 +1867,6 @@ impl<'a> FnLowerer<'a> {
                     attrs: [
                         attrs,
                         vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
-                        skip,
                     ]
                     .concat(),
                 });
@@ -2237,12 +2230,12 @@ impl<'a> FnLowerer<'a> {
                     return (res, MlirType::AvocetPtr);
                 }
             }
-            MirOperand::Place(MirPlace::Index { base, index, .. }) => {
+            MirOperand::Place(MirPlace::Index { base, index, site }) => {
                 if let Some(ty) = self.place_avo_ty(base) {
                     let (list, list_ty) = self.lower_wasm_make_unique(base, &ty, ops);
                     let (index, index_ty) = self.lower_operand(index, ops);
                     ops.push(MlirOp::AvocetBoundsCheck {
-                        read_site: None,
+                        site: Some(*site),
                         base: list.clone(),
                         base_ty: list_ty.clone(),
                         base_name: place_symbolic_name(base),
