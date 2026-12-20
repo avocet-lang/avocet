@@ -44,8 +44,8 @@
 
 ### 0.1.3-w7 — 릴리스 후보 통합 검증
 
-- [ ] 후보 CPU·언어 기능 벤치마크와 JIT·Debug·실제 LLVM Release·WASM 목록 쓰기 검증을 실행했다. COR-6 14/14, 엄격 할당 감사, LLVM 최적화 회귀 및 WASM core 경계 검사가 통과했다. ASAN은 Linux nightly/WSL 환경이 없어 미실행이다. [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)
-- [ ] 재현 명령, 성능 판단과 원시 측정 결과를 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 남겼다. Windows x86_64 로컬 패키지 스모크와 SHA-256 대조는 통과했다. 문서 검사를 실행하고 전체 테스트 실패를 해소하며, v0.1.3 버전/태그·원격 CI와 나머지 배포 타깃을 확인하기 전까지 릴리스 검증은 미완료다.
+- [x] 후보 CPU·언어 기능 벤치마크와 JIT·Debug·실제 LLVM Release·WASM 목록 쓰기 검증을 실행했다. COR-6 14/14, 엄격 할당 감사, LLVM 최적화 회귀, WASM core 및 Wasmtime 27개 검사, Linux ASAN/LSAN 회귀와 메모리 탐침이 통과했다. [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)
+- [ ] 재현 명령, 성능 판단과 원시 측정 결과를 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 남겼다. Windows x86_64 로컬 패키지 스모크, SHA-256 대조 및 문서 검사는 통과했다. 전체 워크스페이스 테스트 실패를 해소하고, v0.1.3 버전/태그·원격 CI와 나머지 배포 타깃을 확인하기 전까지 릴리스 검증은 미완료다.
 
 ## Acceptance Criteria
 
@@ -55,4 +55,4 @@
 
 ## Status
 
-w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 후보 검증은 로컬 성능·백엔드·패키지 검사를 수행했지만 전체 테스트 실패와 ASAN·Wasmtime·원격 CI·버전 정합성 미확인으로 릴리스 게이트를 보류한다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
+w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 로컬 성능·백엔드·ASAN·Wasmtime·패키지 검증은 수행했지만 전체 테스트 실패, 원격 CI와 버전 정합성 미확인으로 릴리스 게이트는 보류다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
