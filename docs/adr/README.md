@@ -18,3 +18,4 @@
 | [0012](0012-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
 | [0013](0013-sort-merge-element-moves.md) | `sort_by` 병합은 힙 원소를 참조 카운트 없이 옮긴다 |
 | [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
+| [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 (검토 중) |
