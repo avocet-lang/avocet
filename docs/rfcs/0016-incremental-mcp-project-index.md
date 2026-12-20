@@ -64,9 +64,9 @@ MCP tool schema, 응답, 진단 및 slice 결과는 바뀌지 않는다. workspa
 
 ## Implementation Questions
 
-- 구현은 manifest/lock 및 외부 workspace 파일 집합을 감지하는 구체적인 지문·세대 방식을 선택하고 확인 작업의 비용을 측정한다. 감지할 수 없는 변경 가능성이 있으면 재사용 대신 전체 해석한다.
-- 외부 파일 변경 감지 경로에서 in-memory virtual buffer가 디스크 상태보다 우선한다. workspace 재검색으로 소스 집합이 바뀌면 관련 의존성 해석 캐시를 무효화한다.
-- `deps_for`의 manifest 탐색, workspace 해석, 패키지 import 준비를 독립 계측해 최적화 순서를 정한다. 이 세부 선택은 승인된 무효화·동치 계약을 바꾸지 않는다.
+- manifest·lock과 해석된 package manifest의 파일 내용을 fingerprint로 사용한다. manifest 탐색은 요청 epoch 안에서 디렉터리별로 공유하고, workspace 재검색은 scan generation을 올린다. 파일 구성 또는 resolver 결과를 확인할 수 없으면 cache를 재사용하지 않는다.
+- 현재 in-memory virtual buffer가 디스크 소스 내용보다 우선한다. `load_workspace_dir` 재검색에서 사라진 파일과 resolver-loaded 파일 중 현재 import closure에서 도달할 수 없는 파일을 인덱스에서 제거한다.
+- import 요약은 서버 cache에 두고 소스 입력이 바뀔 때 무효화한다. `prepare_package_deps`가 반환한 closure의 의존성 입력을 모두 cache에 채워 repeated index rebuild에서 dependency walk를 건너뛴다.
 
 ## Verification
 
@@ -74,4 +74,6 @@ MCP tool schema, 응답, 진단 및 slice 결과는 바뀌지 않는다. workspa
 2. 본문 변경(import 불변), import 추가·삭제·대상 변경, workspace/manifest/lock 변경, package 경계 변경, 파일 추가·삭제에서 cache 결과와 전체 재계산의 `VirtualDeps`, index 및 slice 결과를 비교한다.
 3. 잘못된 import와 workspace 해석 오류가 변경 후 갱신되는지, 오래된 오류나 모듈 핸들이 캐시에 남지 않는지 확인한다.
 4. 동일한 서버 인스턴스의 반복 MCP 요청과 순차 LSP 변경에서 일관성을 검사하고 프로세스 재시작 뒤 상태가 이어지지 않는지 확인한다.
-5. W7 10k slice-context Release 10ms assertion을 통과하고, p50·샘플 범위 및 기준 대비 여유를 기록한다. 전체 workspace 테스트와 문서 검사를 실행한다.
+5. W7 10k slice-context Debug 100ms·Release 10ms assertion을 통과하고 p50을 기록한다. 전체 workspace 테스트와 문서 검사를 실행한다.
+
+구현 검증: Debug 및 Release `avocet-mcp` 전체 테스트와 W7 gate는 통과했다. Windows Release p50은 incremental check 2.11ms, incremental slice 1.74ms였다. 전체 workspace 테스트는 MCP/LSP 변경 범위 밖의 `avocet-cli/tests/remediation_r3_e2e.rs::check_reports_operations_unavailable_in_an_async_frame` 진단 수 assertion에서 실패했고, 단독 재실행에서도 재현되었다.

@@ -3,7 +3,7 @@ title: 증분 MCP 프로젝트 인덱스 재구성
 id: DESIGN-TOOL-004
 type: design
 status: active
-implementation: not-started
+implementation: complete
 since: pending
 last-reviewed: 2026-12-20
 related: [RFC-0016, ADR-0016, DESIGN-TOOL-003, DESIGN-TOOL-001]
@@ -34,26 +34,26 @@ related: [RFC-0016, ADR-0016, DESIGN-TOOL-003, DESIGN-TOOL-001]
 
 ## Data Structures
 
-서버 상태는 workspace별 해석 결과와 입력 식별자, 모듈별 의존성 입력 fingerprint를 소유한다. 모듈 fingerprint는 Salsa parse query에서 얻는 import 요약과 workspace 세대를 포함한다. 반환하는 `VirtualDeps`는 기존 Salsa 입력이며 같은 내용이면 setter를 호출하지 않아 downstream query 무효화를 피한다.
+서버 상태는 workspace별 해석 결과와 입력 fingerprint, 모듈별 의존성 입력 fingerprint를 소유한다. manifest 탐색 결과는 요청 epoch 안에서 디렉터리별로 공유한다. 모듈 import 요약은 Salsa parse query에서 처음 계산한 뒤 서버 입력 텍스트가 바뀔 때만 무효화한다.
 
-manifest/lock 내용 해시, tracked Salsa 입력 세대, workspace 재검색 세대 가운데 구체적인 fingerprint 조합은 구현 시 정한다. 반드시 내용 변경과 workspace 루트 변경을 구별해야 한다. 외부 파일 추가·삭제로 package/module 해석 집합이 달라질 수 있으므로 workspace 재검색이 파일 집합 변경을 확인하면 해당 세대를 올린다. 이를 확인할 수 없는 경로에서는 의존성 캐시를 재사용하지 않는다.
+workspace fingerprint는 정규 manifest 경로, root `Avocet.lock`, 현재 해석에 포함된 각 package의 manifest 경로와 원시 파일 내용을 비교한다. `load_workspace_dir`는 새 scan generation을 시작한다. workspace fingerprint는 MCP 세션 간이나 프로세스 간에 보존되지 않는다. 모듈 의존성 fingerprint는 workspace generation, 정규 module 이름, import 요약, 각 import의 현재 resolver 결과(package/name/path 또는 오류)로 구성한다. 같은 `VirtualDeps` 값이면 기존 Salsa 입력을 유지한다.
 
 ## Algorithms
 
 ### Workspace 해석 재사용
 
-1. 요청에 해당하는 정규 workspace root와 manifest 경로를 정한다.
-2. manifest, lock 및 package 구성 입력의 현재 fingerprint/generation을 확인한다.
+1. 요청에 해당하는 manifest를 디렉터리별 요청 캐시에서 확인한다. 새 요청에서는 탐색을 갱신해 더 가까운 manifest 경계가 생겼는지 확인한다.
+2. 정규 manifest 경로, manifest/lock bytes와 package manifest bytes의 fingerprint를 확인한다. 같은 요청에서 검증한 workspace는 다시 읽지 않는다.
 3. 경로와 입력이 캐시 항목과 같으면 `ResolvedWorkspace`를 재사용한다.
-4. 입력이 달라졌거나 확인이 불가능하면 해당 항목을 폐기하고 manifest 탐색과 offline workspace 해석을 다시 수행한다. 새 workspace 결과를 완전히 만든 뒤 캐시에 게시한다.
+4. 입력이 달라졌거나 확인이 불가능하면 해당 항목을 폐기하고 offline workspace 해석을 다시 수행한다. 새 workspace 결과와 fingerprint를 완전히 만든 뒤 캐시에 게시한다.
 
 ### 모듈 의존성 재사용
 
 1. 각 모듈의 현재 parse 결과에서 import 요약을 얻는다.
 2. 모듈 식별자, import 요약, workspace 세대, resolver 입력을 이전 fingerprint와 비교한다.
-3. 모두 같으면 기존 `VirtualDeps`를 사용한다. 달라졌으면 workspace resolver로 해당 import closure를 준비하고 새 입력을 만든다.
+3. 모두 같으면 기존 `VirtualDeps`를 사용한다. 달라졌으면 workspace resolver로 해당 import closure를 준비하고 closure의 각 module에 계산된 의존성 입력을 cache에 채운다.
 4. 모듈 추가·삭제·import edge 변경 또는 workspace 세대 변경이 있으면 영향을 받는 dependency-first index 입력을 갱신한다.
-5. 해석이 실패하거나 입력 그래프가 불완전하면 부분 cache 결과를 사용하지 않고 기존 전체 해석으로 폴백한다.
+5. 해석이 실패하거나 입력 그래프가 불완전하면 부분 cache 결과를 사용하지 않고 기존 전체 해석으로 폴백한다. `project_index`는 의존성 준비 중 새로 로드된 파일도 모두 인덱싱될 때까지 파일 집합을 다시 순회한다.
 
 ### 요청과 동시성
 
@@ -67,6 +67,8 @@ MCP tool 입력·응답 형식은 바뀌지 않는다. `project_index`는 기존
 
 - `Avocet.toml` 또는 `Avocet.lock`이 바뀌면 해당 workspace와 연결된 모듈 의존성을 다시 해석한다.
 - package 경계 또는 workspace module 파일 집합이 바뀌면 관련 resolution generation을 무효화한다.
+- `load_workspace_dir` 재검색에서 이전에 로드했지만 현재 디스크에 없는 workspace 파일을 virtual DB, module map, dependency cache와 project index에서 제거한다.
+- package resolver가 읽은 파일은 현재 import closure에서 도달할 수 없게 되면 project index에서 제거한다.
 - editor virtual buffer가 디스크 파일과 다르면 현재 in-memory buffer를 소스 텍스트로 사용한다. 디스크 스캔이 파일 존재/구성 변경을 보고할 때는 해당 구성만 갱신하고 버퍼 텍스트를 덮어쓰지 않는다.
 - 잘못된 import와 workspace 오류는 현재 입력에만 유효하다. 입력 변경 뒤 이전 오류를 재사용하지 않는다.
 - hash, generation 또는 그래프 metadata를 비교할 수 없으면 workspace resolution 또는 모듈 dependency cache를 재사용하지 않는다.
@@ -80,6 +82,7 @@ MCP tool 입력·응답 형식은 바뀌지 않는다. `project_index`는 기존
 ## Testing and Verification
 
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k slice-context 성능 기준과 결과를 검사한다.
+- [`mcp_native_deps_tests.rs`](../../../crates/avocet-mcp/tests/mcp_native_deps_tests.rs)는 manifest 수정, import 모듈 추가·삭제와 workspace 재검색 후 파일 삭제를 검사한다.
 - [`server.rs`](../../../crates/avocet-mcp/src/server.rs)는 workspace resolution, `VirtualDeps`, project index 연결 지점이다.
 - 본문만 변경하고 imports를 유지한 경우, import 추가·삭제·대상 변경, manifest/lock 및 package 경계 변경, module 파일 추가·삭제를 cache 경로와 전체 재계산으로 비교한다.
 - 변경된 import/workspace 입력에서 진단과 오류가 갱신되고, 오래된 모듈 핸들이 남지 않는지 확인한다.
@@ -87,7 +90,9 @@ MCP tool 입력·응답 형식은 바뀌지 않는다. `project_index`는 기존
 
 ## Implementation Status
 
-RFC-0016과 ADR-0016은 승인되었다. 이 설계의 workspace cache와 모듈별 `VirtualDeps` 재사용은 아직 구현되지 않았다. 기준선 계측은 완료됐으며 전체 10k slice-context test는 현재 10ms assertion에서 실패한다. 구현이 끝나기 전까지 이 성능 기준은 미통과 상태다.
+RFC-0016과 ADR-0016은 승인되었다. workspace resolution, 모듈별 `VirtualDeps`, import 요약 캐시와 파일 집합 무효화를 구현했다. Debug와 Release `avocet-mcp` 전체 테스트가 통과했다. Windows Release 10k fixture의 증분 check p50은 2.11ms, 증분 slice p50은 1.74ms로 두 기준을 통과했다.
+
+전체 workspace 테스트에서는 변경된 MCP/LSP 범위 밖의 `avocet-cli/tests/remediation_r3_e2e.rs::check_reports_operations_unavailable_in_an_async_frame`가 기대 진단 수와 실제 진단 수가 달라 실패했다. 이를 단독 재실행해도 같은 실패가 났으며, workspace 전체는 통과 처리하지 않았다.
 
 ## Related Documents
 

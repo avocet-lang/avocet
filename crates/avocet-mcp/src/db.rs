@@ -43,6 +43,11 @@ pub struct VirtualImport {
     pub deps: Option<VirtualDeps>,
 }
 
+pub(crate) struct PreparedPackageDeps {
+    pub(crate) root: VirtualDeps,
+    pub(crate) modules: Vec<(VirtualFile, VirtualDeps)>,
+}
+
 pub fn update_virtual_deps(
     db: &mut salsa::DatabaseImpl,
     cache: &mut HashMap<String, VirtualDeps>,
@@ -78,8 +83,20 @@ pub fn prepare_package_deps(
     workspace: &ResolvedWorkspace,
     owner: &ResolvedPackage,
     file: VirtualFile,
-    mut load: impl FnMut(&mut salsa::DatabaseImpl, ResolvedModule) -> Result<VirtualFile, String>,
+    load: impl FnMut(&mut salsa::DatabaseImpl, ResolvedModule) -> Result<VirtualFile, String>,
 ) -> VirtualDeps {
+    prepare_package_deps_all(db, cache, workspace, owner, file, load).root
+}
+
+/// Prepares package dependencies and returns the dependency inputs for the full import closure.
+pub(crate) fn prepare_package_deps_all(
+    db: &mut salsa::DatabaseImpl,
+    cache: &mut HashMap<String, VirtualDeps>,
+    workspace: &ResolvedWorkspace,
+    owner: &ResolvedPackage,
+    file: VirtualFile,
+    mut load: impl FnMut(&mut salsa::DatabaseImpl, ResolvedModule) -> Result<VirtualFile, String>,
+) -> PreparedPackageDeps {
     struct Project<'a, F> {
         workspace: &'a ResolvedWorkspace,
         cache: &'a mut HashMap<String, VirtualDeps>,
@@ -150,15 +167,19 @@ pub fn prepare_package_deps(
         }
     }
 
-    Project {
+    let mut project = Project {
         workspace,
         cache,
         active: HashSet::new(),
         prepared: HashMap::new(),
         include_dirs: workspace.native_include_dirs(avocet_pkg::TargetOs::host()),
         load: &mut load,
+    };
+    let root = project.prepare(db, owner, file);
+    PreparedPackageDeps {
+        root,
+        modules: project.prepared.into_iter().collect(),
     }
-    .prepare(db, owner, file)
 }
 
 /// Memoized parse result + raw imported module paths for a [`VirtualFile`].

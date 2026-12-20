@@ -3,7 +3,7 @@ title: MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 �
 id: ADR-0016
 type: adr
 status: active
-implementation: not-started
+implementation: complete
 since: pending
 last-reviewed: 2026-12-20
 related: [RFC-0016]
