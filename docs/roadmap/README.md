@@ -14,5 +14,6 @@
 | [releases/v0.1.0.md](releases/v0.1.0.md) | 0.1.0의 범위와 결과 |
 | [releases/v0.1.1.md](releases/v0.1.1.md) | 0.1.1의 범위와 릴리스 조건 |
 | [releases/v0.1.2.md](releases/v0.1.2.md) | 0.1.2의 범위와 릴리스 후보 상태 |
+| [releases/v0.1.3.md](releases/v0.1.3.md) | 0.1.3의 범위와 현재 릴리스 검증 상태 |
 
 계획 문서에는 기술 설계를 적지 않고 [설계 문서](../design/README.md)를 링크한다. Week 1–98의 주간 계획과 기록은 [보관 문서](../archive/README.md)에 있다.

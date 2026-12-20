@@ -3,6 +3,17 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.3] - Unreleased
+
+Release 0.1.3 covers the 0.1.3 performance and safety work. Its current validation status is in the [W7 release candidate report](docs/reports/release-validation/0.1.3-w7-release-candidate.md).
+
+### Added and improved
+
+- MCP and LSP reuse workspace dependency resolution and project-index inputs across edits. The 10k Release slice-context gate now passes below 10ms.
+- List index writes check bounds consistently with reads across native and WebAssembly paths.
+- Native selection preserves cross-module generic trait callbacks while using the dependency-first fast path for closures without generic bodies.
+- The compact language specification is `v0.4.17`.
+
 ## [0.1.2] - Unreleased
 
 Release 0.1.2 addresses COR-1 through COR-6. See the [release gate](docs/reports/release-validation/v0.1.2-release-gate.md).

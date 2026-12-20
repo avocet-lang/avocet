@@ -136,14 +136,14 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "avocet-abi"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "avocet-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-codegen-cranelift",
  "avocet-codegen-mlir",
@@ -166,7 +166,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-codegen-cranelift"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "avocet-ffi",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-codegen-mlir"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "avocet-ffi",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-diag"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "insta",
  "serde",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-ffi"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-abi",
  "proptest",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-hal"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ash",
  "libloading",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-hir"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "avocet-ffi",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-lexer"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "serde",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-lsp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-codegen-cranelift",
  "avocet-diag",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-mcp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-codegen-cranelift",
  "avocet-diag",
@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-mir"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "avocet-ffi",
@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-parser"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-diag",
  "avocet-lexer",
@@ -327,11 +327,11 @@ dependencies = [
 
 [[package]]
 name = "avocet-pkg"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "avocet-rt"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "avocet-ffi",
  "avocet-hal",
@@ -349,7 +349,7 @@ dependencies = [
 
 [[package]]
 name = "avocet-rust-source"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde_json",
  "syn 2.0.119",
