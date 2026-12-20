@@ -6,7 +6,9 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [rfc-0009-list-index-out-of-bounds.md](release-validation/rfc-0009-list-index-out-of-bounds.md) | 리스트 읽기의 정적 검사, 백엔드 진단과 PERF-3 재측정 |
 | [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
+| [0.1.3-w7-release-candidate.md](release-validation/0.1.3-w7-release-candidate.md) | 0.1.3 W7 통합 후보 검증과 미충족 릴리스 게이트 |
 | [0.1.2-w4-checked-integer-arithmetic.md](release-validation/0.1.2-w4-checked-integer-arithmetic.md) | COR-6 정수 산술 검사와 백엔드 일치 검증 |
 | [0.1.2-w3-wasmtime-verification.md](release-validation/0.1.2-w3-wasmtime-verification.md) | Wasmtime 필수 실행 COR-1 재검증 및 COR-6 산술 규칙 승인 |
 | [0.1.2-w3-wasm-contract-checks.md](release-validation/0.1.2-w3-wasm-contract-checks.md) | WASM 계약·좁은 정수 경계 및 필수 검증의 부분 판정 |
@@ -31,6 +33,16 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [rfc-0012-llvm-list-alias-metadata.md](benchmarks/rfc-0012-llvm-list-alias-metadata.md) | LLVM 리스트 TBAA 메타데이터의 `sort_bench` 개선과 언어 기능 회귀 비교 |
+| [rfc-0013-sort-list-move.md](benchmarks/rfc-0013-sort-list-move.md) | `sort_by` 원소 워드 이동의 네이티브 검증과 Rust 대비 성능 측정 |
+| [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |
+| [0.1.3-w7-sort-two-buffers.md](benchmarks/0.1.3-w7-sort-two-buffers.md) | `sort_by` 두 작업 버퍼의 COW 검사 제거와 paired 성능 비교 |
+| [0.1.3-w6-sort-performance.md](benchmarks/0.1.3-w6-sort-performance.md) | 안정 정렬의 LLVM 하강·복사 비용, PERF-6 목표 미달 및 PERF-7 릴리스 비교 절차 |
+| [0.1.3-w5-llvm-map-reads.md](benchmarks/0.1.3-w5-llvm-map-reads.md) | LLVM 맵 조회, 없는 키의 진단, 소유권과 벤치마크 검증 |
+| [0.1.3-w4-inline-nested-list-reads.md](benchmarks/0.1.3-w4-inline-nested-list-reads.md) | 중첩 리스트 읽기의 LLVM 생성 코드, 경계 동작과 성능 |
+| [0.1.3-w3-streamed-string-iteration.md](benchmarks/0.1.3-w3-streamed-string-iteration.md) | 리스트 없는 UTF-8 문자 순회의 실행 의미, 할당과 성능 |
+| [0.1.3-w2-owned-string-append.md](benchmarks/0.1.3-w2-owned-string-append.md) | 단독 소유 문자열 연결의 정확성, 할당 및 성능 검증 |
+| [0.1.3-w1-performance-baseline.md](benchmarks/0.1.3-w1-performance-baseline.md) | 0.1.2 CPU·언어 기능 기준선과 0.1.3 실행 성능 병목 |
 | [0.1.2-w1-checked-i64-llvm.md](benchmarks/0.1.2-w1-checked-i64-llvm.md) | 0.1.1 LLVM `i64` 산술 검사 후보의 동작과 실행 비용 |
 | [v0.1.1-language-feature-performance-review.md](benchmarks/v0.1.1-language-feature-performance-review.md) | 0.1.1의 C·Rust 대비 성능과 기능 공백 |
 | [week68-llm-self-healing-100-tasks.md](benchmarks/week68-llm-self-healing-100-tasks.md) | LLM이 진단으로 코드를 고치는 비율 |

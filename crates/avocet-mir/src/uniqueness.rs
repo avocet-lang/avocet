@@ -76,9 +76,9 @@ fn insert_make_unique(body: &mut MirCfgBody, structs: &StructFields<'_>) {
         let mut insts = Vec::with_capacity(bb.insts.len());
         for inst in std::mem::take(&mut bb.insts) {
             let target = match &inst {
-                MirInst::Assign { place, .. } | MirInst::CompoundAssign { place, .. } => {
-                    Some(place)
-                }
+                MirInst::Assign { place, .. }
+                | MirInst::CompoundAssign { place, .. }
+                | MirInst::ListMove { dst: place, .. } => Some(place),
                 _ => None,
             };
             if let Some(place) = target
@@ -482,6 +482,12 @@ fn update_list_uniqueness(
                     binding(src).is_some_and(|b| unique.remove(&b))
                 }
                 // Calls may share, replace or pin a list. Aggregate construction can store it.
+                MirRvalue::Call { callee, .. } if callee.ends_with(".__slice") => {
+                    // List slicing copies the selected range into a fresh list. Keep existing
+                    // ownership facts and mark the result unique so loops can elide COW checks
+                    // on buffers made by `sort_by`.
+                    true
+                }
                 MirRvalue::Call { callee, args } => {
                     if !update_call_uniqueness(callee, args, unique, infos) {
                         unique.clear();
@@ -509,6 +515,13 @@ fn update_list_uniqueness(
                 if fresh {
                     unique.insert(b);
                 }
+            }
+        }
+        MirInst::ListMove { dst, .. } => {
+            if let Some(b) = binding(dst)
+                && !unique.contains(&b)
+            {
+                unique.clear();
             }
         }
         MirInst::Eval { rvalue, .. } => match rvalue {

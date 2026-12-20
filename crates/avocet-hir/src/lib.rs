@@ -27,7 +27,7 @@ pub use index::{
     CallGraphEdge, DepEdgeKind, IndexedImport, IndexedSymbol, ModuleApiIndex, ModuleIndex,
     ProjectApiIndex, ProjectSymbolIndex, SliceContextResponse, SlicedSymbolSummary, SymbolKind,
     SymbolMember, SymbolQueryMatch, SymbolQueryResponse, UsageSite, build_module_index,
-    estimate_tokens, module_name_from_path,
+    estimate_tokens, index_module_documentation, module_name_from_path,
 };
 pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
 pub use ty::{Ty, int_literal_value};

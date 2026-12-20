@@ -1,12 +1,42 @@
-// Lexical path helpers. These functions do not access the filesystem.
+/// Joins two path strings using `/` separators on every platform.
+/// An absolute `child` replaces `base`; this operation never accesses the filesystem.
 pub extern fn join(base: str, child: str) -> str
+
+/// Returns the parent path, `.` for a single relative name, or `none` for a root path.
+/// The result is lexical and does not check whether the parent exists.
 pub extern fn parent(path: str) -> str?
+
+/// Returns the last non-empty path component, or `none` for roots, empty paths, and `..`.
+/// A trailing separator is ignored.
 pub extern fn file_name(path: str) -> str?
+
+/// Returns the final component without its last extension; a leading-dot name has no extension.
+/// Returns `none` when `path` has no final component.
 pub extern fn stem(path: str) -> str?
+
+/// Returns the final component's last extension without the dot, or `none` if absent.
+/// For example, `archive.tar.gz` has extension `gz`, while `.bashrc` has none.
 pub extern fn extension(path: str) -> str?
+
+/// Replaces the final component's last extension with `ext` and returns the lexical path.
+/// Leading dots on `ext` are ignored; an empty extension removes the existing extension.
 pub extern fn with_extension(path: str, ext: str) -> str
+
+/// Reports whether `path` uses an absolute root syntax, including Windows drive roots.
+/// This is a string check and does not resolve the path against the current directory.
 pub extern fn is_absolute(path: str) -> bool
+
+/// Removes repeated separators and `.` components, and folds `..` where possible.
+/// It preserves unresolved leading `..` in relative paths and does not access the filesystem.
 pub extern fn normalize(path: str) -> str
+
+/// Returns normalized path components; an absolute path starts with `/` or a drive root.
+/// The operation is lexical and does not test whether any component exists.
 pub extern fn components(path: str) -> [str]
+
+/// Converts `/` separators to the host's native separator (a no-op on POSIX systems).
+/// Use this only when passing a path to a native API that requires platform separators.
 pub extern fn to_native(path: str) -> str
+
+/// Returns the host platform's native path separator (`/` on POSIX, `\` on Windows).
 pub extern fn separator() -> str

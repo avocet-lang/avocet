@@ -5,6 +5,7 @@ use std::path::Path;
 use avocet_diag::SourceFile;
 use avocet_hir::{HirProgram, ModuleIndex, ProjectSymbolIndex};
 use avocet_parser::Program;
+use pulldown_cmark::{Event, Parser as MarkdownParser, Tag, TagEnd, html};
 
 pub(crate) fn index_module(
     module_name: &str,
@@ -13,6 +14,7 @@ pub(crate) fn index_module(
     hir: &HirProgram,
 ) -> ModuleIndex {
     let mut index = avocet_hir::build_module_index(source, hir);
+    index.documentation = avocet_hir::index_module_documentation(module_name, source, parsed);
     if index.module_name != module_name {
         let previous = index.module_name.clone();
         index.module_name = module_name.to_string();
@@ -70,6 +72,10 @@ pub(crate) fn generate(
     output: &Path,
     include_std: bool,
 ) -> Result<usize, String> {
+    let documentation: BTreeMap<_, _> = modules
+        .iter()
+        .flat_map(|module| module.documentation.clone())
+        .collect();
     let modules: Vec<_> = modules
         .iter()
         .map(|module| std::sync::Arc::new(module.clone()))
@@ -154,14 +160,14 @@ pub(crate) fn generate(
         count += symbols.len();
         let filename = module_filename(module, &mut filenames);
         links.push((module.clone(), filename.clone()));
-        let html = render_module(module, symbols);
+        let html = render_module(module, symbols, &documentation);
         fs::write(output.join(&filename), html).map_err(|error| {
             format!(
                 "failed to write '{}': {error}",
                 output.join(&filename).display()
             )
         })?;
-        render_llms_module(&mut llms_sections, module, symbols);
+        render_llms_module(&mut llms_sections, module, symbols, &documentation);
     }
     fs::write(output.join("index.html"), render_index(&links))
         .map_err(|error| format!("failed to write documentation index: {error}"))?;
@@ -254,7 +260,11 @@ fn render_index(links: &[(String, String)]) -> String {
     )
 }
 
-fn render_module(module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) -> String {
+fn render_module(
+    module: &str,
+    symbols: &[avocet_hir::SymbolQueryMatch],
+    documentation: &BTreeMap<String, String>,
+) -> String {
     let mut body = String::new();
     for symbol in symbols {
         body.push_str(&format!(
@@ -263,6 +273,12 @@ fn render_module(module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) -> Stri
             escape_html(&symbol.qualified_name),
             escape_html(&symbol.signature)
         ));
+        if let Some(description) = documentation.get(&symbol.qualified_name) {
+            body.push_str(&format!(
+                "<div class=\"description\">{}</div>",
+                render_markdown(description)
+            ));
+        }
         for contract in &symbol.contracts {
             body.push_str(&format!(
                 "<p><strong>Contract</strong></p><pre><code>{}</code></pre>",
@@ -278,7 +294,11 @@ fn render_module(module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) -> Stri
         let public_members: Vec<_> = symbol
             .members
             .iter()
-            .filter(|member| member.signature.starts_with("pub "))
+            .filter(|member| {
+                member.signature.starts_with("pub ")
+                    || (symbol.kind == avocet_hir::SymbolKind::Enum && member.kind == "variant")
+                    || (symbol.kind == avocet_hir::SymbolKind::Trait && member.kind == "method")
+            })
             .collect();
         if !public_members.is_empty() {
             body.push_str("<h3>Members</h3><ul>");
@@ -287,6 +307,21 @@ fn render_module(module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) -> Stri
                     "<li><code>{}</code>",
                     escape_html(&member.signature)
                 ));
+                let member_key = format!("{}.{}", symbol.qualified_name, member.name);
+                if let Some(description) = documentation.get(&member_key) {
+                    body.push_str(&render_markdown(description));
+                }
+                for (field_key, description) in documentation
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&format!("{member_key}.")))
+                {
+                    let field_name = field_key.trim_start_matches(&format!("{member_key}."));
+                    body.push_str(&format!(
+                        "<div><code>{}</code>{}</div>",
+                        escape_html(field_name),
+                        render_markdown(description)
+                    ));
+                }
                 for contract in &member.contracts {
                     body.push_str(&format!("<br><small>{}</small>", escape_html(contract)));
                 }
@@ -310,25 +345,44 @@ fn render_module(module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) -> Stri
     )
 }
 
-fn render_llms_module(out: &mut String, module: &str, symbols: &[avocet_hir::SymbolQueryMatch]) {
+fn render_llms_module(
+    out: &mut String,
+    module: &str,
+    symbols: &[avocet_hir::SymbolQueryMatch],
+    documentation: &BTreeMap<String, String>,
+) {
     out.push_str(&format!("\n## `{module}`\n"));
     for symbol in symbols {
         out.push_str(&format!(
             "\n### `{}`\n\n```avocet\n{}\n```\n",
             symbol.qualified_name, symbol.signature
         ));
+        if let Some(description) = documentation.get(&symbol.qualified_name) {
+            out.push_str(&format!("\n{description}\n"));
+        }
         for contract in &symbol.contracts {
             out.push_str(&format!("\nContract: `{contract}`\n"));
         }
         for invariant in &symbol.invariants {
             out.push_str(&format!("\nInvariant: `{invariant}`\n"));
         }
-        for member in symbol
-            .members
-            .iter()
-            .filter(|member| member.signature.starts_with("pub "))
-        {
+        for member in symbol.members.iter().filter(|member| {
+            member.signature.starts_with("pub ")
+                || (symbol.kind == avocet_hir::SymbolKind::Enum && member.kind == "variant")
+                || (symbol.kind == avocet_hir::SymbolKind::Trait && member.kind == "method")
+        }) {
             out.push_str(&format!("\n- `{}`\n", member.signature));
+            let member_key = format!("{}.{}", symbol.qualified_name, member.name);
+            if let Some(description) = documentation.get(&member_key) {
+                out.push_str(&format!("  {description}\n"));
+            }
+            for (field_key, description) in documentation
+                .iter()
+                .filter(|(key, _)| key.starts_with(&format!("{member_key}.")))
+            {
+                let field_name = field_key.trim_start_matches(&format!("{member_key}."));
+                out.push_str(&format!("  - `{field_name}`: {description}\n"));
+            }
             for contract in &member.contracts {
                 out.push_str(&format!("  - Contract: `{contract}`\n"));
             }
@@ -337,6 +391,85 @@ fn render_llms_module(out: &mut String, module: &str, symbols: &[avocet_hir::Sym
             out.push_str(&format!("\nExample:\n\n```avocet\n{example}\n```\n"));
         }
     }
+}
+
+fn render_markdown(markdown: &str) -> String {
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Container {
+        Link,
+        Image,
+    }
+
+    let mut containers = Vec::<(Container, bool)>::new();
+    let parser = MarkdownParser::new(markdown).map(|event| match event {
+        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
+        event @ Event::Start(Tag::Link { .. }) => {
+            let unsafe_url = match &event {
+                Event::Start(Tag::Link { dest_url, .. }) => !is_safe_markdown_url(dest_url),
+                _ => false,
+            };
+            containers.push((Container::Link, unsafe_url));
+            if unsafe_url {
+                Event::Text(String::new().into())
+            } else {
+                event
+            }
+        }
+        event @ Event::Start(Tag::Image { .. }) => {
+            let unsafe_url = match &event {
+                Event::Start(Tag::Image { dest_url, .. }) => !is_safe_markdown_url(dest_url),
+                _ => false,
+            };
+            containers.push((Container::Image, unsafe_url));
+            if unsafe_url {
+                Event::Text(String::new().into())
+            } else {
+                event
+            }
+        }
+        event @ Event::End(TagEnd::Link) => {
+            if containers
+                .pop()
+                .is_some_and(|(kind, unsafe_url)| kind == Container::Link && unsafe_url)
+            {
+                Event::Text(String::new().into())
+            } else {
+                event
+            }
+        }
+        event @ Event::End(TagEnd::Image) => {
+            if containers
+                .pop()
+                .is_some_and(|(kind, unsafe_url)| kind == Container::Image && unsafe_url)
+            {
+                Event::Text(String::new().into())
+            } else {
+                event
+            }
+        }
+        _ => event,
+    });
+    let mut output = String::new();
+    html::push_html(&mut output, parser);
+    output
+}
+
+fn is_safe_markdown_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.starts_with('#')
+        || url.starts_with('/')
+        || url.starts_with("./")
+        || url.starts_with("../")
+    {
+        return true;
+    }
+    let Some((scheme, _)) = url.split_once(':') else {
+        return true;
+    };
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto"
+    )
 }
 
 fn escape_html(input: &str) -> String {

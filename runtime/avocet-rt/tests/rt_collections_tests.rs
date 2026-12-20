@@ -1,12 +1,91 @@
 #![allow(unsafe_code)]
 
 use avocet_rt::{
-    AuditScope, avocet_list_drop, avocet_list_get, avocet_list_len, avocet_list_new,
-    avocet_list_push, avocet_list_set, avocet_str_concat, avocet_str_contains, avocet_str_drop,
-    avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len,
-    avocet_str_new, avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_drop,
-    avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
+    AuditScope, alloc_stats, avocet_dup, avocet_list_drop, avocet_list_get, avocet_list_len,
+    avocet_list_new, avocet_list_push, avocet_list_set, avocet_pin_enter, avocet_pin_exit,
+    avocet_promote_atomic, avocet_str_append_owned, avocet_str_as_c_str, avocet_str_bytes,
+    avocet_str_concat, avocet_str_contains, avocet_str_drop, avocet_str_eq, avocet_str_from_bool,
+    avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
+    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_drop, avocet_tagged_field,
+    avocet_tagged_new1, avocet_tagged_tag,
 };
+
+#[test]
+fn owned_string_append_reuses_spare_capacity_and_grows_geometrically() {
+    let scope = AuditScope::enter();
+    unsafe {
+        let prefix = avocet_str_new("한".as_ptr(), "한".len());
+        let suffix = avocet_str_new(b"!".as_ptr(), 1);
+        let address = avocet_str_as_c_str(prefix);
+        let result = avocet_str_append_owned(prefix, suffix);
+        assert_eq!(avocet_str_as_c_str(result), address);
+        assert_eq!(avocet_str_bytes(result), "한!".as_bytes());
+        assert_eq!(
+            std::ffi::CStr::from_ptr(address.cast()).to_bytes(),
+            "한!".as_bytes()
+        );
+        assert_eq!(avocet_str_append_owned(result, std::ptr::null()), result);
+        assert!(avocet_str_drop(result));
+        assert!(avocet_str_drop(suffix));
+
+        let suffix = avocet_str_new(b"ab".as_ptr(), 2);
+        for (iterations, expected_allocations) in [(50_000, 17), (200_000, 19)] {
+            let before = alloc_stats();
+            let mut result = std::ptr::null_mut();
+            for _ in 0..iterations {
+                result = avocet_str_append_owned(result, suffix);
+            }
+            assert_eq!(avocet_str_len(result), 2 * iterations);
+            assert_eq!(
+                alloc_stats().alloc_count - before.alloc_count,
+                expected_allocations
+            );
+            assert!(avocet_str_drop(result));
+        }
+        assert!(avocet_str_drop(suffix));
+    }
+    let report = scope.finish();
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn owned_string_append_preserves_aliases_and_foreign_addresses() {
+    let scope = AuditScope::enter();
+    unsafe {
+        let suffix = avocet_str_new(b"!".as_ptr(), 1);
+        let shared = avocet_str_new(b"abc".as_ptr(), 3);
+        avocet_dup(shared);
+        let result = avocet_str_append_owned(shared, suffix);
+        assert_ne!(result, shared);
+        assert_eq!(avocet_str_bytes(shared), b"abc");
+        assert_eq!(avocet_str_bytes(result), b"abc!");
+        let doubled = avocet_str_append_owned(result, result);
+        assert_eq!(avocet_str_bytes(doubled), b"abc!abc!");
+        assert!(avocet_str_drop(shared));
+        assert!(avocet_str_drop(doubled));
+
+        let pinned = avocet_str_new(b"xyz".as_ptr(), 3);
+        avocet_pin_enter(pinned);
+        let pinned_c = avocet_str_as_c_str(pinned);
+        let result = avocet_str_append_owned(pinned, suffix);
+        assert_ne!(result, pinned);
+        assert_eq!(pinned_c, avocet_str_as_c_str(pinned));
+        assert_eq!(std::ffi::CStr::from_ptr(pinned_c.cast()).to_bytes(), b"xyz");
+        assert!(avocet_pin_exit(pinned));
+        assert_eq!(avocet_str_bytes(result), b"xyz!");
+        assert!(avocet_str_drop(result));
+
+        let atomic = avocet_str_new(b"123".as_ptr(), 3);
+        avocet_promote_atomic(atomic);
+        let result = avocet_str_append_owned(atomic, suffix);
+        assert_ne!(result, atomic);
+        assert_eq!(avocet_str_bytes(result), b"123!");
+        assert!(avocet_str_drop(result));
+        assert!(avocet_str_drop(suffix));
+    }
+    let report = scope.finish();
+    assert!(report.is_clean(), "{report:?}");
+}
 
 #[test]
 fn perceus_heap_strings_lifecycle_concat_and_queries() {

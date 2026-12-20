@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.16
+spec_version: 0.4.17
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -49,6 +49,10 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 | API Signature | `pub extern fn read_text(path: str) -> Result<str, str>` | Top-level metadata declaration. `avocet doc` includes declarations marked `pub` |
 | Packages | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | Local path & Git deps, multi-package workspaces, `[native]` C library settings ([manifest standard](package-manifest.md)) |
 | Canonical Format | `avocet fmt <paths> [--check]` | Idempotent One-Obvious-Way AST formatter. Preserves one blank line between sibling statements, fields, and variants as a visual separator; collapses runs of blank lines to one |
+
+### Documentation Comments
+
+[RFC-0010](../rfcs/0010-document-comments.md) defines outer documentation comments: `///` line comments and `/** ... */` block comments. A run attaches to the next declaration in the same lexical container when only whitespace separates them; blank lines are allowed, while an intervening ordinary comment breaks the attachment. The text is Markdown metadata and has no effect on program behavior. `avocet fmt` preserves the comment form and keeps attached comments immediately before their declaration. `avocet doc` includes descriptions for documented public API entries in generated HTML and `llms.txt`. Raw HTML in Markdown is emitted as escaped text. Links and images activate only relative URLs and the `http`, `https`, and `mailto` schemes. `//!` and `/*! ... */` are not module documentation forms.
 
 ### First-Line Shebang
 
@@ -263,6 +267,7 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 
 - `requires <expr>`: Precondition proven by caller (also used by MLIR to eliminate bounds checks).
 - `ensures <expr>`: Postcondition. Reference entry values with `old(expr)` and return value with `result`.
+- List reads and writes evaluate the receiver and index once in order and require `0 <= i < xs.len()`. A write then evaluates its RHS once. A violation established by the front end is a compile error; otherwise the access traps with `E3023` (`index_out_of_bounds`) before loading or storing an element. Reads and writes provide the same diagnostic code, index, length, and original bracket location. Only proven safe checks may be eliminated. `xs.get(i)` returns `Some(value)` in range and `none` otherwise, including for negative indices. This rule does not change slices or map lookups.
 - `invariant <expr>`: Checked when a native program constructs the struct or assigns directly to one of its fields, including assignments inside methods. A violation raises `E3014`.
 - Integer `+`, `-`, `*`, `/`, negation and corresponding compound assignments raise `E3021` (`integer_overflow`) when the mathematical result is outside the declared type's range, for all signed and unsigned widths. Conversions to narrower integers retain their existing range checks. Dividing the signed minimum by `-1` raises `E3021`; its remainder with `-1` is `0`. Division and remainder by zero raise `E3020`.
 - The same integer checks apply when evaluating module and local `const` initializers. The compiler reports the failing expression as a compile-time diagnostic.
@@ -346,7 +351,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 
 For the native host target, `check`, `run`, and `build` report `E4017` for unsupported map and closure layouts, mutable closure captures, and unsupported async execution constructs. Map values support word-sized scalars, strings, scalar and string lists, native maps, callable values, and Python handles. Closure environments also support native records, tuples, enums, optionals, results, and lists of them. The `E4017` message names the unsupported value or operation, points at it and names the target. Function values are not yet supported on `wasm32-wasip2`: a build reports `E4017` at each function value it creates or calls, before emission. Map iteration remains outside native code generation. Collection adapters and inline `std.par` kernels support their documented lambda forms. `await` outside an async function or block is `E4018`. Core WebAssembly supports scalar function exports. Unsupported target operations fail the build.
 
-With `AVOCET_STRICT_ALLOC_AUDIT=1`, `avocet check` reports `W4019` for heap-using bodies that still compile through the tree emitter. The ownership-aware path supports `u64` locals, parameters, and return values alongside heap values.
+For the native host, `check`, `run` and `build` perform ownership-aware CFG selection for all concrete functions, methods and test bodies. A rejected body is an `E4017` error regardless of `AVOCET_STRICT_ALLOC_AUDIT`. The ownership-aware path supports `u64` locals, parameters, and return values alongside heap values.
 
 ## 7. Zero-Cost C & Python FFI
 

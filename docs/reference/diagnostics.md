@@ -48,8 +48,9 @@
 | `E3014` | `invariant` 위반 |
 | `E3020` | 실행 또는 `const` 평가 중 정수를 0으로 나누거나 나머지를 구함 |
 | `E3021` | 실행 또는 `const` 평가 중 정수 산술·변환의 범위 초과 ([산술 규칙](../adr/0007-checked-integer-arithmetic.md), [COR-6 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)) |
+| `E3023` | [리스트 읽기 범위 위반](../adr/0009-list-index-out-of-bounds.md) (`index_out_of_bounds`, 정적 오류 또는 동적 트랩) |
 | `E3022` | 해제된 콜백 호출 |
-| `E3099` | `assert` 실패 |
+| `E3099` | `assert` 실패 또는 네이티브 맵에서 없는 키 읽기(`map key not found`) |
 
 ## E40xx 이름과 타입
 
@@ -73,7 +74,7 @@
 | `E4016` | 잘못된 형식 지정자 |
 | `E4017` | 대상 백엔드가 값이나 연산을 컴파일할 수 없음 |
 | `E4018` | 비동기 함수 밖의 `.await` |
-| `W4019` | 힙 값을 회수하지 못하는 경로로 컴파일되는 본문 |
+| `W4019` | 사용하지 않음. 네이티브 본문 거부는 [ADR-0008](../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고 |
 
 ## E50xx 이후
 

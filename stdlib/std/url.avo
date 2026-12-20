@@ -1,11 +1,20 @@
-// Parsed absolute URL components. The URL parser normalizes known default ports.
+/// Parsed components of an absolute URL; use `parse` to construct a value.
+/// Known scheme-default ports are normalized to `none`; path, query, and fragment keep URL encoding.
 pub struct Url {
-    pub scheme: str,
-    pub host: str?,
-    pub port: i64?,
-    pub path: str,
-    pub query: str?,
+    /// Lowercase URL scheme, such as `https`.
+    pub scheme: str
+    /// Host name or IP address, or `none` when the scheme has no host.
+    pub host: str?
+    /// Explicit non-default port, or `none` when omitted or equal to the scheme default.
+    pub port: i64?
+    /// Serialized URL path, including percent-encoding where present.
+    pub path: str
+    /// Serialized query without its leading `?`, or `none` when absent.
+    pub query: str?
+    /// Serialized fragment without its leading `#`, or `none` when absent.
     pub fragment: str?
 }
 
+/// Parses an absolute URL and returns its normalized components.
+/// Relative references and malformed URLs return `Err`; parsing performs no network request.
 pub extern fn parse(input: str) -> Result<Url, str>

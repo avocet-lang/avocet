@@ -13,6 +13,8 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 
 ## Overview
 
+[리스트 읽기·쓰기 범위 위반](../../adr/0014-list-index-write-bounds.md)은 공통 CFG의 원본 대괄호 위치와 인덱스·길이를 전달한다. AOT 헬퍼는 101로 종료한다. JIT는 같은 인자를 스레드별로 보관하고 기존 트랩 전파 경로로 호스트에 복귀해 [AI-JSON 진단](../../../crates/avocet-codegen-cranelift/src/runtime.rs)을 생성한다. [회귀 테스트](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+
 `test`의 JIT와 Debug의 AOT를 담당하고, Release에서 LLVM이 하강하지 못하는 함수를 만든다. JIT와 AOT는 같은 하강 코드를 사용하며 결과를 메모리에 올리는지 오브젝트로 쓰는지만 다르다.
 
 ## Algorithms
@@ -32,7 +34,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 - 레코드의 튜플 필드는 바인딩이 만든 워드 튜플을 가리킨다. 좁은 정수 원소도 워드로 저장하고 읽는다.
 - JIT와 AOT의 관찰 가능한 결과가 같다.
 - 지문에는 코드에 영향을 주는 모든 입력이 들어간다. 소스 위치는 들어가지 않는다.
-- 호스트 대상의 `check`, `run`, `build`는 지원하지 않는 형태를 공통 사전 검사에서 `E4017`로 보고한다.
+- 호스트 대상의 `check`, `run`, `build`는 [공통 사전 검사](../../../crates/avocet-codegen-cranelift/src/jit_project.rs)에서 모듈별 선택 결과가 안정될 때까지 분석한다. 지원되는 FBIP 경로를 포함해 사용할 수 있는 경로가 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고한다.
 
 ## Testing and Verification
 

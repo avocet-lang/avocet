@@ -1,3 +1,8 @@
-// Native database pool constructors. See db.md for transactions and parameter binding.
+/// Opens a SQLite connection pool for `path` with at most `capacity` connections.
+/// The database is initialized and checked when the pool is created; failures return `Err`.
+/// Use `":memory:"` or an empty path for a temporary in-memory database, which has capacity one.
 pub extern fn sqlite(path: str, capacity: i64) -> Result<Pool, str>
+
+/// Opens a PostgreSQL connection pool using a libpq connection string and maximum `capacity`.
+/// The connection is checked at creation; driver, connection, and invalid-capacity failures return `Err`.
 pub extern fn postgres(dsn: str, capacity: i64) -> Result<Pool, str>

@@ -50,7 +50,8 @@ const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
 const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
 const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
 const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
-const FN_WRITE_STDOUT: u32 = FN_DIV_ZERO_TRAP + 1; // only present when the module imports fd_write
+const FN_BOUNDS_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_WRITE_STDOUT: u32 = FN_BOUNDS_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 const DATA_START: i32 = 32;
@@ -262,8 +263,21 @@ pub(crate) fn emit_wasm_module(
     });
     for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
         func_type_indices.push(trap_sig);
-        code_bodies.push(vec![0, 0x00, 0x0B]); // no locals; unreachable; end
+        // A host may reuse an instance after a bounds trap.
+        code_bodies.push(vec![0, 0x41, 0, 0x24, 6, 0x00, 0x0B]); // clear bounds code; unreachable
     }
+    func_type_indices.push(intern_sig(WasmFuncSig {
+        params: vec![WasmValType::I64, WasmValType::I64, I32, I32],
+        results: vec![],
+    }));
+    // Store the failing operands for hosts without backtraces before unreachable.
+    let mut bounds_body = vec![0];
+    for param in 0..4 {
+        bounds_body.extend([0x20, param, 0x24, param + 2]); // local.get; global.set
+    }
+    wasm_i32(&mut bounds_body, 3023);
+    bounds_body.extend([0x24, 6, 0x00, 0x0b]); // publish the error code last
+    code_bodies.push(bounds_body);
     if has_stdout {
         func_type_indices.push(intern_sig(WasmFuncSig {
             params: vec![WasmValType::I32; 2],
@@ -375,17 +389,25 @@ pub(crate) fn emit_wasm_module(
     write_u32_leb(&mut mem_sec, heap_start.div_ceil(65536).max(16));
     write_section(&mut wasm, SEC_MEMORY, &mem_sec);
 
-    let mut glob_sec = vec![2]; // mutable heap pointer and immutable heap base
+    let mut glob_sec = vec![7]; // mutable heap pointer and immutable heap base
     for mutable in [1, 0] {
         glob_sec.extend([WasmValType::I32 as u8, mutable]);
         wasm_i32(&mut glob_sec, heap_start as i32);
         glob_sec.push(0x0B);
+    }
+    for ty in [WasmValType::I64, WasmValType::I64, I32, I32, I32] {
+        glob_sec.extend([ty as u8, 1, if ty == I32 { 0x41 } else { 0x42 }, 0, 0x0b]);
     }
     write_section(&mut wasm, SEC_GLOBAL, &glob_sec);
 
     // Section 7: Export Section (`memory`, `cabi_realloc`, and every non-private `pub fn`)
     let mut exports: Vec<(String, u8, u32)> = vec![
         ("memory".to_string(), EXPORT_MEMORY, 0),
+        ("avocet.trap.code".into(), 0x03, 6),
+        ("E3023.index_out_of_bounds.index".into(), 0x03, 2),
+        ("E3023.index_out_of_bounds.len".into(), 0x03, 3),
+        ("E3023.index_out_of_bounds.line".into(), 0x03, 4),
+        ("E3023.index_out_of_bounds.col".into(), 0x03, 5),
         ("cabi_realloc".to_string(), EXPORT_FUNC, imports),
     ];
     let mut seen_export_names: BTreeSet<String> =
@@ -451,11 +473,12 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     let mut names = Vec::new();
-    write_u32_leb(&mut names, 3);
+    write_u32_leb(&mut names, 4);
     for (index, name) in [
         (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
         (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
         (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+        (FN_BOUNDS_TRAP, "E3023: index_out_of_bounds"),
     ] {
         write_u32_leb(&mut names, imports + index);
         write_name(&mut names, name);
@@ -2003,6 +2026,16 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
+                "avocet.bounds_trap" if operands.len() == 2 => {
+                    for (v, _) in operands {
+                        self.emit_get(v, WasmValType::I64);
+                    }
+                    for key in ["line", "col"] {
+                        wasm_i32(&mut self.code, attr_int(attrs, key).unwrap_or(0) as i32);
+                    }
+                    self.call_runtime(FN_BOUNDS_TRAP);
+                    self.code.push(0x00);
+                }
                 "avocet.bounds_trap" | "avocet.trap" => {
                     self.code.push(0x00); // unreachable
                 }
@@ -2122,6 +2155,31 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_get_typed(value, ty);
                             self.emit_wasm_store_typed(ty, 0);
                         }
+                    }
+                }
+                "avocet.list_move" => {
+                    if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
+                        operands.as_slice()
+                    {
+                        for (list, index) in [(dst, dst_index), (src, src_index)] {
+                            self.emit_get(index, WasmValType::I64);
+                            self.emit_get(list, WasmValType::I32);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            self.code.push(0x5A); // i64.ge_u
+                            self.code.extend([0x04, 0x40]); // if (out of bounds)
+                            self.emit_get(index, WasmValType::I64);
+                            self.emit_get(list, WasmValType::I32);
+                            self.emit_wasm_load(WasmValType::I64, 0);
+                            wasm_i32(&mut self.code, attr_int(attrs, "line").unwrap_or(0) as i32);
+                            wasm_i32(&mut self.code, attr_int(attrs, "col").unwrap_or(0) as i32);
+                            self.call_runtime(FN_BOUNDS_TRAP);
+                            self.code.push(0x00); // unreachable
+                            self.code.push(0x0B); // end if
+                        }
+                        self.emit_memref_addr(src, std::slice::from_ref(src_index));
+                        self.emit_wasm_load(WasmValType::I64, 0);
+                        self.emit_memref_addr(dst, std::slice::from_ref(dst_index));
+                        self.emit_wasm_store(WasmValType::I64, 0);
                     }
                 }
                 "avocet.alloc_struct" | "avocet.stack_struct" | "avocet.tuple" => {
@@ -2414,6 +2472,12 @@ impl<'a> WasmFnCompiler<'a> {
                     if let (Some((res, _)), Some(text)) = (result, attr_str(attrs, "value")) {
                         self.emit_static_str(text);
                         self.emit_set(res, WasmValType::I32);
+                    }
+                }
+                "avocet.utf8_byte" | "avocet.utf8_char" => {
+                    if let (Some((res, _)), [(text, _), (index, _)]) = (result, operands.as_slice())
+                    {
+                        self.emit_utf8_cursor(res, text, index, op_name == "avocet.utf8_byte");
                     }
                 }
                 "avocet.str_concat" | "avocet.str_interp" => {
@@ -3250,6 +3314,55 @@ impl<'a> WasmFnCompiler<'a> {
                 .unsupported
                 .push(format!("formatting {ty} as a string")),
         }
+    }
+
+    fn emit_utf8_cursor(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        index: &MlirValue,
+        byte: bool,
+    ) {
+        self.emit_get(text, WasmValType::I32);
+        self.emit_get(index, WasmValType::I64);
+        self.code.extend([0xA7, 0x6A]); // i32.wrap_i64, i32.add
+        if byte {
+            self.code.extend([0x2D, 0, 8, 0xAD]); // load8_u at byte offset 8, i64.extend_i32_u
+            self.emit_set(result, WasmValType::I64);
+            return;
+        }
+
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        let source = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x22, source);
+        self.code.extend([0x2D, 0, 0]); // i32.load8_u
+        let first = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x21, first);
+
+        // The caller visits only leading bytes, so each threshold adds one byte.
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]); // i32.ge_u, i32.add
+        }
+        let width = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x22, width);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0xAD);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, source);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0xFC, 10, 0, 0]); // memory.copy
     }
 
     fn emit_string_interp(&mut self, result: &MlirValue, parts: &[(MlirValue, MlirType)]) {

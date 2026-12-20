@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
-related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, RFC-0001]
+last-reviewed: 2026-12-19
+related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, ADR-0011, RFC-0001, RFC-0011, DESIGN-MIR-002]
 ---
 
 # Perceus 참조 카운팅
@@ -20,6 +20,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 - 소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다. 실행되지 않는 분기의 값은 분기 입구에서 해제한다.
 - 살아 있는 값에 `drop`을 넣지 않는다. 이후 경로에 읽기가 하나라도 있으면 살아 있다.
 - 빌린 값은 호출 대상이 해제하지 않는다.
+- 빌린 지역 변수는 참조를 소유하지 않는다. 빌린 원소를 담은 저장소는 그 변수의 범위 동안 살아 있고 바뀌지 않는다.
 - 호출하는 쪽과 호출 대상은 매개변수의 소유 방식을 같게 본다. 알 수 없는 호출 대상의 매개변수는 빌림이다.
 
 ## Data Structures
@@ -34,7 +35,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Algorithms
 
-1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다.
+1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다. `MirCfgLocal::borrowed`인 지역 변수(인라인한 `sort_by` 비교자의 `mut` 없는 매개변수)도 `Borrowed` 매개변수처럼 다룬다. 원소에 묶을 때와 읽을 때는 `dup`이나 `drop`이 없고, 소유가 필요한 위치로 넘길 때만 `dup`한다.
 2. **생존 분석.** CFG를 역방향으로 고정점까지 분석해 각 지점에서 살아 있는 값을 구한다.
 3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 마지막 사용 직후에 `drop`한다.
 4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
@@ -50,6 +51,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 | 실행 프로그램의 회수와 최대 메모리 | [`remediation_r2_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r2_e2e.rs), CI의 ASAN·LSAN과 10 MiB 상한 |
 | 엄격 할당 감사 | [`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)가 `tests/ui/pass` 전체에 적용 |
 | 원자적 승격 | CI의 TSAN 작업 |
+| 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
 
 ## Implementation Status
 
@@ -57,8 +59,8 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Known Limitations
 
-CFG 경로 밖의 트리 방출기 본문은 이 분석을 받지 않는다. [기술 부채](../../roadmap/technical-debt.md)
+네이티브 소유권 CFG로 처리할 수 없는 본문은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)에 따라 사전 검사에서 거부한다.
 
 ## Related Documents
 
-[FBIP](fbip.md) · [Copy-on-Write](copy-on-write.md) · [객체 배치](object-layout.md) · [지연 해제](deferred-drop.md)
+[FBIP](fbip.md) · [`sort_by` 병합의 원소 이동(미구현)](../mir/sort-merge-element-moves.md) · [Copy-on-Write](copy-on-write.md) · [객체 배치](object-layout.md) · [지연 해제](deferred-drop.md)

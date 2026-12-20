@@ -6,6 +6,11 @@
 //!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
+//! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
+//!   inputs, and that sorting leaves its source list unchanged.
+//! - RFC-0011 sort_by coverage checks borrowed comparator parameters and their owned uses.
+//! - Scalar-list sort_by coverage checks that `[i64]`, `[f64]`, `[bool]`, `[i32]` and `[u8]`
+//!   work lists are sliced with LLVM.
 //! - The `tests/ui/pass` functions Release still leaves to Cranelift are pinned with their
 //!   reasons (async functions, `str` iteration and slicing, `std.path`/`time`/`fs`/`env`/`io`
 //!   and dynamic value methods).
@@ -120,6 +125,7 @@ fn debug_and_release(
             assert!(!stderr.contains("leaves"), "{}", text(&out));
         }
         let release = Command::new(&release_exe).output().unwrap();
+        assert!(release.status.success(), "{}", text(&release));
         assert_eq!(stdout(&release), stdout(&debug), "{}", text(&release));
     }
     let _ = fs::remove_dir_all(&dir);
@@ -142,7 +148,362 @@ fn id_handles_cross_the_cranelift_boundary_with_llvm() {
 #[test]
 fn maps_and_nested_lists_compile_with_llvm_and_match_debug() {
     let source = repo().join("tests/llvm_values/maps_nested.avo");
-    debug_and_release("maps", &source, 4, 4, &[], Some("280 9 11 5\n"));
+    debug_and_release("maps", &source, 4, 4, &[], Some("472 9 11 18\n"));
+}
+
+#[test]
+fn map_lookup_preserves_owned_values_and_scalar_bits() {
+    let source = repo().join("tests/llvm_values/map_reads.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_reads",
+        &source,
+        2,
+        2,
+        &[],
+        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\n"),
+    );
+}
+
+#[test]
+fn sort_by_uses_llvm_for_empty_duplicate_and_sorted_inputs() {
+    let dir = scratch("sort_by");
+    let source = dir.join("sort_by.avo");
+    fs::write(
+        &source,
+        r#"struct Item {
+    pub key: i64
+    pub tag: i64
+}
+fn main() {
+    let empty: [Item] = []
+    println(empty.sort_by(|a, b| a.key < b.key).len)
+
+    let duplicates = [Item { key: 2, tag: 0 }, Item { key: 1, tag: 1 },
+        Item { key: 2, tag: 2 }, Item { key: 1, tag: 3 }]
+    let stable = duplicates.sort_by(|a, b| a.key < b.key)
+    println(stable[0].tag)
+    println(stable[1].tag)
+    println(stable[2].tag)
+    println(stable[3].tag)
+
+    let sorted = [Item { key: 1, tag: 4 }, Item { key: 2, tag: 5 }, Item { key: 3, tag: 6 }]
+    let result = sorted.sort_by(|a, b| a.key < b.key)
+    println(result[0].key)
+    println(result[2].key)
+    println(sorted[0].tag)
+}
+"#,
+    )
+    .unwrap();
+
+    let expected = "0\n1\n3\n0\n2\n1\n3\n4\n";
+    let debug_exe = exe(&dir, "debug");
+    build(&source, false, &debug_exe);
+    let debug = Command::new(&debug_exe).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(stdout(&debug), expected, "{}", text(&debug));
+
+    let release_exe = exe(&dir, "release");
+    let release_build = build(&source, true, &release_exe);
+    if used_llvm(&release_build) {
+        assert_eq!(
+            count(&release_build, "llvm-fns"),
+            (1, 1),
+            "{}",
+            text(&release_build)
+        );
+    }
+    let release = Command::new(&release_exe).output().unwrap();
+    assert!(release.status.success(), "{}", text(&release));
+    assert_eq!(stdout(&release), expected, "{}", text(&release));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `sort_by` on lists of scalars stored at their natural size (`[i64]`, `[f64]`, `[bool]`,
+/// `[i32]`, `[u8]`) and on a list of lists slices its work lists with LLVM: every sorting
+/// function is LLVM, and the JIT (strict allocation audit), Debug and Release agree on stable
+/// order, empty and one-element inputs and an unchanged source.
+#[test]
+fn sort_by_scalar_lists_use_llvm() {
+    let dir = scratch("sort_by_scalars");
+    let source = dir.join("sort_by_scalars.avo");
+    fs::write(
+        &source,
+        r#"fn ints(xs: [i64]) -> [i64] {
+    return xs.sort_by(|a, b| a > b)
+}
+fn parity(xs: [i64]) -> [i64] {
+    return xs.sort_by(|a, b| a % 2 < b % 2)
+}
+fn floats(xs: [f64]) -> [f64] {
+    return xs.sort_by(|a, b| a < b)
+}
+fn flags(xs: [bool]) -> [bool] {
+    return xs.sort_by(|a, b| a and not b)
+}
+fn narrow(xs: [i32]) -> [i32] {
+    return xs.sort_by(|a, b| a < b)
+}
+fn bytes(xs: [u8]) -> [u8] {
+    return xs.sort_by(|a, b| a > b)
+}
+fn rows() -> i64 {
+    let grid = [[1, 2, 3], [4], [5, 6]].sort_by(|a, b| a.len < b.len)
+    return grid[0][0] * 100 + grid[2][2]
+}
+fn report() -> i64 {
+    let xs = [3, 1, 4, 1, 5, 9, 2, 6]
+    let s = ints(xs)
+    let p = parity([5, 2, 3, 8, 1, 4])
+    let e: [i64] = []
+    let f = floats([2.5, -1.0, 0.5])
+    let g = flags([false, true, false, true])
+    let n = narrow([i32(30), i32(-2), i32(7)])
+    let b = bytes([u8(1), u8(200), u8(7)])
+    let mut total = s[0] * 100 + s[7] * 10 + xs[0]
+    total = total * 1000 + p[0] * 100 + p[2] * 10 + p[3]
+    total = total * 1000 + ints(e).len + ints([7]).len * 10 + ints([7])[0] * 100
+    if f[0] + f[2] == 1.5 {
+        total += 1
+    }
+    if g[0] and g[1] and not g[2] {
+        total += 2
+    }
+    return total * 10000 + i64(n[0]) + i64(n[2]) * 10 + i64(b[0]) + i64(b[2]) + rows()
+}
+fn main() {
+    println(report())
+}
+test "scalar sort_by" {
+    assert(report() == 9132457130000 + 298 + 201 + 403)
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let expected = format!("{}\n", 9_132_457_130_000_i64 + 298 + 201 + 403);
+    let debug_exe = exe(&dir, "debug");
+    build(&source, false, &debug_exe);
+    let debug = Command::new(&debug_exe).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(stdout(&debug), expected, "{}", text(&debug));
+
+    let release_exe = exe(&dir, "release");
+    let release_build = build(&source, true, &release_exe);
+    if used_llvm(&release_build) {
+        assert_eq!(
+            count(&release_build, "llvm-fns"),
+            (9, 9),
+            "{}",
+            text(&release_build)
+        );
+    }
+    let release = Command::new(&release_exe).output().unwrap();
+    assert!(release.status.success(), "{}", text(&release));
+    assert_eq!(stdout(&release), expected, "{}", text(&release));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// RFC-0011: immutable comparator parameters borrow their elements. Field, nested field and
+/// borrowed-argument reads, owned uses (`let saved = a`, `push`), a `mut` parameter's copy, and
+/// empty and one-element inputs agree in the JIT (strict allocation audit), Debug and Release.
+#[test]
+fn sort_by_borrowed_comparator_parameters_keep_ownership() {
+    let dir = scratch("sort_by_borrowed");
+    let source = dir.join("sort_by_borrowed.avo");
+    fs::write(
+        &source,
+        r#"struct Inner {
+    pub rank: i64
+}
+struct Rec {
+    pub key: i64
+    pub name: str
+    pub inner: Inner
+}
+fn rank_of(r: Rec) -> i64 {
+    return r.inner.rank
+}
+fn records() -> [Rec] {
+    return [Rec { key: 2, name: "b0", inner: Inner { rank: 3 } },
+        Rec { key: 1, name: "a1", inner: Inner { rank: 1 } },
+        Rec { key: 2, name: "b2", inner: Inner { rank: 2 } },
+        Rec { key: 1, name: "a3", inner: Inner { rank: 0 } }]
+}
+fn names(xs: [Rec]) -> str {
+    return xs.map(|r| r.name).join(",")
+}
+fn kept_names(xs: [Rec]) -> str {
+    let mut kept: [Rec] = []
+    let sorted = xs.sort_by(|a, b| {
+        let saved = a
+        kept.push(b)
+        saved.key < b.key
+    })
+    return names(sorted) + " " + kept[0].name
+}
+fn scaled(xs: [Rec]) -> str {
+    return names(xs.sort_by(|a: mut Rec, b| {
+        a.key = 0 - a.inner.rank
+        a.key < 0 - b.inner.rank
+    }))
+}
+fn report() -> str {
+    let xs = records()
+    let one = [Rec { key: 5, name: "x", inner: Inner { rank: 0 } }]
+    let empty: [Rec] = []
+    return names(xs.sort_by(|a, b| a.key < b.key)) + "|"
+        + names(xs.sort_by(|a, b| a.name > b.name)) + "|"
+        + names(xs.sort_by(|a, b| rank_of(a) < rank_of(b))) + "|"
+        + names(xs.sort_by(|a, b| a.inner.rank > b.inner.rank)) + "|"
+        + kept_names(xs) + "|" + scaled(xs) + "|" + names(xs) + "|"
+        + names(one.sort_by(|a, b| a.key < b.key)) + "|"
+        + names(empty.sort_by(|a, b| a.key < b.key))
+}
+fn main() {
+    println(report())
+}
+test "borrowed comparator parameters" {
+    assert(report() == "a1,a3,b0,b2|b2,b0,a3,a1|a3,a1,b2,b0|b0,b2,a1,a3|a1,a3,b0,b2 b0|b0,b2,a1,a3|b0,a1,b2,a3|x|")
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let expected = "a1,a3,b0,b2|b2,b0,a3,a1|a3,a1,b2,b0|b0,b2,a1,a3|a1,a3,b0,b2 b0|b0,b2,a1,a3|b0,a1,b2,a3|x|\n";
+    let debug_exe = exe(&dir, "debug");
+    build(&source, false, &debug_exe);
+    let debug = Command::new(&debug_exe).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(stdout(&debug), expected, "{}", text(&debug));
+
+    let release_exe = exe(&dir, "release");
+    let release_build = build(&source, true, &release_exe);
+    if used_llvm(&release_build) {
+        // `names` joins strings, which LLVM leaves to Cranelift; every comparator is LLVM.
+        assert_eq!(
+            count(&release_build, "llvm-fns"),
+            (6, 7),
+            "{}",
+            text(&release_build)
+        );
+    }
+    let release = Command::new(&release_exe).output().unwrap();
+    assert!(release.status.success(), "{}", text(&release));
+    assert_eq!(stdout(&release), expected, "{}", text(&release));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_map_keys_trap_in_jit_debug_and_llvm() {
+    let dir = scratch("map_missing");
+    for (name, key, missing) in [("int", "1", "2"), ("str", "\"a\"", "\"b\"")] {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            format!(
+                r#"fn miss() -> i64 {{
+    let m = {{{key}: 0}}
+    return m[{missing}]
+}}
+fn main() {{ println(miss()) }}
+test "missing" {{ println(miss()) }}
+"#
+            ),
+        )
+        .unwrap();
+        let jit = avocet()
+            .args(["test", "--error-format=ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+        assert!(!jit.status.success(), "{report}");
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["code"], "E3099", "{report}");
+        assert!(
+            diag["message"]
+                .as_str()
+                .unwrap()
+                .contains("map key not found"),
+            "{report}"
+        );
+        for release in [false, true] {
+            let bin = exe(&dir, &format!("{name}_{release}"));
+            let out = build(&source, release, &bin);
+            if release && used_llvm(&out) {
+                assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+            }
+            let run = Command::new(bin).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+            assert!(
+                run.stdout.is_empty()
+                    && String::from_utf8_lossy(&run.stderr).contains("E3099: map key not found"),
+                "{}",
+                text(&run)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn map_benchmarks_run_the_lookup_loop_in_llvm() {
+    let dir = scratch("map_bench");
+    for name in ["map_int_insert_lookup", "map_str_insert_lookup"] {
+        let template = repo().join(format!("tests/benchmarks/language_features/{name}.avo"));
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            fs::read_to_string(template)
+                .unwrap()
+                .replace("SIZE", "1000"),
+        )
+        .unwrap();
+        let dest = exe(&dir, name);
+        let ir = dir.join(format!("{name}.ll"));
+        let out = avocet()
+            .args(["build", "--release", "--emit-llvm-ir"])
+            .arg(&ir)
+            .arg("-o")
+            .arg(&dest)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        if used_llvm(&out) {
+            assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+            let ir = fs::read_to_string(ir).unwrap();
+            assert!(ir.contains("call i64 @avocet_map_get("), "{name}");
+        }
+        let run = Command::new(dest).output().unwrap();
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(stdout(&run), "499500\n", "{name}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// FBIP once recycled a removed pool value for the record passed to `set` while
@@ -170,22 +531,14 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
             "'task_named' (operation 'task.__fmt')",
         ],
     ),
-    (
-        "remediation_r2_checked",
-        6,
-        4,
-        &[
-            "'vowels' (operation '.chars')",
-            "'reverse' (operation '.chars')",
-        ],
-    ),
+    // Streaming character loops keep both vowels and reverse in LLVM.
+    ("remediation_r2_checked", 6, 6, &[]),
     (
         "remediation_r2_collections",
         5,
-        2,
+        3,
         &[
             "'summary' (operation 'line.split')",
-            "'cheapest' (operation 'items.__slice')",
             "'parsed' (operation 'text.lines')",
         ],
     ),

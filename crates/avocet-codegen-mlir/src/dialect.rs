@@ -581,6 +581,8 @@ pub enum MlirOp {
     /// emitted before `index_get`/`index_set` and eliminated when proven safe by `avocet.assume`
     /// range propagation (Week 28).
     AvocetBoundsCheck {
+        /// Original bracket location for reads, writes, and mutable borrows.
+        site: Option<(u32, u32)>,
         base: MlirValue,
         base_ty: MlirType,
         base_name: String,
@@ -1497,6 +1499,7 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             }
         },
         MlirOp::AvocetBoundsCheck {
+            site,
             base,
             base_ty,
             base_name,
@@ -1505,6 +1508,12 @@ pub(crate) fn print_op(out: &mut String, op: &MlirOp, mode: MlirPrintMode, inden
             index_name,
         } => {
             let mut attrs = vec![("base".to_string(), MlirAttr::Str(base_name.clone()))];
+            if let Some((line, col)) = site
+                && *line != 0
+            {
+                attrs.push(("line".into(), MlirAttr::Int((*line).into())));
+                attrs.push(("col".into(), MlirAttr::Int((*col).into())));
+            }
             if let Some(iname) = index_name {
                 attrs.push(("index".to_string(), MlirAttr::Str(iname.clone())));
             }

@@ -14,6 +14,18 @@
 
 `develop`을 `main`에 병합해 CI를 실행한다. 결과를 `docs/reports/release-validation/<버전>-release-gate.md`에 적고, `docs/roadmap/releases/<버전>.md`의 상태를 고친다.
 
+언어 기능의 성능은 이전 릴리스와 후보를 같은 호스트에서 비교한다. 두 버전의 Release CLI와 각 CLI에 맞는 런타임 디렉터리를 준비한 뒤 실행한다.
+
+```powershell
+.venv\Scripts\python.exe tests/benchmarks/language_features/compare_releases.py `
+  <이전-릴리스-디렉터리> <후보-릴리스-디렉터리> `
+  "C:\Program Files\LLVM\bin\clang.exe" `
+  artifacts\release-benchmark-<버전> `
+  --baseline-revision v<이전-버전> --candidate-revision <후보-커밋>
+```
+
+`results.json`을 릴리스 게이트의 근거로 보존한다. 각 입력의 출력·체크섬이 다르면 비교는 실패한다. 성능 결과에는 입력별 샘플 분포, 시작 비용 보정 후 변화율, 두 빌드의 LLVM 함수 수가 포함된다.
+
 ## 3. 패키지를 미리 확인한다
 
 ```sh

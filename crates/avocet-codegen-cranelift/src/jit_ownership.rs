@@ -381,7 +381,7 @@ pub(super) fn for_each_operand_mut(
             | MirRvalue::VariantTag(op)
             | MirRvalue::VariantField { operand: op, .. }
             | MirRvalue::IterNext(op) => f(op),
-            MirRvalue::Binary { left, right, .. } => {
+            MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
                 f(left);
                 f(right);
             }
@@ -582,24 +582,6 @@ pub(super) fn use_owned_cfg_test(cfg: &avocet_mir::MirCfgBody, meta: &ProgramMet
     cfg_body_supported(cfg, meta, &callees, false)
 }
 
-/// Whether a call in `cfg` passes a string literal or an operator reads one (`s == "ok"`).
-/// The tree translator allocates such a literal and never releases it, so even an otherwise
-/// scalar body is emitted natively.
-pub(super) fn passes_str_literal(cfg: &avocet_mir::MirCfgBody) -> bool {
-    let literal = |op: &MirOperand| matches!(op, MirOperand::ConstStr(_));
-    cfg.blocks
-        .iter()
-        .flat_map(|bb| &bb.insts)
-        .any(|inst| match inst {
-            MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => match rvalue {
-                MirRvalue::Call { args, .. } => args.iter().any(|a| literal(&a.operand)),
-                MirRvalue::Binary { left, right, .. } => literal(left) || literal(right),
-                _ => false,
-            },
-            _ => false,
-        })
-}
-
 /// Restricts general CFG emission to operations with complete native and ownership semantics.
 /// The analysed CFG still contains placeholders for pattern bindings and contracts.
 /// `callees` maps each function this body may call to its return type.
@@ -636,8 +618,8 @@ fn cfg_body_supported(
                 other => simple_place(other),
             },
             // `xs[i]`, an element of a list field such as `r.items[i]`, or of an inner list
-            // (`xss[i][j]`). Out-of-range reads yield 0 on both paths (`avocet_list_get`).
-            MirPlace::Index { base, index } => {
+            // (`xss[i][j]`). Each read checks the selected list before loading.
+            MirPlace::Index { base, index, .. } => {
                 (simple_place(base)
                     || matches!(**base, MirPlace::Field { .. } | MirPlace::Index { .. })
                         && place_supported(base))
@@ -1281,6 +1263,16 @@ fn cfg_body_supported(
     cfg.blocks.iter().all(|bb| {
         bb.insts.iter().all(|inst| {
         let ok__ = match inst {
+            MirInst::ListMove { dst, src, dst_index, src_index, .. } => {
+                matches!(dst, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && matches!(src, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && matches!(binding_ty(dst), Some(Ty::List(elem)) if avocet_mir::needs_rc(&elem))
+                    && binding_ty(dst) == binding_ty(src)
+                    && matches!(operand_ty(dst_index), Some(Ty::I64))
+                    && matches!(operand_ty(src_index), Some(Ty::I64))
+                    && op_supported(dst_index)
+                    && op_supported(src_index)
+            }
             MirInst::StorageLive { .. }
             | MirInst::StorageDead { .. }
             | MirInst::ContractCheck {
@@ -1399,10 +1391,10 @@ fn cfg_body_supported(
                     && (operand_ty(op) == field_ty || is_none_opt)
                     && op_supported(op)
             }
-            // Elements of a list change in place; out-of-range writes do nothing on both
-            // paths (`avocet_list_set`). A heap element takes a value Perceus made owned and
-            // releases the one it displaces (`avocet_list_replace`); string literals are
-            // shared constants, so a heap element comes from a binding.
+            // Elements of a list change in place after the CFG bounds check. A heap element
+            // takes a value Perceus made owned and releases the one it displaces
+            // (`avocet_list_replace`); string literals are shared constants, so a heap element
+            // comes from a binding.
             MirInst::Assign {
                 place: place @ MirPlace::Index { base, .. },
                 rvalue: MirRvalue::Use(op),
@@ -1741,6 +1733,12 @@ fn cfg_body_supported(
                                 _ => false,
                             }
                     }
+                    MirRvalue::StrAppendOwned { left, right } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && operand_ty(left) == Some(Ty::Str)
+                            && operand_ty(right) == Some(Ty::Str)
+                    }
                     MirRvalue::StructInit {
                         type_name, fields, ..
                     } => struct_supported(type_name, fields),
@@ -1845,13 +1843,20 @@ pub(crate) fn rejection(cfg: &avocet_mir::MirCfgBody) -> Option<Rejection> {
     REJECTIONS.with(|r| r.borrow().get(&(cfg as *const _ as usize)).cloned())
 }
 
-/// The span of the first instruction that assigns `place`.
-fn assignment_span(cfg: &avocet_mir::MirCfgBody, place: &MirPlace) -> Option<ByteSpan> {
+/// The first instruction that assigns `place`.
+fn assignment<'a>(
+    cfg: &'a avocet_mir::MirCfgBody,
+    place: &MirPlace,
+) -> Option<(&'a MirRvalue, ByteSpan)> {
     cfg.blocks
         .iter()
         .flat_map(|bb| &bb.insts)
         .find_map(|inst| match inst {
-            MirInst::Assign { place: p, span, .. } if p == place => Some(*span),
+            MirInst::Assign {
+                place: p,
+                span,
+                rvalue,
+            } if p == place => Some((rvalue, *span)),
             _ => None,
         })
 }
@@ -1878,16 +1883,23 @@ fn unsupported_binding(
         };
         return Some((
             format!("the binding '{}' of type '{}'", l.name, l.ty),
-            assignment_span(cfg, &place),
+            assignment(cfg, &place).map(|(_, span)| span),
         ));
     }
     let t = cfg
         .temps
         .iter()
         .find(|t| !supported_ty(&t.ty) && !reuse_tokens.contains(&t.id.0))?;
+    let assigned = assignment(cfg, &MirPlace::Temp(t.id));
+    // A call without a resolved signature has no user-facing result type.
+    if t.ty == Ty::Error
+        && let Some((MirRvalue::Call { callee, .. }, span)) = assigned
+    {
+        return Some((format!("the call '{callee}'"), Some(span)));
+    }
     Some((
         format!("a value of type '{}'", t.ty),
-        assignment_span(cfg, &MirPlace::Temp(t.id)),
+        assigned.map(|(_, span)| span),
     ))
 }
 
@@ -2001,6 +2013,7 @@ fn receiver_path<'a>(
                 MirOperand::Place(binding(index)?)
             };
             MirPlace::Index {
+                site: (0, 0),
                 base: Box::new(binding(list)?),
                 index: Box::new(index),
             }
@@ -2596,6 +2609,8 @@ pub(super) fn native_method(
         (Ty::Str, "pad_left") => (Core("avocet_str_pad_left"), &[Int, Str], Ty::Str),
         (Ty::Str, "pad_right") => (Core("avocet_str_pad_right"), &[Int, Str], Ty::Str),
         (Ty::Str, "chars") => (Core("avocet_str_chars"), &[], str_list()),
+        (Ty::Str, "__utf8_byte") => (Core("avocet_str_utf8_byte"), &[Int], Ty::I64),
+        (Ty::Str, "__utf8_char") => (Core("avocet_str_utf8_char"), &[Int], Ty::Str),
         (Ty::Str, "split") => (Core("avocet_str_split"), &[Str], str_list()),
         (Ty::Str, "lines") => (Core("avocet_str_lines"), &[], str_list()),
         (Ty::Str, "__find") => (Core("avocet_str_find"), &[Str], Ty::I64),
@@ -2646,7 +2661,7 @@ fn place_roots(place: &MirPlace, out: &mut Vec<Root>) {
         MirPlace::Local { id, .. } => out.push(Root::Local(id.0)),
         MirPlace::Temp(id) => out.push(Root::Temp(id.0)),
         MirPlace::Field { base, .. } => place_roots(base, out),
-        MirPlace::Index { base, index } => {
+        MirPlace::Index { base, index, .. } => {
             place_roots(base, out);
             operand_roots(index, out);
         }
@@ -2686,7 +2701,7 @@ fn rvalue_roots(rvalue: &MirRvalue, out: &mut Vec<Root>) {
     match rvalue {
         MirRvalue::Use(op) => operand_roots(op, out),
         MirRvalue::Call { args, .. } => args.iter().for_each(|a| operand_roots(&a.operand, out)),
-        MirRvalue::Binary { left, right, .. } => {
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             operand_roots(left, out);
             operand_roots(right, out);
         }

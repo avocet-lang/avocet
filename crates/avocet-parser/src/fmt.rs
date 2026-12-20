@@ -41,7 +41,7 @@ pub fn format_source(source: &SourceFile) -> Result<String, Vec<Diagnostic>> {
     Ok(f.finish())
 }
 
-/// A source comment and whether code precedes it on its line.
+/// A source comment (including documentation comments) kept verbatim by `avocet fmt`.
 struct FmtComment {
     start: usize,
     text: String,

@@ -19,10 +19,10 @@ use avocet_rt::{
     avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
     avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
     avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
-    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_concat, avocet_str_contains,
-    avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len,
-    avocet_str_new, avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field,
-    avocet_tagged_new1, avocet_tagged_tag,
+    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
+    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
+    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
+    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -284,6 +284,7 @@ pub(crate) struct RtFuncs {
     str_len: FuncId,
     str_eq: FuncId,
     str_concat: FuncId,
+    str_append_owned: FuncId,
     str_from_i64: FuncId,
     str_from_f64: FuncId,
     str_from_bool: FuncId,
@@ -293,6 +294,7 @@ pub(crate) struct RtFuncs {
     list_new_layout: FuncId,
     list_push: FuncId,
     list_push_bytes: FuncId,
+    list_bounds: FuncId,
     list_len: FuncId,
     list_get: FuncId,
     list_get_bytes: FuncId,
@@ -369,6 +371,7 @@ struct LocalRtRefs {
     str_len: FuncRef,
     str_eq: FuncRef,
     str_concat: FuncRef,
+    str_append_owned: FuncRef,
     str_from_i64: FuncRef,
     str_from_f64: FuncRef,
     str_from_bool: FuncRef,
@@ -378,6 +381,7 @@ struct LocalRtRefs {
     list_new_layout: FuncRef,
     list_push: FuncRef,
     list_push_bytes: FuncRef,
+    list_bounds: FuncRef,
     list_len: FuncRef,
     list_get: FuncRef,
     list_get_bytes: FuncRef,
@@ -462,6 +466,7 @@ impl RtFuncs {
             str_len: module.declare_func_in_func(self.str_len, func),
             str_eq: module.declare_func_in_func(self.str_eq, func),
             str_concat: module.declare_func_in_func(self.str_concat, func),
+            str_append_owned: module.declare_func_in_func(self.str_append_owned, func),
             str_from_i64: module.declare_func_in_func(self.str_from_i64, func),
             str_from_f64: module.declare_func_in_func(self.str_from_f64, func),
             str_from_bool: module.declare_func_in_func(self.str_from_bool, func),
@@ -471,6 +476,7 @@ impl RtFuncs {
             list_new_layout: module.declare_func_in_func(self.list_new_layout, func),
             list_push: module.declare_func_in_func(self.list_push, func),
             list_push_bytes: module.declare_func_in_func(self.list_push_bytes, func),
+            list_bounds: module.declare_func_in_func(self.list_bounds, func),
             list_len: module.declare_func_in_func(self.list_len, func),
             list_get: module.declare_func_in_func(self.list_get, func),
             list_get_bytes: module.declare_func_in_func(self.list_get_bytes, func),
@@ -614,7 +620,7 @@ impl LocalStringSource<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeExport {
     pub return_type: Ty,
     pub owned_params: Vec<bool>,
@@ -2082,6 +2088,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     jit_builder.symbol("avocet_str_eq", avocet_str_eq as *const u8);
     jit_builder.symbol("avocet_str_concat", avocet_str_concat as *const u8);
     jit_builder.symbol(
+        "avocet_str_append_owned",
+        avocet_str_append_owned as *const u8,
+    );
+    jit_builder.symbol(
         "avocet_aot_print_str",
         avocet_rt::avocet_aot_print_str as *const u8,
     );
@@ -2114,6 +2124,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     jit_builder.symbol(
         "avocet_list_push_bytes",
         avocet_list_push_bytes as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_trap_list_bounds",
+        crate::runtime::jit_list_bounds as *const u8,
     );
     jit_builder.symbol("avocet_list_len", avocet_list_len as *const u8);
     jit_builder.symbol("avocet_list_get", avocet_list_get as *const u8);
@@ -2333,6 +2347,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         str_len: declare_import(module, "avocet_str_len", &[i64t], Some(i64t))?,
         str_eq: declare_import(module, "avocet_str_eq", &[i64t, i64t], Some(i64t))?,
         str_concat: declare_import(module, "avocet_str_concat", &[i64t, i64t], Some(i64t))?,
+        str_append_owned: declare_import(
+            module,
+            "avocet_str_append_owned",
+            &[i64t, i64t],
+            Some(i64t),
+        )?,
         str_from_i64: declare_import(module, "avocet_str_from_i64", &[i64t], Some(i64t))?,
         str_from_f64: declare_import(module, "avocet_str_from_f64", &[f64t], Some(i64t))?,
         str_from_bool: declare_import(module, "avocet_str_from_bool", &[i64t], Some(i64t))?,
@@ -2355,6 +2375,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             module,
             "avocet_list_push_bytes",
             &[i64t, i64t, i64t],
+            None,
+        )?,
+        list_bounds: declare_import(
+            module,
+            "avocet_trap_list_bounds",
+            &[i64t, i64t, types::I32, types::I32],
             None,
         )?,
         list_len: declare_import(module, "avocet_list_len", &[i64t], Some(i64t))?,
@@ -2993,6 +3019,13 @@ pub(crate) fn use_fbip_cfg_path(f: &MirFn) -> bool {
             MirInst::Dup { place, .. }
             | MirInst::Drop { place, .. }
             | MirInst::PromoteAtomic { place, .. } => place_ok(place),
+            MirInst::ListMove {
+                dst,
+                src,
+                dst_index,
+                src_index,
+                ..
+            } => place_ok(dst) && place_ok(src) && operand_ok(dst_index) && operand_ok(src_index),
             MirInst::Assign { place, rvalue, .. } => {
                 matches!(
                     place,
@@ -3248,6 +3281,7 @@ fn compile_native_cfg_body<M: Module>(
         .and_then(|name| name.strip_suffix('"'))
         .unwrap_or("<function>");
     let is_aot_src = matches!(string_src, StringSource::Aot(_));
+    let bounds_id = (!is_aot_src).then(|| traps.register_list_bounds());
     let mut assert_traps: HashMap<*const MirInst, i64> = HashMap::new();
     // Sized integer arithmetic and conversions: the trap operand and the type's range.
     let mut narrow_checks: HashMap<*const MirInst, (i64, i64, i64)> = HashMap::new();
@@ -3507,7 +3541,8 @@ fn compile_native_cfg_body<M: Module>(
                             | MirRvalue::Unary { operand: op, .. }
                             | MirRvalue::UnwrapTry(op)
                             | MirRvalue::PropagateTry(op) => count_op(op),
-                            MirRvalue::Binary { left, right, .. } => {
+                            MirRvalue::Binary { left, right, .. }
+                            | MirRvalue::StrAppendOwned { left, right } => {
                                 count_op(left);
                                 count_op(right);
                             }
@@ -4113,6 +4148,7 @@ fn compile_native_cfg_body<M: Module>(
                           list: Value,
                           ty: &Ty,
                           index: &MirOperand,
+                          site: (u32, u32),
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -4129,6 +4165,25 @@ fn compile_native_cfg_body<M: Module>(
                 MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                 other => return Err(format!("unsupported CFG list index {other}")),
             };
+            // Unsigned comparison rejects negative i64 indices as well.
+            let call = builder.ins().call(rt.list_len, &[list]);
+            let len = builder.inst_results(call)[0];
+            let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            let pass = builder.create_block();
+            let fail = builder.create_block();
+            builder.set_cold_block(fail);
+            builder.ins().brif(valid, pass, &[], fail, &[]);
+            builder.switch_to_block(fail);
+            let line = builder.ins().iconst(types::I32, i64::from(site.0));
+            let col = builder.ins().iconst(types::I32, i64::from(site.1));
+            builder.ins().call(rt.list_bounds, &[index, len, line, col]);
+            if let Some(id) = bounds_id {
+                let id = builder.ins().iconst(types::I64, i64::from(id));
+                builder.ins().call(rt.trap, &[id]);
+            }
+            let zero = zero_value(builder, ret_clif_ty);
+            builder.ins().return_(&[zero]);
+            builder.switch_to_block(pass);
             let stride = list_element_stride(elem, meta.structs);
             let value = if stride > 8 {
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -4150,10 +4205,11 @@ fn compile_native_cfg_body<M: Module>(
             Ok((value, elem.as_ref().clone()))
         };
 
-        // `xs[i]`: out-of-range reads yield 0 on both paths (`avocet_list_get`).
+        // Resolve the receiver before checking the index.
         let eval_index = |builder: &mut FunctionBuilder<'_>,
                           base: &MirPlace,
                           index: &MirOperand,
+                          site: (u32, u32),
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -4182,7 +4238,7 @@ fn compile_native_cfg_body<M: Module>(
                 list = load_layout_value(&mut *builder, list, offset as i32, &fty);
                 list_ty = fty.clone();
             }
-            index_list(builder, list, &list_ty, index, local_vars, temp_vars)
+            index_list(builder, list, &list_ty, index, site, local_vars, temp_vars)
         };
 
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
@@ -4209,8 +4265,8 @@ fn compile_native_cfg_body<M: Module>(
                     (builder.use_var(v), ty.clone())
                 }
                 // `xs[i].name`: a field of a record element.
-                MirPlace::Index { base, index } => {
-                    eval_index(builder, base.as_ref(), index, local_vars, temp_vars)?
+                MirPlace::Index { base, index, site } => {
+                    eval_index(builder, base.as_ref(), index, *site, local_vars, temp_vars)?
                 }
                 other => {
                     return Err(format!("unsupported CFG field base: {other}"));
@@ -4296,24 +4352,31 @@ fn compile_native_cfg_body<M: Module>(
                     eval_field(builder, base, field, local_vars, temp_vars)
                 }
                 // `r.items[i]`: an element of a list field.
-                MirPlace::Index { base, index } => match base.as_ref() {
+                MirPlace::Index { base, index, site } => match base.as_ref() {
                     MirPlace::Field {
                         base: record,
                         field,
                     } => {
                         let (list, ty) = eval_field(builder, record, field, local_vars, temp_vars)?;
-                        index_list(builder, list, &ty, index, local_vars, temp_vars)
+                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
                     }
                     // `xss[i][j]`: an element of an inner list.
                     MirPlace::Index {
                         base: outer,
                         index: outer_index,
+                        site: outer_site,
                     } => {
-                        let (list, ty) =
-                            eval_index(builder, outer, outer_index, local_vars, temp_vars)?;
-                        index_list(builder, list, &ty, index, local_vars, temp_vars)
+                        let (list, ty) = eval_index(
+                            builder,
+                            outer,
+                            outer_index,
+                            *outer_site,
+                            local_vars,
+                            temp_vars,
+                        )?;
+                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
                     }
-                    _ => eval_index(builder, base, index, local_vars, temp_vars),
+                    _ => eval_index(builder, base, index, *site, local_vars, temp_vars),
                 },
             }
         };
@@ -4534,7 +4597,7 @@ fn compile_native_cfg_body<M: Module>(
                         .ins()
                         .store(MemFlags::new(), copy, record, offset as i32);
                 }
-                MirPlace::Index { base, index } => {
+                MirPlace::Index { base, index, .. } => {
                     let (list, _) = eval_place(builder, base, local_vars, temp_vars)?;
                     let index = match index.as_ref() {
                         MirOperand::ConstInt(raw) => {
@@ -4883,15 +4946,14 @@ fn compile_native_cfg_body<M: Module>(
                 let absent = builder.create_block();
                 builder.ins().brif(found, present, &[], absent, &[]);
                 builder.switch_to_block(absent);
-                let id = traps.register_assertion(
-                    assert_owner.to_string(),
-                    span,
-                    Some("map key not found".into()),
-                );
                 let trap = if is_aot {
-                    traps.aot_operand(id)
+                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0)
                 } else {
-                    i64::from(id)
+                    i64::from(traps.register_assertion(
+                        assert_owner.to_string(),
+                        span,
+                        Some("map key not found".into()),
+                    ))
                 };
                 let trap = builder.ins().iconst(types::I64, trap);
                 builder.ins().call(rt.trap, &[trap]);
@@ -5572,6 +5634,73 @@ fn compile_native_cfg_body<M: Module>(
                     MirInst::MakeUnique { place, .. } => {
                         emit_make_unique(&mut builder, place, &local_vars, &temp_vars)?;
                     }
+                    MirInst::ListMove {
+                        dst,
+                        dst_index,
+                        src,
+                        src_index,
+                        site,
+                        ..
+                    } => {
+                        let (dst_list, _) = eval_place(&mut builder, dst, &local_vars, &temp_vars)?;
+                        let (src_list, _) = eval_place(&mut builder, src, &local_vars, &temp_vars)?;
+                        let (dst_idx, _) = eval_op(
+                            &mut builder,
+                            dst_index,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        let (src_idx, _) = eval_op(
+                            &mut builder,
+                            src_index,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        for (list, index) in [(dst_list, dst_idx), (src_list, src_idx)] {
+                            let len_ptr = builder
+                                .ins()
+                                .iadd_imm(list, avocet_rt::AVOCET_LIST_LEN_OFFSET as i64);
+                            let len = builder.ins().load(types::I64, MemFlags::new(), len_ptr, 0);
+                            let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+                            let pass = builder.create_block();
+                            let fail = builder.create_block();
+                            builder.set_cold_block(fail);
+                            builder.ins().brif(valid, pass, &[], fail, &[]);
+                            builder.switch_to_block(fail);
+                            let line = builder.ins().iconst(types::I32, i64::from(site.0));
+                            let col = builder.ins().iconst(types::I32, i64::from(site.1));
+                            builder.ins().call(rt.list_bounds, &[index, len, line, col]);
+                            if let Some(id) = bounds_id {
+                                let id = builder.ins().iconst(types::I64, i64::from(id));
+                                builder.ins().call(rt.trap, &[id]);
+                            }
+                            let zero = zero_value(&mut builder, ret_clif_ty);
+                            builder.ins().return_(&[zero]);
+                            builder.switch_to_block(pass);
+                        }
+                        let src_data_field = builder
+                            .ins()
+                            .iadd_imm(src_list, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+                        let src_data =
+                            builder
+                                .ins()
+                                .load(ptr_ty, MemFlags::new(), src_data_field, 0);
+                        let src_off = builder.ins().imul_imm(src_idx, 8);
+                        let src_addr = builder.ins().iadd(src_data, src_off);
+                        let word = builder.ins().load(types::I64, MemFlags::new(), src_addr, 0);
+                        let dst_data_field = builder
+                            .ins()
+                            .iadd_imm(dst_list, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+                        let dst_data =
+                            builder
+                                .ins()
+                                .load(ptr_ty, MemFlags::new(), dst_data_field, 0);
+                        let dst_off = builder.ins().imul_imm(dst_idx, 8);
+                        let dst_addr = builder.ins().iadd(dst_data, dst_off);
+                        builder.ins().store(MemFlags::new(), word, dst_addr, 0);
+                    }
                     MirInst::CompoundAssign {
                         place:
                             MirPlace::Field {
@@ -5617,7 +5746,7 @@ fn compile_native_cfg_body<M: Module>(
                         }
                     }
                     MirInst::CompoundAssign {
-                        place: place @ MirPlace::Index { base, index },
+                        place: place @ MirPlace::Index { base, index, .. },
                         op,
                         operand,
                         ..
@@ -6438,6 +6567,24 @@ fn compile_native_cfg_body<M: Module>(
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
                             }
+                            MirRvalue::StrAppendOwned { left, right } => {
+                                let (left, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (right, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let call = builder.ins().call(rt.str_append_owned, &[left, right]);
+                                builder.inst_results(call)[0]
+                            }
                             MirRvalue::DropReuse {
                                 place: old_p,
                                 type_name,
@@ -6926,7 +7073,7 @@ fn compile_native_cfg_body<M: Module>(
                                 }
                             }
                             // An element of a list (see `cfg_body_supported`).
-                            MirPlace::Index { base, index } => {
+                            MirPlace::Index { base, index, site } => {
                                 let (list, list_ty) =
                                     eval_place(&mut builder, base, &local_vars, &temp_vars)?;
                                 let (index, key_ty) = eval_op(
@@ -6947,6 +7094,26 @@ fn compile_native_cfg_body<M: Module>(
                                         .call(core_refs["avocet_map_insert"], &[list, index, val]);
                                     continue;
                                 }
+                                // Reads and writes share the same unsigned bounds test; a
+                                // negative i64 therefore fails before any element access.
+                                let call = builder.ins().call(rt.list_len, &[list]);
+                                let len = builder.inst_results(call)[0];
+                                let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+                                let pass = builder.create_block();
+                                let fail = builder.create_block();
+                                builder.set_cold_block(fail);
+                                builder.ins().brif(valid, pass, &[], fail, &[]);
+                                builder.switch_to_block(fail);
+                                let line = builder.ins().iconst(types::I32, i64::from(site.0));
+                                let col = builder.ins().iconst(types::I32, i64::from(site.1));
+                                builder.ins().call(rt.list_bounds, &[index, len, line, col]);
+                                if let Some(id) = bounds_id {
+                                    let id = builder.ins().iconst(types::I64, i64::from(id));
+                                    builder.ins().call(rt.trap, &[id]);
+                                }
+                                let zero = zero_value(&mut builder, ret_clif_ty);
+                                builder.ins().return_(&[zero]);
+                                builder.switch_to_block(pass);
                                 match &list_ty {
                                     // The list takes the new element, which Perceus made owned,
                                     // and the displaced one is released.

@@ -558,3 +558,18 @@ fn lsp_codelens_execute_test_document_symbols_formatting_and_framing() {
             .contains("    return x * 2")
     );
 }
+
+#[test]
+fn native_rejection_points_to_the_unsupported_binding() {
+    let mut server = LspServer::new();
+    let opened = server.handle_message(&json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {
+            "uri": "file:///workspace/src/rejected.avo", "languageId": "avocet", "version": 1,
+            "text": "fn main() {\n    let rows: [[i64?]] = [[Some(1)]]\n    println(rows.len)\n}"
+        }}
+    }));
+    let diag = &opened[0]["params"]["diagnostics"][0];
+    assert_eq!(diag["code"], "E4017", "{opened:?}");
+    assert_eq!(diag["range"]["start"], json!({"line":1, "character":4}));
+}

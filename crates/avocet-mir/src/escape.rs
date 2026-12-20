@@ -99,7 +99,7 @@ fn promote_non_escaping_in_body(
     for l in &body.locals {
         let k = VarKey::Local(l.id.0);
         var_types.entry(k).or_insert_with(|| l.ty.clone());
-        if l.is_param {
+        if l.is_param || l.borrowed {
             non_promotable.insert(k);
         }
     }
@@ -541,6 +541,7 @@ fn keep_updated_shared_values_on_heap(
                     },
                 ),
                 MirInst::CompoundAssign { place, .. } => (place, None),
+                MirInst::ListMove { dst, .. } => (dst, None),
                 _ => continue,
             };
             if !matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. }) {
@@ -657,6 +658,15 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
                     whole_use(operand, &mut candidates);
                     continue;
                 }
+                MirInst::ListMove { dst, src, .. } => {
+                    if let Some(k) = root_key(dst) {
+                        candidates.remove(&k);
+                    }
+                    if let Some(k) = root_key(src) {
+                        candidates.remove(&k);
+                    }
+                    continue;
+                }
                 MirInst::ContractCheck {
                     operand: Some(op), ..
                 } => {
@@ -682,7 +692,8 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
                 | MirRvalue::IterNext(op)
                 | MirRvalue::VariantTag(op)
                 | MirRvalue::VariantField { operand: op, .. } => ops.push(op),
-                MirRvalue::Binary { left, right, .. } => ops.extend([left, right]),
+                MirRvalue::Binary { left, right, .. }
+                | MirRvalue::StrAppendOwned { left, right } => ops.extend([left, right]),
                 MirRvalue::StructInit { fields, .. }
                 | MirRvalue::StackStructInit { fields, .. }
                 | MirRvalue::AllocAt { fields, .. } => ops.extend(fields.iter().map(|(_, op)| op)),
@@ -745,6 +756,18 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
             MirInst::CompoundAssign { place, operand, .. } => {
                 out.extend(root_key(place));
                 mark_operand_var(operand, &mut out);
+            }
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                out.extend(root_key(dst));
+                out.extend(root_key(src));
+                mark_operand_var(dst_index, &mut out);
+                mark_operand_var(src_index, &mut out);
             }
             MirInst::Dup { place, .. }
             | MirInst::Drop { place, .. }
@@ -1006,7 +1029,7 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
         | MirRvalue::VariantField { operand: op, .. } => {
             mark_operand_var(op, set);
         }
-        MirRvalue::Binary { left, right, .. } => {
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             mark_operand_var(left, set);
             mark_operand_var(right, set);
         }

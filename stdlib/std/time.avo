@@ -1,9 +1,27 @@
-// Native monotonic and wall-clock API declarations. Runtime implementations live in avocet-rt.
+/// Returns a monotonic instant suitable for measuring elapsed time.
+/// It is not a calendar timestamp and cannot be compared with `unix_ms()`.
 pub extern fn now() -> Instant
+
+/// Returns wall-clock milliseconds since 1970-01-01T00:00:00Z.
+/// Use `now()` and `Instant` for elapsed-time measurements because wall clocks can change.
 pub extern fn unix_ms() -> i64
+
+/// Blocks the current thread for a positive duration; zero or negative durations return immediately.
+/// Use this synchronous call outside latency-sensitive async tasks.
 pub extern fn sleep(d: Duration)
+
+/// Creates a duration of `n` seconds; negative values represent negative durations.
 pub extern fn sec(n: i64) -> Duration
+
+/// Creates a duration of `n` milliseconds.
 pub extern fn ms(n: i64) -> Duration
+
+/// Creates a duration of `n` microseconds.
 pub extern fn us(n: i64) -> Duration
+
+/// Creates a duration of `n` nanoseconds.
 pub extern fn ns(n: i64) -> Duration
+
+/// Converts floating-point seconds to a duration, retaining fractional seconds.
+/// For example, `secs_f64(0.25)` equals `ms(250)`.
 pub extern fn secs_f64(s: f64) -> Duration

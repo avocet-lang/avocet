@@ -91,53 +91,6 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
     }
 }
 
-pub(super) fn requires_native(cfg: &avocet_mir::MirCfgBody) -> bool {
-    use avocet_mir::{MirInst, MirOperand, MirPlace, MirRvalue, TempId};
-    // `std.par.map(xs, |x| ...)` keeps its kernel lambda in a temp; every emitter inlines it,
-    // so it is not a callable value.
-    let mut kernel_lambdas = std::collections::HashSet::new();
-    for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
-        let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
-            continue;
-        };
-        let MirRvalue::Call { callee, args } = rvalue else {
-            continue;
-        };
-        if super::jit_json::runtime_symbol(callee).is_some() || is_native_handle_call(callee) {
-            return true;
-        }
-        if let Some((module, name)) = callee.rsplit_once('.')
-            && let Some(index) = avocet_mir::kernel_safety::kernel_arg_index(module, name)
-            && let Some(MirOperand::Place(MirPlace::Temp(TempId(id)))) =
-                args.get(index).map(|arg| &arg.operand)
-        {
-            kernel_lambdas.insert(*id);
-        }
-    }
-    fn contains_native_handle(ty: &Ty) -> bool {
-        match ty {
-            Ty::Named { name, .. } => {
-                avocet_hir::ty::is_network_handle(name)
-                    || avocet_hir::ty::is_db_handle(name)
-                    || name == avocet_hir::ty::TENSOR
-            }
-            Ty::Result { ok, err } => contains_native_handle(ok) || contains_native_handle(err),
-            Ty::List(elem) | Ty::Optional(elem) => contains_native_handle(elem),
-            Ty::Tuple(elems) => elems.iter().any(contains_native_handle),
-            _ => false,
-        }
-    }
-    let managed =
-        |ty: &Ty| matches!(ty, Ty::Map { .. } | Ty::Fn { .. }) || contains_native_handle(ty);
-    managed(&cfg.return_type)
-        || cfg.locals.iter().any(|local| managed(&local.ty))
-        || cfg
-            .temps
-            .iter()
-            .enumerate()
-            .any(|(id, temp)| managed(&temp.ty) && !kernel_lambdas.contains(&id))
-}
-
 pub(super) fn is_native_handle_call(callee: &str) -> bool {
     matches!(callee, "std.process.run" | "std.fs.write_bytes")
         || ["std.net.", "std.http.", "std.db.", "std.tensor."]

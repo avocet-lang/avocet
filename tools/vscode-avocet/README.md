@@ -8,7 +8,8 @@ Official zero-dependency IDE extension connecting **VS Code** and **Cursor** dir
   - Distinct highlighting for contracts (`requires`, `ensures`, `invariant`, `old`, `result`), inline `test` blocks, string interpolation (`"val={x:.2}"`), nested `/* /* ... */ */` comments, and visual warnings for forbidden syntax (`;`, `::`, `&&`, `||`).
 - **Built-in `avocet lsp` Integration (Zero External npm Dependencies)**:
   - Real-time diagnostics with conflict spans (`E2041`, `E2042`, `E4001`, `E4012`, `W9001`, ...)
-  - Hover displaying inferred local types, function signatures, `requires`/`ensures` contracts, and struct `invariant`s
+  - Hover displaying documentation comments, inferred local types, function signatures, `requires`/`ensures` contracts, and struct `invariant`s
+  - Documentation comments (`///` and `/** ... */`) have distinct syntax highlighting and appear in symbol hover and completion details
   - Go to Definition across local bindings and imported modules
   - Workspace-wide symbol search with `Ctrl+T` (`Cmd+T` on macOS)
   - Context-aware dot completion (struct fields/methods, enum variants, imported modules)

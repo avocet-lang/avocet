@@ -6,17 +6,25 @@
 // (`avocet_rt::arena`, Week 77 runtime contract): an `Id<T>` carries a packed 64-bit slot word
 // and a 64-bit process-local pool identity. Generations start at 1, so the all-zero 128-bit value
 // is `none`. The pool identity is opaque to source programs; `index` and `generation` remain readable.
-
+/// A generational handle to a value in one `Pool<T>`.
+/// Obtain handles from `Pool.insert`; they are process-local and are not durable identifiers.
 pub struct Id<T> {
+    /// Zero-based slot index, exposed for inspection but not sufficient to identify a value alone.
     pub index: u32
+    /// Slot generation; a reused slot receives a new generation so old handles stay stale.
     pub generation: u32
 }
 
+/// The slot representation used by an arena pool: a generation and an optional live value.
 pub struct ArenaSlot<T> {
+    /// Generation currently assigned to this slot.
     pub generation: u32
+    /// `Some(value)` for an occupied slot and `none` after its value is removed.
     pub value: T?
 }
 
+/// A generational-index arena for storing values and referring to them with `Id<T>` handles.
+/// Use it for cyclic graphs and other structures that need stable handles instead of references.
 pub struct Pool<T> {
     slots: [ArenaSlot<T>]
     free_list: [u32]
@@ -25,23 +33,30 @@ pub struct Pool<T> {
 }
 
 impl<T> Pool<T> {
+    /// Creates an empty pool with no preallocated slots.
+    /// Each pool has its own identity; an ID from another pool is never accepted as live.
     pub fn new() -> Pool<T> {
         return Pool { slots: [], free_list: [], count: 0 }
     }
 
-    /// Same as `new`; the native pool pre-allocates `capacity` slots.
+    /// Creates an empty pool and reserves room for up to `capacity` slots in the native runtime.
+    /// Negative capacity is invalid; this is otherwise equivalent to `new`.
     pub fn with_capacity(capacity: i64) -> Pool<T> {
         return Pool { slots: [], free_list: [], count: 0 }
     }
 
+    /// Returns the number of live values; removed slots are not counted.
     pub fn len(self) -> i64 {
         return self.count
     }
 
+    /// Returns whether the pool contains no live values.
     pub fn is_empty(self) -> bool {
         return self.count == 0
     }
 
+    /// Returns whether `id` identifies a live value in this pool.
+    /// Stale handles and handles created by another pool return `false`.
     pub fn contains(self, id: Id<T>) -> bool {
         return match self.get(id) {
             Some(_) => true
@@ -49,7 +64,7 @@ impl<T> Pool<T> {
         }
     }
 
-    /// The value behind `id`, or `none` if it was removed (a stale handle).
+    /// Returns the value behind a live handle, or `none` for stale or foreign-pool IDs.
     pub fn get(self, id: Id<T>) -> T? {
         let idx = i64(id.index)
         if idx < 0 or idx >= self.slots.len {
@@ -62,8 +77,8 @@ impl<T> Pool<T> {
         return slot.value
     }
 
-    /// Stores `value` and returns its handle. A slot freed by `remove` is reused with the
-    /// next generation, so handles to the removed value stay dead.
+    /// Stores `value` and returns a handle for it.
+    /// Reuses a free slot with its next generation, keeping previously issued IDs stale.
     pub fn insert(self: mut Pool<T>, value: T) -> Id<T> {
         self.count += 1
         let free = self.free_list.len
@@ -80,7 +95,8 @@ impl<T> Pool<T> {
         return Id { index: next_idx, generation: gen_id }
     }
 
-    /// Replaces the value behind a live `id`; returns `false` for a stale handle.
+    /// Replaces the value behind a live handle without changing its generation.
+    /// Returns `false` for a stale or foreign-pool ID and leaves the pool unchanged.
     pub fn set(self: mut Pool<T>, id: Id<T>, value: T) -> bool {
         if self.contains(id) == false {
             return false
@@ -89,7 +105,8 @@ impl<T> Pool<T> {
         return true
     }
 
-    /// Removes and returns the value behind `id`; `none` for a stale handle.
+    /// Removes and returns the value behind a live handle, marking its slot free for reuse.
+    /// Returns `none` for stale or foreign-pool IDs; a later insertion advances that slot's generation.
     pub fn remove(self: mut Pool<T>, id: Id<T>) -> T? {
         let found = self.get(id)
         if found == none {
@@ -101,7 +118,8 @@ impl<T> Pool<T> {
         return found
     }
 
-    /// Removes every value; all existing handles become stale.
+    /// Removes every live value while preserving the pool identity and slot generations.
+    /// All existing handles become stale; later insertions advance the reused slots' generations.
     pub fn clear(self: mut Pool<T>) {
         let mut i = 0
         while i < self.slots.len {

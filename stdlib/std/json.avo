@@ -1,9 +1,23 @@
-// Structural markers satisfied by types supported by the compiler's JSON codecs.
+/// Marker for a type supported by the compiler's JSON encoder.
+/// The compiler implements this structurally for supported types; it is used by the built-in
+/// `std.json.encode<T: Serialize>(value: T) -> str`, which infers `T` and returns compact JSON.
+/// This marker has no user-defined methods. For example, `std.json.encode(true)` returns `"true"`.
 pub trait Serialize {}
+
+/// Marker for a type supported by the compiler's JSON decoder.
+/// The compiler implements this structurally for supported types; it is used by the built-in
+/// `std.json.decode<T: Deserialize>(text: str) -> Result<T, JsonError>`. Specify `T` explicitly;
+/// malformed input or a value that does not match `T` returns `Err`. This marker has no methods.
+/// For example, `std.json.decode<i64>("42")` returns `Ok(42)`.
 pub trait Deserialize {}
 
+/// Location and message for a JSON decoding failure.
+/// Line and column numbers are one-based positions in the input text.
 pub struct JsonError {
+    /// Human-readable parse or type mismatch description.
     pub msg: str
+    /// One-based line containing the error.
     pub line: i64
+    /// One-based column containing the error.
     pub column: i64
 }

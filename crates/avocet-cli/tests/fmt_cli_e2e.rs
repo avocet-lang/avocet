@@ -70,6 +70,31 @@ fn cli_fmt_check_stdout_and_inplace_idempotence() {
 }
 
 #[test]
+fn cli_fmt_accepts_and_preserves_documentation_comments() {
+    let bin = env!("CARGO_BIN_EXE_avocet");
+    let file_path = std::env::temp_dir().join(format!(
+        "avocet_fmt_doc_comments_{}.avo",
+        std::process::id()
+    ));
+    let source =
+        "/// Public API description.\n/** More details. */\npub   fn   value( x:i64)->i64 {x}\n";
+    fs::write(&file_path, source).unwrap();
+
+    let output = Command::new(bin)
+        .args(["fmt", "--stdout"])
+        .arg(&file_path)
+        .output()
+        .expect("failed to execute avocet fmt with documentation comments");
+    let _ = fs::remove_file(&file_path);
+
+    assert!(output.status.success());
+    let formatted = String::from_utf8(output.stdout).unwrap();
+    assert!(formatted.contains(
+        "/// Public API description.\n/** More details. */\npub fn value(x: i64) -> i64 {"
+    ));
+}
+
+#[test]
 fn multiline_diagnostic_spans_agree_with_lsp_and_mcp() {
     use serde_json::{Value, json};
 

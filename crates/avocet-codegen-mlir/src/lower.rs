@@ -656,6 +656,22 @@ impl<'a> FnLowerer<'a> {
                         }
                         collect_operand_slot_uses(operand, bb_idx, &mut used_blocks);
                     }
+                    MirInst::ListMove {
+                        dst,
+                        dst_index,
+                        src,
+                        src_index,
+                        ..
+                    } => {
+                        for place in [dst, src] {
+                            if let Some(k) = place_root_slot(place) {
+                                used_blocks.entry(k).or_default().insert(bb_idx);
+                                *write_counts.entry(k).or_insert(0) += usize::from(place == dst);
+                            }
+                        }
+                        collect_operand_slot_uses(dst_index, bb_idx, &mut used_blocks);
+                        collect_operand_slot_uses(src_index, bb_idx, &mut used_blocks);
+                    }
                     // Copy-on-write may store a copy back into the place it reads.
                     MirInst::MakeUnique { place, .. } => {
                         if let Some(k) = place_root_slot(place) {
@@ -1610,12 +1626,13 @@ impl<'a> FnLowerer<'a> {
                 }
                 (res, field_ty)
             }
-            MirPlace::Index { base, index } => {
+            MirPlace::Index { base, index, site } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
-                // Emit explicit `avocet.bounds_check` before every array/list load so Week 28
-                // `avocet.assume` range propagation can statically prove and eliminate it.
+                // Emit an explicit check before each array/list load so range propagation can
+                // prove and eliminate it when safe.
                 ops.push(MlirOp::AvocetBoundsCheck {
+                    site: Some(*site),
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
                     base_name: place_symbolic_name(base),
@@ -1776,7 +1793,7 @@ impl<'a> FnLowerer<'a> {
             }
             // `m[k] = v`: the map takes the owned value and a reference to the key, as
             // Cranelift's native path inserts it (Week 97).
-            MirPlace::Index { base, index }
+            MirPlace::Index { base, index, .. }
                 if self.native_release
                     && matches!(self.place_avo_ty(base), Some(Ty::Map { .. })) =>
             {
@@ -1790,7 +1807,7 @@ impl<'a> FnLowerer<'a> {
                     attrs: vec![("key_str".to_string(), MlirAttr::Bool(key_str))],
                 });
             }
-            MirPlace::Index { base, index } => {
+            MirPlace::Index { base, index, site } => {
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let (idx_v, idx_ty) = self.lower_operand(index, ops);
                 let (val, val_ty) = match self.place_avo_ty(base) {
@@ -1835,6 +1852,7 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 ops.push(MlirOp::AvocetBoundsCheck {
+                    site: Some(*site),
                     base: base_v.clone(),
                     base_ty: base_ty.clone(),
                     base_name: place_symbolic_name(base),
@@ -1842,12 +1860,6 @@ impl<'a> FnLowerer<'a> {
                     index_ty: idx_ty.clone(),
                     index_name: operand_symbolic_name(index),
                 });
-                // A native write past the end does nothing, as Cranelift's does (Week 95).
-                let skip = if self.native_release {
-                    vec![("oob_skip".to_string(), MlirAttr::Bool(true))]
-                } else {
-                    Vec::new()
-                };
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_set".to_string(),
                     result: None,
@@ -1855,7 +1867,6 @@ impl<'a> FnLowerer<'a> {
                     attrs: [
                         attrs,
                         vec![("base".to_string(), MlirAttr::Str(place_symbolic_name(base)))],
-                        skip,
                     ]
                     .concat(),
                 });
@@ -2164,6 +2175,7 @@ impl<'a> FnLowerer<'a> {
                     MirOperand::Place(local(index)?)
                 };
                 place = MirPlace::Index {
+                    site: (0, 0),
                     base: Box::new(place),
                     index: Box::new(index),
                 };
@@ -2218,11 +2230,12 @@ impl<'a> FnLowerer<'a> {
                     return (res, MlirType::AvocetPtr);
                 }
             }
-            MirOperand::Place(MirPlace::Index { base, index }) => {
+            MirOperand::Place(MirPlace::Index { base, index, site }) => {
                 if let Some(ty) = self.place_avo_ty(base) {
                     let (list, list_ty) = self.lower_wasm_make_unique(base, &ty, ops);
                     let (index, index_ty) = self.lower_operand(index, ops);
                     ops.push(MlirOp::AvocetBoundsCheck {
+                        site: Some(*site),
                         base: list.clone(),
                         base_ty: list_ty.clone(),
                         base_name: place_symbolic_name(base),
@@ -2421,6 +2434,23 @@ impl<'a> FnLowerer<'a> {
                 }
                 let signs = [self.operand_signed(left), self.operand_signed(right)];
                 self.lower_binop(*op, (lv, lty), (rv, rty), signs, ops)
+            }
+            MirRvalue::StrAppendOwned { left, right } => {
+                let left = self.lower_operand(left, ops);
+                let right = self.lower_operand(right, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: if self.wasm {
+                        "avocet.str_concat"
+                    } else {
+                        "avocet.str_append_owned"
+                    }
+                    .into(),
+                    result: Some((res.clone(), MlirType::AvocetStr)),
+                    operands: vec![left, right],
+                    attrs: vec![],
+                });
+                (res, MlirType::AvocetStr)
             }
             MirRvalue::DropReuse { place, type_name } => {
                 let (val, val_ty) = self.lower_place_read(place, ops);
@@ -2907,6 +2937,69 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetTaskHandle)
             }
             MirRvalue::Call { callee, args } => {
+                if self.native_release
+                    && callee.ends_with(".__slice")
+                    && let [start, end] = args.as_slice()
+                    && let Some(receiver) = callee.strip_suffix(".__slice")
+                    && let Some(&id) = self.name_to_local.get(receiver)
+                {
+                    let place = MirPlace::Local {
+                        id: avocet_hir::LocalId(id),
+                        name: receiver.to_string(),
+                    };
+                    let receiver_ty = self.place_avo_ty(&place);
+                    let list = self.lower_place_read(&place, ops);
+                    let operands = vec![
+                        list,
+                        self.lower_operand(&start.operand, ops),
+                        self.lower_operand(&end.operand, ops),
+                    ];
+                    // A list of boxes or of scalars stored at their natural size (`[i64]`,
+                    // `[f64]`, `[bool]`): the runtime copies each element by the list's stride.
+                    if let Some(list_ty) = match operands.as_slice() {
+                        [
+                            (_, list_ty @ (MlirType::AvocetList | MlirType::TensorDyn(_))),
+                            (_, MlirType::I64),
+                            (_, MlirType::I64),
+                        ] if matches!(receiver_ty, Some(Ty::List(_))) => Some(list_ty.clone()),
+                        _ => None,
+                    } {
+                        let result = self.fresh_val();
+                        let dup_elements = matches!(
+                            receiver_ty,
+                            Some(Ty::List(ref elem)) if avocet_mir::needs_rc(elem)
+                        );
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.list_slice".into(),
+                            result: Some((result.clone(), list_ty.clone())),
+                            operands,
+                            attrs: vec![("dup_elements".into(), MlirAttr::Bool(dup_elements))],
+                        });
+                        return (result, list_ty);
+                    }
+                }
+                if self.native_release
+                    && callee == "value.__map_get"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && map_slot_kind(&ty).is_some()
+                    && let Ty::Map { value, .. } = ty
+                {
+                    let result = self.fresh_val();
+                    let ty = ty_to_mlir(&value);
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_get".into(),
+                        result: Some((result.clone(), ty.clone())),
+                        operands,
+                        attrs: Vec::new(),
+                    });
+                    return (result, ty);
+                }
                 if self.wasm
                     && let Some(target) =
                         Ty::from_primitive_name(callee).filter(|ty| ty.narrow_int_range().is_some())
@@ -3091,6 +3184,32 @@ impl<'a> FnLowerer<'a> {
                         field: "len".into(),
                     };
                     return self.lower_place_read(&len, ops);
+                }
+                // These compiler-internal operations are reached only after a cursor bounds check.
+                if let (operation @ (".__utf8_byte" | ".__utf8_char"), [text, index]) =
+                    (callee.as_str(), args.as_slice())
+                {
+                    let byte = operation == ".__utf8_byte";
+                    let ty = if byte {
+                        MlirType::I64
+                    } else {
+                        MlirType::AvocetStr
+                    };
+                    let res = self.fresh_val();
+                    let text = self.lower_operand(&text.operand, ops);
+                    let index = self.lower_operand(&index.operand, ops);
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: if byte {
+                            "avocet.utf8_byte"
+                        } else {
+                            "avocet.utf8_char"
+                        }
+                        .into(),
+                        result: Some((res.clone(), ty.clone())),
+                        operands: vec![text, index],
+                        attrs: vec![],
+                    });
+                    return (res, ty);
                 }
                 // A built-in `str` method calls the runtime function Cranelift's native path
                 // calls; it borrows its arguments and returns a fresh value (Week 93).
@@ -4923,6 +5042,41 @@ fn lower_cfg_body(
                     }
                     lowerer.write_place(place, next_v, next_ty, &mut ops);
                 }
+                MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    site,
+                    span: _,
+                } => {
+                    let (dst_v, dst_ty) = lowerer.lower_place_read(dst, &mut ops);
+                    let (dst_index_v, dst_index_ty) = lowerer.lower_operand(dst_index, &mut ops);
+                    let (src_v, src_ty) = lowerer.lower_place_read(src, &mut ops);
+                    let (src_index_v, src_index_ty) = lowerer.lower_operand(src_index, &mut ops);
+                    let elem_ty = match lowerer.place_avo_ty(dst) {
+                        Some(Ty::List(elem)) => *elem,
+                        _ => Ty::Error,
+                    };
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.list_move".to_string(),
+                        result: None,
+                        operands: vec![
+                            (dst_v, dst_ty),
+                            (dst_index_v, dst_index_ty),
+                            (src_v, src_ty),
+                            (src_index_v, src_index_ty),
+                        ],
+                        attrs: vec![
+                            ("elem_size".to_string(), MlirAttr::Int(8)),
+                            ("line".to_string(), MlirAttr::Int(site.0 as i64)),
+                            ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                            ("line".to_string(), MlirAttr::Int(site.0 as i64)),
+                            ("col".to_string(), MlirAttr::Int(site.1 as i64)),
+                            ("elem_ty".to_string(), MlirAttr::Str(elem_ty.to_string())),
+                        ],
+                    });
+                }
                 MirInst::ContractCheck {
                     kind,
                     condition,
@@ -5546,7 +5700,7 @@ fn collect_rvalue_slot_uses(
         | MirRvalue::VariantField { operand: op, .. } => {
             collect_operand_slot_uses(op, bb_idx, used_blocks)
         }
-        MirRvalue::Binary { left, right, .. } => {
+        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_slot_uses(left, bb_idx, used_blocks);
             collect_operand_slot_uses(right, bb_idx, used_blocks);
         }

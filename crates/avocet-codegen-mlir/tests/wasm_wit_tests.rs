@@ -58,6 +58,35 @@ pub fn field_u16(a: u16, b: u16) -> u16 {
     row.value += b
     return row.value
 }
+pub fn nested_read(i: i64, j: i64) -> i64 {
+    let mut rows: [[i64]] = []
+    let empty: [i64] = []
+    rows.push(empty)
+    rows.push([0, 7])
+    return rows[i][j]
+}
+pub fn overwritten_index(i: i64) -> i64 {
+    let values = [0, 7]
+    let mut k = i
+    if k >= 0 and k < values.len {
+        k = 2
+        return values[k]
+    }
+    return 0
+}
+pub fn safe_read(i: i64) -> i64 {
+    let values = [0, 7]
+    return values.get(i) ?? -1
+}
+pub fn list_read(i: i64) -> i64 {
+    let values = [0, 7]
+    return values[i]
+}
+pub fn list_write(i: i64) -> i64 {
+    let mut values = [0, 7]
+    values[i] = 9
+    return values[1]
+}
 pub fn list_i8(a: i8, b: i8) -> i8 {
     let mut values: [i8] = [a]
     values[0] += b
@@ -86,6 +115,36 @@ assert.deepEqual(WebAssembly.Module.imports(mod), []);
 const f = new WebAssembly.Instance(mod).exports;
 assert.equal(f.require_positive(1n), 1n);
 const traps = (call, code) => assert.throws(call, e => e instanceof WebAssembly.RuntimeError && e.stack.includes(code));
+assert.equal(f.nested_read(1n, 1n), 7n);
+for (const [i, j, index, len, col] of [
+  [-1n, 0n, -1n, 2n, 16],
+  [0n, 0n, 0n, 0n, 19],
+  [1n, 2n, 2n, 2n, 19],
+]) {
+  traps(() => f.nested_read(i, j), 'E3023');
+  const field = key => f['E3023.index_out_of_bounds.' + key].value;
+  assert.deepEqual([field('index'), field('len'), field('col')], [index, len, col]);
+}
+assert.equal(f.list_read(1n), 7n);
+assert.equal(f.list_write(1n), 9n);
+traps(() => f.list_write(2n), 'E3023');
+assert.equal(f['avocet.trap.code'].value, 3023);
+assert.equal(f['E3023.index_out_of_bounds.index'].value, 2n);
+assert.equal(f['E3023.index_out_of_bounds.len'].value, 2n);
+traps(() => f.list_write(-1n), 'E3023');
+assert.equal(f['E3023.index_out_of_bounds.index'].value, -1n);
+traps(() => f.overwritten_index(0n), 'E3023');
+assert.equal(f.safe_read(0n), 0n);
+assert.equal(f.safe_read(2n), -1n);
+assert.equal(f.safe_read(-1n), -1n);
+for (const i of [-1n, 2n, 4294967296n, -(1n<<63n), (1n<<63n)-1n]) {
+  traps(() => f.list_read(i), 'E3023');
+  const field = key => f['E3023.index_out_of_bounds.' + key].value;
+  assert.equal(f['avocet.trap.code'].value, 3023);
+  assert.equal(field('index'), i);
+  assert.equal(field('len'), 2n);
+  assert.equal(field('col'), 18);
+}
 traps(() => f.require_positive(0n), 'E3012');
 traps(() => f.div_i32(1, 0), 'E3020');
 for (const [name, valid, expected, invalid] of [

@@ -472,26 +472,7 @@ fn prepare(
             func.blocks.clear();
         }
     }
-    let mut checks = ContractOptStats::default();
-    for func in &mut module.functions {
-        if func.blocks.is_empty() {
-            continue;
-        }
-        let redundant = crate::bounds_flow::redundant_checks(func);
-        for (block_idx, block) in func.blocks.iter_mut().enumerate() {
-            let mut op_idx = 0;
-            block.ops.retain(|op| {
-                let remove = redundant.contains(&(block_idx, op_idx));
-                op_idx += 1;
-                if matches!(op, MlirOp::AvocetBoundsCheck { .. }) {
-                    checks.total_bounds_checks += 1;
-                    checks.eliminated_bounds_checks += usize::from(remove);
-                    checks.retained_bounds_checks += usize::from(!remove);
-                }
-                !remove
-            });
-        }
-    }
+    let checks = crate::bounds_flow::eliminate_redundant_checks(&mut module);
     crate::scf_memref_lower::lower_scf_memref(&mut module, false);
     // Release executables use this prepared module directly. Apply the same LLVM hot-loop
     // attributes/folding as the analysis emitter so inlining hints reach the actual object.
@@ -689,10 +670,34 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.const_str"
                 | "avocet.const_none"
                 | "avocet.token_is_valid" => true,
-                "avocet.str_concat" => matches!(
+                "avocet.str_concat" | "avocet.str_append_owned" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                // `__slice` copies the requested range and preserves runtime stride. Its
+                // `dup_elements` metadata makes LLVM mirror Cranelift's CoreShared rule.
+                // A scalar list (`[i64]`, `[f64]`, `[bool]`) keeps its element size and needs
+                // no element references.
+                "avocet.list_slice" => {
+                    let dup_elements = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Bool(dup) if key == "dup_elements" => Some(*dup),
+                        _ => None,
+                    });
+                    match (operands.as_slice(), result) {
+                        (
+                            [
+                                (_, MlirType::AvocetList),
+                                (_, MlirType::I64),
+                                (_, MlirType::I64),
+                            ],
+                            Some((_, MlirType::AvocetList)),
+                        ) => dup_elements.is_some(),
+                        ([(_, list), (_, MlirType::I64), (_, MlirType::I64)], Some((_, out))) => {
+                            is_scalar_list(list) && out == list && dup_elements == Some(false)
+                        }
+                        _ => false,
+                    }
+                }
                 "avocet.call_builtin"
                     if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
                 {
@@ -708,8 +713,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         )]
                     )
                 }
-                // An element of a list of one-word values, read as `avocet_list_get_bytes`
-                // copies it; MIR dups a heap element it keeps (Week 94).
+                // A typed load borrows a one-word element. MIR dups a heap element it keeps.
                 "avocet.index_get" => {
                     let int = |key: &str| {
                         attrs.iter().find_map(|(name, value)| match value {
@@ -868,6 +872,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                "avocet.utf8_byte" | "avocet.utf8_char" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::AvocetStr), (_, MlirType::I64)]
+                ),
                 "avocet.str_method" => string_attr(attrs, "method")
                     .and_then(crate::llvm_lower::str_method_sig)
                     .is_some_and(|(_, params, _)| {
@@ -952,6 +960,15 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
                         && operands.iter().all(|(_, ty)| box_payload(ty))
                 }
+                "avocet.map_get" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                }
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]
@@ -969,6 +986,19 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         .any(|(key, value)| key == "stride" && matches!(value, MlirAttr::Int(8)))
                         && (string_attr(attrs, "release").is_some()
                             || attrs.iter().any(|(key, _)| key == "writeback"))
+                }
+                "avocet.list_move" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetList),
+                            (_, MlirType::I64),
+                            (_, MlirType::AvocetList),
+                            (_, MlirType::I64)
+                        ]
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "elem_size" && *value == MlirAttr::Int(8))
                 }
                 // Without the layout attributes LLVM would read and write at offset 0.
                 "avocet.field_get" => attrs.iter().any(|(key, _)| key == "offset"),

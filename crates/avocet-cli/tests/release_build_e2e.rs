@@ -159,7 +159,7 @@ pub fn main() {
         assert!(ir.contains("call ptr @avocet_cow_list("));
         // The common SCF/memref lowering expands list indexing into a bounds
         // check and a direct load, so the LLVM IR has no avocet_list_get call.
-        assert!(ir.contains("call void @avocet_aot_trap(i64 9001)"));
+        assert!(ir.contains("call void @avocet_trap_list_bounds(i64"));
         assert!(ir.contains("call void @avocet_aot_print_str("));
         assert!(ir.contains("call void @avocet_aot_print_bool("));
         let run_cli = Command::new(avocet_bin())
@@ -391,7 +391,7 @@ fn emit_mlir_cli_outputs_verified_llvm_ir_with_noalias_and_zero_bounds_traps() {
         "define ptr @scale_add(ptr noalias readonly %arg0, ptr noalias readonly %arg1, float %arg2)"
     ));
     assert!(stdout.contains("call void @llvm.assume(i1 "));
-    assert!(!stdout.contains("avocet_aot_trap(i64 9001)"));
+    assert!(!stdout.contains("avocet_trap_list_bounds(i64"));
 }
 
 #[test]

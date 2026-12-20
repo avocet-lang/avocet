@@ -1,9 +1,34 @@
-// Native TCP and TLS API declarations. Runtime implementations live in avocet-rt.
+/// Opens a TCP connection to `host:port` and returns a stream for reading and writing.
+/// An IPv6 host must be bracketed in the address; DNS, connection, and I/O failures return `Err`.
+/// Available on native targets.
 pub extern async fn connect(address: str) -> Result<Stream, str>
+
+/// Opens a TLS connection to `address`, validating the peer for `server_name`.
+/// Pass an empty `ca_file` to use platform trust roots; otherwise use that CA certificate file.
+/// Invalid certificates, name mismatches, and connection failures return `Err`.
 pub extern async fn connect_tls(address: str, server_name: str, ca_file: str) -> Result<Stream, str>
+
+/// Listens for TCP connections at `host:port` and returns a listener.
+/// Use port `0` to ask the operating system to choose an available port.
 pub extern fn listen(address: str) -> Result<Listener, str>
+
+/// Listens for TLS connections using a PEM certificate chain and private key file.
+/// Returns an error if the address or credentials cannot be opened or initialized.
 pub extern fn listen_tls(address: str, cert_file: str, key_file: str) -> Result<Listener, str>
+
+/// Waits for and accepts one incoming connection from `listener`.
+/// For a TLS listener, this completes the TLS handshake before returning the stream.
 pub extern async fn accept(listener: Listener) -> Result<Stream, str>
+
+/// Returns the listener's bound address in `host:port` form (brackets IPv6 hosts).
+/// This reports the actual port selected when the listener was created with port `0`.
 pub extern fn address(listener: Listener) -> Result<str, str>
+
+/// Reads at most `max_bytes` bytes from `stream`, returning them as integers in `0..=255`.
+/// A zero-length request returns an empty array; an empty result can also indicate peer closure.
+/// Negative sizes and read failures return `Err`.
 pub extern async fn read(stream: Stream, max_bytes: i64) -> Result<[i64], str>
+
+/// Writes all bytes in `bytes` to `stream`; each integer must be in `0..=255`.
+/// Returns `Ok(())` only after the complete array is written, or `Err` on invalid input or I/O failure.
 pub extern async fn write(stream: Stream, bytes: [i64]) -> Result<(), str>

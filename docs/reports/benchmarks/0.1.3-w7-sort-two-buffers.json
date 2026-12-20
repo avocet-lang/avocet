@@ -1,0 +1,444 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "baseline_revision": "a5b71cc95b900bfef2d25b6d2cf7e9439fefcd8f",
+  "candidate_revision": "a5b71cc95b900bfef2d25b6d2cf7e9439fefcd8f+working-tree",
+  "runtime": "avocet 0.1.2, Release LLVM",
+  "runs": 15,
+  "order": "alternating before/after",
+  "cases": {
+    "record_sort_50000": {
+      "checksum": "6cce36d9f8a9e151b100234af75cca89d55bcb94c153f51847debdf1f39cae45",
+      "before": [
+        {
+          "prep_ns": 2788800,
+          "sort_ns": 19831400,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2750200,
+          "sort_ns": 19624800,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2732000,
+          "sort_ns": 19283500,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2712900,
+          "sort_ns": 18941600,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2628000,
+          "sort_ns": 18938600,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2851300,
+          "sort_ns": 18664900,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2656600,
+          "sort_ns": 18802500,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2796800,
+          "sort_ns": 18824700,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2670700,
+          "sort_ns": 19180100,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2666700,
+          "sort_ns": 19144800,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2662700,
+          "sort_ns": 19368800,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2844100,
+          "sort_ns": 18914000,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2707100,
+          "sort_ns": 22931200,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2943100,
+          "sort_ns": 19325500,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2638500,
+          "sort_ns": 18898800,
+          "checksum": [
+            "1000000"
+          ]
+        }
+      ],
+      "two_buffers": [
+        {
+          "prep_ns": 2711000,
+          "sort_ns": 19413100,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2725500,
+          "sort_ns": 19002200,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2653500,
+          "sort_ns": 19207100,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2633200,
+          "sort_ns": 18644100,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2702300,
+          "sort_ns": 18448800,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2643000,
+          "sort_ns": 18404000,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2729000,
+          "sort_ns": 18777300,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2615500,
+          "sort_ns": 18285400,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2683500,
+          "sort_ns": 18591100,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2611400,
+          "sort_ns": 18760600,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2679000,
+          "sort_ns": 18549600,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2655000,
+          "sort_ns": 19743200,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2872900,
+          "sort_ns": 19138300,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2615100,
+          "sort_ns": 19164600,
+          "checksum": [
+            "1000000"
+          ]
+        },
+        {
+          "prep_ns": 2763200,
+          "sort_ns": 19638700,
+          "checksum": [
+            "1000000"
+          ]
+        }
+      ]
+    },
+    "record_sort_500000": {
+      "checksum": "0036658964205cccb621456fc1376a688cdc27da5be543faa4762303520d5a1c",
+      "before": [
+        {
+          "prep_ns": 26582200,
+          "sort_ns": 329397500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26594300,
+          "sort_ns": 333365000,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26117600,
+          "sort_ns": 319684000,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26482400,
+          "sort_ns": 323404400,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26561700,
+          "sort_ns": 320173700,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26519700,
+          "sort_ns": 320500600,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26312600,
+          "sort_ns": 328349400,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26105800,
+          "sort_ns": 322328200,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26868100,
+          "sort_ns": 325180900,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26370900,
+          "sort_ns": 321424500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26746000,
+          "sort_ns": 323942500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26357700,
+          "sort_ns": 326383300,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26407000,
+          "sort_ns": 321360900,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26090000,
+          "sort_ns": 326500300,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26470500,
+          "sort_ns": 332523100,
+          "checksum": [
+            "1000002"
+          ]
+        }
+      ],
+      "two_buffers": [
+        {
+          "prep_ns": 26342500,
+          "sort_ns": 314478500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26234100,
+          "sort_ns": 312841600,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26221500,
+          "sort_ns": 321435600,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26360000,
+          "sort_ns": 323297800,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26011300,
+          "sort_ns": 314116200,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26237800,
+          "sort_ns": 322704300,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26832600,
+          "sort_ns": 316268300,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26810300,
+          "sort_ns": 328131700,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26199600,
+          "sort_ns": 313430500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26964000,
+          "sort_ns": 316969600,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26549900,
+          "sort_ns": 316020500,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26505800,
+          "sort_ns": 318720000,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26883600,
+          "sort_ns": 313327300,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26949100,
+          "sort_ns": 329524700,
+          "checksum": [
+            "1000002"
+          ]
+        },
+        {
+          "prep_ns": 26106800,
+          "sort_ns": 309243100,
+          "checksum": [
+            "1000002"
+          ]
+        }
+      ]
+    }
+  }
+}

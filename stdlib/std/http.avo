@@ -1,38 +1,74 @@
-// Native HTTP client and server API declarations. See network.md for protocol behavior.
+/// Fetches `url` with GET and returns its UTF-8 body only for a 2xx status.
+/// Requires an absolute `http://` or `https://` URL; network and decoding failures return `Err`.
+/// Each request opens a connection, follows no redirects, and is subject to the 8 MiB body limit.
 pub extern async fn get_text(url: str) -> Result<str, str>
 
+/// Fetches `url` with GET and decodes a 2xx response body into `T` using `std.json` rules.
+/// Requires `T: Deserialize`; HTTP, UTF-8, and JSON decoding failures return `Err`.
 pub extern async fn get_json<T: Deserialize>(url: str) -> Result<T, str>
 
+/// Sends a UTF-8 request body and returns the response status and UTF-8 body.
+/// Non-2xx statuses are returned normally; connection, size-limit, or UTF-8 failures return `Err`.
 pub extern async fn request(method: str, url: str, body: str) -> Result<(i64, str), str>
 
+/// Sends a UTF-8 request with optional custom TLS roots or plaintext HTTP/2 prior knowledge.
+/// Pass an empty `ca_file` to use platform roots; `http2_prior_knowledge` selects cleartext HTTP/2.
+/// Returns status and UTF-8 response body, including for non-2xx statuses.
 pub extern async fn request_with_options(method: str, url: str, body: str, ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, str), str>
 
+/// Starts an HTTP server at `host:port`; port `0` requests an available ephemeral port.
+/// The server accepts HTTP/1.1 and HTTP/2 connections; failures return `Err`.
 pub extern fn listen(address: str) -> Result<Server, str>
 
+/// Starts an HTTPS server using a PEM certificate chain and private key.
+/// The server negotiates HTTP/1.1 or HTTP/2 with TLS ALPN; invalid credentials return `Err`.
 pub extern fn listen_tls(address: str, cert_file: str, key_file: str) -> Result<Server, str>
 
+/// Waits for the next HTTP request accepted by `server`.
+/// The async wait can be cancelled; network and protocol failures return `Err`.
 pub extern async fn accept(server: Server) -> Result<Request, str>
 
+/// Returns the server's actual bound `host:port`, including its assigned ephemeral port.
 pub extern fn address(server: Server) -> Result<str, str>
 
+/// Returns the request method, such as `GET` or `POST`.
 pub extern fn method(request: Request) -> str
 
+/// Returns the request target, including its path and query string.
 pub extern fn target(request: Request) -> str
 
+/// Decodes the request body as UTF-8; malformed bytes return an `InvalidData` error.
+/// Use `body_bytes` when the body may be binary or must be decoded separately.
 pub extern fn body(request: Request) -> Result<str, str>
 
+/// Returns the negotiated request protocol, such as `HTTP/1.1` or `HTTP/2`.
 pub extern fn protocol(request: Request) -> str
 
+/// Sends one final response with a UTF-8 body and `text/plain; charset=utf-8` content type.
+/// Status must be 200–599; 204, 205, and 304 require an empty body. A request accepts one response.
 pub extern fn respond(request: Request, status: i64, body: str) -> Result<(), str>
 
+/// Sends one final UTF-8 response with the supplied non-empty `Content-Type` value.
+/// Status and body rules match `respond`; invalid header values return `Err`.
 pub extern fn respond_with_content_type(request: Request, status: i64, content_type: str, body: str) -> Result<(), str>
 
+/// Sends a request with UTF-8 header pairs and an arbitrary byte body.
+/// Returns status, response headers, and raw response bytes, including for non-2xx status codes.
+/// Each request opens a connection, does not follow redirects, and has an 8 MiB body limit.
 pub extern async fn request_bytes(method: str, url: str, headers: [(str, str)], body: [u8]) -> Result<(i64, [(str, str)], [u8]), str>
 
+/// Byte-request variant with optional custom TLS roots or plaintext HTTP/2 prior knowledge.
+/// Empty `ca_file` uses platform roots; the boolean enables cleartext HTTP/2 when true.
 pub extern async fn request_bytes_with_options(method: str, url: str, headers: [(str, str)], body: [u8], ca_file: str, http2_prior_knowledge: bool) -> Result<(i64, [(str, str)], [u8]), str>
 
+/// Returns the request's unmodified body bytes, suitable for binary payloads.
 pub extern fn body_bytes(request: Request) -> [u8]
 
+/// Returns request headers as ordered name/value pairs with lowercase names.
+/// Repeated names remain separate; invalid UTF-8 header values return `Err`.
 pub extern fn headers(request: Request) -> Result<[(str, str)], str>
 
+/// Sends one response with byte headers and a raw body; omitted content type defaults to octet-stream.
+/// Status must be 200–599, no response may follow, and 204, 205, and 304 require an empty body.
+/// Invalid or transport-managed headers are rejected with `Err`.
 pub extern fn respond_bytes(request: Request, status: i64, headers: [(str, str)], body: [u8]) -> Result<(), str>

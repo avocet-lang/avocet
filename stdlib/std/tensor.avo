@@ -1,3 +1,8 @@
-// Native tensor constructors. Tensor operations are implemented by the tensor runtime.
+/// Copies `values` into a row-major CPU tensor with the requested `shape`.
+/// The shape must contain non-negative dimensions whose product equals `values.len`.
+/// Supported element types are `f32`, `f64`, `i32`, and `i64`; invalid shapes or types return `Err`.
 pub extern fn from_list<T>(values: [T], shape: [i64]) -> Result<Tensor<T>, str>
+
+/// Takes ownership of a one-shot DLPack capsule or Python DLPack provider's tensor storage.
+/// The result retains the provider's shape and CPU/CUDA device; invalid or unsupported capsules return `PyError`.
 pub extern fn from_dlpack<T>(value: py.Object) -> Result<Tensor<T>, PyError>

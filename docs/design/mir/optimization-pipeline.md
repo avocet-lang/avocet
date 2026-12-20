@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
-related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005]
+last-reviewed: 2026-12-19
+related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-MEM-005, DESIGN-MIR-002, ADR-0011, RFC-0011, RFC-0013]
 ---
 
 # MIR 검사와 최적화 파이프라인
@@ -14,6 +14,10 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 ## Overview
 
 모든 백엔드는 같은 패스를 거친 MIR을 받는다. 순서는 [`lower_with_imports`](../../../crates/avocet-mir/src/lib.rs)가 정한다. 아래 순서를 바꾸는 것은 설계 변경이다.
+
+## 리스트 읽기
+
+[ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기·쓰기 검사는 원본 대괄호 위치를 갖는다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 모든 유입 경로에서 증명될 때만 중복 검사를 제거한다. 검사와 저장 사이에는 사용자 호출이 없고, 인덱스 대입의 기존 순서대로 수신자·인덱스, RHS, 검사, 저장을 실행한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
 
 ## Algorithms
 
@@ -30,7 +34,15 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 | 9 | `promote` | 스레드 경계에 원자적 승격 삽입 | 승격되는 값을 10이 탈출로 보아 스택에 두지 않는다. |
 | 10 | [`escape`](../memory/stack-promotion.md) | 탈출하지 않는 값을 스택으로 | 남은 힙 할당만 11의 대상이 된다. |
 | 11 | [`uniqueness`](../memory/copy-on-write.md) | 제자리 갱신 전에 `make_unique` 삽입 | 스택에 둔 값에는 검사가 필요 없다. |
-| 12 | `codegen_support` | 구현되지 않은 조합을 `E4017`, `W4019`로 보고 | 실제로 코드 생성할 형태를 본다. |
+| 12 | `codegen_support` | 미지원 조합을 `E4017`로 보고 | 실제로 코드 생성할 형태를 본다. |
+
+CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 바이트 오프셋 루프로 하강한다. 순회 원본을 한 번 평가해 루프 동안 소유 참조를 보존하고, 연속 바이트는 건너뛴다. 바이트 읽기는 오프셋이 원본 길이보다 작다고 확인한 경로에서만 실행한다. 본문이 `str` 값을 사용하면 스칼라 하나의 바이트만 복사해 독립적인 문자열로 만든다. 바인딩의 모든 사용이 단일 ASCII 리터럴과의 동등 비교일 때는 첫 바이트로 비교한다. ASCII 바이트와 멀티바이트 스칼라의 첫 바이트 범위는 겹치지 않는다. 리스트 값으로 사용하는 `chars()` 호출은 기존 방식으로 하강한다. CFG 생성에서 도입한 참조와 문자 값의 수명은 Perceus가 분석한다.
+
+`sort_by`는 비교 함수를 인라인한 안정적인 bottom-up 병합 정렬로 하강한다. 원본은 읽기 전용으로 두고, 전체 범위 `__slice`로 독립적인 두 작업 목록을 만든 뒤 번갈아 쓴다. 리스트 슬라이스 결과는 새 저장소를 소유하므로 유일성 분석이 루프를 가로질러 소유권을 추적하고 원소 쓰기의 COW 검사를 제거한다. 네이티브 Release에서 리스트 `__slice`는 LLVM의 `avocet.list_slice` 연산으로 런타임 범위 복사를 호출한다. 힙 원소의 참조는 `CoreShared` 메서드 계약에 따라 복사 결과에서 증가한다. 인덱스 검사는 증명된 범위만 제거하며, 나머지는 유지한다.
+
+인라인한 비교 클로저의 `mut` 없는 매개변수는 일반 함수의 기본 매개변수처럼 원소를 읽기 전용으로 빌린다([RFC-0011](../../rfcs/0011-borrowed-sort-comparator-elements.md)). HIR 하강은 해당 지역 변수에 `borrowed`를 표시하고, CFG 생성은 범위 검사하는 원소 위치를 임시 값 없이 그 지역 변수에 바로 묶는다. 클로저는 컴파일러가 만든 작업 목록을 이름으로 가리킬 수 없고, 비교가 끝날 때까지 작업 목록에 쓰지 않으므로 빌림은 비교 본문 동안 유효하다. Perceus의 처리는 [빌린 지역 변수](../memory/perceus.md#algorithms)에 있다. `mut` 매개변수는 기존처럼 원소의 복사본을 소유한다. 함수 이름 비교자는 일반 호출 규칙을 따른다.
+
+힙 원소의 병합 쓰기는 전용 `list_move` MIR 명령으로 워드를 옮기며 원소별 `dup`·교체·해제를 하지 않는다([RFC-0013](../../rfcs/0013-sort-merge-element-moves.md), [설계](sort-merge-element-moves.md)). Cranelift 네이티브와 LLVM Release에 구현되어 있다. WASM의 `__slice` 미지원 때문에 WASM 정렬 경로는 아직 완료되지 않았다.
 
 ## Invariants
 
@@ -44,13 +56,15 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다.
 
+UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)와 [Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)가 확인한다.
+
 ## Implementation Status
 
 표의 모든 패스가 구현되어 있다.
 
 ## Known Limitations
 
-Cranelift에서 트리 방출기로 컴파일하는 힙 본문은 `AVOCET_STRICT_ALLOC_AUDIT=1`에서 `W4019`로 보고한다. [Cranelift의 남은 제약](../codegen/cranelift.md#known-limitations)
+호스트 네이티브 검사에서는 MIR 검사 후 [Cranelift 선택 분석](../../../crates/avocet-codegen-cranelift/src/jit_project.rs)을 실행한다. 거부된 본문의 진단은 [ADR-0008](../../adr/0008-native-check-rejected-bodies.md)을 따른다.
 
 ## Related Documents
 

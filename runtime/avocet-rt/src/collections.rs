@@ -7,7 +7,7 @@ use std::mem::{align_of, size_of};
 use std::ptr;
 use std::slice;
 
-use crate::alloc::{avocet_alloc, avocet_drop, avocet_drop_with_dtor};
+use crate::alloc::{avocet_alloc, avocet_drop, avocet_drop_with_dtor, header_ptr_const};
 
 // ============================================================================
 // 1. Heap Strings: `[ObjHeader (8B) | len: u64 (8B) | utf8 bytes (len B) | NUL (1B)]`
@@ -16,10 +16,17 @@ use crate::alloc::{avocet_alloc, avocet_drop, avocet_drop_with_dtor};
 // bytes for C FFI (RFC-0004 §2.1, Week 42).
 // ============================================================================
 
-/// Payload bytes of a heap string of `len` UTF-8 bytes: length word, bytes, trailing NUL.
+#[inline]
+fn str_capacity(len: usize) -> usize {
+    len.checked_next_power_of_two()
+        .filter(|&capacity| capacity <= isize::MAX as usize / 2)
+        .unwrap_or(len)
+}
+
+/// Payload bytes of a heap string: length word, byte capacity, and room for the NUL.
 #[inline]
 fn str_payload_size(len: usize) -> usize {
-    size_of::<u64>() + len + 1
+    size_of::<u64>() + str_capacity(len) + 1
 }
 
 /// Returns the NUL-terminated byte pointer of an Avocet string (`s.as_c_str()`). Heap strings
@@ -149,6 +156,36 @@ pub unsafe extern "C" fn avocet_str_concat(a: *const u8, b: *const u8) -> *mut u
         }
     }
     payload
+}
+
+/// Concatenates two strings and consumes the caller's reference to the left string.
+///
+/// # Safety
+/// `a` must be null or a valid owned string pointer. `b` must be null or a valid string
+/// pointer held live through the call. It may alias `a`, including borrowing that reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_str_append_owned(a: *mut u8, b: *const u8) -> *mut u8 {
+    // The zero header also rules out static, atomic, and pinned values.
+    if !a.is_null() && unsafe { (*header_ptr_const(a)).load_raw() } == 0 {
+        let len = unsafe { a.cast::<u64>().read() } as usize;
+        let suffix = unsafe { avocet_str_bytes(b) };
+        let total = len + suffix.len();
+        if total <= str_capacity(len) {
+            unsafe {
+                let data = a.add(size_of::<u64>());
+                // Even for self-append, the source ends where the destination begins.
+                ptr::copy_nonoverlapping(suffix.as_ptr(), data.add(len), suffix.len());
+                data.add(total).write(0);
+                a.cast::<u64>().write(total as u64);
+            }
+            return a;
+        }
+    }
+    unsafe {
+        let result = avocet_str_concat(a, b);
+        avocet_str_drop(a);
+        result
+    }
 }
 
 /// Formats an `i64` into a Perceus heap string.

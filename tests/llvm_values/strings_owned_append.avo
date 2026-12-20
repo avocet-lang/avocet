@@ -1,0 +1,28 @@
+fn append_borrowed(s: str) -> str {
+    return s + "?"
+}
+
+fn verify() -> str {
+    let mut value = ""
+    value = value + "한"
+    let alias = value
+    value = value + "!"
+    assert alias == "한"
+
+    value = value + value
+    let result = append_borrowed(value)
+    assert value == "한!한!"
+    value = value + "\0"
+    value = value + ""
+    assert value == "한!한!\0"
+    assert value.len == 9
+    return result
+}
+
+test "owned string append" {
+    assert verify() == "한!한!?"
+}
+
+pub fn main() {
+    println(verify())
+}

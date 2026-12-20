@@ -14,14 +14,6 @@ pub(super) fn closure_call(callee: &str) -> Option<(&str, &str)> {
     matches!(kind, "scope" | "spawn" | "timeout").then_some((kind, target))
 }
 
-pub(super) fn uses_task_closures(cfg: &MirCfgBody) -> bool {
-    cfg.blocks.iter().flat_map(|block| &block.insts).any(|inst| {
-        matches!(inst, MirInst::Assign { rvalue: avocet_mir::MirRvalue::Call { callee, .. }, .. }
-            | MirInst::Eval { rvalue: avocet_mir::MirRvalue::Call { callee, .. }, .. }
-            if closure_call(callee).is_some())
-    })
-}
-
 /// The timeout error representation: plain text, or the tag of a `Timeout(str)` variant.
 pub(super) fn timeout_variant(meta: &ProgramMeta<'_>, result: &Ty) -> Option<Option<i64>> {
     let Ty::Result { err, .. } = result else {
@@ -133,6 +125,7 @@ pub(super) fn compile_adapters<M: Module>(
             is_mut: false,
             is_param: true,
             stack_promoted: false,
+            borrowed: false,
         })
         .collect();
     let insts = params

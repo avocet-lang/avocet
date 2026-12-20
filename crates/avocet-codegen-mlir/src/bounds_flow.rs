@@ -115,6 +115,9 @@ fn transfer<'a>(
             MlirOp::AvocetBoundsCheck {
                 base,
                 index: offset,
+                // Writes and mutable borrows trap on failure too, so a surviving
+                // check proves the pair valid on every reachable successor.
+                site: Some(_),
                 ..
             } => {
                 if let (Some(&base), Some(&offset)) =
@@ -208,4 +211,32 @@ fn overwrite_slot<'a>(
             .collect();
         checked.extend(copies);
     }
+}
+
+/// Executable backends use value identity and successful checks on every incoming
+/// path. A comparison on a variable name alone is stale after reassignment.
+pub(crate) fn eliminate_redundant_checks(
+    module: &mut crate::MlirModule,
+) -> crate::ContractOptStats {
+    let mut checks = crate::ContractOptStats::default();
+    for func in &mut module.functions {
+        if func.blocks.is_empty() {
+            continue;
+        }
+        let redundant = redundant_checks(func);
+        for (block_idx, block) in func.blocks.iter_mut().enumerate() {
+            let mut op_idx = 0;
+            block.ops.retain(|op| {
+                let remove = redundant.contains(&(block_idx, op_idx));
+                op_idx += 1;
+                if matches!(op, MlirOp::AvocetBoundsCheck { .. }) {
+                    checks.total_bounds_checks += 1;
+                    checks.eliminated_bounds_checks += usize::from(remove);
+                    checks.retained_bounds_checks += usize::from(!remove);
+                }
+                !remove
+            });
+        }
+    }
+    checks
 }

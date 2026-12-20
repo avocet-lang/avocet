@@ -100,6 +100,53 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
 }
 
 #[test]
+fn owned_string_append_preserves_values_in_jit_debug_and_llvm() {
+    let source = repo().join("tests/llvm_values/strings_owned_append.avo");
+    let dir = scratch("owned_append");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let debug_bin = exe(&dir, "debug");
+    debug(&source, &debug_bin);
+    let output = run(&debug_bin);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(stdout(&output), "한!한!?\n");
+
+    let llvm_bin = exe(&dir, "release");
+    let ir = dir.join("append.ll");
+    let build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir)
+        .arg("-o")
+        .arg(&llvm_bin)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    if stdout(&build).contains("[LLVM -O3:") {
+        let (compiled, total) = llvm_fns(&build);
+        assert_eq!(compiled, total, "{}", text(&build));
+        let ir = fs::read_to_string(ir).unwrap();
+        assert!(ir.contains("call ptr @avocet_str_append_owned("));
+        assert!(ir.contains("call ptr @avocet_str_concat("));
+    } else {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&build)
+        );
+    }
+    let output = run(&llvm_bin);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(stdout(&output), "한!한!?\n");
+}
+
+#[test]
 fn scalars_fixture_compiles_every_function_with_llvm_and_matches_debug() {
     assert_value_fixture(
         "scalars",
@@ -131,6 +178,92 @@ fn strings_contracts_fixture_compiles_every_function_with_llvm_and_matches_debug
         "strings_contracts",
         "[ADA] score=9.5 rank=3 ok=true\n.....a_b\n[]\n-1 1 0\n21\n",
     );
+}
+
+#[test]
+fn utf8_iteration_compiles_every_function_with_llvm_and_matches_debug() {
+    assert_value_fixture("strings_utf8_for", "2\n");
+}
+
+#[test]
+fn nested_list_reads_inline_both_levels_and_keep_bounds_behavior() {
+    let dir = scratch("nested_list_reads");
+    for (name, row, col, expected) in [
+        ("valid", 1, 1, "3.5\n"),
+        ("empty_row", 0, 0, "at 2:17 (index=0, len=0)"),
+        ("negative_row", -1, 0, "at 2:14 (index=-1, len=2)"),
+        ("large_column", 1, 2, "at 2:17 (index=2, len=2)"),
+    ] {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(
+            &source,
+            format!(
+                r#"fn read(xs: [[f64]], i: i64, j: i64) -> f64 {{
+    return xs[i][j]
+}}
+
+pub fn main() {{
+    let mut xs: [[f64]] = []
+    let empty: [f64] = []
+    let mut row: [f64] = []
+    row.push(1.25)
+    row.push(3.5)
+    xs.push(empty)
+    xs.push(row)
+    println(read(xs, {row}, {col}))
+}}
+"#
+            ),
+        )
+        .unwrap();
+
+        let debug_exe = exe(&dir, &format!("{name}_debug"));
+        debug(&source, &debug_exe);
+        let verify = |output: Output| {
+            if name == "valid" {
+                assert!(output.status.success(), "{name}: {}", text(&output));
+                assert_eq!(stdout(&output), expected, "{name}");
+            } else {
+                assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
+                assert!(
+                    String::from_utf8_lossy(&output.stderr)
+                        .contains(&format!("E3023 index_out_of_bounds {expected}")),
+                    "{name}: {}",
+                    text(&output)
+                );
+            }
+        };
+        verify(run(&debug_exe));
+
+        let release_exe = exe(&dir, &format!("{name}_release"));
+        let ir_path = dir.join(format!("{name}.ll"));
+        let build = avocet()
+            .args(["build", "--release", "--emit-llvm-ir"])
+            .arg(&ir_path)
+            .arg("-o")
+            .arg(&release_exe)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{name}: {}", text(&build));
+        if !stdout(&build).contains("[LLVM -O3:") {
+            assert!(
+                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                "{}",
+                text(&build)
+            );
+            continue;
+        }
+        assert_eq!(llvm_fns(&build), (2, 2), "{name}: {}", text(&build));
+        let ir = fs::read_to_string(ir_path).unwrap();
+        assert!(ir.contains("load ptr, ptr %list_elem"), "{ir}");
+        assert!(ir.contains("load double, ptr %list_elem"), "{ir}");
+        assert!(!ir.contains("@avocet_list_get"), "{ir}");
+
+        assert!(ir.contains("call void @avocet_trap_list_bounds("));
+        verify(run(&release_exe));
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Builds `tests/llvm_values/<name>.avo` in Debug and Release. LLVM must compile every function
@@ -278,5 +411,201 @@ pub fn main() {
         assert!(release_run.status.success(), "{}", text(&release_run));
         assert_eq!(stdout(&release_run), expected);
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_bounds_static_and_jit_diagnostics() {
+    let dir = scratch("list_bounds");
+    let path = dir.join("bounds.avo");
+    for (body, detail) in [
+        ("let xs = [0, 1] let i = 2 return xs[i]", "index=2 len=2"),
+        ("let xs: [i64] = [] return xs[i]", "len=0"),
+        ("return values[-1]", "index=-1"),
+        (
+            "let rows = [[0], [1, 2]] return rows[0][1]",
+            "index=1 len=1",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!("fn bad(values: [i64], i: i64) -> i64 {{ {body} }}"),
+        )
+        .unwrap();
+        for args in [&["check"][..], &["build"], &["build", "--release"]] {
+            let out = avocet().args(args).arg(&path).output().unwrap();
+            assert!(
+                !out.status.success()
+                    && text(&out).contains("E3023")
+                    && text(&out).contains(detail),
+                "{}",
+                text(&out)
+            );
+        }
+    }
+    fs::write(
+        &path,
+        r#"fn read(xs: [i64], i: i64) -> i64 {
+    return xs[i]
+}
+test "safe" {
+    let xs = [0]
+    assert xs.get(-1) == none
+    assert xs.get(1) == none
+    assert xs.get(0) == Some(0)
+    if false { println(xs[1]) }
+    assert true or xs[2] == 0
+}
+test "bounds" { println(read([0], -1)) }
+"#,
+    )
+    .unwrap();
+    let jit = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+    assert!(!jit.status.success(), "{report}");
+    assert_eq!(report["summary"]["errors"], 1, "{report}");
+    let diag = &report["diagnostics"][0];
+    assert_eq!(diag["code"], "E3023", "{report}");
+    assert_eq!(diag["category"], "index_out_of_bounds");
+    assert_eq!(diag["spans"][0]["line"], 2);
+    assert_eq!(diag["spans"][0]["col_start"], 14);
+    assert!(
+        diag["message"]
+            .as_str()
+            .unwrap()
+            .contains("index=-1, len=1")
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unused_nested_read_traps_before_column_side_effect() {
+    let dir = scratch("list_bounds_order");
+    let path = dir.join("order.avo");
+    fs::write(
+        &path,
+        r#"fn column() -> i64 { println(99) return 0 }
+fn read(rows: [[i64]], i: i64) {
+    rows[i][column()]
+}
+pub fn main() {
+    let mut rows: [[i64]] = []
+    rows.push([42])
+    read(rows, 1)
+}
+"#,
+    )
+    .unwrap();
+    for optimized in [false, true] {
+        let bin = exe(&dir, if optimized { "release" } else { "debug" });
+        if optimized {
+            if release(&path, &bin).is_none() {
+                continue;
+            }
+        } else {
+            debug(&path, &bin);
+        }
+        let out = run(&bin);
+        assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+        assert!(
+            stdout(&out).is_empty() && text(&out).contains("E3023"),
+            "{}",
+            text(&out)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_index_write_traps_with_read_bounds_diagnostic() {
+    let dir = scratch("list_bounds_write");
+    let path = dir.join("write.avo");
+    fs::write(
+        &path,
+        r#"fn value() -> i64 { println(99) return 8 }
+fn read(i: i64) -> i64 {
+    let mut xs = [0]
+    xs[i] = value()
+    return xs[0]
+}
+pub fn main() { println(read(1)) }
+"#,
+    )
+    .unwrap();
+    let debug_bin = exe(&dir, "debug");
+    debug(&path, &debug_bin);
+    let debug_out = run(&debug_bin);
+    assert_eq!(debug_out.status.code(), Some(101), "{}", text(&debug_out));
+    assert_eq!(stdout(&debug_out), "99\n", "{}", text(&debug_out));
+    assert!(
+        text(&debug_out).contains("E3023 index_out_of_bounds at 4:7 (index=1, len=1)"),
+        "{}",
+        text(&debug_out)
+    );
+
+    let release_bin = exe(&dir, "release");
+    if let Some(build) = release(&path, &release_bin) {
+        assert_eq!(llvm_fns(&build), (3, 3), "{}", text(&build));
+        let out = run(&release_bin);
+        assert_eq!(out.status.code(), Some(101), "{}", text(&out));
+        assert_eq!(stdout(&out), "99\n", "{}", text(&out));
+        assert!(
+            text(&out).contains("E3023 index_out_of_bounds at 4:7 (index=1, len=1)"),
+            "{}",
+            text(&out)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn statically_invalid_list_index_write_is_a_compile_error() {
+    let dir = scratch("list_bounds_static_write");
+    let path = dir.join("write.avo");
+    fs::write(&path, "pub fn main() { let mut xs = [0] xs[-1] = 8 }\n").unwrap();
+    let out = avocet()
+        .args(["check", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["summary"]["errors"], 1, "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "E3023", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["category"], "index_out_of_bounds",
+        "{report}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jit_list_index_write_traps_with_original_site() {
+    let dir = scratch("list_bounds_jit_write");
+    let path = dir.join("write.avo");
+    fs::write(
+        &path,
+        r#"fn write(i: i64) {
+    let mut xs = [0]
+    xs[i] = 8
+}
+test "out of bounds write" { write(1) }
+"#,
+    )
+    .unwrap();
+    let out = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], "E3023", "{report}");
+    assert_eq!(report["diagnostics"][0]["category"], "index_out_of_bounds");
+    assert_eq!(report["diagnostics"][0]["spans"][0]["line"], 3);
     let _ = fs::remove_dir_all(&dir);
 }

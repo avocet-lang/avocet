@@ -303,6 +303,10 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     let _ = writeln!(out, "  llvm.func @avocet_aot_trap(i64)");
     let _ = writeln!(
         out,
+        "  llvm.func @avocet_trap_list_bounds(i64, i64, i32, i32)"
+    );
+    let _ = writeln!(
+        out,
         "  llvm.func @avocet_cow_record(!llvm.ptr, i64, i64) -> !llvm.ptr"
     );
     let _ = writeln!(
@@ -824,6 +828,21 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         operands.join(", "),
                         tys.join(", ")
                     );
+                } else if op_name == "avocet.bounds_trap" && operands.len() == 2 {
+                    let id = *lbl_counter;
+                    *lbl_counter += 1;
+                    for key in ["line", "col"] {
+                        let n = generic_int_attr(attrs, key);
+                        let _ = writeln!(
+                            out,
+                            "    %bc_{key}_{id} = llvm.mlir.constant({n} : i32) : i32"
+                        );
+                    }
+                    let _ = writeln!(
+                        out,
+                        "    llvm.call @avocet_trap_list_bounds({}, {}, %bc_line_{id}, %bc_col_{id}) : (i64, i64, i32, i32) -> ()",
+                        operands[0].0, operands[1].0
+                    );
                 } else if op_name == "avocet.bounds_trap" {
                     let c = format!("trap_id_{}", *lbl_counter);
                     *lbl_counter += 1;
@@ -1084,6 +1103,14 @@ pub fn emit_llvm_ir_for_target(
     emit_llvm_module(module, target_triple, data_layout, false)
 }
 
+/// TBAA tag of a list header field access: length, capacity or element-buffer pointer
+/// (RFC-0012). Header bytes are never accessed with [`LIST_ELEM_TBAA`].
+const LIST_HEADER_TBAA: &str = ", !tbaa !9001";
+/// TBAA tag of a list element-buffer access (RFC-0012).
+const LIST_ELEM_TBAA: &str = ", !tbaa !9002";
+/// The TBAA nodes the two tags name, emitted once by a module that uses them.
+const LIST_TBAA_NODES: &str = "!9000 = !{!\"avocet tbaa\"}\n!9003 = !{!\"list.header\", !9000, i64 0}\n!9004 = !{!\"list.elem\", !9000, i64 0}\n!9001 = !{!9003, !9003, i64 0}\n!9002 = !{!9004, !9004, i64 0}\n";
+
 pub(crate) fn emit_llvm_module(
     module: &MlirModule,
     target_triple: &str,
@@ -1114,6 +1141,10 @@ pub(crate) fn emit_llvm_module(
         full.push('\n');
     }
     full.push_str(&body);
+    if body.contains(LIST_HEADER_TBAA) || body.contains(LIST_ELEM_TBAA) {
+        full.push('\n');
+        full.push_str(LIST_TBAA_NODES);
+    }
     (full, emitter.assume_count, emitter.bounds_trap_count)
 }
 
@@ -1480,7 +1511,7 @@ impl LlvmIrEmitter {
                     let len_offset = avocet_rt::AVOCET_LIST_LEN_OFFSET;
                     let _ = writeln!(
                         out,
-                        "  {field} = getelementptr i8, ptr {m}, i64 {len_offset}\n  {} = load i64, ptr {field}, align 8",
+                        "  {field} = getelementptr i8, ptr {m}, i64 {len_offset}\n  {} = load i64, ptr {field}, align 8{LIST_HEADER_TBAA}",
                         format_llvm_val(result)
                     );
                 }
@@ -1496,18 +1527,9 @@ impl LlvmIrEmitter {
                     let align = llvm_align_for_ty(elem_ty);
                     if let Some(idx) = indices.first() {
                         let iv = self.resolve_val(idx, remap);
-                        if *elem_ty == MlirType::I64 {
-                            let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
-                            let stride = std::mem::size_of::<i64>();
-                            let data_field = self.fresh("list_data_ptr");
-                            let data = self.fresh("list_data");
-                            let offset = self.fresh("list_offset");
-                            let elem = self.fresh("list_elem");
-                            let _ = writeln!(
-                                out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  {} = load i64, ptr {elem}, align 8",
-                                format_llvm_val(result)
-                            );
+                        if self.executable || *elem_ty == MlirType::I64 {
+                            let stride = llvm_size_for_ty(elem_ty).max(align);
+                            self.emit_list_load_inline(out, result, &m, &iv, elem_ty, stride);
                         } else {
                             self.decls.insert(
                                 "declare void @avocet_list_get_bytes(ptr, i64, ptr, i64)".into(),
@@ -1558,7 +1580,7 @@ impl LlvmIrEmitter {
                             let elem = self.fresh("list_elem");
                             let _ = writeln!(
                                 out,
-                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8"
+                                "  {data_field} = getelementptr i8, ptr {m}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {iv}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {v}, ptr {elem}, align 8{LIST_ELEM_TBAA}"
                             );
                         } else {
                             self.decls.insert(
@@ -2135,6 +2157,22 @@ impl LlvmIrEmitter {
                         {
                             let list = self.resolve_val(list, remap);
                             let index = self.resolve_val(index, remap);
+                            let stride = generic_int_attr(attrs, "stride");
+                            let size = generic_int_attr(attrs, "elem_size");
+                            if self.executable
+                                && size == llvm_size_for_ty(ty) as i64
+                                && stride == size
+                            {
+                                self.emit_list_load_inline(
+                                    out,
+                                    res,
+                                    &list,
+                                    &index,
+                                    ty,
+                                    stride as usize,
+                                );
+                                continue;
+                            }
                             if *ty == MlirType::I64 {
                                 self.decls
                                     .insert("declare i64 @avocet_list_get(ptr, i64)".into());
@@ -2268,6 +2306,34 @@ impl LlvmIrEmitter {
                             }
                         }
                     }
+                    "avocet.map_get" if self.executable => {
+                        if let (Some((res, ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let key = self.emit_bits_word(out, &key, key_ty);
+                            let slot = self.fresh("map_slot");
+                            let status = self.fresh("map_status");
+                            let found = self.fresh("map_found");
+                            self.decls
+                                .insert("declare i64 @avocet_map_get(ptr, i64, ptr)".into());
+                            let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                            let _ = writeln!(
+                                out,
+                                "  {status} = call i64 @avocet_map_get(ptr {map}, i64 {key}, ptr {slot})"
+                            );
+                            let _ = writeln!(out, "  {found} = icmp ne i64 {status}, 0");
+                            self.emit_trap_unless(
+                                out,
+                                &found,
+                                avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                                cur_label,
+                            );
+                            // The runtime has already duplicated the value for the caller.
+                            self.emit_word_load(out, res, ty, &slot, 0);
+                        }
+                    }
                     "avocet.map_insert" => {
                         if let [(map, _), (key, key_ty), (value, value_ty)] = operands.as_slice() {
                             let map = self.resolve_val(map, remap);
@@ -2342,6 +2408,50 @@ impl LlvmIrEmitter {
                                 out,
                                 "  call void @avocet_list_set_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
                             );
+                        }
+                    }
+                    "avocet.list_move" if self.executable => {
+                        if let [(dst, _), (dst_index, _), (src, _), (src_index, _)] =
+                            operands.as_slice()
+                        {
+                            let dst = self.resolve_val(dst, remap);
+                            let dst_index = self.resolve_val(dst_index, remap);
+                            let src = self.resolve_val(src, remap);
+                            let src_index = self.resolve_val(src_index, remap);
+                            self.decls.insert("declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into());
+                            let line = generic_int_attr(attrs, "line");
+                            let col = generic_int_attr(attrs, "col");
+                            for (list, index) in [(&dst, &dst_index), (&src, &src_index)] {
+                                let len_ptr = self.fresh("move_len_ptr");
+                                let len = self.fresh("move_len");
+                                let valid = self.fresh("move_bounds");
+                                let ok = self.fresh("move_bounds_ok");
+                                let fail = self.fresh("move_bounds_fail");
+                                let _ = writeln!(
+                                    out,
+                                    "  {len_ptr} = getelementptr i8, ptr {list}, i64 {}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {valid} = icmp ult i64 {index}, {len}\n  br i1 {valid}, label {ok}, label {fail}\n{}:\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})\n  unreachable\n{}:",
+                                    avocet_rt::AVOCET_LIST_LEN_OFFSET,
+                                    fail.trim_start_matches('%'),
+                                    ok.trim_start_matches('%')
+                                );
+                                *cur_label = ok;
+                            }
+                            let dst_data_field = self.fresh("move_dst_data_ptr");
+                            let dst_data = self.fresh("move_dst_data");
+                            let dst_offset = self.fresh("move_dst_offset");
+                            let dst_elem = self.fresh("move_dst_elem");
+                            let src_data_field = self.fresh("move_src_data_ptr");
+                            let src_data = self.fresh("move_src_data");
+                            let src_offset = self.fresh("move_src_offset");
+                            let src_elem = self.fresh("move_src_elem");
+                            let word = self.fresh("move_word");
+                            let _ = writeln!(
+                                out,
+                                "  {src_data_field} = getelementptr i8, ptr {src}, i64 {}\n  {src_data} = load ptr, ptr {src_data_field}, align 8{LIST_HEADER_TBAA}\n  {src_offset} = mul i64 {src_index}, 8\n  {src_elem} = getelementptr i8, ptr {src_data}, i64 {src_offset}\n  {word} = load i64, ptr {src_elem}, align 8{LIST_ELEM_TBAA}\n  {dst_data_field} = getelementptr i8, ptr {dst}, i64 {}\n  {dst_data} = load ptr, ptr {dst_data_field}, align 8{LIST_HEADER_TBAA}\n  {dst_offset} = mul i64 {dst_index}, 8\n  {dst_elem} = getelementptr i8, ptr {dst_data}, i64 {dst_offset}\n  store i64 {word}, ptr {dst_elem}, align 8{LIST_ELEM_TBAA}",
+                                avocet_rt::AVOCET_LIST_DATA_OFFSET,
+                                avocet_rt::AVOCET_LIST_DATA_OFFSET
+                            );
+                            self.bounds_trap_count += 2;
                         }
                     }
                     "avocet.call_builtin"
@@ -2506,6 +2616,31 @@ impl LlvmIrEmitter {
                             *cur_label = done;
                         }
                     }
+                    "avocet.utf8_byte" | "avocet.utf8_char" => {
+                        if let (Some((res, _)), [(text, _), (index, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let text = self.resolve_val(text, remap);
+                            let index = self.resolve_val(index, remap);
+                            let res = format_llvm_val(res);
+                            if op_name == "avocet.utf8_byte" {
+                                let data = self.fresh("utf8_data");
+                                let address = self.fresh("utf8_address");
+                                let byte = self.fresh("utf8_byte");
+                                let _ = writeln!(
+                                    out,
+                                    "  {data} = getelementptr i8, ptr {text}, i64 8\n  {address} = getelementptr i8, ptr {data}, i64 {index}\n  {byte} = load i8, ptr {address}, align 1\n  {res} = zext i8 {byte} to i64"
+                                );
+                            } else {
+                                self.decls
+                                    .insert("declare ptr @avocet_str_utf8_char(ptr, i64)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  {res} = call ptr @avocet_str_utf8_char(ptr {text}, i64 {index})"
+                                );
+                            }
+                        }
+                    }
                     "avocet.str_method" => {
                         let method = string_attr(attrs, "method").unwrap_or_default();
                         if let (Some((res, _)), Some((symbol, params, ret))) =
@@ -2545,19 +2680,51 @@ impl LlvmIrEmitter {
                             self.emit_str_interp(out, res, operands, remap);
                         }
                     }
-                    "avocet.str_concat" => {
+                    "avocet.str_concat" | "avocet.str_append_owned" => {
                         if let (Some((res, _)), [(left, _), (right, _)]) =
                             (result, operands.as_slice())
                         {
+                            let function = if op_name == "avocet.str_append_owned" {
+                                "avocet_str_append_owned"
+                            } else {
+                                "avocet_str_concat"
+                            };
                             self.decls
-                                .insert("declare ptr @avocet_str_concat(ptr, ptr)".into());
+                                .insert(format!("declare ptr @{function}(ptr, ptr)"));
                             let left = self.resolve_val(left, remap);
                             let right = self.resolve_val(right, remap);
                             let _ = writeln!(
                                 out,
-                                "  {} = call ptr @avocet_str_concat(ptr {left}, ptr {right})",
+                                "  {} = call ptr @{function}(ptr {left}, ptr {right})",
                                 format_llvm_val(res)
                             );
+                        }
+                    }
+                    "avocet.list_slice" if self.executable => {
+                        if let (Some((res, _)), [(list, _), (start, _), (end, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            self.decls
+                                .insert("declare ptr @avocet_list_slice(ptr, i64, i64)".into());
+                            let list = self.resolve_val(list, remap);
+                            let start = self.resolve_val(start, remap);
+                            let end = self.resolve_val(end, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_list_slice(ptr {list}, i64 {start}, i64 {end})",
+                                format_llvm_val(res)
+                            );
+                            if attrs.iter().any(|(key, value)| {
+                                key == "dup_elements" && matches!(value, MlirAttr::Bool(true))
+                            }) {
+                                self.decls
+                                    .insert("declare void @avocet_list_dup_elems(ptr)".into());
+                                let _ = writeln!(
+                                    out,
+                                    "  call void @avocet_list_dup_elems(ptr {})",
+                                    format_llvm_val(res)
+                                );
+                            }
                         }
                     }
                     "avocet.call_builtin"
@@ -2780,6 +2947,21 @@ impl LlvmIrEmitter {
                                     writeln!(out, "  {r} = select i1 true, {lty} {v}, {lty} {v}");
                             }
                         }
+                    }
+                    "avocet.bounds_trap" if operands.len() == 2 => {
+                        self.decls.insert(
+                            "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn"
+                                .into(),
+                        );
+                        let index = format_llvm_val(&operands[0].0);
+                        let len = format_llvm_val(&operands[1].0);
+                        let line = generic_int_attr(attrs, "line");
+                        let col = generic_int_attr(attrs, "col");
+                        let _ = writeln!(
+                            out,
+                            "  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 {line}, i32 {col})"
+                        );
+                        self.bounds_trap_count += 1;
                     }
                     "avocet.bounds_trap" | "avocet.trap" if self.executable => {
                         self.decls
@@ -4842,6 +5024,31 @@ entry:
         }
     }
 
+    // Bounds have already been checked or proved by the preceding passes. The load borrows
+    // boxed values like the runtime getter; MIR controls ownership of the result.
+    fn emit_list_load_inline(
+        &mut self,
+        out: &mut String,
+        result: &MlirValue,
+        list: &str,
+        index: &str,
+        ty: &MlirType,
+        stride: usize,
+    ) {
+        let data_offset = avocet_rt::AVOCET_LIST_DATA_OFFSET;
+        let data_field = self.fresh("list_data_ptr");
+        let data = self.fresh("list_data");
+        let offset = self.fresh("list_offset");
+        let element = self.fresh("list_elem");
+        let result = format_llvm_val(result);
+        let llvm_ty = mlir_ty_to_llvm_ir(ty);
+        let align = llvm_align_for_ty(ty);
+        let _ = writeln!(
+            out,
+            "  {data_field} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_field}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {index}, {stride}\n  {element} = getelementptr i8, ptr {data}, i64 {offset}\n  {result} = load {llvm_ty}, ptr {element}, align {align}{LIST_ELEM_TBAA}"
+        );
+    }
+
     fn emit_list_push_inline(
         &mut self,
         out: &mut String,
@@ -4869,7 +5076,7 @@ entry:
         let stride = std::mem::size_of::<i64>();
         let _ = writeln!(
             out,
-            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
+            "  {nonnull} = icmp ne ptr {list}, null\n  br i1 {nonnull}, label %{check}, label %{done}\n{check}:\n  {len_ptr} = getelementptr i8, ptr {list}, i64 {len_offset}\n  {len} = load i64, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  {cap_ptr} = getelementptr i8, ptr {list}, i64 {cap_offset}\n  {cap} = load i64, ptr {cap_ptr}, align 8{LIST_HEADER_TBAA}\n  {has_room} = icmp ult i64 {len}, {cap}\n  br i1 {has_room}, label %{fast}, label %{grow}\n{fast}:"
         );
         let data_ptr = self.fresh("push_data_ptr");
         let data = self.fresh("push_data");
@@ -4878,7 +5085,7 @@ entry:
         let next_len = self.fresh("push_next_len");
         let _ = writeln!(
             out,
-            "  {data_ptr} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_ptr}, align 8\n  {offset} = mul i64 {len}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {value}, ptr {elem}, align 8\n  {next_len} = add i64 {len}, 1\n  store i64 {next_len}, ptr {len_ptr}, align 8\n  br label %{done}\n{grow}:\n  call void @avocet_list_push(ptr {list}, i64 {value})\n  br label %{done}\n{done}:"
+            "  {data_ptr} = getelementptr i8, ptr {list}, i64 {data_offset}\n  {data} = load ptr, ptr {data_ptr}, align 8{LIST_HEADER_TBAA}\n  {offset} = mul i64 {len}, {stride}\n  {elem} = getelementptr i8, ptr {data}, i64 {offset}\n  store i64 {value}, ptr {elem}, align 8{LIST_ELEM_TBAA}\n  {next_len} = add i64 {len}, 1\n  store i64 {next_len}, ptr {len_ptr}, align 8{LIST_HEADER_TBAA}\n  br label %{done}\n{grow}:\n  call void @avocet_list_push(ptr {list}, i64 {value})\n  br label %{done}\n{done}:"
         );
         *cur_label = done;
     }

@@ -35,6 +35,11 @@ pub struct LocalInfo {
     pub ty: Ty,
     pub decl_span: ByteSpan,
     pub origin: BindingOrigin,
+    /// A read-only binding that borrows, like a default parameter, an element that another
+    /// binding keeps alive and unchanged for this binding's whole scope: an immutable parameter
+    /// of an inlined `sort_by` comparator. It owns no reference (RFC-0011).
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

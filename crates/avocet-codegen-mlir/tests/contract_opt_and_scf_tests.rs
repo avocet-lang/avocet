@@ -45,6 +45,28 @@ pub fn collect(xs: [i64], initial: i64, rounds: i64, reset: bool) -> i64 {
     assert_eq!(lowered.lowered_bounds_traps, 2);
 }
 
+#[test]
+fn eliminates_proven_list_write_bounds_checks_in_counted_loop() {
+    let (_, text, stats, lowered) = compile_scf_memref(
+        "write_bounds.avo",
+        r#"
+pub fn fill() -> i64 {
+    let mut values = [0, 0, 0, 0]
+    let mut i = 0
+    while i < values.len {
+        values[i] = i
+        i += 1
+    }
+    return values[3]
+}
+"#,
+    );
+    assert_eq!(stats.total_bounds_checks, 2, "{text}");
+    assert_eq!(stats.eliminated_bounds_checks, 1, "{text}");
+    assert_eq!(stats.retained_bounds_checks, 1, "{text}");
+    assert_eq!(lowered.lowered_bounds_traps, 1, "{text}");
+}
+
 fn compile_scf_memref(
     name: &str,
     code: &str,
@@ -176,7 +198,7 @@ pub fn dot_unchecked(a: [f64], b: [f64]) -> f64 {
     assert_eq!(counts.scf_if, 1);
     assert_eq!(counts.bounds_trap, 1);
     assert!(text.contains("scf.if "));
-    assert!(text.contains("\"avocet.bounds_trap\"()"));
+    assert!(text.contains("\"avocet.bounds_trap\"(%"));
 }
 
 #[test]

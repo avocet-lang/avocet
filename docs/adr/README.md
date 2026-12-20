@@ -11,4 +11,12 @@
 | [0005](0005-language-name-avocet.md) | 언어 이름을 Avocet, 확장자를 `.avo`로 한다 |
 | [0006](0006-common-value-layout.md) | 모든 백엔드가 공통 Value Layout을 사용한다 |
 | [0007](0007-checked-integer-arithmetic.md) | 정수 산술 범위 검사 통일 |
-| [0008](0008-native-check-rejected-bodies.md) | (결정 대기) 네이티브 경로가 거부하는 본문을 `check`에서 `E4017`로 보고한다 |
+| [0008](0008-native-check-rejected-bodies.md) | 네이티브 경로가 거부하는 본문을 `check`에서 `E4017`로 보고한다 |
+| [0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 |
+| [0010](0010-document-comments.md) | 문서 설명은 선언 앞의 `///` 및 `/** ... */` 주석으로 작성한다 |
+| [0011](0011-borrowed-sort-comparator-elements.md) | 인라인 `sort_by` 비교자의 `mut` 없는 매개변수는 원소를 빌린다 |
+| [0012](0012-llvm-list-tbaa.md) | LLVM 리스트 헤더와 원소 접근을 TBAA로 구분한다 |
+| [0013](0013-sort-merge-element-moves.md) | `sort_by` 병합은 힙 원소를 참조 카운트 없이 옮긴다 |
+| [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
+| [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 (검토 중) |
+| [0016](0016-mcp-project-index-cache.md) | MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 재사용한다 |

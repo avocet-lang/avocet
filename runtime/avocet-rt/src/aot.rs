@@ -19,11 +19,11 @@ use crate::collections::{
     avocet_c_strlen, avocet_list_drop, avocet_list_drop_boxed, avocet_list_drop_lists,
     avocet_list_drop_str, avocet_list_dup_elems, avocet_list_get, avocet_list_len, avocet_list_new,
     avocet_list_push, avocet_list_replace, avocet_list_set, avocet_par_alloc_list,
-    avocet_str_as_c_str, avocet_str_bytes, avocet_str_concat, avocet_str_contains, avocet_str_drop,
-    avocet_str_eq, avocet_str_from_bool, avocet_str_from_c, avocet_str_from_f64,
-    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
-    avocet_tagged_alloc, avocet_tagged_drop, avocet_tagged_field, avocet_tagged_new1,
-    avocet_tagged_tag,
+    avocet_str_append_owned, avocet_str_as_c_str, avocet_str_bytes, avocet_str_concat,
+    avocet_str_contains, avocet_str_drop, avocet_str_eq, avocet_str_from_bool, avocet_str_from_c,
+    avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
+    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_drop, avocet_tagged_field,
+    avocet_tagged_new1, avocet_tagged_tag,
 };
 use crate::deferred::{
     avocet_deferred_pending, avocet_drain_deferred, avocet_drain_deferred_all,
@@ -69,12 +69,25 @@ pub enum AotTrapKind {
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
     CallbackReleased = 3022,
+    MapKeyNotFound = 3099,
 }
 
 impl AotTrapKind {
     pub const fn with_id(self, id: u32) -> i64 {
         ((self as i64) << 32) | id as i64
     }
+}
+
+/// A failed list read must not return a fabricated element.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_trap_list_bounds(index: i64, len: i64, line: u32, col: u32) -> ! {
+    let site = if line == 0 {
+        String::new()
+    } else {
+        format!(" at {line}:{col}")
+    };
+    eprintln!("E3023 index_out_of_bounds{site} (index={index}, len={len})");
+    process::exit(101);
 }
 
 /// Reports a failed runtime check and terminates the AOT process.
@@ -89,6 +102,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::CallbackReleased as u32 => {
             "E3022: C called a callback after its release"
         }
+        code if code == AotTrapKind::MapKeyNotFound as u32 => "E3099: map key not found",
         _ => "contract or assertion failed",
     };
     eprintln!("avocet runtime error: {cause} (trap_id={trap_id}, call_site={cs})");
@@ -259,7 +273,7 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
 /// `avocet-rt` (`rlib` or `staticlib`) resolve all `avocet_*` references reliably.
 #[inline(never)]
 pub fn force_link() {
-    let syms: [*const u8; 40] = [
+    let syms: [*const u8; 41] = [
         avocet_alloc as *const u8,
         avocet_free as *const u8,
         avocet_dup as *const u8,
@@ -273,6 +287,7 @@ pub fn force_link() {
         avocet_str_len as *const u8,
         avocet_str_eq as *const u8,
         avocet_str_concat as *const u8,
+        avocet_str_append_owned as *const u8,
         avocet_str_from_i64 as *const u8,
         avocet_str_from_f64 as *const u8,
         avocet_str_from_bool as *const u8,
@@ -301,9 +316,10 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 28] = [
+    let aot_syms: [*const u8; 29] = [
         avocet_aot_set_call_site as *const u8,
         avocet_aot_trap as *const u8,
+        avocet_trap_list_bounds as *const u8,
         avocet_aot_has_trap as *const u8,
         avocet_aot_print_str as *const u8,
         avocet_aot_print_i64 as *const u8,

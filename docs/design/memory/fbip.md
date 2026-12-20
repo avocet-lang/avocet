@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-18
 related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 ---
 
@@ -22,6 +22,8 @@ related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 3. **빠른 경로.** `old`가 단독 소유이고 고정되지 않았으면 그 자리에 바뀐 필드만 쓴다. 할당, 해제, 유지되는 필드의 카운트 변경이 없다.
 4. **복사 경로.** 공유되었거나 고정되었으면 유지되는 필드를 `dup`하고 새로 할당한다.
 
+문자열 연결에서는 Perceus가 왼쪽의 소유 참조를 바로 다음 명령에서 해제하도록 한 경우 그 해제를 연결 연산으로 옮긴다. 오른쪽은 빌린다. 네이티브 런타임은 [객체 배치](object-layout.md#invariants)의 헤더와 용량 조건을 충족하면 왼쪽 버퍼 끝에 바이트를 쓴다. 공유·원자적·정적·고정된 문자열 또는 용량을 넘는 경우에는 새 문자열을 만들고 왼쪽 참조를 해제한다. 두 피연산자가 같은 문자열이면 원래 바이트를 결과의 뒷부분에 복사한 뒤 길이를 갱신한다. WASM은 같은 연결을 선형 메모리에 새로 만든다.
+
 ## Invariants
 
 - `old`의 메모리를 다시 쓰기 전에 `old`를 읽는 모든 연산이 끝나야 한다. 메서드 호출의 수신 객체(`p.get(id)`의 `p`)와 그 필드로 접근하는 읽기도 사용이다.
@@ -36,6 +38,7 @@ related: [DESIGN-MEM-002, DESIGN-MEM-001, DESIGN-MIR-001, RFC-0001]
 
 - 재사용 지점과 카운트 제거: [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)
 - 수신 객체의 생존: [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `fbip_keeps_values_read_by_receiver_methods_alive`
+- 문자열 연결: [런타임 할당·별칭·고정 주소 검사](../../../runtime/avocet-rt/tests/rt_collections_tests.rs)와 [JIT·Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
 
 ## Implementation Status
 

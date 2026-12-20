@@ -1,5 +1,5 @@
 // Contrast: Same Option<Struct> field and Option<str> field assignment WITHOUT fn(...) in the same body.
-// Because requires_native(cfg) is false, Cranelift falls back to the tree emitter instead of E4017.
+// Native CFG selection checks this body even without a callable value (ADR-0008).
 
 struct Item {
     id: i64

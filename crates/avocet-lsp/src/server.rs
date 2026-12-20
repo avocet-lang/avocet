@@ -596,8 +596,18 @@ impl LspServer {
         )
     }
 
-    /// Collects the test project's virtual files in dependency-first order for the JIT.
-    fn collect_test_modules(
+    fn check_native_file(
+        &mut self,
+        file: VirtualFile,
+        deps: VirtualDeps,
+    ) -> avocet_mcp::db::CheckedFile {
+        let mut modules = Vec::new();
+        self.collect_modules(file, Some(deps), &mut HashSet::new(), &mut modules);
+        avocet_mcp::db::check_native_modules(&self.db, &modules)
+    }
+
+    /// Collects virtual files in dependency-first order for native checks and tests.
+    fn collect_modules(
         &mut self,
         file: VirtualFile,
         deps: Option<VirtualDeps>,
@@ -612,7 +622,7 @@ impl LspServer {
             self.deps_for(&key, file)
         });
         for dep in deps.imports(&self.db).clone() {
-            self.collect_test_modules(dep.file, dep.deps, seen, modules);
+            self.collect_modules(dep.file, dep.deps, seen, modules);
         }
         modules.push((file, deps));
     }
@@ -656,8 +666,7 @@ impl LspServer {
             );
         };
         let vdeps = self.deps_for(&key, vfile);
-        let db: &dyn salsa::Database = &self.db;
-        let checked = check_virtual_file(db, vfile, vdeps);
+        let checked = self.check_native_file(vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
         let lsp_diags = to_lsp_diagnostics(uri, &source, &checked.diagnostics, |f| {
             self.resolve_uri_for_key(f)
@@ -679,6 +688,7 @@ impl LspServer {
         let (key, vfile) = self.ensure_uri_loaded(uri)?;
         let vdeps = self.deps_for(&key, vfile);
         let analyzed = analyze_virtual_file(&self.db, vfile, vdeps);
+        let parsed = parse_virtual_file(&self.db, vfile);
         let mod_index = index_virtual_file(&self.db, vfile, vdeps);
         let project_index = self.project_index();
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
@@ -688,6 +698,7 @@ impl LspServer {
             &analyzed.hir_program,
             &mod_index,
             &project_index,
+            &parsed.program,
             pos,
         )
     }
@@ -798,8 +809,7 @@ impl LspServer {
             cached.clone()
         } else {
             let vdeps = self.deps_for(&key, vfile);
-            let db: &dyn salsa::Database = &self.db;
-            let checked = check_virtual_file(db, vfile, vdeps);
+            let checked = self.check_native_file(vfile, vdeps);
             self.last_diagnostics
                 .insert(key.clone(), checked.diagnostics.clone());
             checked.diagnostics
@@ -912,7 +922,7 @@ impl LspServer {
             )];
         };
         let mut modules = Vec::new();
-        self.collect_test_modules(vfile, None, &mut HashSet::new(), &mut modules);
+        self.collect_modules(vfile, None, &mut HashSet::new(), &mut modules);
         let mut compiled = Vec::with_capacity(modules.len());
         for (file, deps) in modules {
             let key = file.path(&self.db);

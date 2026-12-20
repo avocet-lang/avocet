@@ -59,6 +59,9 @@ pub enum MirPlace {
     Index {
         base: Box<MirPlace>,
         index: Box<MirOperand>,
+        /// Reads are checked before loading. (0, 0) denotes a synthetic projection.
+        #[serde(default)]
+        site: (u32, u32),
     },
     ReturnSlot,
 }
@@ -69,7 +72,7 @@ impl fmt::Display for MirPlace {
             MirPlace::Local { name, .. } => write!(f, "{name}"),
             MirPlace::Temp(t) => write!(f, "{t}"),
             MirPlace::Field { base, field } => write!(f, "{base}.{field}"),
-            MirPlace::Index { base, index } => write!(f, "{base}[{index}]"),
+            MirPlace::Index { base, index, .. } => write!(f, "{base}[{index}]"),
             MirPlace::ReturnSlot => write!(f, "_ret"),
         }
     }
@@ -200,6 +203,11 @@ pub enum MirRvalue {
         fields: Vec<(String, MirOperand)>,
         preserved_fields: Vec<String>,
     },
+    /// Concatenates strings, consuming the left reference and borrowing the right.
+    StrAppendOwned {
+        left: MirOperand,
+        right: MirOperand,
+    },
 }
 
 impl fmt::Display for MirRvalue {
@@ -209,6 +217,9 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Unary { op, operand } => write!(f, "{op:?}({operand})"),
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
+            }
+            MirRvalue::StrAppendOwned { left, right } => {
+                write!(f, "str_append_owned({left}, {right})")
             }
             MirRvalue::Call { callee, args } => {
                 write!(f, "{callee}(")?;
@@ -394,6 +405,18 @@ pub enum MirInst {
         operand: MirOperand,
         span: ByteSpan,
     },
+    /// Moves one element word between the compiler-owned merge-sort work lists without
+    /// changing its reference count. Generated only by `sort_by` lowering.
+    ListMove {
+        dst: MirPlace,
+        dst_index: MirOperand,
+        src: MirPlace,
+        src_index: MirOperand,
+        /// Source location of the `sort_by` call used if either index is out of bounds.
+        #[serde(default)]
+        site: (u32, u32),
+        span: ByteSpan,
+    },
     ContractCheck {
         kind: ContractCheckKind,
         condition: String,
@@ -471,6 +494,15 @@ impl fmt::Display for MirInst {
             MirInst::CompoundAssign {
                 place, op, operand, ..
             } => write!(f, "{place} {} {operand}", fmt_assignop(*op)),
+            MirInst::ListMove {
+                dst,
+                dst_index,
+                src,
+                src_index,
+                ..
+            } => {
+                write!(f, "list_move({dst}[{dst_index}], {src}[{src_index}])")
+            }
             MirInst::ContractCheck {
                 kind,
                 condition,
@@ -680,6 +712,11 @@ pub struct MirCfgLocal {
     pub is_param: bool,
     #[serde(default)]
     pub stack_promoted: bool,
+    /// Holds a read-only borrow of a list element, like a default parameter, and owns no
+    /// reference: an inlined `sort_by` comparator parameter (RFC-0011). Perceus inserts no
+    /// `dup`/`drop` for it and duplicates it only where it reaches an owning sink.
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 /// Parameter metadata for a [`MirCfgBody`].
@@ -727,6 +764,64 @@ impl MirCfgBody {
                         "CFG '{}' block {} jumps to out-of-range block {}",
                         self.name, bb.id, succ
                     ));
+                }
+            }
+            for inst in &bb.insts {
+                if let MirInst::ListMove {
+                    dst,
+                    dst_index,
+                    src,
+                    src_index,
+                    ..
+                } = inst
+                {
+                    let place_ty = |place: &MirPlace| match place {
+                        MirPlace::Local { id, .. } => self
+                            .locals
+                            .iter()
+                            .find(|local| local.id == *id)
+                            .map(|local| &local.ty)
+                            .or_else(|| {
+                                self.params
+                                    .iter()
+                                    .find(|param| param.local == *id)
+                                    .map(|param| &param.ty)
+                            }),
+                        MirPlace::Temp(id) => self.temps.get(id.0).map(|temp| &temp.ty),
+                        _ => None,
+                    };
+                    let index_is_i64 = |op: &MirOperand| match op {
+                        MirOperand::Place(MirPlace::Local { id, .. }) => {
+                            self.locals
+                                .iter()
+                                .find(|local| local.id == *id)
+                                .map(|local| &local.ty)
+                                .or_else(|| {
+                                    self.params
+                                        .iter()
+                                        .find(|param| param.local == *id)
+                                        .map(|param| &param.ty)
+                                })
+                                == Some(&Ty::I64)
+                        }
+                        MirOperand::Place(MirPlace::Temp(id)) => {
+                            self.temps.get(id.0).is_some_and(|temp| temp.ty == Ty::I64)
+                        }
+                        MirOperand::ConstInt(_) => true,
+                        _ => false,
+                    };
+                    let dst_ty = place_ty(dst);
+                    let src_ty = place_ty(src);
+                    if !matches!((dst_ty, src_ty), (Some(Ty::List(a)), Some(Ty::List(b))) if a == b && crate::needs_rc(a))
+                        || !index_is_i64(dst_index)
+                        || !index_is_i64(src_index)
+                    {
+                        return Err(format!(
+                            "CFG '{}' has an invalid list_move in {bbid}",
+                            self.name,
+                            bbid = bb.id
+                        ));
+                    }
                 }
             }
         }

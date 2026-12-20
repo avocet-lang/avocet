@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,14 +10,15 @@ use std::time::Instant;
 
 use avocet_diag::{AiJsonReport, Diagnostic, Patch, ReportStatus, SourceFile};
 use avocet_hir::{ModuleIndex, ProjectSymbolIndex, module_name_from_path};
+use avocet_pkg::{ResolvedPackage, ResolvedWorkspace};
 use salsa::Setter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::COMPACT_SPEC;
 use crate::db::{
-    VirtualDeps, VirtualFile, VirtualImport, check_virtual_file, index_virtual_file,
-    parse_virtual_file, prepare_package_deps, update_virtual_deps,
+    PreparedPackageDeps, VirtualDeps, VirtualFile, VirtualImport, check_virtual_file,
+    index_virtual_file, parse_virtual_file, prepare_package_deps_all, update_virtual_deps,
 };
 use crate::guardrails::{FileContractBaseline, RepeatErrorTracker, detect_contract_weakening};
 use crate::http::{self, HttpServerHandle};
@@ -104,13 +106,61 @@ struct FileTestSummary {
     diagnostics: AiJsonReport,
 }
 
+#[derive(Clone)]
+struct CachedWorkspace {
+    workspace: Arc<ResolvedWorkspace>,
+    fingerprint: Vec<(PathBuf, Option<Vec<u8>>)>,
+    scan_generation: u64,
+    generation: u64,
+    validation_epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ImportResolution {
+    NotModule,
+    Module {
+        package: String,
+        name: String,
+        path: String,
+    },
+    Error(String),
+}
+
+#[derive(Clone)]
+struct CachedPackageDeps {
+    workspace_manifest: PathBuf,
+    workspace_generation: u64,
+    module: String,
+    imports: Vec<String>,
+    resolutions: Vec<ImportResolution>,
+    deps: VirtualDeps,
+}
+
+#[derive(Clone)]
+struct CachedLocalDeps {
+    module: String,
+    imports: Vec<String>,
+    resolutions: Vec<ImportResolution>,
+    deps: VirtualDeps,
+}
+
 /// Stateful in-memory Avocet MCP server backed by `salsa` incremental queries.
 pub struct McpServer {
     db: salsa::DatabaseImpl,
     files: HashMap<String, VirtualFile>,
+    imports_by_file: HashMap<String, Vec<String>>,
     file_deps: HashMap<String, VirtualDeps>,
+    package_deps_cache: HashMap<String, CachedPackageDeps>,
+    local_deps_cache: HashMap<String, CachedLocalDeps>,
+    workspaces: HashMap<PathBuf, CachedWorkspace>,
+    manifest_discoveries: HashMap<PathBuf, (u64, Option<PathBuf>)>,
+    request_epoch: u64,
+    workspace_scan_generation: u64,
+    next_workspace_generation: u64,
     module_to_file: HashMap<String, String>,
     workspace_root: Option<PathBuf>,
+    workspace_files: HashSet<String>,
+    resolver_loaded_files: HashSet<String>,
     last_reports: HashMap<String, AiJsonReport>,
     contract_baselines: HashMap<String, FileContractBaseline>,
     repeat_tracker: RepeatErrorTracker,
@@ -130,9 +180,19 @@ impl McpServer {
         Self {
             db: salsa::DatabaseImpl::new(),
             files: HashMap::new(),
+            imports_by_file: HashMap::new(),
             file_deps: HashMap::new(),
+            package_deps_cache: HashMap::new(),
+            local_deps_cache: HashMap::new(),
+            workspaces: HashMap::new(),
+            manifest_discoveries: HashMap::new(),
+            request_epoch: 0,
+            workspace_scan_generation: 0,
+            next_workspace_generation: 1,
             module_to_file: HashMap::new(),
             workspace_root: None,
+            workspace_files: HashSet::new(),
+            resolver_loaded_files: HashSet::new(),
             last_reports: HashMap::new(),
             contract_baselines: HashMap::new(),
             repeat_tracker: RepeatErrorTracker::default(),
@@ -156,8 +216,12 @@ impl McpServer {
     /// (skipping build/VCS directories such as `target`, `.git`, and `node_modules`) and
     /// captures their initial contract baselines for the `W9001` guardrail.
     pub fn load_workspace_dir(&mut self, root: &Path) -> io::Result<usize> {
+        self.begin_workspace_request();
         let root = fs::canonicalize(root)?;
+        self.workspace_scan_generation = self.workspace_scan_generation.wrapping_add(1);
         self.workspace_root = Some(root.clone());
+        self.index_dirty = true;
+        let mut scanned_files = HashSet::new();
         let mut loaded = 0usize;
         let mut stack = vec![root.clone()];
         while let Some(dir) = stack.pop() {
@@ -179,12 +243,37 @@ impl McpServer {
                     let rel = path.strip_prefix(&root).unwrap_or(&path);
                     let key = normalize_path(&rel.to_string_lossy());
                     let vfile = self.upsert_file(&key, content);
+                    scanned_files.insert(key.clone());
+                    self.resolver_loaded_files.remove(&key);
                     self.record_initial_baseline(&key, vfile);
                     loaded += 1;
                 }
             }
         }
+        let removed: Vec<String> = self
+            .workspace_files
+            .difference(&scanned_files)
+            .cloned()
+            .collect();
+        for key in removed {
+            self.remove_virtual_file(&key);
+        }
+        self.workspace_files = scanned_files;
         Ok(loaded)
+    }
+
+    fn remove_virtual_file(&mut self, key: &str) {
+        if self.files.remove(key).is_some() {
+            self.module_to_file.retain(|_, path| path != key);
+            self.imports_by_file.remove(key);
+            self.file_deps.remove(key);
+            self.package_deps_cache.remove(key);
+            self.local_deps_cache.remove(key);
+            self.resolver_loaded_files.remove(key);
+            self.last_reports.remove(key);
+            self.contract_baselines.remove(key);
+            self.index_dirty = true;
+        }
     }
 
     fn record_initial_baseline(&mut self, key: &str, vfile: VirtualFile) {
@@ -231,6 +320,7 @@ impl McpServer {
     /// Builds a live workspace-wide diagnostics snapshot for `avocet://diagnostics/live` and
     /// `GET /mcp` SSE streams.
     pub fn live_diagnostics_snapshot(&mut self) -> Value {
+        self.begin_workspace_request();
         let mut keys: Vec<String> = self.files.keys().cloned().collect();
         keys.sort();
 
@@ -242,7 +332,7 @@ impl McpServer {
                 cached.clone()
             } else if let Some(&vfile) = self.files.get(key) {
                 let vdeps = self.deps_for(key, vfile);
-                let checked = check_virtual_file(&self.db, vfile, vdeps);
+                let checked = self.check_native_file(vfile, vdeps);
                 let rep = AiJsonReport::from_diagnostics(checked.diagnostics);
                 self.last_reports.insert(key.clone(), rep.clone());
                 rep
@@ -291,6 +381,7 @@ impl McpServer {
         if let Some(&vfile) = self.files.get(&key) {
             if vfile.text(&self.db) != &content {
                 vfile.set_text(&mut self.db).to(content);
+                self.imports_by_file.remove(&key);
                 self.index_dirty = true;
             }
             vfile
@@ -304,6 +395,248 @@ impl McpServer {
         }
     }
 
+    fn imports_for(&mut self, key: &str, file: VirtualFile) -> Vec<String> {
+        if let Some(imports) = self.imports_by_file.get(key) {
+            return imports.clone();
+        }
+        let imports = parse_virtual_file(&self.db, file).imports.clone();
+        self.imports_by_file
+            .insert(key.to_string(), imports.clone());
+        imports
+    }
+
+    fn begin_workspace_request(&mut self) {
+        self.request_epoch = self.request_epoch.wrapping_add(1);
+    }
+
+    fn discover_manifest_cached(&mut self, path: &Path) -> Option<PathBuf> {
+        let directory = path.parent()?.to_path_buf();
+        if let Some((epoch, manifest)) = self.manifest_discoveries.get(&directory)
+            && *epoch == self.request_epoch
+        {
+            return manifest.clone();
+        }
+        let manifest = avocet_pkg::discover_manifest(path).ok();
+        self.manifest_discoveries
+            .insert(directory, (self.request_epoch, manifest.clone()));
+        manifest
+    }
+
+    fn resolve_workspace_cached(
+        &mut self,
+        manifest_path: &Path,
+    ) -> Result<(Arc<ResolvedWorkspace>, u64), String> {
+        let manifest_path = fs::canonicalize(manifest_path).map_err(|error| {
+            format!(
+                "failed to canonicalize '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+        if let Some(cached) = self.workspaces.get_mut(&manifest_path) {
+            if cached.scan_generation == self.workspace_scan_generation {
+                if cached.validation_epoch == self.request_epoch {
+                    return Ok((Arc::clone(&cached.workspace), cached.generation));
+                }
+                if workspace_fingerprint(&cached.workspace)
+                    .is_ok_and(|fingerprint| fingerprint == cached.fingerprint)
+                {
+                    cached.validation_epoch = self.request_epoch;
+                    return Ok((Arc::clone(&cached.workspace), cached.generation));
+                }
+            }
+        }
+
+        let workspace = Arc::new(avocet_pkg::resolve_workspace_offline(&manifest_path)?);
+        let generation = self.next_workspace_generation;
+        self.next_workspace_generation = self.next_workspace_generation.wrapping_add(1);
+        if let Ok(fingerprint) = workspace_fingerprint(&workspace) {
+            self.workspaces.insert(
+                manifest_path,
+                CachedWorkspace {
+                    workspace: Arc::clone(&workspace),
+                    fingerprint,
+                    scan_generation: self.workspace_scan_generation,
+                    generation,
+                    validation_epoch: self.request_epoch,
+                },
+            );
+        }
+        Ok((workspace, generation))
+    }
+
+    fn cache_prepared_package_deps(
+        &mut self,
+        workspace: &ResolvedWorkspace,
+        workspace_generation: u64,
+        root: Option<&Path>,
+        prepared: PreparedPackageDeps,
+    ) -> VirtualDeps {
+        for (file, deps) in prepared.modules {
+            let key = file.path(&self.db).clone();
+            let path = PathBuf::from(&key);
+            let path = if path.is_absolute() {
+                path
+            } else if let Some(root) = root {
+                root.join(path)
+            } else {
+                path
+            };
+            let Some(owner) = workspace
+                .packages
+                .iter()
+                .find(|package| package.module_name_for_file(&path).is_some())
+            else {
+                continue;
+            };
+            let imports = self.imports_for(&key, file);
+            let resolutions = Self::package_import_resolutions(workspace, owner, &imports);
+            self.package_deps_cache.insert(
+                key,
+                CachedPackageDeps {
+                    workspace_manifest: workspace.manifest_path.clone(),
+                    workspace_generation,
+                    module: file.module(&self.db).clone(),
+                    imports,
+                    resolutions,
+                    deps,
+                },
+            );
+        }
+        prepared.root
+    }
+
+    fn invalidate_changed_workspaces(&mut self) {
+        let mut workspace_changed = false;
+        for cached in self.workspaces.values_mut() {
+            if cached.scan_generation != self.workspace_scan_generation {
+                workspace_changed = true;
+                continue;
+            }
+            if cached.validation_epoch == self.request_epoch {
+                continue;
+            }
+            match workspace_fingerprint(&cached.workspace) {
+                Ok(fingerprint) if fingerprint == cached.fingerprint => {
+                    cached.validation_epoch = self.request_epoch;
+                }
+                _ => workspace_changed = true,
+            }
+        }
+        let module_deps_changed = self.package_deps_cache.iter().any(|(key, cached)| {
+            let Some(workspace) = self.workspaces.get(&cached.workspace_manifest) else {
+                return true;
+            };
+            if workspace.generation != cached.workspace_generation {
+                return true;
+            }
+            let Some(&vfile) = self.files.get(key) else {
+                return true;
+            };
+            let Some(owner) = workspace
+                .workspace
+                .packages
+                .iter()
+                .find(|package| package.manifest_path == cached.workspace_manifest)
+            else {
+                return true;
+            };
+            let Some(imports) = self.imports_by_file.get(key) else {
+                return true;
+            };
+            let resolutions =
+                Self::package_import_resolutions(&workspace.workspace, owner, imports);
+            imports != &cached.imports
+                || vfile.module(&self.db) != &cached.module
+                || resolutions != cached.resolutions
+        });
+        let local_cache = self
+            .local_deps_cache
+            .iter()
+            .map(|(key, cached)| (key.clone(), cached.clone()))
+            .collect::<Vec<_>>();
+        let local_deps_changed = local_cache.into_iter().any(|(key, cached)| {
+            let Some(&vfile) = self.files.get(&key) else {
+                return true;
+            };
+            let imports = self.imports_for(&key, vfile);
+            let resolutions = self.local_import_resolutions(&key, &imports);
+            imports != cached.imports
+                || vfile.module(&self.db) != &cached.module
+                || resolutions != cached.resolutions
+        });
+        if workspace_changed || module_deps_changed || local_deps_changed {
+            self.index_dirty = true;
+        }
+    }
+
+    fn package_import_resolutions(
+        workspace: &ResolvedWorkspace,
+        owner: &ResolvedPackage,
+        imports: &[String],
+    ) -> Vec<ImportResolution> {
+        imports
+            .iter()
+            .map(|written| match workspace.resolve_import(owner, written) {
+                Ok(Some(module)) => ImportResolution::Module {
+                    package: module.package,
+                    name: module.name,
+                    path: normalize_path(&module.path.to_string_lossy()),
+                },
+                Ok(None) => ImportResolution::NotModule,
+                Err(reason) => ImportResolution::Error(reason),
+            })
+            .collect()
+    }
+
+    fn local_import_resolutions(
+        &mut self,
+        file_key: &str,
+        imports: &[String],
+    ) -> Vec<ImportResolution> {
+        imports
+            .iter()
+            .map(|written| {
+                let stale_key = self.module_to_file.get(written).and_then(|key| {
+                    if !self.resolver_loaded_files.contains(key) {
+                        return None;
+                    }
+                    let path = PathBuf::from(key);
+                    let path = if path.is_absolute() {
+                        path
+                    } else if let Some(root) = &self.workspace_root {
+                        root.join(path)
+                    } else {
+                        path
+                    };
+                    (!path.is_file()).then(|| key.clone())
+                });
+                if let Some(stale_key) = stale_key {
+                    self.remove_virtual_file(&stale_key);
+                }
+                if self
+                    .module_to_file
+                    .get(written)
+                    .is_none_or(|key| !self.files.contains_key(key))
+                {
+                    self.module_to_file.remove(written);
+                    self.load_sibling_module(file_key, written);
+                }
+                match self
+                    .module_to_file
+                    .get(written)
+                    .and_then(|key| self.files.get(key).map(|file| (key, file)))
+                {
+                    Some((key, file)) => ImportResolution::Module {
+                        package: String::new(),
+                        name: file.module(&self.db).clone(),
+                        path: key.clone(),
+                    },
+                    None => ImportResolution::NotModule,
+                }
+            })
+            .collect()
+    }
+
     /// Resolves and updates the direct [`VirtualDeps`] input for `file_key` from its `use` items.
     fn deps_for(&mut self, file_key: &str, vfile: VirtualFile) -> VirtualDeps {
         let root = self
@@ -313,8 +646,8 @@ impl McpServer {
         let path = root
             .as_ref()
             .map_or_else(|| PathBuf::from(file_key), |root| root.join(file_key));
-        if let Ok(manifest) = avocet_pkg::discover_manifest(&path) {
-            let workspace = match avocet_pkg::resolve_workspace_offline(&manifest) {
+        if let Some(manifest) = self.discover_manifest_cached(&path) {
+            let (workspace, workspace_generation) = match self.resolve_workspace_cached(&manifest) {
                 Ok(workspace) => workspace,
                 Err(reason) => {
                     let errors = parse_virtual_file(&self.db, vfile)
@@ -338,17 +671,31 @@ impl McpServer {
                 .iter()
                 .find(|pkg| pkg.manifest_path == workspace.manifest_path)
             {
+                let owner = owner.clone();
                 if let Some(name) = owner.module_name_for_file(&path)
                     && vfile.module(&self.db) != &name
                 {
                     vfile.set_module(&mut self.db).to(name);
                     self.index_dirty = true;
                 }
-                return prepare_package_deps(
+                let parsed_imports = self.imports_for(file_key, vfile);
+                let resolutions =
+                    Self::package_import_resolutions(&workspace, &owner, &parsed_imports);
+                if let Some(cached) = self.package_deps_cache.get(file_key)
+                    && cached.workspace_generation == workspace_generation
+                    && cached.module == *vfile.module(&self.db)
+                    && cached.imports == parsed_imports
+                    && cached.resolutions == resolutions
+                    && self.file_deps.get(file_key).copied() == Some(cached.deps)
+                {
+                    return cached.deps;
+                }
+
+                let prepared = prepare_package_deps_all(
                     &mut self.db,
                     &mut self.file_deps,
                     &workspace,
-                    owner,
+                    &owner,
                     vfile,
                     |db, module| {
                         let absolute = normalize_path(&module.path.to_string_lossy());
@@ -372,19 +719,44 @@ impl McpServer {
                             format!("Failed to read '{}': {err}", module.path.display())
                         })?;
                         let file = VirtualFile::new(db, key.clone(), text, module.name);
+                        self.resolver_loaded_files.insert(key.clone());
                         self.files.insert(key, file);
                         self.index_dirty = true;
                         Ok(file)
                     },
                 );
+                let deps = self.cache_prepared_package_deps(
+                    &workspace,
+                    workspace_generation,
+                    root.as_deref(),
+                    prepared,
+                );
+                self.package_deps_cache.insert(
+                    file_key.to_string(),
+                    CachedPackageDeps {
+                        workspace_manifest: workspace.manifest_path.clone(),
+                        workspace_generation,
+                        module: vfile.module(&self.db).clone(),
+                        imports: parsed_imports,
+                        resolutions,
+                        deps,
+                    },
+                );
+                return deps;
             }
         }
-        let parsed = parse_virtual_file(&self.db, vfile);
+        let parsed_imports = self.imports_for(file_key, vfile);
+        let resolutions = self.local_import_resolutions(file_key, &parsed_imports);
+        if let Some(cached) = self.local_deps_cache.get(file_key)
+            && cached.module == *vfile.module(&self.db)
+            && cached.imports == parsed_imports
+            && cached.resolutions == resolutions
+            && self.file_deps.get(file_key).copied() == Some(cached.deps)
+        {
+            return cached.deps;
+        }
         let mut resolved = Vec::new();
-        for imp in &parsed.imports {
-            if !self.module_to_file.contains_key(imp) {
-                self.load_sibling_module(file_key, imp);
-            }
+        for imp in &parsed_imports {
             if let Some(dep_key) = self.module_to_file.get(imp)
                 && dep_key != file_key
                 && let Some(&dep_vf) = self.files.get(dep_key)
@@ -392,19 +764,29 @@ impl McpServer {
                 resolved.push(VirtualImport {
                     written: imp.clone(),
                     file: dep_vf,
-                    deps: None,
+                    deps: self.file_deps.get(dep_key).copied(),
                 });
             }
         }
 
-        update_virtual_deps(
+        let deps = update_virtual_deps(
             &mut self.db,
             &mut self.file_deps,
             vfile,
             resolved,
             Vec::new(),
             Vec::new(),
-        )
+        );
+        self.local_deps_cache.insert(
+            file_key.to_string(),
+            CachedLocalDeps {
+                module: vfile.module(&self.db).clone(),
+                imports: parsed_imports,
+                resolutions,
+                deps,
+            },
+        );
+        deps
     }
 
     /// Loads the file a `use module` of `file_key` names, as a single-file build does (LANG-5):
@@ -420,12 +802,23 @@ impl McpServer {
             let candidate = d.join(&relative).with_extension("avo");
             if candidate.is_file() {
                 if let Ok(text) = fs::read_to_string(&candidate) {
-                    self.upsert_module_file(&candidate.to_string_lossy(), text, module.to_string());
+                    let key = normalize_path(&candidate.to_string_lossy());
+                    self.upsert_module_file(&key, text, module.to_string());
+                    self.resolver_loaded_files.insert(key);
                 }
                 return;
             }
             dir = d.parent();
         }
+    }
+
+    fn check_native_file(
+        &mut self,
+        file: VirtualFile,
+        deps: VirtualDeps,
+    ) -> crate::db::CheckedFile {
+        let modules = self.module_closure(file, deps);
+        crate::db::check_native_modules(&self.db, &modules)
     }
 
     /// `file` and the files it reaches through `use`, dependencies first.
@@ -448,9 +841,35 @@ impl McpServer {
                 let key = file.path(&server.db).clone();
                 server.deps_for(&key, file)
             });
-            for dep in deps.imports(&server.db).clone() {
+            let imports = deps.imports(&server.db).clone();
+            for dep in &imports {
                 visit(server, dep.file, dep.deps, seen, out);
             }
+            // Bind each resolved import to the dependency Salsa input discovered by this walk.
+            // Native selection summaries can then depend on direct module summaries instead of
+            // falling back whenever the initial resolver only had a file handle.
+            let errors = deps.errors(&server.db).clone();
+            let c_include_dirs = deps.c_include_dirs(&server.db).clone();
+            let imports = imports
+                .into_iter()
+                .map(|mut import| {
+                    if import.deps.is_none() {
+                        import.deps = out
+                            .iter()
+                            .find(|(dependency, _)| *dependency == import.file)
+                            .map(|(_, deps)| *deps);
+                    }
+                    import
+                })
+                .collect();
+            let deps = update_virtual_deps(
+                &mut server.db,
+                &mut server.file_deps,
+                file,
+                imports,
+                errors,
+                c_include_dirs,
+            );
             out.push((file, deps));
         }
         let mut out = Vec::new();
@@ -458,24 +877,78 @@ impl McpServer {
         out
     }
 
+    fn prune_unreferenced_resolver_files(&mut self) {
+        let mut pending: Vec<String> = self
+            .files
+            .keys()
+            .filter(|key| !self.resolver_loaded_files.contains(*key))
+            .cloned()
+            .collect();
+        let mut reachable = HashSet::new();
+        while let Some(key) = pending.pop() {
+            if !reachable.insert(key.clone()) {
+                continue;
+            }
+            let Some(deps) = self.file_deps.get(&key) else {
+                continue;
+            };
+            for import in deps.imports(&self.db) {
+                let dependency = normalize_path(import.file.path(&self.db));
+                if self.files.contains_key(&dependency) {
+                    pending.push(dependency);
+                }
+            }
+        }
+
+        let stale: Vec<String> = self
+            .resolver_loaded_files
+            .difference(&reachable)
+            .cloned()
+            .collect();
+        for key in stale {
+            self.remove_virtual_file(&key);
+        }
+    }
+
     /// Returns a memoized project-wide symbol index, refreshing only dirty `salsa` modules.
     fn project_index(&mut self) -> Arc<ProjectSymbolIndex> {
+        self.begin_workspace_request();
+        self.invalidate_changed_workspaces();
         if !self.index_dirty
             && let Some(idx) = &self.cached_index
         {
             return Arc::clone(idx);
         }
 
-        let mut keys: Vec<String> = self.files.keys().cloned().collect();
-        keys.sort();
-        let mut module_indices: Vec<Arc<ModuleIndex>> = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some(&vfile) = self.files.get(&key) {
-                let vdeps = self.deps_for(&key, vfile);
-                module_indices.push(index_virtual_file(&self.db, vfile, vdeps));
+        let mut indexed = HashSet::new();
+        let mut module_indices = HashMap::with_capacity(self.files.len());
+        loop {
+            let mut keys: Vec<String> = self
+                .files
+                .keys()
+                .filter(|key| !indexed.contains(*key))
+                .cloned()
+                .collect();
+            if keys.is_empty() {
+                break;
+            }
+            keys.sort();
+            for key in keys {
+                indexed.insert(key.clone());
+                if let Some(&vfile) = self.files.get(&key) {
+                    let vdeps = self.deps_for(&key, vfile);
+                    module_indices.insert(key, index_virtual_file(&self.db, vfile, vdeps));
+                }
             }
         }
 
+        self.prune_unreferenced_resolver_files();
+        let mut keys: Vec<String> = self.files.keys().cloned().collect();
+        keys.sort();
+        let module_indices: Vec<Arc<ModuleIndex>> = keys
+            .iter()
+            .filter_map(|key| module_indices.remove(key))
+            .collect();
         let index = Arc::new(ProjectSymbolIndex::build(&module_indices));
         self.cached_index = Some(Arc::clone(&index));
         self.index_dirty = false;
@@ -707,6 +1180,7 @@ impl McpServer {
         let args: CheckArgs = serde_json::from_value(raw_args)
             .map_err(|e| format!("Invalid avocet_check arguments: {e}"))?;
 
+        self.begin_workspace_request();
         let start = Instant::now();
         let mut all_diagnostics: Vec<Diagnostic> = Vec::new();
         let mut per_file_diags: HashMap<String, Vec<Diagnostic>> = HashMap::new();
@@ -722,7 +1196,7 @@ impl McpServer {
 
         for (key, vfile) in batch {
             let vdeps = self.deps_for(&key, vfile);
-            let checked = check_virtual_file(&self.db, vfile, vdeps);
+            let checked = self.check_native_file(vfile, vdeps);
             let mut diags = checked.diagnostics;
 
             // Enforce RFC-0002 `W9001: contract_weakened` guardrail against established baseline.
@@ -771,6 +1245,7 @@ impl McpServer {
         let args: ApplyPatchArgs = serde_json::from_value(raw_args)
             .map_err(|e| format!("Invalid avocet_apply_patch arguments: {e}"))?;
 
+        self.begin_workspace_request();
         let start = Instant::now();
         let key = normalize_path(&args.file);
 
@@ -785,11 +1260,12 @@ impl McpServer {
 
         // Update salsa input in memory (no disk write)
         vfile.set_text(&mut self.db).to(after.clone());
+        self.imports_by_file.remove(&key);
         self.index_dirty = true;
 
         // Re-validate immediately (including W9001 contract-weakening guardrail)
         let vdeps = self.deps_for(&key, vfile);
-        let checked = check_virtual_file(&self.db, vfile, vdeps);
+        let checked = self.check_native_file(vfile, vdeps);
         let mut recheck_diags = checked.diagnostics;
         let contract_warnings = self.check_contract_guardrail(&key, vfile, false);
         recheck_diags.extend(contract_warnings);
@@ -1217,6 +1693,35 @@ impl McpServer {
 
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/")
+}
+
+fn workspace_fingerprint(
+    workspace: &ResolvedWorkspace,
+) -> io::Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
+    let mut paths = vec![
+        workspace.manifest_path.clone(),
+        workspace.root_dir.join(avocet_pkg::LOCKFILE_NAME),
+    ];
+    paths.extend(
+        workspace
+            .packages
+            .iter()
+            .map(|package| package.manifest_path.clone()),
+    );
+    paths.sort();
+    paths.dedup();
+
+    paths
+        .into_iter()
+        .map(|path| {
+            let contents = match fs::read(&path) {
+                Ok(contents) => Some(contents),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            Ok((path, contents))
+        })
+        .collect()
 }
 
 fn round2(ms: f64) -> f64 {

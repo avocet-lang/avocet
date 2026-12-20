@@ -120,6 +120,254 @@ pub struct ModuleIndex {
     pub imports: Vec<IndexedImport>,
     pub symbols: Vec<IndexedSymbol>,
     pub usage_sites: Vec<UsageSite>,
+    /// Markdown documentation keyed by fully qualified symbol or member name.
+    pub documentation: BTreeMap<String, String>,
+}
+
+/// Indexes `///` and `/** */` comments for declarations and public members in a parsed module.
+pub fn index_module_documentation(
+    module_name: &str,
+    source: &SourceFile,
+    program: &avocet_parser::Program,
+) -> BTreeMap<String, String> {
+    use avocet_parser::{EnumVariantKind, Item, TypeKind};
+
+    let mut documentation = BTreeMap::new();
+    let comments = avocet_lexer::lex(source).comments;
+    for item in &program.items {
+        match item {
+            Item::Const(declaration) => add_documentation(
+                &mut documentation,
+                &format!("{module_name}.{}", declaration.name.name),
+                declaration.span,
+                source,
+                &comments,
+            ),
+            Item::Fn(declaration) => add_documentation(
+                &mut documentation,
+                &format!("{module_name}.{}", declaration.name.name),
+                declaration.span,
+                source,
+                &comments,
+            ),
+            Item::ExternFn(declaration) => add_documentation(
+                &mut documentation,
+                &format!("{module_name}.{}", declaration.signature.name.name),
+                declaration.span,
+                source,
+                &comments,
+            ),
+            Item::Struct(declaration) => {
+                let owner = format!("{module_name}.{}", declaration.name.name);
+                add_documentation(
+                    &mut documentation,
+                    &owner,
+                    declaration.span,
+                    source,
+                    &comments,
+                );
+                for field in &declaration.fields {
+                    if field.is_pub {
+                        add_documentation(
+                            &mut documentation,
+                            &format!("{owner}.{}", field.name.name),
+                            field.span,
+                            source,
+                            &comments,
+                        );
+                    }
+                }
+            }
+            Item::Enum(declaration) => {
+                let owner = format!("{module_name}.{}", declaration.name.name);
+                add_documentation(
+                    &mut documentation,
+                    &owner,
+                    declaration.span,
+                    source,
+                    &comments,
+                );
+                for variant in &declaration.variants {
+                    let variant_key = format!("{owner}.{}", variant.name.name);
+                    add_documentation(
+                        &mut documentation,
+                        &variant_key,
+                        variant.span,
+                        source,
+                        &comments,
+                    );
+                    if let EnumVariantKind::Struct(fields) = &variant.kind {
+                        for field in fields {
+                            if field.is_pub {
+                                add_documentation(
+                                    &mut documentation,
+                                    &format!("{variant_key}.{}", field.name.name),
+                                    field.span,
+                                    source,
+                                    &comments,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Item::Trait(declaration) => {
+                let owner = format!("{module_name}.{}", declaration.name.name);
+                add_documentation(
+                    &mut documentation,
+                    &owner,
+                    declaration.span,
+                    source,
+                    &comments,
+                );
+                for method in &declaration.methods {
+                    add_documentation(
+                        &mut documentation,
+                        &format!("{owner}.{}", method.name.name),
+                        method.span,
+                        source,
+                        &comments,
+                    );
+                }
+            }
+            Item::Impl(declaration) => {
+                let owner = match &declaration.target_type.kind {
+                    TypeKind::Named { path, .. } => {
+                        path.segments.last().map(|segment| segment.name.as_str())
+                    }
+                    _ => None,
+                };
+                if let Some(owner) = owner {
+                    for method in &declaration.methods {
+                        add_documentation(
+                            &mut documentation,
+                            &format!("{module_name}.{owner}.{}", method.name.name),
+                            method.span,
+                            source,
+                            &comments,
+                        );
+                    }
+                }
+            }
+            Item::Use(_) | Item::Test(_) => {}
+        }
+    }
+    if module_name == "std.json" {
+        // JSON codec functions are built-ins, so their documentation lives on the marker traits.
+        for (function, marker) in [("encode", "Serialize"), ("decode", "Deserialize")] {
+            if let Some(description) = documentation
+                .get(&format!("{module_name}.{marker}"))
+                .cloned()
+            {
+                documentation.insert(format!("{module_name}.{function}"), description);
+            }
+        }
+    }
+    documentation
+}
+
+fn add_documentation(
+    documentation: &mut BTreeMap<String, String>,
+    key: &str,
+    declaration: ByteSpan,
+    source: &SourceFile,
+    comments: &[ByteSpan],
+) {
+    if let Some(text) = documentation_before(source, declaration.start, comments) {
+        documentation.insert(key.to_string(), text);
+    }
+}
+
+fn documentation_before(
+    source: &SourceFile,
+    declaration_start: usize,
+    comments: &[ByteSpan],
+) -> Option<String> {
+    let text = source.content();
+    let mut next_start = declaration_start;
+    let mut pieces = Vec::new();
+
+    for span in comments.iter().rev() {
+        if span.end > next_start {
+            continue;
+        }
+        if !text[span.end..next_start].chars().all(char::is_whitespace) {
+            break;
+        }
+        let comment = &text[span.start..span.end];
+        if !comment.starts_with("///") && !comment.starts_with("/**") {
+            break;
+        }
+        pieces.push(normalize_documentation_comment(comment));
+        next_start = span.start;
+    }
+
+    if pieces.is_empty() {
+        None
+    } else {
+        pieces.reverse();
+        Some(pieces.join("\n"))
+    }
+}
+
+fn normalize_documentation_comment(comment: &str) -> String {
+    if let Some(text) = comment.strip_prefix("///") {
+        return text.strip_prefix(' ').unwrap_or(text).to_string();
+    }
+
+    let mut body = if comment.len() >= 5 {
+        &comment[3..comment.len() - 2]
+    } else {
+        ""
+    };
+    if let Some(rest) = body.strip_prefix(' ') {
+        body = rest;
+    }
+    if let Some(rest) = body.strip_suffix(' ') {
+        body = rest;
+    }
+    let normalized = body.replace("\r\n", "\n");
+    let lines: Vec<_> = normalized.split('\n').collect();
+    let preserve_first_asterisk = comment.starts_with("/***");
+    let common_indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            line.chars()
+                .take_while(|ch| matches!(ch, ' ' | '\t'))
+                .collect::<String>()
+        })
+        .reduce(|common, indent| {
+            common
+                .chars()
+                .zip(indent.chars())
+                .take_while(|(left, right)| left == right)
+                .map(|(ch, _)| ch)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut lines: Vec<String> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let line = line.strip_prefix(&common_indent).unwrap_or(line);
+            if index == 0 && preserve_first_asterisk {
+                line.to_string()
+            } else {
+                line.strip_prefix('*')
+                    .map(|line| line.strip_prefix(' ').unwrap_or(line))
+                    .unwrap_or(line)
+                    .to_string()
+            }
+        })
+        .collect();
+    while lines.first().is_some_and(|line| line.trim().is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// Derives a canonical Avocet dot-separated module name from a source file path.
@@ -328,6 +576,7 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
         imports,
         symbols,
         usage_sites,
+        documentation: BTreeMap::new(),
     }
 }
 
@@ -1375,6 +1624,7 @@ pub struct ProjectApiIndex {
 #[derive(Clone, Debug)]
 pub struct ProjectSymbolIndex {
     symbols: Vec<IndexedSymbol>,
+    documentation: BTreeMap<String, String>,
     by_qualified: HashMap<String, usize>,
     by_short: HashMap<String, Vec<usize>>,
     by_file: HashMap<String, Vec<usize>>,
@@ -1386,6 +1636,10 @@ impl ProjectSymbolIndex {
     /// Builds a unified project symbol index from per-file memoized [`ModuleIndex`]es.
     pub fn build(modules: &[Arc<ModuleIndex>]) -> Self {
         let mut symbols: Vec<IndexedSymbol> = Vec::new();
+        let documentation = modules
+            .iter()
+            .flat_map(|module| module.documentation.clone())
+            .collect();
         let mut by_qualified: HashMap<String, usize> = HashMap::new();
         let mut by_short: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_file: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1429,12 +1683,18 @@ impl ProjectSymbolIndex {
 
         Self {
             symbols,
+            documentation,
             by_qualified,
             by_short,
             by_file,
             by_module,
             cross_file_usages,
         }
+    }
+
+    /// Returns documentation indexed for a fully qualified symbol or member name.
+    pub fn documentation(&self, qualified_name: &str) -> Option<&str> {
+        self.documentation.get(qualified_name).map(String::as_str)
     }
 
     pub fn symbol_count(&self) -> usize {

@@ -19,6 +19,7 @@ avocet-codegen-mlir = { workspace = true, optional = true }
 avocet-diag.workspace = true
 avocet-hal.workspace = true
 avocet-hir.workspace = true
+avocet-lexer.workspace = true
 avocet-lsp.workspace = true
 avocet-mcp.workspace = true
 avocet-mir.workspace = true
@@ -26,6 +27,7 @@ avocet-pkg.workspace = true
 avocet-parser.workspace = true
 avocet-rt.workspace = true
 clap.workspace = true
+pulldown-cmark.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"

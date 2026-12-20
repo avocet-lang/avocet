@@ -1,7 +1,10 @@
 /// A failure while reading UTF-8 from standard input.
 pub struct IoError {
+    /// Human-readable reason, such as `InvalidData` for malformed UTF-8 or `Unsupported` on an unavailable target.
     pub message: str
 }
 
-/// Reads one UTF-8 line without the trailing LF or CRLF. Returns `none` at EOF.
+/// Reads one UTF-8 line from standard input, without its trailing LF or CRLF.
+/// Returns `Ok(none)` at EOF, or `Err(IoError)` when input cannot be read or decoded as UTF-8.
+/// The function is synchronous; targets without standard-input support report `Unsupported`.
 pub extern fn read_line() -> Result<str?, IoError>

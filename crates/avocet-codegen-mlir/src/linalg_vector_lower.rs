@@ -1027,6 +1027,7 @@ fn bufferize_func(func: &mut MlirFunc, stats: &mut BufferizeStats) {
 fn bufferize_generic_op(op: MlirOp) -> MlirOp {
     match op {
         MlirOp::AvocetBoundsCheck {
+            site,
             base,
             base_ty,
             index,
@@ -1034,6 +1035,7 @@ fn bufferize_generic_op(op: MlirOp) -> MlirOp {
             base_name,
             index_name,
         } => MlirOp::AvocetBoundsCheck {
+            site,
             base,
             base_ty: bufferize_type(&base_ty),
             index,

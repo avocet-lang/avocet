@@ -3,7 +3,7 @@
 //! return, scope exit, and `?` early propagation) and `requires`/`ensures`/`invariant`
 //! contract checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, SourceFile};
 use avocet_hir::{
@@ -20,6 +20,7 @@ use crate::cfg::{
 use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt, MirStringPart};
 
 mod json;
+mod string_for;
 
 #[derive(Clone)]
 struct DeferEntry {
@@ -176,6 +177,9 @@ struct CfgFnBuilder<'a> {
     /// `ffi.CStr` temps produced by `s.as_c_str()`, mapped to the borrowed `str` place that
     /// must stay pinned while a foreign call reads it (RFC-0004 rule 1).
     cstr_pin_sources: HashMap<TempId, MirPlace>,
+    ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
+    /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
+    borrowed_locals: HashSet<LocalId>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -209,6 +213,8 @@ impl<'a> CfgFnBuilder<'a> {
             in_defer_unwind: false,
             is_async: false,
             cstr_pin_sources: HashMap::new(),
+            ascii_comparison_bytes: HashMap::new(),
+            borrowed_locals: HashSet::new(),
         }
     }
 
@@ -225,6 +231,7 @@ impl<'a> CfgFnBuilder<'a> {
                 is_mut: l.is_mut,
                 is_param: param_ids.contains(&l.id),
                 stack_promoted: false,
+                borrowed: self.borrowed_locals.contains(&l.id),
             })
             .collect();
         MirCfgBody {
@@ -588,9 +595,25 @@ impl<'a> CfgFnBuilder<'a> {
                 span,
             } => {
                 let name = self.local_name(*local_id);
-                let val_op = self.lower_expr(value);
+                // A borrowed binding (RFC-0011) names the element place itself: the bounds-checked
+                // read moves no reference into a temp. Any other value is bound as an owned one.
+                let borrowed = self
+                    .locals
+                    .get(local_id.0)
+                    .is_some_and(|l| l.borrowed && !l.is_mut)
+                    && matches!(&value.kind, MirExprKind::Index { base, .. }
+                        if matches!(base.ty, Ty::List(_))
+                            && matches!(base.kind, MirExprKind::Local(_)));
+                let val_op = if borrowed {
+                    MirOperand::Place(self.lower_place(value))
+                } else {
+                    self.lower_expr(value)
+                };
                 if self.terminated {
                     return;
+                }
+                if borrowed {
+                    self.borrowed_locals.insert(*local_id);
                 }
                 self.push_inst(MirInst::StorageLive {
                     local: *local_id,
@@ -755,7 +778,11 @@ impl<'a> CfgFnBuilder<'a> {
                         HirPatternKind::Binding(_) | HirPatternKind::Wildcard
                     ) =>
             {
-                self.lower_list_for(pattern, iterable, body, *span);
+                if let Some(source) = string_for::source(iterable) {
+                    self.lower_string_for(pattern, source, body, *span);
+                } else {
+                    self.lower_list_for(pattern, iterable, body, *span);
+                }
             }
             MirStmt::For {
                 iterable,
@@ -825,7 +852,6 @@ impl<'a> CfgFnBuilder<'a> {
 
     /// `for x in xs` over a list, as the tree translator runs it: the list and its length are
     /// read once, then each pass binds element `idx` and advances `idx` before the body.
-    /// `for c in s` walks the one-character strings of `s.chars()` the same way.
     fn lower_list_for(
         &mut self,
         pattern: &HirPattern,
@@ -837,22 +863,11 @@ impl<'a> CfgFnBuilder<'a> {
         if self.terminated {
             return;
         }
-        let (list_ty, rvalue) = if iterable.ty == Ty::Str {
-            let call = MirRvalue::Call {
-                callee: ".chars".to_string(),
-                args: vec![MirCfgArg {
-                    operand: iter_op,
-                    pass_by_mut: false,
-                }],
-            };
-            (Ty::List(Box::new(Ty::Str)), call)
-        } else {
-            (iterable.ty.clone(), MirRvalue::Use(iter_op))
-        };
+        let list_ty = iterable.ty.clone();
         let list = self.new_temp(list_ty.clone());
         self.push_inst(MirInst::Assign {
             place: MirPlace::Temp(list),
-            rvalue,
+            rvalue: MirRvalue::Use(iter_op),
             span,
         });
         let len = self.assign_temp(
@@ -892,6 +907,7 @@ impl<'a> CfgFnBuilder<'a> {
 
         self.switch_to(body_bb);
         let elem = MirOperand::Place(MirPlace::Index {
+            site: (0, 0),
             base: Box::new(MirPlace::Temp(list)),
             index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
         });
@@ -958,6 +974,16 @@ impl<'a> CfgFnBuilder<'a> {
         self.switch_to(exit_bb);
     }
 
+    fn index_site(&self, base: &MirExpr, index: &MirExpr) -> (u32, u32) {
+        let source = self.ctx.source;
+        source
+            .index_bracket(base.span, index.span)
+            .map_or((0, 0), |span| {
+                let pos = source.line_col(span.start);
+                (pos.line as u32, pos.col as u32)
+            })
+    }
+
     fn lower_place(&mut self, expr: &MirExpr) -> MirPlace {
         match &expr.kind {
             MirExprKind::Local(id) => MirPlace::Local {
@@ -977,6 +1003,7 @@ impl<'a> CfgFnBuilder<'a> {
                 MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
+                    site: self.index_site(base, index),
                 }
             }
             _ => {
@@ -1291,6 +1318,19 @@ impl<'a> CfgFnBuilder<'a> {
                 MirOperand::Place(MirPlace::Temp(result))
             }
             MirExprKind::Binary { op, left, right } => {
+                if let Some((id, ascii)) = string_for::ascii_comparison(expr)
+                    && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
+                {
+                    return self.assign_temp(
+                        Ty::Bool,
+                        MirRvalue::Binary {
+                            op: *op,
+                            left: byte,
+                            right: MirOperand::ConstInt(ascii.to_string()),
+                        },
+                        expr.span,
+                    );
+                }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
@@ -1364,20 +1404,33 @@ impl<'a> CfgFnBuilder<'a> {
                     MirCallee::BuiltinErr => ("Err".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::BuiltinSome => ("Some".to_string(), Vec::with_capacity(args.len())),
                     MirCallee::Dynamic(inner) => {
-                        let op = self.lower_expr(inner);
-                        if self.ctx.native_tasks
-                            && matches!(inner.ty, Ty::Fn { .. })
-                            && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
+                        if let MirExprKind::Field { base, field } = &inner.kind
+                            && field == "__list_move"
                         {
+                            let recv = self.lower_expr(base);
                             (
-                                "value.__invoke".into(),
+                                ".__list_move".to_string(),
                                 vec![MirCfgArg {
-                                    operand: op,
+                                    operand: recv,
                                     pass_by_mut: false,
                                 }],
                             )
                         } else {
-                            (op.to_string(), Vec::with_capacity(args.len()))
+                            let op = self.lower_expr(inner);
+                            if self.ctx.native_tasks
+                                && matches!(inner.ty, Ty::Fn { .. })
+                                && !matches!(inner.kind, MirExprKind::EnumVariant { .. })
+                            {
+                                (
+                                    "value.__invoke".into(),
+                                    vec![MirCfgArg {
+                                        operand: op,
+                                        pass_by_mut: false,
+                                    }],
+                                )
+                            } else {
+                                (op.to_string(), Vec::with_capacity(args.len()))
+                            }
                         }
                     }
                 };
@@ -1453,6 +1506,28 @@ impl<'a> CfgFnBuilder<'a> {
                             });
                         }
                     }
+                }
+                if callee_name == ".__list_move" && lowered_args.len() == 4 {
+                    let [dst, dst_index, src, src_index] = lowered_args.as_slice() else {
+                        unreachable!("list move has receiver and three arguments")
+                    };
+                    let (MirOperand::Place(dst), MirOperand::Place(src)) =
+                        (&dst.operand, &src.operand)
+                    else {
+                        unreachable!("sort work lists are places")
+                    };
+                    self.push_inst(MirInst::ListMove {
+                        dst: dst.clone(),
+                        dst_index: dst_index.operand.clone(),
+                        src: src.clone(),
+                        src_index: src_index.operand.clone(),
+                        site: {
+                            let pos = self.ctx.source.line_col(expr.span.start);
+                            (pos.line as u32, pos.col as u32)
+                        },
+                        span: expr.span,
+                    });
+                    return MirOperand::ConstUnit;
                 }
                 // Keep the concrete JSON type before the native ABI widens small integers.
                 let json_ty = match (callee_name.as_str(), &expr.ty) {
@@ -1530,12 +1605,36 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
-                let base_place = self.lower_place(base);
+                // A local or literal column has no effects. Keep the row borrowed
+                // through this load; otherwise finish the row read before the column.
+                let base_place = if matches!(base.kind, MirExprKind::Index { .. })
+                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_))
+                {
+                    let operand = self.lower_expr(base);
+                    if self.terminated {
+                        return MirOperand::ConstUnit;
+                    }
+                    let MirOperand::Place(place) = operand else {
+                        unreachable!("a list read produces a place")
+                    };
+                    place
+                } else {
+                    self.lower_place(base)
+                };
                 let idx_op = self.lower_expr(index);
-                MirOperand::Place(MirPlace::Index {
+                if self.terminated {
+                    return MirOperand::ConstUnit;
+                }
+                let read = MirOperand::Place(MirPlace::Index {
                     base: Box::new(base_place),
                     index: Box::new(idx_op),
-                })
+                    site: self.index_site(base, index),
+                });
+                if matches!(base.ty, Ty::List(_)) {
+                    self.assign_temp(expr.ty.clone(), MirRvalue::Use(read), expr.span)
+                } else {
+                    read
+                }
             }
             MirExprKind::Try(inner) => {
                 let scrutinee = self.lower_expr(inner);

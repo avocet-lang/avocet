@@ -128,6 +128,7 @@ fn lower_with_imports(
     promote::run_atomic_promotion_pass(&mut program);
     escape::run_escape_analysis_pass(&mut program);
     uniqueness::run_make_unique_pass(&mut program);
+    fbip::run_string_append_pass(&mut program);
     (
         MirResult {
             program,
