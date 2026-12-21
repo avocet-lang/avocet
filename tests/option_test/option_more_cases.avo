@@ -82,14 +82,26 @@ fn structural_eq_opt_str() -> i64 {
 // 8e: {str: Option<str>} and {str: Option<Item>} with fn(...)
 fn map_opt_str() -> i64 {
     let f: fn(i64) -> i64 = inc
-    let m: {str: Option<str>} = {"a": Some("hi")}
-    return f(m.len)
+    let mut m: {str: Option<str>} = {"a": Some("hi")}
+    let empty: Option<str> = none
+    let found = m.get("a")
+    m["a"] = empty
+    if found == Some(Some("hi")) and m.get("a") == Some(empty) {
+        return f(m.len)
+    }
+    return 0
 }
 
 fn map_opt_struct() -> i64 {
     let f: fn(i64) -> i64 = inc
-    let m: {str: Option<Item>} = {"a": Some(Item { id: 1, name: "a" })}
-    return f(m.len)
+    let mut m: {str: Option<Item>} = {"a": Some(Item { id: 1, name: "a" })}
+    let found = m.get("a")
+    m["a"] = Some(Item { id: 2, name: "b" })
+    let removed = m.remove("a")
+    match (found, removed) {
+        (Some(Some(before)), Some(Some(after))) => f(before.id + after.id),
+        _ => 0,
+    }
 }
 
 pub fn main() {

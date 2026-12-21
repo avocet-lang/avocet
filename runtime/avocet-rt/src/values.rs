@@ -7,7 +7,8 @@ use std::ptr::NonNull;
 
 use crate::alloc::{alloc_typed, avocet_dup, drop_typed};
 use crate::collections::{
-    avocet_list_drop, avocet_list_drop_str, avocet_str_bytes, avocet_str_drop,
+    avocet_list_drop, avocet_list_drop_str, avocet_list_new_layout, avocet_list_push_bytes,
+    avocet_str_bytes, avocet_str_drop, avocet_str_new,
 };
 
 #[repr(u64)]
@@ -290,6 +291,10 @@ unsafe extern "C" fn drop_string(slot: *mut u8) {
     unsafe { avocet_str_drop(slot.cast::<*mut u8>().read()) };
 }
 
+unsafe extern "C" fn drop_optional_string(slot: *mut u8) {
+    unsafe { crate::collections::avocet_optional_str_drop(slot.cast::<*mut u8>().read()) };
+}
+
 unsafe extern "C" fn drop_list(slot: *mut u8) {
     unsafe { avocet_list_drop(slot.cast::<*mut u8>().read()) };
 }
@@ -362,6 +367,11 @@ static DESC_STRING: ValueDescriptorV1 = ValueDescriptorV1 {
     drop_at: Some(drop_string),
     ..ValueDescriptorV1::trivial(8, 8)
 };
+static DESC_OPTIONAL_STRING: ValueDescriptorV1 = ValueDescriptorV1 {
+    clone_into: Some(clone_pointer),
+    drop_at: Some(drop_optional_string),
+    ..ValueDescriptorV1::trivial(8, 8)
+};
 static DESC_LIST: ValueDescriptorV1 = ValueDescriptorV1 {
     clone_into: Some(clone_pointer),
     drop_at: Some(drop_list),
@@ -428,6 +438,12 @@ pub extern "C" fn avocet_value_descriptor_v1_for_legacy_kind(
             _ => None,
         })
         .map_or(std::ptr::null(), |kind| legacy_descriptor_ref(kind))
+}
+
+/// Returns the process-lifetime descriptor for the native `str?` representation.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_value_descriptor_v1_for_optional_str() -> *const ValueDescriptorV1 {
+    &DESC_OPTIONAL_STRING
 }
 
 fn parse_key_kind(kind: u32) -> Option<ValueKind> {
@@ -569,12 +585,71 @@ pub unsafe extern "C" fn avocet_map_get_owned_v1(
     }
 }
 
+/// Removes a key and moves its initialized value to `out`. A missing key leaves `out` untouched.
+/// The key is borrowed; the removed map entry's stored key is released by the callee.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_remove_owned_v1(
+    map: *mut u8,
+    key: u64,
+    out: *mut u8,
+    found: *mut u8,
+) -> i32 {
+    let map = unsafe { &mut *map.cast::<NativeMap>() };
+    if out.is_null()
+        || found.is_null()
+        || (out as usize) % map.value_descriptor.align != 0
+        || (map.value_descriptor.size != 0 && out == std::ptr::null_mut())
+    {
+        return MAP_INVALID;
+    }
+    let lookup = unsafe { map.key(key) };
+    if let Some(mut value) = map.entries.remove(&lookup) {
+        if map.value_descriptor.size != 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(value.as_ptr(), out, map.value_descriptor.size)
+            };
+        }
+        value.initialized = false;
+        unsafe { found.write(1) };
+    } else {
+        unsafe { found.write(0) };
+    }
+    MAP_OK
+}
+
 /// Tests key presence without cloning or borrowing a value beyond the call.
 /// `map` and a string `key` must be live for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_contains_v1(map: *const u8, key: u64) -> i64 {
     let map = unsafe { &*map.cast::<NativeMap>() };
     i64::from(map.entries.contains_key(&unsafe { map.key(key) }))
+}
+
+/// Copies the map keys into a new list using the requested inline key stride. The returned list
+/// owns each copied string key when `key_kind` is `String`; scalar keys are copied as bytes.
+/// Map iteration order is intentionally unspecified.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -> *mut u8 {
+    let map = unsafe { &*map.cast::<NativeMap>() };
+    assert!(matches!(key_stride, 1 | 8), "invalid Map key stride");
+    assert!(
+        map.key_kind != ValueKind::String || key_stride == 8,
+        "string Map keys require word-sized list elements"
+    );
+    let keys = avocet_list_new_layout(map.entries.len(), key_stride);
+    for key in map.entries.keys() {
+        match key {
+            Key::Scalar(word) => unsafe {
+                avocet_list_push_bytes(keys, (word as *const u64).cast(), key_stride)
+            },
+            Key::String(bytes) => {
+                debug_assert_eq!(map.key_kind, ValueKind::String);
+                let string = unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) };
+                unsafe { avocet_list_push_bytes(keys, (&string as *const *mut u8).cast(), 8) };
+            }
+        }
+    }
+    keys
 }
 
 #[unsafe(no_mangle)]

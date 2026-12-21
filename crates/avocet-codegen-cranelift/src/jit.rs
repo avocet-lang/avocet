@@ -3822,6 +3822,8 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
         "avocet_value_descriptor_v1_for_legacy_kind",
+        "avocet_value_descriptor_v1_for_optional_str",
+        "avocet_optional_str_drop",
         "avocet_json_encode",
         "avocet_json_decode",
         "avocet_http_get_json",
@@ -5379,6 +5381,75 @@ fn compile_native_cfg_body<M: Module>(
                         }
                     });
                 }
+                if let NativeMethod::MapKeys(stride) = kind {
+                    let [(map, Ty::Map { .. })] = args else {
+                        return Err("invalid Map.keys arguments".into());
+                    };
+                    let stride = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder
+                        .ins()
+                        .call(core_refs["avocet_map_keys_v1"], &[*map, stride]);
+                    return Ok(builder.inst_results(call)[0]);
+                }
+                if matches!(kind, NativeMethod::MapGet | NativeMethod::MapRemove) {
+                    let [(map, Ty::Map { .. }), (key, _)] = args else {
+                        return Err("invalid Map.get arguments".into());
+                    };
+                    let map = if kind == NativeMethod::MapRemove {
+                        builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
+                    } else {
+                        *map
+                    };
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    ));
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        1,
+                        0,
+                    ));
+                    let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                    let call = builder.ins().call(
+                        core_refs[if kind == NativeMethod::MapGet {
+                            "avocet_map_get_owned_v1"
+                        } else {
+                            "avocet_map_remove_owned_v1"
+                        }],
+                        &[map, *key, out, found_out],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                    let success = builder.create_block();
+                    let failed = builder.create_block();
+                    builder.ins().brif(succeeded, success, &[], failed, &[]);
+                    builder.switch_to_block(failed);
+                    let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+                    let trap_id = builder.ins().iconst(types::I64, trap_id);
+                    builder.ins().call(rt.trap, &[trap_id]);
+                    let zero = zero_value(builder, ret_clif_ty);
+                    builder.ins().return_(&[zero]);
+                    builder.switch_to_block(success);
+                    let found = builder.ins().stack_load(types::I8, found_slot, 0);
+                    let has_value = builder.create_block();
+                    let no_value = builder.create_block();
+                    let join = builder.create_block();
+                    builder.append_block_param(join, ret_clif_ty);
+                    builder.ins().brif(found, has_value, &[], no_value, &[]);
+                    builder.switch_to_block(has_value);
+                    let payload = builder.ins().stack_load(types::I64, slot, 0);
+                    let tag = builder.ins().iconst(types::I64, 1);
+                    let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+                    let some = builder.inst_results(some_call)[0];
+                    builder.ins().jump(join, &[some]);
+                    builder.switch_to_block(no_value);
+                    let none = zero_value(builder, ret_clif_ty);
+                    builder.ins().jump(join, &[none]);
+                    builder.switch_to_block(join);
+                    return Ok(builder.block_params(join)[0]);
+                }
                 let function = match kind {
                     NativeMethod::StrLen => rt.str_len,
                     NativeMethod::StrContains => rt.str_contains,
@@ -5388,7 +5459,11 @@ fn compile_native_cfg_body<M: Module>(
                     NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => *core_refs
                         .get(symbol)
                         .ok_or_else(|| format!("runtime symbol '{symbol}' was not imported"))?,
-                    NativeMethod::Sys(_) | NativeMethod::Arena(_) => {
+                    NativeMethod::Sys(_)
+                    | NativeMethod::Arena(_)
+                    | NativeMethod::MapGet
+                    | NativeMethod::MapRemove
+                    | NativeMethod::MapKeys(_) => {
                         unreachable!("handled above")
                     }
                 };
@@ -6796,16 +6871,54 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let key = jit_values::value_kind(&key)
                                     .ok_or("unsupported map key type")?;
-                                let value_kind = jit_values::value_kind(&value)
-                                    .ok_or("unsupported map value type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
-                                let value_kind =
-                                    builder.ins().iconst(types::I64, value_kind as i64);
-                                let desc_call = builder.ins().call(
-                                    core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
-                                    &[value_kind],
-                                );
-                                let descriptor = builder.inst_results(desc_call)[0];
+                                let descriptor = if let Some(value_kind) =
+                                    jit_values::value_kind(&value)
+                                {
+                                    let value_kind =
+                                        builder.ins().iconst(types::I64, value_kind as i64);
+                                    let desc_call = builder.ins().call(
+                                        core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
+                                        &[value_kind],
+                                    );
+                                    builder.inst_results(desc_call)[0]
+                                } else if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str)
+                                {
+                                    let desc_call = builder.ins().call(
+                                        core_refs["avocet_value_descriptor_v1_for_optional_str"],
+                                        &[],
+                                    );
+                                    builder.inst_results(desc_call)[0]
+                                } else if let Some(def) =
+                                    jit_ownership::optional_record(meta, &value)
+                                {
+                                    let (clone_id, drop_id) =
+                                        jit_ownership::compile_optional_record_map_callbacks(
+                                            module, rt_funcs, meta, def, ptr_ty,
+                                        )?;
+                                    let clone_ref =
+                                        module.declare_func_in_func(clone_id, &mut builder.func);
+                                    let drop_ref =
+                                        module.declare_func_in_func(drop_id, &mut builder.func);
+                                    let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
+                                    let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                    );
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, 8);
+                                    let align = builder.ins().iconst(types::I64, 8);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(clone_addr, descriptor, 24);
+                                    builder.ins().stack_store(drop_addr, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                } else {
+                                    return Err("unsupported map value type".into());
+                                };
                                 let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,
                                     8,
@@ -6842,13 +6955,18 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let (word, _) = eval_op(
-                                        &mut builder,
-                                        entry,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let word = if matches!(entry, MirOperand::ConstNone) {
+                                        zero_value(&mut builder, clif_val_ty(&value))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            entry,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     let word = jit_values::coerce_float(&mut builder, word, &value);
                                     let word = float_to_word(&mut builder, word);
                                     let word_slot = builder.create_sized_stack_slot(

@@ -13,7 +13,7 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Str => Some(ValueKind::String),
         Ty::List(elem) if **elem == Ty::Str => Some(ValueKind::StringList),
         Ty::List(elem) if !avocet_mir::needs_rc(elem) => Some(ValueKind::List),
-        Ty::Map { key, value } if map_key(key) && value_kind(value).is_some() => {
+        Ty::Map { key, value } if map_key(key) && map_value_supported(value) => {
             Some(ValueKind::Map)
         }
         Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
@@ -24,6 +24,14 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
         _ => None,
     }
+}
+
+/// Map descriptors currently available without a compiler-generated release scanner.
+pub(super) fn map_value_supported(ty: &Ty) -> bool {
+    value_kind(ty).is_some()
+        || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
+        || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
+        || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
 }
 
 /// A parameter or return type of a function value: one machine word (an integer but `u64`, float,
@@ -54,6 +62,9 @@ pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
 }
 
 pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
+    if matches!(ty, Ty::Optional(inner) if **inner == Ty::Str) {
+        return Some("avocet_optional_str_drop");
+    }
     if is_str_pair_list(ty) {
         return Some("avocet_list_drop_str_pairs");
     }
@@ -81,6 +92,9 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
         .is_some_and(avocet_hir::ty::is_network_handle)
     {
         return Some("avocet_net_drop");
+    }
+    if matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value)) {
+        return Some("avocet_map_drop_v1");
     }
     match value_kind(ty)? {
         ValueKind::Map => Some("avocet_map_drop_v1"),

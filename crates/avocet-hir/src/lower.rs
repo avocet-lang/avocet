@@ -4934,12 +4934,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 };
                 // Built-in combinator methods on `Result<T, E>`, `Option<T>` (`T?`), and `TaskScope`
                 match &checked_base.ty {
-                    Ty::Map { key, .. } if field.name == "contains" => {
+                    Ty::Map { key, value }
+                        if matches!(field.name.as_str(), "contains" | "get" | "remove") =>
+                    {
                         if args.len() != 1 {
                             self.lowerer.emit_error(
                                 ErrorCode::E4003,
                                 format!(
-                                    "Method 'Map.contains' expects 1 argument, found {}.",
+                                    "Method 'Map.{}' expects 1 argument, found {}.",
+                                    field.name,
                                     args.len()
                                 ),
                                 span,
@@ -4952,17 +4955,51 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             self.expect_assignable(key, &checked.ty, checked.span, "map key");
                             lowered_args.push(checked);
                         }
+                        let return_ty = if field.name == "contains" {
+                            Ty::Bool
+                        } else {
+                            Ty::Optional(value.clone())
+                        };
                         return HirExpr {
                             kind: HirExprKind::Call {
                                 callee: HirCallee::Method {
                                     receiver: Box::new(checked_base),
-                                    method: "contains".into(),
-                                    is_mut_self: false,
+                                    method: field.name.clone(),
+                                    is_mut_self: field.name == "remove",
                                     param_muts: vec![false],
                                 },
                                 args: lowered_args,
                             },
-                            ty: Ty::Bool,
+                            ty: return_ty,
+                            span,
+                        };
+                    }
+                    Ty::Map { key, .. } if field.name == "keys" => {
+                        if !args.is_empty() {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4003,
+                                format!(
+                                    "Method 'Map.keys' expects 0 arguments, found {}.",
+                                    args.len()
+                                ),
+                                span,
+                                "expected no arguments",
+                            );
+                        }
+                        let lowered_args =
+                            args.iter().map(|arg| self.check_expr(arg, None)).collect();
+                        let return_ty = Ty::List(key.clone());
+                        return HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: HirCallee::Method {
+                                    receiver: Box::new(checked_base),
+                                    method: "keys".into(),
+                                    is_mut_self: false,
+                                    param_muts: Vec::new(),
+                                },
+                                args: lowered_args,
+                            },
+                            ty: return_ty,
                             span,
                         };
                     }

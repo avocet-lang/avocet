@@ -167,7 +167,7 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
         2,
         1,
         &["main"],
-        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\n"),
+        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\ntrue\ntrue\n1\n17\n"),
     );
 }
 

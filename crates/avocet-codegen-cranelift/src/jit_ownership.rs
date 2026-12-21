@@ -745,6 +745,8 @@ fn cfg_body_supported(
     let supported_ty = |ty: &Ty| {
         pool_elem(ty).is_some_and(|elem| storable(&elem))
             || super::jit_values::drop_symbol(ty).is_some()
+            || matches!(ty, Ty::Map { key, value } if super::jit_values::map_key(key)
+                && super::jit_values::map_value_supported(value))
             || value(ty)
             || *ty == Ty::Str
             || matches!(ty, Ty::List(elem) if value(elem) || narrow_int(elem) || **elem == Ty::Str || boxed_elem(elem)
@@ -1163,6 +1165,9 @@ fn cfg_body_supported(
                     _ => false,
                 },
                 NativeMethod::Arena(_) => {
+                    matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
+                }
+                NativeMethod::MapRemove => {
                     matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
                 }
                 _ => !receiver.pass_by_mut && op_supported(&receiver.operand),
@@ -2281,6 +2286,9 @@ pub(super) enum NativeMethod {
     Sys(SysOp),
     /// A `std.arena.Pool` method on a pool that owns its values.
     Arena(ArenaOp),
+    MapGet,
+    MapRemove,
+    MapKeys(usize),
 }
 
 /// `std.arena.Pool<T>` methods on the native path. The pool owns one reference to each value:
@@ -2402,6 +2410,9 @@ impl NativeMethod {
             NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => Some(symbol),
             NativeMethod::Sys(op) => op.symbol(),
             NativeMethod::Arena(op) => Some(op.symbol()),
+            NativeMethod::MapGet => Some("avocet_map_get_owned_v1"),
+            NativeMethod::MapRemove => Some("avocet_map_remove_owned_v1"),
+            NativeMethod::MapKeys(_) => Some("avocet_map_keys_v1"),
             _ => None,
         }
     }
@@ -2560,13 +2571,33 @@ pub(super) fn native_method(
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
     use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
-    if let Ty::Map { key, .. } = recv {
+    if let Ty::Map { key, value } = recv {
         return match method {
             "contains" if super::jit_values::map_key(key) => Some((
                 NativeMethod::Core("avocet_map_contains_v1"),
                 &[MapKey],
                 Ty::Bool,
             )),
+            "get"
+                if super::jit_values::map_key(key)
+                    && super::jit_values::map_value_supported(value) =>
+            {
+                Some((NativeMethod::MapGet, &[MapKey], Ty::Optional(value.clone())))
+            }
+            "remove"
+                if super::jit_values::map_key(key)
+                    && super::jit_values::map_value_supported(value) =>
+            {
+                Some((
+                    NativeMethod::MapRemove,
+                    &[MapKey],
+                    Ty::Optional(value.clone()),
+                ))
+            }
+            "keys" if super::jit_values::map_key(key) => {
+                let stride = if **key == Ty::Bool { 1 } else { 8 };
+                Some((NativeMethod::MapKeys(stride), &[], Ty::List(key.clone())))
+            }
             _ => None,
         };
     }
@@ -3597,6 +3628,90 @@ pub(super) fn compile_record_scanners<M: Module>(
             .map_err(|e| e.to_string())?;
     }
     Ok((record, optional))
+}
+
+/// Builds clone/drop callbacks for the pointer representation of an optional native record.
+/// The callbacks are specialized to the record scanner and remain alive with the JIT module.
+pub(super) fn compile_optional_record_map_callbacks<M: Module>(
+    module: &mut M,
+    rt: &RtFuncs,
+    meta: &ProgramMeta<'_>,
+    def: &HirStruct,
+    ptr_ty: Type,
+) -> Result<(FuncId, FuncId), String> {
+    let (_, optional_scan) = compile_record_scanners(module, rt, meta, def, ptr_ty)?;
+
+    let mut clone_sig = module.make_signature();
+    clone_sig
+        .params
+        .extend([AbiParam::new(ptr_ty), AbiParam::new(ptr_ty)]);
+    clone_sig.returns.push(AbiParam::new(types::I32));
+    let clone_id = module
+        .declare_anonymous_function(&clone_sig)
+        .map_err(|e| e.to_string())?;
+    let mut clone_ctx = module.make_context();
+    clone_ctx.func.signature = clone_sig;
+    let dup = module.declare_func_in_func(rt.dup, &mut clone_ctx.func);
+    let mut clone_builder_ctx = FunctionBuilderContext::new();
+    let mut clone_builder = FunctionBuilder::new(&mut clone_ctx.func, &mut clone_builder_ctx);
+    let clone_entry = clone_builder.create_block();
+    clone_builder.append_block_params_for_function_params(clone_entry);
+    clone_builder.switch_to_block(clone_entry);
+    let params = clone_builder.block_params(clone_entry).to_vec();
+    let value = clone_builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), params[1], 0);
+    clone_builder.ins().call(dup, &[value]);
+    clone_builder
+        .ins()
+        .store(MemFlags::new(), value, params[0], 0);
+    let ok = clone_builder.ins().iconst(types::I32, 0);
+    clone_builder.ins().return_(&[ok]);
+    clone_builder.seal_all_blocks();
+    clone_builder.finalize();
+    module
+        .define_function(clone_id, &mut clone_ctx)
+        .map_err(|e| e.to_string())?;
+
+    let mut drop_sig = module.make_signature();
+    drop_sig.params.push(AbiParam::new(ptr_ty));
+    let drop_id = module
+        .declare_anonymous_function(&drop_sig)
+        .map_err(|e| e.to_string())?;
+    let mut drop_ctx = module.make_context();
+    drop_ctx.func.signature = drop_sig;
+    let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut drop_ctx.func);
+    let scan = module.declare_func_in_func(optional_scan, &mut drop_ctx.func);
+    let mut drop_builder_ctx = FunctionBuilderContext::new();
+    let mut drop_builder = FunctionBuilder::new(&mut drop_ctx.func, &mut drop_builder_ctx);
+    let drop_entry = drop_builder.create_block();
+    let drop_value = drop_builder.create_block();
+    let drop_done = drop_builder.create_block();
+    drop_builder.append_block_params_for_function_params(drop_entry);
+    drop_builder.switch_to_block(drop_entry);
+    let slot = drop_builder.block_params(drop_entry)[0];
+    let value = drop_builder.ins().load(ptr_ty, MemFlags::new(), slot, 0);
+    let is_some = drop_builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
+    drop_builder
+        .ins()
+        .brif(is_some, drop_value, &[], drop_done, &[]);
+    drop_builder.switch_to_block(drop_value);
+    let size = drop_builder.ins().iconst(types::I64, 16);
+    let align = drop_builder.ins().iconst(types::I64, 8);
+    let scan_addr = drop_builder.ins().func_addr(ptr_ty, scan);
+    drop_builder
+        .ins()
+        .call(drop_deferred, &[value, size, align, scan_addr]);
+    drop_builder.ins().jump(drop_done, &[]);
+    drop_builder.switch_to_block(drop_done);
+    drop_builder.ins().return_(&[]);
+    drop_builder.seal_all_blocks();
+    drop_builder.finalize();
+    module
+        .define_function(drop_id, &mut drop_ctx)
+        .map_err(|e| e.to_string())?;
+
+    Ok((clone_id, drop_id))
 }
 
 /// What a tagged box stores in one payload slot, as far as releasing it is concerned.

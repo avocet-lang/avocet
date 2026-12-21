@@ -38,9 +38,9 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w3 — LANG-1 Map API와 LANG-7 Cranelift 연결
 
-- [x] Map의 포함 확인 `contains(key) -> bool`을 Cranelift JIT/Debug/AOT 경로에 연결한다.
-- [ ] Map의 안전 조회 `get`, 삭제 `remove`, 키 목록 `keys` API와 없는 키·빈 맵 결과를 확정·구현하고 지원 키·값 타입의 JIT·Debug 회귀를 추가한다.
-- [ ] HIR/MIR 지원 판정과 CFG 소유권 처리, Cranelift JIT/AOT의 Map 초기화·조회·변경·COW·정리를 공통 값 계약에 연결한다. [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 실제 값 조회·변경을 포함해 다중 워드 및 중첩 값과 엄격 할당 감사를 검증한다.
+- [x] Map의 포함 확인 `contains(key) -> bool`, 안전 조회 `get(key) -> V?`, 삭제 `remove(key) -> V?`, 키 목록 `keys() -> [K]`를 Cranelift JIT/Debug/AOT 경로에 연결한다.
+- [x] HIR/MIR 지원 판정과 CFG 소유권 처리, Cranelift JIT/AOT Map 초기화·조회·변경·COW·정리를 공통 값 계약에 연결한다. `Option<str>`, `Option<Record>`, 중첩 Map의 실제 조회·변경·삭제와 스냅샷 COW를 strict allocation audit 및 Debug/Release 실행으로 확인한다. 근거는 [`map_reads.avo`](../../tests/llvm_values/map_reads.avo)와 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)다.
+- [ ] compiler-generated descriptor의 직접 다중 워드 및 큰 정렬 값 연결을 확장하고, `option_more_cases.avo`의 Map Option 사례와 다중 워드·중첩 값에 대해 strict allocation audit를 추가한다. 런타임 ABI의 다중 워드·큰 정렬·ZST 테스트는 통과하지만 이 값들의 Cranelift Map lowering은 아직 공개 지원하지 않는다.
 
 ### 0.1.4-w4 — LANG-1 순회와 LANG-3 리스트 변경
 

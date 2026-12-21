@@ -62,7 +62,8 @@ pub(super) fn updated_receiver<'a>(
     let ty = receiver_ty(place)?;
     let updates = match method {
         "push" => matches!(ty, Ty::List(_)),
-        "insert" | "set" | "remove" | "clear" => jit_ownership::pool_elem(&ty).is_some(),
+        "insert" | "set" | "clear" => jit_ownership::pool_elem(&ty).is_some(),
+        "remove" => matches!(ty, Ty::Map { .. }) || jit_ownership::pool_elem(&ty).is_some(),
         _ => false,
     };
     updates.then_some(place)
