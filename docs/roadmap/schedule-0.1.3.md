@@ -2,7 +2,7 @@
 
 ## Objective
 
-문자열 연결과 순회, 중첩 리스트와 맵 조회, 정렬의 실행 비용을 줄인다. 프로그램의 결과와 진단을 유지하면서 개선 효과를 측정하고, 릴리스마다 언어 기능 벤치마크를 직전 버전과 비교할 수 있게 한다. 범위와 항목별 성능 목표는 [개선 계획의 2단계](improvement-plan-after-v0.1.1.md#2단계-실행-성능-013)를 따른다.
+문자열 연결과 순회, 중첩 리스트와 맵 조회, 정렬의 실행 비용을 줄인다. 프로그램의 결과와 진단을 유지하면서 개선 효과를 측정하고, 릴리스마다 언어 기능 벤치마크를 직전 버전과 비교할 수 있게 한다. 범위와 항목별 성능 목표는 [개선 계획의 2단계](milestone-0.1.md)를 따른다.
 
 ## Related Documents
 
@@ -34,7 +34,7 @@
 
 ### 0.1.3-w5 — PERF-5 맵 읽기의 LLVM 하강
 
-- [x] [LLVM Release 설계](../design/codegen/llvm.md)에 따라 `m[key]`를 하강했다. 복사 후 변경, 정수·문자열 키의 조회와 누락 진단, 힙 값의 수명과 해제를 검증했다. [PERF-5 보고서](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md) · [0.1.4 LANG-7 후속 작업](weekly-schedule-0.1.4.md)
+- [x] [LLVM Release 설계](../design/codegen/llvm.md)에 따라 `m[key]`를 하강했다. 복사 후 변경, 정수·문자열 키의 조회와 누락 진단, 힙 값의 수명과 해제를 검증했다. [PERF-5 보고서](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md) · [0.1.4 LANG-7 후속 작업](schedule-0.1.4.md)
 - [x] `map_int_insert_lookup`과 `map_str_insert_lookup`의 네 입력에서 `llvm-fns=2/2`와 실제 런타임 조회 호출을 확인했다. 출력이 Rust 및 예상 합계와 일치했다. [측정 결과](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md#실행-시간)
 
 ### 0.1.3-w6 — PERF-6 정렬 개선과 PERF-7 회귀 검사
@@ -45,14 +45,14 @@
 ### 0.1.3-w7 — 릴리스 후보 통합 검증
 
 - [x] 후보 CPU·언어 기능 벤치마크와 JIT·Debug·실제 LLVM Release·WASM 목록 쓰기 검증을 실행했다. COR-6 14/14, 엄격 할당 감사, LLVM 최적화 회귀, WASM core 및 Wasmtime 27개 검사, Linux ASAN/LSAN 회귀와 메모리 탐침이 통과했다. [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)
-- [ ] 재현 명령, 성능 판단과 원시 측정 결과를 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 남겼다. 후속 전체 워크스페이스 Debug 테스트, MCP Release 10k 게이트, Clippy·문서 검사와 Windows x86_64 로컬 패키지 스모크가 통과했다. v0.1.3 버전/태그, 원격 CI와 비Windows 배포 타깃 검증은 미완료이므로 릴리스 검증을 보류한다.
+- [x] 재현 명령, 성능 판단과 원시 측정 결과를 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 남겼다. 후속 전체 워크스페이스 Debug 테스트, MCP Release 10k 게이트, Clippy·문서 검사와 Windows x86_64 로컬 패키지 스모크가 통과했다. v0.1.3 태그를 원격에 푸시했고 원격 CI 검증도 통과했다. 비Windows 배포 타깃 패키지 스모크는 이 문서에서 별도로 확인하지 않았으므로 미검증으로 남긴다.
 
 ## Acceptance Criteria
 
-- [2단계의 완료 조건](improvement-plan-after-v0.1.1.md#2단계-실행-성능-013) 각각에 테스트 또는 측정 결과가 연결되어 있다. 성능 목표에 미달하면 원인과 후속 작업을 기록하고, 해당 항목의 완료 판정을 보류한다.
+- [2단계의 완료 조건](milestone-0.1.md) 각각에 테스트 또는 측정 결과가 연결되어 있다. 성능 목표에 미달하면 원인과 후속 작업을 기록하고, 해당 항목의 완료 판정을 보류한다.
 - 직전 릴리스와 후보의 언어 기능 벤치마크를 [성능 측정 규칙](../quality/performance-targets.md#측정-규칙)에 따라 재현할 수 있다. 대상 함수의 실제 LLVM 사용 여부와 출력·체크섬 일치 근거를 확인할 수 있다.
 - 변경 경로의 의미론과 메모리 안전성을 검증하고, `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 통과한다.
 
 ## Status
 
-w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 로컬 전체 테스트와 성능 게이트는 후속 검증에서 통과했지만, 원격 CI·v0.1.3 버전/태그 정합성·비Windows 배포 타깃이 확인되지 않아 릴리스 게이트는 보류다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](improvement-plan-after-v0.1.1.md#6단계-option과-result-표현-및-abi-020)을 따른다.
+w1 기준선, w2 PERF-1, w3 PERF-4, w4 PERF-3, w5 PERF-5와 w6 PERF-7 검증을 완료했다. w6 PERF-6은 정렬 구간을 개선했으나 목표에 미달해 [기술 부채](technical-debt.md)에 남겼다. W7 로컬 검증에 이어 v0.1.3 태그 푸시와 원격 CI 통과를 확인했다. 비Windows 배포 타깃 패키지 스모크는 미검증으로 남아 있다. 세부 결과는 [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md)에 있다. 후속 작업은 위의 7주 일정을 따르며 릴리스 범위는 [마일스톤](milestone-0.1.md)에서 확정한다. `Option`·`Result` 표현 및 ABI의 PERF-2는 [0.2.0 개선 계획](milestone-0.2.md)을 따른다.

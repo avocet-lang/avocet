@@ -14,7 +14,7 @@ related: [DESIGN-CG-003, DESIGN-CG-004, DESIGN-MEM-003]
 | 영역 | 목표 | 최근 측정 |
 | --- | --- | --- |
 | Release CPU 실행 | C `-O3`의 90–100% | [네 프로그램 중 셋 달성](../reports/benchmarks/v0.1.1-language-feature-performance-review.md#c와-비교한-cpu-벤치마크), `sort_bench` 82% |
-| 언어 기능 | [개선 계획](../roadmap/improvement-plan-after-v0.1.1.md)의 기능별 배율 | [문자열, `Result`, 중첩 리스트 미달](../reports/benchmarks/v0.1.1-language-feature-performance-review.md#rust와-비교한-언어-기능) |
+| 언어 기능 | [개선 계획](../roadmap/milestone-0.1.md)의 기능별 배율 | [문자열, `Result`, 중첩 리스트 미달](../reports/benchmarks/v0.1.1-language-feature-performance-review.md#rust와-비교한-언어-기능) |
 | SIMD 실행 | 수동 C SIMD와 같은 처리량 | [91% 안팎](../reports/benchmarks/week58-cpu-and-simd-performance.md#simd) |
 | 증분 빌드 | 1만 줄에서 함수 하나를 바꿀 때 100 ms 미만 | [달성](../reports/benchmarks/week24-incremental-build-10k-lines.md) |
 | MCP 검사 응답 | 10 ms 미만 | [달성](../reports/release-validation/v0.1.0-beta.2-release-validation.md) |

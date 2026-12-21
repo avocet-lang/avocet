@@ -13,7 +13,7 @@ WASM 정렬은 작업 버퍼 생성에 쓰는 `__slice`가 지원되지 않아 �
 ## 기준
 
 - [RFC-0013](../../rfcs/0013-sort-merge-element-moves.md): MIR 형태, 백엔드 일치, 성능 기준
-- [0.1.3 실행 성능 목표](../../roadmap/improvement-plan-after-v0.1.1.md#2단계-실행-성능-013): `record_sort`의 Rust 2배 이내
+- [0.1.3 실행 성능 목표](../../roadmap/milestone-0.1.md): `record_sort`의 Rust 2배 이내
 - [성능 측정 규칙](../../quality/performance-targets.md#측정-규칙): 예열, 교대 실행, 중앙값과 체크섬
 
 ## 결과

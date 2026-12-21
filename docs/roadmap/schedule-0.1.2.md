@@ -2,7 +2,7 @@
 
 ## Objective
 
-CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `requires` 위반을 지원 백엔드에서 일관되게 진단하고 실행을 중단한다. `u64` 본문을 소유권 분석 경로로 옮기고 트리 방출기를 제거해 실행 픽스처 전체가 엄격 할당 감사를 통과하도록 한다. 작업 범위와 항목별 완료 조건은 [개선 계획의 1단계](improvement-plan-after-v0.1.1.md#1단계-정확성-제안-012)를 따른다.
+CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `requires` 위반을 지원 백엔드에서 일관되게 진단하고 실행을 중단한다. `u64` 본문을 소유권 분석 경로로 옮기고 트리 방출기를 제거해 실행 픽스처 전체가 엄격 할당 감사를 통과하도록 한다. 작업 범위와 항목별 완료 조건은 [개선 계획의 1단계](milestone-0.1.md)를 따른다.
 
 ## Related Documents
 
@@ -31,14 +31,17 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 - [x] **COR-1.** 정상 입력, `requires` 위반, 좁은 정수의 오버플로를 재현한 뒤 WASM 실행 검사를 구현한다. `cargo test --locked -p avocet-cli --test wasm_cli_e2e`를 `AVOCET_REQUIRE_WASMTIME=1`로 실행해 정상 결과와 위반 시 중단·진단을 네이티브와 비교한다. [WASM e2e](../../crates/avocet-cli/tests/wasm_cli_e2e.rs) · [백엔드 일치 기준](../quality/backend-parity.md)
   - 검증: Wasmtime CLI 51.0.1·Python Wasmtime 51.0.0 필수 실행 suite 13/13 통과. Core Node.js 회귀는 [초기 보고서](../reports/release-validation/0.1.2-w3-wasm-contract-checks.md)에, 재검증 및 남은 개발 의존성 제약은 [후속 보고서](../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록했다.
 - [x] **COR-6 준비 완료.** 2026-12-17 프로젝트 관리자가 [ADR-0007](../adr/0007-checked-integer-arithmetic.md)의 산술 규칙을 승인했다. 영문·한국어 명세와 관련 설계, 백엔드 일치 기준에 반영하고 [RFC-0007 경계값 행렬](../rfcs/0007-checked-integer-arithmetic.md#verification)을 준비했다. 64비트 실행 구현과 테스트 활성화는 0.1.2-w4의 작업이다.
-- [x] **LANG-7 사전 검토(후속 0.1.4 작업).** 최신 Windows 네이티브 CLI에서 [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 85·91행 Map 바인딩 `E4017` 두 건을 재현했다. [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위·ABI 이관·메모리 및 성능 검증 기준에 따라 별도 구현한다. 기존 COR-5 완료 판정은 변경하지 않으며, 범용 Map 구현은 [0.1.4 주차별 일정](weekly-schedule-0.1.4.md)에서 진행한다. 이 사전 검토는 COR-1~COR-6 릴리스의 추가 필수 게이트가 아니다.
+- [x] **LANG-7 사전 검토(후속 0.1.4 작업).** 최신 Windows 네이티브 CLI에서 [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 85·91행 Map 바인딩 `E4017` 두 건을 재현했다. [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위·ABI 이관·메모리 및 성능 검증 기준에 따라 별도 구현한다. 기존 COR-5 완료 판정은 변경하지 않으며, 범용 Map 구현은 [0.1.4 주차별 일정](schedule-0.1.4.md)에서 진행한다. 이 사전 검토는 COR-1~COR-6 릴리스의 추가 필수 게이트가 아니다.
 
 ### 0.1.2-w4 — 모든 정수 타입의 오버플로 일치
 
-정수 실행 경계와 상수 진단, 실제 LLVM Release와 Wasmtime 회귀, 동일 CPU 성능 비교를 검증했다. [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md) · [잔여 작업 검증 기록](0.1.2-w4-cor6-remaining-tasks.md)
+정수 실행 경계와 상수 진단, 실제 LLVM Release와 Wasmtime 회귀, 동일 CPU 성능 비교를 검증했다. [COR-6 검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)
 
-- [x] **COR-6.** JIT·Debug·실제 LLVM Release·WASM에서 8개 정수 타입의 경계값과 범위 초과 진단을 확인했다. 전역·지역 `const` 산술 실패는 `check`·`run`·`build`에서 같은 AI-JSON 진단으로 보고한다. [정수 경계값과 상수 진단 e2e](../../crates/avocet-cli/tests/cor6_integer_e2e.rs) · [LLVM 런타임 진단 e2e](../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
-- [x] `v0.1.1` 기준선을 현재 CPU에서 다시 빌드하고 w1의 절차로 실행 시간과 체크섬을 비교했다. [진단 코드 표](../reference/diagnostics.md)와 [백엔드 일치 기준](../quality/backend-parity.md)을 갱신했고, COR-1 Wasmtime 필수 회귀 13개를 통과했다.
+- [x] **COR-6 실행 검사.** 8개 정수 타입의 기본 산술, 복합 대입, 부호 반전, 나눗셈·나머지에서 경계값과 범위 초과 동작을 Cranelift JIT·Debug, 폴백 없는 LLVM Release, Wasmtime에서 확인했다. 소유권·FBIP와 COR-1 WASM 회귀도 통과했다. [정수 경계값 e2e](../../crates/avocet-cli/tests/cor6_integer_e2e.rs) · [검증 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)
+- [x] **상수 진단 일치.** 전역·지역 `const` 초기화의 범위 초과와 0 나누기·나머지가 `check`·`run`·`build`에서 같은 구조화된 진단 코드와 소스 위치로 보고됨을 확인했다. [회귀 e2e](../../crates/avocet-cli/tests/cor6_integer_e2e.rs) · [LLVM 진단 e2e](../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
+- [x] **명세·설계·진단 반영.** 승인된 산술 규칙과 백엔드 하강 계약을 영문·한국어 명세, 값 표현 설계, 진단 코드 표, 백엔드 일치 기준에 반영했다. [ADR-0007](../adr/0007-checked-integer-arithmetic.md) · [값 표현 설계](../design/codegen/value-representation.md)
+- [x] **동일 CPU 성능 재측정.** Intel Core i7-9700KF에서 `v0.1.1`과 실제 검사 구현을 같은 LLVM `-O3`, Release 런타임, 예열 후 21회 조건으로 비교했다. `numeric_loop`와 `parser_scan` 출력·체크섬이 일치하고 실행 시간, 실제 백엔드, 재현 명령을 기록했다. [비교 결과](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md#동일-cpu의-기준선과-실제-구현-비교) · [측정 스크립트](../../tests/benchmarks/cpu/measure_checked_i64_llvm.py)
+- 후속 GPU 정수 실행 및 SIMD 정수 합 최적화는 검사 의미론과 중간 결과 오버플로 순서를 보존해야 하므로 [기술 부채](technical-debt.md)에 분리했다.
 
 ### 0.1.2-w5 — 릴리스 후보 검증과 배포
 
@@ -49,9 +52,9 @@ CLI 명령 사이의 진단 차이를 없앤다. 정수 산술 오버플로와 `
 
 ## Acceptance Criteria
 
-- [개선 계획](improvement-plan-after-v0.1.1.md#1단계-정확성-제안-012)의 COR-1~COR-6 완료 조건마다 통과한 테스트 또는 측정 결과를 릴리스 게이트 보고서에 연결한다.
+- [개선 계획](milestone-0.1.md)의 COR-1~COR-6 완료 조건마다 통과한 테스트 또는 측정 결과를 릴리스 게이트 보고서에 연결한다.
 - `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 모두 통과한다. 필수 검증이 남으면 다음 주에 이어서 검증한 뒤 배포한다.
 
 ## Status
 
-제안. 버전별로 착수 주를 `w1`부터 세며, 0.1.2는 `0.1.2-w1`부터 `0.1.2-w5`까지 5주로 계획한다. 착수일과 범위는 [마일스톤](milestone.md)에서 확정한다.
+제안. 버전별로 착수 주를 `w1`부터 세며, 0.1.2는 `0.1.2-w1`부터 `0.1.2-w5`까지 5주로 계획한다. 착수일과 범위는 [마일스톤](milestone-0.1.md)에서 확정한다.

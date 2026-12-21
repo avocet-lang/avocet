@@ -40,4 +40,4 @@ related: [RFC-0007, DESIGN-CG-001, DESIGN-CG-005]
 
 ## Related Documents
 
-[RFC-0007](../rfcs/0007-checked-integer-arithmetic.md) · [백엔드 일치 기준](../quality/backend-parity.md) · [0.1.2 주간 작업 계획](../roadmap/weekly-schedule-0.1.2.md)
+[RFC-0007](../rfcs/0007-checked-integer-arithmetic.md) · [백엔드 일치 기준](../quality/backend-parity.md) · [0.1.2 주간 작업 계획](../roadmap/schedule-0.1.2.md)

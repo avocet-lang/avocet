@@ -34,4 +34,4 @@ Avocet은 **C의 실행 속도**, **Python의 간결한 문법**, **Rust의 메�
 | 참조 카운팅이 느릴 수 있다 | 정적 분석으로 연산을 줄이고 [성능 목표](quality/performance-targets.md)로 추적한다. |
 | 백엔드마다 동작이 달라질 수 있다 | 공통 배치와 ABI 계약을 두고 [백엔드 일치](quality/backend-parity.md)를 검사한다. |
 
-버전별 방향은 [로드맵](roadmap/roadmap.md), 초기 기획의 일정과 팀 구성은 [보관된 개발 계획서](archive/historical-plans/initial-18-month-development-plan.md)에 있다.
+버전별 방향은 [로드맵](roadmap/roadmap-1.md), 초기 기획의 일정과 팀 구성은 [보관된 개발 계획서](archive/historical-plans/initial-18-month-development-plan.md)에 있다.

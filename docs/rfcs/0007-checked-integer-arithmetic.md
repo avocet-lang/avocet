@@ -6,7 +6,7 @@
 
 ## Summary
 
-`i8`~`i64`, `u8`~`u64`의 기본 산술에서 결과가 타입 범위를 벗어나면 `E3021`로 실행을 중단한다. [개선 계획 COR-6](../roadmap/improvement-plan-after-v0.1.1.md#1단계-정확성-제안-012)
+`i8`~`i64`, `u8`~`u64`의 기본 산술에서 결과가 타입 범위를 벗어나면 `E3021`로 실행을 중단한다. [개선 계획 COR-6](../roadmap/milestone-0.1.md)
 
 ## Motivation
 

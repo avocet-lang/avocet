@@ -3,7 +3,7 @@
 - **상태:** Draft
 - **작성일:** 2026-12-17
 - **관련 구성 요소:** HIR Value Layout, MIR/Perceus, Cranelift JIT/AOT, MLIR/LLVM, WASM, avocet-rt, JSON 코덱
-- **작업:** [LANG-7](../roadmap/improvement-plan-after-v0.1.1.md#3단계-기본-기능-014)
+- **작업:** [LANG-7](../roadmap/milestone-0.1.md)
 
 ## Summary
 

@@ -6,7 +6,7 @@
 
 | 문서 | 작성 목적 | 현행 문서 |
 | --- | --- | --- |
-| [initial-18-month-development-plan.md](historical-plans/initial-18-month-development-plan.md) | 첫 개발 계획: 비전, 로드맵, 팀, 위험 | [비전](../vision.md), [로드맵](../roadmap/roadmap.md) |
+| [initial-18-month-development-plan.md](historical-plans/initial-18-month-development-plan.md) | 첫 개발 계획: 비전, 로드맵, 팀, 위험 | [비전](../vision.md), [로드맵](../roadmap/roadmap-1.md) |
 | [first-four-weeks-sprint-plan.md](historical-plans/first-four-weeks-sprint-plan.md) | 저장소 구성과 첫 4주 작업 | [시스템 개요](../architecture/system-overview.md) |
 | [multi-file-package-modules-plan.md](historical-plans/multi-file-package-modules-plan.md) | 파일을 여러 개 쓰는 패키지 구현 | [패키지 관리자](../design/tooling/package-manager.md) |
 | [stdlib-api-review-before-v0.1.0-freeze.md](historical-plans/stdlib-api-review-before-v0.1.0-freeze.md) | 0.1.0 전 표준 라이브러리 검토 | [API 호환성](../design/stdlib/api-compatibility.md), [백로그](../roadmap/backlog.md) |

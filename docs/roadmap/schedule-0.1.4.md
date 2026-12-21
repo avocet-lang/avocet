@@ -6,7 +6,7 @@ Map이 공통 값 레이아웃과 소유권 계약을 이용해 복합 값 및 �
 
 ## Related Documents
 
-- [개선 계획의 3단계](improvement-plan-after-v0.1.1.md#3단계-기본-기능-014) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md)
+- [개선 계획의 3단계](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md)
 - [공통 Value Layout](../design/memory/value-layout.md) · [값 표현](../design/codegen/value-representation.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Perceus](../design/memory/perceus.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [릴리스 기준](../quality/release-criteria.md)
 

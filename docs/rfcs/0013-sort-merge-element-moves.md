@@ -12,7 +12,7 @@
 
 ## Motivation
 
-[0.1.3 실행 성능 목표](../roadmap/improvement-plan-after-v0.1.1.md#2단계-실행-성능-013)는 `record_sort`를 Rust의 2배 이내로 정한다. [RFC-0012 적용 후 재측정](../reports/benchmarks/0.1.3-w6-sort-performance.md)에서 시작 비용을 뺀 Rust 대비 배율은 50,000개 2.00배(판정 보류), 500,000개 2.87배로 목표에 미달했다.
+[0.1.3 실행 성능 목표](../roadmap/milestone-0.1.md)는 `record_sort`를 Rust의 2배 이내로 정한다. [RFC-0012 적용 후 재측정](../reports/benchmarks/0.1.3-w6-sort-performance.md)에서 시작 비용을 뺀 Rust 대비 배율은 50,000개 2.00배(판정 보류), 500,000개 2.87배로 목표에 미달했다.
 
 [RFC-0011](0011-borrowed-sort-comparator-elements.md)로 비교마다 하던 참조 카운트 연산은 사라졌다. `clang -O3`를 거친 Release IR에서 병합 쓰기 한 번은 아직 런타임 함수 세 개를 호출한다.
 
