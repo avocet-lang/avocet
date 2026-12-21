@@ -2373,6 +2373,45 @@ impl<'a> FnLowerer<'a> {
                         });
                         (res, MlirType::I1)
                     }
+                    UnaryOp::BitNot => {
+                        let ity = ensure_int_ty(&ty);
+                        let all_ones = self.fresh_val();
+                        ops.push(MlirOp::ConstInt {
+                            result: all_ones.clone(),
+                            value: -1,
+                            ty: ity.clone(),
+                        });
+                        let lhs = self.coerce_type(v, &ty, &ity, ops);
+                        let res = self.fresh_val();
+                        ops.push(MlirOp::ArithIntBin {
+                            result: res.clone(),
+                            op: ArithIntBinOp::XorI,
+                            lhs,
+                            rhs: all_ones,
+                            ty: ity.clone(),
+                        });
+                        if let Some(target) = expected_avo_ty
+                            && matches!(target, Ty::U8 | Ty::U16 | Ty::U32)
+                        {
+                            let mask = (1_i64 << int_width(target)) - 1;
+                            let mask_v = self.fresh_val();
+                            ops.push(MlirOp::ConstInt {
+                                result: mask_v.clone(),
+                                value: mask,
+                                ty: ity.clone(),
+                            });
+                            let masked = self.fresh_val();
+                            ops.push(MlirOp::ArithIntBin {
+                                result: masked.clone(),
+                                op: ArithIntBinOp::AndI,
+                                lhs: res,
+                                rhs: mask_v,
+                                ty: ity.clone(),
+                            });
+                            return (masked, ity);
+                        }
+                        (res, ity)
+                    }
                     UnaryOp::Await => {
                         let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                         let res = self.fresh_val();
@@ -3753,6 +3792,33 @@ impl<'a> FnLowerer<'a> {
                     (res, ity)
                 }
             }
+            BinaryOp::BitAnd
+            | BinaryOp::BitXor
+            | BinaryOp::BitOr
+            | BinaryOp::Shl
+            | BinaryOp::Shr => {
+                let ity = ensure_int_ty(&lty);
+                let lhs = self.coerce_int(lv, &lty, &ity, signs[0], ops);
+                let rhs = self.coerce_int(rv, &rty, &ity, signs[1], ops);
+                let iop = match op {
+                    BinaryOp::BitAnd => ArithIntBinOp::AndI,
+                    BinaryOp::BitXor => ArithIntBinOp::XorI,
+                    BinaryOp::BitOr => ArithIntBinOp::OrI,
+                    BinaryOp::Shl => ArithIntBinOp::ShlI,
+                    BinaryOp::Shr if signs[0] == Some(false) => ArithIntBinOp::ShRUI,
+                    BinaryOp::Shr => ArithIntBinOp::ShRSI,
+                    _ => unreachable!(),
+                };
+                let result = self.fresh_val();
+                ops.push(MlirOp::ArithIntBin {
+                    result: result.clone(),
+                    op: iop,
+                    lhs,
+                    rhs,
+                    ty: ity.clone(),
+                });
+                (result, ity)
+            }
             BinaryOp::Eq
             | BinaryOp::Ne
             | BinaryOp::Lt
@@ -4988,6 +5054,12 @@ fn lower_cfg_body(
                         AssignOp::SubAssign => BinaryOp::Sub,
                         AssignOp::MulAssign => BinaryOp::Mul,
                         AssignOp::DivAssign => BinaryOp::Div,
+                        AssignOp::ModAssign => BinaryOp::Mod,
+                        AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                        AssignOp::BitXorAssign => BinaryOp::BitXor,
+                        AssignOp::BitOrAssign => BinaryOp::BitOr,
+                        AssignOp::ShlAssign => BinaryOp::Shl,
+                        AssignOp::ShrAssign => BinaryOp::Shr,
                         AssignOp::Assign => {
                             lowerer.write_place(place, rhs_v, rhs_ty, &mut ops);
                             continue;
@@ -5633,6 +5705,15 @@ fn int_signed(ty: &Ty) -> Option<bool> {
         Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 => Some(true),
         Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Bool => Some(false),
         _ => None,
+    }
+}
+
+fn int_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
     }
 }
 

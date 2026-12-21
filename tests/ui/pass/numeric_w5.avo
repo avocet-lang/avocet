@@ -1,0 +1,28 @@
+test "checked bitwise and shift operations" {
+    assert (u8(0) ^ u8(255)) == 255
+    assert (~u8(0)) == u8(255)
+    assert (u8(0b1010) & u8(0b0110)) == 2
+    assert (u8(0b1010) ^ u8(0b0110)) == 12
+    assert (u8(0b1010) | u8(0b0101)) == 15
+    assert (u8(1) << 7) == 128
+    assert (u8(128) >> 7) == 1
+    assert (i8(-8) >> 2) == -2
+
+    let mut bits: u8 = 0b0011
+    bits &= 0b0110
+    bits ^= 0b0001
+    bits |= 0b1000
+    bits <<= 1
+    bits >>= 2
+    assert bits == 5
+}
+
+test "numeric float methods preserve IEEE special values" {
+    let nan: f64 = 0.0 / 0.0
+    assert (1.0 / (-0.0).abs()) > 0.0
+    assert nan.min(1.0) != nan.min(1.0)
+    assert nan.max(1.0) != nan.max(1.0)
+    assert (1.0 / (-0.0).min(0.0)) < 0.0
+    assert (1.0 / (-0.0).max(0.0)) > 0.0
+    assert (1.25).to_fixed(1) == "1.2"
+}

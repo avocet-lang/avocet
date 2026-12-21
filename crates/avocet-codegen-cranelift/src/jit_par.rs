@@ -363,6 +363,7 @@ impl KernelEnv<'_> {
                         let c = builder.ins().icmp_imm(IntCC::Equal, v, 0);
                         Ok(builder.ins().uextend(types::I64, c))
                     }
+                    UnaryOp::BitNot => Ok(builder.ins().bnot(v)),
                     UnaryOp::Await => Err("'await' is not allowed inside std.par kernels".into()),
                 }
             }

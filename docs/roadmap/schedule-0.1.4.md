@@ -49,8 +49,8 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w5 — LANG-4 수학 연산과 메서드
 
-- [ ] [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)을 검토·승인해 수학 연산자와 메서드의 지원 타입, 우선순위, 결합 방향, 정수 오버플로, 나눗셈·나머지, 비트 연산·시프트와 부동소수점 특수값의 의미를 확정한다. 승인 전에는 구현하지 않는다.
-- [ ] 승인된 전체 설계와 w5 구현 범위를 구분해 필요한 정수 연산·메서드와 bitwise/shift 지원만 구현한다. 영문·한국어 명세와 진단을 승인된 계약에 맞춘다.
+- [x] [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)을 승인해 수치 연산의 타입, 우선순위, 정수 경계, 시프트 및 부동소수점 특수값 계약을 확정했다.
+- [ ] RFC-0022 전체 설계와 w5 구현 범위를 구분해 기존 수치 연산·메서드와 bitwise/shift를 구현하고, 영문·한국어 명세와 진단을 계약에 맞춘다.
 - [ ] 정수 폭과 부동소수점 타입, 경계값, 잘못된 시프트·clamp 경계를 포함한 회귀를 JIT·Debug·실제 LLVM Release에서 실행하고 결과를 비교한다. WASM 실행은 w5에서 제외하고 w10 릴리스 게이트에서 검증한다.
 - [ ] `numeric_loop`와 대표 정수·부동소수점 workload를 각 백엔드에서 기준/후보 15회 interleaved 측정한다. 중앙값 회귀 5% 이내를 목표로 하고 10% 초과는 승인된 개선 계획 전까지 게이트 실패로 처리한다([RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)).
 

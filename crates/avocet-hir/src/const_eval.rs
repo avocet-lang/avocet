@@ -2,6 +2,7 @@
 
 use avocet_diag::{
     ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
+    build_invalid_shift_count,
 };
 use avocet_parser::{BinaryOp, UnaryOp};
 
@@ -19,6 +20,7 @@ pub enum ConstVal {
 pub enum ConstEvalError {
     Overflow { span: ByteSpan, ty: Ty },
     DivisionByZero { span: ByteSpan },
+    InvalidShiftCount { span: ByteSpan, left_ty: Ty, count_ty: Ty, count: i128 },
     Unsupported(String),
 }
 
@@ -29,6 +31,16 @@ impl ConstEvalError {
                 Some(build_integer_overflow(source, *span, &ty.to_string()))
             }
             Self::DivisionByZero { span } => Some(build_division_by_zero(source, *span)),
+            Self::InvalidShiftCount { span, left_ty, count_ty, count } => Some(
+                build_invalid_shift_count(
+                    source,
+                    *span,
+                    &left_ty.to_string(),
+                    int_width(left_ty),
+                    &count_ty.to_string(),
+                    &count.to_string(),
+                ),
+            ),
             Self::Unsupported(_) => None,
         }
     }
@@ -49,6 +61,11 @@ impl std::fmt::Display for ConstEvalError {
             Self::DivisionByZero { .. } => {
                 f.write_str("E3020: integer division by zero in const expression")
             }
+            Self::InvalidShiftCount { left_ty, count_ty, count, .. } => write!(
+                f,
+                "E3024: invalid shift count {count} ({count_ty}) for {left_ty} ({}-bit integer)",
+                int_width(left_ty)
+            ),
             Self::Unsupported(message) => f.write_str(message),
         }
     }
@@ -83,6 +100,31 @@ fn checked_const_word(value: Option<i128>, expr: &HirExpr) -> Result<i64, ConstE
         })
 }
 
+fn int_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        Ty::I64 | Ty::U64 => 64,
+        _ => 64,
+    }
+}
+
+fn int_bits(value: i64, ty: &Ty) -> u64 {
+    let width = int_width(ty);
+    (value as u64) & if width == 64 { u64::MAX } else { (1_u64 << width) - 1 }
+}
+
+fn from_int_bits(bits: u64, ty: &Ty) -> i64 {
+    let width = int_width(ty);
+    let bits = bits & if width == 64 { u64::MAX } else { (1_u64 << width) - 1 };
+    if ty.is_int() && !matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) && width < 64 {
+        ((bits << (64 - width)) as i64) >> (64 - width)
+    } else {
+        bits as i64
+    }
+}
+
 pub fn eval_const_expr(
     expr: &HirExpr,
     resolve: &impl Fn(&str, ByteSpan) -> Option<ConstVal>,
@@ -110,6 +152,10 @@ pub fn eval_const_expr(
                 (UnaryOp::Neg, ConstVal::F32(f)) => Ok(ConstVal::F32(-f)),
                 (UnaryOp::Neg, ConstVal::F64(f)) => Ok(ConstVal::F64(-f)),
                 (UnaryOp::Not, ConstVal::Int(n)) => Ok(ConstVal::Int(i64::from(n == 0))),
+                (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(from_int_bits(
+                    !int_bits(n, &operand.ty),
+                    &operand.ty,
+                ))),
                 _ => Err("unsupported unary op in const expression"
                     .to_string()
                     .into()),
@@ -146,6 +192,38 @@ pub fn eval_const_expr(
                         BinaryOp::Le => i64::from(a <= b),
                         BinaryOp::Gt => i64::from(a > b),
                         BinaryOp::Ge => i64::from(a >= b),
+                        BinaryOp::BitAnd => from_int_bits(
+                            int_bits(a as i64, &left.ty) & int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::BitXor => from_int_bits(
+                            int_bits(a as i64, &left.ty) ^ int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::BitOr => from_int_bits(
+                            int_bits(a as i64, &left.ty) | int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::Shl | BinaryOp::Shr => {
+                            let width = int_width(&left.ty);
+                            if b < 0 || b >= i128::from(width) {
+                                return Err(ConstEvalError::InvalidShiftCount {
+                                    span: expr.span,
+                                    left_ty: left.ty.clone(),
+                                    count_ty: right.ty.clone(),
+                                    count: b,
+                                });
+                            }
+                            let bits = int_bits(a as i64, &left.ty);
+                            let shifted = if *op == BinaryOp::Shl {
+                                bits.wrapping_shl(b as u32)
+                            } else if matches!(left.ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) {
+                                bits >> (b as u32)
+                            } else {
+                                (from_int_bits(bits, &left.ty) >> (b as u32)) as u64
+                            };
+                            from_int_bits(shifted, &left.ty)
+                        }
                         BinaryOp::And => i64::from(a != 0 && b != 0),
                         BinaryOp::Or => i64::from(a != 0 || b != 0),
                         BinaryOp::Coalesce => {

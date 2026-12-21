@@ -54,6 +54,7 @@ use crate::task::{
 
 thread_local! {
     static LAST_CALL_SITE: Cell<i64> = const { Cell::new(0) };
+    static LAST_SHIFT_CONTEXT: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
 }
 
 /// Records the active call-site ID before a function call in AOT binaries.
@@ -62,12 +63,19 @@ pub extern "C" fn avocet_aot_set_call_site(call_site: i64) {
     LAST_CALL_SITE.with(|c| c.set(call_site));
 }
 
+/// Records the shift count and left operand type before an `E3024` trap.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_record_shift_context(count: i64, type_code: i64, width: i64) {
+    LAST_SHIFT_CONTEXT.with(|context| context.set(Some((count, type_code, width))));
+}
+
 /// A source-level check identified in the high bits of an AOT trap operand.
 #[repr(u32)]
 pub enum AotTrapKind {
     Invariant = 3014,
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
+    InvalidShiftCount = 3024,
     CallbackReleased = 3022,
     MapKeyNotFound = 3099,
 }
@@ -99,6 +107,23 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::Invariant as u32 => "E3014: struct invariant failed",
         code if code == AotTrapKind::DivisionByZero as u32 => "E3020: integer division by zero",
         code if code == AotTrapKind::IntegerOverflow as u32 => "E3021: integer overflow",
+        code if code == AotTrapKind::InvalidShiftCount as u32 => {
+            let context = LAST_SHIFT_CONTEXT.with(Cell::take);
+            let (count, ty_code, width) = context.unwrap_or((0, 0, 64));
+            let ty = match ty_code {
+                1 => "i8",
+                2 => "i16",
+                3 => "i32",
+                4 => "i64",
+                5 => "u8",
+                6 => "u16",
+                7 => "u32",
+                8 => "u64",
+                _ => "integer",
+            };
+            eprintln!("avocet runtime error: E3024 invalid_shift_count: {count} ({ty}) for {width}-bit operand (trap_id={trap_id}, call_site={cs})");
+            process::exit(101);
+        }
         code if code == AotTrapKind::CallbackReleased as u32 => {
             "E3022: C called a callback after its release"
         }

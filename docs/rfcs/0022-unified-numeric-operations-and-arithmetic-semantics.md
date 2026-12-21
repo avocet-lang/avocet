@@ -1,6 +1,6 @@
 # RFC-0022 — 통합 수치 연산과 산술 의미론 (Unified Numeric Operations and Arithmetic Semantics)
 
-- **상태:** Draft
+- **상태:** Accepted
 - **작성일:** 2026-12-21
 - **관련 구성 요소:** lexer, parser, HIR, MIR, 상수 평가기, Cranelift, MLIR/LLVM, WASM, 런타임 진단
 - **관련 작업:** [LANG-4](../roadmap/milestone-0.1.md), [v0.1.4-w5](../roadmap/schedule-0.1.4.md#014-w5--lang-4-수학-연산과-메서드), [RFC-0007](0007-checked-integer-arithmetic.md), [ADR-0007](../adr/0007-checked-integer-arithmetic.md), [RFC-0019](0019-structural-value-comparison.md)
@@ -9,7 +9,7 @@
 
 이 RFC는 수치 타입, 산술·비트 연산자, 수치 메서드, 상수 평가, 런타임 트랩과 최적화에 적용할 언어 공통 계약을 제안한다. 기존 검사형 정수 산술과 수치 메서드의 의미를 가능한 한 유지하면서 경계 동작을 명시하고, 시프트 횟수를 검사하는 정수 비트 연산자와 시프트 연산자를 추가한다.
 
-RFC는 전체 설계 방향을 다루며 모든 항목을 v0.1.4 필수 범위로 정하지 않는다. 더 좁은 w5 구현 제안은 아래에 별도로 두며, 검토와 승인 전에는 구현을 시작하지 않는다.
+RFC는 전체 설계 방향을 다루며 모든 항목을 v0.1.4 필수 범위로 정하지 않는다. 승인된 w5 구현 범위는 아래에 별도로 둔다.
 
 ## 동기
 

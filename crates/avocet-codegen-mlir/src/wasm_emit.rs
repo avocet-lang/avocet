@@ -1650,6 +1650,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (WasmValType::I32, ArithIntBinOp::AndI) => 0x71,
                     (WasmValType::I32, ArithIntBinOp::OrI) => 0x72,
                     (WasmValType::I32, ArithIntBinOp::XorI) => 0x73,
+                    (WasmValType::I32, ArithIntBinOp::ShlI) => 0x74,
+                    (WasmValType::I32, ArithIntBinOp::ShRSI) => 0x75,
+                    (WasmValType::I32, ArithIntBinOp::ShRUI) => 0x76,
                     (_, ArithIntBinOp::AddI) => 0x7C,
                     (_, ArithIntBinOp::SubI) => 0x7D,
                     (_, ArithIntBinOp::MulI) => 0x7E,
@@ -1658,6 +1661,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (_, ArithIntBinOp::AndI) => 0x83,
                     (_, ArithIntBinOp::OrI) => 0x84,
                     (_, ArithIntBinOp::XorI) => 0x85,
+                    (_, ArithIntBinOp::ShlI) => 0x86,
+                    (_, ArithIntBinOp::ShRSI) => 0x87,
+                    (_, ArithIntBinOp::ShRUI) => 0x88,
                 };
                 self.code.push(opcode);
                 self.emit_set(result, wt);

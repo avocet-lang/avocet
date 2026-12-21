@@ -431,6 +431,9 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     ArithIntBinOp::AndI => "llvm.and",
                     ArithIntBinOp::OrI => "llvm.or",
                     ArithIntBinOp::XorI => "llvm.xor",
+                    ArithIntBinOp::ShlI => "llvm.shl",
+                    ArithIntBinOp::ShRSI => "llvm.ashr",
+                    ArithIntBinOp::ShRUI => "llvm.lshr",
                 };
                 let _ = writeln!(
                     out,
@@ -1400,6 +1403,9 @@ impl LlvmIrEmitter {
                         ArithIntBinOp::AndI => "and",
                         ArithIntBinOp::OrI => "or",
                         ArithIntBinOp::XorI => "xor",
+                        ArithIntBinOp::ShlI => "shl",
+                        ArithIntBinOp::ShRSI => "ashr",
+                        ArithIntBinOp::ShRUI => "lshr",
                     };
                     let l = self.resolve_val(lhs, remap);
                     let r = self.resolve_val(rhs, remap);

@@ -4452,9 +4452,17 @@ fn compile_native_cfg_body<M: Module>(
                     AssignOp::SubAssign => BinaryOp::Sub,
                     AssignOp::MulAssign => BinaryOp::Mul,
                     AssignOp::DivAssign => BinaryOp::Div,
+                    AssignOp::ModAssign => BinaryOp::Mod,
+                    AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                    AssignOp::BitXorAssign => BinaryOp::BitXor,
+                    AssignOp::BitOrAssign => BinaryOp::BitOr,
+                    AssignOp::ShlAssign => BinaryOp::Shl,
+                    AssignOp::ShrAssign => BinaryOp::Shr,
                     _ => return Err("unsupported CFG compound assignment operator".to_string()),
                 };
-                if ty.is_int() {
+                if ty.is_int()
+                    && matches!(binary, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod)
+                {
                     return Ok(emit_checked_integer_binop(
                         builder,
                         rt.trap,
@@ -4467,6 +4475,9 @@ fn compile_native_cfg_body<M: Module>(
                         arithmetic_checks.get(&(inst as *const MirInst)).copied(),
                         division_checks.get(&(inst as *const MirInst)).copied(),
                     ));
+                }
+                if ty.is_int() {
+                    return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
                 }
                 emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
             };
@@ -6170,6 +6181,7 @@ fn compile_native_cfg_body<M: Module>(
                                         }
                                     }
                                     UnaryOp::Not => builder.ins().bxor_imm(value, 1),
+                                    UnaryOp::BitNot => emit_bit_not(&mut builder, value, &operand_ty),
                                     UnaryOp::Await if polling => value,
                                     UnaryOp::Await => {
                                         return Err("'await' in native CFG".to_string());
@@ -6584,6 +6596,17 @@ fn compile_native_cfg_body<M: Module>(
                                         arithmetic_checks.get(&(inst as *const MirInst)).copied(),
                                         division_checks.get(&(inst as *const MirInst)).copied(),
                                     )
+                                } else if lty.is_int()
+                                    && matches!(
+                                        op,
+                                        BinaryOp::BitAnd
+                                            | BinaryOp::BitXor
+                                            | BinaryOp::BitOr
+                                            | BinaryOp::Shl
+                                            | BinaryOp::Shr
+                                    )
+                                {
+                                    emit_cfg_bitop(&mut builder, *op, lv, rv, &lty)
                                 } else if lty == Ty::U64
                                     && matches!(
                                         op,
@@ -7454,6 +7477,7 @@ fn emit_invariant_condition(
                     )
                 }
                 UnaryOp::Not => builder.ins().bxor_imm(value, 1),
+                UnaryOp::BitNot => emit_bit_not(builder, value, &ty),
                 UnaryOp::Await => return Err("'await' in invariant".to_string()),
             };
             (value, ty)
@@ -7795,6 +7819,11 @@ fn emit_cfg_binop(
             BinaryOp::Mul => builder.ins().imul(lhs, rhs),
             BinaryOp::Div => builder.ins().sdiv(lhs, rhs),
             BinaryOp::Mod => builder.ins().srem(lhs, rhs),
+            BinaryOp::BitAnd => builder.ins().band(lhs, rhs),
+            BinaryOp::BitXor => builder.ins().bxor(lhs, rhs),
+            BinaryOp::BitOr => builder.ins().bor(lhs, rhs),
+            BinaryOp::Shl => builder.ins().ishl(lhs, rhs),
+            BinaryOp::Shr if op == BinaryOp::Shr => builder.ins().sshr(lhs, rhs),
             BinaryOp::Eq
             | BinaryOp::Ne
             | BinaryOp::Lt
@@ -7816,6 +7845,54 @@ fn emit_cfg_binop(
             _ => return Err(format!("unsupported int op in FBIP CFG: {op:?}")),
         })
     }
+}
+
+fn emit_cfg_bitop(
+    builder: &mut FunctionBuilder<'_>,
+    op: BinaryOp,
+    lhs: Value,
+    rhs: Value,
+    ty: &Ty,
+) -> Value {
+    let width = match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
+    };
+    let unsigned = matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+    let value = match op {
+        BinaryOp::BitAnd => builder.ins().band(lhs, rhs),
+        BinaryOp::BitXor => builder.ins().bxor(lhs, rhs),
+        BinaryOp::BitOr => builder.ins().bor(lhs, rhs),
+        BinaryOp::Shl => builder.ins().ishl(lhs, rhs),
+        BinaryOp::Shr if unsigned => builder.ins().ushr(lhs, rhs),
+        BinaryOp::Shr => builder.ins().sshr(lhs, rhs),
+        _ => unreachable!("not an integer bitwise operation"),
+    };
+    if width == 64 || !matches!(op, BinaryOp::Shl) {
+        return value;
+    }
+    let mask = builder.ins().iconst(types::I64, (1_i64 << width) - 1);
+    let bits = builder.ins().band(value, mask);
+    if unsigned {
+        bits
+    } else {
+        let sh = builder.ins().iconst(types::I64, 64 - width);
+        let shifted = builder.ins().ishl(bits, sh);
+        builder.ins().sshr(shifted, sh)
+    }
+}
+
+fn emit_bit_not(builder: &mut FunctionBuilder<'_>, value: Value, ty: &Ty) -> Value {
+    let result = builder.ins().bnot(value);
+    let width = match ty {
+        Ty::U8 => 8,
+        Ty::U16 => 16,
+        Ty::U32 => 32,
+        _ => return result,
+    };
+    builder.ins().band_imm(result, (1_i64 << width) - 1)
 }
 
 #[allow(clippy::too_many_arguments)]

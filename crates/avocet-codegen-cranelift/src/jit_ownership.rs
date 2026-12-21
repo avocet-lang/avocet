@@ -130,6 +130,7 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
                     && match op {
                         avocet_parser::UnaryOp::Neg => number(&operand.ty),
                         avocet_parser::UnaryOp::Not => operand.ty == Ty::Bool,
+                        avocet_parser::UnaryOp::BitNot => operand.ty.is_int(),
                         avocet_parser::UnaryOp::Await => false,
                     }
             }
@@ -145,6 +146,7 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
                             comparable(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str)
                         }
                         B::Lt | B::Le | B::Gt | B::Ge => comparable(&left.ty),
+                        B::BitAnd | B::BitXor | B::BitOr | B::Shl | B::Shr => left.ty.is_int(),
                         B::Div | B::Mod | B::Coalesce => false,
                     }
             }
@@ -1471,11 +1473,15 @@ fn cfg_body_supported(
                 place, op, operand, ..
             } => {
                 matches!(place, MirPlace::Local { .. })
-                    && matches!(binding_ty(place), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
-                    && operand_ty(operand) == binding_ty(place)
+                    && binding_ty(place).is_some_and(|ty| ty.is_numeric())
+                    && (matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                        && operand_ty(operand).is_some_and(|ty| ty.is_int())
+                        || operand_ty(operand) == binding_ty(place))
                     && matches!(
                         op,
                         AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
+                            | AssignOp::ModAssign | AssignOp::BitAndAssign | AssignOp::BitXorAssign
+                            | AssignOp::BitOrAssign | AssignOp::ShlAssign | AssignOp::ShrAssign
                     )
                     && op_supported(operand)
             }
@@ -1674,6 +1680,9 @@ fn cfg_body_supported(
                                 avocet_parser::UnaryOp::Not => {
                                     operand_ty(operand) == Some(Ty::Bool)
                                 }
+                                avocet_parser::UnaryOp::BitNot => {
+                                    operand_ty(operand).is_some_and(|ty| ty.is_int())
+                                }
                                 avocet_parser::UnaryOp::Await => is_async,
                             }
                     }
@@ -1722,6 +1731,11 @@ fn cfg_body_supported(
                                             | BinaryOp::Mul
                                             | BinaryOp::Div
                                             | BinaryOp::Mod
+                                            | BinaryOp::BitAnd
+                                            | BinaryOp::BitXor
+                                            | BinaryOp::BitOr
+                                            | BinaryOp::Shl
+                                            | BinaryOp::Shr
                                             | BinaryOp::Eq
                                             | BinaryOp::Ne
                                             | BinaryOp::Lt

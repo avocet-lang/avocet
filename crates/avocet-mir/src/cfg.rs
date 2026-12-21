@@ -904,6 +904,11 @@ fn fmt_binop(op: BinaryOp) -> &'static str {
         BinaryOp::Mul => "*",
         BinaryOp::Div => "/",
         BinaryOp::Mod => "%",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitOr => "|",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
         BinaryOp::Eq => "==",
         BinaryOp::Ne => "!=",
         BinaryOp::Lt => "<",
@@ -923,5 +928,11 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
         AssignOp::SubAssign => "-=",
         AssignOp::MulAssign => "*=",
         AssignOp::DivAssign => "/=",
+        AssignOp::ModAssign => "%=",
+        AssignOp::BitAndAssign => "&=",
+        AssignOp::BitXorAssign => "^=",
+        AssignOp::BitOrAssign => "|=",
+        AssignOp::ShlAssign => "<<=",
+        AssignOp::ShrAssign => ">>=",
     }
 }

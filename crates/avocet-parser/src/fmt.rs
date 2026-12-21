@@ -782,6 +782,12 @@ impl Formatter<'_> {
             AssignOp::SubAssign => self.push(" -= "),
             AssignOp::MulAssign => self.push(" *= "),
             AssignOp::DivAssign => self.push(" /= "),
+            AssignOp::ModAssign => self.push(" %= "),
+            AssignOp::BitAndAssign => self.push(" &= "),
+            AssignOp::BitXorAssign => self.push(" ^= "),
+            AssignOp::BitOrAssign => self.push(" |= "),
+            AssignOp::ShlAssign => self.push(" <<= "),
+            AssignOp::ShrAssign => self.push(" >>= "),
         }
         self.fmt_expr(&a.value);
     }
@@ -891,6 +897,7 @@ impl Formatter<'_> {
                     UnaryOp::Not => self.push("not "),
                     UnaryOp::Neg => self.push_char('-'),
                     UnaryOp::Await => self.push("await "),
+                    UnaryOp::BitNot => self.push_char('~'),
                 }
                 let need_parens = expr_prec(operand) < 80;
                 if need_parens {
@@ -1301,6 +1308,10 @@ const fn binary_prec(op: BinaryOp) -> u8 {
         BinaryOp::And => 30,
         BinaryOp::Eq | BinaryOp::Ne => 40,
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 50,
+        BinaryOp::BitOr => 52,
+        BinaryOp::BitXor => 53,
+        BinaryOp::BitAnd => 54,
+        BinaryOp::Shl | BinaryOp::Shr => 55,
         BinaryOp::Add | BinaryOp::Sub => 60,
         BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => 70,
     }
@@ -1322,6 +1333,11 @@ const fn binary_op_str(op: BinaryOp) -> &'static str {
         BinaryOp::Mul => "*",
         BinaryOp::Div => "/",
         BinaryOp::Mod => "%",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitOr => "|",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
     }
 }
 

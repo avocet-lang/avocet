@@ -2481,24 +2481,45 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     ast::AssignOp::AddAssign
                     | ast::AssignOp::SubAssign
                     | ast::AssignOp::MulAssign
-                    | ast::AssignOp::DivAssign => {
-                        if !target.ty.is_error() && !target.ty.is_numeric() {
+                    | ast::AssignOp::DivAssign
+                    | ast::AssignOp::ModAssign
+                    | ast::AssignOp::BitAndAssign
+                    | ast::AssignOp::BitXorAssign
+                    | ast::AssignOp::BitOrAssign
+                    | ast::AssignOp::ShlAssign
+                    | ast::AssignOp::ShrAssign => {
+                        let shift = matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign);
+                        let integer_op = matches!(
+                            a.op,
+                            ast::AssignOp::ModAssign
+                                | ast::AssignOp::BitAndAssign
+                                | ast::AssignOp::BitXorAssign
+                                | ast::AssignOp::BitOrAssign
+                                | ast::AssignOp::ShlAssign
+                                | ast::AssignOp::ShrAssign
+                        );
+                        if !target.ty.is_error()
+                            && if integer_op { !target.ty.is_int() } else { !target.ty.is_numeric() }
+                        {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
-                                format!(
-                                    "Compound arithmetic assignment requires a numeric target, found '{}'.",
-                                    target.ty
-                                ),
+                                format!("Compound assignment requires an {} target, found '{}'.", if integer_op { "integer" } else { "numeric" }, target.ty),
                                 target.span,
-                                "expected numeric type",
+                                if integer_op { "expected integer type" } else { "expected numeric type" },
                             );
                         }
-                        self.expect_assignable(
-                            &target.ty,
-                            &value.ty,
-                            value.span,
-                            "compound assignment",
-                        );
+                        if shift {
+                            if !value.ty.is_error() && !value.ty.is_int() {
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4001,
+                                    format!("Shift count requires an integer, found '{}'.", value.ty),
+                                    value.span,
+                                    "expected integer shift count",
+                                );
+                            }
+                        } else {
+                            self.expect_assignable(&target.ty, &value.ty, value.span, "compound assignment");
+                        }
                     }
                 }
                 HirStmt::Assign {
@@ -2811,6 +2832,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         },
                         ty,
                         span: expr.span,
+                    }
+                }
+                ast::UnaryOp::BitNot => {
+                    let inner = self.check_expr(operand, None);
+                    if !inner.ty.is_error() && !inner.ty.is_int() {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4001,
+                            format!("Unary bitwise complement '~' requires an integer operand, found '{}'.", inner.ty),
+                            inner.span,
+                            "expected integer type",
+                        );
+                    }
+                    let ty = inner.ty.clone();
+                    let complement = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: *op,
+                            operand: Box::new(inner),
+                        },
+                        ty: ty.clone(),
+                        span: expr.span,
+                    };
+                    let width = match &ty {
+                        Ty::U8 => Some(8),
+                        Ty::U16 => Some(16),
+                        Ty::U32 => Some(32),
+                        _ => None,
+                    };
+                    if let Some(width) = width {
+                        let mask = (1_i64 << width) - 1;
+                        HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: ast::BinaryOp::BitAnd,
+                                left: Box::new(complement),
+                                right: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(mask.to_string()),
+                                    ty: ty.clone(),
+                                    span: expr.span,
+                                }),
+                            },
+                            ty,
+                            span: expr.span,
+                        }
+                    } else {
+                        complement
                     }
                 }
                 ast::UnaryOp::Await => {
@@ -4309,6 +4374,47 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         right: Box::new(r),
                     },
                     ty: Ty::Bool,
+                    span,
+                }
+            }
+            ast::BinaryOp::BitAnd
+            | ast::BinaryOp::BitXor
+            | ast::BinaryOp::BitOr
+            | ast::BinaryOp::Shl
+            | ast::BinaryOp::Shr => {
+                let l = self.check_expr(left, None);
+                let rhs_hint = if matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
+                    None
+                } else {
+                    Some(&l.ty)
+                };
+                let r = self.check_expr(right, rhs_hint);
+                if !l.ty.is_error() && !l.ty.is_int() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("Bitwise operator requires integer operands, found '{}'.", l.ty),
+                        l.span,
+                        "expected integer type",
+                    );
+                }
+                if !r.ty.is_error() && !r.ty.is_int() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("Bitwise operator requires integer operands, found '{}'.", r.ty),
+                        r.span,
+                        "expected integer type",
+                    );
+                }
+                if !matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
+                    self.expect_assignable(&l.ty, &r.ty, r.span, "bitwise operation");
+                }
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op,
+                        left: Box::new(l.clone()),
+                        right: Box::new(r),
+                    },
+                    ty: l.ty,
                     span,
                 }
             }
