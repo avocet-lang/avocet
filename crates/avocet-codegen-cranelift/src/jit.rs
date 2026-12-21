@@ -2530,6 +2530,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             .map(|f| {
                 let abi = |a: &avocet_rt::CoreAbi| match a {
                     avocet_rt::CoreAbi::I64 => i64t,
+                    avocet_rt::CoreAbi::I32 => types::I32,
                     avocet_rt::CoreAbi::F64 => f64t,
                 };
                 let params: Vec<Type> = f.params.iter().map(abi).collect();
@@ -3814,6 +3815,13 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_get",
         "avocet_map_len",
         "avocet_map_drop",
+        "avocet_map_new_v1",
+        "avocet_map_insert_owned_v1",
+        "avocet_map_get_owned_v1",
+        "avocet_map_copy_v1",
+        "avocet_map_cow_owned_v1",
+        "avocet_map_drop_v1",
+        "avocet_value_descriptor_v1_for_legacy_kind",
         "avocet_json_encode",
         "avocet_json_decode",
         "avocet_http_get_json",
@@ -4938,10 +4946,29 @@ fn compile_native_cfg_body<M: Module>(
                     3,
                 ));
                 let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let call = builder
-                    .ins()
-                    .call(core_refs["avocet_map_get"], &[*map, *key, out]);
-                let found = builder.inst_results(call)[0];
+                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    1,
+                    0,
+                ));
+                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                let call = builder.ins().call(
+                    core_refs["avocet_map_get_owned_v1"],
+                    &[*map, *key, out, found_out],
+                );
+                let status = builder.inst_results(call)[0];
+                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                let ok = builder.create_block();
+                let failed = builder.create_block();
+                builder.ins().brif(succeeded, ok, &[], failed, &[]);
+                builder.switch_to_block(failed);
+                let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+                let trap_id = builder.ins().iconst(types::I64, trap_id);
+                builder.ins().call(rt.trap, &[trap_id]);
+                let zero = zero_value(builder, ret_clif_ty);
+                builder.ins().return_(&[zero]);
+                builder.switch_to_block(ok);
+                let found = builder.ins().stack_load(types::I8, found_slot, 0);
                 let present = builder.create_block();
                 let absent = builder.create_block();
                 builder.ins().brif(found, present, &[], absent, &[]);
@@ -6771,13 +6798,42 @@ fn compile_native_cfg_body<M: Module>(
                                     .ok_or("unsupported map key type")?;
                                 let value_kind = jit_values::value_kind(&value)
                                     .ok_or("unsupported map value type")?;
-                                let key = builder.ins().iconst(types::I64, key as i64);
+                                let key_kind = builder.ins().iconst(types::I32, key as i64);
                                 let value_kind =
                                     builder.ins().iconst(types::I64, value_kind as i64);
-                                let call = builder
+                                let desc_call = builder.ins().call(
+                                    core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
+                                    &[value_kind],
+                                );
+                                let descriptor = builder.inst_results(desc_call)[0];
+                                let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                    StackSlotKind::ExplicitSlot,
+                                    8,
+                                    3,
+                                ));
+                                let map_out = builder.ins().stack_addr(ptr_ty, map_slot, 0);
+                                let null_map = builder.ins().iconst(ptr_ty, 0);
+                                builder.ins().stack_store(null_map, map_slot, 0);
+                                let new_call = builder.ins().call(
+                                    core_refs["avocet_map_new_v1"],
+                                    &[key_kind, descriptor, map_out],
+                                );
+                                let new_status = builder.inst_results(new_call)[0];
+                                let new_ok = builder.ins().icmp_imm(IntCC::Equal, new_status, 0);
+                                let map_created = builder.create_block();
+                                let new_failed = builder.create_block();
+                                builder
                                     .ins()
-                                    .call(core_refs["avocet_map_new"], &[key, value_kind]);
-                                let map = builder.inst_results(call)[0];
+                                    .brif(new_ok, map_created, &[], new_failed, &[]);
+                                builder.switch_to_block(new_failed);
+                                let trap_id = builder.ins().iconst(
+                                    types::I64,
+                                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                );
+                                builder.ins().call(rt.trap, &[trap_id]);
+                                builder.ins().jump(map_created, &[]);
+                                builder.switch_to_block(map_created);
+                                let map = builder.ins().stack_load(ptr_ty, map_slot, 0);
                                 for (key, entry) in entries {
                                     let (key, _) = eval_op(
                                         &mut builder,
@@ -6795,9 +6851,28 @@ fn compile_native_cfg_body<M: Module>(
                                     )?;
                                     let word = jit_values::coerce_float(&mut builder, word, &value);
                                     let word = float_to_word(&mut builder, word);
-                                    builder
-                                        .ins()
-                                        .call(core_refs["avocet_map_insert"], &[map, key, word]);
+                                    let word_slot = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                    );
+                                    builder.ins().stack_store(word, word_slot, 0);
+                                    let value_ptr = builder.ins().stack_addr(ptr_ty, word_slot, 0);
+                                    let insert = builder.ins().call(
+                                        core_refs["avocet_map_insert_owned_v1"],
+                                        &[map, key, value_ptr],
+                                    );
+                                    let status = builder.inst_results(insert)[0];
+                                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                    let inserted = builder.create_block();
+                                    let failed = builder.create_block();
+                                    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                    builder.switch_to_block(failed);
+                                    let trap_id = builder.ins().iconst(
+                                        types::I64,
+                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                    );
+                                    builder.ins().call(rt.trap, &[trap_id]);
+                                    builder.ins().jump(inserted, &[]);
+                                    builder.switch_to_block(inserted);
                                 }
                                 map
                             }

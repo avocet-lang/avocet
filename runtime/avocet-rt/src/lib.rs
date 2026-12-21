@@ -106,4 +106,4 @@ pub use task::{
     block_on, task_scope, task_scope_with_token, task_timeout,
 };
 mod values;
-pub use values::ValueKind;
+pub use values::{CloneIntoV1, DropAtV1, ValueDescriptorV1, ValueKind};

@@ -83,7 +83,7 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
         return Some("avocet_net_drop");
     }
     match value_kind(ty)? {
-        ValueKind::Map => Some("avocet_map_drop"),
+        ValueKind::Map => Some("avocet_map_drop_v1"),
         ValueKind::Closure => Some("avocet_closure_drop"),
         ValueKind::PythonObject => Some("avocet_py_object_drop"),
         ValueKind::PythonError => Some("avocet_py_error_drop"),

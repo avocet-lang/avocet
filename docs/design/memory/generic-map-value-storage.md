@@ -3,7 +3,7 @@ title: 범용 Map 값 저장
 id: DESIGN-MEM-009
 type: design
 status: active
-implementation: not-started
+implementation: partial
 since: pending
 last-reviewed: 2026-12-21
 related: [RFC-0008, ADR-0018, DESIGN-MEM-006, DESIGN-MEM-002, DESIGN-CG-001, DESIGN-CG-002]
@@ -96,8 +96,9 @@ Map 런타임 ABI는 버전 suffix `_v1`을 사용하며 상태 함수는 0 성�
 
 ## Implementation Status
 
-설계는 승인되었으나 구현은 시작하지 않았다. 현재 한 워드 Map 런타임은 [`values.rs`](../../../runtime/avocet-rt/src/values.rs)에 있고 Cranelift/LLVM의 값 분류가 별도로 존재한다. 완료 상태는 LANG-7의 RFC 검증 게이트와 구현 증거가 모일 때 갱신한다.
+LANG-7 runtime implementation is in progress. `ValueDescriptorV1` and status-returning `_v1` Map creation, insertion, lookup, copy, COW, and drop entry points are implemented in `values.rs`. The runtime copies descriptor metadata into each Map; callback code must remain valid while any Map using it is live. The initial lifetime policy is the whole program or JIT session. JSON Map creation and Cranelift creation, insertion, lookup, copy, and drop call sites use v1; LLVM creation, insertion, and lookup use v1, while legacy entry points remain thin adapters where their signatures cannot return v1 status.
 
+Runtime tests now cover two-word clone/move/drop, values larger than 16 bytes with 16-byte alignment, ZST presence, equal string keys from separate allocations, nested Map clone and COW, forced HashMap rehash, partial-copy failure cleanup, and invalid descriptor rejection. Cranelift integration and full backend verification remain open, so this design is not marked complete.
 ## Known Limitations
 
 ABI v1 논리 계약은 정해졌으며 플랫폼별 ABI 적합성과 callback 재진입/deferred drop 상호작용은 구현 검증이 필요하다. 초기 16바이트 경계와 Indirect 정책의 비용은 기준선 측정 전이다. 동적 JIT 모듈 해제 및 WASM Map 지원 확대는 이 구현 단계의 범위가 아니다.

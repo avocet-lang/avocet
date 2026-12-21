@@ -497,7 +497,7 @@ fn map_benchmarks_run_the_lookup_loop_in_llvm() {
         if used_llvm(&out) {
             assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
             let ir = fs::read_to_string(ir).unwrap();
-            assert!(ir.contains("call i64 @avocet_map_get("), "{name}");
+            assert!(ir.contains("call i32 @avocet_map_get_owned_v1("), "{name}");
         }
         let run = Command::new(dest).output().unwrap();
         assert!(run.status.success(), "{}", text(&run));

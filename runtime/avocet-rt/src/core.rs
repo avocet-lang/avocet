@@ -56,6 +56,8 @@ use crate::sys::{avocet_fs_read_bytes, avocet_fs_write_bytes};
 pub enum CoreAbi {
     /// 64-bit integer, `bool`, or pointer.
     I64,
+    /// 32-bit status code.
+    I32,
     /// 64-bit float.
     F64,
 }
@@ -91,8 +93,10 @@ use crate::task::{
 };
 use crate::values::{
     avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
-    avocet_closure_set_release, avocet_map_copy, avocet_map_drop, avocet_map_get,
-    avocet_map_insert, avocet_map_len, avocet_map_new,
+    avocet_closure_set_release, avocet_map_copy, avocet_map_copy_v1, avocet_map_cow_owned_v1,
+    avocet_map_drop, avocet_map_drop_v1, avocet_map_get, avocet_map_get_owned_v1,
+    avocet_map_insert, avocet_map_insert_owned_v1, avocet_map_len, avocet_map_new,
+    avocet_map_new_v1, avocet_value_descriptor_v1_for_legacy_kind,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -102,6 +106,7 @@ use crate::{
     python::{avocet_tensor_from_dlpack, avocet_tensor_to_dlpack},
     tensor::*,
 };
+use CoreAbi::I32;
 use CoreAbi::{F64, I64};
 
 macro_rules! core_fns {
@@ -236,6 +241,13 @@ core_fns! {
     avocet_map_get(I64, I64, I64) -> I64;
     avocet_map_len(I64) -> I64;
     avocet_map_drop(I64);
+    avocet_map_new_v1(I32, I64, I64) -> I32;
+    avocet_map_insert_owned_v1(I64, I64, I64) -> I32;
+    avocet_map_get_owned_v1(I64, I64, I64, I64) -> I32;
+    avocet_map_copy_v1(I64, I64) -> I32;
+    avocet_map_cow_owned_v1(I64, I64) -> I32;
+    avocet_map_drop_v1(I64);
+    avocet_value_descriptor_v1_for_legacy_kind(I64) -> I64;
     avocet_closure_new(I64, I64, I64) -> I64;
     avocet_closure_set_release(I64, I64, I64);
     avocet_closure_entry(I64) -> I64;
