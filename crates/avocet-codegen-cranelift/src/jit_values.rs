@@ -31,7 +31,19 @@ pub(super) fn map_value_supported(ty: &Ty) -> bool {
     value_kind(ty).is_some()
         || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
         || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
+        || map_inline_layout(ty).is_some()
         || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
+}
+
+/// Direct multiword values kept inline in a Map slot. `Id<T>` and its niche optional use the
+/// same two-word representation, so their descriptor is trivial and does not need callbacks.
+pub(super) fn map_inline_layout(ty: &Ty) -> Option<(u32, u8)> {
+    let is_id = |ty: &Ty| matches!(ty, Ty::Named { name, .. } if name == super::jit_core::ARENA_ID);
+    if is_id(ty) || matches!(ty, Ty::Optional(inner) if is_id(inner)) {
+        Some((16, 3))
+    } else {
+        None
+    }
 }
 
 /// A parameter or return type of a function value: one machine word (an integer but `u64`, float,

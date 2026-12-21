@@ -320,7 +320,7 @@ pub(crate) struct RtFuncs {
     // RFC-0004 C FFI runtime (Week 42)
     str_from_c: FuncId,
     c_strlen: FuncId,
-    // RFC-0004 §3 Python FFI (Week 43).
+    // RFC-0004 짠3 Python FFI (Week 43).
     py_arg: FuncId,
     py_call: FuncId,
     py_getattr: FuncId,
@@ -908,8 +908,8 @@ impl<'a> ProgramMeta<'a> {
     }
 }
 
-/// Computes Granlund–Montgomery `(magic, shift, add_lhs)` for exact signed 64-bit
-/// division by any positive constant `d >= 2` (Hacker's Delight §10-3).
+/// Computes Granlund?밠ontgomery `(magic, shift, add_lhs)` for exact signed 64-bit
+/// division by any positive constant `d >= 2` (Hacker's Delight 짠10-3).
 #[cfg(test)]
 pub(crate) fn signed_magic_i64(d: i64) -> (i64, u32, bool) {
     debug_assert!(d >= 2);
@@ -2914,7 +2914,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
 /// Whether [`compile_native_cfg_fn`] handles every instruction of `f`, and so whether `f` should
 /// take the native FBIP CFG path: it needs reuse sites, no contracts or struct invariant checks, and only the leaf
 /// constructs that path implements (scalar arithmetic, struct init/reuse, branches). Anything
-/// else — calls, list literals, comparisons — goes through the general tree-MIR translator,
+/// else ??calls, list literals, comparisons ??goes through the general tree-MIR translator,
 /// which allocates fresh instead of reusing in place but supports the whole language.
 /// The FBIP body of a function whose only contracts are `requires`: the function without its
 /// `requires` checks, when that takes the FBIP CFG path. A tree wrapper checks the clauses and
@@ -4942,10 +4942,13 @@ fn compile_native_cfg_body<M: Module>(
                 let [(map, _), (key, _)] = args else {
                     return Err("invalid map lookup".into());
                 };
+                let (slot_size, slot_align) = jit_values::map_inline_layout(result_ty)
+                    .map(|(size, align)| (size, align))
+                    .unwrap_or((8, 3));
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
+                    slot_size,
+                    slot_align,
                 ));
                 let out = builder.ins().stack_addr(ptr_ty, slot, 0);
                 let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -4989,8 +4992,13 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(present);
-                let word = builder.ins().stack_load(types::I64, slot, 0);
-                return Ok(jit_values::from_word(builder, word, result_ty));
+                let value_ty = if jit_values::map_inline_layout(result_ty).is_some() {
+                    types::I128
+                } else {
+                    types::I64
+                };
+                let value = builder.ins().stack_load(value_ty, slot, 0);
+                return Ok(jit_values::from_word(builder, value, result_ty));
             }
             if let Some((kind @ ("spawn" | "timeout"), target)) = jit_task::closure_call(callee) {
                 let (poll, cleanup) = spawn_refs[callee];
@@ -5395,6 +5403,13 @@ fn compile_native_cfg_body<M: Module>(
                     let [(map, Ty::Map { .. }), (key, _)] = args else {
                         return Err("invalid Map.get arguments".into());
                     };
+                    let Ty::Map { value, .. } = &args[0].1 else {
+                        unreachable!("receiver checked above")
+                    };
+                    let (slot_size, slot_align) = jit_values::map_inline_layout(value)
+                        .map(|(size, align)| (size, align))
+                        .unwrap_or((8, 3));
+                    let map_result_ty = clif_val_ty(result_ty);
                     let map = if kind == NativeMethod::MapRemove {
                         builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
                     } else {
@@ -5402,8 +5417,8 @@ fn compile_native_cfg_body<M: Module>(
                     };
                     let slot = builder.create_sized_stack_slot(StackSlotData::new(
                         StackSlotKind::ExplicitSlot,
-                        8,
-                        3,
+                        slot_size,
+                        slot_align,
                     ));
                     let out = builder.ins().stack_addr(ptr_ty, slot, 0);
                     let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
@@ -5436,16 +5451,20 @@ fn compile_native_cfg_body<M: Module>(
                     let has_value = builder.create_block();
                     let no_value = builder.create_block();
                     let join = builder.create_block();
-                    builder.append_block_param(join, ret_clif_ty);
+                    builder.append_block_param(join, map_result_ty);
                     builder.ins().brif(found, has_value, &[], no_value, &[]);
                     builder.switch_to_block(has_value);
-                    let payload = builder.ins().stack_load(types::I64, slot, 0);
-                    let tag = builder.ins().iconst(types::I64, 1);
-                    let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
-                    let some = builder.inst_results(some_call)[0];
+                    let some = if jit_ffi::is_niche_optional(result_ty) {
+                        builder.ins().stack_load(map_result_ty, slot, 0)
+                    } else {
+                        let payload = builder.ins().stack_load(types::I64, slot, 0);
+                        let tag = builder.ins().iconst(types::I64, 1);
+                        let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+                        builder.inst_results(some_call)[0]
+                    };
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
-                    let none = zero_value(builder, ret_clif_ty);
+                    let none = zero_value(builder, map_result_ty);
                     builder.ins().jump(join, &[none]);
                     builder.switch_to_block(join);
                     return Ok(builder.block_params(join)[0]);
@@ -6696,7 +6715,7 @@ fn compile_native_cfg_body<M: Module>(
                                 let heap_fields =
                                     reuse_released_fields(cfg, meta, place, type_name);
                                 let token = if is_aot {
-                                    // Inline RFC-0001 §4.1 Perceus uniqueness check:
+                                    // Inline RFC-0001 짠4.1 Perceus uniqueness check:
                                     // `*(old_ptr - 8) == 0` iff `rc == 0 && kind == ThreadLocal && !pinned`.
                                     let fast_bb = builder.create_block();
                                     let slow_bb = builder.create_block();
@@ -6916,6 +6935,25 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().stack_store(clone_addr, descriptor, 24);
                                     builder.ins().stack_store(drop_addr, descriptor, 32);
                                     builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                } else if let Some((size, align_log2)) =
+                                    jit_values::map_inline_layout(&value)
+                                {
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                    );
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, i64::from(size));
+                                    let align =
+                                        builder.ins().iconst(types::I64, 1_i64 << align_log2);
+                                    let no_callback = builder.ins().iconst(ptr_ty, 0);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(no_callback, descriptor, 24);
+                                    builder.ins().stack_store(no_callback, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
                                 } else {
                                     return Err("unsupported map value type".into());
                                 };
@@ -6968,10 +7006,21 @@ fn compile_native_cfg_body<M: Module>(
                                         .0
                                     };
                                     let word = jit_values::coerce_float(&mut builder, word, &value);
-                                    let word = float_to_word(&mut builder, word);
-                                    let word_slot = builder.create_sized_stack_slot(
-                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
-                                    );
+                                    let word = if jit_values::map_inline_layout(&value).is_some() {
+                                        word
+                                    } else {
+                                        float_to_word(&mut builder, word)
+                                    };
+                                    let (slot_size, slot_align) =
+                                        jit_values::map_inline_layout(&value)
+                                            .map(|(size, align)| (size, align))
+                                            .unwrap_or((8, 3));
+                                    let word_slot =
+                                        builder.create_sized_stack_slot(StackSlotData::new(
+                                            StackSlotKind::ExplicitSlot,
+                                            slot_size,
+                                            slot_align,
+                                        ));
                                     builder.ins().stack_store(word, word_slot, 0);
                                     let value_ptr = builder.ins().stack_addr(ptr_ty, word_slot, 0);
                                     let insert = builder.ins().call(
@@ -7133,7 +7182,7 @@ fn compile_native_cfg_body<M: Module>(
                                 let ptr = match token {
                                     Some(tok_op) if is_aot => {
                                         // On `fbip.fast` in AOT mode, `tok_op` is already verified
-                                        // non-null and unique — reuse memory in-place with 0 calls!
+                                        // non-null and unique ??reuse memory in-place with 0 calls!
                                         eval_op(
                                             &mut builder,
                                             tok_op,
@@ -7281,10 +7330,42 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.dup, &[index]);
                                     }
                                     let val = jit_values::coerce_float(&mut builder, val, value);
-                                    let val = float_to_word(&mut builder, val);
-                                    builder
-                                        .ins()
-                                        .call(core_refs["avocet_map_insert"], &[list, index, val]);
+                                    if let Some((slot_size, slot_align)) =
+                                        jit_values::map_inline_layout(value)
+                                    {
+                                        let slot =
+                                            builder.create_sized_stack_slot(StackSlotData::new(
+                                                StackSlotKind::ExplicitSlot,
+                                                slot_size,
+                                                slot_align,
+                                            ));
+                                        builder.ins().stack_store(val, slot, 0);
+                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                        let call = builder.ins().call(
+                                            core_refs["avocet_map_insert_owned_v1"],
+                                            &[list, index, value_ptr],
+                                        );
+                                        let status = builder.inst_results(call)[0];
+                                        let succeeded =
+                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                        let inserted = builder.create_block();
+                                        let failed = builder.create_block();
+                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                        builder.switch_to_block(failed);
+                                        let trap_id = builder.ins().iconst(
+                                            types::I64,
+                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                        );
+                                        builder.ins().call(rt.trap, &[trap_id]);
+                                        builder.ins().jump(inserted, &[]);
+                                        builder.switch_to_block(inserted);
+                                    } else {
+                                        let val = float_to_word(&mut builder, val);
+                                        builder.ins().call(
+                                            core_refs["avocet_map_insert"],
+                                            &[list, index, val],
+                                        );
+                                    }
                                     continue;
                                 }
                                 // Reads and writes share the same unsigned bounds test; a

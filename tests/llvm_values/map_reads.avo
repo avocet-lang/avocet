@@ -56,6 +56,15 @@ fn main() {
         _ => 0,
     }
     println(old_id + removed_id + snapshot_id)
+
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { id: 41, name: "handle" })
+    let mut handles: {i64: Id<Item>} = {1: id}
+    let handle_snapshot = handles
+    println(handles[1] == id)
+    println(handles.get(1) == Some(id))
+    println(handles.remove(1) == Some(id))
+    println(handle_snapshot[1] == id)
 }
 
 test "map values remain owned after replacement" {
@@ -149,4 +158,17 @@ test "map stores optional records with owned lookup and removal" {
         Some(Some(item)) => item.id == 5,
         _ => false,
     }
+}
+
+test "map stores direct multiword arena ids inline" {
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { id: 13, name: "id" })
+    let mut handles: {i64: Id<Item>} = {1: id}
+    let snapshot = handles
+    assert handles[1] == id
+    assert handles.get(1) == Some(id)
+    handles[2] = id
+    assert handles.remove(1) == Some(id)
+    assert snapshot[1] == id
+    assert snapshot.get(2) == none
 }

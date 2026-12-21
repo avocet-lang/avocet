@@ -40,7 +40,8 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 - [x] Map의 포함 확인 `contains(key) -> bool`, 안전 조회 `get(key) -> V?`, 삭제 `remove(key) -> V?`, 키 목록 `keys() -> [K]`를 Cranelift JIT/Debug/AOT 경로에 연결한다.
 - [x] HIR/MIR 지원 판정과 CFG 소유권 처리, Cranelift JIT/AOT Map 초기화·조회·변경·COW·정리를 공통 값 계약에 연결한다. `Option<str>`, `Option<Record>`, 중첩 Map의 실제 조회·변경·삭제와 스냅샷 COW를 strict allocation audit 및 Debug/Release 실행으로 확인한다. 근거는 [`map_reads.avo`](../../tests/llvm_values/map_reads.avo)와 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)다.
-- [ ] compiler-generated descriptor의 직접 다중 워드 및 큰 정렬 값 연결을 확장하고, `option_more_cases.avo`의 Map Option 사례와 다중 워드·중첩 값에 대해 strict allocation audit를 추가한다. 런타임 ABI의 다중 워드·큰 정렬·ZST 테스트는 통과하지만 이 값들의 Cranelift Map lowering은 아직 공개 지원하지 않는다.
+- [x] compiler-generated descriptor로 `Id<T>`·`Id<T>?`의 직접 128비트 inline Map 저장·조회·변경·삭제를 연결했다. `map_reads.avo`의 strict allocation audit와 Debug/Release 실행에서 조회·삭제·스냅샷 COW를 확인한다.
+- [ ] 큰 정렬 타입의 compiler lowering 검증은 해당 타입을 직접 표현하는 소스 언어 기능이 생길 때 수행한다. 런타임 ABI의 큰 정렬·ZST descriptor 테스트는 통과했다.
 
 ### 0.1.4-w4 — LANG-1 순회와 LANG-3 리스트 변경
 
