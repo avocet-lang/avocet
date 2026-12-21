@@ -9,7 +9,7 @@ use avocet_hir::{
 };
 use avocet_mir::{
     MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
-    MirRvalue, MirStmt, MirTerminator, MirTest,
+    MirRvalue, MirStmt, MirTerminator, MirTest, clamp_bounds_are_proven_valid,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
@@ -6689,6 +6689,13 @@ fn compile_native_cfg_body<M: Module>(
                                         *lo,
                                         *hi,
                                         &ty,
+                                        args.get(1).zip(args.get(2)).is_some_and(|(lo, hi)| {
+                                            clamp_bounds_are_proven_valid(
+                                                &ty,
+                                                &lo.operand,
+                                                &hi.operand,
+                                            )
+                                        }),
                                         clamp_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
                                     )
                                 } else {
@@ -8163,30 +8170,33 @@ fn emit_checked_clamp(
     lo: Value,
     hi: Value,
     ty: &Ty,
+    bounds_proven_valid: bool,
     trap_operand: i64,
 ) -> Value {
     let is_float = ty.is_float();
     let unsigned = matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
-    let valid = if is_float {
-        builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi)
-    } else {
-        let cc = if unsigned { IntCC::UnsignedLessThanOrEqual } else { IntCC::SignedLessThanOrEqual };
-        builder.ins().icmp(cc, lo, hi)
-    };
-    let pass = builder.create_block();
-    let fail = builder.create_block();
-    builder.set_cold_block(fail);
-    builder.ins().brif(valid, pass, &[], fail, &[]);
-    builder.switch_to_block(fail);
-    let lo_bits = float_to_word(builder, lo);
-    let hi_bits = float_to_word(builder, hi);
-    let type_code = builder.ins().iconst(types::I64, numeric_type_code(ty));
-    builder.ins().call(record_context, &[lo_bits, hi_bits, type_code]);
-    let trap_id = builder.ins().iconst(types::I64, trap_operand);
-    builder.ins().call(trap, &[trap_id]);
-    let zero = zero_value(builder, ret_ty);
-    builder.ins().return_(&[zero]);
-    builder.switch_to_block(pass);
+    if !bounds_proven_valid {
+        let valid = if is_float {
+            builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi)
+        } else {
+            let cc = if unsigned { IntCC::UnsignedLessThanOrEqual } else { IntCC::SignedLessThanOrEqual };
+            builder.ins().icmp(cc, lo, hi)
+        };
+        let pass = builder.create_block();
+        let fail = builder.create_block();
+        builder.set_cold_block(fail);
+        builder.ins().brif(valid, pass, &[], fail, &[]);
+        builder.switch_to_block(fail);
+        let lo_bits = float_to_word(builder, lo);
+        let hi_bits = float_to_word(builder, hi);
+        let type_code = builder.ins().iconst(types::I64, numeric_type_code(ty));
+        builder.ins().call(record_context, &[lo_bits, hi_bits, type_code]);
+        let trap_id = builder.ins().iconst(types::I64, trap_operand);
+        builder.ins().call(trap, &[trap_id]);
+        let zero = zero_value(builder, ret_ty);
+        builder.ins().return_(&[zero]);
+        builder.switch_to_block(pass);
+    }
 
     let (below, above) = if is_float {
         (

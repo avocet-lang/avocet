@@ -2207,8 +2207,20 @@ impl LlvmIrEmitter {
                             let value = self.resolve_val(value, remap);
                             let lo = self.resolve_val(lo, remap);
                             let hi = self.resolve_val(hi, remap);
+                            let bounds_proven_valid = attrs.iter().any(|(key, value)| {
+                                key == "bounds_proven_valid" && *value == MlirAttr::Bool(true)
+                            });
                             self.emit_checked_clamp(
-                                out, res, result_ty, &value, &lo, &hi, value_ty, value_type, cur_label,
+                                out,
+                                res,
+                                result_ty,
+                                &value,
+                                &lo,
+                                &hi,
+                                value_ty,
+                                value_type,
+                                bounds_proven_valid,
+                                cur_label,
                             );
                         }
                     }
@@ -4976,43 +4988,46 @@ entry:
         hi: &str,
         mlir_ty: &MlirType,
         value_type: &str,
+        bounds_proven_valid: bool,
         cur_label: &mut String,
     ) {
         let is_float = matches!(mlir_ty, MlirType::F32 | MlirType::F64);
         let unsigned = value_type.starts_with('u');
-        let valid = self.fresh("clamp_bounds_valid");
-        if is_float {
-            let _ = writeln!(out, "  {valid} = fcmp ole {} {lo}, {hi}", mlir_ty_to_llvm_ir(mlir_ty));
-        } else {
-            let cmp = if unsigned { "ule" } else { "sle" };
-            let _ = writeln!(out, "  {valid} = icmp {cmp} i64 {lo}, {hi}");
-        }
-        let id = self.tmp_seq;
-        self.tmp_seq += 1;
-        let ok = format!("clamp_ok_{id}");
-        let fail = format!("clamp_fail_{id}");
-        self.decls.insert("declare void @avocet_record_clamp_context(i64, i64, i64)".into());
-        self.decls.insert("declare void @avocet_aot_trap(i64) noreturn".into());
-        let code = integer_type_code(value_type);
-        let record_bits = |this: &mut Self, out: &mut String, item: &str, suffix: &str| {
-            if *mlir_ty == MlirType::F64 {
-                let bits = this.fresh(&format!("clamp_{suffix}_bits"));
-                let _ = writeln!(out, "  {bits} = bitcast double {item} to i64");
-                bits
-            } else if *mlir_ty == MlirType::F32 {
-                let bits32 = this.fresh(&format!("clamp_{suffix}_bits32"));
-                let bits = this.fresh(&format!("clamp_{suffix}_bits"));
-                let _ = writeln!(out, "  {bits32} = bitcast float {item} to i32\n  {bits} = zext i32 {bits32} to i64");
-                bits
+        if !bounds_proven_valid {
+            let valid = self.fresh("clamp_bounds_valid");
+            if is_float {
+                let _ = writeln!(out, "  {valid} = fcmp ole {} {lo}, {hi}", mlir_ty_to_llvm_ir(mlir_ty));
             } else {
-                item.to_string()
+                let cmp = if unsigned { "ule" } else { "sle" };
+                let _ = writeln!(out, "  {valid} = icmp {cmp} i64 {lo}, {hi}");
             }
-        };
-        let lo_bits = record_bits(self, out, lo, "lo");
-        let hi_bits = record_bits(self, out, hi, "hi");
-        let trap = avocet_rt::aot::AotTrapKind::InvalidClampBounds.with_id(0);
-        let _ = writeln!(out, "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:");
-        *cur_label = ok;
+            let id = self.tmp_seq;
+            self.tmp_seq += 1;
+            let ok = format!("clamp_ok_{id}");
+            let fail = format!("clamp_fail_{id}");
+            self.decls.insert("declare void @avocet_record_clamp_context(i64, i64, i64)".into());
+            self.decls.insert("declare void @avocet_aot_trap(i64) noreturn".into());
+            let code = integer_type_code(value_type);
+            let record_bits = |this: &mut Self, out: &mut String, item: &str, suffix: &str| {
+                if *mlir_ty == MlirType::F64 {
+                    let bits = this.fresh(&format!("clamp_{suffix}_bits"));
+                    let _ = writeln!(out, "  {bits} = bitcast double {item} to i64");
+                    bits
+                } else if *mlir_ty == MlirType::F32 {
+                    let bits32 = this.fresh(&format!("clamp_{suffix}_bits32"));
+                    let bits = this.fresh(&format!("clamp_{suffix}_bits"));
+                    let _ = writeln!(out, "  {bits32} = bitcast float {item} to i32\n  {bits} = zext i32 {bits32} to i64");
+                    bits
+                } else {
+                    item.to_string()
+                }
+            };
+            let lo_bits = record_bits(self, out, lo, "lo");
+            let hi_bits = record_bits(self, out, hi, "hi");
+            let trap = avocet_rt::aot::AotTrapKind::InvalidClampBounds.with_id(0);
+            let _ = writeln!(out, "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:");
+            *cur_label = ok;
+        }
         let below = self.fresh("clamp_below");
         let above = self.fresh("clamp_above");
         let (lt, gt) = if is_float { ("olt", "ogt") } else if unsigned { ("ult", "ugt") } else { ("slt", "sgt") };

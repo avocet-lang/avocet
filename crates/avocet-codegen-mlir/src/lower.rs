@@ -29,7 +29,7 @@ fn literal_word(raw: &str) -> i64 {
 use avocet_mir::{
     BlockId, ContractCheckKind, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst,
     MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
-    PromoteFnSpec, PromoteTypeKind,
+    PromoteFnSpec, PromoteTypeKind, clamp_bounds_are_proven_valid,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 
@@ -3009,7 +3009,17 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.checked_clamp".into(),
                         result: Some((res.clone(), result_ty.clone())),
                         operands,
-                        attrs: vec![("value_type".into(), MlirAttr::Str(ty.to_string()))],
+                        attrs: vec![
+                            ("value_type".into(), MlirAttr::Str(ty.to_string())),
+                            (
+                                "bounds_proven_valid".into(),
+                                MlirAttr::Bool(clamp_bounds_are_proven_valid(
+                                    &ty,
+                                    &lo.operand,
+                                    &hi.operand,
+                                )),
+                            ),
+                        ],
                     });
                     return (res, result_ty);
                 }

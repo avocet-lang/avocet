@@ -96,6 +96,47 @@ pub enum MirOperand {
     EnumVariant { enum_id: EnumId, name: String },
 }
 
+/// Returns true only when literal clamp bounds prove the runtime precondition.
+/// Unknown operands deliberately keep the dynamic check in every backend.
+pub fn clamp_bounds_are_proven_valid(ty: &Ty, lo: &MirOperand, hi: &MirOperand) -> bool {
+    match ty {
+        Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 => {
+            let (MirOperand::ConstInt(lo), MirOperand::ConstInt(hi)) = (lo, hi) else {
+                return false;
+            };
+            matches!((lo.parse::<i64>(), hi.parse::<i64>()), (Ok(lo), Ok(hi)) if lo <= hi)
+        }
+        Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw) => {
+                    raw.replace('_', "").parse::<u64>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if lo <= hi)
+        }
+        Ty::F32 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstFloat(raw) | MirOperand::ConstFloat32(raw) => {
+                    raw.parse::<f32>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if !lo.is_nan() && !hi.is_nan() && lo <= hi)
+        }
+        Ty::F64 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstFloat(raw) | MirOperand::ConstFloat32(raw) => {
+                    raw.parse::<f64>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if !lo.is_nan() && !hi.is_nan() && lo <= hi)
+        }
+        _ => false,
+    }
+}
+
 impl fmt::Display for MirOperand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
