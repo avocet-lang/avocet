@@ -20,3 +20,5 @@
 | [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
 | [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 (검토 중) |
 | [0016](0016-mcp-project-index-cache.md) | MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 재사용한다 |
+| [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 (검토 중) |
+| [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |

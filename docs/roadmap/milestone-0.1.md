@@ -46,9 +46,10 @@
 
 ### 0.1.4 — 기본 기능
 
-- [ ] 맵 조작과 순회, `break`·`continue`, 리스트 조작, 수학 함수, 범위 반복, 구조적 동등 비교와 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다.
+- [ ] LANG-1, LANG-3~6: 맵 조작과 순회, 리스트 조작, 수학 함수, 범위 반복, 구조적 동등 비교와 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다.
 - [ ] LANG-7 범용 맵 저장을 공통 값·소유권·ABI 계약에 맞춰 구현하고 복합 값, 다중 워드 값, LLVM 혼합 실행, 메모리 안전성과 성능을 검증한다.
-- 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md).
+- [ ] LANG-2 (`break`·`continue`)는 [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)에 따라 보류한다. 함수형 반복 연산 대안은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 범위와 버전을 정한다.
+- 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [ADR-0018](../adr/0018-generic-map-value-storage.md), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md).
 
 ### 0.1.5 — 빌드와 배포 도구
 
@@ -82,7 +83,7 @@
 | PERF-6 | 0.1.3 | `sort_bench`가 C의 90% 이상, `record_sort`가 Rust의 2배 이내다. 미달은 기술 부채에 남긴다. |
 | PERF-7 | 0.1.3 | 릴리스 간 언어 기능 벤치마크를 같은 절차로 비교한다. |
 | LANG-1 | 0.1.4 | 맵 포함 확인·안전 조회·삭제·키 목록·순회를 추가한다. 순서, 순회 중 변경, 없는 키의 결과를 정한다. |
-| LANG-2 | 0.1.4 | `break`와 `continue`를 추가하고 중첩 루프 및 `defer`·해제 순서를 검증한다. |
+| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 대안은 RFC-0017 검토 후 결정한다. |
 | LANG-3 | 0.1.4 | 리스트 `pop`, `insert`, `remove`, `clear`를 추가하고 빈 리스트와 범위 초과 결과를 정한다. |
 | LANG-4 | 0.1.4 | 수학 연산자와 메서드를 추가하고 우선순위, 결합 방향, 지원 타입과 시프트 범위를 정한다. |
 | LANG-5 | 0.1.4 | 정수 범위 반복과 `enumerate`의 범위 및 동작을 정한다. |
