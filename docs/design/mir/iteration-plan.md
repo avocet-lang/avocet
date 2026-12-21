@@ -85,7 +85,7 @@ Benchmark workloads separate list iteration, default Map traversal, any explicit
 
 ## Implementation Status
 
-Contract accepted; implementation has not started. LANG-1 Map iteration and LANG-5 Range/`enumerate` are scheduled for 0.1.4. Completion requires actual Cranelift/LLVM backend evidence and the tests listed in RFC-0018.
+Contract accepted. LANG-1 native Map iteration is implemented in shared CFG lowering by retaining the source Map once, taking its owned `keys()` snapshot, and looking up each value from the retained Map. The key list has one collection allocation; no sorted-order scratch or ordering guarantee is introduced. The source is evaluated once, each key in the snapshot is visited once, and mutation of the source binding branches through COW. [`map_reads.avo`](../../../tests/llvm_values/map_reads.avo) covers strict JIT allocation audit, source evaluation and snapshot mutation; [`map_iteration.avo`](../../../tests/llvm_values/map_iteration.avo) is checked through Debug and actual LLVM Release, while the existing map fixture checks the Cranelift fallback selected for `main`. WASM rejection at the iterable expression is covered by `wasm_map_iteration_reports_the_iterable_expression` in [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs). LANG-5 Range/`enumerate` has not started. Completion still requires the remaining tests listed in RFC-0018.
 
 ## Related Documents
 

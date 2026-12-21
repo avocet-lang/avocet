@@ -11,6 +11,11 @@ fn retain(i: i64) -> str {
     return saved
 }
 
+fn counted_map(calls: mut i64) -> {str: i64} {
+    calls += 1
+    return {"a": 1, "b": 2}
+}
+
 fn main() {
     let mut numbers = {42: 123}
     numbers[-7] = 0
@@ -65,6 +70,17 @@ fn main() {
     println(handles.get(1) == Some(id))
     println(handles.remove(1) == Some(id))
     println(handle_snapshot[1] == id)
+
+    let mut map_calls = 0
+    let mut map_total = 0
+    for (key, value) in counted_map(map_calls) {
+        map_total += value
+        if key == "a" {
+            map_total += 0
+        }
+    }
+    println(map_calls)
+    println(map_total)
 }
 
 test "map values remain owned after replacement" {
@@ -171,4 +187,35 @@ test "map stores direct multiword arena ids inline" {
     assert handles.remove(1) == Some(id)
     assert snapshot[1] == id
     assert snapshot.get(2) == none
+}
+
+test "map iteration visits a retained snapshot once in unspecified order" {
+    let mut values = {"a": 1, "b": 2}
+    let snapshot = values
+    let mut total = 0
+    let mut count = 0
+    for (key, value) in values {
+        total += value
+        count += 1
+        values[key] = value + 10
+    }
+    assert total == 3
+    assert count == 2
+    assert snapshot["a"] == 1
+    assert snapshot["b"] == 2
+    assert values["a"] == 11
+    assert values["b"] == 12
+}
+
+test "map iteration evaluates its source once" {
+    let mut calls = 0
+    let mut total = 0
+    for (key, value) in counted_map(calls) {
+        total += value
+        if key == "a" {
+            total += 0
+        }
+    }
+    assert calls == 1
+    assert total == 3
 }

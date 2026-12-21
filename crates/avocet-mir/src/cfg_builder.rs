@@ -785,6 +785,14 @@ impl<'a> CfgFnBuilder<'a> {
                 }
             }
             MirStmt::For {
+                pattern,
+                iterable,
+                body,
+                span,
+            } if matches!(iterable.ty, Ty::Map { .. }) => {
+                self.lower_map_for(pattern, iterable, body, *span);
+            }
+            MirStmt::For {
                 iterable,
                 body,
                 span,
@@ -967,6 +975,133 @@ impl<'a> CfgFnBuilder<'a> {
             },
             span,
         });
+        let _ = self.lower_scoped_block(body);
+        if !self.terminated {
+            self.set_terminator(MirTerminator::Goto { target: header_bb });
+        }
+        self.switch_to(exit_bb);
+    }
+
+    /// `for (key, value) in map` holds one retained Map snapshot and iterates its owned key
+    /// snapshot. Each value is read from the retained Map; mutations in the body therefore COW
+    /// the source binding while the loop keeps visiting the original entry set.
+    fn lower_map_for(
+        &mut self,
+        pattern: &HirPattern,
+        iterable: &MirExpr,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        let Ty::Map { key, value } = &iterable.ty else {
+            unreachable!("map loop guard checked the source type")
+        };
+        let map_ty = iterable.ty.clone();
+        let key_ty = key.as_ref().clone();
+        let value_ty = value.as_ref().clone();
+        let item_ty = Ty::Tuple(vec![key_ty.clone(), value_ty.clone()]);
+
+        let source = self.lower_expr(iterable);
+        if self.terminated {
+            return;
+        }
+        let map = self.new_temp(map_ty.clone());
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(map),
+            rvalue: MirRvalue::Use(source),
+            span,
+        });
+        let keys = self.assign_temp(
+            Ty::List(Box::new(key_ty.clone())),
+            MirRvalue::Call {
+                callee: ".keys".to_string(),
+                args: vec![MirCfgArg {
+                    operand: MirOperand::Place(MirPlace::Temp(map)),
+                    pass_by_mut: false,
+                }],
+            },
+            span,
+        );
+        let keys = match keys {
+            MirOperand::Place(MirPlace::Temp(id)) => id,
+            _ => unreachable!("Map.keys returns a temporary list"),
+        };
+        let len = self.assign_temp(
+            Ty::I64,
+            MirRvalue::Use(MirOperand::Place(MirPlace::Field {
+                base: Box::new(MirPlace::Temp(keys)),
+                field: "len".to_string(),
+            })),
+            span,
+        );
+        let idx = self.new_temp(Ty::I64);
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(idx),
+            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".to_string())),
+            span,
+        });
+        let header_bb = self.new_block("map.for.header");
+        let body_bb = self.new_block("map.for.body");
+        let exit_bb = self.new_block("map.for.exit");
+        self.set_terminator(MirTerminator::Goto { target: header_bb });
+
+        self.switch_to(header_bb);
+        let more = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: MirOperand::Place(MirPlace::Temp(idx)),
+                right: len,
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: more,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.switch_to(body_bb);
+        let key_op = MirOperand::Place(MirPlace::Index {
+            site: (0, 0),
+            base: Box::new(MirPlace::Temp(keys)),
+            index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
+        });
+        let maybe_value = self.assign_temp(
+            Ty::Optional(Box::new(value_ty.clone())),
+            MirRvalue::Call {
+                callee: ".get".to_string(),
+                args: vec![
+                    MirCfgArg {
+                        operand: MirOperand::Place(MirPlace::Temp(map)),
+                        pass_by_mut: false,
+                    },
+                    MirCfgArg {
+                        operand: key_op.clone(),
+                        pass_by_mut: false,
+                    },
+                ],
+            },
+            span,
+        );
+        let value_op = self.assign_temp(value_ty.clone(), MirRvalue::UnwrapTry(maybe_value), span);
+        let item = self.assign_temp(
+            item_ty.clone(),
+            MirRvalue::TupleInit(vec![key_op, value_op]),
+            span,
+        );
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(idx),
+            rvalue: MirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: MirOperand::Place(MirPlace::Temp(idx)),
+                right: MirOperand::ConstInt("1".to_string()),
+            },
+            span,
+        });
+        if pattern_binds(pattern) {
+            self.lower_pattern_test(pattern, &item, &item_ty, header_bb, span);
+            self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+        }
         let _ = self.lower_scoped_block(body);
         if !self.terminated {
             self.set_terminator(MirTerminator::Goto { target: header_bb });
