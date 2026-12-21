@@ -569,6 +569,14 @@ pub unsafe extern "C" fn avocet_map_get_owned_v1(
     }
 }
 
+/// Tests key presence without cloning or borrowing a value beyond the call.
+/// `map` and a string `key` must be live for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_contains_v1(map: *const u8, key: u64) -> i64 {
+    let map = unsafe { &*map.cast::<NativeMap>() };
+    i64::from(map.entries.contains_key(&unsafe { map.key(key) }))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_len(map: *const u8) -> i64 {
     unsafe { &*map.cast::<NativeMap>() }.entries.len() as i64
@@ -822,6 +830,8 @@ mod map_descriptor_tests {
             unsafe { avocet_map_insert_owned_v1(map, 4, (&mut source as *mut Pair).cast()) },
             MAP_OK
         );
+        assert_eq!(unsafe { avocet_map_contains_v1(map, 4) }, 1);
+        assert_eq!(unsafe { avocet_map_contains_v1(map, 5) }, 0);
 
         let mut out = Pair([0, 0]);
         let mut found = 0;

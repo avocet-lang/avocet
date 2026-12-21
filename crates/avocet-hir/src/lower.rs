@@ -4934,6 +4934,38 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 };
                 // Built-in combinator methods on `Result<T, E>`, `Option<T>` (`T?`), and `TaskScope`
                 match &checked_base.ty {
+                    Ty::Map { key, .. } if field.name == "contains" => {
+                        if args.len() != 1 {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4003,
+                                format!(
+                                    "Method 'Map.contains' expects 1 argument, found {}.",
+                                    args.len()
+                                ),
+                                span,
+                                "expected one key",
+                            );
+                        }
+                        let mut lowered_args = Vec::with_capacity(args.len());
+                        for arg in args {
+                            let checked = self.check_expr(arg, Some(key));
+                            self.expect_assignable(key, &checked.ty, checked.span, "map key");
+                            lowered_args.push(checked);
+                        }
+                        return HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: HirCallee::Method {
+                                    receiver: Box::new(checked_base),
+                                    method: "contains".into(),
+                                    is_mut_self: false,
+                                    param_muts: vec![false],
+                                },
+                                args: lowered_args,
+                            },
+                            ty: Ty::Bool,
+                            span,
+                        };
+                    }
                     Ty::Named {
                         name,
                         args: pool_args,

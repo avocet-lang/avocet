@@ -1186,6 +1186,10 @@ fn cfg_body_supported(
                     let expected = match param {
                         MethodArg::Str => Some(Ty::Str),
                         MethodArg::Int => Some(Ty::I64),
+                        MethodArg::MapKey => match &recv_ty {
+                            Ty::Map { key, .. } => Some(key.as_ref().clone()),
+                            _ => None,
+                        },
                         MethodArg::Element => elem.clone(),
                         MethodArg::Same => Some(recv_ty.clone()),
                         MethodArg::Duration => Some(time_ty(DURATION)),
@@ -2519,6 +2523,10 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
         Ty::List(Box::new(Ty::U64)),
         Ty::List(Box::new(Ty::F64)),
         Ty::List(Box::new(Ty::Str)),
+        Ty::Map {
+            key: Box::new(Ty::I64),
+            value: Box::new(Ty::I64),
+        },
         time_ty(DURATION),
         time_ty(INSTANT),
         Ty::Named {
@@ -2533,6 +2541,7 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
 pub(super) enum MethodArg {
     Str,
     Int,
+    MapKey,
     Element,
     /// A `std.time.Duration`.
     Duration,
@@ -2550,7 +2559,17 @@ pub(super) fn native_method(
     recv: &Ty,
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
-    use MethodArg::{Duration, Element, Id, Int, Same, Str};
+    use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
+    if let Ty::Map { key, .. } = recv {
+        return match method {
+            "contains" if super::jit_values::map_key(key) => Some((
+                NativeMethod::Core("avocet_map_contains_v1"),
+                &[MapKey],
+                Ty::Bool,
+            )),
+            _ => None,
+        };
+    }
     if let Some(elem) = pool_elem(recv) {
         let id = Ty::Named {
             name: super::jit_core::ARENA_ID.to_string(),

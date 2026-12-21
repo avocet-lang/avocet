@@ -165,9 +165,9 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
         "map_reads",
         &source,
         2,
-        2,
-        &[],
-        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\n"),
+        1,
+        &["main"],
+        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\n"),
     );
 }
 

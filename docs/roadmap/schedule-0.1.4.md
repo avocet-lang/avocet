@@ -38,7 +38,8 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w3 — LANG-1 Map API와 LANG-7 Cranelift 연결
 
-- [ ] Map의 포함 확인, 안전 조회, 삭제와 키 목록 API를 구현한다. 없는 키와 빈 맵의 결과를 명세대로 처리하고 지원 키·값 타입의 JIT·Debug 회귀를 추가한다.
+- [x] Map의 포함 확인 `contains(key) -> bool`을 Cranelift JIT/Debug/AOT 경로에 연결한다.
+- [ ] Map의 안전 조회 `get`, 삭제 `remove`, 키 목록 `keys` API와 없는 키·빈 맵 결과를 확정·구현하고 지원 키·값 타입의 JIT·Debug 회귀를 추가한다.
 - [ ] HIR/MIR 지원 판정과 CFG 소유권 처리, Cranelift JIT/AOT의 Map 초기화·조회·변경·COW·정리를 공통 값 계약에 연결한다. [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)의 실제 값 조회·변경을 포함해 다중 워드 및 중첩 값과 엄격 할당 감사를 검증한다.
 
 ### 0.1.4-w4 — LANG-1 순회와 LANG-3 리스트 변경

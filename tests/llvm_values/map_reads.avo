@@ -27,6 +27,7 @@ fn main() {
     println(labels[0])
     println(inner["x"])
     println(retain(5))
+    println({"present": 1}.contains("present"))
 }
 
 test "map values remain owned after replacement" {
@@ -37,4 +38,15 @@ test "map values remain owned after replacement" {
     assert saved[0] == "before"
     let current = lists["key"]
     assert current[0] == "after"
+}
+
+test "map contains checks keys without reading values" {
+    let values = {"present": [1, 2]}
+    assert values.contains("present")
+    assert not values.contains("absent")
+    assert {1: true}.contains(1)
+    assert not {1: true}.contains(2)
+    assert {true: false}.contains(true)
+    let empty: {str: i64} = {:}
+    assert not empty.contains("absent")
 }
