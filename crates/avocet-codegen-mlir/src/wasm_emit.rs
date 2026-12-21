@@ -1650,6 +1650,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (WasmValType::I32, ArithIntBinOp::AndI) => 0x71,
                     (WasmValType::I32, ArithIntBinOp::OrI) => 0x72,
                     (WasmValType::I32, ArithIntBinOp::XorI) => 0x73,
+                    (WasmValType::I32, ArithIntBinOp::ShlI) => 0x74,
+                    (WasmValType::I32, ArithIntBinOp::ShRSI) => 0x75,
+                    (WasmValType::I32, ArithIntBinOp::ShRUI) => 0x76,
                     (_, ArithIntBinOp::AddI) => 0x7C,
                     (_, ArithIntBinOp::SubI) => 0x7D,
                     (_, ArithIntBinOp::MulI) => 0x7E,
@@ -1658,6 +1661,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (_, ArithIntBinOp::AndI) => 0x83,
                     (_, ArithIntBinOp::OrI) => 0x84,
                     (_, ArithIntBinOp::XorI) => 0x85,
+                    (_, ArithIntBinOp::ShlI) => 0x86,
+                    (_, ArithIntBinOp::ShRSI) => 0x87,
+                    (_, ArithIntBinOp::ShRUI) => 0x88,
                 };
                 self.code.push(opcode);
                 self.emit_set(result, wt);
@@ -1974,6 +1980,32 @@ impl<'a> WasmFnCompiler<'a> {
                 operands,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.float_neg" | "avocet.float_abs" | "avocet.float_minmax" => {
+                    if let Some((res, result_ty)) = result {
+                        let wasm_ty = mlir_ty_to_wasm(result_ty);
+                        for (value, _) in operands {
+                            self.emit_get(value, wasm_ty);
+                        }
+                        let opcode = match (op_name.as_str(), result_ty, operands.len()) {
+                            ("avocet.float_abs", MlirType::F32, 1) => 0x8B,
+                            ("avocet.float_abs", MlirType::F64, 1) => 0x99,
+                            ("avocet.float_neg", MlirType::F32, 1) => 0x8C,
+                            ("avocet.float_neg", MlirType::F64, 1) => 0x9A,
+                            ("avocet.float_minmax", MlirType::F32, 2) => {
+                                if attrs.iter().any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true)) { 0x97 } else { 0x96 }
+                            }
+                            ("avocet.float_minmax", MlirType::F64, 2) => {
+                                if attrs.iter().any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true)) { 0xA5 } else { 0xA4 }
+                            }
+                            _ => {
+                                self.unsupported.push("invalid float numeric operation".into());
+                                return;
+                            }
+                        };
+                        self.code.push(opcode);
+                        self.emit_set(res, wasm_ty);
+                    }
+                }
                 "avocet.checked_int" => {
                     if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
                         let op = attr_str(attrs, "operation").expect("checked integer operation");

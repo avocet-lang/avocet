@@ -81,6 +81,9 @@ const OP_F_ORD_GREATER_THAN_EQUAL: u16 = 190;
 const OP_BITWISE_OR: u16 = 197;
 const OP_BITWISE_XOR: u16 = 198;
 const OP_BITWISE_AND: u16 = 199;
+const OP_SHIFT_RIGHT_LOGICAL: u16 = 194;
+const OP_SHIFT_RIGHT_ARITHMETIC: u16 = 195;
+const OP_SHIFT_LEFT_LOGICAL: u16 = 196;
 const OP_SELECTION_MERGE: u16 = 247;
 const OP_LABEL: u16 = 248;
 const OP_BRANCH: u16 = 249;
@@ -528,6 +531,9 @@ pub fn emit_spirv_kernel(k: &GpuKernel) -> Result<SpirvKernelBinary, String> {
                     ArithIntBinOp::AndI => OP_BITWISE_AND,
                     ArithIntBinOp::OrI => OP_BITWISE_OR,
                     ArithIntBinOp::XorI => OP_BITWISE_XOR,
+                    ArithIntBinOp::ShlI => OP_SHIFT_LEFT_LOGICAL,
+                    ArithIntBinOp::ShRSI => OP_SHIFT_RIGHT_ARITHMETIC,
+                    ArithIntBinOp::ShRUI => OP_SHIFT_RIGHT_LOGICAL,
                 };
                 let r = b.id();
                 push_inst(
@@ -912,6 +918,8 @@ pub fn emit_msl(module: &GpuModule) -> (String, Vec<(String, String)>) {
                         ArithIntBinOp::AndI => "&",
                         ArithIntBinOp::OrI => "|",
                         ArithIntBinOp::XorI => "^",
+                        ArithIntBinOp::ShlI => "<<",
+                        ArithIntBinOp::ShRSI | ArithIntBinOp::ShRUI => ">>",
                     };
                     let lhs = msl_val(lhs);
                     let rhs = msl_val(rhs);

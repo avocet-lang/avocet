@@ -1426,7 +1426,9 @@ fn collect_expr_strings(expr: &MirExpr, out: &mut BTreeSet<String>) {
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => collect_expr_strings(receiver, out),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => collect_expr_strings(receiver, out),
                 MirCallee::Dynamic(inner) => collect_expr_strings(inner, out),
                 // RFC-0004 §3: Python calls pass the module and attribute path as strings.
                 MirCallee::ImportedFunction { module, name } => {
@@ -1610,7 +1612,9 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
                     .or_insert_with(|| (params, expr.ty.clone()));
             }
             match callee {
-                MirCallee::Method { receiver, .. } => {
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_imported_calls_in_expr(receiver, out);
                 }
                 MirCallee::Dynamic(inner) => collect_imported_calls_in_expr(inner, out),

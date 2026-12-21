@@ -56,6 +56,8 @@ pub enum ErrorCode {
     E3021,
     E3022,
     E3023,
+    E3024,
+    E3025,
     E3099,
 
     // E4xxx: Type Checker & Name Resolution
@@ -146,6 +148,8 @@ impl ErrorCode {
             Self::E3021 => "E3021",
             Self::E3022 => "E3022",
             Self::E3023 => "E3023",
+            Self::E3024 => "E3024",
+            Self::E3025 => "E3025",
             Self::E3099 => "E3099",
             Self::E4001 => "E4001",
             Self::E4002 => "E4002",
@@ -222,6 +226,8 @@ impl ErrorCode {
             Self::E3021 => "integer_overflow",
             Self::E3022 => "callback_released",
             Self::E3023 => "index_out_of_bounds",
+            Self::E3024 => "invalid_shift_count",
+            Self::E3025 => "invalid_clamp_bounds",
             Self::E3099 => "assertion_failed",
             Self::E4001 => "type_mismatch",
             Self::E4002 => "undefined_symbol",

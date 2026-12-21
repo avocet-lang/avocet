@@ -687,12 +687,15 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
             match rvalue {
                 MirRvalue::Use(op)
                 | MirRvalue::Unary { operand: op, .. }
+                | MirRvalue::FloatAbs { operand: op }
                 | MirRvalue::UnwrapTry(op)
                 | MirRvalue::PropagateTry(op)
                 | MirRvalue::IterNext(op)
                 | MirRvalue::VariantTag(op)
                 | MirRvalue::VariantField { operand: op, .. } => ops.push(op),
                 MirRvalue::Binary { left, right, .. }
+                | MirRvalue::FloatMinMax { left, right, .. }
+                | MirRvalue::Shift { left, right, .. }
                 | MirRvalue::StrAppendOwned { left, right } => ops.extend([left, right]),
                 MirRvalue::StructInit { fields, .. }
                 | MirRvalue::StackStructInit { fields, .. }
@@ -1022,6 +1025,7 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
@@ -1029,7 +1033,10 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
         | MirRvalue::VariantField { operand: op, .. } => {
             mark_operand_var(op, set);
         }
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             mark_operand_var(left, set);
             mark_operand_var(right, set);
         }

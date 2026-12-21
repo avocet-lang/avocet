@@ -76,7 +76,7 @@ WhileStmt      = "while" Expr Block ;
 ForStmt        = "for" Pattern "in" Expr Block ;
 DeferStmt      = "defer" ( Block | Expr ) ;
 ExprStmt       = Expr [ AssignOp Expr ] ;
-AssignOp       = "=" | "+=" | "-=" | "*=" | "/=" ;
+AssignOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "^=" | "|=" | "<<=" | ">>=" ;
 
 (* 6. 표현식 (Expressions - 우선순위 낮은 순) *)
 Expr           = IfExpr | MatchExpr | CoalesceExpr ;
@@ -86,13 +86,17 @@ MatchArm       = Pattern [ "if" Expr ] "=>" ( Expr | Block ) ;
 
 CoalesceExpr   = LogicOrExpr { "??" LogicOrExpr } ;     (* Option/Result 기본값 연산자 *)
 LogicOrExpr    = LogicAndExpr { "or" LogicAndExpr } ;
-LogicAndExpr   = EqualityExpr { "and" EqualityExpr } ;
+LogicAndExpr   = BitOrExpr { "and" BitOrExpr } ;
+BitOrExpr      = BitXorExpr { "|" BitXorExpr } ;
+BitXorExpr     = BitAndExpr { "^" BitAndExpr } ;
+BitAndExpr     = EqualityExpr { "&" EqualityExpr } ;
 EqualityExpr   = CompareExpr { ( "==" | "!=" ) CompareExpr } ;
-CompareExpr    = AddExpr { ( "<" | "<=" | ">" | ">=" ) AddExpr } ;
+CompareExpr    = ShiftExpr { ( "<" | "<=" | ">" | ">=" ) ShiftExpr } ;
+ShiftExpr      = AddExpr { ( "<<" | ">>" ) AddExpr } ;
 AddExpr        = MulExpr { ( "+" | "-" ) MulExpr } ;
 MulExpr        = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } ;
 
-UnaryExpr      = ( "not" | "-" | "await" ) UnaryExpr | TryExpr ;
+UnaryExpr      = ( "not" | "-" | "~" | "await" ) UnaryExpr | TryExpr ;
 TryExpr        = PostfixExpr [ "?" ] ;                  (* 에러/None 즉시 전파 *)
 PostfixExpr    = PrimaryExpr { CallSuffix | InstSuffix | IndexSuffix | FieldSuffix } ;
 CallSuffix     = [ GenericArgs ] "(" [ ArgList ] ")" ;   (* `text<Msg>("x")` *)

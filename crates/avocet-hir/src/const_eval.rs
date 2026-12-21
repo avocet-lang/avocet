@@ -2,6 +2,7 @@
 
 use avocet_diag::{
     ByteSpan, Diagnostic, SourceFile, build_division_by_zero, build_integer_overflow,
+    build_invalid_clamp_bounds, build_invalid_shift_count,
 };
 use avocet_parser::{BinaryOp, UnaryOp};
 
@@ -15,10 +16,35 @@ pub enum ConstVal {
     Str(String),
 }
 
+fn const_value_text(value: &ConstVal, ty: &Ty) -> String {
+    match value {
+        ConstVal::Int(value) if *ty == Ty::U64 => (*value as u64).to_string(),
+        ConstVal::Int(value) => value.to_string(),
+        ConstVal::F32(value) => value.to_string(),
+        ConstVal::F64(value) => value.to_string(),
+        ConstVal::Str(value) => value.clone(),
+    }
+}
+
 #[derive(Debug)]
 pub enum ConstEvalError {
     Overflow { span: ByteSpan, ty: Ty },
     DivisionByZero { span: ByteSpan },
+    InvalidShiftCount {
+        span: ByteSpan,
+        left_end: usize,
+        right_start: usize,
+        op: &'static str,
+        left_ty: Ty,
+        count_ty: Ty,
+        count: i128,
+    },
+    InvalidClampBounds {
+        span: ByteSpan,
+        ty: Ty,
+        lo: String,
+        hi: String,
+    },
     Unsupported(String),
 }
 
@@ -29,6 +55,34 @@ impl ConstEvalError {
                 Some(build_integer_overflow(source, *span, &ty.to_string()))
             }
             Self::DivisionByZero { span } => Some(build_division_by_zero(source, *span)),
+            Self::InvalidShiftCount { span, left_end, right_start, op, left_ty, count_ty, count } => {
+                let op_span = source
+                    .content()
+                    .get(*left_end..*right_start)
+                    .and_then(|gap| {
+                        gap.find(op).map(|at| {
+                            ByteSpan::new(*left_end + at, *left_end + at + op.len())
+                        })
+                    })
+                    .unwrap_or(*span);
+                Some(build_invalid_shift_count(
+                    source,
+                    op_span,
+                    &left_ty.to_string(),
+                    int_width(left_ty),
+                    &count_ty.to_string(),
+                    &count.to_string(),
+                ))
+            }
+            Self::InvalidClampBounds { span, ty, lo, hi } => Some(build_invalid_clamp_bounds(
+                source,
+                *span,
+                &ty.to_string(),
+                &ty.to_string(),
+                lo,
+                &ty.to_string(),
+                hi,
+            )),
             Self::Unsupported(_) => None,
         }
     }
@@ -48,6 +102,14 @@ impl std::fmt::Display for ConstEvalError {
             }
             Self::DivisionByZero { .. } => {
                 f.write_str("E3020: integer division by zero in const expression")
+            }
+            Self::InvalidShiftCount { left_ty, count_ty, count, .. } => write!(
+                f,
+                "E3024: invalid shift count {count} ({count_ty}) for {left_ty} ({}-bit integer)",
+                int_width(left_ty)
+            ),
+            Self::InvalidClampBounds { ty, lo, hi, .. } => {
+                write!(f, "E3025: invalid clamp bounds for {ty}: lo={lo}, hi={hi}")
             }
             Self::Unsupported(message) => f.write_str(message),
         }
@@ -83,6 +145,31 @@ fn checked_const_word(value: Option<i128>, expr: &HirExpr) -> Result<i64, ConstE
         })
 }
 
+fn int_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        Ty::I64 | Ty::U64 => 64,
+        _ => 64,
+    }
+}
+
+fn int_bits(value: i64, ty: &Ty) -> u64 {
+    let width = int_width(ty);
+    (value as u64) & if width == 64 { u64::MAX } else { (1_u64 << width) - 1 }
+}
+
+fn from_int_bits(bits: u64, ty: &Ty) -> i64 {
+    let width = int_width(ty);
+    let bits = bits & if width == 64 { u64::MAX } else { (1_u64 << width) - 1 };
+    if ty.is_int() && !matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) && width < 64 {
+        ((bits << (64 - width)) as i64) >> (64 - width)
+    } else {
+        bits as i64
+    }
+}
+
 pub fn eval_const_expr(
     expr: &HirExpr,
     resolve: &impl Fn(&str, ByteSpan) -> Option<ConstVal>,
@@ -110,6 +197,10 @@ pub fn eval_const_expr(
                 (UnaryOp::Neg, ConstVal::F32(f)) => Ok(ConstVal::F32(-f)),
                 (UnaryOp::Neg, ConstVal::F64(f)) => Ok(ConstVal::F64(-f)),
                 (UnaryOp::Not, ConstVal::Int(n)) => Ok(ConstVal::Int(i64::from(n == 0))),
+                (UnaryOp::BitNot, ConstVal::Int(n)) => Ok(ConstVal::Int(from_int_bits(
+                    !int_bits(n, &operand.ty),
+                    &operand.ty,
+                ))),
                 _ => Err("unsupported unary op in const expression"
                     .to_string()
                     .into()),
@@ -146,6 +237,41 @@ pub fn eval_const_expr(
                         BinaryOp::Le => i64::from(a <= b),
                         BinaryOp::Gt => i64::from(a > b),
                         BinaryOp::Ge => i64::from(a >= b),
+                        BinaryOp::BitAnd => from_int_bits(
+                            int_bits(a as i64, &left.ty) & int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::BitXor => from_int_bits(
+                            int_bits(a as i64, &left.ty) ^ int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::BitOr => from_int_bits(
+                            int_bits(a as i64, &left.ty) | int_bits(b as i64, &left.ty),
+                            &left.ty,
+                        ),
+                        BinaryOp::Shl | BinaryOp::Shr => {
+                            let width = int_width(&left.ty);
+                            if b < 0 || b >= i128::from(width) {
+                                return Err(ConstEvalError::InvalidShiftCount {
+                                    span: expr.span,
+                                    left_end: left.span.end,
+                                    right_start: right.span.start,
+                                    op: if *op == BinaryOp::Shl { "<<" } else { ">>" },
+                                    left_ty: left.ty.clone(),
+                                    count_ty: right.ty.clone(),
+                                    count: b,
+                                });
+                            }
+                            let bits = int_bits(a as i64, &left.ty);
+                            let shifted = if *op == BinaryOp::Shl {
+                                bits.wrapping_shl(b as u32)
+                            } else if matches!(left.ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) {
+                                bits >> (b as u32)
+                            } else {
+                                (from_int_bits(bits, &left.ty) >> (b as u32)) as u64
+                            };
+                            from_int_bits(shifted, &left.ty)
+                        }
                         BinaryOp::And => i64::from(a != 0 && b != 0),
                         BinaryOp::Or => i64::from(a != 0 || b != 0),
                         BinaryOp::Coalesce => {
@@ -209,6 +335,99 @@ pub fn eval_const_expr(
                 (ConstVal::F32(f), Ty::F64) => ConstVal::F64(f64::from(f)),
                 (ConstVal::F64(f), Ty::F32) => ConstVal::F32(f as f32),
                 (v, _) => v,
+            })
+        }
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinFloatAbs(receiver),
+            args,
+        } => {
+            if !args.is_empty() {
+                return Err("float abs takes no arguments".to_string().into());
+            }
+            Ok(match eval_const_expr(receiver, resolve)? {
+                ConstVal::F32(value) => ConstVal::F32(value.abs()),
+                ConstVal::F64(value) => ConstVal::F64(value.abs()),
+                _ => return Err("float abs requires a float".to_string().into()),
+            })
+        }
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinFloatMinMax { receiver, is_max },
+            args,
+        } => {
+            let value = eval_const_expr(receiver, resolve)?;
+            let other_expr = args.first().ok_or_else(|| "float min/max requires an argument".to_string())?;
+            let other = eval_const_expr(other_expr, resolve)?;
+            Ok(match (value, other) {
+                (ConstVal::F32(x), ConstVal::F32(y)) => {
+                    let selected = if x.is_nan() {
+                        x
+                    } else if y.is_nan() {
+                        y
+                    } else if x == 0.0 && y == 0.0 {
+                        if *is_max { 0.0 } else { -0.0 }
+                    } else if (*is_max && x >= y) || (!*is_max && x <= y) {
+                        x
+                    } else {
+                        y
+                    };
+                    ConstVal::F32(selected)
+                }
+                (ConstVal::F64(x), ConstVal::F64(y)) => {
+                    let selected = if x.is_nan() {
+                        x
+                    } else if y.is_nan() {
+                        y
+                    } else if x == 0.0 && y == 0.0 {
+                        if *is_max { 0.0 } else { -0.0 }
+                    } else if (*is_max && x >= y) || (!*is_max && x <= y) {
+                        x
+                    } else {
+                        y
+                    };
+                    ConstVal::F64(selected)
+                }
+                _ => return Err("float min/max requires matching float operands".to_string().into()),
+            })
+        }
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinClamp(receiver),
+            args,
+        } => {
+            let value = eval_const_expr(receiver, resolve)?;
+            let lo_expr = args.first().ok_or_else(|| "clamp requires lo".to_string())?;
+            let hi_expr = args.get(1).ok_or_else(|| "clamp requires hi".to_string())?;
+            let lo = eval_const_expr(lo_expr, resolve)?;
+            let hi = eval_const_expr(hi_expr, resolve)?;
+            let invalid = match (&lo, &hi) {
+                (ConstVal::F32(lo), ConstVal::F32(hi)) => lo.is_nan() || hi.is_nan() || lo > hi,
+                (ConstVal::F64(lo), ConstVal::F64(hi)) => lo.is_nan() || hi.is_nan() || lo > hi,
+                (ConstVal::Int(lo), ConstVal::Int(hi)) => {
+                    const_integer_value(*lo, &lo_expr.ty) > const_integer_value(*hi, &hi_expr.ty)
+                }
+                _ => true,
+            };
+            if invalid {
+                return Err(ConstEvalError::InvalidClampBounds {
+                    span: expr.span,
+                    ty: receiver.ty.clone(),
+                    lo: const_value_text(&lo, &lo_expr.ty),
+                    hi: const_value_text(&hi, &hi_expr.ty),
+                });
+            }
+            Ok(match (value, lo, hi) {
+                (ConstVal::F32(value), ConstVal::F32(lo), ConstVal::F32(hi)) => {
+                    ConstVal::F32(if value < lo { lo } else if value > hi { hi } else { value })
+                }
+                (ConstVal::F64(value), ConstVal::F64(lo), ConstVal::F64(hi)) => {
+                    ConstVal::F64(if value < lo { lo } else if value > hi { hi } else { value })
+                }
+                (ConstVal::Int(value), ConstVal::Int(lo), ConstVal::Int(hi)) => {
+                    let value_cmp = const_integer_value(value, &receiver.ty);
+                    let lo_cmp = const_integer_value(lo, &lo_expr.ty);
+                    let hi_cmp = const_integer_value(hi, &hi_expr.ty);
+                    ConstVal::Int(if value_cmp < lo_cmp { lo } else if value_cmp > hi_cmp { hi } else { value })
+                }
+                _ => return Err("mismatched clamp types in const expression".to_string().into()),
             })
         }
         other => Err(format!("unsupported const expression: {other:?}").into()),

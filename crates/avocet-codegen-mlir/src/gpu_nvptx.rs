@@ -272,6 +272,9 @@ fn emit_ptx_kernel(out: &mut String, k: &GpuKernel) -> Result<(), String> {
                     ArithIntBinOp::AndI => format!("and.b{bits}"),
                     ArithIntBinOp::OrI => format!("or.b{bits}"),
                     ArithIntBinOp::XorI => format!("xor.b{bits}"),
+                    ArithIntBinOp::ShlI => format!("shl.b{bits}"),
+                    ArithIntBinOp::ShRSI => format!("shr.s{bits}"),
+                    ArithIntBinOp::ShRUI => format!("shr.u{bits}"),
                 };
                 let _ = writeln!(body, "\t{mnemonic} \t{r}, {a}, {b};");
             }
@@ -558,6 +561,9 @@ fn emit_nvvm_kernel(out: &mut String, k: &GpuKernel) -> Result<(), String> {
                     ArithIntBinOp::AndI => "and",
                     ArithIntBinOp::OrI => "or",
                     ArithIntBinOp::XorI => "xor",
+                    ArithIntBinOp::ShlI => "shl",
+                    ArithIntBinOp::ShRSI => "ashr",
+                    ArithIntBinOp::ShRUI => "lshr",
                 };
                 let _ = writeln!(
                     out,

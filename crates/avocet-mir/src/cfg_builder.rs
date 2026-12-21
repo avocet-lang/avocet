@@ -650,11 +650,24 @@ impl<'a> CfgFnBuilder<'a> {
                         span: *span,
                     });
                 } else {
+                    let compound_span = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                        let spelling = if *op == AssignOp::ShlAssign { "<<=" } else { ">>=" };
+                        self.ctx
+                            .source
+                            .content()
+                            .get(target.span.end..value.span.start)
+                            .and_then(|gap| gap.find(spelling).map(|at| target.span.end + at))
+                            .map_or(*span, |start| ByteSpan::new(start, start + 3))
+                    } else {
+                        *span
+                    };
                     self.push_inst(MirInst::CompoundAssign {
                         place: place.clone(),
                         op: *op,
                         operand: val_op,
-                        span: *span,
+                        place_ty: target.ty.clone(),
+                        operand_ty: value.ty.clone(),
+                        span: compound_span,
                     });
                 }
 
@@ -1470,16 +1483,35 @@ impl<'a> CfgFnBuilder<'a> {
                 let rhs = self.lower_expr(right);
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
                     right.span
+                } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    let spelling = if *op == BinaryOp::Shl { "<<" } else { ">>" };
+                    self.ctx
+                        .source
+                        .content()
+                        .get(left.span.end..right.span.start)
+                        .and_then(|gap| gap.find(spelling).map(|at| left.span.end + at))
+                        .map_or(expr.span, |start| ByteSpan::new(start, start + 2))
                 } else {
                     expr.span
                 };
-                self.assign_temp(
-                    expr.ty.clone(),
+                let rvalue = if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    MirRvalue::Shift {
+                        op: *op,
+                        left: lhs,
+                        right: rhs,
+                        left_ty: left.ty.clone(),
+                        right_ty: right.ty.clone(),
+                    }
+                } else {
                     MirRvalue::Binary {
                         op: *op,
                         left: lhs,
                         right: rhs,
-                    },
+                    }
+                };
+                self.assign_temp(
+                    expr.ty.clone(),
+                    rvalue,
                     span,
                 )
             }
@@ -1519,9 +1551,13 @@ impl<'a> CfgFnBuilder<'a> {
                             self.ctx.imported_structs.iter().any(|s| s.name == *name)
                                 || self.ctx.imported_enums.iter().any(|e| e.name == *name)
                         });
-                        let callee = match imported_type {
-                            Some(name) => format!("{name}::{method}"),
-                            None => format!(".{method}"),
+                        let callee = if method == "$numeric_clamp" {
+                            format!("$numeric_clamp:{}", receiver.ty)
+                        } else {
+                            match imported_type {
+                                Some(name) => format!("{name}::{method}"),
+                                None => format!(".{method}"),
+                            }
                         };
                         if receiver.ty.named_type_name() == Some("TaskScope") && method == "cancel"
                         {
@@ -1531,6 +1567,28 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
+                    MirCallee::BuiltinFloatAbs(receiver) => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_abs:{ty}"),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
+                    MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_{}:{ty}", if *is_max { "max" } else { "min" }),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
                     MirCallee::BuiltinPrint { newline } => (
                         if *newline { "$println" } else { "$print" }.into(),
                         Vec::with_capacity(args.len()),
@@ -1672,16 +1730,36 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = MirRvalue::Call {
-                    callee: if let Some(ty) = json_ty {
-                        format!(
-                            "{callee_name}${}",
-                            serde_json::to_string(ty).expect("serializable MIR type")
-                        )
-                    } else {
-                        callee_name.clone()
-                    },
-                    args: lowered_args,
+                let rvalue = if callee_name.starts_with("$numeric_abs:") {
+                    let [operand] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatAbs {
+                        operand: operand.operand.clone(),
+                    }
+                } else if callee_name.starts_with("$numeric_min:")
+                    || callee_name.starts_with("$numeric_max:")
+                {
+                    let [left, right] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatMinMax {
+                        is_max: callee_name.starts_with("$numeric_max:"),
+                        left: left.operand.clone(),
+                        right: right.operand.clone(),
+                    }
+                } else {
+                    MirRvalue::Call {
+                        callee: if let Some(ty) = json_ty {
+                            format!(
+                                "{callee_name}${}",
+                                serde_json::to_string(ty).expect("serializable MIR type")
+                            )
+                        } else {
+                            callee_name.clone()
+                        },
+                        args: lowered_args,
+                    }
                 };
                 let result = if expr.ty == Ty::Unit {
                     self.push_inst(MirInst::Eval {

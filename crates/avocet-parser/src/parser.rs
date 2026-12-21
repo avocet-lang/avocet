@@ -1651,6 +1651,12 @@ impl<'a> Parser<'a> {
             TokenKind::MinusEq => AssignOp::SubAssign,
             TokenKind::StarEq => AssignOp::MulAssign,
             TokenKind::SlashEq => AssignOp::DivAssign,
+            TokenKind::PercentEq => AssignOp::ModAssign,
+            TokenKind::AmpEq => AssignOp::BitAndAssign,
+            TokenKind::CaretEq => AssignOp::BitXorAssign,
+            TokenKind::PipeEq => AssignOp::BitOrAssign,
+            TokenKind::ShlEq => AssignOp::ShlAssign,
+            TokenKind::ShrEq => AssignOp::ShrAssign,
             _ => return None,
         };
         self.bump();
@@ -1936,6 +1942,11 @@ impl<'a> Parser<'a> {
             TokenKind::LtEq => (BinaryOp::Le, 50, 51, None),
             TokenKind::Gt => (BinaryOp::Gt, 50, 51, None),
             TokenKind::GtEq => (BinaryOp::Ge, 50, 51, None),
+            TokenKind::Pipe => (BinaryOp::BitOr, 52, 53, None),
+            TokenKind::Caret => (BinaryOp::BitXor, 53, 54, None),
+            TokenKind::Amp => (BinaryOp::BitAnd, 54, 55, None),
+            TokenKind::Shl => (BinaryOp::Shl, 55, 56, None),
+            TokenKind::Shr => (BinaryOp::Shr, 55, 56, None),
             TokenKind::Plus => (BinaryOp::Add, 60, 61, None),
             TokenKind::Minus => {
                 // Avoid eating a leading `-` on a brand new line as binary subtraction when it's not clearly continuing.
@@ -2325,6 +2336,18 @@ impl<'a> Parser<'a> {
                 Expr {
                     kind: ExprKind::Unary {
                         op: UnaryOp::Await,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Tilde => {
+                let op_tok = self.bump();
+                let operand = self.parse_expr_bp(80);
+                let span = op_tok.span.merge(operand.span);
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
                         operand: Box::new(operand),
                     },
                     span,

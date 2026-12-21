@@ -396,6 +396,12 @@ pub enum AssignOp {
     SubAssign,
     MulAssign,
     DivAssign,
+    ModAssign,
+    BitAndAssign,
+    BitXorAssign,
+    BitOrAssign,
+    ShlAssign,
+    ShrAssign,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -575,6 +581,7 @@ pub enum UnaryOp {
     Not,
     Neg,
     Await,
+    BitNot,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,4 +600,9 @@ pub enum BinaryOp {
     Mul,
     Div,
     Mod,
+    BitAnd,
+    BitXor,
+    BitOr,
+    Shl,
+    Shr,
 }

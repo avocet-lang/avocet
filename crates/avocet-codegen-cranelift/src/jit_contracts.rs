@@ -218,6 +218,16 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                         let cmp = self.builder.ins().icmp(IntCC::Equal, val, zero);
                         Ok(self.builder.ins().uextend(types::I64, cmp))
                     }
+                    UnaryOp::BitNot => {
+                        let result = self.builder.ins().bnot(val);
+                        let width = match &operand.ty {
+                            Ty::U8 => 8,
+                            Ty::U16 => 16,
+                            Ty::U32 => 32,
+                            _ => return Ok(result),
+                        };
+                        Ok(self.builder.ins().band_imm(result, (1_i64 << width) - 1))
+                    }
                     UnaryOp::Await => Err("'await' is not allowed inside contracts".to_string()),
                 }
             }

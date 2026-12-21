@@ -386,7 +386,14 @@ impl<'a> Lexer<'a> {
             ']' => self.push_token(TokenKind::RBracket, ByteSpan::new(start, self.pos)),
             ',' => self.push_token(TokenKind::Comma, ByteSpan::new(start, self.pos)),
             '.' => self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos)),
-            '%' => self.push_token(TokenKind::Percent, ByteSpan::new(start, self.pos)),
+            '%' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::PercentEq, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Percent, ByteSpan::new(start, self.pos));
+                }
+            }
             '@' => self.push_token(TokenKind::At, ByteSpan::new(start, self.pos)),
 
             ':' => {
@@ -462,6 +469,9 @@ impl<'a> Lexer<'a> {
                 if self.peek() == Some('|') {
                     self.bump();
                     self.push_token(TokenKind::PipePipe, ByteSpan::new(start, self.pos));
+                } else if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::PipeEq, ByteSpan::new(start, self.pos));
                 } else {
                     self.push_token(TokenKind::Pipe, ByteSpan::new(start, self.pos));
                 }
@@ -494,6 +504,24 @@ impl<'a> Lexer<'a> {
                         .build(),
                     );
                     self.push_token(TokenKind::And, span);
+                } else if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::AmpEq, ByteSpan::new(start, self.pos));
+                } else if self.tokens.last().is_some_and(|prev| {
+                    matches!(
+                        prev.kind,
+                        TokenKind::Ident(_)
+                            | TokenKind::IntLit(_)
+                            | TokenKind::FloatLit(_)
+                            | TokenKind::StringLit(_)
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                            | TokenKind::True
+                            | TokenKind::False
+                            | TokenKind::None
+                    )
+                }) {
+                    self.push_token(TokenKind::Amp, ByteSpan::new(start, self.pos));
                 } else {
                     let span = ByteSpan::new(start, self.pos);
                     self.diagnostics.push(
@@ -523,6 +551,17 @@ impl<'a> Lexer<'a> {
                     );
                 }
             }
+
+            '^' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::CaretEq, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Caret, ByteSpan::new(start, self.pos));
+                }
+            }
+
+            '~' => self.push_token(TokenKind::Tilde, ByteSpan::new(start, self.pos)),
 
             '\'' => {
                 if self.peek().is_some_and(|c| c.is_alphabetic() || c == '_') {
@@ -668,7 +707,15 @@ impl<'a> Lexer<'a> {
             }
 
             '<' => {
-                if self.peek() == Some('=') {
+                if self.peek() == Some('<') {
+                    self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        self.push_token(TokenKind::ShlEq, ByteSpan::new(start, self.pos));
+                    } else {
+                        self.push_token(TokenKind::Shl, ByteSpan::new(start, self.pos));
+                    }
+                } else if self.peek() == Some('=') {
                     self.bump();
                     self.push_token(TokenKind::LtEq, ByteSpan::new(start, self.pos));
                 } else {
@@ -677,7 +724,15 @@ impl<'a> Lexer<'a> {
             }
 
             '>' => {
-                if self.peek() == Some('=') {
+                if self.peek() == Some('>') {
+                    self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        self.push_token(TokenKind::ShrEq, ByteSpan::new(start, self.pos));
+                    } else {
+                        self.push_token(TokenKind::Shr, ByteSpan::new(start, self.pos));
+                    }
+                } else if self.peek() == Some('=') {
                     self.bump();
                     self.push_token(TokenKind::GtEq, ByteSpan::new(start, self.pos));
                 } else {

@@ -29,7 +29,7 @@ fn literal_word(raw: &str) -> i64 {
 use avocet_mir::{
     BlockId, ContractCheckKind, MirBlock, MirCallee, MirCfgBody, MirExpr, MirExprKind, MirInst,
     MirOperand, MirPlace, MirProgram, MirRvalue, MirStmt, MirTerminator, ParamOwnership,
-    PromoteFnSpec, PromoteTypeKind,
+    PromoteFnSpec, PromoteTypeKind, clamp_bounds_are_proven_valid,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 
@@ -2337,12 +2337,11 @@ impl<'a> FnLowerer<'a> {
                         }
                         let res = self.fresh_val();
                         if matches!(ty, MlirType::F32 | MlirType::F64) {
-                            ops.push(MlirOp::ArithFloatBin {
-                                result: res.clone(),
-                                op: ArithFloatBinOp::SubF,
-                                lhs: zero,
-                                rhs: v,
-                                ty: ty.clone(),
+                            ops.push(MlirOp::AvocetGeneric {
+                                op_name: "avocet.float_neg".into(),
+                                result: Some((res.clone(), ty.clone())),
+                                operands: vec![(v, ty.clone())],
+                                attrs: Vec::new(),
                             });
                         } else {
                             let ity = ensure_int_ty(&ty);
@@ -2376,6 +2375,45 @@ impl<'a> FnLowerer<'a> {
                         });
                         (res, MlirType::I1)
                     }
+                    UnaryOp::BitNot => {
+                        let ity = ensure_int_ty(&ty);
+                        let all_ones = self.fresh_val();
+                        ops.push(MlirOp::ConstInt {
+                            result: all_ones.clone(),
+                            value: -1,
+                            ty: ity.clone(),
+                        });
+                        let lhs = self.coerce_type(v, &ty, &ity, ops);
+                        let res = self.fresh_val();
+                        ops.push(MlirOp::ArithIntBin {
+                            result: res.clone(),
+                            op: ArithIntBinOp::XorI,
+                            lhs,
+                            rhs: all_ones,
+                            ty: ity.clone(),
+                        });
+                        if let Some(target) = expected_avo_ty
+                            && matches!(target, Ty::U8 | Ty::U16 | Ty::U32)
+                        {
+                            let mask = (1_i64 << int_width(target)) - 1;
+                            let mask_v = self.fresh_val();
+                            ops.push(MlirOp::ConstInt {
+                                result: mask_v.clone(),
+                                value: mask,
+                                ty: ity.clone(),
+                            });
+                            let masked = self.fresh_val();
+                            ops.push(MlirOp::ArithIntBin {
+                                result: masked.clone(),
+                                op: ArithIntBinOp::AndI,
+                                lhs: res,
+                                rhs: mask_v,
+                                ty: ity.clone(),
+                            });
+                            return (masked, ity);
+                        }
+                        (res, ity)
+                    }
                     UnaryOp::Await => {
                         let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                         let res = self.fresh_val();
@@ -2389,9 +2427,26 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
             }
-            MirRvalue::Binary { op, left, right } => {
+            MirRvalue::Binary { op, left, right }
+            | MirRvalue::Shift { op, left, right, .. } => {
                 let (lv, lty) = self.lower_operand(left, ops);
                 let (rv, rty) = self.lower_operand(right, ops);
+                if let MirRvalue::Shift { left_ty, right_ty, .. } = rvalue {
+                    let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.checked_shift".into(),
+                        result: Some((res.clone(), result_ty.clone())),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            ("operation".into(), MlirAttr::Str(if *op == BinaryOp::Shl { "shl" } else { "shr" }.into())),
+                            ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
+                            ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
+                            ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
+                        ],
+                    });
+                    return (res, result_ty);
+                }
                 if self.wasm
                     && matches!(
                         op,
@@ -2939,7 +2994,61 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::AvocetTaskHandle)
             }
+            MirRvalue::FloatAbs { operand } => {
+                let (value, ty) = self.lower_operand(operand, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.float_abs".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands: vec![(value, ty.clone())],
+                    attrs: Vec::new(),
+                });
+                (res, ty)
+            }
+            MirRvalue::FloatMinMax { is_max, left, right } => {
+                let lhs = self.lower_operand(left, ops);
+                let rhs = self.lower_operand(right, ops);
+                let ty = expected_ty.cloned().unwrap_or_else(|| lhs.1.clone());
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.float_minmax".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands: vec![lhs, rhs],
+                    attrs: vec![("is_max".into(), MlirAttr::Bool(*is_max))],
+                });
+                (res, ty)
+            }
             MirRvalue::Call { callee, args } => {
+                if self.native_release
+                    && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
+                    && let Some(ty) = Ty::from_primitive_name(type_name)
+                    && let [x, lo, hi] = args.as_slice()
+                {
+                    let operands = vec![
+                        self.lower_operand(&x.operand, ops),
+                        self.lower_operand(&lo.operand, ops),
+                        self.lower_operand(&hi.operand, ops),
+                    ];
+                    let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.checked_clamp".into(),
+                        result: Some((res.clone(), result_ty.clone())),
+                        operands,
+                        attrs: vec![
+                            ("value_type".into(), MlirAttr::Str(ty.to_string())),
+                            (
+                                "bounds_proven_valid".into(),
+                                MlirAttr::Bool(clamp_bounds_are_proven_valid(
+                                    &ty,
+                                    &lo.operand,
+                                    &hi.operand,
+                                )),
+                            ),
+                        ],
+                    });
+                    return (res, result_ty);
+                }
                 if self.native_release
                     && callee.ends_with(".__slice")
                     && let [start, end] = args.as_slice()
@@ -3755,6 +3864,33 @@ impl<'a> FnLowerer<'a> {
                     });
                     (res, ity)
                 }
+            }
+            BinaryOp::BitAnd
+            | BinaryOp::BitXor
+            | BinaryOp::BitOr
+            | BinaryOp::Shl
+            | BinaryOp::Shr => {
+                let ity = ensure_int_ty(&lty);
+                let lhs = self.coerce_int(lv, &lty, &ity, signs[0], ops);
+                let rhs = self.coerce_int(rv, &rty, &ity, signs[1], ops);
+                let iop = match op {
+                    BinaryOp::BitAnd => ArithIntBinOp::AndI,
+                    BinaryOp::BitXor => ArithIntBinOp::XorI,
+                    BinaryOp::BitOr => ArithIntBinOp::OrI,
+                    BinaryOp::Shl => ArithIntBinOp::ShlI,
+                    BinaryOp::Shr if signs[0] == Some(false) => ArithIntBinOp::ShRUI,
+                    BinaryOp::Shr => ArithIntBinOp::ShRSI,
+                    _ => unreachable!(),
+                };
+                let result = self.fresh_val();
+                ops.push(MlirOp::ArithIntBin {
+                    result: result.clone(),
+                    op: iop,
+                    lhs,
+                    rhs,
+                    ty: ity.clone(),
+                });
+                (result, ity)
             }
             BinaryOp::Eq
             | BinaryOp::Ne
@@ -4728,7 +4864,10 @@ fn collect_par_lambdas_in_expr(
                     out.insert(expr.span, (params.clone(), body.as_ref().clone()));
                 }
             }
-            if let MirCallee::Method { receiver, .. } = callee {
+            if let MirCallee::Method { receiver, .. }
+            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
                 collect_par_lambdas_in_expr(receiver, out);
             } else if let MirCallee::Dynamic(inner) = callee {
                 collect_par_lambdas_in_expr(inner, out);
@@ -4993,15 +5132,39 @@ fn lower_cfg_body(
                     }
                 }
                 MirInst::CompoundAssign {
-                    place, op, operand, ..
+                    place, op, operand, place_ty, operand_ty, ..
                 } => {
                     let (cur_v, cur_ty) = lowerer.lower_place_read(place, &mut ops);
                     let (rhs_v, rhs_ty) = lowerer.lower_operand(operand, &mut ops);
+                    if native_release
+                        && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                    {
+                        let result = lowerer.fresh_val();
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.checked_shift".into(),
+                            result: Some((result.clone(), cur_ty.clone())),
+                            operands: vec![(cur_v, cur_ty.clone()), (rhs_v, rhs_ty)],
+                            attrs: vec![
+                                ("operation".into(), MlirAttr::Str(if *op == AssignOp::ShlAssign { "shl" } else { "shr" }.into())),
+                                ("value_type".into(), MlirAttr::Str(place_ty.to_string())),
+                                ("count_type".into(), MlirAttr::Str(operand_ty.to_string())),
+                                ("width".into(), MlirAttr::Int(i64::from(int_width(place_ty)))),
+                            ],
+                        });
+                        lowerer.write_place(place, result, cur_ty, &mut ops);
+                        continue;
+                    }
                     let bin_op = match op {
                         AssignOp::AddAssign => BinaryOp::Add,
                         AssignOp::SubAssign => BinaryOp::Sub,
                         AssignOp::MulAssign => BinaryOp::Mul,
                         AssignOp::DivAssign => BinaryOp::Div,
+                        AssignOp::ModAssign => BinaryOp::Mod,
+                        AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                        AssignOp::BitXorAssign => BinaryOp::BitXor,
+                        AssignOp::BitOrAssign => BinaryOp::BitOr,
+                        AssignOp::ShlAssign => BinaryOp::Shl,
+                        AssignOp::ShrAssign => BinaryOp::Shr,
                         AssignOp::Assign => {
                             lowerer.write_place(place, rhs_v, rhs_ty, &mut ops);
                             continue;
@@ -5650,6 +5813,15 @@ fn int_signed(ty: &Ty) -> Option<bool> {
     }
 }
 
+fn int_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
+    }
+}
+
 fn ensure_int_ty(ty: &MlirType) -> MlirType {
     match ty {
         MlirType::I1 | MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I64 => ty.clone(),
@@ -5707,6 +5879,7 @@ fn collect_rvalue_slot_uses(
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
@@ -5714,7 +5887,10 @@ fn collect_rvalue_slot_uses(
         | MirRvalue::VariantField { operand: op, .. } => {
             collect_operand_slot_uses(op, bb_idx, used_blocks)
         }
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_slot_uses(left, bb_idx, used_blocks);
             collect_operand_slot_uses(right, bb_idx, used_blocks);
         }

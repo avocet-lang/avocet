@@ -116,6 +116,9 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || matches!(callee, HirCallee::ImportedFunction { module, name, .. } if module == "task" && name == "sleep_ms")
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
+                    HirCallee::BuiltinClamp(receiver) => expr(receiver),
+                    HirCallee::BuiltinFloatAbs(receiver) => expr(receiver),
+                    HirCallee::BuiltinFloatMinMax { receiver, .. } => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
                     }
@@ -544,6 +547,9 @@ fn escapes_closure(e: &HirExpr) -> bool {
         HirExprKind::Call { callee, args } => {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
+                HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatAbs(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
             };
@@ -833,6 +839,17 @@ impl BodyChecker<'_, '_> {
             }
             "abs" => {
                 self.check_args(method, args, &[]);
+                if t.is_float() {
+                    let span = recv.span;
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatAbs(Box::new(recv)),
+                            args: Vec::new(),
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (stmts, x) = self.bind(b, "x", recv);
                 let neg = b.e(
                     HirExprKind::Unary {
@@ -842,11 +859,33 @@ impl BodyChecker<'_, '_> {
                     t.clone(),
                 );
                 let cond = b.bin(BinaryOp::Lt, x.clone(), b.zero_of(&t), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(cond, neg, x))
+                let value = if t.is_float() {
+                    // IEEE comparison does not distinguish signed zero. Return a literal +0.0
+                    // for either zero while preserving NaN through the ordinary branches.
+                    let is_zero = b.bin(BinaryOp::Eq, x.clone(), b.zero_of(&t), Ty::Bool);
+                    b.if_expr(is_zero, b.zero_of(&t), b.if_expr(cond, neg, x))
+                } else {
+                    b.if_expr(cond, neg, x)
+                };
+                b.block_expr(stmts, value)
             }
             "min" | "max" => {
                 let lowered = self.check_args(method, args, std::slice::from_ref(&t));
                 let other = lowered.into_iter().next().unwrap_or_else(|| b.zero_of(&t));
+                if t.is_float() {
+                    let span = recv.span.merge(other.span);
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatMinMax {
+                                receiver: Box::new(recv),
+                                is_max: method.name == "max",
+                            },
+                            args: vec![other],
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (mut stmts, x) = self.bind(b, "x", recv);
                 let (mut s2, y) = self.bind(b, "y", other);
                 stmts.append(&mut s2);
@@ -856,21 +895,49 @@ impl BodyChecker<'_, '_> {
                     BinaryOp::Ge
                 };
                 let cond = b.bin(op, x.clone(), y.clone(), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(cond, x, y))
+                let mut selected = b.if_expr(cond, x.clone(), y.clone());
+                if t.is_float() {
+                    let x_nan = b.bin(BinaryOp::Ne, x.clone(), x.clone(), Ty::Bool);
+                    let y_nan = b.bin(BinaryOp::Ne, y.clone(), y.clone(), Ty::Bool);
+                    let zero = b.zero_of(&t);
+                    let both_zero = b.bin(
+                        BinaryOp::And,
+                        b.bin(BinaryOp::Eq, x.clone(), zero.clone(), Ty::Bool),
+                        b.bin(BinaryOp::Eq, y.clone(), zero.clone(), Ty::Bool),
+                        Ty::Bool,
+                    );
+                    let zero_result = if method.name == "min" {
+                        b.e(
+                            HirExprKind::Unary {
+                                op: UnaryOp::Neg,
+                                operand: Box::new(zero),
+                            },
+                            t.clone(),
+                        )
+                    } else {
+                        zero
+                    };
+                    selected = b.if_expr(
+                        x_nan,
+                        x.clone(),
+                        b.if_expr(y_nan, y.clone(), b.if_expr(both_zero, zero_result, selected)),
+                    );
+                }
+                b.block_expr(stmts, selected)
             }
             "clamp" => {
                 let lowered = self.check_args(method, args, &[t.clone(), t.clone()]);
-                let mut it = lowered.into_iter();
-                let lo = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let hi = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let (mut stmts, x) = self.bind(b, "x", recv);
-                let (mut s2, lo) = self.bind(b, "lo", lo);
-                let (mut s3, hi) = self.bind(b, "hi", hi);
-                stmts.append(&mut s2);
-                stmts.append(&mut s3);
-                let below = b.bin(BinaryOp::Lt, x.clone(), lo.clone(), Ty::Bool);
-                let above = b.bin(BinaryOp::Gt, x.clone(), hi.clone(), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(below, lo, b.if_expr(above, hi, x)))
+                let span = recv.span.merge(
+                    lowered.last().map_or(recv.span, |arg| arg.span),
+                );
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: HirCallee::BuiltinClamp(Box::new(recv)),
+                        args: lowered,
+                    },
+                    ty: t,
+                    span,
+                }
             }
             _ => unreachable!("filtered by check_core_method"),
         }
