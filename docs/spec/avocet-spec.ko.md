@@ -55,6 +55,31 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 [RFC-0010](../rfcs/0010-document-comments.md)은 바깥쪽 문서 주석을 정의한다. 줄 문서 주석은 `///`, 블록 문서 주석은 `/** ... */`를 사용한다. 문서 주석이 연속해서 나오면 같은 어휘 범위에서 다음 선언에 연결한다. 사이에 공백과 빈 줄은 허용하지만 일반 주석이 끼면 연결이 끊긴다. 주석 내용은 프로그램 동작에 영향을 주지 않는 Markdown 메타데이터다. `avocet fmt`는 주석 형식과 내용을 보존하고 연결된 선언 바로 앞에 둔다. `avocet doc`은 문서화된 공개 API 설명을 HTML과 `llms.txt`에 포함한다. Markdown의 원시 HTML은 이스케이프해 텍스트로 출력한다. 링크와 이미지는 상대 URL, `http`, `https`, `mailto` 스킴만 활성화한다. `//!`와 `/*! ... */`는 모듈 문서 형식이 아니다.
 
+### 선언 Attribute
+
+> **상태:** [RFC-0020](../rfcs/0020-language-attributes.md)에서 승인했으며 아직 구현되지 않았다. 구현 전까지 컴파일러는 `@`를 `E1001`로 거부한다.
+
+Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 `pub`, `async`, `extern` 키워드 앞에 한 줄씩 쓴다. 문서 주석이 가장 앞에 오며 Attribute를 사이에 두어도 선언에 연결된다. 이름과 인자 이름은 대소문자를 구분한다. 인자는 이름 있는 인자만 쓰며 순서는 자유다. 값은 보간 없는 문자열 리터럴이고 일반 이스케이프를 따른다. 호출, 이름, 그 밖의 식은 인자가 될 수 없다. 아래 built-in만 존재하며 사용자 정의 Attribute와 조건부 컴파일은 없다.
+
+| Attribute | 인자 | 적용 대상 | 효과 |
+| :--- | :--- | :--- | :--- |
+| `@inline` | 없음 | 본문이 있는 함수와 메서드(`async fn`, trait 구현 메서드 포함) | 인라인을 우선 고려하도록 요청한다. 무시될 수 있는 힌트이며 결과, 평가 순서, 소유권, 트랩, 계약, ABI를 바꾸지 않는다 |
+| `@deprecated` | `since`, `replacement`, `note` (모두 선택) | 함수, 고유 메서드, trait 메서드 선언, `extern fn`, 구조체, enum, trait, `const` | 사용할 때마다 `W4025` 경고. 선언 자체는 경고하지 않는다 |
+| `@experimental` | `since`, `note` (모두 선택) | `@deprecated`와 같음 | 사용할 때마다 `W4026` 경고. opt-in이나 feature 설정이 필요 없다 |
+
+- `since`는 선언을 소유한 패키지의 버전이다(표준 라이브러리는 툴체인 버전). 패키지 버전과 같은 형식만 검사하며 현재 버전과 비교하지 않는다.
+- 사용에는 같은 모듈·같은 패키지·다른 패키지에서의 호출, 함수 값, 타입 참조(주석, 리터럴, variant 경로, trait 제약, `impl ... for`)와 `const` 읽기가 포함된다. `use ... as` 별칭은 원본 선언으로 보고한다. 구현체나 제네릭 제약을 통한 trait 메서드 호출은 trait 메서드 선언의 상태로 보고하므로 trait 구현 메서드에는 `@deprecated`·`@experimental`을 쓸 수 없다. 사용 경로 하나는 경고 종류별로 최대 한 번 보고하며 관련 선언의 위치와 인자를 모두 포함한다. 경고는 빌드를 실패시키지 않는다.
+- 두 상태 Attribute는 한 선언에 함께 쓸 수 있다. 모듈, 필드, enum variant, 매개변수, 지역 변수, 식, `use`, `impl`, `test`에는 Attribute를 쓸 수 없다.
+- 오류: 알 수 없는 Attribute `E4020`, 잘못된 인자(알 수 없는 이름, 문자열이 아니거나 보간된 값, 잘못된 버전, 빈 `()`) `E4021`, 지원하지 않는 적용 대상 `E4022`, 중복 Attribute `E4023`, 중복 인자 `E4024`. 잘못된 구문은 기존 `E1021`, `E1022`, `E1025`를 쓴다.
+- `avocet fmt`는 Attribute를 한 줄에 하나씩 이름순으로 정렬하고 인자를 위 표의 순서로 정렬한다. 주석을 보존하며 중복을 제거하지 않는다.
+
+```avocet
+/// Parses a value.
+@deprecated(since: "0.2.0", replacement: "parse_fast", note: "Use the faster parser")
+@inline
+pub fn parse(input: str) -> Value { ... }
+```
+
 ### 첫 줄 shebang
 
 `.avo` 소스의 바이트 오프셋 0에서 `#!`로 시작하는 줄을 LF·CRLF 또는 EOF까지 주석처럼 처리한다. 앞에 공백, UTF-8 BOM 또는 다른 줄이 있으면 `#!`에 기존 어휘 규칙을 적용한다. 포매터는 줄 내용을 파일 시작 위치에 보존하고, 진단은 원본 소스 위치를 사용한다. Avocet 도구는 이 줄의 내용을 명령이나 옵션으로 해석하지 않는다. CLI 실행 진입점은 `avocet run`이다.
@@ -440,6 +465,7 @@ CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외�
 | `", ".join(xs)` / `xs.sort()` / `s.length()` | `xs.join(", ")` / `xs.sorted()` / `s.len` | `E4008` (안전한 경우 이름 변경 패치) |
 | `map`/`filter` 클로저 안의 `return` / `?` | `for` 루프 사용 | `E4015` 클로저 제어 흐름 |
 | 에러 회피용 `requires`/`invariant` 삭제 | 호출부에 가드 추가 또는 로직 수정 | `W9001` 계약 약화 금지 |
+| `#[inline]` / `#[cfg(...)]` / `@cfg(...)` | `@inline`. 플랫폼 차이는 `std`, HAL, 패키지에 둔다 | `#`는 `E1001`, 알 수 없는 Attribute는 `E4020`. 조건부 컴파일 없음 |
 
 ---
 

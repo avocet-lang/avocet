@@ -54,6 +54,31 @@ Avocet is a statically typed, natively compiled, heterogeneous language (CPU, WA
 
 [RFC-0010](../rfcs/0010-document-comments.md) defines outer documentation comments: `///` line comments and `/** ... */` block comments. A run attaches to the next declaration in the same lexical container when only whitespace separates them; blank lines are allowed, while an intervening ordinary comment breaks the attachment. The text is Markdown metadata and has no effect on program behavior. `avocet fmt` preserves the comment form and keeps attached comments immediately before their declaration. `avocet doc` includes descriptions for documented public API entries in generated HTML and `llms.txt`. Raw HTML in Markdown is emitted as escaped text. Links and images activate only relative URLs and the `http`, `https`, and `mailto` schemes. `//!` and `/*! ... */` are not module documentation forms.
 
+### Declaration Attributes
+
+> **Status:** accepted in [RFC-0020](../rfcs/0020-language-attributes.md), not yet implemented. Until it lands, the compiler rejects `@` with `E1001`.
+
+An attribute is written as `@name` or `@name(key: value, ...)` on its own line before a declaration and its `pub`, `async`, or `extern` keyword. Documentation comments come first and stay attached across attributes. Names and keys are case-sensitive. Arguments are named only, in any order, and each value is a string literal without interpolation (ordinary escapes apply). Calls, names, and other expressions are not arguments. Only the built-in attributes below exist; there are no user-defined attributes and no conditional compilation.
+
+| Attribute | Arguments | Allowed on | Effect |
+| :--- | :--- | :--- | :--- |
+| `@inline` | none | functions and methods with a body, including `async fn` and trait implementation methods | Asks the compiler to prefer inlining. A hint only: it may be ignored and never changes results, evaluation order, ownership, traps, contracts, or ABI |
+| `@deprecated` | `since`, `replacement`, `note` (all optional) | functions, inherent methods, trait method declarations, `extern fn`, structs, enums, traits, `const` | Each use warns `W4025`. The declaration itself does not warn |
+| `@experimental` | `since`, `note` (all optional) | same as `@deprecated` | Each use warns `W4026`. No opt-in or feature flag is required |
+
+- `since` is a version of the package that owns the declaration (the toolchain version for the standard library). Only its format is checked, as for a package version; it is not compared with the current version.
+- Uses include calls, function values, type references (annotations, literals, variant paths, trait bounds, `impl ... for`), and `const` reads, in the same module, the same package, or another package. A `use ... as` alias reports the original declaration. Calling a trait method through an implementation or a generic bound reports the trait method's state, so trait implementation methods cannot carry `@deprecated` or `@experimental`. One use path reports at most one warning of each kind, listing every affected declaration with its location and arguments. Warnings never fail a build.
+- Both state attributes may appear on one declaration. Modules, fields, enum variants, parameters, locals, expressions, `use`, `impl`, and `test` take no attributes.
+- Errors: unknown attribute `E4020`, invalid argument (unknown key, non-string or interpolated value, malformed version, empty `()`) `E4021`, unsupported target `E4022`, duplicate attribute `E4023`, duplicate argument `E4024`. Malformed syntax uses the existing `E1021`, `E1022`, and `E1025`.
+- `avocet fmt` writes one attribute per line, sorted by name, with arguments in the order listed above; it keeps comments and does not remove duplicates.
+
+```avocet
+/// Parses a value.
+@deprecated(since: "0.2.0", replacement: "parse_fast", note: "Use the faster parser")
+@inline
+pub fn parse(input: str) -> Value { ... }
+```
+
 ### First-Line Shebang
 
 Avocet treats a line starting with `#!` at byte offset zero of an `.avo` source as a comment ending at LF, CRLF, or EOF. Leading whitespace, a UTF-8 BOM, or an earlier line leaves `#!` subject to normal lexical rules. The formatter keeps the line and its contents at the start of the file, and diagnostics use original source positions. Avocet tools leave the line's contents uninterpreted. The CLI entry point is `avocet run`.
@@ -474,6 +499,7 @@ pub fn torch_gelu(data: [f32]) -> Result<py.Object, PyError> {
 | `", ".join(xs)` / `xs.sort()` / `s.length()` | `xs.join(", ")` / `xs.sorted()` / `s.len` | `E4008` (rename patch where safe) |
 | `return` / `?` inside a `map`/`filter` closure | Use a `for` loop | `E4015` closure control flow |
 | Deleting `requires`/`invariant` to pass | Add caller guard or fix logic | `W9001` contract weakened |
+| `#[inline]` / `#[cfg(...)]` / `@cfg(...)` | `@inline`; keep platform differences in `std`, HAL, or packages | `E1001` for `#`; `E4020` for unknown attributes. No conditional compilation |
 
 ---
 

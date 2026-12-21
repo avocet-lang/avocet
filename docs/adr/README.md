@@ -23,3 +23,4 @@
 | [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 (검토 중) |
 | [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |
 | [0019](0019-common-iteration-semantics.md) | IterationPlan으로 반복 의미와 소유권을 통일한다 |
+| [0020](0020-language-attributes.md) | 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입한다 |

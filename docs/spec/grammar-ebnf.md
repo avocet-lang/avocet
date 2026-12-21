@@ -9,7 +9,13 @@ Avocet의 문법은 **AI의 코드 생성·수정 정확도(AST 안정성)**와 
 ```ebnf
 (* 1. 프로그램 및 최상위 선언 *)
 Program        = { TopLevelDecl } ;
-TopLevelDecl   = UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ;
+TopLevelDecl   = Attributes ( UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ) ;
+
+(* 선언 Attribute (RFC-0020, 승인·구현 예정). 문법은 모든 선언 앞에 Attribute를 받고,
+   허용 대상과 인자는 명세의 "선언 Attribute" 표가 정한다. 그 밖의 대상은 E4022다. *)
+Attributes     = { Attribute } ;
+Attribute      = "@" IDENT [ "(" [ AttrArg { "," AttrArg } [ "," ] ] ")" ] ;
+AttrArg        = IDENT ":" STRING_LIT ;   (* 보간 없는 문자열만 *)
 
 UseDecl        = "use" Path [ "as" IDENT ]
  | "use" ( "c" | "py" ) STRING [ "as" IDENT ] ;  (* 외부 헤더/모듈 임포트 (RFC-0004) *)
@@ -31,20 +37,20 @@ ContractClause = ( "requires" | "ensures" ) Expr ;
 
 (* 3. 데이터 타입 및 인터페이스 *)
 StructDecl     = [ "pub" ] "struct" IDENT [ GenericParams ]
-                 "{" { StructField | InvariantClause } "}" ;
+                 "{" { Attributes StructField | InvariantClause } "}" ;
 StructField    = [ "pub" ] IDENT ":" Type [ "=" Expr ] ;
 InvariantClause= "invariant" Expr ;
 
 EnumDecl       = [ "pub" ] "enum" IDENT [ GenericParams ]
-                 "{" { EnumVariant } "}" ;
+                 "{" { Attributes EnumVariant } "}" ;
 EnumVariant    = IDENT [ "(" TypeList ")" | "{" { StructField } "}" ] ;
 
 TraitDecl      = [ "pub" ] "trait" IDENT [ GenericParams ]
-                 "{" { FnSignature } "}" ;
+                 "{" { Attributes FnSignature } "}" ;
 FnSignature    = [ "async" ] "fn" IDENT "(" [ ParamList ] ")" [ "->" Type ] { ContractClause } ;
 
 ImplDecl       = "impl" [ GenericParams ] [ Path "for" ] Type
-                 "{" { FnDecl } "}" ;
+                 "{" { Attributes FnDecl } "}" ;
 
 (* 4. 타입 시스템 *)
 Type           = Path [ GenericArgs ]

@@ -6,7 +6,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) · [ADR-0020](../adr/0020-language-attributes.md)
 - [공통 Value Layout](../design/memory/value-layout.md) · [값 표현](../design/codegen/value-representation.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Perceus](../design/memory/perceus.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [릴리스 기준](../quality/release-criteria.md)
 
@@ -65,8 +65,9 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
 
-- [ ] [RFC-0020](../rfcs/0020-language-attributes.md)을 검토해 `@inline`, `@deprecated`, `@cfg`, `@experimental`의 적용 대상, 인자, 조건식, 평가 시점과 진단을 확정한다. 합의된 범위만 구현 대상으로 삼고, 범위를 확정하지 못한 Attribute는 추가하지 않는다.
-- [ ] 선택한 Attribute의 정상·경계·오류 사례를 검사하고 명세와 지원 타깃을 동기화한다. 컴파일 타임 평가가 런타임 부작용이나 백엔드별 의미 차이를 만들지 않는지 확인한다.
+- [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 구현 예정으로 반영했다.
+- [ ] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다.
+- [ ] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다.
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
 
@@ -86,4 +87,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019 및 Attribute RFC-0020은 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019는 Draft이고, Attribute RFC-0020은 승인되어 ADR-0020과 설계에 반영했으며 구현 전이다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
