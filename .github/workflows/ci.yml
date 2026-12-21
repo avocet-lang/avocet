@@ -4,12 +4,28 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      test_name:
+        description: Exact Rust test function name to rerun
+        required: true
+        type: string
+      os:
+        description: Runner platform for the selected test
+        required: true
+        default: ubuntu-latest
+        type: choice
+        options:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check-and-test:
+    if: github.event_name != 'workflow_dispatch'
     name: Build, Lint & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # Only this job installs sccache; the other jobs build without a wrapper.
@@ -113,6 +129,7 @@ jobs:
         run: sccache --show-stats
 
   public-example-targets:
+    if: github.event_name != 'workflow_dispatch'
     name: Public Examples and Demo Targets (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
@@ -156,6 +173,7 @@ jobs:
           path: week72-targets.log
 
   postgres-integration:
+    if: github.event_name != 'workflow_dispatch'
     name: PostgreSQL integration (Linux)
     runs-on: ubuntu-latest
     services:
@@ -181,6 +199,7 @@ jobs:
         run: cargo test --locked -p avocet-cli --test std_db_e2e postgres_register_user_when_configured
 
   sanitizer-audit:
+    if: github.event_name != 'workflow_dispatch'
     name: ASAN & LSAN Memory Safety Audit (Linux Nightly)
     runs-on: ubuntu-latest
 
@@ -259,6 +278,7 @@ jobs:
           done
 
   tsan-audit:
+    if: github.event_name != 'workflow_dispatch'
     name: TSAN Multi-Threaded Atomic RC & Task Scope Audit (Linux Nightly)
     runs-on: ubuntu-latest
 
@@ -306,6 +326,7 @@ jobs:
           test "$output" = 420000
 
   mlir-opt-verify:
+    if: github.event_name != 'workflow_dispatch'
     name: MLIR `avocet` Dialect & `mlir-opt` Verification (Linux)
     runs-on: ubuntu-latest
 
@@ -337,6 +358,7 @@ jobs:
           AVOCET_LLVM_CLANG="$CLANG_BIN" AVOCET_TEST_REQUIRE_LLVM=1 cargo test -p avocet-cli --test release_build_e2e
 
   cross-target-matrix:
+    if: github.event_name != 'workflow_dispatch'
     name: 4-Target Cross-Compilation Matrix (x86_64, ARM64, RISC-V, WASM)
     runs-on: ubuntu-latest
 
@@ -386,3 +408,35 @@ jobs:
         run: |
           cargo test -p avocet-codegen-mlir --test cross_target_matrix_tests --test wasm_wit_tests
           cargo test -p avocet-cli --test cross_compile_4targets_e2e --test wasm_cli_e2e -- --nocapture
+
+  rerun-selected-test:
+    if: github.event_name == 'workflow_dispatch'
+    name: Rerun ${{ inputs.test_name }} (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Set up framework CPython for macOS FFI tests
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run the selected test
+        env:
+          TEST_NAME: ${{ inputs.test_name }}
+          INSTA_UPDATE: "no"
+        shell: bash
+        run: |
+          if [[ ! "$TEST_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "test_name must be a Rust test function name" >&2
+            exit 2
+          fi
+          cargo nextest run --workspace --profile ci -E "test(=$TEST_NAME)"
