@@ -47,3 +47,25 @@ test "structural equality decides branches" {
     assert not_ok(4)
     assert not_ok(5) == false
 }
+
+test "numeric equality is preserved through structural aliases" {
+    let nan: f64 = 0.0 / 0.0
+    assert nan != nan
+    assert 0.0 == -0.0
+
+    let maybe: f64? = Some(nan)
+    let maybe_alias = maybe
+    assert maybe != maybe
+    assert maybe != maybe_alias
+    let absent: f64? = none
+    assert absent != maybe
+
+    let result: Result<f64, str> = Ok(nan)
+    let result_alias = result
+    assert result != result_alias
+
+    let values: [f64] = [nan]
+    let values_alias = values
+    assert values != values
+    assert values != values_alias
+}

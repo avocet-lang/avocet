@@ -8,6 +8,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 - [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
 - [공통 Value Layout](../design/memory/value-layout.md) · [값 표현](../design/codegen/value-representation.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Perceus](../design/memory/perceus.md)
+- [RFC-0022 — 통합 수치 연산과 산술 의미론](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [릴리스 기준](../quality/release-criteria.md)
 
 ## Tasks
@@ -48,8 +49,10 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w5 — LANG-4 수학 연산과 메서드
 
-- [ ] 수학 연산자와 메서드의 지원 타입, 우선순위, 결합 방향, 정수 오버플로, 나눗셈·나머지와 시프트 경계를 정해 구현한다. 승인된 의미론을 영문·한국어 명세에 반영한다.
-- [ ] 정수 폭과 부동소수점 타입, 경계값, 잘못된 시프트 범위를 포함한 회귀를 JIT·Debug·실제 LLVM Release에서 실행하고 결과를 비교한다.
+- [ ] [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)을 검토·승인해 수학 연산자와 메서드의 지원 타입, 우선순위, 결합 방향, 정수 오버플로, 나눗셈·나머지, 비트 연산·시프트와 부동소수점 특수값의 의미를 확정한다. 승인 전에는 구현하지 않는다.
+- [ ] 승인된 전체 설계와 w5 구현 범위를 구분해 필요한 정수 연산·메서드와 bitwise/shift 지원만 구현한다. 영문·한국어 명세와 진단을 승인된 계약에 맞춘다.
+- [ ] 정수 폭과 부동소수점 타입, 경계값, 잘못된 시프트·clamp 경계를 포함한 회귀를 JIT·Debug·실제 LLVM Release에서 실행하고 결과를 비교한다. WASM 실행은 w5에서 제외하고 w10 릴리스 게이트에서 검증한다.
+- [ ] `numeric_loop`와 대표 정수·부동소수점 workload를 각 백엔드에서 기준/후보 15회 interleaved 측정한다. 중앙값 회귀 5% 이내를 목표로 하고 10% 초과는 승인된 개선 계획 전까지 게이트 실패로 처리한다([RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)).
 
 ### 0.1.4-w6 — LANG-5 범위 반복과 `enumerate`
 
@@ -74,7 +77,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 ### 0.1.4-w10 — LANG-1·3~7 통합 검증 및 릴리스 게이트
 
 - [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다.
-- [ ] LANG-1·3~6의 경계·상호작용 회귀와 LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+- [ ] LANG-1·3~6의 경계·상호작용 회귀와 LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. LANG-4 수치 연산의 승인 계약을 WASM에서 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
 
 ## Acceptance Criteria
 

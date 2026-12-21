@@ -25,6 +25,7 @@
 | [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Draft | 없음 |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute와 조건부 컴파일 | Draft | 없음 |
 | [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | 없음 |
+| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Draft | 없음 |
 
 ## 작성
 

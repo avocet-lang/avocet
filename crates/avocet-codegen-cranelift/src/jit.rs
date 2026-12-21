@@ -1216,17 +1216,19 @@ fn emit_tagged_eq(
     let tag1_bb = builder.create_block();
     let merge_bb = builder.create_block();
     builder.append_block_param(merge_bb, types::I64);
-    let same = builder.ins().icmp(IntCC::Equal, lhs, rhs);
-    let done = if nullable {
+    // Pointer equality cannot establish value equality: a shared payload may contain NaN,
+    // whose IEEE equality is false even when both boxes have the same address.
+    let (done, done_value) = if nullable {
         let lz = builder.ins().icmp_imm(IntCC::Equal, lhs, 0);
         let rz = builder.ins().icmp_imm(IntCC::Equal, rhs, 0);
-        let any_null = builder.ins().bor(lz, rz);
-        builder.ins().bor(same, any_null)
+        let either_null = builder.ins().bor(lz, rz);
+        let both_null = builder.ins().band(lz, rz);
+        (either_null, builder.ins().uextend(types::I64, both_null))
     } else {
-        same
+        let no_shortcut = builder.ins().iconst(types::I64, 0);
+        (no_shortcut, no_shortcut)
     };
-    let same64 = builder.ins().uextend(types::I64, same);
-    builder.ins().brif(done, merge_bb, &[same64], tags_bb, &[]);
+    builder.ins().brif(done, merge_bb, &[done_value], tags_bb, &[]);
 
     builder.switch_to_block(tags_bb);
     builder.seal_block(tags_bb);
