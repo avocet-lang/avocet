@@ -117,6 +117,8 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
                     HirCallee::BuiltinClamp(receiver) => expr(receiver),
+                    HirCallee::BuiltinFloatAbs(receiver) => expr(receiver),
+                    HirCallee::BuiltinFloatMinMax { receiver, .. } => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
                     }
@@ -546,6 +548,8 @@ fn escapes_closure(e: &HirExpr) -> bool {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
                 HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatAbs(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
             };
@@ -835,6 +839,17 @@ impl BodyChecker<'_, '_> {
             }
             "abs" => {
                 self.check_args(method, args, &[]);
+                if t.is_float() {
+                    let span = recv.span;
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatAbs(Box::new(recv)),
+                            args: Vec::new(),
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (stmts, x) = self.bind(b, "x", recv);
                 let neg = b.e(
                     HirExprKind::Unary {
@@ -857,6 +872,20 @@ impl BodyChecker<'_, '_> {
             "min" | "max" => {
                 let lowered = self.check_args(method, args, std::slice::from_ref(&t));
                 let other = lowered.into_iter().next().unwrap_or_else(|| b.zero_of(&t));
+                if t.is_float() {
+                    let span = recv.span.merge(other.span);
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatMinMax {
+                                receiver: Box::new(recv),
+                                is_max: method.name == "max",
+                            },
+                            args: vec![other],
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (mut stmts, x) = self.bind(b, "x", recv);
                 let (mut s2, y) = self.bind(b, "y", other);
                 stmts.append(&mut s2);

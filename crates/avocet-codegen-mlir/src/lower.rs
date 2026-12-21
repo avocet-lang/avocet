@@ -2334,12 +2334,11 @@ impl<'a> FnLowerer<'a> {
                         }
                         let res = self.fresh_val();
                         if matches!(ty, MlirType::F32 | MlirType::F64) {
-                            ops.push(MlirOp::ArithFloatBin {
-                                result: res.clone(),
-                                op: ArithFloatBinOp::SubF,
-                                lhs: zero,
-                                rhs: v,
-                                ty: ty.clone(),
+                            ops.push(MlirOp::AvocetGeneric {
+                                op_name: "avocet.float_neg".into(),
+                                result: Some((res.clone(), ty.clone())),
+                                operands: vec![(v, ty.clone())],
+                                attrs: Vec::new(),
                             });
                         } else {
                             let ity = ensure_int_ty(&ty);
@@ -2991,6 +2990,30 @@ impl<'a> FnLowerer<'a> {
                     attrs: vec![("desc".to_string(), MlirAttr::Str(desc.clone()))],
                 });
                 (res, MlirType::AvocetTaskHandle)
+            }
+            MirRvalue::FloatAbs { operand } => {
+                let (value, ty) = self.lower_operand(operand, ops);
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.float_abs".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands: vec![(value, ty.clone())],
+                    attrs: Vec::new(),
+                });
+                (res, ty)
+            }
+            MirRvalue::FloatMinMax { is_max, left, right } => {
+                let lhs = self.lower_operand(left, ops);
+                let rhs = self.lower_operand(right, ops);
+                let ty = expected_ty.cloned().unwrap_or_else(|| lhs.1.clone());
+                let res = self.fresh_val();
+                ops.push(MlirOp::AvocetGeneric {
+                    op_name: "avocet.float_minmax".into(),
+                    result: Some((res.clone(), ty.clone())),
+                    operands: vec![lhs, rhs],
+                    attrs: vec![("is_max".into(), MlirAttr::Bool(*is_max))],
+                });
+                (res, ty)
             }
             MirRvalue::Call { callee, args } => {
                 if self.native_release
@@ -4838,7 +4861,10 @@ fn collect_par_lambdas_in_expr(
                     out.insert(expr.span, (params.clone(), body.as_ref().clone()));
                 }
             }
-            if let MirCallee::Method { receiver, .. } = callee {
+            if let MirCallee::Method { receiver, .. }
+            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
                 collect_par_lambdas_in_expr(receiver, out);
             } else if let MirCallee::Dynamic(inner) = callee {
                 collect_par_lambdas_in_expr(inner, out);
@@ -5839,6 +5865,7 @@ fn collect_rvalue_slot_uses(
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
@@ -5847,6 +5874,7 @@ fn collect_rvalue_slot_uses(
             collect_operand_slot_uses(op, bb_idx, used_blocks)
         }
         MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
         | MirRvalue::Shift { left, right, .. }
         | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_slot_uses(left, bb_idx, used_blocks);

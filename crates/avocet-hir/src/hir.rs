@@ -392,6 +392,13 @@ pub enum HirCallee {
     },
     BuiltinCast(Ty),
     BuiltinClamp(Box<HirExpr>),
+    /// Float absolute value, kept as an operation for IEEE-aware backend lowering.
+    BuiltinFloatAbs(Box<HirExpr>),
+    /// Float min/max, kept as an operation so backends can preserve NaNs and signed zero.
+    BuiltinFloatMinMax {
+        receiver: Box<HirExpr>,
+        is_max: bool,
+    },
     BuiltinPrint {
         newline: bool,
     },

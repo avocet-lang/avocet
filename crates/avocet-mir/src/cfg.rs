@@ -195,6 +195,14 @@ pub enum MirRvalue {
         left_ty: Ty,
         right_ty: Ty,
     },
+    FloatAbs {
+        operand: MirOperand,
+    },
+    FloatMinMax {
+        is_max: bool,
+        left: MirOperand,
+        right: MirOperand,
+    },
     Call {
         callee: String,
         args: Vec<MirCfgArg>,
@@ -269,6 +277,12 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Shift { op, left, right, .. } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
+            MirRvalue::FloatAbs { operand } => write!(f, "float_abs({operand})"),
+            MirRvalue::FloatMinMax { is_max, left, right } => write!(
+                f,
+                "float_{}({left}, {right})",
+                if *is_max { "max" } else { "min" }
+            ),
             MirRvalue::StrAppendOwned { left, right } => {
                 write!(f, "str_append_owned({left}, {right})")
             }

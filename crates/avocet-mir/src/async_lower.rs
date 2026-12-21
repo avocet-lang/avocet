@@ -431,7 +431,11 @@ impl StateMachineBuilder<'_> {
                     });
                 }
                 match callee {
-                    MirCallee::Method { receiver, .. } => self.walk_expr(receiver, future_uses),
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
+                        self.walk_expr(receiver, future_uses)
+                    }
                     MirCallee::Dynamic(inner) => self.walk_expr(inner, future_uses),
                     _ => {}
                 }
@@ -615,7 +619,11 @@ fn collect_expr_local_uses(expr: &MirExpr, out: &mut BTreeSet<usize>) {
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => collect_expr_local_uses(receiver, out),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
+                    collect_expr_local_uses(receiver, out)
+                }
                 MirCallee::Dynamic(inner) => collect_expr_local_uses(inner, out),
                 _ => {}
             }
@@ -897,7 +905,9 @@ impl<'a> OrphanTaskChecker<'a> {
                 }
 
                 match callee {
-                    MirCallee::Method { receiver, .. } => self.check_expr(receiver),
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.check_expr(receiver),
                     MirCallee::Dynamic(inner) => self.check_expr(inner),
                     _ => {}
                 }

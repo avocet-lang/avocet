@@ -2152,6 +2152,57 @@ impl LlvmIrEmitter {
                     operands,
                     attrs,
                 } => match op_name.as_str() {
+                    "avocet.float_neg" => {
+                        if let (Some((res, ty)), [(value, _)]) = (result, operands.as_slice())
+                            && matches!(ty, MlirType::F32 | MlirType::F64)
+                        {
+                            let fty = mlir_ty_to_llvm_ir(ty);
+                            let value = self.resolve_val(value, remap);
+                            let _ =
+                                writeln!(out, "  {} = fneg {fty} {value}", format_llvm_val(res));
+                        }
+                    }
+                    "avocet.float_abs" | "avocet.float_minmax" => {
+                        if let (Some((res, ty)), operands) = (result, operands.as_slice()) {
+                            let intrinsic = match (op_name.as_str(), ty, operands.len()) {
+                                ("avocet.float_abs", MlirType::F32, 1) => "fabs",
+                                ("avocet.float_abs", MlirType::F64, 1) => "fabs",
+                                ("avocet.float_minmax", MlirType::F32, 2)
+                                | ("avocet.float_minmax", MlirType::F64, 2) => {
+                                    if attrs
+                                        .iter()
+                                        .any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true))
+                                    {
+                                        "maximum"
+                                    } else {
+                                        "minimum"
+                                    }
+                                }
+                                _ => continue,
+                            };
+                            let suffix = if *ty == MlirType::F32 { "f32" } else { "f64" };
+                            let fty = mlir_ty_to_llvm_ir(ty);
+                            let name = format!("llvm.{intrinsic}.{suffix}");
+                            let args = operands
+                                .iter()
+                                .map(|(v, _)| self.resolve_val(v, remap))
+                                .collect::<Vec<_>>();
+                            let arg_types = std::iter::repeat_n(fty.as_ref(), args.len())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            self.decls
+                                .insert(format!("declare {fty} @{name}({arg_types})"));
+                            let _ = writeln!(
+                                out,
+                                "  {} = call {fty} @{name}({})",
+                                format_llvm_val(res),
+                                args.iter()
+                                    .map(|v| format!("{fty} {v}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                        }
+                    }
                     "avocet.checked_int" => {
                         if let (Some((res, _)), [(lhs, _), (rhs, _)]) =
                             (result, operands.as_slice())
@@ -2178,12 +2229,15 @@ impl LlvmIrEmitter {
                             (result, operands.as_slice())
                         {
                             let attr = |name: &str| {
-                                attrs.iter().find_map(|(key, value)| {
-                                    (key == name).then(|| match value {
-                                        MlirAttr::Str(value) => value.as_str(),
-                                        _ => "",
+                                attrs
+                                    .iter()
+                                    .find_map(|(key, value)| {
+                                        (key == name).then(|| match value {
+                                            MlirAttr::Str(value) => value.as_str(),
+                                            _ => "",
+                                        })
                                     })
-                                }).unwrap_or("")
+                                    .unwrap_or("")
                             };
                             let operation = attr("operation");
                             let value_ty = attr("value_type");
@@ -2192,7 +2246,8 @@ impl LlvmIrEmitter {
                             let lhs = self.resolve_val(lhs, remap);
                             let rhs = self.resolve_val(rhs, remap);
                             self.emit_checked_shift(
-                                out, res, &lhs, &rhs, operation, value_ty, count_ty, width, cur_label,
+                                out, res, &lhs, &rhs, operation, value_ty, count_ty, width,
+                                cur_label,
                             );
                         }
                     }
@@ -2200,10 +2255,13 @@ impl LlvmIrEmitter {
                         if let (Some((res, result_ty)), [(value, value_ty), (lo, _), (hi, _)]) =
                             (result, operands.as_slice())
                         {
-                            let value_type = attrs.iter().find_map(|(key, value)| match value {
-                                MlirAttr::Str(ty) if key == "value_type" => Some(ty.as_str()),
-                                _ => None,
-                            }).unwrap_or("");
+                            let value_type = attrs
+                                .iter()
+                                .find_map(|(key, value)| match value {
+                                    MlirAttr::Str(ty) if key == "value_type" => Some(ty.as_str()),
+                                    _ => None,
+                                })
+                                .unwrap_or("");
                             let value = self.resolve_val(value, remap);
                             let lo = self.resolve_val(lo, remap);
                             let hi = self.resolve_val(hi, remap);
@@ -4996,7 +5054,11 @@ entry:
         if !bounds_proven_valid {
             let valid = self.fresh("clamp_bounds_valid");
             if is_float {
-                let _ = writeln!(out, "  {valid} = fcmp ole {} {lo}, {hi}", mlir_ty_to_llvm_ir(mlir_ty));
+                let _ = writeln!(
+                    out,
+                    "  {valid} = fcmp ole {} {lo}, {hi}",
+                    mlir_ty_to_llvm_ir(mlir_ty)
+                );
             } else {
                 let cmp = if unsigned { "ule" } else { "sle" };
                 let _ = writeln!(out, "  {valid} = icmp {cmp} i64 {lo}, {hi}");
@@ -5005,8 +5067,10 @@ entry:
             self.tmp_seq += 1;
             let ok = format!("clamp_ok_{id}");
             let fail = format!("clamp_fail_{id}");
-            self.decls.insert("declare void @avocet_record_clamp_context(i64, i64, i64)".into());
-            self.decls.insert("declare void @avocet_aot_trap(i64) noreturn".into());
+            self.decls
+                .insert("declare void @avocet_record_clamp_context(i64, i64, i64)".into());
+            self.decls
+                .insert("declare void @avocet_aot_trap(i64) noreturn".into());
             let code = integer_type_code(value_type);
             let record_bits = |this: &mut Self, out: &mut String, item: &str, suffix: &str| {
                 if *mlir_ty == MlirType::F64 {
@@ -5016,7 +5080,10 @@ entry:
                 } else if *mlir_ty == MlirType::F32 {
                     let bits32 = this.fresh(&format!("clamp_{suffix}_bits32"));
                     let bits = this.fresh(&format!("clamp_{suffix}_bits"));
-                    let _ = writeln!(out, "  {bits32} = bitcast float {item} to i32\n  {bits} = zext i32 {bits32} to i64");
+                    let _ = writeln!(
+                        out,
+                        "  {bits32} = bitcast float {item} to i32\n  {bits} = zext i32 {bits32} to i64"
+                    );
                     bits
                 } else {
                     item.to_string()
@@ -5025,16 +5092,29 @@ entry:
             let lo_bits = record_bits(self, out, lo, "lo");
             let hi_bits = record_bits(self, out, hi, "hi");
             let trap = avocet_rt::aot::AotTrapKind::InvalidClampBounds.with_id(0);
-            let _ = writeln!(out, "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:");
+            let _ = writeln!(
+                out,
+                "  br i1 {valid}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_clamp_context(i64 {lo_bits}, i64 {hi_bits}, i64 {code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+            );
             *cur_label = ok;
         }
         let below = self.fresh("clamp_below");
         let above = self.fresh("clamp_above");
-        let (lt, gt) = if is_float { ("olt", "ogt") } else if unsigned { ("ult", "ugt") } else { ("slt", "sgt") };
+        let (lt, gt) = if is_float {
+            ("olt", "ogt")
+        } else if unsigned {
+            ("ult", "ugt")
+        } else {
+            ("slt", "sgt")
+        };
         let llvm_ty = mlir_ty_to_llvm_ir(mlir_ty);
         let compare = if is_float { "fcmp" } else { "icmp" };
         let high_or_value = self.fresh("clamp_high_or_value");
-        let _ = writeln!(out, "  {below} = {compare} {lt} {llvm_ty} {value}, {lo}\n  {above} = {compare} {gt} {llvm_ty} {value}, {hi}\n  {high_or_value} = select i1 {above}, {llvm_ty} {hi}, {llvm_ty} {value}\n  {} = select i1 {below}, {llvm_ty} {lo}, {llvm_ty} {high_or_value}", format_llvm_val(result));
+        let _ = writeln!(
+            out,
+            "  {below} = {compare} {lt} {llvm_ty} {value}, {lo}\n  {above} = {compare} {gt} {llvm_ty} {value}, {hi}\n  {high_or_value} = select i1 {above}, {llvm_ty} {hi}, {llvm_ty} {value}\n  {} = select i1 {below}, {llvm_ty} {lo}, {llvm_ty} {high_or_value}",
+            format_llvm_val(result)
+        );
         let _ = result_ty;
     }
 
@@ -5054,11 +5134,17 @@ entry:
         let below_width = self.fresh("shift_below_width");
         let unsigned_count = count_ty.starts_with('u');
         let valid = if unsigned_count {
-            let _ = writeln!(out, "  {width_value} = add i64 0, {width}\n  {below_width} = icmp ult i64 {rhs}, {width_value}");
+            let _ = writeln!(
+                out,
+                "  {width_value} = add i64 0, {width}\n  {below_width} = icmp ult i64 {rhs}, {width_value}"
+            );
             below_width
         } else {
             let nonnegative = self.fresh("shift_nonnegative");
-            let _ = writeln!(out, "  {width_value} = add i64 0, {width}\n  {below_width} = icmp ult i64 {rhs}, {width_value}\n  {nonnegative} = icmp sge i64 {rhs}, 0");
+            let _ = writeln!(
+                out,
+                "  {width_value} = add i64 0, {width}\n  {below_width} = icmp ult i64 {rhs}, {width_value}\n  {nonnegative} = icmp sge i64 {rhs}, 0"
+            );
             let both = self.fresh("shift_valid");
             let _ = writeln!(out, "  {both} = and i1 {nonnegative}, {below_width}");
             both
@@ -5067,8 +5153,10 @@ entry:
         self.tmp_seq += 1;
         let ok = format!("shift_ok_{id}");
         let fail = format!("shift_fail_{id}");
-        self.decls.insert("declare void @avocet_record_shift_context(i64, i64, i64, i64)".into());
-        self.decls.insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        self.decls
+            .insert("declare void @avocet_record_shift_context(i64, i64, i64, i64)".into());
+        self.decls
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
         let count_code = integer_type_code(count_ty);
         let value_code = integer_type_code(value_ty);
         let trap = avocet_rt::aot::AotTrapKind::InvalidShiftCount.with_id(0);
@@ -5092,12 +5180,25 @@ entry:
             if value_ty.starts_with('i') {
                 let left = self.fresh("shift_sign_left");
                 let _ = writeln!(out, "  {left} = shl i64 {masked}, {}", 64 - width);
-                let _ = writeln!(out, "  {} = ashr i64 {left}, {}", format_llvm_val(result), 64 - width);
+                let _ = writeln!(
+                    out,
+                    "  {} = ashr i64 {left}, {}",
+                    format_llvm_val(result),
+                    64 - width
+                );
             } else {
-                let _ = writeln!(out, "  {} = select i1 true, i64 {masked}, i64 {masked}", format_llvm_val(result));
+                let _ = writeln!(
+                    out,
+                    "  {} = select i1 true, i64 {masked}, i64 {masked}",
+                    format_llvm_val(result)
+                );
             }
         } else {
-            let _ = writeln!(out, "  {} = select i1 true, i64 {shift}, i64 {shift}", format_llvm_val(result));
+            let _ = writeln!(
+                out,
+                "  {} = select i1 true, i64 {shift}, i64 {shift}",
+                format_llvm_val(result)
+            );
         }
     }
 

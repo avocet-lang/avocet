@@ -550,7 +550,11 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                     }
                     _ => {}
                 }
-                if let MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) = callee {
+                if let MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. }
+                | MirCallee::Dynamic(receiver) = callee
+                {
                     self.check_expr(receiver);
                 }
                 for a in args {
@@ -935,7 +939,11 @@ fn visit_children(expr: &MirExpr, f: &mut dyn FnMut(&MirExpr)) {
             f(right);
         }
         MirExprKind::Call { callee, args } => {
-            if let MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) = callee {
+            if let MirCallee::Method { receiver, .. }
+            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. }
+            | MirCallee::Dynamic(receiver) = callee
+            {
                 f(receiver);
             }
             for a in args {

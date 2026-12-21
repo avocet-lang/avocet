@@ -52,7 +52,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 - [x] [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)을 승인해 수치 연산의 타입, 우선순위, 정수 경계, 시프트 및 부동소수점 특수값 계약을 확정했다.
 - [x] RFC-0022 전체 설계와 w5 구현 범위를 구분해 기존 수치 연산·메서드와 bitwise/shift를 구현하고, 영문·한국어 명세와 진단을 계약에 맞춘다.
 - [x] 정수 폭과 부동소수점 타입, 경계값, 잘못된 시프트·clamp 경계를 포함한 회귀를 JIT·Debug·실제 LLVM Release에서 실행하고 결과를 비교한다. WASM 실행은 w5에서 제외하고 w10 릴리스 게이트에서 검증한다. 성능 결과와 미통과 항목은 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)에 기록한다.
-- [ ] `numeric_loop`와 대표 정수·부동소수점 workload를 각 백엔드에서 기준/후보 15회 interleaved 측정한다. 중앙값 회귀 5% 이내를 목표로 하고 10% 초과는 승인된 개선 계획 전까지 게이트 실패로 처리한다([RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)).
+- [x] `numeric_loop`와 대표 정수·부동소수점 workload를 각 백엔드에서 기준/후보 15회 interleaved 측정했다. 두 workload 모두 JIT·Debug·실제 LLVM Release에서 회귀 5% 이내이며 결과와 IR 비교는 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)에 기록했다.
 
 ### 0.1.4-w6 — LANG-5 범위 반복과 `enumerate`
 
@@ -87,4 +87,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019 및 Attribute RFC-0020은 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019 및 Attribute RFC-0020은 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

@@ -1997,6 +1997,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     self.validate_const_expr(arg);
                 }
             }
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinFloatAbs(receiver),
+                args,
+            } if args.is_empty() => self.validate_const_expr(receiver),
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinFloatMinMax { receiver, .. },
+                args,
+            } if args.len() == 1 => {
+                self.validate_const_expr(receiver);
+                self.validate_const_expr(&args[0]);
+            }
             _ => {
                 self.lowerer.emit_error(
                     ErrorCode::E4007,

@@ -387,12 +387,14 @@ pub(super) fn for_each_operand_mut(
         match rv {
             MirRvalue::Use(op)
             | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::FloatAbs { operand: op }
             | MirRvalue::UnwrapTry(op)
             | MirRvalue::PropagateTry(op)
             | MirRvalue::VariantTag(op)
             | MirRvalue::VariantField { operand: op, .. }
             | MirRvalue::IterNext(op) => f(op),
             MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
             | MirRvalue::Shift { left, right, .. }
             | MirRvalue::StrAppendOwned { left, right } => {
                 f(left);
@@ -1705,6 +1707,16 @@ fn cfg_body_supported(
                                 }
                                 avocet_parser::UnaryOp::Await => is_async,
                             }
+                    }
+                    MirRvalue::FloatAbs { operand } => {
+                        op_supported(operand)
+                            && matches!(operand_ty(operand), Some(Ty::F32 | Ty::F64))
+                    }
+                    MirRvalue::FloatMinMax { left, right, .. } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && operand_ty(left) == operand_ty(right)
+                            && matches!(operand_ty(left), Some(Ty::F32 | Ty::F64))
                     }
                     MirRvalue::Binary { op, left, right } => {
                         op_supported(left)

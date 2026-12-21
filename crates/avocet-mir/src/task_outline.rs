@@ -158,7 +158,10 @@ impl Outliner {
                     // A called variant constructor stays a constructor.
                     MirCallee::Dynamic(receiver)
                         if matches!(receiver.kind, MirExprKind::EnumVariant { .. }) => {}
-                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. }
+                    | MirCallee::Dynamic(receiver) => {
                         self.expr(receiver, locals, cfg)
                     }
                     _ => {}

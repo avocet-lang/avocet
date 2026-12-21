@@ -87,7 +87,9 @@ fn walk_expr<'a>(
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => walk_expr(receiver, out),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => walk_expr(receiver, out),
                 MirCallee::Dynamic(inner) => walk_expr(inner, out),
                 _ => {}
             }

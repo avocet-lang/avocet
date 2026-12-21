@@ -6347,6 +6347,37 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                 }
                             }
+                            MirRvalue::FloatAbs { operand } => {
+                                let (value, _) = eval_op(
+                                    &mut builder,
+                                    operand,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                builder.ins().fabs(value)
+                            }
+                            MirRvalue::FloatMinMax { is_max, left, right } => {
+                                let (lhs, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (rhs, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                if *is_max {
+                                    builder.ins().fmax(lhs, rhs)
+                                } else {
+                                    builder.ins().fmin(lhs, rhs)
+                                }
+                            }
                             MirRvalue::Binary {
                                 op: BinaryOp::Coalesce,
                                 left,

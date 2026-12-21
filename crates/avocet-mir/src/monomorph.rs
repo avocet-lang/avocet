@@ -715,7 +715,9 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => subst_expr(receiver, subst),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => subst_expr(receiver, subst),
                 MirCallee::Dynamic(inner) => subst_expr(inner, subst),
                 MirCallee::BuiltinCast(t) => *t = subst_ty(t, subst),
                 _ => {}

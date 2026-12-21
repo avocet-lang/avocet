@@ -178,6 +178,11 @@ pub enum MirCallee {
         is_mut_self: bool,
     },
     BuiltinCast(Ty),
+    BuiltinFloatAbs(Box<MirExpr>),
+    BuiltinFloatMinMax {
+        receiver: Box<MirExpr>,
+        is_max: bool,
+    },
     BuiltinPrint {
         newline: bool,
     },

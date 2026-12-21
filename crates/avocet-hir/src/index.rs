@@ -1232,6 +1232,8 @@ impl ExprCollector<'_> {
                         }
                     }
                     HirCallee::BuiltinClamp(receiver) => self.visit_expr(receiver),
+                    HirCallee::BuiltinFloatAbs(receiver) => self.visit_expr(receiver),
+                    HirCallee::BuiltinFloatMinMax { receiver, .. } => self.visit_expr(receiver),
                     HirCallee::Dynamic(callee_expr) => {
                         if let Some(path) = extract_callee_path(self.source, callee_expr) {
                             let resolved = resolve_aliased_path(&path, self.alias_to_module);

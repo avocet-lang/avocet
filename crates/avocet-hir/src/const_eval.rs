@@ -338,6 +338,58 @@ pub fn eval_const_expr(
             })
         }
         HirExprKind::Call {
+            callee: HirCallee::BuiltinFloatAbs(receiver),
+            args,
+        } => {
+            if !args.is_empty() {
+                return Err("float abs takes no arguments".to_string().into());
+            }
+            Ok(match eval_const_expr(receiver, resolve)? {
+                ConstVal::F32(value) => ConstVal::F32(value.abs()),
+                ConstVal::F64(value) => ConstVal::F64(value.abs()),
+                _ => return Err("float abs requires a float".to_string().into()),
+            })
+        }
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinFloatMinMax { receiver, is_max },
+            args,
+        } => {
+            let value = eval_const_expr(receiver, resolve)?;
+            let other_expr = args.first().ok_or_else(|| "float min/max requires an argument".to_string())?;
+            let other = eval_const_expr(other_expr, resolve)?;
+            Ok(match (value, other) {
+                (ConstVal::F32(x), ConstVal::F32(y)) => {
+                    let selected = if x.is_nan() {
+                        x
+                    } else if y.is_nan() {
+                        y
+                    } else if x == 0.0 && y == 0.0 {
+                        if *is_max { 0.0 } else { -0.0 }
+                    } else if (*is_max && x >= y) || (!*is_max && x <= y) {
+                        x
+                    } else {
+                        y
+                    };
+                    ConstVal::F32(selected)
+                }
+                (ConstVal::F64(x), ConstVal::F64(y)) => {
+                    let selected = if x.is_nan() {
+                        x
+                    } else if y.is_nan() {
+                        y
+                    } else if x == 0.0 && y == 0.0 {
+                        if *is_max { 0.0 } else { -0.0 }
+                    } else if (*is_max && x >= y) || (!*is_max && x <= y) {
+                        x
+                    } else {
+                        y
+                    };
+                    ConstVal::F64(selected)
+                }
+                _ => return Err("float min/max requires matching float operands".to_string().into()),
+            })
+        }
+        HirExprKind::Call {
             callee: HirCallee::BuiltinClamp(receiver),
             args,
         } => {

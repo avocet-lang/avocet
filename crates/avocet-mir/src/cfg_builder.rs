@@ -1432,6 +1432,28 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
+                    MirCallee::BuiltinFloatAbs(receiver) => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_abs:{ty}"),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
+                    MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_{}:{ty}", if *is_max { "max" } else { "min" }),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
                     MirCallee::BuiltinPrint { newline } => (
                         if *newline { "$println" } else { "$print" }.into(),
                         Vec::with_capacity(args.len()),
@@ -1573,16 +1595,36 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = MirRvalue::Call {
-                    callee: if let Some(ty) = json_ty {
-                        format!(
-                            "{callee_name}${}",
-                            serde_json::to_string(ty).expect("serializable MIR type")
-                        )
-                    } else {
-                        callee_name.clone()
-                    },
-                    args: lowered_args,
+                let rvalue = if callee_name.starts_with("$numeric_abs:") {
+                    let [operand] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatAbs {
+                        operand: operand.operand.clone(),
+                    }
+                } else if callee_name.starts_with("$numeric_min:")
+                    || callee_name.starts_with("$numeric_max:")
+                {
+                    let [left, right] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatMinMax {
+                        is_max: callee_name.starts_with("$numeric_max:"),
+                        left: left.operand.clone(),
+                        right: right.operand.clone(),
+                    }
+                } else {
+                    MirRvalue::Call {
+                        callee: if let Some(ty) = json_ty {
+                            format!(
+                                "{callee_name}${}",
+                                serde_json::to_string(ty).expect("serializable MIR type")
+                            )
+                        } else {
+                            callee_name.clone()
+                        },
+                        args: lowered_args,
+                    }
                 };
                 let result = if expr.ty == Ty::Unit {
                     self.push_inst(MirInst::Eval {

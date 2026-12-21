@@ -840,7 +840,10 @@ fn inline_in_expr(
             }
         }
         MirExprKind::Call { callee, args } => {
-            if let MirCallee::Method { receiver, .. } = callee {
+            if let MirCallee::Method { receiver, .. }
+            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
                 inline_in_expr(
                     receiver,
                     caller_locals,

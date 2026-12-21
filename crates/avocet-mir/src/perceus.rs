@@ -785,12 +785,14 @@ fn collect_rvalue_uses(
     match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => collect_operand_uses(op, vars, out),
         MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
         | MirRvalue::Shift { left, right, .. }
         | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_uses(left, vars, out);
