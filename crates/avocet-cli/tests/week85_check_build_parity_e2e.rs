@@ -111,7 +111,7 @@ fn unknown_methods_only_get_plausible_automatic_renames() {
     let dir = scratch("method_diagnostics");
     let source = dir.join("main.avo");
     for (method, replacement) in [
-        ("pop", None),
+        ("shuffle", None),
         ("length", Some("len")),
         ("psh", Some("push")),
     ] {
