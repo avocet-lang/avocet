@@ -21,7 +21,7 @@ Avocet은 공통 Value Layout과 MVS/Perceus 소유권을 백엔드 간 일관�
 
 [RFC-0008](../rfcs/0008-generic-map-value-storage.md)을 승인한다. HIR Value Layout과 MIR 소유권 연산에서 구체화한 공통 ValueDescriptor를 도입하고, Map은 첫 소비자로 사용한다. descriptor는 타입별 레이아웃 및 `clone_into`, `move_into`, `drop_at` 연산을 기술하며, 슬롯별 초기화 상태는 MIR 제어 흐름과 저장소가 관리한다. Map 엔트리는 이 계약으로 저장하고, 키 중복·런타임 실패·호출 수명에서 소유권을 단일하게 정리한다.
 
-초기 네이티브 구현은 최대 16바이트·8바이트 정렬 인라인 슬롯을 사용하되 이를 영구 런타임 ABI로 고정하지 않는다. descriptor와 연관 코드는 프로그램 또는 JIT 세션 수명 동안 유지한다. 동적 모듈 해제와 WASM의 구현 방식은 각각 명시적 수명 관리 및 WASM-1 범위에서 다룬다.
+v1 descriptor는 ABI 버전, 예약 플래그, 저장 표현 크기·정렬, 선택적 typed clone/drop callback을 제공한다. 이동은 callback 없는 raw move로 정의하고 초기화 상태 전이를 따른다. Map 저장 정책은 ZeroSized, Inline8, Inline16, Indirect로 크기와 정렬에서 선택하며 슬롯 크기를 ABI에 고정하지 않는다. 소비형 호출은 진입 후 callee가 소유권을 맡고 복구 가능한 내부 실패에서도 입력 및 부분 상태를 정리한다. descriptor와 연관 코드는 프로그램 또는 JIT 세션 수명 동안 유지한다. WASM은 같은 계약을 정적 dispatch로 구현한다.
 
 ## Alternatives
 
@@ -34,7 +34,7 @@ Avocet은 공통 Value Layout과 MVS/Perceus 소유권을 백엔드 간 일관�
 
 Map의 저장 폭, 복제, 이동, 재배치, 해제가 공통 값 계약을 따른다. Cranelift와 LLVM은 동일한 논리 ABI를 사용하고 WASM은 같은 추상 계약을 타깃 방식으로 구현한다. 스칼라별 추가 힙 박싱은 요구하지 않는다.
 
-정확한 native C ABI 시그니처, descriptor 등록·캐시 형식, callback 재진입과 deferred drop의 연결은 구현 전에 확정해야 한다. 성능 측정에서 16바이트 슬롯 비용이 허용 기준을 넘으면 저장 정책 변경을 새 ADR로 결정한다. 공개 지원 범위와 명세 상태는 구현 및 백엔드 검증을 마친 뒤 갱신한다.
+플랫폼별 호출 규약, descriptor 등록·캐시 구현, callback 재진입과 deferred drop 연결은 구현 검증에서 확인한다. 성능 측정에서 Inline16/Indirect 비용이 허용 기준을 넘으면 저장 정책 변경을 새 ADR로 결정한다. 공개 지원 범위와 명세 상태는 구현 및 백엔드 검증을 마친 뒤 갱신한다.
 
 ## Related Documents
 

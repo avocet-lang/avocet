@@ -13,6 +13,8 @@
 
 이 RFC는 Draft이며 승인된 설계나 v0.1.4 구현 약속이 아니다. LANG-2는 별도 검토가 끝날 때까지 보류한다.
 
+이 문서는 adapter API와 조기 종료 API의 필요성을 다룬다. 공통 source order, snapshot/COW, item borrow, cleanup 및 backend lowering은 승인된 [RFC-0018](0018-common-iteration-design.md)에서 정했다. RFC-0018은 `fold_while` 또는 LANG-2를 승인하지 않는다.
+
 ## Motivation
 
 `break`와 `continue`는 반복문에서 흔하고 읽기 쉬운 제어 흐름을 제공하지만, 추가 CFG 경로와 각 경로의 `defer` 및 소유권 정리를 요구한다. 반대로 `find`, `any`, `all` 같은 목적형 연산은 일부 탐색과 조건 검사를 더 직접적으로 표현할 수 있다.

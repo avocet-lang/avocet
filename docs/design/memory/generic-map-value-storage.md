@@ -45,14 +45,15 @@ Map 엔트리에 복합 값과 다중 워드 값을 저장하면서 Avocet의 �
 - 연산 대상 슬롯은 서로 겹치지 않는다. 초기화 여부를 값 바이트로 추측하지 않는다. 유효한 값 바이트만 읽고 padding은 관찰하지 않는다.
 - enum·Option·Result는 활성 payload만 해제한다. 두 워드 ID는 포인터로 해석하지 않는다.
 - 키 중복 시 기존의 동등 문자열 키는 유지한다. 입력 키와 기존 값은 각각 정확히 한 번 정리되고 새 값이 저장된다.
+- Map 생성 시 descriptor 버전, 예약 플래그, 정렬과 ABI 호환성을 인자 소유권 이전 전에 검증한다. 문자열 중복 키 삽입은 입력 키 문자열을 한 번 정리하고, 저장된 키는 유지하며 기존 값만 한 번 drop한다.
 - 소비형 런타임 진입 뒤에는 callee가 소비 입력을 소유한다. 복구 가능한 실패에서도 callee가 소비 입력과 부분 상태를 정리하고 호출자는 이를 다시 해제하지 않는다.
 - Map이 살아 있는 동안 descriptor와 typed 함수 코드가 유효하다. 초기 구현에서 이 수명은 프로그램 또는 JIT 세션 전체다.
 
 ## Data Structures
 
-공통 descriptor는 구체화된 타입별 `size`, `align`과 컴파일러 측 `Unit`·`Word`·`TwoWords`·`Indirect` 표현 변환을 기술한다. 런타임 연산은 typed `clone_into`, `move_into`, `drop_at`이다. Trivial copy/drop은 callback 없는 구현으로 내릴 수 있다.
+`ValueDescriptorV1`은 `abi_version`, 예약 `flags`, 저장 표현의 `size`·`align`, 선택적 `clone_into`·`drop_at` callback으로 구성한다. `clone_into` 성공은 미초기화 목적지를 초기화하고, 실패는 callback이 부분 복제 자원을 정리해 목적지를 미초기화로 남긴다. source는 보존한다. callback이 없는 clone/drop은 각각 bitwise clone 또는 trivial drop에만 허용한다. `move_into`는 callback이 아니라 겹치지 않는 정렬 슬롯 사이의 raw move와 source 미초기화 상태 전이다. descriptor는 `(concrete type, ABI version)`으로 캐시하고 Map보다 오래 유지한다.
 
-Map 객체는 값 타입 descriptor 하나를 보유한다. 초기 네이티브 정책은 최대 16바이트, 8바이트 정렬 인라인 슬롯이다. 이 값은 영구 ABI 상수가 아니다. 이후 ZeroSized, Inline8, Inline16, Indirect와 같은 크기·정렬 기반 저장 정책으로 특화할 수 있다. 초기 정책 밖의 값은 정렬된 간접 저장을 지원하거나 미지원 진단으로 처리한다.
+Map 객체는 값 타입 descriptor 하나를 보유한다. 슬롯은 size 0이면 ZeroSized, 크기 1..=8 및 align<=8이면 Inline8, 크기 9..=16 및 align<=8이면 Inline16, 나머지는 descriptor 정렬 allocation을 쓰는 Indirect 정책으로 저장한다. 이 정책은 저장소 내부 구현이며 descriptor ABI에 고정 슬롯 폭을 추가하지 않는다.
 
 ## Algorithms
 
@@ -66,7 +67,7 @@ Map 객체는 값 타입 descriptor 하나를 보유한다. 초기 네이티브 
 
 ## Interfaces and Contracts
 
-논리 연산은 `map_new(key_kind, descriptor)`, `map_insert_owned(map, key, src)`, `map_get_owned(map, borrowed_key, out) -> found`, `map_copy`, `map_cow`, `map_drop`이다. `map_insert_owned`는 키와 값을 소비하지만 Map 소유권은 호출자에게 남긴다. 정확한 심볼, C 구조체, 정렬 및 callback 등록 방식은 구현 전에 결정한다.
+Map 런타임 ABI는 버전 suffix `_v1`을 사용하며 상태 함수는 0 성공, 비영 값 복구 가능 오류를 반환한다. `map_new`, `map_copy`의 out은 성공 때만 초기화한다. `map_get_owned`는 부재를 오류로 반환하지 않고 `found=false`와 미초기화 out을 둔다. `map_insert_owned`는 키와 값을 소비하고 Map은 호출자에게 남긴다. 진입 전 preflight 실패는 caller 소유를 유지한다. 소비 호출 내부의 복구 가능 실패는 callee가 입력과 부분 결과를 정리한다. 삽입은 commit 전에 키/값 준비와 reserve를 끝내고 commit 이후 fallible 작업을 두지 않는다. `map_cow_owned` 실패는 입력 Map 및 부분 복사본을 callee가 정리한다. 복구 불가능한 trap은 기존 runtime 종료 계약을 따른다. 구체적인 C 서명은 [RFC-0008](../../rfcs/0008-generic-map-value-storage.md#3-런타임-abi와-소유권)을 따른다.
 
 기존 Map ABI와 생성 코드 캐시는 버전이 구분되어야 한다. 구 호출자는 모두 새 계약 또는 동일 구현을 부르는 어댑터로 전환하고, 이전 ABI 오브젝트는 무효화하거나 거부한다. JSON의 빌린 값 조회는 맵 수명 및 재배치 전까지만 유효하다. JSON의 지원 타입은 별도 직렬화 계약을 유지한다.
 
@@ -99,7 +100,7 @@ Map 객체는 값 타입 descriptor 하나를 보유한다. 초기 네이티브 
 
 ## Known Limitations
 
-정확한 native C ABI와 descriptor 등록 형식은 아직 결정되지 않았다. 초기 16바이트 슬롯 비용은 기준선 측정 전이다. 동적 JIT 모듈 해제 및 WASM Map 지원 확대는 이 구현 단계의 범위가 아니다.
+ABI v1 논리 계약은 정해졌으며 플랫폼별 ABI 적합성과 callback 재진입/deferred drop 상호작용은 구현 검증이 필요하다. 초기 16바이트 경계와 Indirect 정책의 비용은 기준선 측정 전이다. 동적 JIT 모듈 해제 및 WASM Map 지원 확대는 이 구현 단계의 범위가 아니다.
 
 ## Related Documents
 

@@ -6,18 +6,30 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
 - [공통 Value Layout](../design/memory/value-layout.md) · [값 표현](../design/codegen/value-representation.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Perceus](../design/memory/perceus.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [릴리스 기준](../quality/release-criteria.md)
 
 ## Tasks
 
-주차별 계획은 LANG-1, LANG-3~7을 위한 제안 일정이다. LANG-2는 RFC-0017 검토가 끝날 때까지 구현하지 않는다. LANG-7은 승인된 RFC-0008과 현행 Map 값 저장 설계를 기준으로 구현한다. 정확한 native C ABI와 런타임 등록 세부사항은 구현 전에 확정한다. 모든 기능은 착수 시점에 공개 범위와 완료 근거를 확인하고, 아래에서 미정으로 표시한 의미론은 구현 전에 확정한다.
+주차별 계획은 LANG-1, LANG-3~7을 위한 제안 일정이다. LANG-2는 RFC-0017 검토가 끝날 때까지 구현하지 않는다. LANG-7은 승인된 RFC-0008과 현행 Map 값 저장 설계를 기준으로 구현한다. v1 논리 ABI는 결정되었고 플랫폼 호출 규약과 런타임 등록은 그 계약에 맞춰 검증한다. 모든 기능은 착수 시점에 공개 범위와 완료 근거를 확인하고, 아래에서 미정으로 표시한 의미론은 구현 전에 확정한다.
 
 ### 0.1.4-w1 — 공통 기준선과 승인된 RFC-0008
 
 - [x] [RFC-0008](../rfcs/0008-generic-map-value-storage.md)을 승인하고 [ADR-0018](../adr/0018-generic-map-value-storage.md)과 [현행 설계](../design/memory/generic-map-value-storage.md)에 결정과 계약을 반영했다. 공개 지원 범위 명세는 구현 검증 후 갱신한다.
-- [ ] LANG-1·LANG-3~6의 현재 지원 범위, 관련 회귀 결과와 대상 백엔드, 성능 기준선을 조사한다. LANG-1의 순회·순서·수정 동작과 LANG-3의 빈 리스트·범위 초과 결과, LANG-4의 타입·우선순위·시프트 범위, LANG-5의 범위 경계, LANG-6의 비교 타입과 Attribute 후보를 구현 전에 명세한다.
+- [x] LANG-1·LANG-3~6의 현재 지원 범위, 관련 회귀 및 백엔드 근거, 기존 성능 기준선을 조사했다. 결과는 아래 w1 기준선에 기록한다.
+- [x] 공통 반복 의미론을 [RFC-0018](../rfcs/0018-common-iteration-design.md)에서 확정하고 [ADR-0019](../adr/0019-common-iteration-semantics.md) 및 [IterationPlan 현행 설계](../design/mir/iteration-plan.md)에 반영했다. 이 결정은 0.1.4 LANG-1 Map iteration과 LANG-5 Range/`enumerate` 범위를 고정한다.
+- [ ] 구조적 비교 지원 타입·Map equality, LANG-3 리스트 변경 결과, LANG-4 연산 의미 및 Attribute 관계는 각각 [RFC-0019](../rfcs/0019-structural-value-comparison.md), [RFC-0020](../rfcs/0020-language-attributes.md) 및 해당 작업 검토에서 합의한 뒤 영문·한국어 명세에 반영한다.
+
+### w1 기준선 조사
+
+| 작업 | 현재 지원 및 회귀 근거 | 백엔드·성능 기준선 |
+| --- | --- | --- |
+| LANG-1 Map | 현재 공개 계약은 `len`, 인덱스 조회와 대입이다. 없는 키 조회는 `E3099` 트랩이다. Map `for`는 파싱되지만 네이티브 코드 생성이 `E4017`로 거부한다. [Map 회귀](../reports/benchmarks/0.1.3-w5-llvm-map-reads.md)와 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)는 스칼라·문자열 키의 조회, 중첩 Map/COW, JIT·Debug·LLVM Release를 다룬다. [`remediation_r1_e2e.rs`](../../crates/avocet-cli/tests/remediation_r1_e2e.rs)는 Map 순회 진단을 검사한다. | 0.1.3-w5 기준 15회 중앙값(ms): LLVM 2/2에서 정수 키 100k 25.50, 1m 283.70; 문자열 키 50k 48.05, 500k 527.09. Map은 타깃 지원표상 네이티브 값 제한 지원, WASM 미지원이다. 순회·포함·안전 조회·삭제·키 목록의 기존 성능 기준선은 없다. |
+| LANG-3 리스트 변경 | 현재 명세의 리스트 API에는 `pop`, `insert`, `remove`, `clear`가 없다. 기존 통합은 [`alpha3_col_01_list_basic.avo`](../../tests/ui/pass/alpha3_col_01_list_basic.avo) 등 기본 리스트 픽스처와 `week97` LLVM 리스트·Map 회귀다. 이전 지원 조사에서는 미지원 호출이 `E4008`이었다([0.1.1 기능 검토](../reports/benchmarks/v0.1.1-language-feature-performance-review.md)). | 기존 리스트 `map`·`filter`·`fold`는 JIT/Debug 및 LLVM 경로의 회귀·벤치마크가 있다. 0.1.3 비교 데이터의 `list_map_filter_fold` 중앙값은 1m 25.127ms, 10m 186.549ms다. 새 변경 메서드의 개별 기준선은 없다. 리스트는 네이티브와 WASM에서 지원되지만 새 메서드의 WASM 지원 근거는 없다. |
+| LANG-4 수학 기능 | 정수 산술은 [COR-6 회귀](../../crates/avocet-cli/tests/cor6_integer_e2e.rs), 부동소수점과 우선순위는 [`float_f32_arithmetic.avo`](../../tests/ui/pass/float_f32_arithmetic.avo), [`float_f64_arithmetic.avo`](../../tests/ui/pass/float_f64_arithmetic.avo), [`arithmetic_precedence.avo`](../../tests/ui/pass/arithmetic_precedence.avo)에서 다룬다. 현 명세는 `abs`, `min`, `max`, `clamp`, float `to_fixed`를 제공하지만 신규 수학 함수/비트 연산 목록은 없다. | 기존 반복 산술은 [`numeric_loop`](../reports/benchmarks/0.1.3-w1-performance-baseline.md)와 0.1.3 성능 데이터에 있다. 신규 함수·시프트별 기준선은 없다. 기존 정수 계약은 JIT·Debug·LLVM·WASM 검증 기록을 갖지만 신규 연산 타깃 범위는 미정이다. |
+| LANG-5 범위·`enumerate` | 현 문법 예시는 리스트 `for`와 `while`이다. 정수 범위 구문과 리스트 `enumerate`는 공개 API에 없으며 대응 회귀도 찾지 못했다. 리스트 순회 회귀는 LANG-3과 같은 픽스처가 사용된다. | 일반 정수 반복은 `numeric_loop`로 측정하지만 범위 생성·`enumerate` 전용 측정은 없다. WASM의 리스트 및 정수 실행은 지원되나 신규 범위 하강의 검증 근거는 없다. |
+| LANG-6 비교·Attribute | [`structural_eq_conditions.avo`](../../tests/ui/pass/structural_eq_conditions.avo)는 문자열·리스트·Optional·Result 비교를 검사하고 [`remediation_r1_e2e.rs`](../../crates/avocet-cli/tests/remediation_r1_e2e.rs)는 `check`와 `test`를 실행한다. 현재 native lowering helper는 Optional·Result·List에 구조적 비교를 적용한다. 명세에 레코드·튜플·enum·Map 비교 지원 표는 없다. 공개 Avocet 명세와 파서에서 컴파일 타임 Attribute 구문/후보를 찾지 못했다. | 비교 기능 전용 성능 기준선은 없다. 현재 비교 회귀는 Cranelift JIT 중심이며 신규 복합 비교의 LLVM/WASM 근거는 없다. Attribute는 후보 의미와 타깃이 정해지지 않아 측정·회귀 기준도 없다. |
 
 ### 0.1.4-w2 — LANG-7 공통 값 계약과 런타임
 
@@ -31,7 +43,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w4 — LANG-1 순회와 LANG-3 리스트 변경
 
-- [ ] Map 순회 API를 정하고 순서와 순회 중 변경 동작을 명세·구현한다. JIT·Debug·LLVM Release에서 같은 결과를 검증하고, WASM 지원 여부는 WASM-1 범위와 구분해 진단한다.
+- [ ] 승인된 RFC-0018에 따라 native Map 순회 API를 구현하고, key 오름차순 및 snapshot/COW 동작을 명세·구현한다. JIT·Debug·실제 LLVM Release와 fallback 선택을 검증한다. Map iteration WASM 지원은 WASM-1 범위로 남기고 정확히 진단한다.
 - [ ] 리스트 `pop`, `insert`, `remove`, `clear`를 구현한다. 빈 리스트와 범위 초과 결과, 반환값과 변경 의미를 명세하고 정상·경계·실패 회귀를 추가한다.
 
 ### 0.1.4-w5 — LANG-4 수학 연산과 메서드
@@ -41,17 +53,17 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w6 — LANG-5 범위 반복과 `enumerate`
 
-- [ ] 정수 범위 반복의 경계 포함 여부, 증가·감소, 빈 범위, 부호·폭과 오버플로 종료 동작을 확정하고 `for` 하강을 구현한다.
-- [ ] `enumerate`의 인덱스 시작값과 인덱스 타입, 중첩 순회 동작을 확정한다. 빈·한 원소·경계 범위와 중첩 순회를 JIT·Debug·LLVM Release에서 검증한다.
+- [ ] 승인된 RFC-0018에 따라 half-open `start..end [by step]` Range와 checked zero/direction/overflow 동작을 구현한다. 빈·경계 범위를 Cranelift 및 실제 LLVM에서 검증한다.
+- [ ] 승인된 RFC-0018에 따라 0-based `i64` index의 eager, composable `enumerate()`를 구현한다. 빈·한 원소·index 경계, 중첩 순회 및 adapter composition을 JIT·Debug·실제 LLVM Release에서 검증한다.
 
 ### 0.1.4-w7 — LANG-6 구조적 동등 비교
 
-- [ ] 구조적 비교를 지원할 타입과 비교 의미를 정한다. 레코드, 튜플, enum, 리스트, Option·Result와 맵의 지원 여부 및 부동소수점 NaN 동작을 명시한다.
+- [ ] [RFC-0019](../rfcs/0019-structural-value-comparison.md)을 검토해 구조적 비교 타입과 의미를 정한다. 레코드, 튜플, enum, 리스트, Option·Result와 Map 지원 여부 및 부동소수점 NaN 동작을 명시한다.
 - [ ] 지원 타입의 `==`·`!=`를 구현하고 중첩 값, 다른 variant, 빈 컬렉션, NaN과 백엔드 일치 회귀를 추가한다. 미지원 타입은 모호한 런타임 결과 대신 정확한 진단을 낸다.
 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
 
-- [ ] 컴파일 타임 Attribute의 이름, 적용 대상, 인자 타입, 조건식, 평가 시점과 진단을 확정한다. 합의된 범위만 구현 대상으로 삼고, 범위를 확정하지 못한 Attribute는 추가하지 않는다.
+- [ ] [RFC-0020](../rfcs/0020-language-attributes.md)을 검토해 `@inline`, `@deprecated`, `@cfg`, `@experimental`의 적용 대상, 인자, 조건식, 평가 시점과 진단을 확정한다. 합의된 범위만 구현 대상으로 삼고, 범위를 확정하지 못한 Attribute는 추가하지 않는다.
 - [ ] 선택한 Attribute의 정상·경계·오류 사례를 검사하고 명세와 지원 타깃을 동기화한다. 컴파일 타임 평가가 런타임 부작용이나 백엔드별 의미 차이를 만들지 않는지 확인한다.
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
@@ -72,4 +84,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이며 구현은 시작하지 않았다. RFC-0008은 승인되었고 ADR-0018 및 현행 설계에 반영되었다. LANG-2는 보류한다. 함수형 반복 연산의 범위는 RFC-0017 검토 후 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이며 구현은 시작하지 않았다. RFC-0008은 ADR-0018 및 현행 설계에, 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 구조적 비교와 Attribute는 RFC-0019·0020 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

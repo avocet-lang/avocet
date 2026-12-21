@@ -21,6 +21,9 @@
 | [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Proposed | [ADR-0015 검토안](../adr/0015-incremental-mcp-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
 | [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
+| [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
+| [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Draft | 없음 |
+| [RFC-0020](0020-language-attributes.md) | 언어 Attribute와 조건부 컴파일 | Draft | 없음 |
 
 ## 작성
 
