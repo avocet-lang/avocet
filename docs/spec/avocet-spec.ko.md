@@ -67,7 +67,7 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 ### 선언 Attribute
 
-> **상태:** [RFC-0020](../rfcs/0020-language-attributes.md)에서 승인했으며 아직 구현되지 않았다. 구현 전까지 컴파일러는 `@`를 `E1001`로 거부한다.
+> **상태:** [RFC-0020](../rfcs/0020-language-attributes.md)대로 구현되었다.
 
 Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 `pub`, `async`, `extern` 키워드 앞에 한 줄씩 쓴다. 문서 주석이 가장 앞에 오며 Attribute를 사이에 두어도 선언에 연결된다. 이름과 인자 이름은 대소문자를 구분한다. 인자는 이름 있는 인자만 쓰며 순서는 자유다. 값은 보간 없는 문자열 리터럴이고 일반 이스케이프를 따른다. 호출, 이름, 그 밖의 식은 인자가 될 수 없다. 아래 built-in만 존재하며 사용자 정의 Attribute와 조건부 컴파일은 없다.
 

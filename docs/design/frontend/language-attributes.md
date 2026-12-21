@@ -210,9 +210,8 @@ API 상태 진단은 HIR에서 끝나므로 백엔드와 무관하다. LLVM Rele
 
 - 구현·테스트 완료: 구문과 Formatter, 등록표와 HIR 검증(`E4020`~`E4024`), 같은 모듈·다른 모듈의 `W4025`/`W4026`과 경로 통합, 모듈 interface 지문, MIR 인라인 후보 확장과 `InliningStats`, MIR 지문, MLIR `avocet.inline_hint` → LLVM `inlinehint`, 문서 인덱스·`avocet doc`, LSP, MCP. 근거는 [Testing and Verification](#testing-and-verification)의 테스트다.
 - 인라이너 결함 수정: `build_inline_template`이 본문 끝의 tail `if`에 든 `return`을 검사하지 않아, `if ... { return a } else { return b }`로 끝나는 helper를 인라인하면 그 `return`이 호출자를 빠져나갔다(`@inline` 없이 반복문 안 호출에서도 재현). 이제 tail `if`도 문장 형태와 같이 값으로 정규화하고, `return` 검사는 `visit_block_stmts`로 모든 깊이를 본다. 정규화 뒤 `return`이 남는 함수는 후보에서 뺀다. 회귀: `returning_if_tail_is_inlined_without_returns`, `inline_attribute_keeps_native_output`.
-- 미검증: 이 환경에 `clang`/`llc`가 없어 LLVM Release는 Cranelift로 fallback했고(LLVM `inlinehint` 방출은 IR 단위 테스트로만 확인), WASM은 빌드만 확인했다(실행기 없음). 다른 패키지 사이의 상태 경고는 별도 테스트가 없다.
-
-명세의 구현 예정 표시는 LLVM Release·WASM 실행을 검증한 뒤 제거한다.
+- 백엔드 검증: `inline_attribute_keeps_native_output`이 `@inline` 유무 두 프로그램의 출력을 `run`, JIT `test`, Debug `build`, LLVM Release `build`(clang 18.1.3 `-O3`), `wasm32-wasip2` 컴포넌트(Wasmtime 52.0.0)에서 비교한다. `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1`로 실행해 fallback이나 실행기 누락 없이 통과했다(2026-12-21).
+- 남은 일: 다른 패키지 사이의 상태 경고 테스트와 [RFC-0020 Verification](../../rfcs/0020-language-attributes.md#verification) 결과 보고서.
 
 ## Known Limitations
 

@@ -68,7 +68,7 @@ Documentation comments are `///` line comments and `/** ... */` block comments. 
 
 ### Declaration Attributes
 
-> **Status:** accepted in [RFC-0020](../rfcs/0020-language-attributes.md), not yet implemented. Until it lands, the compiler rejects `@` with `E1001`.
+> **Status:** implemented as specified in [RFC-0020](../rfcs/0020-language-attributes.md).
 
 An attribute is written as `@name` or `@name(key: value, ...)` on its own line before a declaration and its `pub`, `async`, or `extern` keyword. Documentation comments come first and stay attached across attributes. Names and keys are case-sensitive. Arguments are named only, in any order, and each value is a string literal without interpolation (ordinary escapes apply). Calls, names, and other expressions are not arguments. Only the built-in attributes below exist; there are no user-defined attributes and no conditional compilation.
 

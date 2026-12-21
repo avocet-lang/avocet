@@ -11,7 +11,7 @@ Avocet의 문법은 **AI의 코드 생성·수정 정확도(AST 안정성)**와 
 Program        = { TopLevelDecl } ;
 TopLevelDecl   = Attributes ( UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ) ;
 
-(* 선언 Attribute (RFC-0020, 승인·구현 예정). 문법은 모든 선언 앞에 Attribute를 받고,
+(* 선언 Attribute (RFC-0020). 문법은 모든 선언 앞에 Attribute를 받고,
    허용 대상과 인자는 명세의 "선언 Attribute" 표가 정한다. 그 밖의 대상은 E4022다. *)
 Attributes     = { Attribute } ;
 Attribute      = "@" IDENT [ "(" [ AttrArg { "," AttrArg } [ "," ] ] ")" ] ;

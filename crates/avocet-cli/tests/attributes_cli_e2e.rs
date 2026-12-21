@@ -182,6 +182,48 @@ test "hinted helpers" {
 }
 "#;
 
+/// Builds `source` for `wasm32-wasip2` and, when Wasmtime is installed, runs the component.
+/// `AVOCET_REQUIRE_WASMTIME` turns a missing Wasmtime into a failure.
+fn assert_wasm_output(root: &Path, name: &str, source: &Path) {
+    let wasm = root.join(format!("{name}.wasm"));
+    let build = cli()
+        .args(["build", "--target", "wasm32-wasip2", "-o"])
+        .arg(&wasm)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{name} wasm build: {build:?}");
+    let available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required"
+    );
+    if !available {
+        return;
+    }
+    let run = Command::new("wasmtime")
+        .args([
+            "run",
+            "-C",
+            "cache=n",
+            "--invoke",
+            "wasi:cli/run.run@0.2.3()",
+        ])
+        .arg(root.join(format!("{name}.component.wasm")))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{name} wasm run: {run:?}");
+    // `--invoke` prints the `run` result (`ok`) after the program output.
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        format!("{INLINE_EXPECTED}ok\n"),
+        "{name} wasm"
+    );
+}
+
 const INLINE_EXPECTED: &str = "smallsmallmidbigbig13 40 25 big small -1";
 
 #[test]
@@ -219,6 +261,12 @@ fn inline_attribute_keeps_native_output() {
                 .output()
                 .unwrap();
             assert!(build.status.success(), "{name} build {flags:?}: {build:?}");
+            if String::from_utf8_lossy(&build.stderr).contains("falling back to Cranelift") {
+                assert!(
+                    std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                    "{name}: LLVM Release is required: {build:?}"
+                );
+            }
             let output = Command::new(&executable).output().unwrap();
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
@@ -226,6 +274,7 @@ fn inline_attribute_keeps_native_output() {
                 "{name} build {flags:?}"
             );
         }
+        assert_wasm_output(&root, name, &source);
     }
     fs::remove_dir_all(root).ok();
 }

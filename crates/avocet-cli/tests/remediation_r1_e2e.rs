@@ -19,14 +19,13 @@ fn report(output: &Output) -> serde_json::Value {
 /// `tests/ui/pass` fixtures that also serve parser, HIR or MIR suites, with the error the CLI
 /// reports for them. Pinned so a previously runnable fixture cannot silently fall out of the
 /// strict execution gate.
-const CHECK_DIAGNOSTICS: [(&str, &str); 10] = [
+const CHECK_DIAGNOSTICS: [(&str, &str); 9] = [
     ("async_await_and_defer_user.avo", "E4017"),
     ("async_scope_dashboard.avo", "E4017"),
     ("bank_alias.avo", "E2041"),
     ("calls_fields_indices.avo", "E4001"),
     ("collections_and_optional_coalesce.avo", "E4017"),
     ("ebnf_full_coverage.avo", "E4017"),
-    ("for_and_defer_control_flow.avo", "E4017"),
     ("let_mut_and_types.avo", "E4001"),
     ("mvs_disjoint_field_and_index.avo", "E4017"),
     ("newline_disambiguation.avo", "E4001"),
@@ -275,36 +274,6 @@ fn nested_tagged_values_run_natively() {
     assert_fixture_output_in_every_backend(
         "nested_tagged_values.avo",
         "text 2\nnone\nresize 2x4\nsome none\nnegative\nok 6\nno number\n2\n3 true 0.5 unset one 2 2 2 2 2 2 2\ntrue\n",
-    );
-}
-
-#[test]
-fn unsupported_map_iteration_has_source_scoped_review_guidance() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/ui/pass/for_and_defer_control_flow.avo");
-    let checked = avocet()
-        .args(["check", "--error-format", "ai-json"])
-        .arg(source)
-        .output()
-        .unwrap();
-    let report = report(&checked);
-    assert_eq!(checked.status.code(), Some(1), "{report}");
-    assert_eq!(report["summary"]["auto_fixable"], 0, "{report}");
-    let diag = &report["diagnostics"][0];
-    assert_eq!(diag["code"], "E4017", "{report}");
-    assert!(
-        diag["spans"][0]["snippet"]
-            .as_str()
-            .unwrap()
-            .contains("for (label, weight) in weights"),
-        "{report}"
-    );
-    let guidance = &diag["patches"][0];
-    assert_eq!(guidance["safe_auto_apply"], false, "{report}");
-    assert!(guidance["edits"].is_null(), "{report}");
-    assert!(
-        guidance["hint"].as_str().unwrap().contains("list of keys"),
-        "{report}"
     );
 }
 

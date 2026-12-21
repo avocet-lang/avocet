@@ -66,8 +66,8 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
 
 - [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 구현 예정으로 반영했다.
-- [ ] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 진행 중: 기능과 테스트, 기존 인라이너의 `return` 결함 수정이 들어갔고, LLVM Release·WASM 실행 검증이 남았다([설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)).
-- [ ] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다.
+- [ ] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 진행 중: 기능과 테스트, 기존 인라이너의 `return` 결함 수정이 들어갔고 명세의 구현 예정 표시를 제거했다. 다른 패키지 사이의 상태 경고 테스트가 남았다([설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)).
+- [ ] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다. 진행 중: `@inline` 유무 출력 비교는 JIT·Debug·실제 LLVM Release·WASM(Wasmtime)에서 통과했고, 보고서가 남았다.
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
 
