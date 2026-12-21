@@ -1065,6 +1065,67 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     }
                     _ => false,
                 },
+                "avocet.list_insert" => match operands.as_slice() {
+                    [(_, list_ty), (_, MlirType::I64), (_, value)] => {
+                        let stride = attrs.iter().find_map(|(key, attr)| match attr {
+                            MlirAttr::Int(v) if key == "stride" => Some(*v),
+                            _ => None,
+                        });
+                        (is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
+                            && stride.is_some_and(|stride| stride > 0)
+                            && (int_bits(value).is_some()
+                                || matches!(
+                                    value,
+                                    MlirType::I128
+                                        | MlirType::F64
+                                        | MlirType::F32
+                                        | MlirType::AvocetStr
+                                        | MlirType::AvocetObj
+                                        | MlirType::AvocetList
+                                ))
+                    }
+                    _ => false,
+                },
+                "avocet.list_remove" | "avocet.list_pop" => {
+                    let valid_args = if op_name == "avocet.list_pop" {
+                        matches!(operands.as_slice(), [(_, list_ty)] if is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
+                    } else {
+                        matches!(operands.as_slice(), [(_, list_ty), (_, MlirType::I64)] if is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
+                    };
+                    valid_args
+                        && result.as_ref().is_some_and(|(_, result_ty)| {
+                            matches!(result_ty, MlirType::AvocetObj | MlirType::I128)
+                        })
+                        && attrs.iter().any(|(key, attr)| {
+                            key == "stride" && matches!(attr, MlirAttr::Int(v) if *v > 0)
+                        })
+                        && attrs
+                            .iter()
+                            .any(|(key, attr)| key == "elem_ty" && matches!(attr, MlirAttr::Str(_)))
+                        && attrs
+                            .iter()
+                            .find_map(|(key, attr)| match (key.as_str(), attr) {
+                                ("elem_ty", MlirAttr::Str(ty)) => Some(ty.as_str()),
+                                _ => None,
+                            })
+                            .is_some_and(|elem_ty| {
+                                result.as_ref().is_some_and(|(_, result_ty)| {
+                                    (*result_ty == MlirType::I128) == (elem_ty == "i128")
+                                })
+                            })
+                }
+                "avocet.list_clear" => {
+                    matches!(operands.as_slice(), [(_, list_ty)] if is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
+                        && attrs.iter().any(|(key, attr)| {
+                            key == "stride" && matches!(attr, MlirAttr::Int(v) if *v > 0)
+                        })
+                        && attrs.iter().any(|(key, attr)| {
+                            key == "elem_rc" && matches!(attr, MlirAttr::Bool(_))
+                        })
+                        && attrs
+                            .iter()
+                            .any(|(key, attr)| key == "elem_ty" && matches!(attr, MlirAttr::Str(_)))
+                }
                 "avocet.make_unique" => match string_attr(attrs, "kind") {
                     // `avocet_cow_list` dups the elements of a one-word list of heap values,
                     // as Cranelift's `list_copy` and `list_dup_elems` do (Week 95).

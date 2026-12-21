@@ -28,9 +28,9 @@ use crate::arena::{
     avocet_arena_set, avocet_cow_pool,
 };
 use crate::collections::{
-    AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_len, avocet_list_new_layout,
-    avocet_list_push_bytes, avocet_par_alloc_list, avocet_str_bytes, avocet_str_new,
-    list_elems_raw,
+    AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_insert_bytes, avocet_list_len,
+    avocet_list_new_layout, avocet_list_push_bytes, avocet_list_remove_bytes,
+    avocet_par_alloc_list, avocet_str_bytes, avocet_str_new, list_elems_raw,
 };
 use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
 use crate::sys::{
@@ -127,6 +127,8 @@ macro_rules! core_fns {
 }
 
 core_fns! {
+    avocet_list_insert_bytes(I64, I64, I64, I64) -> I64;
+    avocet_list_remove_bytes(I64, I64, I64, I64) -> I64;
     #[cfg(not(target_family = "wasm"))]
     avocet_tensor_drop(I64);
     #[cfg(not(target_family = "wasm"))]

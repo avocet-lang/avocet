@@ -473,11 +473,9 @@ fn promote_non_escaping_in_body(
     }
 }
 
-/// A builtin list method that changes the list in place (`xs.push(v)`) reaches CFG MIR as a
-/// dynamic callee spelling its receiver (`"xs.push"`), not as an argument. Growing the list
-/// reallocates its element buffer, which a fixed-size stack object cannot provide, so the
-/// receiver stays on the heap. Same-named locals in different scopes are all kept on the
-/// heap, which only forgoes a promotion.
+/// Builtin list mutations reach CFG MIR as a dynamic callee spelling their receiver. `push` and
+/// `insert` can grow the element buffer, so their receiver stays on the heap. Other mutations
+/// can use a stack list when escape analysis proves it is not shared.
 /// MVS on the stack. A stack object counts no references, so code generation cannot tell when
 /// an in-place update (`a.x = 1`, `xs[i] = v`) writes into an object that another binding also
 /// sees; it leaves stack bindings out of copy-on-write (`uniqueness.rs`). So a value that is
@@ -532,6 +530,33 @@ fn keep_updated_shared_values_on_heap(
     }
     for bb in &body.blocks {
         for inst in &bb.insts {
+            if let MirInst::Assign {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            }
+            | MirInst::Eval {
+                rvalue: MirRvalue::Call { callee, args },
+                ..
+            } = inst
+                && let Some((_, method)) = callee.rsplit_once('.')
+                && matches!(
+                    method,
+                    "push" | "insert" | "__pop" | "__remove" | "remove" | "clear"
+                )
+            {
+                if let Some(receiver) = args.first().and_then(|arg| match &arg.operand {
+                    MirOperand::Place(place) => Some(place),
+                    _ => None,
+                }) && matches!(place_ty(body, structs, receiver), Some(Ty::List(_)))
+                    && let Some(root) = root_key(receiver)
+                {
+                    let group = find(&mut parent, root);
+                    updated.insert(group);
+                    if matches!(method, "push" | "insert") {
+                        takes_heap.insert(group);
+                    }
+                }
+            }
             let (place, stored) = match inst {
                 MirInst::Assign { place, rvalue, .. } => (
                     place,

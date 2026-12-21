@@ -181,9 +181,9 @@ const STR_METHODS: &[&str] = &[
 ];
 
 const LIST_METHODS: &[&str] = &[
-    "len", "is_empty", "push", "get", "first", "last", "contains", "index_of", "reversed", "slice",
-    "concat", "sorted", "sort_by", "sum", "min", "max", "join", "map", "filter", "any", "all",
-    "count", "find", "fold", "clone",
+    "len", "is_empty", "push", "pop", "insert", "remove", "clear", "get", "first", "last",
+    "contains", "index_of", "reversed", "slice", "concat", "sorted", "sort_by", "sum", "min",
+    "max", "join", "map", "filter", "any", "all", "count", "find", "fold", "clone",
 ];
 
 const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed"];
@@ -1114,6 +1114,22 @@ impl BodyChecker<'_, '_> {
             "push" => {
                 let lowered = self.check_args(method, args, std::slice::from_ref(elem));
                 b.method(recv, "push", lowered, Ty::Unit)
+            }
+            "pop" => {
+                self.check_args(method, args, &[]);
+                b.method(recv, "__pop", Vec::new(), opt(elem.clone()))
+            }
+            "remove" => {
+                let lowered = self.check_args(method, args, &[Ty::I64]);
+                b.method(recv, "__remove", lowered, opt(elem.clone()))
+            }
+            "insert" => {
+                let lowered = self.check_args(method, args, &[Ty::I64, elem.clone()]);
+                b.method(recv, "insert", lowered, Ty::Unit)
+            }
+            "clear" => {
+                self.check_args(method, args, &[]);
+                b.method(recv, "clear", Vec::new(), Ty::Unit)
             }
             "is_empty" => {
                 self.check_args(method, args, &[]);

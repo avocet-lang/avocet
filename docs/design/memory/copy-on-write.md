@@ -39,6 +39,12 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 단독 소유일 때의 비용은 헤더를 한 번 읽는 것이다. 반복문에서 이미 단독 소유임이 증명되면 검사를 없앤다. 3천만 회 갱신하는 `cow_loop`의 결과는 [성능 보고서](../../reports/benchmarks/week58-cpu-and-simd-performance.md#cow-탐침)에 있다.
 
+## List Mutation Ownership
+
+`push`, `insert`, `pop`, `remove`, `clear`는 먼저 변경 대상 List branch를 단독 소유로 만든다. `push`와 `insert`는 element buffer가 커질 수 있으므로 탈출 분석에서 List 객체를 힙에 둔다. `pop`, `remove`, `clear`는 유일한 branch 안의 slot만 고치며 비공유 stack List에서도 동작할 수 있다.
+
+런타임의 `insert_bytes`와 `remove_bytes`는 stride 크기만큼 slot을 raw move하고 참조 카운트를 조작하지 않는다. 호출자는 삽입할 참조 값의 List 소유권을 먼저 복제한다. 제거 결과는 slot의 소유권을 그대로 출력 값으로 이동한다. `clear`는 각 slot을 이동해 꺼낸 뒤 typed drop을 한 번 호출하고 List 길이를 0으로 만든다. 이 순서는 공유 원본을 바꾸지 않으며 이동한 slot을 이중 해제하지 않는다.
+
 ## Testing and Verification
 
 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release의 결과를 비교한다.

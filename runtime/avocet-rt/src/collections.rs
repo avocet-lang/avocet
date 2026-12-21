@@ -597,6 +597,108 @@ pub unsafe extern "C" fn avocet_list_set_bytes(
     }
 }
 
+/// Inserts one inline value at `idx`, shifting later elements one slot to the right.
+/// Returns 1 on success and 0 when the index or value layout is invalid. The caller owns
+/// `value` and is responsible for retaining any references represented by its bytes.
+///
+/// # Safety
+/// `list` must be a live list and `value` must point to at least `size` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_insert_bytes(
+    list: *mut u8,
+    idx: i64,
+    value: *const u8,
+    size: usize,
+) -> i64 {
+    if list.is_null() || value.is_null() || idx < 0 {
+        return 0;
+    }
+    let l = unsafe { &mut *(list as *mut AvocetList) };
+    let index = idx as usize;
+    if index > l.len || size > l.stride {
+        return 0;
+    }
+    if let Some(fresh) = unsafe {
+        crate::pin::detach_list_buffer_if_pinned_layout(list, l.data, l.len, l.cap, l.stride)
+    } {
+        l.data = fresh;
+    }
+    if l.len == l.cap {
+        let new_cap = if l.cap == 0 { 4 } else { l.cap * 2 };
+        let new_layout = list_buffer_layout(new_cap, l.stride);
+        let new_data = unsafe { alloc(new_layout) as *mut i64 };
+        if new_data.is_null() {
+            handle_alloc_error(new_layout);
+        }
+        if l.len > 0 {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    l.data.cast::<u8>(),
+                    new_data.cast::<u8>(),
+                    l.len * l.stride,
+                )
+            };
+        }
+        if l.cap > 0 && !l.data.is_null() {
+            let old_layout = list_buffer_layout(l.cap, l.stride);
+            if !crate::pin::park_list_buffer_if_pinned(list, l.data, old_layout) {
+                unsafe { dealloc(l.data.cast::<u8>(), old_layout) };
+            }
+        }
+        l.data = new_data;
+        l.cap = new_cap;
+    }
+    let data = l.data.cast::<u8>();
+    unsafe {
+        let at = data.add(index * l.stride);
+        ptr::copy(at, at.add(l.stride), (l.len - index) * l.stride);
+        ptr::write_bytes(at, 0, l.stride);
+        ptr::copy_nonoverlapping(value, at, size);
+    }
+    l.len += 1;
+    1
+}
+
+/// Moves one inline value out of a list and shifts later elements one slot to the left.
+/// Returns 1 when an element was removed and 0 for an invalid or out-of-range index.
+///
+/// # Safety
+/// `value_out` must point to at least `size` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_remove_bytes(
+    list: *mut u8,
+    idx: i64,
+    value_out: *mut u8,
+    size: usize,
+) -> i64 {
+    if value_out.is_null() {
+        return 0;
+    }
+    unsafe { ptr::write_bytes(value_out, 0, size) };
+    if list.is_null() || idx < 0 {
+        return 0;
+    }
+    let l = unsafe { &mut *(list as *mut AvocetList) };
+    let index = idx as usize;
+    if index >= l.len || size > l.stride {
+        return 0;
+    }
+    if let Some(fresh) = unsafe {
+        crate::pin::detach_list_buffer_if_pinned_layout(list, l.data, l.len, l.cap, l.stride)
+    } {
+        l.data = fresh;
+    }
+    let data = l.data.cast::<u8>();
+    unsafe {
+        let at = data.add(index * l.stride);
+        ptr::copy_nonoverlapping(at, value_out, size);
+        ptr::copy(at.add(l.stride), at, (l.len - index - 1) * l.stride);
+        ptr::write_bytes(data.add((l.len - 1) * l.stride), 0, l.stride);
+    }
+    l.len -= 1;
+    1
+}
+
 /// MVS copy-on-write of a list, for generated code without a list layout of its own (the LLVM
 /// IR of the MLIR pipeline): `list` itself if it is unique, otherwise a copy
 /// ([`avocet_list_copy`]) that takes a reference to each element when `elem_rc` is non-zero,

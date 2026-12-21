@@ -48,8 +48,8 @@ pub(super) fn place_path(place: &super::MirPlace) -> Vec<&super::MirPlace> {
     out
 }
 
-/// The receiver a builtin method call updates in place: a list for `push`, a pool for
-/// `insert`, `set`, `remove` and `clear`. `None` for every other call.
+/// The receiver a builtin method call updates in place: a list for `push`, `insert`, `remove`,
+/// and `clear`, a pool for `insert`, `set`, `remove` and `clear`. `None` for other calls.
 pub(super) fn updated_receiver<'a>(
     callee: &str,
     receiver_ty: impl FnOnce(&super::MirPlace) -> Option<Ty>,
@@ -61,9 +61,13 @@ pub(super) fn updated_receiver<'a>(
     };
     let ty = receiver_ty(place)?;
     let updates = match method {
-        "push" => matches!(ty, Ty::List(_)),
-        "insert" | "set" | "clear" => jit_ownership::pool_elem(&ty).is_some(),
-        "remove" => matches!(ty, Ty::Map { .. }) || jit_ownership::pool_elem(&ty).is_some(),
+        "push" | "__pop" | "__remove" => matches!(ty, Ty::List(_)),
+        "insert" => matches!(ty, Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some(),
+        "clear" => matches!(ty, Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some(),
+        "set" => jit_ownership::pool_elem(&ty).is_some(),
+        "remove" => {
+            matches!(ty, Ty::Map { .. } | Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some()
+        }
         _ => false,
     };
     updates.then_some(place)
