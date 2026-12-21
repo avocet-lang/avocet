@@ -1269,6 +1269,40 @@ mod tests {
     }
 
     #[test]
+    fn generic_map_v1_runtime_signatures_match_the_stable_abi() {
+        let signature = |name| {
+            let index = core_fn_index(name).unwrap_or_else(|| panic!("missing {name}"));
+            let function = &CORE_FNS[index];
+            (function.params, function.ret)
+        };
+        assert_eq!(
+            signature("avocet_map_new_v1"),
+            (&[I32, I64, I64][..], Some(I32))
+        );
+        assert_eq!(
+            signature("avocet_map_insert_owned_v1"),
+            (&[I64, I64, I64][..], Some(I32))
+        );
+        assert_eq!(
+            signature("avocet_map_get_owned_v1"),
+            (&[I64, I64, I64, I64][..], Some(I32))
+        );
+        assert_eq!(
+            signature("avocet_map_copy_v1"),
+            (&[I64, I64][..], Some(I32))
+        );
+        assert_eq!(
+            signature("avocet_map_cow_owned_v1"),
+            (&[I64, I64][..], Some(I32))
+        );
+        assert_eq!(signature("avocet_map_drop_v1"), (&[I64][..], None));
+        assert_eq!(
+            signature("avocet_value_descriptor_v1_for_legacy_kind"),
+            (&[I64][..], Some(I64))
+        );
+    }
+
+    #[test]
     fn http_respond_with_content_type_registration() {
         let index = core_fn_index("avocet_http_respond_with_content_type");
 

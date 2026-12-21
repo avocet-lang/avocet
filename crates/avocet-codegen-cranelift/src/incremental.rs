@@ -66,6 +66,10 @@ pub struct IncrementalProject {
     db: salsa::DatabaseImpl,
     modules: Vec<ModuleEntry>,
     by_name: HashMap<String, usize>,
+    /// Compiled object bytes are cached only in this project instance and are never serialized.
+    /// A process therefore cannot load an object built against another runtime ABI version. If
+    /// this cache becomes persistent, its schema/key must include the runtime ABI version before
+    /// cached objects can be reused across compiler or runtime upgrades.
     fn_cache: HashMap<(String, String), CachedFnUnit>,
 }
 

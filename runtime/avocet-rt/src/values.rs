@@ -831,6 +831,11 @@ mod map_descriptor_tests {
         );
         assert_eq!(found, 1);
         assert_eq!(out, Pair([11, 29]));
+        let native = unsafe { &*map.cast::<NativeMap>() };
+        assert!(matches!(
+            &native.entries.get(&Key::Scalar(4)).unwrap().storage,
+            SlotStorage::Inline(_)
+        ));
 
         let mut copied = std::ptr::null_mut();
         assert_eq!(unsafe { avocet_map_copy_v1(map, &mut copied) }, MAP_OK);
@@ -846,6 +851,24 @@ mod map_descriptor_tests {
 
     #[test]
     fn v1_stores_large_aligned_and_zero_sized_values() {
+        let scalar_desc = ValueDescriptorV1::trivial(8, 8);
+        let mut scalar_map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &scalar_desc, &mut scalar_map) },
+            MAP_OK
+        );
+        let mut scalar = 44u64;
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(scalar_map, 0, (&mut scalar as *mut u64).cast(),) },
+            MAP_OK
+        );
+        let native = unsafe { &*scalar_map.cast::<NativeMap>() };
+        assert!(matches!(
+            &native.entries.get(&Key::Scalar(0)).unwrap().storage,
+            SlotStorage::Inline(_)
+        ));
+        unsafe { avocet_map_drop_v1(scalar_map) };
+
         let large_desc = ValueDescriptorV1::trivial(32, 16);
         let mut map = std::ptr::null_mut();
         assert_eq!(
@@ -865,6 +888,11 @@ mod map_descriptor_tests {
         );
         assert_eq!(found, 1);
         assert_eq!(out, Large([0x5a; 32]));
+        let native = unsafe { &*map.cast::<NativeMap>() };
+        assert!(matches!(
+            &native.entries.get(&Key::Scalar(1)).unwrap().storage,
+            SlotStorage::Indirect { .. }
+        ));
         unsafe { avocet_map_drop_v1(map) };
 
         let unit_desc = ValueDescriptorV1::trivial(0, 1);
@@ -884,6 +912,11 @@ mod map_descriptor_tests {
             MAP_OK
         );
         assert_eq!(found, 1);
+        let native = unsafe { &*unit_map.cast::<NativeMap>() };
+        assert!(matches!(
+            &native.entries.get(&Key::Scalar(8)).unwrap().storage,
+            SlotStorage::ZeroSized
+        ));
         found = 9;
         assert_eq!(
             unsafe { avocet_map_get_owned_v1(unit_map, 9, &mut unit, &mut found) },
@@ -902,6 +935,15 @@ mod map_descriptor_tests {
         let mut map = 1usize as *mut u8;
         assert_eq!(
             unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &invalid, &mut map) },
+            MAP_INVALID
+        );
+        assert_eq!(map, 1usize as *mut u8);
+        let unsupported = ValueDescriptorV1 {
+            abi_version: 2,
+            ..ValueDescriptorV1::trivial(8, 8)
+        };
+        assert_eq!(
+            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &unsupported, &mut map) },
             MAP_INVALID
         );
         assert_eq!(map, 1usize as *mut u8);
