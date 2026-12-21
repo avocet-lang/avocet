@@ -164,13 +164,43 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
     debug_and_release(
         "map_reads",
         &source,
+        3,
         2,
-        1,
         &["main"],
         Some(
-            "0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\ntrue\ntrue\n1\n17\ntrue\ntrue\ntrue\ntrue\n",
+            "0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\ntrue\ntrue\n1\n17\ntrue\ntrue\ntrue\ntrue\n1\n3\n",
         ),
     );
+}
+
+#[test]
+fn map_iteration_compiles_with_llvm_and_matches_debug() {
+    let source = repo().join("tests/llvm_values/map_iteration.avo");
+    debug_and_release("map_iteration", &source, 1, 1, &[], Some("2\n3\n"));
+}
+
+#[test]
+fn wasm_map_iteration_reports_the_iterable_expression() {
+    let dir = scratch("wasm_map_iteration");
+    let source = dir.join("map_iteration.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let values = {\"key\": 1}\n    for (key, value) in values { println(key + value.to_str()) }\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("build")
+        .arg("--target=wasm32-wasip2")
+        .arg("-o")
+        .arg(dir.join("map_iteration.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert!(diagnostic.contains("E4017"), "{diagnostic}");
+    assert!(diagnostic.contains("values"), "{diagnostic}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -10,14 +10,14 @@ phase3a_release: v0.1.0-beta.2
 phase3b_release: v0.1.0-beta.3
 phase4a_release: v0.1.0-beta.4
 target: AI Coding Agents (Vibe Coding / MCP)
-approx_tokens: ~3,850
+approx_tokens: ~4,500
 ---
 
 # Avocet 언어 압축 명세서 (Compact Specification)
 
 Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언어다. Python의 간결함, Rust의 메모리 안전성, C의 실행 속도를 결합하되 **명시적 라이프타임(`'a`)과 가비지 컬렉터(GC)가 없다.**
 
-> 참고: MCP 서버(`avocet://spec/compact`)에 컴파일 타임 내장(`include_str!`)되는 공식 단일 진실 공급원은 영문본 [`avocet-spec.md`](avocet-spec.md)입니다. 본 문서는 한국어 개발자·에이전트 참조용 동기화 버전입니다.
+> 본 문서는 영문본과 동일한 언어 계약을 스스로 정의하는 독립 명세이다. 영문과 한국어 본문은 같은 구조와 예외 코드를 공유하며 함께 검토한다.
 
 ## 1. 핵심 원칙 (Golden Rules)
 
@@ -48,12 +48,22 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 | 빌드·실행 | `avocet build [--release]` / `avocet run [--release] [-- ARGS]` | Debug는 Cranelift AOT를 사용한다. Release는 하강할 수 있는 호스트 함수를 MLIR과 LLVM `-O3`로, 나머지 함수를 Cranelift로 컴파일해 하나의 실행 파일로 링크한다. 빌드는 Cranelift에 남긴 함수와 사유를 경고하고 `llvm-modules=i/m`(전체 모듈 중 LLVM이 전부 컴파일한 모듈 수)와 `llvm-fns=k/n`을 보고한다. 하강할 수 있는 함수가 없으면 경고와 함께 프로그램 전체를 Cranelift로 빌드한다. 작업 공간에서는 모듈마다 LLVM 오브젝트를 만들고, LLVM 함수는 다른 모듈의 함수와 메서드를 모듈 ABI로 호출한다. 경고는 Cranelift에 남긴 함수를 `모듈.함수`로 표시한다. |
 | 진입점 | `pub fn main()` / `pub fn main() -> i32` | 매개변수 없음: 인자는 `std.env.args()`로 읽는다. 반환한 `i32`가 종료 코드이며, `std.process.exit(code)`로 일찍 끝낼 수 있다 |
 | API 시그니처 | `pub extern fn read_text(path: str) -> Result<str, str>` | 최상위 메타데이터 선언. `avocet doc`은 `pub` 선언을 포함한다 |
-| 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬·Git 의존성, 멀티 패키지 워크스페이스, `[native]` C 라이브러리 설정([매니페스트 표준](package-manifest.ko.md)) 지원 |
+| 패키지 관리 | `Avocet.toml`, `Avocet.lock`, `avocet pkg <init\|add\|lock\|tree>` | 로컬 및 Git 의존성, 멀티 패키지 워크스페이스, 네이티브 C 라이브러리 설정 |
 | 정규 포매터 | `avocet fmt <paths> [--check]` | 멱등 AST 기반 One-Obvious-Way 포매터. 문장·필드 등 형제 항목 사이의 빈 줄 하나는 시각적 구분으로 보존하며, 여러 빈 줄은 하나로 줄인다 |
+
+### 패키지·워크스페이스 매니페스트
+
+`Avocet.toml`은 제한된 TOML을 쓴다: 테이블·점 테이블, 따옴표 문자열, 문자열 배열, 의존성 inline table, `#` 주석을 허용한다. 숫자·불리언·단일 따옴표 문자열·테이블 배열·테이블 밖 키는 허용하지 않는다. `[package]`, `[workspace]` 중 하나 이상이 필요하며 `[dependencies]`, `[native]`만 추가로 쓸 수 있다. `[native]`는 `[package]`가 필요하므로 workspace만 있는 매니페스트에는 둘 수 없다.
+
+`[package]`에서 `name`은 필수이고 `version`은 `"0.1.0"`, `edition`은 `"2026"`, `entry`는 `src/main.avo`가 없으면 `src/lib.avo`, `exports`는 `[]`가 기본값이다. 패키지 모듈 이름에서 `-`는 `_`로 바뀐다. `[workspace].members`는 매니페스트 기준 패키지 디렉토리 배열이고 각 회원은 자신의 `[package]`를 갖는다. `default-member`(`default_member` 동일시)는 `--package` 생략 시 `build`·`run`의 기본 회원을 정한다. 루트가 두 테이블을 모두 갖으면 루트 자체도 회원이다. `check`·`test`는 모든 회원을 처리하고 의존 패키지는 회원으로 포함하지 않는다.
+
+`[dependencies]`의 값은 버전 문자열 또는 `path`, `git`, `branch`, `tag`, `rev`를 갖는 테이블이다. `path`나 `git` 중 하나는 필요하고 의존 패키지의 `name`은 키와 같아야 한다. Git 참조는 `rev`, `tag`, `branch` 순서로 우선하며 registry가 활성화되기 전에는 버전만 지정한 의존성을 거부한다. 경로는 선언 매니페스트 디렉토리 기준이고 Git 소스는 workspace의 `.avocet/deps/<name>`에 체크아웃한다.
+
+`[native]`와 `[native.windows]`, `[native.linux]`, `[native.macos]`는 `libs`, `lib-dirs`, `include-dirs`, `runtime-files`를 받는다. 각 경로는 선언 매니페스트를 기준으로 하며 타겟이 Windows·Linux·macOS이면 타겟 테이블을 선택한다(`check`·`test`·`run`은 host 타겟). 목록은 기본 테이블 뒤에 플랫폼 테이블 순서로 붙으며 중복은 처음 위치를 유지한다. `libs`를 지정하면 C 헤더에서 추론한 라이브러리 이름을 대체한다. 각 패키지의 설정은 전이적으로 합성되고 정적 링크를 위해 의존 패키지 순서를 따른다. `-l`, `-L`, `-I` 명령줄 옵션은 매니페스트 설정 뒤에 더해지고 `-l`은 헤더 기본값도 대체한다. `build`는 runtime 파일을 출력 옆에 복사하고 `run`·JIT는 설정된 라이브러리 경로에서 찾는다. 의존 패키지 외로 나가는 native 경로는 금지하고 활성 타겟 경로는 존재해야 한다. 다른 패키지가 같은 runtime 파일 이름을 제공하면 내용이 같아야 한다. WASM은 native linking과 C import를 지원하지 않는다. 잘못된 키·타입·패키지 이름·없는 경로·충돌하는 동일 이름 runtime 파일은 진단 오류다.
 
 ### 문서 주석
 
-[RFC-0010](../rfcs/0010-document-comments.md)은 바깥쪽 문서 주석을 정의한다. 줄 문서 주석은 `///`, 블록 문서 주석은 `/** ... */`를 사용한다. 문서 주석이 연속해서 나오면 같은 어휘 범위에서 다음 선언에 연결한다. 사이에 공백과 빈 줄은 허용하지만 일반 주석이 끼면 연결이 끊긴다. 주석 내용은 프로그램 동작에 영향을 주지 않는 Markdown 메타데이터다. `avocet fmt`는 주석 형식과 내용을 보존하고 연결된 선언 바로 앞에 둔다. `avocet doc`은 문서화된 공개 API 설명을 HTML과 `llms.txt`에 포함한다. Markdown의 원시 HTML은 이스케이프해 텍스트로 출력한다. 링크와 이미지는 상대 URL, `http`, `https`, `mailto` 스킴만 활성화한다. `//!`와 `/*! ... */`는 모듈 문서 형식이 아니다.
+문서 주석은 `///` 행 주석과 `/** ... */` 블록 주석이다. 공백과 빈 줄만 사이에 있는 연속 문서 주석은 같은 어휘 범위에서 다음 선언에 붙는다. 중간에 일반 주석이 끼면 붙지 않는다. `////`와 `/***`는 추가 표시까지 문서 내용에 포함한다. 내용은 프로그램 동작에 영향을 주지 않는 Markdown 메타데이터다. `avocet fmt`는 주석을 보존하고 연결된 선언 바로 앞에 둔다. `avocet doc`은 문서화된 공개 API를 HTML과 `llms.txt`에 담고, 문서 주석이 없어도 시그니처는 표시한다. 원시 HTML은 이스케이프하며, 링크와 이미지는 상대 URL과 `http`, `https`, `mailto`만 활성화한다. `//!`와 `/*! ... */`는 모듈 문서 주석이 아니다.
 
 ### 첫 줄 shebang
 
@@ -145,7 +155,7 @@ while cond { ... }
 
 ### 기본 라이브러리 (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
-내장 메서드는 `use` 없이 씁니다. 리스트 메서드는 모두 새 값을 반환하며 `push`만 리스트를 변경합니다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
+내장 메서드는 `use` 없이 쓴다. 리스트 `push`, `pop`, `insert`, `remove`, `clear`는 copy-on-write로 수신자를 변경한다. 요소를 제거한 `pop()`과 `remove(index)`는 `Some(value)`를 반환하고, 빈 리스트이거나 범위 밖 index면 `none`을 반환한다. `insert(index, value)`는 `0..=len`를 허용하며 범위 밖에서는 트랩을 발생시킨다. `clear()`는 unit을 반환한다. 다른 리스트 메서드는 새 값을 반환한다. `map`·`filter` 등에 넘기는 클로저는 지역 변수를 캡처할 수 있지만 `return`이나 `?`는 쓸 수 없습니다(`E4015`). 없는 메서드를 호출하면 `E4008`이 나며, 다른 언어에서 흔히 쓰는 이름(`length` → `len`, `to_uppercase` → `to_upper`)에는 안전한 이름 변경 패치가 붙습니다.
 
 | 수신자 | 메서드 |
 | :--- | :--- |
@@ -244,7 +254,7 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 6. **클로저:** 컬렉션 어댑터의 인라인 클로저는 호출 중 실행되며 감싼 함수의 지역 변수에 접근한다. `std.par`의 인라인 클로저는 순수해야 한다. 클로저 값은 저장·전달·반환할 수 있으며, 생성 시 불변 바인딩의 스냅숏을 캡처한다. 힙 값은 Perceus 참조를 공유하며, 레코드·enum·튜플·옵션·`Result`와 그 리스트도 클로저와 함께 해제된다. `mut` 바인딩과 태스크 스코프 핸들은 캡처할 수 없다. copy-on-write로 이전 스냅숏을 보존하고 갱신으로 소유권 순환이 생기는 것을 방지한다.
 7. **외부 경계:** 네이티브 `py.Object` 래퍼는 Python 참조 하나를 소유한다. 마지막 Perceus 참조를 해제할 때 GIL을 잡고 `Py_DecRef`를 호출한다. C 핸들은 `defer ffi { ... }`로 해제한다. 외부 경계를 넘는 값은 사본 또는 호출·뷰가 끝날 때까지 고정된 빌림이다. 고정된 값은 갱신 전에 복사한다.
 
-네이티브 맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
+네이티브 맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. 네이티브 `for (key, value) in map`은 source를 한 번 평가하고 보존한 snapshot의 각 항목을 정확히 한 번 방문하며 방문 순서는 정하지 않는다. 루프 본문에서 source 바인딩을 변경해도 copy-on-write로 분기하므로 방문 중인 snapshot은 바뀌지 않는다. `wasm32-wasip2`는 Map 순회를 지원하지 않으며 iterable 표현식 위치에 `E4017`을 낸다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
 
 ---
 
@@ -271,9 +281,9 @@ pub fn read_port(path: str) -> Result<i32, AppError> {
 - `ensures <expr>`: 함수 종료 시 보장되는 사후 조건. `old(expr)`로 진입 시점 값, `result`로 반환값 참조.
 - 리스트 인덱스 읽기와 쓰기는 모두 수신자와 인덱스를 순서대로 한 번씩 평가하고 `0 <= i < xs.len()`을 요구한다. 쓰기는 그 뒤 RHS를 한 번 평가한다. 프런트엔드에서 위반을 확정하면 컴파일 오류로 보고하며, 동적 위반은 원소 접근 전에 `E3023`(`index_out_of_bounds`)으로 트랩한다. 읽기와 쓰기는 같은 진단 코드, 인덱스, 길이, 원본 대괄호 위치를 제공한다. 안전성이 증명된 검사만 제거할 수 있다. `xs.get(i)`는 유효하면 `Some(value)`, 음수를 포함한 범위 밖에서는 `none`을 반환한다. 슬라이스와 맵 조회에는 이 규칙을 적용하지 않는다.
 - `invariant <expr>`: 네이티브 실행 시 구조체 생성과 직접 필드 대입에서 검사한다. 메서드 내부의 대입도 검사 대상이며, 위반 시 `E3014`가 발생한다.
-- 모든 부호 있는 정수 및 부호 없는 정수 타입의 `+`, `-`, `*`, `/`, 부호 반전과 대응 복합 대입은 수학적 결과가 선언된 타입 범위를 벗어나면 `E3021`(`integer_overflow`)을 발생시킨다. 좁은 정수로의 변환은 기존 범위 검사 규칙을 유지한다. 부호 있는 최솟값을 `-1`로 나누면 `E3021`, `-1`로 나눈 나머지는 `0`이다. 0으로 나누거나 나머지를 구하면 `E3020`이다.
+- 모든 부호 있는·없는 정수 타입에서 `+`, `-`, `*`, `/`, `%`, 대응 복합 대입과 부호 있는 정수의 단항 부호 반전은 수학적 결과가 타입 범위를 벗어나면 `E3021`(`integer_overflow`)이다. 좁은 정수 타입으로 변환할 때 값이 목적 범위에 들지 않으면 `E3021`이다. 부호 있는 최솟값을 `-1`로 나누면 `E3021`이고 나머지는 `0`이다. `/`와 `%`에 0을 사용하면 `E3020`이다.
 - 모듈과 지역의 `const` 초기화식을 평가할 때도 같은 정수 검사를 적용한다. 컴파일러는 실패한 식의 위치를 컴파일 타임 진단으로 보고한다.
-  모든 정수 폭에 대한 산술 계약은 [ADR-0007](../adr/0007-checked-integer-arithmetic.md)로 승인되었다. COR-6에서 네이티브 및 WASM 산술의 검사 하강을 구현한다. 남은 명세 일치 제약과 검증 근거는 [COR-6 보고서](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)에 기록한다.
+  이 검사 규칙은 모든 부호 있는·없는 정수 폭과 모듈·지역 `const` 초기화식에 적용한다. 네이티브와 WASM은 오버플로를 조용히 허용하지 않고, 백엔드가 검사를 보존할 수 없으면 해당 코드를 진단한다.
 - C가 `release()`한 보관 콜백을 호출하면 `E3022`(`callback_released`)가 발생한다(§7.1).
 - `test "<설명>" { ... }`: 소스 파일 내부에 작성하며 `assert <expr>`로 검증. 컴파일되지 않는 테스트(블록 안의 오류, 코드 생성이 지원하지 않는 구문)는 진단과 함께 그 테스트만 실패하고 나머지 테스트는 실행된다. 테스트 밖의 오류는 실행을 멈춘다.
 
@@ -309,7 +319,7 @@ test "출금 검증" {
 - **`defer` 정리:** 스코프 종료(정상 반환·`?` 에러 전파·태스크 취소 포함) 시 역순(LIFO) 실행된다.
 - `task.timeout(ms, || ...)`은 기한이 지나면 콜백을 취소하고 종료를 기다린다. 네이티브 콜백이 `Result`를 반환하는 경우 오류 타입은 `str` 또는 `Timeout(str)` 변형이 있는 열거형이다.
 - `std.fs.read_text_async(path)`와 `std.fs.write_text_async(path, text)`는 네이티브 워커 풀에서 블로킹 파일 I/O를 실행하고 대응하는 동기 함수와 같은 `Result` 타입을 반환한다. WASI 빌드는 두 비동기 진입점에 대해 미지원 진단을 제공한다.
-- 네이티브 `std.net`은 TCP·TLS 리스너와 스트림을 제공한다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버를 제공한다. 태스크를 취소하면 소켓 대기도 중단되며 실패할 수 있는 작업은 `Result<T, str>`을 반환한다. `http.request_bytes(method, url, headers, bytes)`와 `http.respond_bytes(request, status, headers, bytes)`는 버퍼링된 `[u8]` 본문을 전송한다. 헤더는 반복 값을 담을 수 있는 `[(str, str)]` 이름·값 쌍이다. 바이너리 클라이언트는 상태, 헤더, 본문을 반환한다. 서버는 `http.headers`로 헤더를, `http.body_bytes`로 원본 바이트를 읽는다. `http.body(request) -> Result<str, str>`는 유효하지 않은 UTF-8을 `InvalidData`로 보고한다. [네트워킹 API](../../stdlib/std/network.md)
+- 네이티브 `std.net`은 TCP/TLS `connect`, `connect_tls`, `accept`, `read`, `write`와 `listen`, `listen_tls`, `address`를 제공하며 실패 가능한 호출은 `Result<_, str>`이다. 네이티브 `std.http`는 HTTP/1.1·HTTP/2 클라이언트와 서버 API를 제공한다: `get_text`, `request(method, url, body)`, `request_with_options`, 바이너리 `request_bytes` 및 옵션 변형, 서버의 `listen`, `listen_tls`, `accept`, `address`, 요청 접근용 `method`, `target`, `protocol`, `headers`, `body`, `body_bytes`, `respond` 변형이 있다. 텍스트 요청은 (상태 코드, 본문)을, 바이너리 요청은 `Result<(i64, [(str, str)], [u8]), str>`를 반환한다. 옵션 형식은 CA 파일과 HTTP/2 prior-knowledge 선택을 받는다. `body`의 잘못된 UTF-8은 오류이고 `body_bytes`는 원본 바이트를 유지한다. 소켓 대기는 태스크 취소에 반응한다. 이 네트워킹 API는 WASM 타겟에서 제공되지 않는다.
 
 ```avocet
 pub async fn fetch_pair(url_a: str, url_b: str) -> Result<(str, str), str> {
@@ -382,7 +392,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 - **Pinning 4대 규칙 (RFC-0004):** (1) 외부 호출 인자는 호출 동안 Pinning되며 `drop`은 호출 이후로 지연된다; (2) Pinning된 객체는 FBIP 재사용·제자리 해제가 금지되며, 재진입 변경 시 먼저 복사(CoW)하고 기존 버퍼는 마지막 unpin 시 해제한다; (3) `ffi.View<T>`는 2급 시민이다 (구조체 필드·반환·`Ok`/`Some` 페이로드 불가); (4) `ffi.pin` 가드는 `release()` 전까지 호출 경계를 넘어 유지된다.
 - **발산 `return` 식:** 값이 필요한 위치에 `return [expr]`을 쓸 수 있다. 예: `let p = ffi { c.getenv(k.as_c_str()) } ?? return none` — `E6022` 자동 패치가 정확히 이 가드를 삽입한다.
 - **헤더 투영 (Week 42):** `use c`는 함수 원형, `typedef` 체인, 정수 `#define`·열거자, `c_layout` 구조체를 읽는다. `sqlite.SQLITE_ROW` 같은 상수는 `i32` 리터럴로 치환된다. `p.field`는 `ffi.Ptr<S>`를 통해 스칼라·포인터 필드를 읽으며, 포인터 필드의 타입은 `ffi.Ptr<T>?`이다. `long`·`size_t`의 크기는 타깃 데이터 모델(LP64·LLP64·ILP32)을 따른다. 생략 가능한 C 포인터 인자에는 `none`(`NULL`)을 전달한다.
-- **코드 생성·링크:** 생성되는 래퍼 없이 플랫폼 C ABI로 직접 호출한다. `ffi.Ptr<T>?`는 원시 포인터로 표현되고 `0`이 `none`이다. 문자열은 NUL로 끝나므로 `s.as_c_str()`는 복사 없이 동작하며, 리터럴은 정적 데이터를 직접 가리킨다. 기본으로 링크하는 라이브러리는 헤더 파일 이름에서 정해진다(`sqlite3.h` → `-lsqlite3`). 패키지는 `Avocet.toml`의 `[native]` 표에 C 라이브러리를 선언한다([매니페스트 표준](package-manifest.ko.md) §5). `libs`는 그 패키지 import의 헤더 기본값을 대체하고, `include-dirs`·`lib-dirs`는 검색 경로를 더하며, `runtime-files`는 빌드한 실행 파일 옆에 복사된다. 이 설정은 의존하는 모든 애플리케이션에 전이적으로 전파되며, 경로는 선언한 매니페스트 기준이고 대상 플랫폼의 표가 병합된다. `avocet build|run|test -l <lib> -L <dir>`와 `-I <dir>`(또는 `AVOCET_C_INCLUDE_PATH`)는 매니페스트 설정 뒤에 추가되며, `-l`은 모든 헤더 기본값도 대체한다. 가변 인자 C 함수 호출은 `check`에서 `E4001`이다. C++ 선언(`namespace`나 `extern "C++"` 안의 선언, 템플릿, 참조 매개변수가 있는 함수)의 호출도 같다. 이런 함수는 `extern "C"` 래퍼를 거쳐 호출한다.
+- **코드 생성·링크:** 플랫폼 C ABI로 직접 호출하며 래퍼를 생성하지 않는다. `ffi.Ptr<T>?`는 원시 포인터이고 `0`이 `none`이다. 문자열은 NUL 종료되므로 `s.as_c_str()`는 복사하지 않으며 리터럴은 정적 데이터를 가리킨다. 헤더에서 유도한 라이브러리가 기본이며, `[native]`의 라이브러리·검색 경로·런타임 파일 설정과 전이적 합성 규칙은 위 매니페스트 설명에 포함했다. 가변 인자 C 함수와 C++ 함수는 `check`에서 `E4001`이며 `extern "C"` 래퍼를 거친다.
 - **리스트 (Week 91, D4):** C 스칼라(`bool`, `char` 크기 이상의 정수, `float`, `double`)를 가리키는 매개변수는 원소 타입이 정확히 일치하는 Avocet 리스트를 받는다. `const int32_t *`는 `[i32]`로, `int32_t *`는 Avocet `mut` 매개변수와 같은 표기인 `mut [i32]`로 투영한다. `mut [T]` 인자는 `mut` 매개변수 규칙을 따른다.
   - `let mut` 지역 변수만 넘길 수 있다(`E2042`).
   - 같은 변수를 두 `mut` 인자에 넘길 수 없다(`E2041`).
@@ -411,7 +421,7 @@ pub fn scale_add(a: [f32], b: [f32], alpha: f32) -> [f32]
 CPython을 프로세스 내 C-API로 직접 호출하며, 모든 Python 예외는 `Result<T, PyError>`로 매핑된다.
 
 - **CPU 버퍼.** `py.as_buffer(data)?`는 숫자 또는 불리언 리스트의 읽기 전용 PEP 3118 뷰를 복사 없이 제공한다. `py.as_writable_buffer(data)?`는 각 원소를 원래 타입의 크기로 연속 배치한 쓰기 가능 스냅샷을 반환한다. Python은 스냅샷을 보관하고 원본 Avocet 리스트와 독립적으로 수정할 수 있다. 두 함수의 반환 타입은 `Result<py.Object, PyError>`다. [쓰기 버퍼 예제](../../examples/ffi/writable_buffer.avo)
-- **DLPack 텐서.** `py.to_dlpack(data)?`는 연산 백엔드와 관계없이 숫자 리스트에서 CPU 텐서를 만든다. `py.from_dlpack(value)?`는 원래 CPU 또는 CUDA 저장소를 공유하는 일회용 객체를 반환한다. `py.dlpack_to_list(value)?`는 연속 1차원 텐서를 호스트 리스트로 복사한다. `std.tensor.Tensor<T>`는 다차원 텐서, 브로드캐스팅, 행렬곱과 명시적 CUDA 저장을 지원한다. [텐서 API](../../stdlib/std/tensor.md)
+- **DLPack 및 텐서:** `py.to_dlpack(data)?`는 숫자 리스트를 복사해 소유 CPU 저장소를 갖는 DLPack 객체를 만든다. `py.from_dlpack(value)?`는 원래 CPU/CUDA 저장소를 공유하는 일회용 provider를 반환하고, `py.dlpack_to_list(value)?`는 지원되는 밀집 1차원 텐서를 호스트 리스트로 복사한다. `std.tensor.from_list<T>(values, shape) -> Result<Tensor<T>, str>`는 형상 텐서를 만들고 `std.tensor.from_dlpack<T>(value) -> Result<Tensor<T>, PyError>`는 DLPack을 `Tensor<T>`로 가져온다. `Tensor<T>`는 `shape`, `device_type`, `device_id`, `to_list`, `to_cpu`, `to_cuda(ordinal)`, `add(rhs)`, `matmul(rhs)`, `to_dlpack`을 제공한다. 타입·형상·연산 조건이 맞지 않거나 장치 작업이 실패하면 `Result`로 반환한다. CUDA 이동은 `to_cuda`로 명시하며 DLPack 교환은 가능한 경우 장치 저장소를 보존한다.
 - **스레드 격리:** `py.Object`는 `task.scope`의 `spawn` 경계를 직접 넘길 수 없으며, 순수 Avocet 값 타입으로 변환하거나 `py.Shared<T>`를 사용한다.
 - **스텁 타입 검사 (Week 43):** `use py "m"`은 모듈의 `.pyi` 스텁을 읽는다. 검색 순서는 소스 파일 옆, `-I` 디렉터리, `AVOCET_PY_STUB_PATH`, 호스트 인터프리터의 `sys.path`이며, 스텁을 함께 배포하는 패키지(NumPy)는 설치만 하면 된다. 오버로드, PEP 695 제네릭, 재노출(`from numpy._core.fromnumeric import mean`)을 따라간다. 모든 호출과 속성 읽기(`math.pi?`)는 `Result<T, PyError>`를 반환한다. `T`는 스텁에서 정해지고(`float` → `f64`, `int` → `i64`, `bool`, `str`, `None` → `()`, `list[float]` → `[f64]`), 스텁이 하나의 타입을 주지 않으면 문맥이 정하며(`let m: f32 = np.mean(a)?`), 그 밖에는 `py.Object`이다. 진단: `E4002`(스텁에 없는 이름), `E4003`(위치 인자 개수), `E4001`(인자 타입 불일치 또는 변환 불가). 스텁이 없는 모듈은 동적으로 호출한다.
 - **값 변환:** 인자는 정적 Avocet 타입에 따라 변환된다. 숫자, `bool`, `str`, 이들의 리스트(Python 리스트로 복사), `py.Object`를 전달할 수 있다. `py.Object` 메서드: `attr(name)`, `to_f64()`, `to_f32()`, `to_i64()`, `to_bool()`, `to_str()`, `to_f64_list()`, `to_i64_list()`, `len()`이며 모두 `Result<_, PyError>`를 반환한다. `PyError`는 `type_name()`, `message()`를 제공한다. 내장 함수: `py.as_buffer(xs)`, `py.eval(src)`, `py.available()`, `py.free_threaded()`, `py.version()`.

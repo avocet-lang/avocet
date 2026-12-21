@@ -1,0 +1,14 @@
+fn main() {
+    let values = {"a": 1, "b": 2}
+    let mut total = 0
+    let mut count = 0
+    for (key, value) in values {
+        total += value
+        count += 1
+        if key == "a" {
+            total += 0
+        }
+    }
+    println(count)
+    println(total)
+}

@@ -149,26 +149,7 @@ impl Visitor<'_, '_> {
                 self.expr(condition);
                 self.block(body);
             }
-            MirStmt::For {
-                iterable,
-                body,
-                span,
-                ..
-            } => {
-                if matches!(iterable.ty, Ty::Map { .. }) && self.reported.insert(*span) {
-                    self.out.push(
-                        Diagnostic::builder(
-                            ErrorCode::E4017,
-                            "Map iteration is unavailable in native code.",
-                        )
-                        .with_span(self.source.diagnostic_span(*span, SpanRole::Primary, None, true))
-                        .with_patch(Patch::review_unsupported_operation(
-                            "Review iteration over explicit keys",
-                            "If the caller can supply a list of keys in the required order, iterate over that list and use map lookups inside the loop. Preserve the intended key set and order.",
-                        ))
-                        .build(),
-                    );
-                }
+            MirStmt::For { iterable, body, .. } => {
                 self.expr(iterable);
                 self.block(body);
             }
@@ -351,6 +332,161 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .chain(program.tests.iter().map(|t| &t.cfg));
     let mut reported = HashSet::new();
     let mut out = Vec::new();
+    fn map_expr(
+        expr: &MirExpr,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        match &expr.kind {
+            MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
+                for item in items {
+                    map_expr(item, source, reported, out);
+                }
+            }
+            MirExprKind::MapLit(items) => {
+                for item in items {
+                    map_expr(&item.key, source, reported, out);
+                    map_expr(&item.value, source, reported, out);
+                }
+            }
+            MirExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    map_expr(&field.value, source, reported, out);
+                }
+            }
+            MirExprKind::StringInterp(parts) => {
+                for part in parts {
+                    if let MirStringPart::Expr { expr, .. } = part {
+                        map_expr(expr, source, reported, out);
+                    }
+                }
+            }
+            MirExprKind::Lambda { body, .. }
+            | MirExprKind::Unary { operand: body, .. }
+            | MirExprKind::Try(body)
+            | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
+            MirExprKind::Binary { left, right, .. } => {
+                map_expr(left, source, reported, out);
+                map_expr(right, source, reported, out);
+            }
+            MirExprKind::Call { callee, args } => {
+                match callee {
+                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
+                        map_expr(receiver, source, reported, out);
+                    }
+                    _ => {}
+                }
+                for arg in args {
+                    map_expr(&arg.expr, source, reported, out);
+                }
+            }
+            MirExprKind::Field { base, .. } => map_expr(base, source, reported, out),
+            MirExprKind::Index { base, index } => {
+                map_expr(base, source, reported, out);
+                map_expr(index, source, reported, out);
+            }
+            MirExprKind::Match { scrutinee, arms } => {
+                map_expr(scrutinee, source, reported, out);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        map_expr(guard, source, reported, out);
+                    }
+                    map_expr(&arm.body, source, reported, out);
+                }
+            }
+            MirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                map_expr(condition, source, reported, out);
+                map_loops(then_branch, source, reported, out);
+                if let Some(other) = else_branch {
+                    map_expr(other, source, reported, out);
+                }
+            }
+            MirExprKind::Block(block) | MirExprKind::AsyncBlock(block) => {
+                map_loops(block, source, reported, out);
+            }
+            _ => {}
+        }
+    }
+    fn map_loops(
+        block: &MirBlock,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for stmt in &block.stmts {
+            match stmt {
+                MirStmt::For { iterable, body, .. } => {
+                    if matches!(iterable.ty, Ty::Map { .. }) && reported.insert(iterable.span) {
+                        out.push(
+                            Diagnostic::builder(
+                                ErrorCode::E4017,
+                                "Target 'wasm32-wasip2' does not support Map iteration yet.",
+                            )
+                            .with_span(source.diagnostic_span(
+                                iterable.span,
+                                SpanRole::Primary,
+                                Some("Map iteration requires a native target".to_string()),
+                                true,
+                            ))
+                            .with_patch(Patch::review_unsupported_operation(
+                                "Use a native target for Map iteration",
+                                "Map iteration is not available on wasm32-wasip2 yet. Preserve the desired key and order semantics if you replace it with explicit list iteration.",
+                            ))
+                            .build(),
+                        );
+                    }
+                    map_loops(body, source, reported, out);
+                    map_expr(iterable, source, reported, out);
+                }
+                MirStmt::While {
+                    condition, body, ..
+                } => {
+                    map_expr(condition, source, reported, out);
+                    map_loops(body, source, reported, out);
+                }
+                MirStmt::Let { value, .. } | MirStmt::Expr(value) => {
+                    map_expr(value, source, reported, out)
+                }
+                MirStmt::Assign { target, value, .. } => {
+                    map_expr(target, source, reported, out);
+                    map_expr(value, source, reported, out);
+                }
+                MirStmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        map_expr(value, source, reported, out);
+                    }
+                }
+                MirStmt::Assert {
+                    condition, message, ..
+                } => {
+                    map_expr(condition, source, reported, out);
+                    if let Some(message) = message {
+                        map_expr(message, source, reported, out);
+                    }
+                }
+                MirStmt::Defer { body, .. } => map_expr(body, source, reported, out),
+                MirStmt::Const(_) => {}
+            }
+        }
+        if let Some(tail) = &block.tail_expr {
+            map_expr(tail, source, reported, out);
+        }
+    }
+    for f in program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+    {
+        map_loops(&f.body, source, &mut reported, &mut out);
+    }
+    for test in &program.tests {
+        map_loops(&test.body, source, &mut reported, &mut out);
+    }
     for cfg in bodies {
         let fn_ty = |place: &MirPlace| {
             match place {
