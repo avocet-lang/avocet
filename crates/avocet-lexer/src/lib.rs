@@ -387,6 +387,7 @@ impl<'a> Lexer<'a> {
             ',' => self.push_token(TokenKind::Comma, ByteSpan::new(start, self.pos)),
             '.' => self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos)),
             '%' => self.push_token(TokenKind::Percent, ByteSpan::new(start, self.pos)),
+            '@' => self.push_token(TokenKind::At, ByteSpan::new(start, self.pos)),
 
             ':' => {
                 if self.peek() == Some(':') {

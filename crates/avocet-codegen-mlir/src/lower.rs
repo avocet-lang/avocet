@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirContract, HirExpr, HirExprKind, HirLambdaParam, Ty, ValueLayouts};
+use avocet_hir::{FnSig, HirContract, HirExpr, HirExprKind, HirLambdaParam, Ty, ValueLayouts};
 
 /// The 64-bit word of an integer literal (`u64` values above `i64::MAX` as their bit pattern).
 fn literal_word(raw: &str) -> i64 {
@@ -37,6 +37,7 @@ use crate::dialect::{
     ArithFloatBinOp, ArithIntBinOp, CmpFPred, CmpIPred, MlirAttr, MlirBlock, MlirFunc, MlirModule,
     MlirOp, MlirParam, MlirTerminator, MlirType, MlirValue, ParKernelRegion,
 };
+use crate::hot_opt::INLINE_HINT_ATTR;
 
 /// Options controlling MIR → `avocet` MLIR lowering.
 #[derive(Clone, Debug)]
@@ -356,6 +357,7 @@ fn lower_mir_with_externs(
             &foreign,
             &f.contracts,
         ));
+        mark_inline_hint(functions.last_mut(), &f.sig);
     }
 
     for imp in &program.impls {
@@ -373,6 +375,7 @@ fn lower_mir_with_externs(
                 &foreign,
                 &m.contracts,
             ));
+            mark_inline_hint(functions.last_mut(), &m.sig);
         }
     }
 
@@ -4780,6 +4783,17 @@ fn collect_par_lambdas_in_expr(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Carries an `@inline` declaration (RFC-0020) to `hot_opt`, which turns it into
+/// `llvm.inlinehint` unless its own heuristics already chose `llvm.alwaysinline`.
+fn mark_inline_hint(func: Option<&mut MlirFunc>, sig: &FnSig) {
+    if let Some(func) = func
+        && sig.inline_hint
+    {
+        func.attrs
+            .push((INLINE_HINT_ATTR.to_string(), MlirAttr::Bool(true)));
+    }
+}
+
 fn lower_cfg_body(
     cfg: &MirCfgBody,
     body: Option<&MirBlock>,

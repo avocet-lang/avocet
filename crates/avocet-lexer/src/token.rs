@@ -93,6 +93,8 @@ pub enum TokenKind {
     Star,
     Slash,
     Percent,
+    /// `@` that starts a declaration attribute (RFC-0020).
+    At,
 
     Eof,
 }
@@ -170,6 +172,7 @@ impl TokenKind {
             Self::Star => "'*'",
             Self::Slash => "'/'",
             Self::Percent => "'%'",
+            Self::At => "'@'",
             Self::Eof => "end of file",
         }
     }

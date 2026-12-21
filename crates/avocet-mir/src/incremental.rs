@@ -157,7 +157,14 @@ pub fn compute_program_fingerprints(mir: &MirProgram) -> Vec<FnMirFingerprint> {
 pub fn hash_mir_fn(f: &MirFn) -> u64 {
     let mut h = fnv1a_init();
     fnv1a_str(&mut h, &f.sig.name);
-    fnv1a_bytes(&mut h, &[u8::from(f.sig.is_pub), u8::from(f.sig.is_async)]);
+    fnv1a_bytes(
+        &mut h,
+        &[
+            u8::from(f.sig.is_pub),
+            u8::from(f.sig.is_async),
+            u8::from(f.sig.inline_hint),
+        ],
+    );
     for p in &f.sig.params {
         fnv1a_str(&mut h, &p.name);
         fnv1a_bytes(&mut h, &[u8::from(p.is_mut), u8::from(p.is_self)]);

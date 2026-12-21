@@ -283,3 +283,105 @@ fn parenthesized_types_group_and_format() {
     let formatted_source = SourceFile::new("group.avo", formatted.clone());
     assert_eq!(format_source(&formatted_source).unwrap(), formatted);
 }
+
+#[test]
+fn fmt_sorts_attributes_and_arguments_into_canonical_order() {
+    let source = SourceFile::new(
+        "attributes.avo",
+        r#"/// Parses a value.
+@inline
+@deprecated( note: "Use the faster parser",since:"0.2.0" , replacement: "parse_fast" )
+pub fn parse(input: str) -> i64 { 1 }
+
+impl Parser {
+    @inline
+    @experimental(note: "unstable", since: "0.1.5")
+    fn run(self) -> i64 { 2 }
+}
+
+trait Shape {
+    @deprecated
+    fn area(self) -> f64
+}
+"#,
+    );
+    let formatted = format_source(&source).unwrap();
+    assert!(formatted.contains(
+        "/// Parses a value.\n@deprecated(since: \"0.2.0\", replacement: \"parse_fast\", note: \"Use the faster parser\")\n@inline\npub fn parse(input: str) -> i64 {"
+    ), "{formatted}");
+    assert!(
+        formatted.contains(
+            "    @experimental(since: \"0.1.5\", note: \"unstable\")\n    @inline\n    fn run(self) -> i64 {"
+        ),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("    @deprecated\n    fn area(self) -> f64"),
+        "{formatted}"
+    );
+    let result = SourceFile::new("attributes.avo", &formatted);
+    assert_eq!(format_source(&result).unwrap(), formatted);
+    assert_eq!(
+        format_program(&parse(&source).program),
+        format_program(&parse(&result).program),
+    );
+}
+
+#[test]
+fn fmt_keeps_attribute_comments_duplicates_and_spelling() {
+    let source = SourceFile::new(
+        "attribute_comments.avo",
+        r#"// leading comment
+@inline // why inline
+// before deprecated
+@deprecated(
+    // why removed
+    note: "old \u{41}PI", // the reason
+    since: "0.2.0",
+)
+@inline
+fn f() -> i64 { 1 }
+"#,
+    );
+    let formatted = format_source(&source).unwrap();
+    let result = SourceFile::new("attribute_comments.avo", &formatted);
+    let mut before = comments(&source);
+    let mut after = comments(&result);
+    before.sort_unstable();
+    after.sort_unstable();
+    assert_eq!(before, after);
+    assert_eq!(formatted.matches("@inline").count(), 2, "{formatted}");
+    assert!(
+        formatted.contains("note: \"old \\u{41}PI\", // the reason"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains(
+            "// leading comment\n// before deprecated\n@deprecated(\n    since: \"0.2.0\",\n    // why removed\n    note:"
+        ),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("@inline // why inline\n@inline\nfn f()"),
+        "{formatted}"
+    );
+    assert_eq!(format_source(&result).unwrap(), formatted);
+}
+
+#[test]
+fn fmt_breaks_long_attribute_argument_lists() {
+    let note = "x".repeat(90);
+    let source = SourceFile::new(
+        "long_attribute.avo",
+        format!("@deprecated(note: \"{note}\", since: \"1.0.0\")\nfn f() {{}}\n"),
+    );
+    let formatted = format_source(&source).unwrap();
+    assert!(
+        formatted.starts_with(&format!(
+            "@deprecated(\n    since: \"1.0.0\",\n    note: \"{note}\",\n)\nfn f() {{}}"
+        )),
+        "{formatted}"
+    );
+    let result = SourceFile::new("long_attribute.avo", &formatted);
+    assert_eq!(format_source(&result).unwrap(), formatted);
+}

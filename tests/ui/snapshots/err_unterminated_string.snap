@@ -53,7 +53,7 @@ expression: report
       "code": "E1001",
       "severity": "error",
       "category": "lexical_error",
-      "message": "Unexpected character '@'.",
+      "message": "Unexpected character '$'.",
       "spans": [
         {
           "role": "primary",
@@ -61,8 +61,8 @@ expression: report
           "line": 3,
           "col_start": 15,
           "col_end": 16,
-          "snippet": "let bad = @42",
-          "label": "unexpected character '@'"
+          "snippet": "let bad = $42",
+          "label": "unexpected character '$'"
         }
       ]
     }

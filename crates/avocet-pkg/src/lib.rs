@@ -991,14 +991,25 @@ pub fn resolve_local_registry_package(
     Ok(package_dir)
 }
 
-fn validate_registry_component(label: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value == "."
-        || value == ".."
-        || !value
+/// Whether `value` can name a package or version component: non-empty, not `.` or `..`, and
+/// only ASCII letters, digits, `-`, `_`, `.`, and `+`.
+fn is_registry_component(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
-    {
+}
+
+/// Package version format shared by publishing and the `since` argument of `@deprecated` and
+/// `@experimental` (RFC-0020). Only the format is checked; versions are not compared.
+pub fn is_valid_package_version(version: &str) -> bool {
+    is_registry_component(version)
+}
+
+fn validate_registry_component(label: &str, value: &str) -> Result<(), String> {
+    if !is_registry_component(value) {
         return Err(format!("invalid {label} '{value}' for local registry path"));
     }
     Ok(())

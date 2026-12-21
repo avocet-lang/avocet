@@ -74,6 +74,9 @@ pub struct FnSig {
     pub params: Vec<HirParam>,
     pub return_type: Ty,
     pub contract_texts: Vec<String>,
+    /// A valid `@inline` hint (RFC-0020). The compiler may ignore it.
+    #[serde(default)]
+    pub inline_hint: bool,
     pub span: ByteSpan,
 }
 
@@ -312,6 +315,9 @@ pub struct HirProgram {
     /// The enums of the modules this program imports, named like `imported_structs`.
     #[serde(default)]
     pub imported_enums: Vec<HirEnum>,
+    /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
+    #[serde(default)]
+    pub api_status: crate::attributes::ApiStatusTable,
 }
 
 impl HirProgram {

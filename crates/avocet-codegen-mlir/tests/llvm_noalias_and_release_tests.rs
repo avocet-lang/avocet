@@ -320,3 +320,30 @@ pub fn fill(n: i64) -> [i64] {
     }
     assert!(counts.0 >= 3 && counts.1 >= 3, "{counts:?}\n{ir}");
 }
+
+/// RFC-0020: `@inline` reaches LLVM as `inlinehint` on a function the size heuristics leave
+/// untagged (it both calls and traps), and never as `alwaysinline`.
+#[test]
+fn inline_attribute_emits_llvm_inlinehint() {
+    let program = |attr: &str| {
+        format!(
+            "fn twice(x: i64) -> i64 {{\n    return x * 2\n}}\n\n\
+             {attr}pub fn pick(xs: [i64], i: i64) -> i64 {{\n    return twice(xs[i])\n}}\n\n\
+             fn main() {{\n    print(\"{{pick([1, 2, 3], 1)}}\")\n}}\n"
+        )
+    };
+    let define_line = |report: &ReleasePipelineReport| {
+        report
+            .llvm
+            .llvm_ir
+            .lines()
+            .find(|l| l.starts_with("define") && l.contains("pick("))
+            .unwrap_or_else(|| panic!("no pick in:\n{}", report.llvm.llvm_ir))
+            .to_string()
+    };
+    let plain = define_line(&compile_release("plain.avo", &program("")));
+    let hinted = define_line(&compile_release("hinted.avo", &program("@inline\n")));
+    assert!(!plain.contains("inline"), "{plain}");
+    assert!(hinted.contains(" inlinehint"), "{hinted}");
+    assert!(!hinted.contains("alwaysinline"), "{hinted}");
+}

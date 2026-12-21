@@ -75,6 +75,13 @@
 | `E4017` | 대상 백엔드가 값이나 연산을 컴파일할 수 없음 |
 | `E4018` | 비동기 함수 밖의 `.await` |
 | `W4019` | 사용하지 않음. 네이티브 본문 거부는 [ADR-0008](../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고 |
+| `E4020` | 알 수 없는 [선언 Attribute](../spec/avocet-spec.ko.md#선언-attribute) |
+| `E4021` | 잘못된 Attribute 인자: 알 수 없는 키, 문자열이 아니거나 보간된 값, 빈 `replacement`, 잘못된 `since` 버전, 인자 없는 Attribute의 `()` |
+| `E4022` | Attribute를 붙일 수 없는 대상 |
+| `E4023` | 한 선언에 같은 Attribute를 반복 |
+| `E4024` | 한 Attribute에 같은 인자를 반복 |
+| `W4025` | `@deprecated` 선언 사용 |
+| `W4026` | `@experimental` 선언 사용 |
 
 ## E50xx 이후
 

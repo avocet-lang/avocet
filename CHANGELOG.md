@@ -3,6 +3,16 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.4] - Unreleased
+
+### Added
+
+- **Declaration attributes ([RFC-0020](docs/rfcs/0020-language-attributes.md)).** `@inline` asks the optimizer to inline a function outside loops as well, with the same safety checks as automatic inlining, and becomes LLVM `inlinehint` in Release builds. `@deprecated(since:, replacement:, note:)` and `@experimental(since:, note:)` make every use of a function, method, trait method, type, trait or constant warn (`W4025`, `W4026`) in the same module and across modules without failing the build. Unknown attributes, invalid arguments, unsupported targets and duplicates are `E4020`–`E4024`. `avocet fmt` sorts attributes, `avocet doc` shows the API status, and the language server tags deprecated uses and completions.
+
+### Fixed
+
+- Inlining a helper that ends in `if ... { return a } else { return b }` no longer makes the caller return early. Native programs that called such a helper in a loop printed nothing after the call.
+
 ## [0.1.3] - Unreleased
 
 Release 0.1.3 covers the 0.1.3 performance and safety work. Its current validation status is in the [W7 release candidate report](docs/reports/release-validation/0.1.3-w7-release-candidate.md).

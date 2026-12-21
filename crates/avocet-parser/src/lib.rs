@@ -1,6 +1,7 @@
 //! Error-recovering recursive descent & Pratt parser for Avocet (`.avo`).
 
 pub mod ast;
+pub mod attributes;
 pub mod fmt;
 mod parser;
 

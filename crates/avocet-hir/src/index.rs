@@ -13,6 +13,7 @@ use std::sync::Arc;
 use avocet_diag::{ByteSpan, SourceFile};
 use serde::{Deserialize, Serialize};
 
+use crate::attributes::{ApiKey, ApiStatus};
 use crate::hir::{
     FnSig, HirBlock, HirCallee, HirConst, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirFn,
     HirPattern, HirPatternKind, HirProgram, HirStmt, HirStringPart, HirStruct, HirTrait,
@@ -96,6 +97,12 @@ pub struct IndexedSymbol {
     /// Whether this entry comes from the built-in `std.*` catalog rather than a workspace file.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_builtin_std: bool,
+    /// `@deprecated` / `@experimental` status of the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_status: Option<ApiStatus>,
+    /// Status of trait method declarations, keyed by method name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_api_status: BTreeMap<String, ApiStatus>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -140,6 +147,7 @@ pub fn index_module_documentation(
                 &mut documentation,
                 &format!("{module_name}.{}", declaration.name.name),
                 declaration.span,
+                &declaration.attrs,
                 source,
                 &comments,
             ),
@@ -147,6 +155,7 @@ pub fn index_module_documentation(
                 &mut documentation,
                 &format!("{module_name}.{}", declaration.name.name),
                 declaration.span,
+                &declaration.attrs,
                 source,
                 &comments,
             ),
@@ -154,6 +163,7 @@ pub fn index_module_documentation(
                 &mut documentation,
                 &format!("{module_name}.{}", declaration.signature.name.name),
                 declaration.span,
+                &declaration.signature.attrs,
                 source,
                 &comments,
             ),
@@ -163,6 +173,7 @@ pub fn index_module_documentation(
                     &mut documentation,
                     &owner,
                     declaration.span,
+                    &declaration.attrs,
                     source,
                     &comments,
                 );
@@ -172,6 +183,7 @@ pub fn index_module_documentation(
                             &mut documentation,
                             &format!("{owner}.{}", field.name.name),
                             field.span,
+                            &field.attrs,
                             source,
                             &comments,
                         );
@@ -184,6 +196,7 @@ pub fn index_module_documentation(
                     &mut documentation,
                     &owner,
                     declaration.span,
+                    &declaration.attrs,
                     source,
                     &comments,
                 );
@@ -193,6 +206,7 @@ pub fn index_module_documentation(
                         &mut documentation,
                         &variant_key,
                         variant.span,
+                        &variant.attrs,
                         source,
                         &comments,
                     );
@@ -203,6 +217,7 @@ pub fn index_module_documentation(
                                     &mut documentation,
                                     &format!("{variant_key}.{}", field.name.name),
                                     field.span,
+                                    &field.attrs,
                                     source,
                                     &comments,
                                 );
@@ -217,6 +232,7 @@ pub fn index_module_documentation(
                     &mut documentation,
                     &owner,
                     declaration.span,
+                    &declaration.attrs,
                     source,
                     &comments,
                 );
@@ -225,6 +241,7 @@ pub fn index_module_documentation(
                         &mut documentation,
                         &format!("{owner}.{}", method.name.name),
                         method.span,
+                        &method.attrs,
                         source,
                         &comments,
                     );
@@ -243,6 +260,7 @@ pub fn index_module_documentation(
                             &mut documentation,
                             &format!("{module_name}.{owner}.{}", method.name.name),
                             method.span,
+                            &method.attrs,
                             source,
                             &comments,
                         );
@@ -266,14 +284,23 @@ pub fn index_module_documentation(
     documentation
 }
 
+/// Records the documentation comment of a declaration. A comment written before the
+/// declaration's attributes belongs to it (RFC-0020).
 fn add_documentation(
     documentation: &mut BTreeMap<String, String>,
     key: &str,
     declaration: ByteSpan,
+    attrs: &[avocet_parser::Attribute],
     source: &SourceFile,
     comments: &[ByteSpan],
 ) {
-    if let Some(text) = documentation_before(source, declaration.start, comments) {
+    let start = attrs
+        .iter()
+        .map(|attr| attr.span.start)
+        .chain([declaration.start])
+        .min()
+        .unwrap_or(declaration.start);
+    if let Some(text) = documentation_before(source, start, comments) {
         documentation.insert(key.to_string(), text);
     }
 }
@@ -461,7 +488,7 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
                     contracts: method.sig.contract_texts.clone(),
                 });
 
-            let sym = index_fn(
+            let mut sym = index_fn(
                 source,
                 &file,
                 &module_name,
@@ -473,6 +500,13 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
                 &alias_to_module,
                 &mut usage_sites,
             );
+            if imp.trait_name.is_none() {
+                let key = ApiKey::Method {
+                    ty: target_name.clone(),
+                    name: method.sig.name.clone(),
+                };
+                sym.api_status = hir.api_status.get(&key.as_key()).cloned();
+            }
             method_symbols.push(sym);
         }
     }
@@ -541,6 +575,30 @@ pub fn build_module_index(source: &SourceFile, hir: &HirProgram) -> ModuleIndex 
             &alias_to_module,
             &mut usage_sites,
         ));
+    }
+
+    for sym in &mut symbols {
+        let key = match sym.kind {
+            SymbolKind::Function => ApiKey::Fn(sym.name.clone()),
+            SymbolKind::Struct | SymbolKind::Enum => ApiKey::Type(sym.name.clone()),
+            SymbolKind::Trait => ApiKey::Trait(sym.name.clone()),
+            SymbolKind::Const => ApiKey::Const(sym.name.clone()),
+            SymbolKind::Method => continue,
+        };
+        sym.api_status = hir.api_status.get(&key.as_key()).cloned();
+        if sym.kind == SymbolKind::Trait
+            && let Some(t) = hir.traits.iter().find(|t| t.name == sym.name)
+        {
+            for m in &t.methods {
+                let key = ApiKey::TraitMethod {
+                    tr: t.name.clone(),
+                    name: m.name.clone(),
+                };
+                if let Some(status) = hir.api_status.get(&key.as_key()) {
+                    sym.member_api_status.insert(m.name.clone(), status.clone());
+                }
+            }
+        }
     }
 
     // 6. Impl methods
@@ -644,6 +702,8 @@ fn index_const(
         source_text,
         span: c.span,
         is_builtin_std: false,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -749,6 +809,8 @@ fn index_struct(
         source_text,
         span: s.span,
         is_builtin_std: false,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -835,6 +897,8 @@ fn index_enum(
         source_text,
         span: e.span,
         is_builtin_std: false,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -895,6 +959,8 @@ fn index_trait(source: &SourceFile, file: &str, module_name: &str, t: &HirTrait)
         source_text,
         span: t.span,
         is_builtin_std: false,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -995,6 +1061,8 @@ fn index_fn(
         source_text,
         span: full_span,
         is_builtin_std: false,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -1521,6 +1589,10 @@ pub struct SymbolQueryMatch {
     pub usage_examples: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_builtin_std: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_status: Option<ApiStatus>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_api_status: BTreeMap<String, ApiStatus>,
 }
 
 impl SymbolQueryMatch {
@@ -1549,6 +1621,8 @@ impl SymbolQueryMatch {
             members: sym.members.clone(),
             usage_examples,
             is_builtin_std: sym.is_builtin_std,
+            api_status: sym.api_status.clone(),
+            member_api_status: sym.member_api_status.clone(),
         }
     }
 }
@@ -2248,6 +2322,8 @@ fn std_fn(
         source_text: compact,
         span: ByteSpan::new(0, 0),
         is_builtin_std: true,
+        api_status: None,
+        member_api_status: BTreeMap::new(),
     }
 }
 
@@ -2402,6 +2478,8 @@ fn builtin_std_symbols() -> Vec<IndexedSymbol> {
             source_text: "pub struct Pool<T> { ... }".to_string(),
             span: ByteSpan::new(0, 0),
             is_builtin_std: true,
+            api_status: None,
+            member_api_status: BTreeMap::new(),
         },
         IndexedSymbol {
             kind: SymbolKind::Struct,
@@ -2437,6 +2515,8 @@ fn builtin_std_symbols() -> Vec<IndexedSymbol> {
             source_text: "pub struct Id<T> { pub index: u32\n pub generation: u32 }".to_string(),
             span: ByteSpan::new(0, 0),
             is_builtin_std: true,
+            api_status: None,
+            member_api_status: BTreeMap::new(),
         },
     ];
     symbols.extend(std_sys_symbols());

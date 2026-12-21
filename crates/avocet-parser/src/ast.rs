@@ -20,6 +20,38 @@ pub enum Item {
     Test(TestDecl),
 }
 
+/// Declaration attribute `@name` or `@name(key: value, ...)` (RFC-0020). The parser keeps every
+/// attribute it can read; HIR validates names, targets, and arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attribute {
+    pub name: Ident,
+    pub args: Vec<AttrArg>,
+    /// True when the attribute was written with parentheses, including the empty form `@name()`.
+    pub has_parens: bool,
+    pub span: ByteSpan,
+}
+
+/// Named attribute argument `key: value`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttrArg {
+    pub key: Ident,
+    pub value: AttrValue,
+    /// Source span of the value expression; `avocet fmt` keeps its spelling.
+    pub value_span: ByteSpan,
+    pub span: ByteSpan,
+}
+
+/// Value of an attribute argument. Only plain string literals are valid.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttrValue {
+    /// Decoded string literal without interpolation.
+    Str(String),
+    /// String literal containing `{...}` interpolation.
+    Interpolated,
+    /// Any other expression; reported by HIR as an invalid argument.
+    Invalid,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternFnDecl {
     pub is_pub: bool,
@@ -42,6 +74,9 @@ pub struct TraitDecl {
     #[serde(default)]
     pub generic_bounds: Vec<GenericBound>,
     pub methods: Vec<FnSignature>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -55,6 +90,9 @@ pub struct FnSignature {
     pub params: Vec<Param>,
     pub return_type: Option<TypeExpr>,
     pub contracts: Vec<ContractClause>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -67,6 +105,9 @@ pub struct ImplDecl {
     pub trait_generic_args: Vec<TypeExpr>,
     pub target_type: TypeExpr,
     pub methods: Vec<FnDecl>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -79,6 +120,9 @@ pub struct StructDecl {
     pub generic_bounds: Vec<GenericBound>,
     pub fields: Vec<StructField>,
     pub invariants: Vec<InvariantClause>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -88,6 +132,9 @@ pub struct StructField {
     pub name: Ident,
     pub ty: TypeExpr,
     pub default: Option<Expr>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -107,6 +154,9 @@ pub struct EnumDecl {
     #[serde(default)]
     pub generic_bounds: Vec<GenericBound>,
     pub variants: Vec<EnumVariant>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -114,6 +164,9 @@ pub struct EnumDecl {
 pub struct EnumVariant {
     pub name: Ident,
     pub kind: EnumVariantKind,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -144,6 +197,9 @@ pub struct UseDecl {
     /// ordinary Avocet module imports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreign: Option<ForeignSource>,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -180,6 +236,9 @@ pub struct ConstDecl {
     pub name: Ident,
     pub ty: TypeExpr,
     pub value: Expr,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -195,6 +254,9 @@ pub struct FnDecl {
     pub return_type: Option<TypeExpr>,
     pub contracts: Vec<ContractClause>,
     pub body: Block,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 
@@ -228,6 +290,9 @@ pub struct TestDecl {
     pub name: String,
     pub name_span: ByteSpan,
     pub body: Block,
+    /// Declaration attributes written before the declaration (RFC-0020).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<Attribute>,
     pub span: ByteSpan,
 }
 

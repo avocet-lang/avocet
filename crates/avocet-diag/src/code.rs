@@ -10,7 +10,8 @@ use crate::ai_json::Severity;
 /// - `E2xxx`: Memory / MVS aliasing (`E2041`) & mutability (`E2042`)
 /// - `E3xxx`: Contract and runtime-check violations (`E3012`, `E3013`, `E3014`, `E3020`, `E3021`,
 ///   `E3022`, `E3023`, `E3099`)
-/// - `E4xxx`: Type system errors
+/// - `E4xxx` / `W4xxx`: Type system, name resolution, and declaration attribute (RFC-0020)
+///   diagnostics
 /// - `E5xxx`: GPU / parallel kernel safety (`E5010`)
 /// - `E6xxx` / `W6xxx`: FFI safety rules
 /// - `W9xxx`: MCP guardrails (`W9001`)
@@ -78,6 +79,21 @@ pub enum ErrorCode {
     E4016,
     E4017,
     E4018,
+    /// Unknown declaration attribute (RFC-0020).
+    E4020,
+    /// Invalid attribute argument: unknown key, non-string or interpolated value, malformed
+    /// version, or parentheses on an attribute without arguments.
+    E4021,
+    /// Attribute on a declaration kind it does not support.
+    E4022,
+    /// The same attribute repeated on one declaration.
+    E4023,
+    /// The same argument repeated in one attribute.
+    E4024,
+    /// Use of a `@deprecated` declaration.
+    W4025,
+    /// Use of an `@experimental` declaration.
+    W4026,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -149,6 +165,13 @@ impl ErrorCode {
             Self::E4016 => "E4016",
             Self::E4017 => "E4017",
             Self::E4018 => "E4018",
+            Self::E4020 => "E4020",
+            Self::E4021 => "E4021",
+            Self::E4022 => "E4022",
+            Self::E4023 => "E4023",
+            Self::E4024 => "E4024",
+            Self::W4025 => "W4025",
+            Self::W4026 => "W4026",
             Self::E5010 => "E5010",
             Self::E6010 => "E6010",
             Self::E6022 => "E6022",
@@ -160,7 +183,9 @@ impl ErrorCode {
 
     pub const fn severity(self) -> Severity {
         match self {
-            Self::W4013 | Self::W5011 | Self::W6030 | Self::W9001 => Severity::Warning,
+            Self::W4013 | Self::W4025 | Self::W4026 | Self::W5011 | Self::W6030 | Self::W9001 => {
+                Severity::Warning
+            }
             _ => Severity::Error,
         }
     }
@@ -216,6 +241,13 @@ impl ErrorCode {
             Self::E4016 => "invalid_format_spec",
             Self::E4017 => "not_yet_compiled",
             Self::E4018 => "await_outside_async",
+            Self::E4020 => "unknown_attribute",
+            Self::E4021 => "invalid_attribute_argument",
+            Self::E4022 => "unsupported_attribute_target",
+            Self::E4023 => "duplicate_attribute",
+            Self::E4024 => "duplicate_attribute_argument",
+            Self::W4025 => "deprecated_use",
+            Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",
             Self::E6010 => "ffi_view_escape",
             Self::E6022 => "ffi_unchecked_null",

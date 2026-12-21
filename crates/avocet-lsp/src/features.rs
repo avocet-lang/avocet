@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity, SourceFile, SpanRole};
 use avocet_hir::{
-    HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind, SymbolQueryMatch, Ty,
+    ApiStatus, HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind,
+    SymbolQueryMatch, Ty,
 };
 use avocet_parser::{Item, Program, TypeKind};
 use serde_json::{Value, json};
@@ -60,6 +61,51 @@ const AVOCET_PRIMITIVES: &[&str] = &[
     "Result",
 ];
 
+/// Another file that a diagnostic span or patch edit points into.
+pub struct RelatedFile {
+    pub uri: String,
+    /// The file's text when the server has it; columns are converted against it.
+    pub source: Option<SourceFile>,
+}
+
+/// URI and range of the 1-based span `start..end` (`(line, column)` pairs) in `file`.
+/// Columns count characters, so they are converted to UTF-16 against the file that contains
+/// them: the open document, another file the server has, or (without its text) as BMP text.
+fn file_range<F>(
+    uri: &str,
+    source: &SourceFile,
+    file: &str,
+    start: (usize, usize),
+    end: (usize, usize),
+    resolve_file: &F,
+) -> (String, LspRange)
+where
+    F: Fn(&str) -> RelatedFile,
+{
+    let range_in = |text: &SourceFile| LspRange {
+        start: one_based_to_lsp_pos(text, start.0, start.1),
+        end: one_based_to_lsp_pos(text, end.0, end.1),
+    };
+    if file == source.name() || file.is_empty() {
+        return (uri.to_string(), range_in(source));
+    }
+    let related = resolve_file(file);
+    let range = related.source.as_ref().map_or_else(
+        || {
+            let pos = |(line, col): (usize, usize)| LspPosition {
+                line: line.saturating_sub(1) as u32,
+                character: col.saturating_sub(1) as u32,
+            };
+            LspRange {
+                start: pos(start),
+                end: pos(end),
+            }
+        },
+        range_in,
+    );
+    (related.uri, range)
+}
+
 /// Converts Avocet AI-JSON [`Diagnostic`]s into LSP `Diagnostic` JSON objects.
 pub fn to_lsp_diagnostics<F>(
     uri: &str,
@@ -68,7 +114,7 @@ pub fn to_lsp_diagnostics<F>(
     resolve_file_uri: F,
 ) -> Vec<Value>
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     diags
         .iter()
@@ -83,7 +129,7 @@ fn single_lsp_diagnostic<F>(
     resolve_file_uri: &F,
 ) -> Value
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     let primary = diag
         .spans
@@ -108,15 +154,14 @@ where
         .iter()
         .filter(|s| s.role != SpanRole::Primary)
         .map(|s| {
-            let rel_uri = if s.file == source.name() || s.file.is_empty() {
-                uri.to_string()
-            } else {
-                resolve_file_uri(&s.file)
-            };
-            let rel_range = LspRange {
-                start: one_based_to_lsp_pos(source, s.line, s.col_start),
-                end: one_based_to_lsp_pos(source, s.line, s.col_end.max(s.col_start)),
-            };
+            let (rel_uri, rel_range) = file_range(
+                uri,
+                source,
+                &s.file,
+                (s.line, s.col_start),
+                (s.line, s.col_end.max(s.col_start)),
+                resolve_file_uri,
+            );
             json!({
                 "location": {
                     "uri": rel_uri,
@@ -144,6 +189,12 @@ where
     {
         map.insert("relatedInformation".to_string(), Value::Array(related));
     }
+    if diag.code == "W4025"
+        && let Some(map) = obj.as_object_mut()
+    {
+        // DiagnosticTag.Deprecated: editors strike the use through.
+        map.insert("tags".to_string(), json!([2]));
+    }
 
     obj
 }
@@ -158,7 +209,7 @@ pub fn build_code_actions<F>(
     resolve_file_uri: F,
 ) -> Vec<Value>
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     let mut actions = Vec::new();
 
@@ -186,15 +237,14 @@ where
             }
             let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
             for edit in &patch.edits {
-                let target_uri = if edit.file == source.name() || edit.file.is_empty() {
-                    uri.to_string()
-                } else {
-                    resolve_file_uri(&edit.file)
-                };
-                let edit_range = LspRange {
-                    start: one_based_to_lsp_pos(source, edit.line_start, edit.col_start),
-                    end: one_based_to_lsp_pos(source, edit.line_end, edit.col_end),
-                };
+                let (target_uri, edit_range) = file_range(
+                    uri,
+                    source,
+                    &edit.file,
+                    (edit.line_start, edit.col_start),
+                    (edit.line_end, edit.col_end),
+                    &resolve_file_uri,
+                );
                 changes.entry(target_uri).or_default().push(json!({
                     "range": edit_range,
                     "newText": edit.replacement
@@ -542,11 +592,10 @@ pub fn build_completion(
                     &m.contracts,
                     &m.invariants,
                 );
-                items.push(completion_item(
-                    short,
-                    lsp_completion_kind(m.kind),
-                    &m.signature,
-                    &doc,
+                let doc = join_docs(api_status_markdown(m.api_status.as_ref()), doc);
+                items.push(tag_deprecated(
+                    completion_item(short, lsp_completion_kind(m.kind), &m.signature, &doc),
+                    m.api_status.as_ref(),
                 ));
             }
         }
@@ -587,11 +636,15 @@ pub fn build_completion(
                 &sym.contracts,
                 &sym.invariants,
             );
-            items.push(completion_item(
-                &sym.name,
-                lsp_completion_kind(sym.kind),
-                &sym.signature,
-                &doc,
+            let doc = join_docs(api_status_markdown(sym.api_status.as_ref()), doc);
+            items.push(tag_deprecated(
+                completion_item(
+                    &sym.name,
+                    lsp_completion_kind(sym.kind),
+                    &sym.signature,
+                    &doc,
+                ),
+                sym.api_status.as_ref(),
             ));
         }
     }
@@ -709,8 +762,45 @@ pub(crate) fn location_json(uri: &str, range: LspRange) -> Value {
     })
 }
 
+/// `**Deprecated** ...` / `**Experimental** ...` lines of an RFC-0020 API status.
+fn api_status_markdown(status: Option<&ApiStatus>) -> String {
+    let Some(status) = status else {
+        return String::new();
+    };
+    [
+        ("Deprecated", &status.deprecated),
+        ("Experimental", &status.experimental),
+    ]
+    .into_iter()
+    .filter_map(|(label, state)| {
+        let summary = state.as_ref()?.summary();
+        Some(if summary.is_empty() {
+            format!("**{label}**")
+        } else {
+            format!("**{label}** {summary}")
+        })
+    })
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
+/// Marks a completion item for a deprecated declaration with `CompletionItemTag.Deprecated`.
+fn tag_deprecated(mut item: Value, status: Option<&ApiStatus>) -> Value {
+    if status.is_some_and(|s| s.deprecated.is_some())
+        && let Some(map) = item.as_object_mut()
+    {
+        map.insert("tags".to_string(), json!([1]));
+    }
+    item
+}
+
 fn format_symbol_markdown(sym: &SymbolQueryMatch, project_index: &ProjectSymbolIndex) -> String {
     let mut md = format!("```avocet\n{}\n```", sym.signature);
+    let status = api_status_markdown(sym.api_status.as_ref());
+    if !status.is_empty() {
+        md.push_str("\n\n");
+        md.push_str(&status);
+    }
     if let Some(documentation) = project_index.documentation(&sym.qualified_name) {
         md.push_str("\n\n");
         md.push_str(documentation);
@@ -761,6 +851,14 @@ fn completion_documentation(
         parts.push(format!("**Invariant**\n```avocet\n{invariant}\n```"));
     }
     parts.join("\n\n")
+}
+
+fn join_docs(status: String, docs: String) -> String {
+    match (status.is_empty(), docs.is_empty()) {
+        (true, _) => docs,
+        (false, true) => status,
+        (false, false) => format!("{status}\n\n{docs}"),
+    }
 }
 
 fn completion_item(label: &str, kind: u32, detail: &str, docs: &str) -> Value {

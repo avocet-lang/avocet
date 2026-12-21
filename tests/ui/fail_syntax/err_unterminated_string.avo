@@ -1,4 +1,4 @@
 fn bad_lex() {
     let s = "unterminated string
-    let bad = @42
+    let bad = $42
 }

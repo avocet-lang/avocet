@@ -1,5 +1,6 @@
 //! Avocet High-Level Intermediate Representation (HIR), symbol table, and static type checking.
 
+pub mod attributes;
 pub mod const_eval;
 pub mod exhaustiveness;
 pub mod hir;
@@ -17,6 +18,7 @@ use std::collections::HashMap;
 use avocet_diag::{AiJsonReport, ByteSpan, Diagnostic, Severity, SourceFile};
 use avocet_parser::Program;
 
+pub use attributes::{ApiKey, ApiState, ApiStatus, ApiStatusTable};
 pub use hir::*;
 pub use incremental::{
     CheckedHirModule, HirIncrementalStats, ModuleInterface, ParsedModule, ProjectDeps,
