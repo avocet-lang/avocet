@@ -6,7 +6,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md) · [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [ADR-0019](../adr/0019-common-iteration-semantics.md) · [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0020](../rfcs/0020-language-attributes.md) · [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)
 - [공통 Value Layout](../design/memory/value-layout.md) · [값 표현](../design/codegen/value-representation.md) · [ABI 하강](../design/codegen/abi-lowering.md) · [Perceus](../design/memory/perceus.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [릴리스 기준](../quality/release-criteria.md)
 
@@ -18,7 +18,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 - [x] [RFC-0008](../rfcs/0008-generic-map-value-storage.md)을 승인하고 [ADR-0018](../adr/0018-generic-map-value-storage.md)과 [현행 설계](../design/memory/generic-map-value-storage.md)에 결정과 계약을 반영했다. 공개 지원 범위 명세는 구현 검증 후 갱신한다.
 - [x] LANG-1·LANG-3~6의 현재 지원 범위, 관련 회귀 및 백엔드 근거, 기존 성능 기준선을 조사했다. 결과는 아래 w1 기준선에 기록한다.
-- [x] 공통 반복 의미론을 [RFC-0018](../rfcs/0018-common-iteration-design.md)에서 확정하고 [ADR-0019](../adr/0019-common-iteration-semantics.md) 및 [IterationPlan 현행 설계](../design/mir/iteration-plan.md)에 반영했다. 이 결정은 0.1.4 LANG-1 Map iteration과 LANG-5 Range/`enumerate` 범위를 고정한다.
+- [x] 공통 반복 의미론을 [RFC-0018](../rfcs/0018-common-iteration-design.md)에서 확정하고 [ADR-0019](../adr/0019-common-iteration-semantics.md) 및 [IterationPlan 현행 설계](../design/mir/iteration-plan.md)에 반영했다. 기본 Map iteration은 snapshot 대상마다 한 번 방문하며 order는 미정이다. 이 결정은 0.1.4 LANG-1 Map iteration과 LANG-5 Range/`enumerate` 범위를 고정한다. 공통 메모리 자원 고갈 최적화 정책은 Draft인 [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md)에서 제안한다.
 - [ ] 구조적 비교 지원 타입·Map equality, LANG-3 리스트 변경 결과, LANG-4 연산 의미 및 Attribute 관계는 각각 [RFC-0019](../rfcs/0019-structural-value-comparison.md), [RFC-0020](../rfcs/0020-language-attributes.md) 및 해당 작업 검토에서 합의한 뒤 영문·한국어 명세에 반영한다.
 
 ### w1 기준선 조사
@@ -43,7 +43,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w4 — LANG-1 순회와 LANG-3 리스트 변경
 
-- [ ] 승인된 RFC-0018에 따라 native Map 순회 API를 구현하고, key 오름차순 및 snapshot/COW 동작을 명세·구현한다. JIT·Debug·실제 LLVM Release와 fallback 선택을 검증한다. Map iteration WASM 지원은 WASM-1 범위로 남기고 정확히 진단한다.
+- [ ] 승인된 RFC-0018에 따라 native Map 기본 순회를 구현하고 snapshot/COW, snapshot의 각 entry를 정확히 한 번 방문, unordered 방문 의미와 source-expression diagnostic span을 명세·구현한다. 정렬 순서가 필요한 연산은 명시적 sorted traversal을 사용한다. JIT·Debug·실제 LLVM Release와 fallback 선택을 검증한다. Map iteration WASM 지원은 WASM-1 범위로 남기고 정확히 진단한다.
 - [ ] 리스트 `pop`, `insert`, `remove`, `clear`를 구현한다. 빈 리스트와 범위 초과 결과, 반환값과 변경 의미를 명세하고 정상·경계·실패 회귀를 추가한다.
 
 ### 0.1.4-w5 — LANG-4 수학 연산과 메서드
@@ -84,4 +84,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이며 구현은 시작하지 않았다. RFC-0008은 ADR-0018 및 현행 설계에, 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 구조적 비교와 Attribute는 RFC-0019·0020 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이며 구현은 시작하지 않았다. RFC-0008은 ADR-0018 및 현행 설계에, 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019 및 Attribute RFC-0020은 Draft다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

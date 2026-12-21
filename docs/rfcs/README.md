@@ -24,6 +24,7 @@
 | [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
 | [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Draft | 없음 |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute와 조건부 컴파일 | Draft | 없음 |
+| [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | 없음 |
 
 ## 작성
 

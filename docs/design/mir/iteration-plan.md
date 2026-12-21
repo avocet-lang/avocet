@@ -6,7 +6,7 @@ status: active
 implementation: not-started
 since: pending
 last-reviewed: 2026-12-21
-related: [RFC-0018, ADR-0019, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002]
+related: [RFC-0018, ADR-0019, RFC-0021, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002]
 ---
 
 # 공통 IterationPlan과 MIR 소유권 cleanup
@@ -17,7 +17,7 @@ related: [RFC-0018, ADR-0019, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002
 
 ## Goals and Non-goals
 
-- List, Map, Range 및 eager adapters에 같은 order/effect/ownership 의미를 적용한다.
+- List, Map, Range 및 eager adapters에 같은 방문 대상, 평가, effect 및 ownership 의미를 적용한다.
 - direct plan에 runtime iterator object와 per-item allocation을 요구하지 않는다.
 - read-only item borrow와 escape 지점의 ownership 획득을 MIR에서 구별한다.
 - LLVM/Cranelift backend selection은 기존 함수 단위 fallback 정책을 유지한다.
@@ -27,16 +27,16 @@ related: [RFC-0018, ADR-0019, RFC-0008, RFC-0017, DESIGN-MIR-001, DESIGN-MEM-002
 
 - Source expression은 한 번 평가되고 source owner는 마지막 cleanup edge까지 살아 있다.
 - Active item은 source 안에서만 read-only borrowed 상태다. Escape는 명시적 owned-value 획득 또는 진단이다.
-- Snapshot의 item membership와 order는 loop 실행 중 변경되지 않는다. Mutation은 별도 MVS/COW branch에 반영한다.
+- Snapshot의 item membership는 loop 실행 중 변경되지 않는다. List/Range/String의 정의된 순서는 유지한다. Map 기본 순회 순서는 미정이며 백엔드 간 같을 필요가 없다. Mutation은 별도 MVS/COW branch에 반영한다.
 - Cursor는 `0 <= i <= len`을 만족하며 각 정상 step은 유한 sequence에서 정확히 한 칸 진행한다.
 - 모든 exit에서 live owner, owned temporary와 closure environment는 정확히 한 번 정리된다.
-- Backend lowering은 source order, event trace, allocation/trap 경계와 ownership result를 보존한다.
+- Backend lowering은 정의된 source order, 관찰 가능한 event, 언어가 정의한 오류와 ownership result를 보존한다. 내부 allocation count 및 복구 불가능한 OOM의 발생·시점은 보존 계약이 아니다([RFC-0021](../../rfcs/0021-memory-exhaustion-optimization-policy.md)).
 
 ## Plan Model
 
-HIR은 type checking 뒤 source를 평가한 한 owner, concrete item type, deterministic order, effect summary, adapter nodes 및 exit contract를 가진 plan을 만든다. Adapter node는 immutable compiler data로 compose한다. Runtime adapter result가 eager list이면 그 list allocation과 failure point는 source semantics의 일부다.
+HIR은 반복 source를 시작 전에 한 번 평가해 얻은 owner, concrete item type, source/adapters/closures 각각의 extensible effect summary, adapter nodes 및 exit contract를 가진 plan을 만든다. Adapter node는 immutable compiler data로 compose한다. 개념상 effect summary의 독립 축은 side effects, trap 가능성, evaluation order, termination, ownership 및 item dependencies다. 분석되지 않았거나 증명되지 않은 각 축은 `Unknown`이며 이를 최적화 허가로 취급하지 않는다. 0.1.4에서는 기존 반복 기능에 필요한 최소 사실만 구현한다. Runtime adapter result가 eager list이어도 내부 allocation 자체를 요구하는 의미 계약으로 보지 않으며, 명시적으로 정의된 recoverable/observable failure는 보존한다.
 
-각 finite source는 ordered sequence `S`와 cursor `i`로 모델링한다. `0 <= i <= |S|`; 정상 item step은 `i`에서 `i+1`로 전진한다. `i == |S|`는 exhaustion이다. Map sequence는 typed key-order comparator로 생성한다. Map scratch list는 borrowed key refs만 담고 source owner가 이를 지키며, scratch refs는 plan exit 때 release한다.
+각 finite source는 방문 대상 sequence와 cursor `i`로 모델링한다. `0 <= i <= |S|`; 정상 item step은 `i`에서 `i+1`로 전진한다. `i == |S|`는 exhaustion이다. 기본 Map traversal은 snapshot의 각 entry를 한 번 방문하고 order를 정의하지 않는다. Map 기본 순회는 정렬 및 ordering scratch allocation 없이 구현할 수 있어야 한다. 명시적 sorted traversal의 별도 API가 결정적인 순서를 요구한다.
 
 ## Ownership and Snapshot
 
@@ -44,6 +44,7 @@ HIR은 type checking 뒤 source를 평가한 한 owner, concrete item type, dete
 - Current item은 기본적으로 source 안의 read-only borrow다. Body local use와 synchronous non-escaping callback은 borrow를 유지할 수 있다.
 - Return, heap storage, owned adapter output, escaping capture 및 await를 넘는 값은 typed ownership 획득이 필요하다. 획득할 수 없는 borrow escape는 compiler 진단이다.
 - 원본 List/Map binding의 변경은 retained snapshot에 영향을 주지 않는다. MVS가 공유 경로를 copy하고 수정 branch를 변경한다.
+- 분석이 source 및 모든 alias에 쓰기가 없음을 증명하면 snapshot은 논리적으로 유지하되 전용 retain/release를 제거할 수 있다. 쓰기 가능성이 `Unknown`이면 제거하지 않는다.
 - Adapter output이 owned value를 만들면 결과 collection이 이를 소유하고, 버려진/미선택 임시 값은 해당 edge에서 drop한다.
 
 ## Source Contracts
@@ -54,7 +55,7 @@ List는 index 증가 order다. List `push`/mutation이 source와 alias를 변경
 
 ### Map
 
-Map은 key ascending order다: signed `i64`, `false < true`, `str` UTF-8 bytes lexicographic. Iterator는 key와 value를 borrow한다. Snapshot 중 update/delete는 source binding과 alias에 따라 COW branch에 반영되고 plan의 원본 membership/order는 유지된다. Deterministic order를 위해 borrowed key ref buffer와 sort를 사용하며 complexity는 O(n log n), scratch memory O(n)이다.
+Map은 순서 없는 key-value correspondence다. Default traversal visits every entry in its starting snapshot exactly once, without guaranteeing order. Iterator borrows key and value. Snapshot 중 update/delete는 source binding과 alias에 따라 COW branch에 반영되고 plan의 원래 membership은 유지된다. Backend parity는 방문 대상과 횟수, snapshot 및 ownership contract를 보장하며 순회 순서는 보장하지 않는다. 결과가 순서에 의존하면 명시적 sorted traversal을 쓰거나 순서 독립성을 증명한다. Unsupported target의 Map diagnostic은 반복 source expression span을 가리킨다.
 
 ### Range
 
@@ -68,7 +69,7 @@ Map은 key ascending order다: signed `i64`, `false < true`, `str` UTF-8 bytes l
 
 MIR builds one cleanup path for each dynamic exit class. Borrowed item lifetime ends before its source owner. Owned item temporaries and adapter environments drop once. Result transfer is excluded from cleanup after ownership moves to output. `return` and `?` clean lexical scopes LIFO. Cooperative async cancellation uses existing cancellation edges and runs task-scope `defer`. Nonrecoverable trap follows runtime trap semantics without promising cleanup.
 
-Fusion is disabled unless effect/trace analysis proves preservation of order, call counts, callback effects, checked arithmetic, error/trap sequence, early exit and eager allocation/failure events. This prevents eliminating or moving an observable OOM trap.
+Fusion, reordering, SIMD and parallelization are allowed only when the required Effect Summary facts are known and prove preservation of return values, evaluation order, observable side effects, language-defined errors and memory safety. Unknown facts block the corresponding optimization. Internal allocation counts and unrecoverable exhaustion are governed by [RFC-0021](../../rfcs/0021-memory-exhaustion-optimization-policy.md); they are not required to match before and after optimization. Defined recoverable allocation errors and observable allocator effects remain protected.
 
 ## Backend and Scope
 
@@ -80,7 +81,7 @@ Cranelift and LLVM lower identical plan events. Release keeps existing per-funct
 
 See [RFC-0018 Verification](../../rfcs/0018-common-iteration-design.md#verification). Existing fixtures: [`std_core_collections.avo`](../../../tests/ui/pass/std_core_collections.avo), [`strings_utf8_for.avo`](../../../tests/llvm_values/strings_utf8_for.avo), and [`string_chars.avo`](../../../tests/benchmarks/language_features/string_chars.avo).
 
-Benchmark workloads separate list iteration, map iteration, range iteration, enumerate and adapter combinations. Run 15 interleaved samples, report median/spread/checksum/allocation/backend selection. Baseline median slowdown target is <=5%; >10% regression fails pending an accepted remediation plan. Direct List/Range lowering has no per-item allocation. Map key scratch and eager adapter outputs are counted separately.
+Benchmark workloads separate list iteration, default Map traversal, any explicit sorted traversal, range iteration, enumerate and adapter combinations. Run 15 interleaved samples, report median/spread/checksum/allocation/backend selection. Baseline median slowdown target is <=5%; >10% regression fails pending an accepted remediation plan. Direct List/Range lowering has no per-item allocation. Default Map traversal has no ordering scratch allocation; explicit sorted traversal and eager adapter outputs are counted separately.
 
 ## Implementation Status
 
@@ -88,4 +89,4 @@ Contract accepted; implementation has not started. LANG-1 Map iteration and LANG
 
 ## Related Documents
 
-[RFC-0018](../../rfcs/0018-common-iteration-design.md) · [ADR-0019](../../adr/0019-common-iteration-semantics.md) · [MIR 최적화 파이프라인](optimization-pipeline.md) · [Perceus](../memory/perceus.md) · [Map 값 저장](../memory/generic-map-value-storage.md)
+[RFC-0018](../../rfcs/0018-common-iteration-design.md) · [ADR-0019](../../adr/0019-common-iteration-semantics.md) · [RFC-0021](../../rfcs/0021-memory-exhaustion-optimization-policy.md) · [MIR 최적화 파이프라인](optimization-pipeline.md) · [Perceus](../memory/perceus.md) · [Map 값 저장](../memory/generic-map-value-storage.md)
