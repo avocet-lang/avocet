@@ -54,7 +54,8 @@ use crate::task::{
 
 thread_local! {
     static LAST_CALL_SITE: Cell<i64> = const { Cell::new(0) };
-    static LAST_SHIFT_CONTEXT: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
+    static LAST_SHIFT_CONTEXT: Cell<Option<(i64, i64, i64, i64)>> = const { Cell::new(None) };
+    static LAST_CLAMP_CONTEXT: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
 }
 
 /// Records the active call-site ID before a function call in AOT binaries.
@@ -65,8 +66,31 @@ pub extern "C" fn avocet_aot_set_call_site(call_site: i64) {
 
 /// Records the shift count and left operand type before an `E3024` trap.
 #[unsafe(no_mangle)]
-pub extern "C" fn avocet_record_shift_context(count: i64, type_code: i64, width: i64) {
-    LAST_SHIFT_CONTEXT.with(|context| context.set(Some((count, type_code, width))));
+pub extern "C" fn avocet_record_shift_context(
+    count: i64,
+    value_type_code: i64,
+    count_type_code: i64,
+    width: i64,
+) {
+    LAST_SHIFT_CONTEXT.with(|context| {
+        context.set(Some((count, value_type_code, count_type_code, width)))
+    });
+}
+
+/// Takes the dynamic operands recorded immediately before an invalid shift trap.
+pub fn take_shift_context() -> Option<(i64, i64, i64, i64)> {
+    LAST_SHIFT_CONTEXT.with(Cell::take)
+}
+
+/// Records the two clamp bounds and their numeric type before an `E3025` trap.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_record_clamp_context(lo: i64, hi: i64, type_code: i64) {
+    LAST_CLAMP_CONTEXT.with(|context| context.set(Some((lo, hi, type_code))));
+}
+
+/// Takes the bound values recorded immediately before an invalid clamp trap.
+pub fn take_clamp_context() -> Option<(i64, i64, i64)> {
+    LAST_CLAMP_CONTEXT.with(Cell::take)
 }
 
 /// A source-level check identified in the high bits of an AOT trap operand.
@@ -76,6 +100,7 @@ pub enum AotTrapKind {
     DivisionByZero = 3020,
     IntegerOverflow = 3021,
     InvalidShiftCount = 3024,
+    InvalidClampBounds = 3025,
     CallbackReleased = 3022,
     MapKeyNotFound = 3099,
 }
@@ -108,8 +133,15 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
         code if code == AotTrapKind::DivisionByZero as u32 => "E3020: integer division by zero",
         code if code == AotTrapKind::IntegerOverflow as u32 => "E3021: integer overflow",
         code if code == AotTrapKind::InvalidShiftCount as u32 => {
-            let context = LAST_SHIFT_CONTEXT.with(Cell::take);
-            let (count, ty_code, width) = context.unwrap_or((0, 0, 64));
+            let context = take_shift_context();
+            let (raw_count, ty_code, count_ty_code, width) = context.unwrap_or((0, 0, 0, 64));
+            let count = match count_ty_code {
+                5 => (raw_count as u8).to_string(),
+                6 => (raw_count as u16).to_string(),
+                7 => (raw_count as u32).to_string(),
+                8 => (raw_count as u64).to_string(),
+                _ => raw_count.to_string(),
+            };
             let ty = match ty_code {
                 1 => "i8",
                 2 => "i16",
@@ -121,7 +153,22 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
                 8 => "u64",
                 _ => "integer",
             };
-            eprintln!("avocet runtime error: E3024 invalid_shift_count: {count} ({ty}) for {width}-bit operand (trap_id={trap_id}, call_site={cs})");
+            let count_ty = match count_ty_code {
+                1 => "i8", 2 => "i16", 3 => "i32", 4 => "i64",
+                5 => "u8", 6 => "u16", 7 => "u32", 8 => "u64", _ => "integer",
+            };
+            eprintln!("avocet runtime error: E3024 invalid_shift_count: {count} ({count_ty}) for {ty} ({width}-bit operand) (trap_id={trap_id}, call_site={cs})");
+            process::exit(101);
+        }
+        code if code == AotTrapKind::InvalidClampBounds as u32 => {
+            let (lo, hi, type_code) = take_clamp_context().unwrap_or((0, 0, 0));
+            let (lo, hi) = format_clamp_bounds(lo, hi, type_code);
+            let ty = match type_code {
+                1 => "i8", 2 => "i16", 3 => "i32", 4 => "i64",
+                5 => "u8", 6 => "u16", 7 => "u32", 8 => "u64",
+                9 => "f32", 10 => "f64", _ => "number",
+            };
+            eprintln!("avocet runtime error: E3025 invalid_clamp_bounds: lo={lo}, hi={hi} ({ty}); expected non-NaN lo <= hi (trap_id={trap_id}, call_site={cs})");
             process::exit(101);
         }
         code if code == AotTrapKind::CallbackReleased as u32 => {
@@ -132,6 +179,19 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
     };
     eprintln!("avocet runtime error: {cause} (trap_id={trap_id}, call_site={cs})");
     process::exit(101);
+}
+
+fn format_clamp_bounds(lo: i64, hi: i64, type_code: i64) -> (String, String) {
+    match type_code {
+        1 | 2 | 3 | 4 => (lo.to_string(), hi.to_string()),
+        5 => ((lo as u8).to_string(), (hi as u8).to_string()),
+        6 => ((lo as u16).to_string(), (hi as u16).to_string()),
+        7 => ((lo as u32).to_string(), (hi as u32).to_string()),
+        8 => ((lo as u64).to_string(), (hi as u64).to_string()),
+        9 => ((f32::from_bits(lo as u32)).to_string(), (f32::from_bits(hi as u32)).to_string()),
+        10 => (f64::from_bits(lo as u64).to_string(), f64::from_bits(hi as u64).to_string()),
+        _ => (lo.to_string(), hi.to_string()),
+    }
 }
 
 /// Returns `0` in AOT binaries (`avocet_aot_trap` terminates immediately on trap).

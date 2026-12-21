@@ -661,6 +661,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::I64), (_, MlirType::I64)]
                 ),
+                "avocet.checked_shift" => matches!(
+                    operands.as_slice(),
+                    [(_, MlirType::I64), (_, MlirType::I64)]
+                ),
+                "avocet.checked_clamp" => operands.len() == 3,
                 "avocet.alloca"
                 | "avocet.load"
                 | "avocet.store"

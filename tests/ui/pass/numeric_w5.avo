@@ -5,8 +5,11 @@ test "checked bitwise and shift operations" {
     assert (u8(0b1010) ^ u8(0b0110)) == 12
     assert (u8(0b1010) | u8(0b0101)) == 15
     assert (u8(1) << 7) == 128
+    assert (u8(200) << 1) == 144
     assert (u8(128) >> 7) == 1
     assert (i8(-8) >> 2) == -2
+    assert (i8(100) << 1) == -56
+    assert (i8(-128) >> 7) == -1
 
     let mut bits: u8 = 0b0011
     bits &= 0b0110
@@ -15,6 +18,9 @@ test "checked bitwise and shift operations" {
     bits <<= 1
     bits >>= 2
     assert bits == 5
+    let mut wrapped: u8 = 200
+    wrapped <<= 1
+    assert wrapped == 144
 }
 
 test "numeric float methods preserve IEEE special values" {
@@ -25,4 +31,7 @@ test "numeric float methods preserve IEEE special values" {
     assert (1.0 / (-0.0).min(0.0)) < 0.0
     assert (1.0 / (-0.0).max(0.0)) > 0.0
     assert (1.25).to_fixed(1) == "1.2"
+    assert 5.0.clamp(1.0, 3.0) == 3.0
+    assert u8(5).clamp(u8(1), u8(3)) == u8(3)
+    assert (0.0 / 0.0).clamp(0.0, 1.0) != (0.0 / 0.0)
 }

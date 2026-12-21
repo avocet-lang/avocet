@@ -391,6 +391,7 @@ pub enum HirCallee {
         param_muts: Vec<bool>,
     },
     BuiltinCast(Ty),
+    BuiltinClamp(Box<HirExpr>),
     BuiltinPrint {
         newline: bool,
     },

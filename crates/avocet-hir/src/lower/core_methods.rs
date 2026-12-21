@@ -116,6 +116,7 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || matches!(callee, HirCallee::ImportedFunction { module, name, .. } if module == "task" && name == "sleep_ms")
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
+                    HirCallee::BuiltinClamp(receiver) => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
                     }
@@ -544,6 +545,7 @@ fn escapes_closure(e: &HirExpr) -> bool {
         HirExprKind::Call { callee, args } => {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
+                HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
             };
@@ -896,17 +898,17 @@ impl BodyChecker<'_, '_> {
             }
             "clamp" => {
                 let lowered = self.check_args(method, args, &[t.clone(), t.clone()]);
-                let mut it = lowered.into_iter();
-                let lo = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let hi = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let (mut stmts, x) = self.bind(b, "x", recv);
-                let (mut s2, lo) = self.bind(b, "lo", lo);
-                let (mut s3, hi) = self.bind(b, "hi", hi);
-                stmts.append(&mut s2);
-                stmts.append(&mut s3);
-                let below = b.bin(BinaryOp::Lt, x.clone(), lo.clone(), Ty::Bool);
-                let above = b.bin(BinaryOp::Gt, x.clone(), hi.clone(), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(below, lo, b.if_expr(above, hi, x)))
+                let span = recv.span.merge(
+                    lowered.last().map_or(recv.span, |arg| arg.span),
+                );
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: HirCallee::BuiltinClamp(Box::new(recv)),
+                        args: lowered,
+                    },
+                    ty: t,
+                    span,
+                }
             }
             _ => unreachable!("filtered by check_core_method"),
         }

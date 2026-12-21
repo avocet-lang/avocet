@@ -261,6 +261,8 @@ pub(crate) struct RtFuncs {
     set_call_site: FuncId,
     trap: FuncId,
     has_trap: FuncId,
+    record_shift_context: FuncId,
+    record_clamp_context: FuncId,
     print_str: Option<FuncId>,
     print_i64: Option<FuncId>,
     print_f64: Option<FuncId>,
@@ -349,6 +351,8 @@ struct LocalRtRefs {
     set_cs: FuncRef,
     trap: FuncRef,
     has_trap: FuncRef,
+    record_shift_context: FuncRef,
+    record_clamp_context: FuncRef,
     print_str: Option<FuncRef>,
     print_i64: Option<FuncRef>,
     print_f64: Option<FuncRef>,
@@ -436,6 +440,8 @@ impl RtFuncs {
             set_cs: module.declare_func_in_func(self.set_call_site, func),
             trap: module.declare_func_in_func(self.trap, func),
             has_trap: module.declare_func_in_func(self.has_trap, func),
+            record_shift_context: module.declare_func_in_func(self.record_shift_context, func),
+            record_clamp_context: module.declare_func_in_func(self.record_clamp_context, func),
             print_str: self
                 .print_str
                 .map(|id| module.declare_func_in_func(id, func)),
@@ -2041,8 +2047,16 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_rt_set_call_site",
         avocet_rt_set_call_site as *const u8,
     );
+    jit_builder.symbol(
+        "avocet_record_clamp_context",
+        avocet_rt::aot::avocet_record_clamp_context as *const u8,
+    );
     jit_builder.symbol("avocet_rt_trap", avocet_rt_trap as *const u8);
     jit_builder.symbol("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
+    jit_builder.symbol(
+        "avocet_record_shift_context",
+        avocet_rt::aot::avocet_record_shift_context as *const u8,
+    );
     // FFI-8: callback traps raised inside the runtime reach the running test.
     avocet_rt::callback::set_trap_hooks(avocet_rt_trap, avocet_rt_has_trap);
 
@@ -2301,6 +2315,18 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         set_call_site: declare_import(module, set_cs_name, &[i64t], None)?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
         has_trap: declare_import(module, has_trap_name, &[], Some(i64t))?,
+        record_shift_context: declare_import(
+            module,
+            "avocet_record_shift_context",
+            &[i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        record_clamp_context: declare_import(
+            module,
+            "avocet_record_clamp_context",
+            &[i64t, i64t, i64t],
+            None,
+        )?,
         print_str,
         print_i64,
         print_f64,
@@ -3290,6 +3316,8 @@ fn compile_native_cfg_body<M: Module>(
     let mut narrow_checks: HashMap<*const MirInst, (i64, i64, i64)> = HashMap::new();
     let mut division_checks = HashMap::new();
     let mut arithmetic_checks = HashMap::new();
+    let mut shift_checks = HashMap::new();
+    let mut clamp_checks = HashMap::new();
     // A violated `invariant` names the struct literal that built the value, like the tree
     // translator's `construct` traps.
     let mut invariant_checks: HashMap<
@@ -3352,6 +3380,62 @@ fn compile_native_cfg_body<M: Module>(
                 } else {
                     i64::from(id)
                 },
+            );
+        }
+        if let MirInst::Assign {
+            rvalue: MirRvalue::Shift { left_ty, right_ty, .. },
+            span,
+            ..
+        } = inst
+        {
+            let width = integer_bit_width(left_ty);
+            let id = traps.register_invalid_shift_count(
+                *span,
+                left_ty.to_string(),
+                right_ty.to_string(),
+                width,
+            );
+            shift_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+            );
+        }
+        if let MirInst::CompoundAssign {
+            op: AssignOp::ShlAssign | AssignOp::ShrAssign,
+            place_ty,
+            operand_ty,
+            span,
+            ..
+        } = inst
+        {
+            let id = traps.register_invalid_shift_count(
+                *span,
+                place_ty.to_string(),
+                operand_ty.to_string(),
+                integer_bit_width(place_ty),
+            );
+            shift_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+            );
+        }
+        if let MirInst::Assign {
+            rvalue: MirRvalue::Call { callee, .. },
+            span,
+            ..
+        }
+        | MirInst::Eval {
+            rvalue: MirRvalue::Call { callee, .. },
+            span,
+        } = inst
+            && let Some(ty) = callee
+                .strip_prefix("$numeric_clamp:")
+                .and_then(Ty::from_primitive_name)
+        {
+            let id = traps.register_invalid_clamp_bounds(*span, ty.to_string());
+            clamp_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
             );
         }
         if let MirInst::Assign {
@@ -5765,7 +5849,32 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let mut result = emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                            );
+                        }
+                        let mut result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5800,7 +5909,32 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                            );
+                        }
+                        let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5836,7 +5970,32 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                            );
+                        }
+                        let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -6514,15 +6673,35 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                     .unwrap_or(Ty::Unit);
-                                let result = emit_call(
-                                    &mut builder,
-                                    traps,
-                                    &mut local_strings,
-                                    &callee,
-                                    &values,
-                                    &result_ty,
-                                    *span,
-                                )?;
+                                let result = if let Some(ty) = callee
+                                    .strip_prefix("$numeric_clamp:")
+                                    .and_then(Ty::from_primitive_name)
+                                {
+                                    let [(x, _), (lo, _), (hi, _)] = values.as_slice() else {
+                                        return Err("numeric clamp requires three operands".into());
+                                    };
+                                    emit_checked_clamp(
+                                        &mut builder,
+                                        rt.record_clamp_context,
+                                        rt.trap,
+                                        ret_clif_ty,
+                                        *x,
+                                        *lo,
+                                        *hi,
+                                        &ty,
+                                        clamp_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                    )
+                                } else {
+                                    emit_call(
+                                        &mut builder,
+                                        traps,
+                                        &mut local_strings,
+                                        &callee,
+                                        &values,
+                                        &result_ty,
+                                        *span,
+                                    )?
+                                };
                                 reload_mut_args(&mut builder, &spills);
                                 result
                             }
@@ -6618,6 +6797,34 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
+                            }
+                            MirRvalue::Shift { op, left, right, left_ty, right_ty } => {
+                                let (lv, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (rv, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                emit_checked_shift(
+                                    &mut builder,
+                                    rt.record_shift_context,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    rv,
+                                    left_ty,
+                                    right_ty,
+                                    integer_bit_width(left_ty),
+                                    shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                );
+                                emit_cfg_bitop(&mut builder, *op, lv, rv, left_ty)
                             }
                             MirRvalue::StrAppendOwned { left, right } => {
                                 let (left, _) = eval_op(
@@ -7881,6 +8088,136 @@ fn emit_cfg_bitop(
         let sh = builder.ins().iconst(types::I64, 64 - width);
         let shifted = builder.ins().ishl(bits, sh);
         builder.ins().sshr(shifted, sh)
+    }
+}
+
+fn integer_bit_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
+    }
+}
+
+fn integer_type_code(ty: &Ty) -> i64 {
+    match ty {
+        Ty::I8 => 1,
+        Ty::I16 => 2,
+        Ty::I32 => 3,
+        Ty::I64 => 4,
+        Ty::U8 => 5,
+        Ty::U16 => 6,
+        Ty::U32 => 7,
+        Ty::U64 => 8,
+        _ => 0,
+    }
+}
+
+fn emit_checked_shift(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    count: Value,
+    value_ty: &Ty,
+    count_ty: &Ty,
+    width: u32,
+    trap_operand: i64,
+) {
+    let width_value = builder.ins().iconst(types::I64, i64::from(width));
+    let below_width = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, count, width_value);
+    let valid = if matches!(count_ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) {
+        below_width
+    } else {
+        let nonnegative = builder.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, count, 0);
+        builder.ins().band(nonnegative, below_width)
+    };
+    let pass = builder.create_block();
+    let fail = builder.create_block();
+    builder.set_cold_block(fail);
+    builder.ins().brif(valid, pass, &[], fail, &[]);
+    builder.switch_to_block(fail);
+    let value_type_code = builder.ins().iconst(types::I64, integer_type_code(value_ty));
+    let count_type_code = builder.ins().iconst(types::I64, integer_type_code(count_ty));
+    let width_value = builder.ins().iconst(types::I64, i64::from(width));
+    builder.ins().call(
+        record_context,
+        &[count, value_type_code, count_type_code, width_value],
+    );
+    let trap_id = builder.ins().iconst(types::I64, trap_operand);
+    builder.ins().call(trap, &[trap_id]);
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
+    builder.switch_to_block(pass);
+}
+
+fn emit_checked_clamp(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    value: Value,
+    lo: Value,
+    hi: Value,
+    ty: &Ty,
+    trap_operand: i64,
+) -> Value {
+    let is_float = ty.is_float();
+    let unsigned = matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+    let valid = if is_float {
+        builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi)
+    } else {
+        let cc = if unsigned { IntCC::UnsignedLessThanOrEqual } else { IntCC::SignedLessThanOrEqual };
+        builder.ins().icmp(cc, lo, hi)
+    };
+    let pass = builder.create_block();
+    let fail = builder.create_block();
+    builder.set_cold_block(fail);
+    builder.ins().brif(valid, pass, &[], fail, &[]);
+    builder.switch_to_block(fail);
+    let lo_bits = float_to_word(builder, lo);
+    let hi_bits = float_to_word(builder, hi);
+    let type_code = builder.ins().iconst(types::I64, numeric_type_code(ty));
+    builder.ins().call(record_context, &[lo_bits, hi_bits, type_code]);
+    let trap_id = builder.ins().iconst(types::I64, trap_operand);
+    builder.ins().call(trap, &[trap_id]);
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
+    builder.switch_to_block(pass);
+
+    let (below, above) = if is_float {
+        (
+            builder.ins().fcmp(FloatCC::LessThan, value, lo),
+            builder.ins().fcmp(FloatCC::GreaterThan, value, hi),
+        )
+    } else {
+        let (lt, gt) = if unsigned {
+            (IntCC::UnsignedLessThan, IntCC::UnsignedGreaterThan)
+        } else {
+            (IntCC::SignedLessThan, IntCC::SignedGreaterThan)
+        };
+        (builder.ins().icmp(lt, value, lo), builder.ins().icmp(gt, value, hi))
+    };
+    let upper = builder.ins().select(above, hi, value);
+    builder.ins().select(below, lo, upper)
+}
+
+fn numeric_type_code(ty: &Ty) -> i64 {
+    match ty {
+        Ty::I8 => 1,
+        Ty::I16 => 2,
+        Ty::I32 => 3,
+        Ty::I64 => 4,
+        Ty::U8 => 5,
+        Ty::U16 => 6,
+        Ty::U32 => 7,
+        Ty::U64 => 8,
+        Ty::F32 => 9,
+        Ty::F64 => 10,
+        _ => 0,
     }
 }
 

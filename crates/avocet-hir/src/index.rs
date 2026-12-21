@@ -1231,6 +1231,7 @@ impl ExprCollector<'_> {
                             self.record_usage(&m_target, expr.span);
                         }
                     }
+                    HirCallee::BuiltinClamp(receiver) => self.visit_expr(receiver),
                     HirCallee::Dynamic(callee_expr) => {
                         if let Some(path) = extract_callee_path(self.source, callee_expr) {
                             let resolved = resolve_aliased_path(&path, self.alias_to_module);

@@ -325,7 +325,16 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
                         },
                     span,
                 }
-                | MirInst::CompoundAssign { place, span, .. } => (place, *span),
+                | MirInst::CompoundAssign {
+                    place,
+                    op: AssignOp::AddAssign
+                        | AssignOp::SubAssign
+                        | AssignOp::MulAssign
+                        | AssignOp::DivAssign
+                        | AssignOp::ModAssign,
+                    span,
+                    ..
+                } => (place, *span),
                 _ => continue,
             };
             if let Some(ty) = declared_ty(cfg, place)
@@ -383,7 +392,9 @@ pub(super) fn for_each_operand_mut(
             | MirRvalue::VariantTag(op)
             | MirRvalue::VariantField { operand: op, .. }
             | MirRvalue::IterNext(op) => f(op),
-            MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
                 f(left);
                 f(right);
             }
@@ -957,6 +968,15 @@ fn cfg_body_supported(
         }
     };
     let call_supported = |callee: &str, args: &[avocet_mir::MirCfgArg], discarded: bool| {
+        if let Some(ty) = callee
+            .strip_prefix("$numeric_clamp:")
+            .and_then(Ty::from_primitive_name)
+        {
+            return !discarded
+                && matches!(args, [x, lo, hi]
+                    if [x, lo, hi].iter().all(|arg| op_supported(&arg.operand)
+                        && operand_ty(&arg.operand).is_some_and(|actual| actual == ty || actual == widened(&ty))));
+        }
         let ffi_args: Vec<Option<Ty>> = args
             .iter()
             .map(|a| {
@@ -1746,6 +1766,12 @@ fn cfg_body_supported(
                                 }
                                 _ => false,
                             }
+                    }
+                    MirRvalue::Shift { left, right, left_ty, right_ty, .. } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && left_ty.is_int()
+                            && right_ty.is_int()
                     }
                     MirRvalue::StrAppendOwned { left, right } => {
                         op_supported(left)

@@ -2425,9 +2425,26 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
             }
-            MirRvalue::Binary { op, left, right } => {
+            MirRvalue::Binary { op, left, right }
+            | MirRvalue::Shift { op, left, right, .. } => {
                 let (lv, lty) = self.lower_operand(left, ops);
                 let (rv, rty) = self.lower_operand(right, ops);
+                if let MirRvalue::Shift { left_ty, right_ty, .. } = rvalue {
+                    let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.checked_shift".into(),
+                        result: Some((res.clone(), result_ty.clone())),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            ("operation".into(), MlirAttr::Str(if *op == BinaryOp::Shl { "shl" } else { "shr" }.into())),
+                            ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
+                            ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
+                            ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
+                        ],
+                    });
+                    return (res, result_ty);
+                }
                 if self.wasm
                     && matches!(
                         op,
@@ -2976,6 +2993,26 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetTaskHandle)
             }
             MirRvalue::Call { callee, args } => {
+                if self.native_release
+                    && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
+                    && let Some(ty) = Ty::from_primitive_name(type_name)
+                    && let [x, lo, hi] = args.as_slice()
+                {
+                    let operands = vec![
+                        self.lower_operand(&x.operand, ops),
+                        self.lower_operand(&lo.operand, ops),
+                        self.lower_operand(&hi.operand, ops),
+                    ];
+                    let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.checked_clamp".into(),
+                        result: Some((res.clone(), result_ty.clone())),
+                        operands,
+                        attrs: vec![("value_type".into(), MlirAttr::Str(ty.to_string()))],
+                    });
+                    return (res, result_ty);
+                }
                 if self.native_release
                     && callee.ends_with(".__slice")
                     && let [start, end] = args.as_slice()
@@ -5045,10 +5082,28 @@ fn lower_cfg_body(
                     }
                 }
                 MirInst::CompoundAssign {
-                    place, op, operand, ..
+                    place, op, operand, place_ty, operand_ty, ..
                 } => {
                     let (cur_v, cur_ty) = lowerer.lower_place_read(place, &mut ops);
                     let (rhs_v, rhs_ty) = lowerer.lower_operand(operand, &mut ops);
+                    if native_release
+                        && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                    {
+                        let result = lowerer.fresh_val();
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.checked_shift".into(),
+                            result: Some((result.clone(), cur_ty.clone())),
+                            operands: vec![(cur_v, cur_ty.clone()), (rhs_v, rhs_ty)],
+                            attrs: vec![
+                                ("operation".into(), MlirAttr::Str(if *op == AssignOp::ShlAssign { "shl" } else { "shr" }.into())),
+                                ("value_type".into(), MlirAttr::Str(place_ty.to_string())),
+                                ("count_type".into(), MlirAttr::Str(operand_ty.to_string())),
+                                ("width".into(), MlirAttr::Int(i64::from(int_width(place_ty)))),
+                            ],
+                        });
+                        lowerer.write_place(place, result, cur_ty, &mut ops);
+                        continue;
+                    }
                     let bin_op = match op {
                         AssignOp::AddAssign => BinaryOp::Add,
                         AssignOp::SubAssign => BinaryOp::Sub,
@@ -5781,7 +5836,9 @@ fn collect_rvalue_slot_uses(
         | MirRvalue::VariantField { operand: op, .. } => {
             collect_operand_slot_uses(op, bb_idx, used_blocks)
         }
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_slot_uses(left, bb_idx, used_blocks);
             collect_operand_slot_uses(right, bb_idx, used_blocks);
         }

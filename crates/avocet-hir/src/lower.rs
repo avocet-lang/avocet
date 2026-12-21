@@ -1988,6 +1988,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     self.validate_const_expr(a);
                 }
             }
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinClamp(receiver),
+                args,
+            } => {
+                self.validate_const_expr(receiver);
+                for arg in args {
+                    self.validate_const_expr(arg);
+                }
+            }
             _ => {
                 self.lowerer.emit_error(
                     ErrorCode::E4007,

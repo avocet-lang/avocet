@@ -790,7 +790,9 @@ fn collect_rvalue_uses(
         | MirRvalue::IterNext(op)
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => collect_operand_uses(op, vars, out),
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             collect_operand_uses(left, vars, out);
             collect_operand_uses(right, vars, out);
         }

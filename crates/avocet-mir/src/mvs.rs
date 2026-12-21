@@ -468,6 +468,14 @@ impl<'a> MirBuilder<'a> {
                 )
             }
             HirCallee::BuiltinCast(t) => (MirCallee::BuiltinCast(t.clone()), None),
+            HirCallee::BuiltinClamp(receiver) => (
+                MirCallee::Method {
+                    receiver: Box::new(self.lower_expr(receiver, locals)),
+                    method: "$numeric_clamp".into(),
+                    is_mut_self: false,
+                },
+                None,
+            ),
             HirCallee::BuiltinPrint { newline } => {
                 (MirCallee::BuiltinPrint { newline: *newline }, None)
             }

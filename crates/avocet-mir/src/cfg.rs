@@ -147,6 +147,13 @@ pub enum MirRvalue {
         left: MirOperand,
         right: MirOperand,
     },
+    Shift {
+        op: BinaryOp,
+        left: MirOperand,
+        right: MirOperand,
+        left_ty: Ty,
+        right_ty: Ty,
+    },
     Call {
         callee: String,
         args: Vec<MirCfgArg>,
@@ -216,6 +223,9 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Use(op) => write!(f, "{op}"),
             MirRvalue::Unary { op, operand } => write!(f, "{op:?}({operand})"),
             MirRvalue::Binary { op, left, right } => {
+                write!(f, "{} {} {}", left, fmt_binop(*op), right)
+            }
+            MirRvalue::Shift { op, left, right, .. } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
             MirRvalue::StrAppendOwned { left, right } => {
@@ -403,6 +413,8 @@ pub enum MirInst {
         place: MirPlace,
         op: AssignOp,
         operand: MirOperand,
+        place_ty: Ty,
+        operand_ty: Ty,
         span: ByteSpan,
     },
     /// Moves one element word between the compiler-owned merge-sort work lists without

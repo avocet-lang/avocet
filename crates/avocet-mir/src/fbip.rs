@@ -571,6 +571,7 @@ fn rvalue_is_safe_for_rc_elision(
         // Pure scalar/field reads are safe.
         MirRvalue::Unary { .. }
         | MirRvalue::Binary { .. }
+        | MirRvalue::Shift { .. }
         | MirRvalue::StringInterp { .. }
         | MirRvalue::OldSnapshot(_)
         | MirRvalue::Lambda { .. }
@@ -677,7 +678,9 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
         | MirRvalue::IterNext(op)
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => op_reads(op),
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             op_reads(left) || op_reads(right)
         }
         // A builtin method spells its receiver in the callee (`c.name.len()`), not in `args`.

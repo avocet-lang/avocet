@@ -693,6 +693,7 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
                 | MirRvalue::VariantTag(op)
                 | MirRvalue::VariantField { operand: op, .. } => ops.push(op),
                 MirRvalue::Binary { left, right, .. }
+                | MirRvalue::Shift { left, right, .. }
                 | MirRvalue::StrAppendOwned { left, right } => ops.extend([left, right]),
                 MirRvalue::StructInit { fields, .. }
                 | MirRvalue::StackStructInit { fields, .. }
@@ -1029,7 +1030,9 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
         | MirRvalue::VariantField { operand: op, .. } => {
             mark_operand_var(op, set);
         }
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             mark_operand_var(left, set);
             mark_operand_var(right, set);
         }
