@@ -1115,6 +1115,21 @@ impl<'a> FnLowerer<'a> {
             .unwrap_or_default()
     }
 
+    fn list_mutation_attrs(&self, elem: &Ty) -> Vec<(String, MlirAttr)> {
+        let mut attrs = self.list_push_attrs(elem);
+        let size = self
+            .value_layouts
+            .memory_layout(elem)
+            .map_or(8, |layout| layout.size.max(1));
+        attrs.push(("elem_size".into(), MlirAttr::Int(size as i64)));
+        attrs.push(("elem_rc".into(), MlirAttr::Bool(avocet_mir::needs_rc(elem))));
+        attrs.push((
+            "elem_ty".into(),
+            MlirAttr::Str(ty_to_mlir(elem).to_string()),
+        ));
+        attrs
+    }
+
     /// Layout attributes of `avocet.make_unique` for a value of type `ty`: its `kind`
     /// (`record`, `tuple`, `list` or `pool`), and for a record or tuple its `words` and the
     /// `heap_mask` of the words that hold heap values (word `i` is bit `i`); for a list whether
@@ -3283,6 +3298,73 @@ impl<'a> FnLowerer<'a> {
                         attrs,
                     });
                     return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
+                }
+                if !self.wasm
+                    && let Some((receiver, method, method_args)) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
+                    && matches!(method, "insert" | "__pop" | "__remove" | "clear")
+                {
+                    let list_ty = Ty::List(elem.clone());
+                    let list = self.lower_wasm_make_unique(&receiver, &list_ty, ops);
+                    let attrs = self.list_mutation_attrs(&elem);
+                    let ret_ty = expected_ty.cloned().unwrap_or_else(|| {
+                        if matches!(method, "__pop" | "__remove") {
+                            ty_to_mlir(&Ty::Optional(elem.clone()))
+                        } else {
+                            MlirType::I64
+                        }
+                    });
+                    let operation = match method {
+                        "insert" => {
+                            let [index, value] = method_args else {
+                                return (self.emit_default_value(&ret_ty, ops), ret_ty);
+                            };
+                            let index = self.lower_operand(&index.operand, ops);
+                            let value = self.lower_operand(&value.operand, ops);
+                            if avocet_mir::needs_rc(&elem) {
+                                ops.push(MlirOp::AvocetDup {
+                                    value: value.0.clone(),
+                                    ty: value.1.clone(),
+                                    avocet_ty: elem.to_string(),
+                                });
+                            }
+                            ("avocet.list_insert", vec![list, index, value], None)
+                        }
+                        "__remove" => {
+                            let [index] = method_args else {
+                                return (self.emit_default_value(&ret_ty, ops), ret_ty);
+                            };
+                            let index = self.lower_operand(&index.operand, ops);
+                            let result = self.fresh_val();
+                            (
+                                "avocet.list_remove",
+                                vec![list, index],
+                                Some((result, ret_ty.clone())),
+                            )
+                        }
+                        "__pop" => {
+                            let result = self.fresh_val();
+                            (
+                                "avocet.list_pop",
+                                vec![list],
+                                Some((result, ret_ty.clone())),
+                            )
+                        }
+                        "clear" => ("avocet.list_clear", vec![list], None),
+                        _ => unreachable!(),
+                    };
+                    let (op_name, operands, result) = operation;
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: op_name.into(),
+                        result: result.clone(),
+                        operands,
+                        attrs,
+                    });
+                    if let Some((value, ty)) = result {
+                        return (value, ty);
+                    }
+                    return (self.emit_default_value(&ret_ty, ops), ret_ty);
                 }
                 // `xs.len()` on a list reads its length like the `xs.len` field (Week 93).
                 if !self.wasm

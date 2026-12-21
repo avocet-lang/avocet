@@ -1188,6 +1188,25 @@ fn cfg_body_supported(
                     }
                     _ => false,
                 },
+                NativeMethod::ListInsert => match &receiver.operand {
+                    MirOperand::Place(place @ MirPlace::Local { .. }) => {
+                        !stack_lists.contains(&format!("{place:?}"))
+                    }
+                    MirOperand::Place(
+                        place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
+                    ) => {
+                        let root = cow_root(place);
+                        place_supported(place)
+                            && matches!(root, MirPlace::Local { .. })
+                            && (matches!(place, MirPlace::Field { .. }) && place_root_local(place)
+                                || !stack_records.contains(&format!("{root:?}"))
+                                    && !stack_lists.contains(&format!("{root:?}")))
+                    }
+                    _ => false,
+                },
+                NativeMethod::ListPop | NativeMethod::ListRemove | NativeMethod::ListClear => {
+                    op_supported(&receiver.operand)
+                }
                 NativeMethod::Arena(_) => {
                     matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
                 }
@@ -2329,6 +2348,10 @@ pub(super) enum NativeMethod {
     StrStartsWith,
     ListLen,
     ListPush,
+    ListInsert,
+    ListPop,
+    ListRemove,
+    ListClear,
     /// A `std.core` runtime function (see `avocet_rt::CORE_FNS`).
     Core(&'static str),
     /// A `std.collections` runtime function returning a new list that holds the receiver's
@@ -2672,7 +2695,8 @@ pub(super) fn native_method(
         });
     }
     use NativeMethod::{
-        Core, CoreShared, ListLen, ListPush, StrContains, StrLen, StrStartsWith, Sys,
+        Core, CoreShared, ListClear, ListInsert, ListLen, ListPop, ListPush, ListRemove,
+        StrContains, StrLen, StrStartsWith, Sys,
     };
     if time_value(recv) {
         let duration = || time_ty(DURATION);
@@ -2748,6 +2772,10 @@ pub(super) fn native_method(
         // `f64` elements travel through the list runtime as their bit pattern; a heap element
         // is duplicated, so the list holds its own reference.
         (Ty::List(_), "push") => (ListPush, &[Element], Ty::Unit),
+        (Ty::List(_), "insert") => (ListInsert, &[Int, Element], Ty::Unit),
+        (Ty::List(elem), "__pop") => (ListPop, &[], Ty::Optional(elem.clone())),
+        (Ty::List(elem), "__remove") => (ListRemove, &[Int], Ty::Optional(elem.clone())),
+        (Ty::List(_), "clear") => (ListClear, &[], Ty::Unit),
         _ => return None,
     })
 }

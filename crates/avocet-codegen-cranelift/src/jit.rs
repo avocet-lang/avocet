@@ -5496,6 +5496,145 @@ fn compile_native_cfg_body<M: Module>(
                         .call(core_refs["avocet_map_keys_v1"], &[*map, stride]);
                     return Ok(builder.inst_results(call)[0]);
                 }
+                if kind == NativeMethod::ListInsert {
+                    let [(list, Ty::List(elem_ty)), (index, _), (element, element_ty)] = args
+                    else {
+                        return Err("invalid List.insert arguments".into());
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    if avocet_mir::needs_rc(element_ty) {
+                        builder.ins().call(rt.dup, &[*element]);
+                    }
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    builder.ins().stack_store(*element, slot, 0);
+                    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder.ins().call(
+                        core_refs["avocet_list_insert_bytes"],
+                        &[*list, *index, value_ptr, size],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let ok = builder.ins().icmp_imm(IntCC::Equal, status, 1);
+                    let success = builder.create_block();
+                    let failed = builder.create_block();
+                    builder.set_cold_block(failed);
+                    builder.ins().brif(ok, success, &[], failed, &[]);
+                    builder.switch_to_block(failed);
+                    let len = builder.ins().call(rt.list_len, &[*list]);
+                    let len = builder.inst_results(len)[0];
+                    let line = builder.ins().iconst(types::I32, 0);
+                    let col = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .call(rt.list_bounds, &[*index, len, line, col]);
+                    if let Some(id) = bounds_id {
+                        let id = builder.ins().iconst(types::I64, i64::from(id));
+                        builder.ins().call(rt.trap, &[id]);
+                    }
+                    let zero = zero_value(builder, ret_clif_ty);
+                    builder.ins().return_(&[zero]);
+                    builder.switch_to_block(success);
+                    return Ok(zero_value(builder, ret_clif_ty));
+                }
+                if matches!(kind, NativeMethod::ListPop | NativeMethod::ListRemove) {
+                    let (list, elem_ty, index) = match (kind, args) {
+                        (NativeMethod::ListPop, [(list, Ty::List(elem_ty))]) => {
+                            let len = builder.ins().call(rt.list_len, &[*list]);
+                            let len = builder.inst_results(len)[0];
+                            let index = builder.ins().iadd_imm(len, -1);
+                            (*list, elem_ty, index)
+                        }
+                        (NativeMethod::ListRemove, [(list, Ty::List(elem_ty)), (index, _)]) => {
+                            (*list, elem_ty, *index)
+                        }
+                        _ => return Err("invalid List removal arguments".into()),
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    let zero_slot = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(zero_slot, slot, 0);
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder.ins().call(
+                        core_refs["avocet_list_remove_bytes"],
+                        &[list, index, out, size],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let found = builder.ins().icmp_imm(IntCC::Equal, status, 1);
+                    let has_value = builder.create_block();
+                    let no_value = builder.create_block();
+                    let join = builder.create_block();
+                    builder.append_block_param(join, ret_clif_ty);
+                    builder.ins().brif(found, has_value, &[], no_value, &[]);
+                    builder.switch_to_block(has_value);
+                    let some = if jit_ffi::is_niche_optional(result_ty) {
+                        builder.ins().stack_load(ret_clif_ty, slot, 0)
+                    } else {
+                        let payload = builder.ins().stack_load(types::I64, slot, 0);
+                        let tag = builder.ins().iconst(types::I64, 1);
+                        let call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+                        builder.inst_results(call)[0]
+                    };
+                    builder.ins().jump(join, &[some]);
+                    builder.switch_to_block(no_value);
+                    let none = zero_value(builder, ret_clif_ty);
+                    builder.ins().jump(join, &[none]);
+                    builder.switch_to_block(join);
+                    return Ok(builder.block_params(join)[0]);
+                }
+                if kind == NativeMethod::ListClear {
+                    let [(list, Ty::List(elem_ty))] = args else {
+                        return Err("invalid List.clear arguments".into());
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let head = builder.create_block();
+                    let body = builder.create_block();
+                    let done = builder.create_block();
+                    builder.ins().jump(head, &[]);
+                    builder.switch_to_block(head);
+                    let len_call = builder.ins().call(rt.list_len, &[*list]);
+                    let len = builder.inst_results(len_call)[0];
+                    let more = builder.ins().icmp_imm(IntCC::SignedGreaterThan, len, 0);
+                    builder.ins().brif(more, body, &[], done, &[]);
+                    builder.switch_to_block(body);
+                    let index = builder.ins().iadd_imm(len, -1);
+                    let zero_slot = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(zero_slot, slot, 0);
+                    let removed = builder.ins().call(
+                        core_refs["avocet_list_remove_bytes"],
+                        &[*list, index, out, size],
+                    );
+                    let removed_status = builder.inst_results(removed)[0];
+                    let removed = builder.ins().icmp_imm(IntCC::Equal, removed_status, 1);
+                    let drop_bb = builder.create_block();
+                    let continue_bb = builder.create_block();
+                    builder.ins().brif(removed, drop_bb, &[], continue_bb, &[]);
+                    builder.switch_to_block(drop_bb);
+                    if avocet_mir::needs_rc(elem_ty) {
+                        let value = builder.ins().stack_load(types::I64, slot, 0);
+                        emit_value_drop(builder, value, elem_ty);
+                    }
+                    builder.ins().jump(continue_bb, &[]);
+                    builder.switch_to_block(continue_bb);
+                    builder.ins().jump(head, &[]);
+                    builder.switch_to_block(done);
+                    return Ok(zero_value(builder, ret_clif_ty));
+                }
                 if matches!(kind, NativeMethod::MapGet | NativeMethod::MapRemove) {
                     let [(map, Ty::Map { .. }), (key, _)] = args else {
                         return Err("invalid Map.get arguments".into());
@@ -5572,6 +5711,10 @@ fn compile_native_cfg_body<M: Module>(
                     NativeMethod::StrStartsWith => rt.str_starts_with,
                     NativeMethod::ListLen => rt.list_len,
                     NativeMethod::ListPush => rt.list_push,
+                    NativeMethod::ListInsert
+                    | NativeMethod::ListPop
+                    | NativeMethod::ListRemove
+                    | NativeMethod::ListClear => unreachable!("handled above"),
                     NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => *core_refs
                         .get(symbol)
                         .ok_or_else(|| format!("runtime symbol '{symbol}' was not imported"))?,

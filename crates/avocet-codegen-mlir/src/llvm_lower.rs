@@ -3054,6 +3054,168 @@ impl LlvmIrEmitter {
                         }
                         _ => {}
                     },
+                    "avocet.list_insert" => {
+                        if let [(list, _), (index, _), (value, value_ty)] = operands.as_slice() {
+                            self.decls.insert(
+                                "declare i64 @avocet_list_insert_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            self.decls.insert(
+                                "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into(),
+                            );
+                            let list = self.resolve_val(list, remap);
+                            let index = self.resolve_val(index, remap);
+                            let value = self.resolve_val(value, remap);
+                            let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+                            let align = llvm_align_for_ty(value_ty);
+                            let size = generic_int_attr(attrs, "elem_size").max(1);
+                            let slot = self.fresh("list_insert_value");
+                            let status = self.fresh("list_insert_status");
+                            let ok = self.fresh("list_insert_ok");
+                            let len = self.fresh("list_insert_len");
+                            let good = self.fresh("list_insert_good");
+                            let fail = self.fresh("list_insert_fail");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {value_ty_ir}, align {align}"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label %{good}, label %{fail}\n{fail}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 0, i32 0)\n  unreachable\n{good}:"
+                            );
+                        }
+                    }
+                    "avocet.list_remove" | "avocet.list_pop" => {
+                        let is_pop = op_name == "avocet.list_pop";
+                        if let Some((result_value, result_ty)) = result {
+                            let list_operand = operands.first().expect("list mutation receiver");
+                            let list = self.resolve_val(&list_operand.0, remap);
+                            let index = if is_pop {
+                                self.decls
+                                    .insert("declare i64 @avocet_list_len(ptr)".into());
+                                let len = self.fresh("list_pop_len");
+                                let index = self.fresh("list_pop_index");
+                                let _ = writeln!(
+                                    out,
+                                    "  {len} = call i64 @avocet_list_len(ptr {list})\n  {index} = sub i64 {len}, 1"
+                                );
+                                index
+                            } else {
+                                let index_operand = operands.get(1).expect("List.remove index");
+                                self.resolve_val(&index_operand.0, remap)
+                            };
+                            let elem_ty = string_attr(attrs, "elem_ty").unwrap_or("ptr");
+                            let elem_ty_ir = match elem_ty {
+                                "i1" | "i8" | "i16" | "i32" | "i64" | "i128" | "float"
+                                | "double" => elem_ty,
+                                _ => "ptr",
+                            };
+                            let size = generic_int_attr(attrs, "elem_size").max(1);
+                            self.decls.insert(
+                                "declare i64 @avocet_list_remove_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let slot = self.fresh("list_remove_value");
+                            let status = self.fresh("list_remove_status");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {elem_ty_ir}, align {}",
+                                if elem_ty_ir == "i128" {
+                                    8
+                                } else {
+                                    llvm_align_for_ty(&MlirType::I64)
+                                }
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {status} = call i64 @avocet_list_remove_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
+                            );
+                            if *result_ty == MlirType::I128 {
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = load i128, ptr {slot}, align 8",
+                                    format_llvm_val(result_value)
+                                );
+                            } else {
+                                self.decls
+                                    .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+                                let some = self.fresh("list_remove_some");
+                                let none = self.fresh("list_remove_none");
+                                let join = self.fresh("list_remove_join");
+                                let found = self.fresh("list_remove_found");
+                                let value = self.fresh("list_remove_payload");
+                                let boxed = self.fresh("list_remove_box");
+                                let word = self.fresh("list_remove_word");
+                                let word_conversion = match elem_ty_ir {
+                                    "ptr" => format!("{word} = ptrtoint ptr {value} to i64"),
+                                    "double" => format!("{word} = bitcast double {value} to i64"),
+                                    "float" => {
+                                        let bits = self.fresh("list_remove_bits32");
+                                        format!(
+                                            "{bits} = bitcast float {value} to i32\n  {word} = zext i32 {bits} to i64"
+                                        )
+                                    }
+                                    "i64" => format!("{word} = add i64 {value}, 0"),
+                                    _ => format!("{word} = zext {elem_ty_ir} {value} to i64"),
+                                };
+                                let _ = writeln!(
+                                    out,
+                                    "  {found} = icmp eq i64 {status}, 1\n  br i1 {found}, label %{some}, label %{none}\n{some}:\n  {value} = load {elem_ty_ir}, ptr {slot}, align 8\n  {word_conversion}\n  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})\n  br label %{join}\n{none}:\n  br label %{join}\n{join}:\n  {} = phi ptr [ {boxed}, %{some} ], [ null, %{none} ]",
+                                    format_llvm_val(result_value)
+                                );
+                            }
+                        }
+                    }
+                    "avocet.list_clear" => {
+                        if let [(list, _)] = operands.as_slice() {
+                            self.decls
+                                .insert("declare i64 @avocet_list_len(ptr)".into());
+                            self.decls.insert(
+                                "declare i64 @avocet_list_remove_bytes(ptr, i64, ptr, i64)".into(),
+                            );
+                            let list = self.resolve_val(list, remap);
+                            let elem_ty = string_attr(attrs, "elem_ty").unwrap_or("ptr");
+                            let elem_ty_ir = match elem_ty {
+                                "i1" | "i8" | "i16" | "i32" | "i64" | "i128" | "float"
+                                | "double" => elem_ty,
+                                _ => "ptr",
+                            };
+                            let size = generic_int_attr(attrs, "elem_size").max(1);
+                            let slot = self.fresh("list_clear_value");
+                            let head = self.fresh("list_clear_head");
+                            let body = self.fresh("list_clear_body");
+                            let done = self.fresh("list_clear_done");
+                            let len = self.fresh("list_clear_len");
+                            let more = self.fresh("list_clear_more");
+                            let index = self.fresh("list_clear_index");
+                            let status = self.fresh("list_clear_status");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {elem_ty_ir}, align 8"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  br label %{head}\n{head}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {more} = icmp sgt i64 {len}, 0\n  br i1 {more}, label %{body}, label %{done}\n{body}:\n  {index} = sub i64 {len}, 1\n  {status} = call i64 @avocet_list_remove_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
+                            );
+                            if matches!(
+                                attrs.iter().find(|(key, _)| key == "elem_rc"),
+                                Some((_, MlirAttr::Bool(true)))
+                            ) {
+                                self.decls.insert("declare void @avocet_drop(i64)".into());
+                                let value = self.fresh("list_clear_drop");
+                                let word = self.fresh("list_clear_word");
+                                let _ = writeln!(
+                                    out,
+                                    "  {value} = load {elem_ty_ir}, ptr {slot}, align 8"
+                                );
+                                if elem_ty_ir == "ptr" {
+                                    let _ = writeln!(out, "  {word} = ptrtoint ptr {value} to i64");
+                                } else {
+                                    let _ = writeln!(out, "  {word} = add i64 {value}, 0");
+                                }
+                                let _ = writeln!(out, "  call void @avocet_drop(i64 {word})");
+                            }
+                            let _ = writeln!(out, "  br label %{head}\n{done}:");
+                        }
+                    }
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {
                         if let (Some((res, _)), [(operand, _)]) = (result, operands.as_slice()) {
                             self.decls.insert("declare i64 @avocet_str_len(ptr)".into());
