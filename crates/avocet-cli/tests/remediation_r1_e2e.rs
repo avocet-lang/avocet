@@ -245,7 +245,13 @@ fn assert_fixture_output_in_every_backend(fixture: &str, expected: &str) {
             String::from_utf8_lossy(&build.stderr)
         );
         let output = Command::new(&executable).output().unwrap();
-        assert!(output.status.success(), "{profile}");
+        assert!(
+            output.status.success(),
+            "{profile}: status={:?}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert_eq!(stdout(&output), expected, "{profile}");
     }
     fs::remove_dir_all(dir).unwrap();
