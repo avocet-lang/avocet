@@ -1467,6 +1467,8 @@ fn default_workspace_output(
 
 struct BuildCache {
     workspace: pkg::ResolvedWorkspace,
+    /// The `[native]` settings, set as the build's native plan when the cache is reused.
+    plan: pkg::NativePlan,
     output: PathBuf,
     fingerprint: String,
 }
@@ -1484,18 +1486,17 @@ fn workspace_build_cache(
         return None;
     };
     let workspace = pkg::resolve_workspace(manifest_path).ok()?;
-    if workspace
-        .packages
-        .iter()
-        .any(|p| !p.native.is_empty() || package_uses_ffi(p))
-    {
-        return None;
+    let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
+    let plan = workspace.native_plan(os).ok()?;
+    let mut c_dirs = Vec::new();
+    for package in &workspace.packages {
+        c_dirs.extend(package_c_import_dirs(package)?);
     }
     let entry = workspace.select_entry_package(package).ok()?;
     let output = output.map(Path::to_path_buf).unwrap_or_else(|| {
         default_workspace_output(&workspace.root_dir, &entry.name, release, emit_obj)
     });
-    let inputs = workspace
+    let mut inputs = workspace
         .packages
         .iter()
         .map(|resolved| {
@@ -1505,6 +1506,7 @@ fn workspace_build_cache(
             )
         })
         .collect::<Vec<_>>();
+    inputs.extend(native_build_inputs(&plan, &c_dirs));
     let fingerprint = build_cache_fingerprint(
         &inputs,
         &entry.name,
@@ -1516,24 +1518,130 @@ fn workspace_build_cache(
     )?;
     Some(BuildCache {
         workspace,
+        plan,
         output,
         fingerprint,
     })
 }
 
-fn package_uses_ffi(package: &pkg::ResolvedPackage) -> bool {
-    let Some(root) = package.manifest_path.parent() else {
-        return true;
-    };
-    let mut files = Vec::new();
-    if collect_avo_sources(root, &mut files).is_err() {
-        return true;
+impl BuildCache {
+    /// Whether the output was built from the same inputs and has not changed since.
+    fn is_current(&self) -> bool {
+        build_cache_hit(&self.output, &self.fingerprint)
     }
-    files.into_iter().any(|path| {
-        fs::read_to_string(path)
-            .map(|source| source.contains("use c ") || source.contains("use py "))
-            .unwrap_or(true)
-    })
+
+    /// Prepares to use the cached output: refreshes `Avocet.lock`, as a build does, and sets
+    /// the native plan that `run` and runtime-file copying read.
+    fn reuse(&self) -> Result<(), ExitCode> {
+        if let Err(error) = self.workspace.write_lockfile() {
+            eprintln!("error: {error}");
+            return Err(ExitCode::from(2));
+        }
+        if let Ok(mut slot) = NATIVE_PLAN.lock() {
+            *slot = Some(self.plan.clone());
+        }
+        Ok(())
+    }
+}
+
+/// The directories of a package's sources that import C headers (`use c`). `None` when a
+/// source cannot be read or imports Python (`use py`), whose stubs and interpreter the build
+/// cache does not track.
+fn package_c_import_dirs(package: &pkg::ResolvedPackage) -> Option<Vec<PathBuf>> {
+    let root = package.manifest_path.parent()?;
+    let mut files = Vec::new();
+    collect_avo_sources(root, &mut files).ok()?;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for path in files {
+        let source = fs::read_to_string(&path).ok()?;
+        if source.contains("use py ") {
+            return None;
+        }
+        if source.contains("use c ")
+            && let Some(dir) = path.parent()
+            && !dirs.iter().any(|d| d == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    Some(dirs)
+}
+
+/// What a workspace build reads besides the packages' manifests and `.avo` files (their
+/// checksums): the `[native]` settings, the C FFI options, the environment variables that
+/// choose tools and search paths, and the size and modification time of every file a `use c`
+/// header or the linker can find. Headers are searched recursively under the directories of
+/// the sources that import them, the include directories and `AVOCET_C_INCLUDE_PATH`;
+/// libraries directly in the library directories.
+fn native_build_inputs(plan: &pkg::NativePlan, c_dirs: &[PathBuf]) -> Vec<String> {
+    let config = ffi_config();
+    let mut inputs = vec![format!("{plan:?}"), format!("{config:?}")];
+    for var in [
+        "AVOCET_CC",
+        "AVOCET_LLVM_CLANG",
+        "AVOCET_RT_DIR",
+        "AVOCET_C_INCLUDE_PATH",
+    ] {
+        inputs.push(format!("{var}={:?}", std::env::var_os(var)));
+    }
+    let env_dirs: Vec<PathBuf> = std::env::var_os("AVOCET_C_INCLUDE_PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    let header_dirs = plan
+        .include_dirs
+        .iter()
+        .map(|d| &d.value)
+        .chain(&config.include_dirs)
+        .chain(&env_dirs)
+        .chain(c_dirs);
+    for dir in header_dirs {
+        stamp_dir(dir, true, &mut inputs);
+    }
+    for dir in plan
+        .lib_dirs
+        .iter()
+        .map(|d| &d.value)
+        .chain(&config.link.lib_dirs)
+    {
+        stamp_dir(dir, false, &mut inputs);
+    }
+    for file in &plan.runtime_files {
+        stamp_file(&file.value, &mut inputs);
+    }
+    inputs
+}
+
+fn stamp_dir(dir: &Path, recursive: bool, inputs: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        inputs.push(format!("{} missing", dir.display()));
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            let artifact = path
+                .file_name()
+                .is_some_and(|name| name == "target" || name == ".git" || name == ".avocet");
+            if recursive && !artifact {
+                stamp_dir(&path, true, inputs);
+            }
+        } else {
+            stamp_file(&path, inputs);
+        }
+    }
+}
+
+fn stamp_file(path: &Path, inputs: &mut Vec<String>) {
+    match fs::metadata(path) {
+        Ok(meta) => inputs.push(format!(
+            "{} {} {:?}",
+            path.display(),
+            meta.len(),
+            meta.modified().ok()
+        )),
+        Err(_) => inputs.push(format!("{} missing", path.display())),
+    }
 }
 
 fn build_cache_fingerprint(
@@ -1549,7 +1657,7 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v2".hash(&mut hasher);
+    "avocet-cli-build-cache-v3".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -1643,15 +1751,19 @@ fn run_build_dispatch(
         }
         Ok(TargetInput::Workspace(mp)) => {
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
-                workspace_build_cache(&mp, package, output, target, release, emit_obj, gpu)
+                profile::stage("build cache", || {
+                    workspace_build_cache(&mp, package, output, target, release, emit_obj, gpu)
+                        .map(|cache| (cache.is_current(), cache))
+                })
             } else {
                 None
             };
-            if let Some(cached) = &cache
-                && build_cache_hit(&cached.output, &cached.fingerprint)
-            {
-                if let Err(error) = cached.workspace.write_lockfile() {
-                    eprintln!("error: {error}");
+            if let Some((true, cached)) = &cache {
+                if let Err(code) = cached.reuse() {
+                    return code;
+                }
+                if !emit_obj && let Err(err) = copy_runtime_files(&cached.output) {
+                    eprintln!("error: {err}");
                     return ExitCode::from(2);
                 }
                 match error_format {
@@ -1665,8 +1777,10 @@ fn run_build_dispatch(
                             emit_report(&AiJsonReport::from_diagnostics(Vec::new()), error_format);
                     }
                 }
+                print_profile();
                 return ExitCode::SUCCESS;
             }
+            let cache = cache.map(|(_, cache)| cache);
             let compiled = match compile_workspace_to_mir(&mp, error_format, None) {
                 Ok(c) => c,
                 Err(code) => return code,
@@ -1761,13 +1875,13 @@ fn run_build_dispatch(
                 .expect("entry package present");
             let build = profile::stage("codegen", || {
                 build_project_with_profile(
-                    (
-                        &entry_mod.module.path,
-                        &entry_mod.mir,
-                        &entry_pkg.module_name,
-                    ),
-                    &project_mirs,
-                    &native_exports,
+                    (&entry_mod.module.path, &entry_mod.mir),
+                    WorkspaceModules {
+                        modules: &project_mirs,
+                        entry: &entry_pkg.module_name,
+                        native_exports: &native_exports,
+                        llvm_cache: Some(&llvm_cache_dir(&compiled.workspace.root_dir)),
+                    },
                     &opts,
                     release,
                     gpu,
@@ -1829,6 +1943,22 @@ fn run_aot_dispatch(
     match resolve_target_input(file, manifest_path) {
         Ok(TargetInput::SingleFile(p)) => run_aot(&p, release, gpu, error_format, args),
         Ok(TargetInput::Workspace(mp)) => {
+            // `run` builds where `build` does and shares its cache.
+            let cache = profile::stage("build cache", || {
+                workspace_build_cache(&mp, package, None, None, release, false, gpu)
+                    .map(|cache| (cache.is_current(), cache))
+            });
+            if let Some((true, cached)) = &cache {
+                if let Err(code) = cached.reuse() {
+                    return code;
+                }
+                if let Err(err) = copy_runtime_files(&cached.output) {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+                return run_exit_code(execute_built(&cached.output, args, true));
+            }
+            let cache = cache.map(|(_, cache)| cache);
             let compiled = match compile_workspace_to_mir(&mp, error_format, None) {
                 Ok(c) => c,
                 Err(code) => return code,
@@ -1850,8 +1980,22 @@ fn run_aot_dispatch(
             };
             let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
             let pid = std::process::id();
-            let ext = if cfg!(windows) { ".exe" } else { "" };
-            let tmp_exe = std::env::temp_dir().join(format!("avocet_ws_run_{pid}_{seq}{ext}"));
+            // With a cache, the program is linked next to the cached output and renamed over
+            // it, so a program another `run` is executing is never written to.
+            let tmp_exe = match &cache {
+                Some(cached) => {
+                    let name = cached
+                        .output
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    cached.output.with_file_name(format!(".{pid}-{seq}-{name}"))
+                }
+                None => {
+                    let ext = if cfg!(windows) { ".exe" } else { "" };
+                    std::env::temp_dir().join(format!("avocet_ws_run_{pid}_{seq}{ext}"))
+                }
+            };
             let project_mirs: Vec<(String, &avocet_mir::MirProgram)> = compiled
                 .modules
                 .iter()
@@ -1870,42 +2014,61 @@ fn run_aot_dispatch(
                 .expect("entry package present");
             if let Err(err) = profile::stage("codegen", || {
                 build_project_with_profile(
-                    (
-                        &entry_mod.module.path,
-                        &entry_mod.mir,
-                        &entry_pkg.module_name,
-                    ),
-                    &project_mirs,
-                    &native_exports,
+                    (&entry_mod.module.path, &entry_mod.mir),
+                    WorkspaceModules {
+                        modules: &project_mirs,
+                        entry: &entry_pkg.module_name,
+                        native_exports: &native_exports,
+                        llvm_cache: Some(&llvm_cache_dir(&compiled.workspace.root_dir)),
+                    },
                     &opts,
                     release,
                     gpu,
                     None,
                 )
             }) {
+                let _ = fs::remove_file(&tmp_exe);
                 eprintln!("error: workspace AOT build failed: {err}");
                 native_failure_note();
                 return ExitCode::from(2);
             }
 
-            let status = execute_built(&tmp_exe, args);
-
-            match status {
-                Ok(st) => {
-                    if st.success() {
-                        ExitCode::SUCCESS
-                    } else {
-                        let code = st.code().unwrap_or(1).clamp(1, 255) as u8;
-                        ExitCode::from(code)
+            // Without a cache, or when the output cannot be replaced (a running program on
+            // Windows), the program runs from its temporary path and is removed afterwards.
+            let installed = cache
+                .as_ref()
+                .filter(|cached| fs::rename(&tmp_exe, &cached.output).is_ok());
+            let status = match installed {
+                Some(cached) => {
+                    // Like `build`, so the program also starts without `run`.
+                    if let Err(err) =
+                        profile::stage("copy runtime files", || copy_runtime_files(&cached.output))
+                    {
+                        eprintln!("error: {err}");
+                        return ExitCode::from(2);
                     }
+                    profile::stage("write build cache", || {
+                        write_build_cache(&cached.output, &cached.fingerprint)
+                    });
+                    execute_built(&cached.output, args, true)
                 }
-                Err(err) => {
-                    eprintln!("error: failed to execute built binary: {err}");
-                    ExitCode::from(2)
-                }
-            }
+                None => execute_built(&tmp_exe, args, false),
+            };
+            run_exit_code(status)
         }
         Err(code) => code,
+    }
+}
+
+/// The exit code of `run`: the program's own, or 2 when it could not be started.
+fn run_exit_code(status: io::Result<std::process::ExitStatus>) -> ExitCode {
+    match status {
+        Ok(st) if st.success() => ExitCode::SUCCESS,
+        Ok(st) => ExitCode::from(st.code().unwrap_or(1).clamp(1, 255) as u8),
+        Err(err) => {
+            eprintln!("error: failed to execute built binary: {err}");
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -2589,9 +2752,8 @@ fn build_source_with_profile(
 }
 
 fn build_project_with_profile(
-    (path, mir, entry): (&Path, &avocet_mir::MirProgram, &str),
-    modules: &[(String, &avocet_mir::MirProgram)],
-    native_exports: &std::collections::HashSet<String>,
+    (path, mir): (&Path, &avocet_mir::MirProgram),
+    workspace: WorkspaceModules<'_>,
     opts: &BuildOptions,
     release: bool,
     gpu: GpuBuild,
@@ -2600,12 +2762,12 @@ fn build_project_with_profile(
     let restriction = gpu
         .enabled()
         .then_some("GPU fat builds use the Cranelift host wrapper");
+    let WorkspaceModules { modules, entry, .. } = workspace;
     // Week 94: each module of a workspace gets its own LLVM object.
-    let workspace = (modules.len() != 1).then_some((modules, entry, native_exports));
     build_with_profile(
         path,
         mir,
-        workspace,
+        (modules.len() != 1).then_some(workspace),
         opts,
         release,
         emit_llvm_ir,
@@ -2614,18 +2776,32 @@ fn build_project_with_profile(
     )
 }
 
-/// The modules of a workspace build, its entry module and the native exports of its native
-/// check (`module.fn`, `module.Type::method`).
-type WorkspaceModules<'a> = (
-    &'a [(String, &'a avocet_mir::MirProgram)],
-    &'a str,
-    &'a std::collections::HashSet<String>,
-);
+/// The modules of a workspace build and what its Release build reuses.
+#[derive(Clone, Copy)]
+struct WorkspaceModules<'a> {
+    modules: &'a [(String, &'a avocet_mir::MirProgram)],
+    entry: &'a str,
+    /// The native exports of the native check (`module.fn`, `module.Type::method`).
+    #[cfg_attr(not(feature = "mlir"), allow(dead_code))]
+    native_exports: &'a std::collections::HashSet<String>,
+    /// Where Release builds keep each module's LLVM object for the next build.
+    #[cfg_attr(not(feature = "mlir"), allow(dead_code))]
+    llvm_cache: Option<&'a Path>,
+}
+
+/// The LLVM object cache of a workspace: `target/release/llvm-objects` under its root.
+fn llvm_cache_dir(root: &Path) -> PathBuf {
+    root.join("target").join("release").join("llvm-objects")
+}
 
 /// Prepares each module of a workspace for a mixed Release build (Week 94).
 #[cfg(feature = "mlir")]
 fn prepare_workspace_release(
-    (modules, _, native_exports): WorkspaceModules<'_>,
+    WorkspaceModules {
+        modules,
+        native_exports,
+        ..
+    }: WorkspaceModules<'_>,
 ) -> Result<Vec<(Option<String>, avocet_codegen_mlir::NativeRelease)>, String> {
     let prepared: Vec<(String, avocet_mir::MirProgram)> = profile::stage("prepare MIR", || {
         modules
@@ -2658,6 +2834,89 @@ fn prepare_workspace_release(
             .map(|release| (Some(name.clone()), release))
         })
         .collect()
+}
+
+/// Compiles the LLVM IR of workspace modules (`(module, ir)`), in parallel. With a `cache`
+/// directory, a module whose IR, LLVM compiler and `avocet` executable are the same as in the
+/// last Release build reuses that build's object. Returns the objects in order and how many
+/// were reused. The cache is best effort: an unreadable or unwritable cache only recompiles.
+#[cfg(feature = "mlir")]
+fn compile_llvm_modules(
+    tool: &str,
+    modules: &[(String, String)],
+    cache: Option<&Path>,
+) -> Result<(Vec<Vec<u8>>, usize), String> {
+    use avocet_codegen_mlir as llvm;
+    let irs: Vec<&str> = modules.iter().map(|(_, ir)| ir.as_str()).collect();
+    let identity = cache
+        .filter(|dir| fs::create_dir_all(dir).is_ok())
+        .zip(llvm_cache_identity(tool));
+    let Some((dir, identity)) = identity else {
+        return Ok((llvm::compile_llvm_irs_with(tool, &irs)?, 0));
+    };
+    // One file per module: the length of its key, the key (the identity followed by the IR)
+    // and the object. It is replaced by renaming a complete file, so concurrent builds of one
+    // workspace never see a key with another build's object.
+    let slot = |module: &str| {
+        let name: String = module
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        dir.join(format!("module-{name}.llvm-object"))
+    };
+    let key = |ir: &str| [identity.as_bytes(), ir.as_bytes()].concat();
+    let mut objects: Vec<Option<Vec<u8>>> = modules
+        .iter()
+        .map(|(module, ir)| {
+            let mut entry = fs::read(slot(module)).ok()?;
+            let len = u64::from_le_bytes(entry.get(..8)?.try_into().ok()?) as usize;
+            let stored = entry.get(8..8usize.checked_add(len)?)?;
+            (stored == key(ir).as_slice()).then(|| entry.split_off(8 + len))
+        })
+        .collect();
+    let reused = objects.iter().filter(|o| o.is_some()).count();
+    let missing: Vec<usize> = (0..modules.len())
+        .filter(|&i| objects[i].is_none())
+        .collect();
+    let missing_irs: Vec<&str> = missing.iter().map(|&i| irs[i]).collect();
+    let compiled = llvm::compile_llvm_irs_with(tool, &missing_irs)?;
+    for (&i, object) in missing.iter().zip(compiled) {
+        let (module, ir) = &modules[i];
+        let key = key(ir);
+        let entry = [&(key.len() as u64).to_le_bytes()[..], &key, &object].concat();
+        let path = slot(module);
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if fs::write(&temp, entry).is_err() || fs::rename(&temp, &path).is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        objects[i] = Some(object);
+    }
+    Ok((objects.into_iter().flatten().collect(), reused))
+}
+
+/// What an LLVM object depends on besides its IR: the compiler and its version, and the
+/// `avocet` executable, which chooses the compiler flags. `None` when either is unknown.
+#[cfg(feature = "mlir")]
+fn llvm_cache_identity(tool: &str) -> Option<String> {
+    let version = Command::new(tool).arg("--version").output().ok()?;
+    let exe = fs::metadata(std::env::current_exe().ok()?).ok()?;
+    let modified = exe
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!(
+        "avocet-llvm-object-v1\n{tool}\n{}\n{} {}\n",
+        String::from_utf8_lossy(&version.stdout).trim(),
+        exe.len(),
+        modified.as_nanos()
+    ))
 }
 
 #[cfg(feature = "mlir")]
@@ -2804,6 +3063,8 @@ fn build_with_profile(
                         t + r.checks.total_bounds_checks,
                     )
                 });
+                // `llvm-cache=k/m`: the LLVM objects a workspace build reused from its cache.
+                let mut cache_use = String::new();
                 let report = match workspace {
                     None => {
                         let release = &releases[0].1;
@@ -2821,7 +3082,12 @@ fn build_with_profile(
                             })
                         })?
                     }
-                    Some((modules, entry, _)) => {
+                    Some(WorkspaceModules {
+                        modules,
+                        entry,
+                        llvm_cache,
+                        ..
+                    }) => {
                         let start = Instant::now();
                         let mut llvm_modules = avocet_codegen_cranelift::LlvmModules {
                             symbols: std::collections::HashMap::new(),
@@ -2829,7 +3095,7 @@ fn build_with_profile(
                             compile_ms: 0.0,
                         };
                         let mut all_ir = String::new();
-                        let mut irs = Vec::new();
+                        let mut irs: Vec<(String, String)> = Vec::new();
                         for (module, release) in &releases {
                             if release.llvm_symbols.is_empty() {
                                 continue;
@@ -2838,15 +3104,20 @@ fn build_with_profile(
                             let ir =
                                 profile::stage("LLVM IR", || llvm::native_release_ir(release))?;
                             all_ir.push_str(&format!("; ---- module {module} ----\n{ir}\n"));
-                            irs.push(ir);
-                            llvm_modules
-                                .symbols
-                                .insert(module, release.llvm_symbols.iter().cloned().collect());
+                            llvm_modules.symbols.insert(
+                                module.clone(),
+                                release.llvm_symbols.iter().cloned().collect(),
+                            );
+                            irs.push((module, ir));
                         }
                         write_ir(&all_ir)?;
-                        // The modules are independent, so their compilers run in parallel.
-                        llvm_modules.objects =
-                            profile::stage("clang", || llvm::compile_llvm_irs_with(&tool, &irs))?;
+                        let (objects, reused) = profile::stage("clang", || {
+                            compile_llvm_modules(&tool, &irs, llvm_cache)
+                        })?;
+                        llvm_modules.objects = objects;
+                        if llvm_cache.is_some() {
+                            cache_use = format!("llvm-cache={reused}/{}, ", irs.len());
+                        }
                         llvm_modules.compile_ms = start.elapsed().as_secs_f64() * 1000.0;
                         cranelift_stage(|| {
                             avocet_codegen_cranelift::build_mixed_project(
@@ -2865,7 +3136,7 @@ fn build_with_profile(
                         (
                             "LLVM -O3",
                             format!(
-                                "{tool}, cfg-bce={eliminated}/{checks}, llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
+                                "{tool}, cfg-bce={eliminated}/{checks}, {cache_use}llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
                             ),
                         ),
                     ],
@@ -3008,11 +3279,14 @@ fn build_with_profile(
 
 /// Runs the executable `run` built, then removes it. With `--verbose` the stage timings, the
 /// run included, follow the program's output on stderr.
-fn execute_built(exe: &Path, args: &[String]) -> io::Result<std::process::ExitStatus> {
+/// Runs a built program; a temporary one (`keep` false) is removed afterwards.
+fn execute_built(exe: &Path, args: &[String], keep: bool) -> io::Result<std::process::ExitStatus> {
     let mut command = Command::new(exe);
     add_native_search_path(&mut command);
     let status = profile::stage("execute", || command.args(args).status());
-    let _ = fs::remove_file(exe);
+    if !keep {
+        let _ = fs::remove_file(exe);
+    }
     print_profile();
     status
 }
@@ -3048,7 +3322,7 @@ fn run_aot(
         return ExitCode::from(2);
     }
 
-    let status = execute_built(&tmp_exe, args);
+    let status = execute_built(&tmp_exe, args, false);
 
     match status {
         Ok(st) => {

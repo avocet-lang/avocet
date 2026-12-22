@@ -8,7 +8,7 @@
 | --- | --- |
 | `avocet check [FILE]` | 문법, 타입, 값 의미론을 검사한다. |
 | `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. |
-| `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. |
+| `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. 작업 공간이면 `build`와 같은 위치(`target/<프로필>/`)에 만들고 [빌드 캐시](../guides/avocet-build.md#작업-공간-빌드-캐시)를 함께 쓴다. |
 | `avocet build [FILE]` | 실행 파일, 오브젝트, WASM 컴포넌트를 만든다. |
 | `avocet fmt <PATHS>...` | 소스를 표준 형식으로 고친다. |
 | `avocet doc [FILE]` | API의 HTML과 `llms.txt`를 만든다. |

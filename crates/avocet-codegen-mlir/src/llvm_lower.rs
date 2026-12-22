@@ -5930,7 +5930,7 @@ pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String
 /// [`compile_llvm_ir_with`] for several modules at once: one compiler process per module, at
 /// most one per available CPU. The objects keep the order of `irs`; the first failure in that
 /// order is returned.
-pub fn compile_llvm_irs_with(tool: &str, irs: &[String]) -> Result<Vec<Vec<u8>>, String> {
+pub fn compile_llvm_irs_with(tool: &str, irs: &[&str]) -> Result<Vec<Vec<u8>>, String> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(irs.len());

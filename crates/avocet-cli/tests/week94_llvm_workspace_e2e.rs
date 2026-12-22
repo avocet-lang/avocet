@@ -149,6 +149,71 @@ fn records_of_modules_a_module_does_not_import_compile_with_llvm() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `(k, m)` of the `llvm-cache=k/m` build summary: LLVM objects reused from the cache.
+fn llvm_cache(out: &Output) -> (usize, usize) {
+    let summary = stdout(out);
+    let counts = summary
+        .split("llvm-cache=")
+        .nth(1)
+        .and_then(|rest| rest.split([',', '\n']).next())
+        .unwrap_or_else(|| panic!("{}", text(out)));
+    let (k, m) = counts.split_once('/').unwrap();
+    (k.parse().unwrap(), m.parse().unwrap())
+}
+
+/// A workspace Release build keeps each module's LLVM object in `target/release/llvm-objects`
+/// and reuses the objects of modules whose LLVM IR did not change.
+#[test]
+fn workspace_release_reuses_llvm_objects_of_unchanged_modules() {
+    let dir = scratch("llvm_cache");
+    let fixture = repo().join("tests/workspaces/llvm_transitive_records");
+    let ws = dir.join("ws");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::copy(fixture.join("Avocet.toml"), ws.join("Avocet.toml")).unwrap();
+    for entry in fs::read_dir(fixture.join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, ws.join("src").join(path.file_name().unwrap())).unwrap();
+    }
+    let manifest = ws.join("Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+
+    let first = build(&args, true, &exe(&dir, "first"));
+    if !used_llvm(&first) {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let (reused, modules) = llvm_cache(&first);
+    assert_eq!(reused, 0, "{}", text(&first));
+    assert!(ws.join("target/release/llvm-objects").is_dir());
+
+    // Another output misses the build cache, but every LLVM object is reused.
+    let second_exe = exe(&dir, "second");
+    let second = build(&args, true, &second_exe);
+    assert_eq!(llvm_cache(&second), (modules, modules), "{}", text(&second));
+    assert_eq!(
+        stdout(&run(&second_exe)),
+        "3\ndemo** 2 3 c0 demo\ndemo 0 3 c0 demo\n"
+    );
+
+    // Only the changed module is compiled again, and the program has the change.
+    let main = ws.join("src/main.avo");
+    let source = fs::read_to_string(&main).unwrap().replace(
+        "println(app.width(session))",
+        "println(app.width(session) + 1)",
+    );
+    fs::write(&main, source).unwrap();
+    let third_exe = exe(&dir, "third");
+    let third = build(&args, true, &third_exe);
+    assert_eq!(
+        llvm_cache(&third),
+        (modules - 1, modules),
+        "{}",
+        text(&third)
+    );
+    assert!(stdout(&run(&third_exe)).starts_with("4\n"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn record_and_enum_fixture_compiles_every_function_with_llvm_and_matches_debug() {
     let dir = scratch("records");

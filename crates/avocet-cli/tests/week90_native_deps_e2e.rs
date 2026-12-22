@@ -193,6 +193,69 @@ fn an_application_uses_a_wrapped_c_library_without_flags() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The build cache of a `[native]` workspace is rebuilt when a header or a library changes,
+/// and `run` shares it with `build`.
+#[test]
+fn native_workspace_build_cache_tracks_headers_and_libraries() {
+    let Some(compiler) = compiler() else {
+        return;
+    };
+    let root = scratch("cache");
+    write_sys(&root, compiler, 42);
+    write_app(&root, "");
+    let manifest = root.join("app/Avocet.toml");
+    let exe = root
+        .join("app/target/debug")
+        .join(format!("calc{}", std::env::consts::EXE_SUFFIX));
+    let build = |expected: &str| {
+        let built = run(&["build"], &manifest);
+        assert!(built.status.success(), "{}", text(&built));
+        assert!(
+            String::from_utf8_lossy(&built.stdout).contains(expected),
+            "expected {expected}: {}",
+            text(&built)
+        );
+    };
+    let started =
+        || String::from_utf8_lossy(&Command::new(&exe).output().unwrap().stdout).into_owned();
+
+    build("Built [debug]");
+    build("Reused cached [debug]");
+
+    // A header the package's sources can include changes.
+    let header = root.join("sys/include/mathx.h");
+    let declarations = fs::read_to_string(&header).unwrap();
+    write(
+        &header,
+        &format!("{declarations}int64_t mathx_unused(void);\n"),
+    );
+    build("Built [debug]");
+    build("Reused cached [debug]");
+
+    // The library is rebuilt (each call now adds 8): the build is redone and its new runtime
+    // file copied.
+    write_sys(&root, compiler, 50);
+    build("Built [debug]");
+    assert_eq!(started().trim(), "58");
+
+    // `run` reuses the build, and a `run` build is reused by `build`.
+    let ran = run(&["run", "--verbose"], &manifest);
+    assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "58");
+    assert!(
+        !String::from_utf8_lossy(&ran.stderr).contains("frontend"),
+        "run compiled again: {}",
+        text(&ran)
+    );
+    write_sys(&root, compiler, 42);
+    let ran = run(&["run"], &manifest);
+    assert!(ran.status.success(), "{}", text(&ran));
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "42");
+    build("Reused cached [debug]");
+    assert_eq!(started().trim(), "42");
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn conflicting_runtime_files_and_escaping_paths_are_errors() {
     let Some(compiler) = compiler() else {
