@@ -69,3 +69,34 @@ test "numeric equality is preserved through structural aliases" {
     assert values != values
     assert values != values_alias
 }
+
+test "empty lists and different Result variants compare by value" {
+    let empty_i64: [i64] = []
+    let other_empty_i64: [i64] = []
+    assert empty_i64 == other_empty_i64
+    assert empty_i64 != [1]
+
+    let ok: Result<i64?, str> = Ok(Some(7))
+    let same_ok: Result<i64?, str> = Ok(Some(7))
+    let none_ok: Result<i64?, str> = Ok(none)
+    let err: Result<i64?, str> = Err("7")
+    assert ok == same_ok
+    assert ok != none_ok
+    assert ok != err
+    assert err == Err("7")
+}
+
+fn main() {
+    let empty_i64: [i64] = []
+    let other_empty_i64: [i64] = []
+    let ok: Result<i64?, str> = Ok(Some(7))
+    let same_ok: Result<i64?, str> = Ok(Some(7))
+    let err: Result<i64?, str> = Err("7")
+    assert empty_i64 == other_empty_i64
+    assert ok == same_ok
+    assert ok != err
+    let nan: f64 = 0.0 / 0.0
+    let nested: Result<f64?, str> = Ok(Some(nan))
+    assert nested != nested
+    print("structural-eq-ok")
+}

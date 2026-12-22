@@ -42,6 +42,9 @@ pub struct MirProgram {
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,
+    /// Concrete generic equality requirements rejected during monomorphization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_eq_errors: Vec<avocet_hir::ValueEqInstantiationError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,6 +467,12 @@ pub enum MirExprKind {
         op: BinaryOp,
         left: Box<MirExpr>,
         right: Box<MirExpr>,
+        /// Concrete equality plan retained from HIR for `==` and `!=`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_eq_plan: Option<avocet_hir::ValueEqPlan>,
+        /// Typed equality request retained for generic monomorphization.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_eq_requirement: Option<avocet_hir::ValueEqRequirement>,
     },
     Call {
         callee: MirCallee,

@@ -928,6 +928,23 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                "avocet.value_eq_list" => {
+                    matches!(
+                        (operands.as_slice(), result),
+                        ([_, _], Some((_, MlirType::I1)))
+                    ) && operands
+                        .iter()
+                        .all(|(_, ty)| is_scalar_list(ty) || *ty == MlirType::AvocetList)
+                        && attrs
+                            .iter()
+                            .any(|(key, value)| key == "plan" && matches!(value, MlirAttr::Str(_)))
+                        && attrs.iter().any(|(key, value)| {
+                            key == "kind" && matches!(value, MlirAttr::Int(0..=3))
+                        })
+                        && attrs.iter().any(|(key, value)| {
+                            key == "negate" && matches!(value, MlirAttr::Bool(_))
+                        })
+                }
                 "avocet.utf8_byte" | "avocet.utf8_char" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::I64)]

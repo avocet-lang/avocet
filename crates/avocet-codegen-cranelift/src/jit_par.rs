@@ -380,6 +380,7 @@ impl KernelEnv<'_> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
                 right,
+                ..
             } => {
                 let lhs = self.eval(builder, left)?;
                 let rhs_bb = builder.create_block();
@@ -404,7 +405,9 @@ impl KernelEnv<'_> {
                 builder.switch_to_block(merge_bb);
                 Ok(builder.block_params(merge_bb)[0])
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 let lv = self.eval(builder, left)?;
                 let rv = self.eval(builder, right)?;
                 if left.ty.is_float() {

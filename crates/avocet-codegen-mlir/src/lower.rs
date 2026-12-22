@@ -510,6 +510,7 @@ struct FnLowerer<'a> {
     struct_fields: &'a StructFieldTys,
     value_layouts: &'a ValueLayouts<'a>,
     enum_defs: &'a EnumDefs,
+    value_eq_plans: &'a HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -763,6 +764,7 @@ impl<'a> FnLowerer<'a> {
             struct_fields,
             value_layouts,
             enum_defs,
+            value_eq_plans: &cfg.value_eq_plans,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -2505,14 +2507,58 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.wasm_eq".into(),
                         result: Some((res.clone(), MlirType::I1)),
                         operands: vec![(lv, lty), (rv, rty)],
+                        attrs: {
+                            let mut attrs = vec![
+                                (
+                                    "type".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(&ty).expect("Ty is serializable"),
+                                    ),
+                                ),
+                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                            ];
+                            if let Some(plan) = self.value_eq_plans.get(&span) {
+                                attrs.push((
+                                    "plan".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(plan)
+                                            .expect("ValueEqPlan is serializable"),
+                                    ),
+                                ));
+                            }
+                            attrs
+                        },
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
+                        &plan.node(plan.root).kind
+                {
+                    let element_ty = &plan.node(*element).ty;
+                    let kind = match element_ty {
+                        Ty::Str => 1,
+                        Ty::F64 => 2,
+                        Ty::F32 => 3,
+                        _ => 0,
+                    };
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_list".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
                         attrs: vec![
+                            ("kind".into(), MlirAttr::Int(kind)),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
                             (
-                                "type".into(),
+                                "plan".into(),
                                 MlirAttr::Str(
-                                    serde_json::to_string(&ty).expect("Ty is serializable"),
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
                                 ),
                             ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
                         ],
                     });
                     return (res, MlirType::I1);
@@ -4705,7 +4751,9 @@ impl<'a> FnLowerer<'a> {
                 }
                 (res, oty)
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 let (lv, lty) = self.lower_par_kernel_expr(
                     left,
                     param_map,
@@ -4936,6 +4984,7 @@ fn can_speculate_kernel_expr(expr: &MirExpr) -> bool {
             op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
             left,
             right,
+            ..
         } => can_speculate_kernel_expr(left) && can_speculate_kernel_expr(right),
         MirExprKind::Call {
             callee: MirCallee::BuiltinCast(_),

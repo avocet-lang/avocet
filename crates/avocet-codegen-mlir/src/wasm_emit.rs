@@ -2510,8 +2510,14 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.wasm_eq" => {
                     if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
                         (result, operands.as_slice())
-                        && let Some(ty) =
-                            attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
+                        && let Some(ty) = attr_str(attrs, "plan")
+                            .and_then(|plan| {
+                                serde_json::from_str::<avocet_hir::ValueEqPlan>(plan).ok()
+                            })
+                            .map(|plan| plan.node(plan.root).ty.clone())
+                            .or_else(|| {
+                                attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
+                            })
                     {
                         if is_two_word_id(&ty) {
                             match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {

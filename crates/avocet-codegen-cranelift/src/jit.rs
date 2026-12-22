@@ -3403,7 +3403,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_integer_overflow(span, ty.to_string());
             arithmetic_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -3424,7 +3428,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_division_by_zero(*span);
             division_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -7121,23 +7129,44 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
+                                let planned_structural_eq =
+                                    cfg.value_eq_plans.get(span).filter(|plan| {
+                                        needs_structural_eq(&plan.node(plan.root).ty)
+                                            && matches!(
+                                                &plan.node(plan.root).kind,
+                                                avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                    | avocet_hir::ValueEqKind::VariantEq { .. }
+                                            )
+                                    });
+                                let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
+                                    matches!(
+                                        &plan.node(plan.root).kind,
+                                        avocet_hir::ValueEqKind::ScalarEq
+                                    )
+                                    .then_some(&plan.node(plan.root).ty)
+                                });
+                                let comparison_ty = scalar_eq_ty.unwrap_or(&lty);
                                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                                    && needs_structural_eq(&lty)
+                                    && (planned_structural_eq.is_some()
+                                        || needs_structural_eq(&lty))
                                 {
+                                    let eq_ty = planned_structural_eq
+                                        .map(|plan| &plan.node(plan.root).ty)
+                                        .unwrap_or(&lty);
                                     let eq = emit_boxed_eq(
                                         &mut builder,
                                         rt.str_eq,
                                         list_eq,
                                         lv,
                                         rv,
-                                        &lty,
+                                        eq_ty,
                                     );
                                     if *op == BinaryOp::Ne {
                                         builder.ins().bxor_imm(eq, 1)
                                     } else {
                                         eq
                                     }
-                                } else if lty == Ty::Str {
+                                } else if *comparison_ty == Ty::Str {
                                     let function = match op {
                                         BinaryOp::Add => rt.str_concat,
                                         BinaryOp::Eq | BinaryOp::Ne => rt.str_eq,
@@ -7196,7 +7225,13 @@ fn compile_native_cfg_body<M: Module>(
                                     let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
                                     builder.ins().uextend(types::I64, cmp)
                                 } else {
-                                    emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                                    emit_cfg_binop(
+                                        &mut builder,
+                                        *op,
+                                        lv,
+                                        rv,
+                                        comparison_ty.is_float(),
+                                    )?
                                 }
                             }
                             MirRvalue::Shift {
@@ -9024,6 +9059,7 @@ fn match_scale_add_expr<'a>(
         op: BinaryOp::Add,
         left,
         right,
+        ..
     } = &body.kind
     else {
         return None;
@@ -9037,6 +9073,7 @@ fn match_scale_add_expr<'a>(
                 op: BinaryOp::Mul,
                 left: ml,
                 right: mr,
+                ..
             } = &mul_side.kind
             else {
                 return None;
@@ -9068,7 +9105,10 @@ fn match_scale_add_expr<'a>(
 /// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
 fn match_zip_binop_expr(body: &MirExpr, x_id: LocalId, y_id: LocalId) -> Option<i64> {
     let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary { op, left, right } = &body.kind else {
+    let MirExprKind::Binary {
+        op, left, right, ..
+    } = &body.kind
+    else {
         return None;
     };
     let (MirExprKind::Local(l), MirExprKind::Local(r)) = (&left.kind, &right.kind) else {
@@ -9104,6 +9144,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Mul,
             left,
             right,
+            ..
         } => {
             if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(left, x_id)
@@ -9121,6 +9162,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } => {
             if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(right, x_id)
@@ -9157,6 +9199,7 @@ fn match_reduce_add_expr(body: &MirExpr, acc_id: LocalId, x_id: LocalId) -> bool
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } if matches!(
             (&left.kind, &right.kind),
             (MirExprKind::Local(l), MirExprKind::Local(r))

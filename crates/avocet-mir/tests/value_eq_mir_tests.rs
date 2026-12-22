@@ -1,0 +1,129 @@
+use avocet_diag::SourceFile;
+use avocet_mir::MirExprKind;
+
+#[test]
+fn equality_plan_flows_from_hir_into_cfg_mir() {
+    let source = SourceFile::new(
+        "value_eq_plan.avo",
+        "fn same(a: f64, b: f64) -> bool { a == b }\nfn same_generic<T>(a: T, b: T) -> bool { a != b }\nfn main() { same_generic(1.0, 2.0) }\n",
+    );
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    assert_eq!(hir.program.value_eq_plans.len(), 1);
+
+    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    let equality = mir.program.functions[0]
+        .body
+        .tail_expr
+        .as_deref()
+        .expect("function should have a tail expression");
+    let MirExprKind::Binary {
+        op,
+        value_eq_plan: Some(plan),
+        ..
+    } = &equality.kind
+    else {
+        panic!("tree MIR should retain the equality plan");
+    };
+    assert_eq!(*op, avocet_parser::BinaryOp::Eq);
+    assert_eq!(plan.node(plan.root).ty, avocet_hir::Ty::F64);
+    assert_eq!(
+        mir.program.functions[0]
+            .cfg
+            .value_eq_plans
+            .get(&equality.span)
+            .map(|cfg_plan| cfg_plan.node(cfg_plan.root).ty.clone()),
+        Some(avocet_hir::Ty::F64)
+    );
+
+    let generic = mir
+        .program
+        .functions
+        .iter()
+        .find(|function| function.sig.name == "same_generic")
+        .expect("generic template should remain in MIR");
+    let equality = generic.body.tail_expr.as_deref().expect("generic tail");
+    let MirExprKind::Binary {
+        op,
+        value_eq_plan: None,
+        value_eq_requirement: Some(requirement),
+        ..
+    } = &equality.kind
+    else {
+        panic!("generic MIR should retain its deferred equality requirement");
+    };
+    assert_eq!(*op, avocet_parser::BinaryOp::Ne);
+    assert_eq!(requirement.op, avocet_parser::BinaryOp::Ne);
+    assert_eq!(requirement.operand_ty, generic.sig.params[0].ty);
+    assert_eq!(requirement.span, equality.span);
+
+    let concrete = mir
+        .program
+        .functions
+        .iter()
+        .find(|function| function.sig.name.starts_with("same_generic__"))
+        .expect("called generic should have a concrete specialization");
+    let equality = concrete
+        .body
+        .tail_expr
+        .as_deref()
+        .expect("specialized tail");
+    let MirExprKind::Binary {
+        value_eq_plan: Some(plan),
+        value_eq_requirement: Some(requirement),
+        ..
+    } = &equality.kind
+    else {
+        panic!("specialized generic should receive a concrete equality plan");
+    };
+    assert_eq!(plan.node(plan.root).ty, avocet_hir::Ty::F64);
+    assert!(!requirement.deferred);
+    assert_eq!(
+        concrete
+            .cfg
+            .value_eq_plans
+            .get(&equality.span)
+            .map(|cfg_plan| cfg_plan.node(cfg_plan.root).ty.clone()),
+        Some(avocet_hir::Ty::F64)
+    );
+}
+
+#[test]
+fn unsupported_generic_equality_is_diagnosed_after_specialization() {
+    let source = SourceFile::new(
+        "value_eq_generic_unsupported.avo",
+        r#"
+struct Holder {
+    callback: fn(i64) -> i64
+}
+struct Point {
+    value: i64
+}
+fn increment(value: i64) -> i64 { value + 1 }
+fn same<T>(left: T, right: T) -> bool { left == right }
+fn main() {
+    let value = Holder { callback: increment }
+    same(value, value)
+    let point = Point { value: 3 }
+    same(point, point)
+}
+"#,
+    );
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    assert_eq!(mir.program.value_eq_errors.len(), 2);
+    assert!(mir.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "E4001"
+            && diagnostic.message.contains("Holder")
+            && diagnostic.message.contains("callback")
+    }));
+    assert!(mir.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "E4001" && diagnostic.message.contains("Point")
+    }));
+}
