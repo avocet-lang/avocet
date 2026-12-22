@@ -97,7 +97,8 @@ use crate::values::{
     avocet_map_cow_owned_v1, avocet_map_drop, avocet_map_drop_v1, avocet_map_get,
     avocet_map_get_owned_v1, avocet_map_insert, avocet_map_insert_owned_v1, avocet_map_keys_v1,
     avocet_map_len, avocet_map_new, avocet_map_new_v1, avocet_map_remove_owned_v1,
-    avocet_value_descriptor_v1_for_legacy_kind, avocet_value_descriptor_v1_for_optional_str,
+    avocet_value_descriptor_v1_for_id, avocet_value_descriptor_v1_for_legacy_kind,
+    avocet_value_descriptor_v1_for_optional_str,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -255,6 +256,7 @@ core_fns! {
     avocet_map_drop_v1(I64);
     avocet_value_descriptor_v1_for_legacy_kind(I64) -> I64;
     avocet_value_descriptor_v1_for_optional_str() -> I64;
+    avocet_value_descriptor_v1_for_id() -> I64;
     avocet_closure_new(I64, I64, I64) -> I64;
     avocet_closure_set_release(I64, I64, I64);
     avocet_closure_entry(I64) -> I64;
@@ -1321,6 +1323,10 @@ mod tests {
         );
         assert_eq!(
             signature("avocet_value_descriptor_v1_for_optional_str"),
+            (&[][..], Some(I64))
+        );
+        assert_eq!(
+            signature("avocet_value_descriptor_v1_for_id"),
             (&[][..], Some(I64))
         );
     }

@@ -1,0 +1,24 @@
+struct Item {
+    value: i64
+}
+
+fn store_id_values() -> i64 {
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { value: 42 })
+    let mut values: {i64: Id<Item>} = {1: id}
+    let snapshot = values
+    let stored = values[1]
+    let removed = values.remove(1)
+    assert stored == id
+    assert removed == Some(id)
+    assert snapshot[1] == id
+    return 42
+}
+
+pub fn main() {
+    println(store_id_values())
+}
+
+test "LLVM Map stores, reads and removes two-word Id values" {
+    assert store_id_values() == 42
+}

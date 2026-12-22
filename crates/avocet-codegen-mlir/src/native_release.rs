@@ -891,7 +891,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
-                        && operands.iter().all(|(_, ty)| box_payload(ty))
+                        && operands
+                            .iter()
+                            .all(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
                 // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`
@@ -1028,7 +1030,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ["key_kind", "value_kind"]
                         .iter()
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
-                        && operands.iter().all(|(_, ty)| box_payload(ty))
+                        && operands
+                            .iter()
+                            .all(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.map_get" => {
                     matches!(
@@ -1037,7 +1041,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             (_, MlirType::AvocetObj),
                             (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
                         ]
-                    ) && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                    ) && result
+                        .as_ref()
+                        .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.map_remove" => {
                     matches!(
@@ -1048,10 +1054,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         ]
                     ) && result
                         .as_ref()
-                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetObj)
+                        .is_some_and(|(_, ty)| matches!(ty, MlirType::AvocetObj | MlirType::I128))
                         && matches!(
                             string_attr(attrs, "value_llvm_ty"),
-                            Some("i1" | "i64" | "float" | "double" | "ptr")
+                            Some("i1" | "i64" | "i128" | "float" | "double" | "ptr")
                         )
                 }
                 "avocet.map_contains" => {
@@ -1084,7 +1090,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]
-                        if box_payload(key) && box_payload(value)
+                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128)
                 ),
                 // An element of a list of heap values: replaced and released, or written back
                 // after `make_unique` (Week 97). Scalar lists store through memrefs.

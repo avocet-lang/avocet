@@ -450,6 +450,9 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
         {
             ValueKind::Map
         }
+        // `id_value` on MapInit selects the 16-byte trivial descriptor; this scalar kind only
+        // admits the typed Map path shared with the existing one-word slot validation.
+        Ty::Named { name, .. } if name == "std.arena.Id" => ValueKind::Scalar,
         Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
         _ => return None,
     })
@@ -2808,6 +2811,8 @@ impl<'a> FnLowerer<'a> {
                 let res = self.fresh_val();
                 let optional_string = matches!(expected_avo_ty,
                     Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
+                let id_value = matches!(expected_avo_ty,
+                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"));
                 let attrs = kinds
                     .map(|((key, value), _)| {
                         let mut attrs = vec![
@@ -2816,6 +2821,9 @@ impl<'a> FnLowerer<'a> {
                         ];
                         if optional_string {
                             attrs.push(("optional_str".to_string(), MlirAttr::Bool(true)));
+                        }
+                        if id_value {
+                            attrs.push(("id_value".to_string(), MlirAttr::Bool(true)));
                         }
                         attrs
                     })
@@ -3159,14 +3167,15 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { value, .. } = ty
+                    && let Ty::Map { value, .. } = &ty
                 {
                     let result = self.fresh_val();
                     let result_ty = expected_ty
                         .cloned()
                         .unwrap_or_else(|| ty_to_mlir(&Ty::Optional(value.clone())));
+                    let (unique_map, unique_map_ty) = self.lower_wasm_make_unique(place, &ty, ops);
                     let operands = vec![
-                        self.lower_operand(&map.operand, ops),
+                        (unique_map, unique_map_ty),
                         self.lower_operand(&key.operand, ops),
                     ];
                     ops.push(MlirOp::AvocetGeneric {
@@ -3176,7 +3185,7 @@ impl<'a> FnLowerer<'a> {
                         attrs: vec![(
                             "value_llvm_ty".into(),
                             MlirAttr::Str(
-                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(&value))
+                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
                                     .into_owned(),
                             ),
                         )],
