@@ -486,6 +486,32 @@ impl IterationEffectSummary {
             ),
         }
     }
+
+    /// Conservatively permits fusion only when every fact needed by the current pure-loop
+    /// transformation is known. This gate does not authorize fusion of effectful adapters.
+    pub fn permits_pure_fusion_with(&self, next: &Self) -> bool {
+        self.permits_pure_fusion() && next.permits_pure_fusion()
+    }
+
+    fn permits_pure_fusion(&self) -> bool {
+        matches!(
+            self.side_effects,
+            IterationFact::Known(IterationSideEffectSet::None)
+        ) && matches!(self.traps, IterationFact::Known(IterationTrapSet::None))
+            && matches!(self.evaluation_order, IterationFact::Known(_))
+            && matches!(
+                self.termination,
+                IterationFact::Known(IterationTermination::Finite)
+            )
+            && matches!(
+                self.ownership,
+                IterationFact::Known(IterationOwnership::SourceRetainedItemBorrowed)
+            )
+            && matches!(
+                self.item_dependencies,
+                IterationFact::Known(IterationItemDependency::Independent)
+            )
+    }
 }
 
 impl HirIterationPlan {
@@ -784,5 +810,28 @@ mod iteration_plan_tests {
             plan.effects.termination,
             IterationFact::Known(IterationTermination::Finite)
         );
+    }
+
+    #[test]
+    fn unknown_or_observable_effects_block_pure_fusion() {
+        let pure = IterationEffectSummary {
+            side_effects: IterationFact::Known(IterationSideEffectSet::None),
+            traps: IterationFact::Known(IterationTrapSet::None),
+            evaluation_order: IterationFact::Known(
+                IterationEvaluationOrder::SourceOnceBeforeIteration,
+            ),
+            termination: IterationFact::Known(IterationTermination::Finite),
+            ownership: IterationFact::Known(IterationOwnership::SourceRetainedItemBorrowed),
+            item_dependencies: IterationFact::Known(IterationItemDependency::Independent),
+        };
+        assert!(pure.permits_pure_fusion_with(&pure));
+
+        let mut unknown = pure.clone();
+        unknown.side_effects = IterationFact::Unknown;
+        assert!(!unknown.permits_pure_fusion_with(&pure));
+
+        let mut observable = pure.clone();
+        observable.traps = IterationFact::Known(IterationTrapSet::MayTrap);
+        assert!(!observable.permits_pure_fusion_with(&pure));
     }
 }

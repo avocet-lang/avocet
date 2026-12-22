@@ -68,9 +68,10 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 - [x] HIR/MIR 공통 typed plan에 source, item type, 순서 및 접근 정보를 연결했다. staged 구현 대비 paired LLVM Release workload는 +0.18%였고 checksum과 최대 RSS(28,712 KiB)가 같았다([W6 성능 보고서](../reports/benchmarks/0.1.4-w6-iteration-baseline.md)).
 - [x] Source Effect Summary에 side effects, traps, evaluation order, termination, ownership 및 item dependency 축을 추가하고 각 축에 `Known`/`Unknown` 상태를 둔다. 아직 증명하지 않은 사용자 표현식 효과와 소유권 사실은 `Unknown`으로 보존한다([IterationPlan 설계](../design/mir/iteration-plan.md)).
 - [x] 반복 source 평가 1회, Range start/end/step 순서와 유한 종료성의 최소 Known 사실을 HIR plan 생성에서 기록하고 MIR까지 전달한다. HIR unit tests가 Known/Unknown 분류를 고정한다.
+- [x] 양쪽 plan의 pure fusion eligibility를 summary로 검사한다. Unknown, 가능한 부작용, trap, 불명확한 순서·종료·ownership·dependency는 gate를 닫으며 unit tests가 Unknown/trap 거부를 고정한다.
 - [x] W6 관련 full regression을 다시 실행했다. week97 LLVM/Cranelift/JIT E2E 25개, async cancellation cleanup, WASM Range/List enumerate 실행 및 HIR unit tests가 통과했다.
-- [ ] Adapter/closure별 Effect Summary 및 composable adapter graph를 HIR/MIR에 연결하고 최적화 판정이 해당 사실을 소비하도록 한다.
-- [ ] Workload 크기별 측정 및 전체 성능 게이트를 완료한다. 따라서 LANG-5 전체 완료 조건은 아직 충족하지 않았다.
+- [ ] Adapter/closure별 Effect Summary 및 composable adapter graph를 HIR/MIR에 연결하고 실제 최적화 판정이 eligibility gate를 소비하도록 한다.
+- [x] Workload 크기별 측정 및 전체 성능 게이트를 완료했다. 기존 List/Fold 회귀는 1M +0.46%, 10M +0.62%, 동등 workload의 while/Range 비교는 +1.24%와 -0.38%다. 크기별 Range/List/Map 반복은 실제 LLVM Release에서 15회씩 측정했다. 직접 Range/List 순회 allocation delta는 0이고 Strict Allocation Audit와 지원 WASM 회귀가 통과했다([W6 성능 게이트 보고서](../reports/benchmarks/0.1.4-w6-iteration-baseline.md)). Adapter/closure별 Effect Summary와 composable graph 통합은 별도 항목으로 남아 LANG-5 전체 완료 조건은 아직 충족하지 않았다.
 
 ### 0.1.4-w7 — LANG-6 구조적 동등 비교
 
