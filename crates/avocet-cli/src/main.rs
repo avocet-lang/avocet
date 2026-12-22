@@ -1169,11 +1169,12 @@ fn compile_workspace_to_mir_stages(
     // round count is bounded to stop runaway polymorphic recursion.
     const MAX_GENERIC_ROUNDS: usize = 16;
     let mut instances: Vec<avocet_mir::GenericInstance> = Vec::new();
+    let mut lowered: Vec<Option<LoweredModule>> = inputs.iter().map(|_| None).collect();
     let mut round = 0;
     let (mut diagnostics, mut mir_programs) = loop {
         round += 1;
-        let (diagnostics, programs, requests) = profile::stage("MIR", || {
-            lower_workspace_mir(&inputs, &hirs, &exports, &instances)
+        let (diagnostics, requests) = profile::stage("MIR", || {
+            lower_workspace_mir(&inputs, &hirs, &exports, &instances, &mut lowered)
         });
         let fresh: Vec<_> = requests
             .into_iter()
@@ -1182,6 +1183,10 @@ fn compile_workspace_to_mir_stages(
         if fresh.is_empty() {
             let mut all = hir_diagnostics;
             all.extend(diagnostics);
+            let programs: Vec<_> = lowered
+                .into_iter()
+                .map(|module| module.expect("every module lowered").program)
+                .collect();
             break (all, programs);
         }
         if round == MAX_GENERIC_ROUNDS {
@@ -1266,21 +1271,68 @@ fn compile_workspace_to_mir_stages(
 /// Lowers every module of a workspace to MIR in dependency order, exporting the requested
 /// generic `instances` from their defining modules. Returns the diagnostics, the programs and
 /// the instances the modules' calls need.
+/// A module's MIR from a generic round, with the inputs it was lowered from: its own generic
+/// instances and the parameter modes it looked up, by the names its MIR calls.
+struct LoweredModule {
+    instances: Vec<avocet_mir::GenericInstance>,
+    called_modes: Vec<(String, Option<Vec<avocet_mir::ParamOwnership>>)>,
+    diagnostics: Vec<avocet_diag::Diagnostic>,
+    requests: Vec<avocet_mir::GenericInstance>,
+    program: avocet_mir::MirProgram,
+}
+
+type ImportedModes = std::collections::HashMap<String, Vec<avocet_mir::ParamOwnership>>;
+
+/// The names a module's MIR calls, with their entries in `imported_modes`. Ownership inference
+/// (Perceus, FBIP) reads `imported_modes` only by callee name.
+fn called_modes(
+    program: &avocet_mir::MirProgram,
+    imported_modes: &ImportedModes,
+) -> Vec<(String, Option<Vec<avocet_mir::ParamOwnership>>)> {
+    let callees: std::collections::BTreeSet<&str> = program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|imp| imp.methods.iter()))
+        .map(|f| &f.cfg)
+        .chain(program.tests.iter().map(|t| &t.cfg))
+        .flat_map(|cfg| cfg.blocks.iter().flat_map(|bb| bb.insts.iter()))
+        .filter_map(|inst| match inst {
+            avocet_mir::MirInst::Assign {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            }
+            | avocet_mir::MirInst::Eval {
+                rvalue: avocet_mir::MirRvalue::Call { callee, .. },
+                ..
+            } => Some(callee.as_str()),
+            _ => None,
+        })
+        .collect();
+    callees
+        .into_iter()
+        .map(|name| (name.to_string(), imported_modes.get(name).cloned()))
+        .collect()
+}
+
+/// Lowers every module to MIR for one generic round into `lowered`, and returns the
+/// diagnostics and the generic instances the modules request. Generic rounds add instances,
+/// and with them public functions whose modes every later module imports; a module keeps its
+/// last MIR when its own instances and the modes of the names it calls are unchanged, with
+/// only its `owned_imports` (the owned entries of all imported modes) brought up to date.
 fn lower_workspace_mir(
     inputs: &[workspace_modules::WorkspaceModule<'_>],
     hirs: &[avocet_hir::HirProgram],
     exports: &std::collections::HashMap<String, avocet_hir::ModuleExport>,
     instances: &[avocet_mir::GenericInstance],
+    lowered: &mut [Option<LoweredModule>],
 ) -> (
     Vec<avocet_diag::Diagnostic>,
-    Vec<avocet_mir::MirProgram>,
     Vec<avocet_mir::GenericInstance>,
 ) {
     let mut diagnostics = Vec::new();
     let mut requests = Vec::new();
-    let mut mir_programs = Vec::with_capacity(inputs.len());
-    let mut imported_modes = std::collections::HashMap::new();
-    for (input, hir) in inputs.iter().zip(hirs) {
+    let mut imported_modes = ImportedModes::new();
+    for ((input, hir), slot) in inputs.iter().zip(hirs).zip(lowered.iter_mut()) {
         let src = &input.source;
         let module_name = &input.module.name;
         let own: Vec<_> = instances
@@ -1288,10 +1340,35 @@ fn lower_workspace_mir(
             .filter(|i| i.module == *module_name)
             .cloned()
             .collect();
-        let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own);
-        let (mir_res, needed) =
-            avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
-        requests.extend(needed);
+        let current = slot.as_ref().is_some_and(|last| {
+            last.instances == own
+                && last
+                    .called_modes
+                    .iter()
+                    .all(|(name, modes)| imported_modes.get(name) == modes.as_ref())
+        });
+        if current {
+            let module = slot.as_mut().expect("checked above");
+            module.program.owned_imports = imported_modes
+                .iter()
+                .filter(|(_, modes)| modes.contains(&avocet_mir::ParamOwnership::Owned))
+                .map(|(name, _)| name.clone())
+                .collect();
+        } else {
+            let generics = avocet_mir::CrossModuleGenerics::new(module_name, exports, own.clone());
+            let (mir_res, needed) =
+                avocet_mir::lower_module_with_generics(src, hir, &imported_modes, &generics);
+            *slot = Some(LoweredModule {
+                instances: own,
+                called_modes: called_modes(&mir_res.program, &imported_modes),
+                diagnostics: mir_res.diagnostics,
+                requests: needed,
+                program: mir_res.program,
+            });
+        }
+        let module = slot.as_ref().expect("lowered above");
+        requests.extend(module.requests.iter().cloned());
+        let mir_res = module;
         for f in &mir_res.program.functions {
             if f.sig.is_pub && f.sig.generic_params.is_empty() {
                 imported_modes.insert(
@@ -1316,10 +1393,9 @@ fn lower_workspace_mir(
                 }
             }
         }
-        diagnostics.extend(mir_res.diagnostics);
-        mir_programs.push(mir_res.program);
+        diagnostics.extend(mir_res.diagnostics.iter().cloned());
     }
-    (diagnostics, mir_programs, requests)
+    (diagnostics, requests)
 }
 
 fn run_check_dispatch(
@@ -1746,6 +1822,7 @@ fn run_build_dispatch(
                 emit_object_only: emit_obj,
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
+                native_exports: None,
             };
             run_build(&p, &opts, release, gpu, emit_llvm_ir, error_format)
         }
@@ -1850,8 +1927,9 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
             };
-            // An explicit native target uses Cranelift only, so it needs no native exports.
-            let mut native_exports = std::collections::HashSet::new();
+            // An explicit native target skips the native check; its Cranelift objects then
+            // find their exports themselves, and LLVM is not used.
+            let mut exports = None;
             if cross_triple.is_none() {
                 let selection = compiled.native_selection();
                 if has_errors(&selection.diagnostics) {
@@ -1860,13 +1938,16 @@ fn run_build_dispatch(
                         error_format,
                     );
                 }
-                native_exports = selection.exports.into_keys().collect();
+                exports = Some(selection.exports);
             }
+            let native_exports: std::collections::HashSet<String> =
+                exports.iter().flat_map(|e| e.keys().cloned()).collect();
             let opts = BuildOptions {
                 output_path,
                 emit_object_only: emit_obj,
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
+                native_exports: exports,
             };
             let entry_mod = compiled
                 .modules
@@ -1970,7 +2051,7 @@ fn run_aot_dispatch(
                     error_format,
                 );
             }
-            let native_exports = selection.exports.into_keys().collect();
+            let native_exports = selection.exports.keys().cloned().collect();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
                 Err(err) => {
@@ -2006,6 +2087,7 @@ fn run_aot_dispatch(
                 emit_object_only: false,
                 target_triple: None,
                 ffi: ffi_link_options(),
+                native_exports: Some(selection.exports),
             };
             let entry_mod = compiled
                 .modules
@@ -3313,6 +3395,7 @@ fn run_aot(
         emit_object_only: false,
         target_triple: None,
         ffi: ffi_link_options(),
+        native_exports: None,
     };
 
     if let Err(err) = profile::stage("codegen", || {

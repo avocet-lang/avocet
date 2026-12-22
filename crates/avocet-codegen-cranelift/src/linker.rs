@@ -18,7 +18,7 @@ use crate::jit::jit_ffi::FfiLinkOptions;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// The callees of every call in `mir`'s bodies.
-fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
+pub(crate) fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
     mir.functions
         .iter()
         .chain(mir.impls.iter().flat_map(|imp| imp.methods.iter()))
@@ -50,6 +50,10 @@ pub struct BuildOptions {
     pub target_triple: Option<String>,
     /// Native libraries / search paths for `use c` imports (RFC-0004, Week 42).
     pub ffi: FfiLinkOptions,
+    /// The native exports of a project's native check ([`crate::native_codegen_selection`]):
+    /// the exports its modules' objects converge to. With them, every module of a project
+    /// compiles once and in parallel; without them, in dependency order until they converge.
+    pub native_exports: Option<HashMap<String, crate::jit::NativeExport>>,
 }
 
 /// Resolved `-l` libraries and `-L` directories handed to the system linker.
@@ -390,6 +394,16 @@ fn compile_project_objects(
             }
         }
     }
+    if let Some(known) = &opts.native_exports {
+        native_exports.extend(
+            known
+                .iter()
+                .map(|(name, export)| (name.clone(), export.clone())),
+        );
+        return compile_parallel(modules, |(mod_name, mir)| {
+            compile(mod_name, mir, &native_exports)
+        });
+    }
     let mut objects = Vec::with_capacity(modules.len());
     let mut seen = Vec::with_capacity(modules.len());
     for (mod_name, mir) in modules {
@@ -422,6 +436,47 @@ fn compile_project_objects(
         }
     }
     Ok(objects)
+}
+
+/// Runs `compile` for every module, one thread per available CPU at most, and returns the
+/// results in module order; the first error in that order is returned.
+fn compile_parallel<T: Send>(
+    modules: &[(String, &MirProgram)],
+    compile: impl Fn(&(String, &MirProgram)) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(modules.len());
+    if workers <= 1 {
+        return modules.iter().map(compile).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<T, String>>> = modules.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(module) = modules.get(index) else {
+                            break done;
+                        };
+                        done.push((index, compile(module)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (index, result) in handle.join().expect("module compile worker panicked") {
+                results[index] = Some(result);
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("every module is compiled"))
+        .collect()
 }
 
 /// Compiles a multi-module/multi-package project into per-module relocatable `.o`/`.obj` files
