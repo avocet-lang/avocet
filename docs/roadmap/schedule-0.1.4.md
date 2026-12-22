@@ -115,6 +115,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
   - [x] LLVM IR에서 optional-string descriptor factory와 Map v1 create/insert/get/remove/contains/drop 호출을 각각 확인해 fallback이 아닌 런타임 ABI 선택을 고정한다.
   - [x] 하나의 혼합 Release 실행과 3-package workspace에서 Cranelift가 생성한 Map을 LLVM 함수에 전달하고, LLVM이 생성·반환한 Map을 Cranelift 함수에 전달해 양방향 경계의 조회·변경·COW·해제를 확인한다. workspace에서 LLVM module 2/3, LLVM function 3/5를 확인하고 strict JIT audit 및 Debug/Release 결과 일치를 검사한다([`map_mixed.avo`](../../tests/llvm_values/map_mixed.avo), [`map_mixed workspace`](../../tests/workspaces/map_mixed/Avocet.toml)).
   - [x] 타깃 지원표에 현재 LLVM v1 Map 지원 범위와 미완성 descriptor 범위를 기록했다. 기존 native unsupported Map value 진단 일치 및 WASM Map iteration/enumerate의 source 위치 `E4017` 회귀를 재실행했다([`target-support.md`](../reference/target-support.md), [`week85_check_build_parity_e2e.rs`](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)).
+  - [x] W9 이전 커밋과 후보의 scalar Map insert/lookup workload를 같은 Linux 호스트에서 30회 교대로 측정했다. LLVM 선택 수는 2/2 양쪽 동일, 중앙값 변화는 100k +1.1%, 1m -0.2%이며 범위가 겹친다([W9 Map scalar 측정](../reports/benchmarks/0.1.4-w9-map-scalar-performance.md)). 순수 조회·allocation/memory·Windows·ASAN 게이트는 미완료다.
 
 ### 0.1.4-w10 — LANG-1·3~7 통합 검증 및 릴리스 게이트
 
