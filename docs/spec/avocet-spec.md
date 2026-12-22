@@ -176,8 +176,11 @@ let msg = match status {
 }
 
 for item in items { ... }
+for i in start..end by step { ... } // half-open integer range
 while cond { ... }
 ```
+
+An integer range is half-open: it includes values before `end` in the direction of `step`. `start`, `end` and an explicit `step` have the same concrete integer type; the default step is `1`. A zero literal is a type error and a dynamically zero step traps when iteration starts. Negative steps require a signed integer. A range in the opposite direction, or with equal endpoints, is empty. `enumerate()` eagerly returns owned `(i64, item)` pairs with indices starting at zero. Lists and ranges return a list of their items; native Maps return `(index, (key, value))` pairs in the Map's unspecified traversal order. WASM Map enumeration is unsupported because Map iteration is unsupported on that target.
 
 ### Core Library (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
@@ -187,8 +190,8 @@ Built-in methods need no `use`. List `push`, `pop`, `insert`, `remove` and `clea
 | :--- | :--- |
 | `str` | `len`, `is_empty`, `contains`, `starts_with`, `ends_with`, `find(s) -> i64?`, `trim`, `trim_start`, `trim_end`, `to_upper`, `to_lower`, `replace(from, to)`, `repeat(n)`, `split(sep) -> [str]`, `lines`, `chars`, `slice(start, end)` (byte offsets), `compare(s) -> i64`, `parse_int() -> i64?`, `parse_float() -> f64?`, `pad_left(width, fill)`, `pad_right(width, fill)`; `<`/`<=`/`>`/`>=` compare strings |
 | numbers | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`; floats add `to_fixed(digits)` |
-| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
-| `{K: V}` | `contains(key) -> bool` checks key presence without reading or copying its value; `get(key) -> V?` returns an owned value when present and `none` otherwise; `remove(key) -> V?` removes and returns the owned value or `none`; `keys() -> [K]` returns owned keys in unspecified order |
+| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `enumerate() -> [(i64, T)]`, `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
+| `{K: V}` | `contains(key) -> bool` checks key presence without reading or copying its value; `get(key) -> V?` returns an owned value when present and `none` otherwise; `remove(key) -> V?` removes and returns the owned value or `none`; `keys() -> [K]` returns owned keys in unspecified order; `enumerate() -> [(i64, (K, V))]` eagerly returns entries with indices in unspecified traversal order |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | Opaque handle with read-only `index` and `generation` (`u32`); constructed only by a pool; equality includes pool identity. Internally a 128-bit value containing a private `u64` pool identity and a packed `(generation << 32) \| index` word. `Id<T>?` is allocation-free and has the same size |
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound:`, `PermissionDenied:`, `AlreadyExists:`, `DirectoryNotEmpty:`, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` preserve an existing destination and return `AlreadyExists:` |

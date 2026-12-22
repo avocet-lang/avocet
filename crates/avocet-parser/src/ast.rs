@@ -527,6 +527,12 @@ pub enum ExprKind {
         left: Box<Expr>,
         right: Box<Expr>,
     },
+    /// RFC-0018 half-open integer range, optionally with an explicit step.
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        step: Option<Box<Expr>>,
+    },
     Call {
         callee: Box<Expr>,
         generic_args: Vec<TypeExpr>,

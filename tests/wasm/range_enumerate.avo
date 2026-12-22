@@ -1,0 +1,12 @@
+fn range_total() -> i64 {
+    (2..5).enumerate().map(|pair| pair.0 + pair.1).sum()
+}
+
+fn list_total() -> i64 {
+    [2, 3].enumerate().map(|pair| pair.0 + pair.1).sum()
+}
+
+fn main() {
+    println(range_total())
+    println(list_total())
+}

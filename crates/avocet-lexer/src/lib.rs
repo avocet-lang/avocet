@@ -385,7 +385,14 @@ impl<'a> Lexer<'a> {
             '[' => self.push_token(TokenKind::LBracket, ByteSpan::new(start, self.pos)),
             ']' => self.push_token(TokenKind::RBracket, ByteSpan::new(start, self.pos)),
             ',' => self.push_token(TokenKind::Comma, ByteSpan::new(start, self.pos)),
-            '.' => self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos)),
+            '.' => {
+                if self.peek() == Some('.') {
+                    self.bump();
+                    self.push_token(TokenKind::DotDot, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos));
+                }
+            }
             '%' => {
                 if self.peek() == Some('=') {
                     self.bump();
@@ -1149,6 +1156,28 @@ mod tests {
         assert_eq!(res.tokens[1].kind, TokenKind::Fn);
         assert_eq!(res.tokens[2].kind, TokenKind::Ident("withdraw".to_string()));
         assert_eq!(res.tokens.last().unwrap().kind, TokenKind::Eof);
+    }
+
+    #[test]
+    fn lexes_range_operator_separately_from_field_access() {
+        let src = SourceFile::new("range.avo", "start..end by step\nvalue.field");
+        let res = lex(&src);
+        assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
+        let kinds: Vec<_> = res.tokens.iter().map(|token| &token.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                &TokenKind::Ident("start".into()),
+                &TokenKind::DotDot,
+                &TokenKind::Ident("end".into()),
+                &TokenKind::Ident("by".into()),
+                &TokenKind::Ident("step".into()),
+                &TokenKind::Ident("value".into()),
+                &TokenKind::Dot,
+                &TokenKind::Ident("field".into()),
+                &TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

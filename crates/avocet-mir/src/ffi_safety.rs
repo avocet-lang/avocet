@@ -378,8 +378,8 @@ impl<'a, 'p> FnChecker<'a, 'p> {
                 self.check_expr(condition);
                 self.check_block(body);
             }
-            MirStmt::For { iterable, body, .. } => {
-                self.check_expr(iterable);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| self.check_expr(expr));
                 self.check_block(body);
             }
             MirStmt::Defer { body, .. } => {
@@ -873,8 +873,8 @@ fn visit_block_children(block: &MirBlock, f: &mut dyn FnMut(&MirExpr)) {
                 f(condition);
                 visit_block_children(body, f);
             }
-            MirStmt::For { iterable, body, .. } => {
-                f(iterable);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| f(expr));
                 visit_block_children(body, f);
             }
             MirStmt::Defer { body, .. } => f(body),

@@ -63,8 +63,15 @@ fn walk_block<'a>(
                 walk_expr(condition, out);
                 walk_block(body, out);
             }
-            MirStmt::For { iterable, body, .. } => {
-                walk_expr(iterable, out);
+            MirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    avocet_mir::MirIterationSource::Expression(expr) => walk_expr(expr, out),
+                    avocet_mir::MirIterationSource::Range(range) => {
+                        for expr in range.expressions() {
+                            walk_expr(expr, out);
+                        }
+                    }
+                }
                 walk_block(body, out);
             }
             MirStmt::Defer { body, .. } => walk_expr(body, out),

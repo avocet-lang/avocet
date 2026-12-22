@@ -10,9 +10,9 @@ use crate::const_eval::{ConstVal, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
-    HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern, HirPatternKind, HirProgram,
-    HirStmt, HirStringPart, HirStruct, HirStructField, HirStructLitField, HirTest, HirTrait,
-    HirUse, LocalId, LocalInfo, StructId, TraitId,
+    HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
+    HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
+    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::ModuleRegistry;
@@ -2357,6 +2357,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         id
     }
 
+    fn check_range(
+        &mut self,
+        start: &ast::Expr,
+        end: &ast::Expr,
+        step: Option<&ast::Expr>,
+        span: ByteSpan,
+    ) -> HirRange {
+        let start = self.check_expr(start, None);
+        let end = self.check_expr(end, Some(&start.ty));
+        self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
+        let step = step.map(|step| {
+            let checked = self.check_expr(step, Some(&start.ty));
+            self.expect_assignable(&start.ty, &checked.ty, checked.span, "range step");
+            if self.known_integer(&checked) == Some(0) {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    "Range step cannot be zero.",
+                    checked.span,
+                    "use a nonzero step",
+                );
+            }
+            checked
+        });
+        if !start.ty.is_int() {
+            self.lowerer.emit_error(
+                ErrorCode::E4001,
+                format!(
+                    "Range endpoints must have an integer type, found '{}'.",
+                    start.ty
+                ),
+                start.span,
+                "use an integer range",
+            );
+        }
+        let ty = start.ty.clone();
+        HirRange {
+            start,
+            end,
+            step,
+            ty,
+            span,
+        }
+    }
+
     fn lookup_local(&self, name: &str) -> Option<&LocalInfo> {
         for scope in self.scopes.iter().rev() {
             if let Some(&id) = scope.get(name) {
@@ -2760,25 +2804,80 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::Stmt::For(f) => {
-                let iterable = self.check_expr(&f.iterable, None);
-                let elem_ty = match &iterable.ty {
-                    Ty::List(inner) => inner.as_ref().clone(),
-                    Ty::Map { key, value } => {
-                        Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
-                    }
-                    Ty::Str => Ty::Str,
-                    Ty::Error => Ty::Error,
-                    other => {
+                let (plan, elem_ty) = if let ast::ExprKind::Range { start, end, step } =
+                    &f.iterable.kind
+                {
+                    let start = self.check_expr(start, None);
+                    let end = self.check_expr(end, Some(&start.ty));
+                    self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
+                    let step = step.as_ref().map(|step| {
+                        let checked = self.check_expr(step, Some(&start.ty));
+                        self.expect_assignable(&start.ty, &checked.ty, checked.span, "range step");
+                        if !start.ty.is_int() {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Range endpoints must have an integer type, found '{}'.",
+                                    start.ty
+                                ),
+                                start.span,
+                                "use an integer range",
+                            );
+                        }
+                        if self.known_integer(&checked) == Some(0) {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                "Range step cannot be zero.",
+                                checked.span,
+                                "use a nonzero step",
+                            );
+                        }
+                        checked
+                    });
+                    if !start.ty.is_int() {
                         self.lowerer.emit_error(
                             ErrorCode::E4001,
                             format!(
-                                "Cannot iterate over non-iterable type '{other}' in 'for' loop."
+                                "Range endpoints must have an integer type, found '{}'.",
+                                start.ty
                             ),
-                            iterable.span,
-                            format!("expected list, map, or string, found '{other}'"),
+                            start.span,
+                            "use an integer range",
                         );
-                        Ty::Error
                     }
+                    let range = HirRange {
+                        start: start.clone(),
+                        end: end.clone(),
+                        step,
+                        ty: start.ty.clone(),
+                        span: f.iterable.span,
+                    };
+                    (HirIterationPlan::range(range), start.ty)
+                } else {
+                    let iterable = self.check_expr(&f.iterable, None);
+                    let elem_ty = match &iterable.ty {
+                        Ty::List(inner) => inner.as_ref().clone(),
+                        Ty::Map { key, value } => {
+                            Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
+                        }
+                        Ty::Str => Ty::Str,
+                        Ty::Error => Ty::Error,
+                        other => {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Cannot iterate over non-iterable type '{other}' in 'for' loop."
+                                ),
+                                iterable.span,
+                                format!("expected list, map, or string, found '{other}'"),
+                            );
+                            Ty::Error
+                        }
+                    };
+                    (
+                        HirIterationPlan::expression(iterable, elem_ty.clone()),
+                        elem_ty,
+                    )
                 };
                 self.push_scope();
                 let pattern = self.check_pattern(&f.pattern, &elem_ty);
@@ -2786,7 +2885,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.pop_scope();
                 HirStmt::For {
                     pattern,
-                    iterable,
+                    plan,
                     body,
                     span: f.span,
                 }
@@ -2822,7 +2921,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     | ast::AssignOp::BitOrAssign
                     | ast::AssignOp::ShlAssign
                     | ast::AssignOp::ShrAssign => {
-                        let shift = matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign);
+                        let shift =
+                            matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign);
                         let integer_op = matches!(
                             a.op,
                             ast::AssignOp::ModAssign
@@ -2833,26 +2933,46 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 | ast::AssignOp::ShrAssign
                         );
                         if !target.ty.is_error()
-                            && if integer_op { !target.ty.is_int() } else { !target.ty.is_numeric() }
+                            && if integer_op {
+                                !target.ty.is_int()
+                            } else {
+                                !target.ty.is_numeric()
+                            }
                         {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
-                                format!("Compound assignment requires an {} target, found '{}'.", if integer_op { "integer" } else { "numeric" }, target.ty),
+                                format!(
+                                    "Compound assignment requires an {} target, found '{}'.",
+                                    if integer_op { "integer" } else { "numeric" },
+                                    target.ty
+                                ),
                                 target.span,
-                                if integer_op { "expected integer type" } else { "expected numeric type" },
+                                if integer_op {
+                                    "expected integer type"
+                                } else {
+                                    "expected numeric type"
+                                },
                             );
                         }
                         if shift {
                             if !value.ty.is_error() && !value.ty.is_int() {
                                 self.lowerer.emit_error(
                                     ErrorCode::E4001,
-                                    format!("Shift count requires an integer, found '{}'.", value.ty),
+                                    format!(
+                                        "Shift count requires an integer, found '{}'.",
+                                        value.ty
+                                    ),
                                     value.span,
                                     "expected integer shift count",
                                 );
                             }
                         } else {
-                            self.expect_assignable(&target.ty, &value.ty, value.span, "compound assignment");
+                            self.expect_assignable(
+                                &target.ty,
+                                &value.ty,
+                                value.span,
+                                "compound assignment",
+                            );
                         }
                     }
                 }
@@ -3488,6 +3608,19 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             }
             ast::ExprKind::Return(value) => {
                 self.check_return_expr(value.as_deref(), expr.span, expect_ty)
+            }
+            ast::ExprKind::Range { .. } => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    "A Range can only be used directly as a 'for' loop source.",
+                    expr.span,
+                    "use 'for item in start..end { ... }'",
+                );
+                HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span: expr.span,
+                }
             }
             ast::ExprKind::Error => HirExpr {
                 kind: HirExprKind::Error,
@@ -4767,7 +4900,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 if !l.ty.is_error() && !l.ty.is_int() {
                     self.lowerer.emit_error(
                         ErrorCode::E4001,
-                        format!("Bitwise operator requires integer operands, found '{}'.", l.ty),
+                        format!(
+                            "Bitwise operator requires integer operands, found '{}'.",
+                            l.ty
+                        ),
                         l.span,
                         "expected integer type",
                     );
@@ -4775,7 +4911,10 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 if !r.ty.is_error() && !r.ty.is_int() {
                     self.lowerer.emit_error(
                         ErrorCode::E4001,
-                        format!("Bitwise operator requires integer operands, found '{}'.", r.ty),
+                        format!(
+                            "Bitwise operator requires integer operands, found '{}'.",
+                            r.ty
+                        ),
                         r.span,
                         "expected integer type",
                     );
@@ -5409,6 +5548,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             };
 
             if !is_local_enum && !is_imported_enum {
+                if field.name == "enumerate"
+                    && let ast::ExprKind::Range { start, end, step } = &base.kind
+                {
+                    let range = self.check_range(start, end, step.as_deref(), base.span);
+                    if !args.is_empty() {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4003,
+                            format!(
+                                "Method 'Range.enumerate' expects 0 arguments, found {}.",
+                                args.len()
+                            ),
+                            span,
+                            "expected no arguments",
+                        );
+                    }
+                    for arg in args {
+                        let _ = self.check_expr(arg, None);
+                    }
+                    return self.check_range_enumerate(range, span);
+                }
                 let checked_base = self.check_expr(base, None);
                 if let Some(sig) = Self::ffi_method_sig(&checked_base.ty, &field.name) {
                     return self.finish_ffi_method_call(checked_base, field, sig, args, span);

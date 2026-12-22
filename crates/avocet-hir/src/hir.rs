@@ -358,7 +358,7 @@ pub enum HirStmt {
     },
     For {
         pattern: HirPattern,
-        iterable: HirExpr,
+        plan: HirIterationPlan,
         body: HirBlock,
         span: ByteSpan,
     },
@@ -373,6 +373,170 @@ pub enum HirStmt {
         span: ByteSpan,
     },
     Expr(HirExpr),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirRange {
+    pub start: HirExpr,
+    pub end: HirExpr,
+    pub step: Option<HirExpr>,
+    pub ty: Ty,
+    pub span: ByteSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirIterationPlan {
+    pub source: HirIterationSource,
+    pub item_type: Ty,
+    pub order: IterationOrder,
+    pub access: IterationAccess,
+    pub effects: IterationEffectSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HirIterationSource {
+    Expression(HirExpr),
+    Range(HirRange),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationOrder {
+    SourceDefined,
+    Unspecified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationAccess {
+    ReadOnlyBorrow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IterationEffectSummary {
+    pub side_effects: IterationFact<IterationSideEffectSet>,
+    pub traps: IterationFact<IterationTrapSet>,
+    pub evaluation_order: IterationFact<IterationEvaluationOrder>,
+    pub termination: IterationFact<IterationTermination>,
+    pub ownership: IterationFact<IterationOwnership>,
+    pub item_dependencies: IterationFact<IterationItemDependency>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationFact<T> {
+    Known(T),
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationSideEffectSet {
+    None,
+    MayOccur,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationTrapSet {
+    None,
+    MayTrap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationEvaluationOrder {
+    SourceOnceBeforeIteration,
+    RangeStartEndStep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationTermination {
+    Finite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationOwnership {
+    SourceRetainedItemBorrowed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationItemDependency {
+    Independent,
+    DependsOnSourcePosition,
+}
+
+impl IterationEffectSummary {
+    fn for_expression_source() -> Self {
+        Self {
+            side_effects: IterationFact::Unknown,
+            traps: IterationFact::Unknown,
+            evaluation_order: IterationFact::Known(
+                IterationEvaluationOrder::SourceOnceBeforeIteration,
+            ),
+            termination: IterationFact::Known(IterationTermination::Finite),
+            ownership: IterationFact::Unknown,
+            item_dependencies: IterationFact::Unknown,
+        }
+    }
+
+    fn for_range_source() -> Self {
+        Self {
+            side_effects: IterationFact::Unknown,
+            traps: IterationFact::Unknown,
+            evaluation_order: IterationFact::Known(IterationEvaluationOrder::RangeStartEndStep),
+            termination: IterationFact::Known(IterationTermination::Finite),
+            ownership: IterationFact::Unknown,
+            item_dependencies: IterationFact::Known(
+                IterationItemDependency::DependsOnSourcePosition,
+            ),
+        }
+    }
+}
+
+impl HirIterationPlan {
+    pub fn expression(source: HirExpr, item_type: Ty) -> Self {
+        let order = if matches!(source.ty, Ty::Map { .. }) {
+            IterationOrder::Unspecified
+        } else {
+            IterationOrder::SourceDefined
+        };
+        Self {
+            source: HirIterationSource::Expression(source),
+            item_type,
+            order,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_expression_source(),
+        }
+    }
+
+    pub fn range(range: HirRange) -> Self {
+        Self {
+            item_type: range.ty.clone(),
+            source: HirIterationSource::Range(range),
+            order: IterationOrder::SourceDefined,
+            access: IterationAccess::ReadOnlyBorrow,
+            effects: IterationEffectSummary::for_range_source(),
+        }
+    }
+
+    pub fn visit_exprs(&self, mut visit: impl FnMut(&HirExpr)) {
+        match &self.source {
+            HirIterationSource::Expression(source) => visit(source),
+            HirIterationSource::Range(range) => {
+                visit(&range.start);
+                visit(&range.end);
+                if let Some(step) = &range.step {
+                    visit(step);
+                }
+            }
+        }
+    }
+
+    pub fn any_expr(&self, mut predicate: impl FnMut(&HirExpr) -> bool) -> bool {
+        match &self.source {
+            HirIterationSource::Expression(source) => predicate(source),
+            HirIterationSource::Range(range) => {
+                predicate(&range.start)
+                    || predicate(&range.end)
+                    || range.step.as_ref().is_some_and(predicate)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -560,4 +724,65 @@ pub enum HirExprKind {
     Block(HirBlock),
     AsyncBlock(HirBlock),
     Error,
+}
+
+#[cfg(test)]
+mod iteration_plan_tests {
+    use super::*;
+
+    #[test]
+    fn expression_plan_records_only_proven_source_facts() {
+        let source = HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::Map {
+                key: Box::new(Ty::Str),
+                value: Box::new(Ty::I64),
+            },
+            span: ByteSpan::default(),
+        };
+        let plan = HirIterationPlan::expression(source, Ty::Tuple(vec![Ty::Str, Ty::I64]));
+
+        assert_eq!(plan.order, IterationOrder::Unspecified);
+        assert_eq!(
+            plan.effects.evaluation_order,
+            IterationFact::Known(IterationEvaluationOrder::SourceOnceBeforeIteration)
+        );
+        assert_eq!(
+            plan.effects.termination,
+            IterationFact::Known(IterationTermination::Finite)
+        );
+        assert_eq!(plan.effects.side_effects, IterationFact::Unknown);
+        assert_eq!(plan.effects.traps, IterationFact::Unknown);
+        assert_eq!(plan.effects.ownership, IterationFact::Unknown);
+        assert_eq!(plan.effects.item_dependencies, IterationFact::Unknown);
+    }
+
+    #[test]
+    fn range_plan_records_evaluation_and_cursor_dependencies() {
+        let expr = || HirExpr {
+            kind: HirExprKind::Error,
+            ty: Ty::I64,
+            span: ByteSpan::default(),
+        };
+        let plan = HirIterationPlan::range(HirRange {
+            start: expr(),
+            end: expr(),
+            step: Some(expr()),
+            ty: Ty::I64,
+            span: ByteSpan::default(),
+        });
+
+        assert_eq!(
+            plan.effects.evaluation_order,
+            IterationFact::Known(IterationEvaluationOrder::RangeStartEndStep)
+        );
+        assert_eq!(
+            plan.effects.item_dependencies,
+            IterationFact::Known(IterationItemDependency::DependsOnSourcePosition)
+        );
+        assert_eq!(
+            plan.effects.termination,
+            IterationFact::Known(IterationTermination::Finite)
+        );
+    }
 }

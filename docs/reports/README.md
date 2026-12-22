@@ -34,6 +34,7 @@
 | 보고서 | 대상 |
 | --- | --- |
 | [0.1.4-w5-numeric-performance.md](benchmarks/0.1.4-w5-numeric-performance.md) | RFC-0022 수치 workload의 JIT·Debug·LLVM 15회 paired 측정과 미통과 성능 게이트 |
+| [0.1.4-w6-iteration-baseline.md](benchmarks/0.1.4-w6-iteration-baseline.md) | Range와 eager enumerate workload의 LLVM Release 초기 기준선 및 남은 성능 게이트 |
 | [rfc-0012-llvm-list-alias-metadata.md](benchmarks/rfc-0012-llvm-list-alias-metadata.md) | LLVM 리스트 TBAA 메타데이터의 `sort_bench` 개선과 언어 기능 회귀 비교 |
 | [rfc-0013-sort-list-move.md](benchmarks/rfc-0013-sort-list-move.md) | `sort_by` 원소 워드 이동의 네이티브 검증과 Rust 대비 성능 측정 |
 | [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |

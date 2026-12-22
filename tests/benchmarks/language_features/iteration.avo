@@ -1,0 +1,39 @@
+fn range_loop(n: i64) -> i64 {
+    let mut sum = 0
+    for i in 0..n { sum += i % 97 }
+    sum
+}
+
+fn range_enumerate(n: i64) -> i64 {
+    (0..n).enumerate().fold(0, |sum, pair| sum + pair.0 + pair.1 % 97)
+}
+
+fn list_enumerate(n: i64) -> i64 {
+    let mut items: [i64] = []
+    let mut i = 0
+    while i < n {
+        items.push(i)
+        i += 1
+    }
+    items.enumerate().fold(0, |sum, pair| sum + pair.0 + pair.1 % 97)
+}
+
+fn map_enumerate(n: i64) -> i64 {
+    let mut items: {i64: i64} = {}
+    let mut i = 0
+    while i < n {
+        items[i] = i
+        i += 1
+    }
+    items.enumerate().fold(0, |sum, pair| {
+        let entry = pair.1
+        sum + pair.0 + entry.1 % 97
+    })
+}
+
+fn main() {
+    println(range_loop(100000))
+    println(range_enumerate(100000))
+    println(list_enumerate(100000))
+    println(map_enumerate(100000))
+}

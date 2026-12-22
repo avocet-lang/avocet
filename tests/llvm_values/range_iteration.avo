@@ -1,0 +1,257 @@
+fn sum_range() -> i64 {
+    let mut sum = 0
+    for i in 1..6 { sum += i }
+    sum
+}
+
+fn sum_descending() -> i64 {
+    let mut sum = 0
+    for i in 5..0 by -2 { sum += i }
+    sum
+}
+
+fn upper_edge() -> i64 {
+    let mut sum = 0
+    for i in 9223372036854775806..9223372036854775807 by 2 { sum += i }
+    sum
+}
+
+fn lower_edge() -> i64 {
+    let mut sum = 0
+    for i in -9223372036854775807..-9223372036854775808 by -2 { sum += i }
+    sum
+}
+
+fn sum_u8() -> u8 {
+    let start: u8 = 1
+    let end: u8 = 4
+    let step: u8 = 1
+    let mut sum: u8 = 0
+    for i in start..end by step { sum += i }
+    sum
+}
+
+fn sum_i8_descending() -> i8 {
+    let start: i8 = 5
+    let end: i8 = 0
+    let step: i8 = -2
+    let mut sum: i8 = 0
+    for i in start..end by step { sum += i }
+    sum
+}
+
+fn sum_i16_descending() -> i16 {
+    let start: i16 = 5
+    let end: i16 = 0
+    let step: i16 = -2
+    let mut sum: i16 = 0
+    for i in start..end by step { sum += i }
+    sum
+}
+
+fn sum_i32() -> i32 {
+    let start: i32 = 1
+    let end: i32 = 4
+    let mut sum: i32 = 0
+    for i in start..end { sum += i }
+    sum
+}
+
+fn sum_u16() -> u16 {
+    let start: u16 = 1
+    let end: u16 = 4
+    let step: u16 = 1
+    let mut sum: u16 = 0
+    for i in start..end by step { sum += i }
+    sum
+}
+
+fn sum_u32() -> u32 {
+    let start: u32 = 1
+    let end: u32 = 4
+    let mut sum: u32 = 0
+    for i in start..end { sum += i }
+    sum
+}
+
+fn upper_u64_edge() -> u64 {
+    let start: u64 = 18446744073709551614
+    let end: u64 = 18446744073709551615
+    let step: u64 = 2
+    let mut sum: u64 = 0
+    for i in start..end by step { sum += i }
+    sum
+}
+
+fn map_source() -> {str: i64} {
+    print("M")
+    {"a": 2, "b": 5}
+}
+
+fn sum_map_enumerate() -> i64 {
+    let entries = map_source()
+    let mut total = 0
+    for (index, entry) in entries.enumerate() {
+        total += index + entry.1
+    }
+    total
+}
+
+fn range_start() -> i64 {
+    print("S")
+    1
+}
+
+fn range_end() -> i64 {
+    print("E")
+    4
+}
+
+fn range_step() -> i64 {
+    print("P")
+    1
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn sum_generic_range() -> i64 {
+    let mut sum = 0
+    for i in identity(1)..identity(4) { sum += i }
+    sum
+}
+
+fn first_enumerated_item(values: [str]) -> str {
+    for (index, item) in values.enumerate() {
+        if index == 0 { return item }
+    }
+    return "empty"
+}
+
+fn first_enumerated_result(values: [Result<str, str>]) -> Result<str, str> {
+    for (_, item) in values.enumerate() {
+        let value = item?
+        return Ok(value)
+    }
+    return Err("empty")
+}
+
+fn sum_range_enumerate() -> i64 {
+    (range_start()..range_end() by range_step())
+        .enumerate()
+        .map(|pair| pair.0 + pair.1)
+        .sum()
+}
+
+fn main() {
+    println(sum_range())
+    println(sum_descending())
+    println(upper_edge())
+    println(lower_edge())
+    println(sum_u8())
+    println(sum_i8_descending())
+    println(sum_i16_descending())
+    assert upper_u64_edge() == 18446744073709551614
+    assert sum_i32() == 6
+    assert sum_u16() == 6
+    assert sum_u32() == 6
+    println(sum_map_enumerate())
+    println(sum_range_enumerate())
+    println(sum_generic_range())
+    let mut empty_count = 0
+    for i in 3..3 { empty_count += 1 }
+    for i in 0..3 by -1 { empty_count += 1 }
+    println(empty_count)
+    let pairs = [7, 8, 9].enumerate()
+    println(pairs[0].0)
+    println(pairs[2].1)
+    println(pairs.map(|pair| pair.0 + pair.1).sum())
+    let empty: [i64] = []
+    println(empty.enumerate().len)
+}
+
+test "ranges are half-open and follow step direction" {
+    assert sum_range() == 15
+    assert sum_descending() == 9
+    assert upper_edge() == 9223372036854775806
+    assert lower_edge() == -9223372036854775807
+    assert sum_u8() == 6
+    assert sum_i8_descending() == 9
+    assert sum_i16_descending() == 9
+    assert sum_i32() == 6
+    assert sum_u16() == 6
+    assert sum_u32() == 6
+    assert upper_u64_edge() == 18446744073709551614
+    let i8_start: i8 = 126
+    let i8_end: i8 = 127
+    let i8_step: i8 = 2
+    let mut i8_sum: i8 = 0
+    for value in i8_start..i8_end by i8_step { i8_sum += value }
+    assert i8_sum == 126
+    let i8_low_start: i8 = -127
+    let i8_low_end: i8 = -128
+    let i8_low_step: i8 = -2
+    let mut i8_low_sum: i8 = 0
+    for value in i8_low_start..i8_low_end by i8_low_step { i8_low_sum += value }
+    assert i8_low_sum == -127
+    let u8_start: u8 = 254
+    let u8_end: u8 = 255
+    let u8_step: u8 = 2
+    let mut u8_sum: u8 = 0
+    for value in u8_start..u8_end by u8_step { u8_sum += value }
+    assert u8_sum == 254
+    let min_step: i64 = -9223372036854775808
+    let min_end: i64 = -9223372036854775807
+    let mut min_step_sum = 0
+    for value in 0..min_end by min_step { min_step_sum += value }
+    assert min_step_sum == 0
+    assert sum_map_enumerate() == 8
+    let empty_map: {str: i64} = {}
+    assert empty_map.enumerate().len == 0
+    let one_map = {"x": 5}
+    let (one_index, one_entry) = one_map.enumerate()[0]
+    let (one_key, _) = one_entry
+    assert one_index == 0
+    assert one_key == "x"
+    assert sum_range_enumerate() == 9
+    assert sum_generic_range() == 6
+    assert (3..3).enumerate().len == 0
+    let one_range = (4..5).enumerate()
+    assert one_range[0].0 == 0
+    assert one_range[0].1 == 4
+    assert [7, 8].enumerate()[1].0 == 1
+    assert [7, 8].enumerate()[1].1 == 8
+    assert [7, 8].enumerate().map(|pair| pair.0 + pair.1).sum() == 16
+    assert "ab".chars().enumerate()[1].0 == 1
+    assert "ab".chars().enumerate()[1].1 == "b"
+    let mut cow_list = ["before"]
+    let saved_list = cow_list.enumerate()
+    cow_list[0] = "after"
+    assert saved_list[0].1 == "before"
+    let mut cow_map = {"key": "before"}
+    let saved_map = cow_map.enumerate()
+    cow_map["key"] = "after"
+    let (_, saved_entry) = saved_map[0]
+    let (_, saved_value) = saved_entry
+    assert saved_value == "before"
+    let empty: [i64] = []
+    assert empty.enumerate().len == 0
+    let mut nested_sum = 0
+    for (outer_index, outer_item) in [2, 4].enumerate() {
+        for (inner_index, inner_item) in (3..5).enumerate() {
+            nested_sum += outer_index + outer_item + inner_index + inner_item
+        }
+    }
+    assert nested_sum == 30
+    assert first_enumerated_item(["owned"]) == "owned"
+    assert first_enumerated_item([]) == "empty"
+    match first_enumerated_result([Err("failure")]) {
+        Err(message) => { assert message == "failure" },
+        Ok(_) => { assert false },
+    }
+    match first_enumerated_result([Ok("success")]) {
+        Ok(value) => { assert value == "success" },
+        Err(_) => { assert false },
+    }
+}

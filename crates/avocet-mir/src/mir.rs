@@ -7,7 +7,8 @@ use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
     EnumId, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId, Ty,
+    HirTrait, HirUse, IterationAccess, IterationEffectSummary, IterationOrder, LocalId, LocalInfo,
+    StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -147,7 +148,7 @@ pub enum MirStmt {
     },
     For {
         pattern: HirPattern,
-        iterable: MirExpr,
+        plan: MirIterationPlan,
         body: MirBlock,
         span: ByteSpan,
     },
@@ -156,6 +157,61 @@ pub enum MirStmt {
         span: ByteSpan,
     },
     Expr(MirExpr),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirRange {
+    pub start: MirExpr,
+    pub end: MirExpr,
+    pub step: Option<MirExpr>,
+    pub ty: Ty,
+    pub span: ByteSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirIterationPlan {
+    pub source: MirIterationSource,
+    pub item_type: Ty,
+    pub order: IterationOrder,
+    pub access: IterationAccess,
+    pub effects: IterationEffectSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MirIterationSource {
+    Expression(MirExpr),
+    Range(MirRange),
+}
+
+impl MirIterationPlan {
+    pub fn visit_exprs(&self, mut visit: impl FnMut(&MirExpr)) {
+        match &self.source {
+            MirIterationSource::Expression(expr) => visit(expr),
+            MirIterationSource::Range(range) => range.expressions().for_each(visit),
+        }
+    }
+
+    pub fn visit_exprs_mut(&mut self, mut visit: impl FnMut(&mut MirExpr)) {
+        match &mut self.source {
+            MirIterationSource::Expression(expr) => visit(expr),
+            MirIterationSource::Range(range) => range.expressions_mut().for_each(visit),
+        }
+    }
+}
+
+impl MirRange {
+    /// Range expressions in source evaluation order: start, end, then the optional step.
+    pub fn expressions(&self) -> impl Iterator<Item = &MirExpr> {
+        std::iter::once(&self.start)
+            .chain(std::iter::once(&self.end))
+            .chain(self.step.iter())
+    }
+
+    pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut MirExpr> {
+        std::iter::once(&mut self.start)
+            .chain(std::iter::once(&mut self.end))
+            .chain(self.step.iter_mut())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

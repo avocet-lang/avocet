@@ -327,7 +327,8 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
                 }
                 | MirInst::CompoundAssign {
                     place,
-                    op: AssignOp::AddAssign
+                    op:
+                        AssignOp::AddAssign
                         | AssignOp::SubAssign
                         | AssignOp::MulAssign
                         | AssignOp::DivAssign

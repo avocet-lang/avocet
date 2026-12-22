@@ -70,21 +70,31 @@ fn numeric_w5_traps_and_normal_paths_match_across_backends() {
         "pub fn main() {\n    println(u8(1) << 7)\n    println(u8(200) << 1)\n    println(i8(100) << 1)\n    println(i8(-128) >> 7)\n    let mut wrapped: u8 = 200\n    wrapped <<= 1\n    println(wrapped)\n    println(5.0.clamp(1.0, 3.0))\n    let nan32: f32 = f32(0.0) / f32(0.0)\n    let nan64: f64 = 0.0 / 0.0\n    assert nan32.min(f32(1.0)) != nan32.min(f32(1.0))\n    assert nan32.max(f32(1.0)) != nan32.max(f32(1.0))\n    assert f32(1.0).min(nan32) != f32(1.0).min(nan32)\n    assert f32(1.0).max(nan32) != f32(1.0).max(nan32)\n    assert nan64.min(1.0) != nan64.min(1.0)\n    assert nan64.max(1.0) != nan64.max(1.0)\n    assert 1.0.min(nan64) != 1.0.min(nan64)\n    assert 1.0.max(nan64) != 1.0.max(nan64)\n    assert (f32(1.0) / f32(-0.0).abs()) > f32(0.0)\n    assert (1.0 / (-0.0).abs()) > 0.0\n    assert (f32(1.0) / f32(-0.0).min(f32(0.0))) < f32(0.0)\n    assert (f32(1.0) / f32(0.0).min(f32(-0.0))) < f32(0.0)\n    assert (1.0 / (-0.0).min(0.0)) < 0.0\n    assert (1.0 / 0.0.min(-0.0)) < 0.0\n    assert (f32(1.0) / f32(-0.0).max(f32(0.0))) > f32(0.0)\n    assert (f32(1.0) / f32(0.0).max(f32(-0.0))) > f32(0.0)\n    assert (1.0 / (-0.0).max(0.0)) > 0.0\n    assert (1.0 / 0.0.max(-0.0)) > 0.0\n    assert f32(1.5).min(f32(2.0)) == f32(1.5)\n    assert 1.5.max(2.0) == 2.0\n    let inf32: f32 = f32(1.0) / f32(0.0)\n    let inf64: f64 = 1.0 / 0.0\n    assert inf32.min(f32(1.0)) == f32(1.0)\n    assert inf32.max(f32(1.0)) == inf32\n    assert inf64.min(1.0) == 1.0\n    assert inf64.max(1.0) == inf64\n    let mut sub32: f32 = f32(1.0)\n    let mut i32: i64 = 0\n    while i32 < 149 {\n        sub32 /= f32(2.0)\n        i32 += 1\n    }\n    let mut sub64: f64 = 1.0\n    let mut i64: i64 = 0\n    while i64 < 1074 {\n        sub64 /= 2.0\n        i64 += 1\n    }\n    assert sub32 > f32(0.0)\n    assert sub32.abs() == sub32\n    assert sub32.max(f32(0.0)) == sub32\n    assert sub64 > 0.0\n    assert sub64.abs() == sub64\n    assert sub64.max(0.0) == sub64\n}\n",
     );
 
-    let jit = avocet().args(["test"]).arg(&repo_numeric_fixture()).output().unwrap();
+    let jit = avocet()
+        .args(["test"])
+        .arg(&repo_numeric_fixture())
+        .output()
+        .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
 
     let debug = dir.join("debug");
     build(&valid, &debug, false);
     let debug_run = Command::new(&debug).output().unwrap();
     assert!(debug_run.status.success(), "{}", text(&debug_run));
-    assert_eq!(String::from_utf8_lossy(&debug_run.stdout), "128\n144\n-56\n-1\n144\n3\n");
+    assert_eq!(
+        String::from_utf8_lossy(&debug_run.stdout),
+        "128\n144\n-56\n-1\n144\n3\n"
+    );
 
     let release = dir.join("release");
     if avocet_codegen_mlir::find_llvm_o3_compiler().is_some() {
         build(&valid, &release, true);
         let release_run = Command::new(&release).output().unwrap();
         assert!(release_run.status.success(), "{}", text(&release_run));
-        assert_eq!(String::from_utf8_lossy(&release_run.stdout), "128\n144\n-56\n-1\n144\n3\n");
+        assert_eq!(
+            String::from_utf8_lossy(&release_run.stdout),
+            "128\n144\n-56\n-1\n144\n3\n"
+        );
     } else {
         assert!(std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none());
     }
@@ -141,13 +151,23 @@ fn numeric_w5_traps_and_normal_paths_match_across_backends() {
         assert!(!jit.status.success(), "{}", text(&jit));
         let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
         assert_eq!(report["diagnostics"][0]["code"], code, "{}", text(&jit));
-        assert!(report["diagnostics"][0]["message"].as_str().unwrap().contains(jit_details));
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(jit_details)
+        );
         let primary = &report["diagnostics"][0]["spans"][0];
         let snippet = primary["snippet"].as_str().unwrap_or_default();
         if code == "E3024" {
-            let width = primary["col_end"].as_u64().unwrap()
-                - primary["col_start"].as_u64().unwrap();
-            assert_eq!(width, if name == "shift_assign" { 3 } else { 2 }, "{}", text(&jit));
+            let width =
+                primary["col_end"].as_u64().unwrap() - primary["col_start"].as_u64().unwrap();
+            assert_eq!(
+                width,
+                if name == "shift_assign" { 3 } else { 2 },
+                "{}",
+                text(&jit)
+            );
             assert!(snippet.contains(if name == "shift_assign" { "<<=" } else { "<<" }));
         } else {
             assert!(snippet.contains(".clamp"), "{}", text(&jit));
@@ -159,16 +179,37 @@ fn numeric_w5_traps_and_normal_paths_match_across_backends() {
         build(&main_path, &debug, false);
         let debug_run = Command::new(&debug).output().unwrap();
         assert_eq!(debug_run.status.code(), Some(101), "{}", text(&debug_run));
-        assert!(String::from_utf8_lossy(&debug_run.stderr).contains(code), "{}", text(&debug_run));
-        assert!(String::from_utf8_lossy(&debug_run.stderr).contains(runtime_details), "{}", text(&debug_run));
+        assert!(
+            String::from_utf8_lossy(&debug_run.stderr).contains(code),
+            "{}",
+            text(&debug_run)
+        );
+        assert!(
+            String::from_utf8_lossy(&debug_run.stderr).contains(runtime_details),
+            "{}",
+            text(&debug_run)
+        );
 
         if avocet_codegen_mlir::find_llvm_o3_compiler().is_some() {
             let release = dir.join(format!("{name}_release"));
             build(&main_path, &release, true);
             let release_run = Command::new(&release).output().unwrap();
-            assert_eq!(release_run.status.code(), Some(101), "{}", text(&release_run));
-            assert!(String::from_utf8_lossy(&release_run.stderr).contains(code), "{}", text(&release_run));
-            assert!(String::from_utf8_lossy(&release_run.stderr).contains(runtime_details), "{}", text(&release_run));
+            assert_eq!(
+                release_run.status.code(),
+                Some(101),
+                "{}",
+                text(&release_run)
+            );
+            assert!(
+                String::from_utf8_lossy(&release_run.stderr).contains(code),
+                "{}",
+                text(&release_run)
+            );
+            assert!(
+                String::from_utf8_lossy(&release_run.stderr).contains(runtime_details),
+                "{}",
+                text(&release_run)
+            );
         }
     }
     let _ = fs::remove_dir_all(dir);

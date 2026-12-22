@@ -16,14 +16,14 @@ use avocet_rt::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
     avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
     avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
-    avocet_list_set, avocet_list_set_bytes,
-    avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
-    avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
-    avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
-    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
-    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
-    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
-    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
+    avocet_list_set, avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout,
+    avocet_par_dot_f64, avocet_par_map_affine_f64, avocet_par_reduce_sum_f32,
+    avocet_par_reduce_sum_f64, avocet_par_reduce_sum_i64, avocet_par_scale_add_f32,
+    avocet_par_scale_add_f64, avocet_par_zip_binop_f64, avocet_promote_atomic,
+    avocet_str_append_owned, avocet_str_concat, avocet_str_contains, avocet_str_eq,
+    avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
+    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1,
+    avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -1235,7 +1235,9 @@ fn emit_tagged_eq(
         let no_shortcut = builder.ins().iconst(types::I64, 0);
         (no_shortcut, no_shortcut)
     };
-    builder.ins().brif(done, merge_bb, &[done_value], tags_bb, &[]);
+    builder
+        .ins()
+        .brif(done, merge_bb, &[done_value], tags_bb, &[]);
 
     builder.switch_to_block(tags_bb);
     builder.seal_block(tags_bb);
@@ -3392,7 +3394,9 @@ fn compile_native_cfg_body<M: Module>(
             );
         }
         if let MirInst::Assign {
-            rvalue: MirRvalue::Shift { left_ty, right_ty, .. },
+            rvalue: MirRvalue::Shift {
+                left_ty, right_ty, ..
+            },
             span,
             ..
         } = inst
@@ -3406,7 +3410,11 @@ fn compile_native_cfg_body<M: Module>(
             );
             shift_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::CompoundAssign {
@@ -3425,7 +3433,11 @@ fn compile_native_cfg_body<M: Module>(
             );
             shift_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -3444,7 +3456,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_invalid_clamp_bounds(*span, ty.to_string());
             clamp_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -4542,42 +4558,49 @@ fn compile_native_cfg_body<M: Module>(
             }
         };
 
-        let emit_compound =
-            |builder: &mut FunctionBuilder<'_>, inst: &MirInst, op: AssignOp, lhs, rhs, ty: &Ty| {
-                let binary = match op {
-                    AssignOp::AddAssign => BinaryOp::Add,
-                    AssignOp::SubAssign => BinaryOp::Sub,
-                    AssignOp::MulAssign => BinaryOp::Mul,
-                    AssignOp::DivAssign => BinaryOp::Div,
-                    AssignOp::ModAssign => BinaryOp::Mod,
-                    AssignOp::BitAndAssign => BinaryOp::BitAnd,
-                    AssignOp::BitXorAssign => BinaryOp::BitXor,
-                    AssignOp::BitOrAssign => BinaryOp::BitOr,
-                    AssignOp::ShlAssign => BinaryOp::Shl,
-                    AssignOp::ShrAssign => BinaryOp::Shr,
-                    _ => return Err("unsupported CFG compound assignment operator".to_string()),
-                };
-                if ty.is_int()
-                    && matches!(binary, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod)
-                {
-                    return Ok(emit_checked_integer_binop(
-                        builder,
-                        rt.trap,
-                        rt.riscv64,
-                        ret_clif_ty,
-                        binary,
-                        lhs,
-                        rhs,
-                        *ty == Ty::U64,
-                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
-                        division_checks.get(&(inst as *const MirInst)).copied(),
-                    ));
-                }
-                if ty.is_int() {
-                    return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
-                }
-                emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
+        let emit_compound = |builder: &mut FunctionBuilder<'_>,
+                             inst: &MirInst,
+                             op: AssignOp,
+                             lhs,
+                             rhs,
+                             ty: &Ty| {
+            let binary = match op {
+                AssignOp::AddAssign => BinaryOp::Add,
+                AssignOp::SubAssign => BinaryOp::Sub,
+                AssignOp::MulAssign => BinaryOp::Mul,
+                AssignOp::DivAssign => BinaryOp::Div,
+                AssignOp::ModAssign => BinaryOp::Mod,
+                AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                AssignOp::BitXorAssign => BinaryOp::BitXor,
+                AssignOp::BitOrAssign => BinaryOp::BitOr,
+                AssignOp::ShlAssign => BinaryOp::Shl,
+                AssignOp::ShrAssign => BinaryOp::Shr,
+                _ => return Err("unsupported CFG compound assignment operator".to_string()),
             };
+            if ty.is_int()
+                && matches!(
+                    binary,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+                )
+            {
+                return Ok(emit_checked_integer_binop(
+                    builder,
+                    rt.trap,
+                    rt.riscv64,
+                    ret_clif_ty,
+                    binary,
+                    lhs,
+                    rhs,
+                    *ty == Ty::U64,
+                    arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                    division_checks.get(&(inst as *const MirInst)).copied(),
+                ));
+            }
+            if ty.is_int() {
+                return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
+            }
+            emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
+        };
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
         let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
@@ -6098,7 +6121,14 @@ fn compile_native_cfg_body<M: Module>(
                             &temp_vars,
                         )?;
                         if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
                             emit_checked_shift(
                                 &mut builder,
                                 rt.record_shift_context,
@@ -6108,14 +6138,24 @@ fn compile_native_cfg_body<M: Module>(
                                 place_ty,
                                 operand_ty,
                                 integer_bit_width(place_ty),
-                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
                             );
                         }
-                        let mut result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                        let mut result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                        {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
                             emit_cfg_bitop(
                                 &mut builder,
-                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
                                 lhs,
                                 rhs,
                                 place_ty,
@@ -6158,7 +6198,14 @@ fn compile_native_cfg_body<M: Module>(
                             &temp_vars,
                         )?;
                         if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
                             emit_checked_shift(
                                 &mut builder,
                                 rt.record_shift_context,
@@ -6168,14 +6215,23 @@ fn compile_native_cfg_body<M: Module>(
                                 place_ty,
                                 operand_ty,
                                 integer_bit_width(place_ty),
-                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
                             );
                         }
                         let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
                             emit_cfg_bitop(
                                 &mut builder,
-                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
                                 lhs,
                                 rhs,
                                 place_ty,
@@ -6219,7 +6275,14 @@ fn compile_native_cfg_body<M: Module>(
                             &temp_vars,
                         )?;
                         if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { operand_ty, place_ty, .. } = inst else { unreachable!() };
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
                             emit_checked_shift(
                                 &mut builder,
                                 rt.record_shift_context,
@@ -6229,14 +6292,23 @@ fn compile_native_cfg_body<M: Module>(
                                 place_ty,
                                 operand_ty,
                                 integer_bit_width(place_ty),
-                                shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
                             );
                         }
                         let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                            let MirInst::CompoundAssign { place_ty, .. } = inst else { unreachable!() };
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
                             emit_cfg_bitop(
                                 &mut builder,
-                                if *op == AssignOp::ShlAssign { BinaryOp::Shl } else { BinaryOp::Shr },
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
                                 lhs,
                                 rhs,
                                 place_ty,
@@ -6588,7 +6660,9 @@ fn compile_native_cfg_body<M: Module>(
                                         }
                                     }
                                     UnaryOp::Not => builder.ins().bxor_imm(value, 1),
-                                    UnaryOp::BitNot => emit_bit_not(&mut builder, value, &operand_ty),
+                                    UnaryOp::BitNot => {
+                                        emit_bit_not(&mut builder, value, &operand_ty)
+                                    }
                                     UnaryOp::Await if polling => value,
                                     UnaryOp::Await => {
                                         return Err("'await' in native CFG".to_string());
@@ -6605,7 +6679,11 @@ fn compile_native_cfg_body<M: Module>(
                                 )?;
                                 builder.ins().fabs(value)
                             }
-                            MirRvalue::FloatMinMax { is_max, left, right } => {
+                            MirRvalue::FloatMinMax {
+                                is_max,
+                                left,
+                                right,
+                            } => {
                                 let (lhs, _) = eval_op(
                                     &mut builder,
                                     left,
@@ -6975,7 +7053,10 @@ fn compile_native_cfg_body<M: Module>(
                                                 &hi.operand,
                                             )
                                         }),
-                                        clamp_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                        clamp_checks
+                                            .get(&(inst as *const MirInst))
+                                            .copied()
+                                            .unwrap_or(0),
                                     )
                                 } else {
                                     emit_call(
@@ -7084,7 +7165,13 @@ fn compile_native_cfg_body<M: Module>(
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
                             }
-                            MirRvalue::Shift { op, left, right, left_ty, right_ty } => {
+                            MirRvalue::Shift {
+                                op,
+                                left,
+                                right,
+                                left_ty,
+                                right_ty,
+                            } => {
                                 let (lv, _) = eval_op(
                                     &mut builder,
                                     left,
@@ -7108,7 +7195,10 @@ fn compile_native_cfg_body<M: Module>(
                                     left_ty,
                                     right_ty,
                                     integer_bit_width(left_ty),
-                                    shift_checks.get(&(inst as *const MirInst)).copied().unwrap_or(0),
+                                    shift_checks
+                                        .get(&(inst as *const MirInst))
+                                        .copied()
+                                        .unwrap_or(0),
                                 );
                                 emit_cfg_bitop(&mut builder, *op, lv, rv, left_ty)
                             }
@@ -8523,7 +8613,9 @@ fn emit_checked_shift(
     let valid = if matches!(count_ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) {
         below_width
     } else {
-        let nonnegative = builder.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, count, 0);
+        let nonnegative = builder
+            .ins()
+            .icmp_imm(IntCC::SignedGreaterThanOrEqual, count, 0);
         builder.ins().band(nonnegative, below_width)
     };
     let pass = builder.create_block();
@@ -8531,8 +8623,12 @@ fn emit_checked_shift(
     builder.set_cold_block(fail);
     builder.ins().brif(valid, pass, &[], fail, &[]);
     builder.switch_to_block(fail);
-    let value_type_code = builder.ins().iconst(types::I64, integer_type_code(value_ty));
-    let count_type_code = builder.ins().iconst(types::I64, integer_type_code(count_ty));
+    let value_type_code = builder
+        .ins()
+        .iconst(types::I64, integer_type_code(value_ty));
+    let count_type_code = builder
+        .ins()
+        .iconst(types::I64, integer_type_code(count_ty));
     let width_value = builder.ins().iconst(types::I64, i64::from(width));
     builder.ins().call(
         record_context,
@@ -8563,7 +8659,11 @@ fn emit_checked_clamp(
         let valid = if is_float {
             builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi)
         } else {
-            let cc = if unsigned { IntCC::UnsignedLessThanOrEqual } else { IntCC::SignedLessThanOrEqual };
+            let cc = if unsigned {
+                IntCC::UnsignedLessThanOrEqual
+            } else {
+                IntCC::SignedLessThanOrEqual
+            };
             builder.ins().icmp(cc, lo, hi)
         };
         let pass = builder.create_block();
@@ -8574,7 +8674,9 @@ fn emit_checked_clamp(
         let lo_bits = float_to_word(builder, lo);
         let hi_bits = float_to_word(builder, hi);
         let type_code = builder.ins().iconst(types::I64, numeric_type_code(ty));
-        builder.ins().call(record_context, &[lo_bits, hi_bits, type_code]);
+        builder
+            .ins()
+            .call(record_context, &[lo_bits, hi_bits, type_code]);
         let trap_id = builder.ins().iconst(types::I64, trap_operand);
         builder.ins().call(trap, &[trap_id]);
         let zero = zero_value(builder, ret_ty);
@@ -8593,7 +8695,10 @@ fn emit_checked_clamp(
         } else {
             (IntCC::SignedLessThan, IntCC::SignedGreaterThan)
         };
-        (builder.ins().icmp(lt, value, lo), builder.ins().icmp(gt, value, hi))
+        (
+            builder.ins().icmp(lt, value, lo),
+            builder.ins().icmp(gt, value, hi),
+        )
     };
     let upper = builder.ins().select(above, hi, value);
     builder.ins().select(below, lo, upper)

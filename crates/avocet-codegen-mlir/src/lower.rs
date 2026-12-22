@@ -2445,10 +2445,15 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             MirRvalue::Binary { op, left, right }
-            | MirRvalue::Shift { op, left, right, .. } => {
+            | MirRvalue::Shift {
+                op, left, right, ..
+            } => {
                 let (lv, lty) = self.lower_operand(left, ops);
                 let (rv, rty) = self.lower_operand(right, ops);
-                if let MirRvalue::Shift { left_ty, right_ty, .. } = rvalue {
+                if let MirRvalue::Shift {
+                    left_ty, right_ty, ..
+                } = rvalue
+                {
                     let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
@@ -2456,7 +2461,12 @@ impl<'a> FnLowerer<'a> {
                         result: Some((res.clone(), result_ty.clone())),
                         operands: vec![(lv, lty), (rv, rty)],
                         attrs: vec![
-                            ("operation".into(), MlirAttr::Str(if *op == BinaryOp::Shl { "shl" } else { "shr" }.into())),
+                            (
+                                "operation".into(),
+                                MlirAttr::Str(
+                                    if *op == BinaryOp::Shl { "shl" } else { "shr" }.into(),
+                                ),
+                            ),
                             ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
                             ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
                             ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
@@ -3022,7 +3032,11 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, ty)
             }
-            MirRvalue::FloatMinMax { is_max, left, right } => {
+            MirRvalue::FloatMinMax {
+                is_max,
+                left,
+                right,
+            } => {
                 let lhs = self.lower_operand(left, ops);
                 let rhs = self.lower_operand(right, ops);
                 let ty = expected_ty.cloned().unwrap_or_else(|| lhs.1.clone());
@@ -4960,8 +4974,8 @@ fn collect_par_lambdas_in_block(
                 collect_par_lambdas_in_expr(condition, out);
                 collect_par_lambdas_in_block(body, out);
             }
-            MirStmt::For { iterable, body, .. } => {
-                collect_par_lambdas_in_expr(iterable, out);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| collect_par_lambdas_in_expr(expr, out));
                 collect_par_lambdas_in_block(body, out);
             }
             MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}
@@ -5260,23 +5274,39 @@ fn lower_cfg_body(
                     }
                 }
                 MirInst::CompoundAssign {
-                    place, op, operand, place_ty, operand_ty, ..
+                    place,
+                    op,
+                    operand,
+                    place_ty,
+                    operand_ty,
+                    ..
                 } => {
                     let (cur_v, cur_ty) = lowerer.lower_place_read(place, &mut ops);
                     let (rhs_v, rhs_ty) = lowerer.lower_operand(operand, &mut ops);
-                    if native_release
-                        && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
-                    {
+                    if native_release && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
                         let result = lowerer.fresh_val();
                         ops.push(MlirOp::AvocetGeneric {
                             op_name: "avocet.checked_shift".into(),
                             result: Some((result.clone(), cur_ty.clone())),
                             operands: vec![(cur_v, cur_ty.clone()), (rhs_v, rhs_ty)],
                             attrs: vec![
-                                ("operation".into(), MlirAttr::Str(if *op == AssignOp::ShlAssign { "shl" } else { "shr" }.into())),
+                                (
+                                    "operation".into(),
+                                    MlirAttr::Str(
+                                        if *op == AssignOp::ShlAssign {
+                                            "shl"
+                                        } else {
+                                            "shr"
+                                        }
+                                        .into(),
+                                    ),
+                                ),
                                 ("value_type".into(), MlirAttr::Str(place_ty.to_string())),
                                 ("count_type".into(), MlirAttr::Str(operand_ty.to_string())),
-                                ("width".into(), MlirAttr::Int(i64::from(int_width(place_ty)))),
+                                (
+                                    "width".into(),
+                                    MlirAttr::Int(i64::from(int_width(place_ty))),
+                                ),
                             ],
                         });
                         lowerer.write_place(place, result, cur_ty, &mut ops);

@@ -92,7 +92,8 @@ BitXorExpr     = BitAndExpr { "^" BitAndExpr } ;
 BitAndExpr     = EqualityExpr { "&" EqualityExpr } ;
 EqualityExpr   = CompareExpr { ( "==" | "!=" ) CompareExpr } ;
 CompareExpr    = ShiftExpr { ( "<" | "<=" | ">" | ">=" ) ShiftExpr } ;
-ShiftExpr      = AddExpr { ( "<<" | ">>" ) AddExpr } ;
+ShiftExpr      = RangeExpr { ( "<<" | ">>" ) RangeExpr } ;
+RangeExpr      = AddExpr [ ".." AddExpr [ "by" AddExpr ] ] ; (* half-open integer range *)
 AddExpr        = MulExpr { ( "+" | "-" ) MulExpr } ;
 MulExpr        = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } ;
 

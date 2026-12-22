@@ -1992,13 +1992,28 @@ impl<'a> WasmFnCompiler<'a> {
                             ("avocet.float_neg", MlirType::F32, 1) => 0x8C,
                             ("avocet.float_neg", MlirType::F64, 1) => 0x9A,
                             ("avocet.float_minmax", MlirType::F32, 2) => {
-                                if attrs.iter().any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true)) { 0x97 } else { 0x96 }
+                                if attrs
+                                    .iter()
+                                    .any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true))
+                                {
+                                    0x97
+                                } else {
+                                    0x96
+                                }
                             }
                             ("avocet.float_minmax", MlirType::F64, 2) => {
-                                if attrs.iter().any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true)) { 0xA5 } else { 0xA4 }
+                                if attrs
+                                    .iter()
+                                    .any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true))
+                                {
+                                    0xA5
+                                } else {
+                                    0xA4
+                                }
                             }
                             _ => {
-                                self.unsupported.push("invalid float numeric operation".into());
+                                self.unsupported
+                                    .push("invalid float numeric operation".into());
                                 return;
                             }
                         };

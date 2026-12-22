@@ -139,13 +139,10 @@ impl OuterWalker<'_, '_> {
                     self.walk_block(body);
                 }
                 MirStmt::For {
-                    iterable,
-                    body,
-                    span,
-                    ..
+                    plan, body, span, ..
                 } => {
                     self.stmt_start = span.start;
-                    self.walk_expr(iterable);
+                    plan.visit_exprs(|expr| self.walk_expr(expr));
                     self.walk_block(body);
                 }
                 MirStmt::Defer { body, span } => {
@@ -385,8 +382,8 @@ impl<'a> KernelCx<'a> {
                     self.visit(condition);
                     self.visit_block(body);
                 }
-                MirStmt::For { iterable, body, .. } => {
-                    self.visit(iterable);
+                MirStmt::For { plan, body, .. } => {
+                    plan.visit_exprs(|expr| self.visit(expr));
                     self.visit_block(body);
                 }
                 MirStmt::Expr(e) => self.visit(e),

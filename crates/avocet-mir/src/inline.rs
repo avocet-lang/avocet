@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use crate::cfg_builder::CfgLoweringContext;
 use crate::ffi_safety::visit_block_stmts;
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirMapEntry, MirMatchArm,
-    MirProgram, MirStmt, MirStringPart, MirStructLitField,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationPlan,
+    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
+    MirStructLitField,
 };
 
 /// Maximum number of statements in a callee eligible for automatic hot-loop inlining.
@@ -580,16 +581,18 @@ fn inline_in_block(
                     counts,
                 );
             }
-            MirStmt::For { iterable, body, .. } => {
-                inline_in_expr(
-                    iterable,
-                    caller_locals,
-                    templates,
-                    self_fn_idx,
-                    loop_depth,
-                    loop_only,
-                    counts,
-                );
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs_mut(|expr| {
+                    inline_in_expr(
+                        expr,
+                        caller_locals,
+                        templates,
+                        self_fn_idx,
+                        loop_depth,
+                        loop_only,
+                        counts,
+                    )
+                });
                 inline_in_block(
                     body,
                     caller_locals,
@@ -990,6 +993,31 @@ fn remap_block(block: &MirBlock, map: &HashMap<usize, LocalId>) -> MirBlock {
     }
 }
 
+fn remap_iteration_plan(
+    plan: &MirIterationPlan,
+    map: &HashMap<usize, LocalId>,
+) -> MirIterationPlan {
+    let source = match &plan.source {
+        MirIterationSource::Expression(expr) => {
+            MirIterationSource::Expression(remap_expr(expr, map))
+        }
+        MirIterationSource::Range(range) => MirIterationSource::Range(MirRange {
+            start: remap_expr(&range.start, map),
+            end: remap_expr(&range.end, map),
+            step: range.step.as_ref().map(|step| remap_expr(step, map)),
+            ty: range.ty.clone(),
+            span: range.span,
+        }),
+    };
+    MirIterationPlan {
+        source,
+        item_type: plan.item_type.clone(),
+        order: plan.order,
+        access: plan.access,
+        effects: plan.effects.clone(),
+    }
+}
+
 fn remap_stmt(stmt: &MirStmt, map: &HashMap<usize, LocalId>) -> MirStmt {
     match stmt {
         MirStmt::Let {
@@ -1037,12 +1065,12 @@ fn remap_stmt(stmt: &MirStmt, map: &HashMap<usize, LocalId>) -> MirStmt {
         },
         MirStmt::For {
             pattern,
-            iterable,
+            plan,
             body,
             span,
         } => MirStmt::For {
             pattern: pattern.clone(),
-            iterable: remap_expr(iterable, map),
+            plan: remap_iteration_plan(plan, map),
             body: remap_block(body, map),
             span: *span,
         },
