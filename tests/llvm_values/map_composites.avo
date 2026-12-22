@@ -13,6 +13,9 @@ fn composite_map_values() -> i64 {
     let mut values: {i64: Entry?} = {1: Some(Entry { name: "before", value: 7 })}
     let snapshot = values
     values[1] = Some(Entry { name: "after", value: 11 })
+    let present = values.contains(1)
+    let key_count = values.keys().len()
+    assert present and key_count == 1 and values.len == 1
     let current = match values[1] {
         Some(entry) => entry.value,
         none => 0
@@ -22,6 +25,7 @@ fn composite_map_values() -> i64 {
         Some(Some(entry)) => entry.value == 11,
         _ => false
     }
+    assert not values.contains(1) and values.len == 0
     assert match snapshot[1] {
         Some(entry) => entry.value == 7,
         none => false
@@ -86,8 +90,30 @@ fn direct_record_map_value() -> i64 {
     return current + previous
 }
 
+fn list_map_value() -> i64 {
+    let mut values: {i64: [str]} = {1: ["a", "bb"]}
+    let snapshot = values
+    values[1] = ["ccc"]
+    let saved = snapshot[1]
+    return saved.len()
+}
+
+fn nested_map_value() -> i64 {
+    let mut values: {i64: {i64: str}} = {1: {2: "saved"}}
+    let snapshot = values
+    values[1] = {2: "new", 3: "more"}
+    let saved = snapshot[1]
+    let previous = saved[2]
+    let current = values[1]
+    let changed = current[3]
+    let found = snapshot.contains(1)
+    let nested_size = saved.len
+    assert found
+    return previous.len() + changed.len() + nested_size
+}
+
 pub fn main() {
-    println(composite_map_values() + tuple_map_value() + result_map_value() + enum_map_value() + direct_record_map_value())
+    println(composite_map_values() + tuple_map_value() + result_map_value() + enum_map_value() + direct_record_map_value() + list_map_value() + nested_map_value())
 }
 
 test "LLVM Maps use generated descriptors for optional record values" {
@@ -96,4 +122,6 @@ test "LLVM Maps use generated descriptors for optional record values" {
     assert result_map_value() == 21
     assert enum_map_value() == 36
     assert direct_record_map_value() == 52
+    assert list_map_value() == 2
+    assert nested_map_value() == 10
 }
