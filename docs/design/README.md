@@ -24,6 +24,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | 코드 생성 | [abi-lowering.md](codegen/abi-lowering.md) | 내부 호출, 모듈 간 호출, C 호출 규약 |
 | 코드 생성 | [cranelift.md](codegen/cranelift.md) | JIT, AOT, 함수 단위 캐시 |
 | 코드 생성 | [llvm.md](codegen/llvm.md) | 함수 단위 혼합 Release 빌드 |
+| 코드 생성 | [object-cache.md](codegen/object-cache.md) | 빌드 사이의 Cranelift 함수·LLVM 객체 캐시 |
 | 코드 생성 | [wasm.md](codegen/wasm.md) | WebAssembly와 컴포넌트 |
 | 코드 생성 | [function-values.md](codegen/function-values.md) | 클로저와 간접 호출 |
 | 런타임 | [ffi.md](runtime/ffi.md) | 고정(pin), 리스트와 구조체 전달, 콜백 |
@@ -32,5 +33,6 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | 도구 | [incremental-native-selection.md](tooling/incremental-native-selection.md) | MCP·LSP 증분 네이티브 선택 요약과 무효화 |
 | 도구 | [incremental-project-index.md](tooling/incremental-project-index.md) | MCP 프로젝트 인덱스의 workspace·모듈 의존성 캐시와 무효화 |
 | 도구 | [documentation-comments.md](tooling/documentation-comments.md) | 문서 주석 보존, 선언 연결, API 문서 생성 |
+| 도구 | [workspace-build-cache.md](tooling/workspace-build-cache.md) | 작업 공간 빌드 캐시의 키, 무효화, 경고 저장과 재출력 |
 
 아직 독립 설계 문서가 없는 영역은 [기술 부채](../roadmap/technical-debt.md#설계-문서가-없는-영역)에 적었다.

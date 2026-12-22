@@ -33,6 +33,20 @@
 
 패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
 
+## 진단 출력
+
+`check`, `build`, `run`, `test`는 단일 파일과 작업 공간, 처음 빌드와 [캐시 적중](../guides/avocet-build.md#작업-공간-빌드-캐시)에서 같은 진단을 보고한다. 경고만 있으면 성공이다. AI-JSON의 `status`는 `ok`이고 종료 코드는 0이다(`run`은 프로그램의 종료 코드). 결정의 이유는 [ADR-0022](../adr/0022-build-and-run-diagnostic-reports.md)에 있다.
+
+| 상황 | 사람용 | AI-JSON |
+| --- | --- | --- |
+| 컴파일 오류(모든 명령) | 표준 출력에 경고와 오류, 종료 코드 1 | 표준 출력에 보고서 하나, 종료 코드 1 |
+| `check` 성공 | 표준 출력에 경고와 요약 | 표준 출력에 보고서 하나 |
+| `build` 성공 | 표준 출력에 경고, 그 뒤 결과 줄 | 표준 출력에 경고를 담은 보고서 하나 |
+| `run` 성공 | 경고가 있으면 실행 전에 표준 오류로 | 실행 전에 표준 오류의 첫 줄에 한 줄짜리 보고서 하나(경고가 없어도) |
+| `test` | [`avocet test`](../guides/avocet-test.md) | [`avocet test`](../guides/avocet-test.md#ai-json-출력) |
+
+`run`의 표준 출력에는 프로그램 출력만 나온다. 종료 코드 2의 `error: ...` 메시지는 형식과 관계없이 표준 오류의 한 줄이다.
+
 ## build와 run
 
 | 옵션 | 명령 | 동작 |

@@ -74,6 +74,9 @@ pub struct ObjectOptions {
     /// an LLVM object defines. They are imported instead of compiled, and every other function
     /// is exported so that object can call it. Empty for a Cranelift-only object.
     pub llvm_symbols: HashSet<String>,
+    /// The module's pack in the persistent Cranelift function cache (DESIGN-CG-007), or `None`
+    /// to compile every function.
+    pub function_cache: Option<std::path::PathBuf>,
 }
 
 impl Default for ObjectOptions {
@@ -84,6 +87,7 @@ impl Default for ObjectOptions {
             emit_c_main: false,
             target_triple: None,
             llvm_symbols: HashSet::new(),
+            function_cache: None,
         }
     }
 }
@@ -123,6 +127,8 @@ pub struct AotObjectArtifact {
     /// The module's functions that native bodies of dependent modules may call
     /// (see `ProgramMeta::native_exports`).
     pub native_exports: HashMap<String, NativeExport>,
+    /// How the function cache served this object's functions; `None` without a cache.
+    pub cache_use: Option<crate::object_cache::CacheUse>,
 }
 
 type ImportedFnSigs = HashMap<(String, String), (Vec<(Ty, bool)>, Ty)>;
@@ -318,7 +324,6 @@ pub(crate) fn compile_to_object(
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
 
-    let mut traps = TrapTable::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
 
@@ -342,7 +347,7 @@ pub(crate) fn compile_to_object(
                 leaf,
                 &meta,
                 &rt_funcs,
-                &mut traps,
+                &mut TrapTable::default(),
                 &string_data_ids,
                 ptr_ty,
             )?;
@@ -357,7 +362,7 @@ pub(crate) fn compile_to_object(
                     &meta,
                     &rt_funcs,
                     &const_values,
-                    &mut traps,
+                    &mut TrapTable::default(),
                     StringSource::Aot(&string_data_ids),
                     ptr_ty,
                 )?;
@@ -372,7 +377,7 @@ pub(crate) fn compile_to_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &mut traps,
+                &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 ptr_ty,
             )?;
@@ -386,7 +391,7 @@ pub(crate) fn compile_to_object(
                 &meta,
                 &rt_funcs,
                 &const_values,
-                &mut traps,
+                &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 ptr_ty,
             )?;
@@ -404,7 +409,7 @@ pub(crate) fn compile_to_object(
             &meta,
             &rt_funcs,
             &const_values,
-            &mut traps,
+            &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             ptr_ty,
         )?;
@@ -438,6 +443,7 @@ pub(crate) fn compile_to_object(
         has_main,
         compile_ms,
         native_exports: HashMap::new(),
+        cache_use: None,
     })
 }
 
@@ -514,7 +520,10 @@ pub(crate) fn compile_module_object(
     )
     .map_err(|e| format!("failed to create Cranelift ObjectBuilder: {e}"))?;
 
-    let mut module = ObjectModule::new(obj_builder);
+    let mut module = crate::object_cache::CachedObjectModule::new(
+        ObjectModule::new(obj_builder),
+        opts.function_cache.clone(),
+    );
     let ptr_ty = module.target_config().pointer_type();
     let rt_funcs = declare_runtime_funcs(&mut module, true, fat.is_some(), false)?;
     let const_values = crate::jit::jit_project::project_consts(own, &view)?;
@@ -640,6 +649,9 @@ pub(crate) fn compile_module_object(
     }
 
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
+    // In name order, so the object's symbols do not depend on hash order.
+    let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
+    imported_sigs.sort_by(|a, b| a.0.cmp(&b.0));
     for ((dep_mod, dep_fn), (params, ret_ty)) in imported_sigs {
         if dep_mod == module_name
             && let Some(&fid) = self_exported.get(&dep_fn)
@@ -711,10 +723,12 @@ pub(crate) fn compile_module_object(
     meta.select_owned_cfg(&mir.functions, &mir.impls);
     let native_exports = meta.native_exports(module_name, &mir);
 
-    let mut traps = TrapTable::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
 
+    // Each function numbers its own trap sites from 0: an AOT trap reports only its kind and
+    // number, and a function's code then does not change when another function gains or loses
+    // a trap site, which the function cache relies on (DESIGN-CG-007).
     for (idx, f) in mir.functions.iter().enumerate() {
         let Some(func_id) = meta.fn_ids[idx] else {
             continue;
@@ -737,7 +751,7 @@ pub(crate) fn compile_module_object(
                 f,
                 &meta,
                 &rt_funcs,
-                &mut traps,
+                &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 ptr_ty,
             )?;
@@ -751,7 +765,7 @@ pub(crate) fn compile_module_object(
                 &meta,
                 &rt_funcs,
                 &const_values,
-                &mut traps,
+                &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
                 ptr_ty,
             )?;
@@ -771,7 +785,7 @@ pub(crate) fn compile_module_object(
             &meta,
             &rt_funcs,
             &const_values,
-            &mut traps,
+            &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             ptr_ty,
         )?;
@@ -793,6 +807,7 @@ pub(crate) fn compile_module_object(
         }
     }
 
+    let (module, cache_use) = module.finish();
     let product = module.finish();
     let bytes = product
         .emit()
@@ -804,6 +819,7 @@ pub(crate) fn compile_module_object(
         has_main,
         compile_ms,
         native_exports,
+        cache_use,
     })
 }
 
@@ -982,6 +998,8 @@ pub(crate) fn compile_single_unit_object(
     collect_imported_calls_in_block(&target_fn.body, &mut imported_sigs);
     let mut imported_fns: HashMap<(String, String), FuncId> = HashMap::new();
     let mut imported_native: HashMap<String, NativeExport> = HashMap::new();
+    let mut imported_sigs: Vec<_> = imported_sigs.into_iter().collect();
+    imported_sigs.sort_by(|a, b| a.0.cmp(&b.0));
     for ((dep_mod, dep_fn), (params, ret_ty)) in imported_sigs {
         let mut sig = module.make_signature();
         let param_len = params.len();
@@ -1024,7 +1042,6 @@ pub(crate) fn compile_single_unit_object(
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
 
-    let mut traps = TrapTable::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
 
@@ -1037,7 +1054,7 @@ pub(crate) fn compile_single_unit_object(
             target_fn,
             &meta,
             &rt_funcs,
-            &mut traps,
+            &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             ptr_ty,
         )?;
@@ -1051,7 +1068,7 @@ pub(crate) fn compile_single_unit_object(
             &meta,
             &rt_funcs,
             &const_values,
-            &mut traps,
+            &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
             ptr_ty,
         )?;
@@ -1064,7 +1081,7 @@ pub(crate) fn compile_single_unit_object(
 }
 
 fn emit_rodata_strings_for_fn(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     target_fn: &MirFn,
     mir: &MirProgram,
     const_values: &HashMap<String, ConstVal>,
@@ -1121,7 +1138,7 @@ fn gpu_sites<'a>(
 }
 
 fn emit_hal_sections(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     fat: Option<&avocet_hal::FatBinary>,
 ) -> Result<Option<HalSections>, String> {
     let Some(fat) = fat else { return Ok(None) };
@@ -1157,7 +1174,7 @@ fn emit_hal_sections(
 }
 
 fn emit_user_main_wrapper(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     ctx: &mut cranelift_codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     user_main_fid: FuncId,
@@ -1217,7 +1234,7 @@ fn emit_user_main_wrapper(
 }
 
 fn emit_c_main_wrapper(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     ctx: &mut cranelift_codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     user_main_wrapper: FuncId,
@@ -1248,7 +1265,7 @@ fn emit_c_main_wrapper(
 }
 
 fn emit_rodata_strings(
-    module: &mut ObjectModule,
+    module: &mut impl Module,
     mir: &MirProgram,
     structs: &[avocet_hir::HirStruct],
     const_values: &HashMap<String, ConstVal>,

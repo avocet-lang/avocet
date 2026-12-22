@@ -190,6 +190,7 @@ pub fn main() {
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,
+            object_cache: None,
         },
     )
     .expect("AOT build_executable must succeed");
@@ -237,6 +238,7 @@ pub fn main() -> i64 {
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,
+            object_cache: None,
         },
     )
     .expect("build exit_code binary");
@@ -275,6 +277,7 @@ pub fn main() {
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,
+            object_cache: None,
         },
     )
     .expect("build contract_trap binary");

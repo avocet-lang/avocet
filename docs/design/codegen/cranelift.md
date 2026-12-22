@@ -49,7 +49,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ## Known Limitations
 
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
-- 작업 공간 빌드 캐시는 패키지 체크섬에 더해 `[native]` 설정, FFI 옵션, 도구 환경 변수, 헤더·라이브러리 검색 위치의 파일 메타데이터를 키로 쓴다. `use py`를 쓰는 작업 공간은 캐시를 쓰지 않는다. [빌드 캐시](../../guides/avocet-build.md#작업-공간-빌드-캐시)
+- 작업 공간 빌드 캐시의 키, 무효화, 경고 재출력은 [DESIGN-TOOL-005](../tooling/workspace-build-cache.md)가 정한다. 빌드 사이에 유지되는 함수 캐시는 [DESIGN-CG-007](object-cache.md)이 정한다.
 - Linux의 `cc` 링크는 `AVOCET_CC`가 없고 `ld.lld`가 있으면 `-fuse-ld=lld`를 쓴다. 55MB 정적 런타임을 GNU ld보다 몇 배 빨리 링크한다.
 
 ## Related Documents

@@ -28,13 +28,13 @@ avocet-parser.workspace = true
 avocet-rt.workspace = true
 clap.workspace = true
 pulldown-cmark.workspace = true
+serde_json.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true

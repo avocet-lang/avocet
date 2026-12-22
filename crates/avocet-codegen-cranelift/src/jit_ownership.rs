@@ -6,7 +6,7 @@ use super::{
 use avocet_diag::ByteSpan;
 use avocet_mir::{ContractCheckKind, InvariantPhase, ParamOwnership};
 use cranelift_codegen::ir::condcodes::IntCC;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Selects the functions emitted from ownership-annotated CFG MIR.
 ///
@@ -3133,7 +3133,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
         None
     };
     // Enum elements (`(Node<Msg>, i64)`): the tagged scanner and variant layout of each.
-    let mut enum_elems: HashMap<usize, EnumRelease> = HashMap::new();
+    let mut enum_elems: BTreeMap<usize, EnumRelease> = BTreeMap::new();
     for (index, elem) in elems.iter().enumerate() {
         if enum_field(meta, elem) {
             let variants = tagged_variants(meta, elem)
@@ -3143,7 +3143,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
         }
     }
     // Fixed-size record, nested tuple and tagged box elements, with their own child scanners.
-    let mut boxed_elems: HashMap<usize, (i64, Option<FuncId>)> = HashMap::new();
+    let mut boxed_elems: BTreeMap<usize, (i64, Option<FuncId>)> = BTreeMap::new();
     for (index, elem) in elems.iter().enumerate() {
         if tagged_box(meta, elem) {
             let scanner = compile_tagged_scanner(module, rt, meta, elem, ptr_ty)?;
@@ -3357,8 +3357,10 @@ pub(super) fn compile_record_scanners<M: Module>(
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
     // Nested records release their own children: their scanners are compiled first.
-    let mut nested: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
-    let mut optional_nested: HashMap<String, FuncId> = HashMap::new();
+    // Ordered maps: the function references below are declared in key order, so the
+    // scanner's CLIF does not depend on hash order (DESIGN-CG-007).
+    let mut nested: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
+    let mut optional_nested: BTreeMap<String, FuncId> = BTreeMap::new();
     for field in &def.fields {
         if let Some(child) = nested_record(meta, &field.ty, &def.name)
             && !nested.contains_key(&child.name)
@@ -3412,7 +3414,7 @@ pub(super) fn compile_record_scanners<M: Module>(
     let field_tys: Vec<&Ty> = def.fields.iter().map(|f| &f.ty).collect();
     // Tuple fields (`p: (i64, str)`), held as the widened tuple their binding built: the box
     // size and scanner of each.
-    let mut tuple_fields: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
+    let mut tuple_fields: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
     for field in &def.fields {
         let ty = widened(&field.ty);
         if let Ty::Tuple(elems) = &ty
@@ -3431,7 +3433,7 @@ pub(super) fn compile_record_scanners<M: Module>(
         }
     }
     // Tagged box fields (`v: u8?`, `r: Result<i64, str>`): the tagged scanner of each type.
-    let mut box_scanners: HashMap<String, Option<FuncId>> = HashMap::new();
+    let mut box_scanners: BTreeMap<String, Option<FuncId>> = BTreeMap::new();
     for field in &def.fields {
         if !is_recursive_field(&field.ty, &def.name)
             && optional_nested_record(meta, &field.ty, &def.name).is_none()
@@ -3443,7 +3445,7 @@ pub(super) fn compile_record_scanners<M: Module>(
         }
     }
     // Enum fields: the tagged scanner and variant layout of each enum type.
-    let mut enum_scanners: HashMap<String, EnumRelease> = HashMap::new();
+    let mut enum_scanners: BTreeMap<String, EnumRelease> = BTreeMap::new();
     for field in &def.fields {
         if enum_field(meta, &field.ty) && !enum_scanners.contains_key(&field.ty.to_string()) {
             let variants = tagged_variants(meta, &field.ty)
@@ -3454,8 +3456,8 @@ pub(super) fn compile_record_scanners<M: Module>(
     }
     // Lists of enum boxes (`[Node<Msg>]`): the sizer and scanner of each element type; lists
     // of records (`[Item]`): the record size and scanner.
-    let mut enum_lists: HashMap<String, (FuncId, Option<FuncId>)> = HashMap::new();
-    let mut record_lists: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
+    let mut enum_lists: BTreeMap<String, (FuncId, Option<FuncId>)> = BTreeMap::new();
+    let mut record_lists: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
     for field in &def.fields {
         let Ty::List(elem) = &field.ty else {
             continue;
@@ -4286,14 +4288,15 @@ pub(super) fn compile_tagged_scanner<M: Module>(
         return Ok(None);
     }
     // Scanners for record and enum payloads are compiled first, so this one can refer to them.
-    let mut child_scanners: HashMap<String, Option<FuncId>> = HashMap::new();
+    // Their references are declared in key order (DESIGN-CG-007).
+    let mut child_scanners: BTreeMap<String, Option<FuncId>> = BTreeMap::new();
     let mut tuple_scanners: HashMap<Vec<Ty>, Option<FuncId>> = HashMap::new();
     enum EnumListScan {
         This,
         Child(FuncId),
         None,
     }
-    let mut enum_lists: HashMap<String, (FuncId, EnumListScan)> = HashMap::new();
+    let mut enum_lists: BTreeMap<String, (FuncId, EnumListScan)> = BTreeMap::new();
     for payload in variants.iter().flat_map(|(_, p)| p) {
         match payload {
             Payload::Record(name) | Payload::RecordList(name)
@@ -4309,7 +4312,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             }
             Payload::OptionalRecord(name) => {
                 let key = format!("{name}?");
-                if let std::collections::hash_map::Entry::Vacant(entry) = child_scanners.entry(key)
+                if let std::collections::btree_map::Entry::Vacant(entry) = child_scanners.entry(key)
                 {
                     let def = &meta.structs[meta.struct_by_name[name]];
                     let scanner = Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.1);
@@ -4406,6 +4409,8 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             )
         })
         .collect();
+    let mut tuple_scanners: Vec<_> = tuple_scanners.into_iter().collect();
+    tuple_scanners.sort_by_cached_key(|(elems, _)| format!("{elems:?}"));
     let tuple_refs: HashMap<_, _> = tuple_scanners
         .into_iter()
         .map(|(elems, scanner)| {

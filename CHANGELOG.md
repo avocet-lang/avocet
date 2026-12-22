@@ -19,12 +19,18 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 - Workspace rebuilds after an edit are faster (todo example: Debug 2.5 s → 1.85 s, Release 2.56 s → 2.07 s). Cranelift compiles the modules in parallel with the native check's exports instead of in dependency order; the native check's fixed point selects again only modules whose called imports changed (0.72 s → 0.38 s); and each generic MIR round lowers again only modules whose instances or called parameter modes changed.
 - On Linux, `cc` links with `-fuse-ld=lld` when `ld.lld` is installed and `AVOCET_CC` is not set (todo example: 460 ms → 80 ms); the summary shows `linked by cc + lld`.
 - Release builds generate `str.chars()`, `str.split(sep)` and `[str].join(sep)` with LLVM instead of leaving the calling function to Cranelift.
+- `avocet build` and `avocet run` report warnings in every case ([ADR-0022](docs/adr/0022-build-and-run-diagnostic-reports.md)). The AI-JSON report of a successful `build` lists them, and a reused workspace build prints the warnings of the build it reuses. `run` writes compiler diagnostics to stderr before the program starts, so stdout holds only the program's output. With `--error-format ai-json`, the first stderr line is a one-line report, written even when there are no warnings. A compile error is still reported on stdout, with the warnings found before it, as `avocet check` reports it.
+- Workspace builds keep the machine code of each Cranelift function in `target/<profile>/cranelift-objects` and reuse it while the function's Cranelift IR, target and flags are the same ([ADR-0023](docs/adr/0023-persistent-object-cache.md)). An edit recompiles only the functions whose code it changes, and a change of `@deprecated` or `@experimental` only reports new warnings. The `object` line shows `cranelift-cache=reused/defined` (todo example, Debug: one changed function 1.76 s → 1.44 s, 6557 of 6558 functions reused). The Release LLVM object cache uses the same checked pack format and removes its old `*.llvm-object` files.
+- AOT trap reports number `trap_id` within each function, and Cranelift declares a function's strings, imports and helper references in a fixed order, so the same source gives the same object bytes.
+- WebAssembly components keep mutable locals in WASM locals instead of allocating linear memory for each, and check integer multiplication without nested branches. Inlined code no longer runs slower than calls: a 20M-iteration benchmark of an `@inline` function took 968 ms against 775 ms before and now takes 765 ms against 760 ms.
 - In workspace Release builds, LLVM compiles functions whose records hold records of modules their own module does not import, as Cranelift does. `.len` of a string, list or Map can be an interpolated part or a C call argument in LLVM functions.
 
 ### Fixed
 
 - Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.
 - Inlining a helper that ends in `if ... { return a } else { return b }` no longer makes the caller return early. Native programs that called such a helper in a loop printed nothing after the call.
+- `avocet check` of a workspace prints each warning once instead of twice, and `avocet test --error-format ai-json` of a workspace includes warnings, as for a single file.
+- An attribute before an expression or lambda is `E4022` instead of a chain of syntax errors, and `@deprecated()`/`@experimental()` are `E4021` like `@inline()`: write the attribute without parentheses.
 
 ## [0.1.3] - Unreleased
 

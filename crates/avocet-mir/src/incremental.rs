@@ -91,7 +91,13 @@ pub fn lower_module_mir(
         };
     };
 
-    if !diagnostics.is_empty() {
+    // Warnings (`W4025`, `W4026`, ...) are reported and the module still lowers.
+    let has_errors = |diags: &[avocet_diag::Diagnostic]| {
+        diags
+            .iter()
+            .any(|d| d.severity == avocet_diag::Severity::Error)
+    };
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,
@@ -104,7 +110,7 @@ pub fn lower_module_mir(
     let mir = crate::lower_and_check(&source, &hir_prog);
     diagnostics.extend(mir.diagnostics);
 
-    if !diagnostics.is_empty() {
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,

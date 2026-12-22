@@ -505,7 +505,8 @@ fn op_results(op: &MlirOp) -> Vec<(&MlirValue, MlirType)> {
     }
 }
 
-fn op_operands(op: &MlirOp) -> Vec<(&MlirValue, MlirType)> {
+/// The values `op` reads directly, without the operations of its nested regions.
+pub(crate) fn op_operands(op: &MlirOp) -> Vec<(&MlirValue, MlirType)> {
     match op {
         MlirOp::ConstInt { .. }
         | MlirOp::ConstFloat { .. }
