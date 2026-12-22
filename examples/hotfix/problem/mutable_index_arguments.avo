@@ -1,0 +1,14 @@
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn swap(a: mut i64, b: mut i64) {
+    let saved = a
+    a = b
+    b = saved
+}
+
+pub fn swap_selected(points: mut [Point], left: i64, right: i64) {
+    swap(points[left].x, points[right].y)
+}

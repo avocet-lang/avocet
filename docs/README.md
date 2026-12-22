@@ -12,6 +12,7 @@
 | [`rfcs/`](rfcs/README.md) | 무엇을 바꾸자고 제안했는가? | [RFC 목록](rfcs/README.md) |
 | [`adr/`](adr/README.md) | 왜 그렇게 결정했는가? | [결정 목록](adr/README.md) |
 | [`roadmap/`](roadmap/README.md) | 무엇을 언제 개발하는가? | [버전별 로드맵](roadmap/roadmap-1.md) |
+| [`hotfix/`](hotfix/README.md) | 긴급 수정의 범위와 완료 조건은 무엇인가? | [Hotfix 계획 안내와 템플릿](hotfix/README.md) |
 | [`guides/`](guides/README.md) | 어떻게 사용하고 기여하는가? | [설치](guides/installation.md), [튜토리얼](guides/tutorials/README.md) |
 | [`reference/`](reference/README.md) | 명령, 진단, 타깃의 정확한 정보는? | [CLI](reference/cli.md), [진단 코드](reference/diagnostics.md) |
 | [`quality/`](quality/README.md) | 무엇을 만족해야 완성인가? | [릴리스 기준](quality/release-criteria.md) |

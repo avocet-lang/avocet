@@ -2033,25 +2033,43 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
-                // A local or literal column has no effects. Keep the row borrowed
-                // through this load; otherwise finish the row read before the column.
-                let base_place = if matches!(base.kind, MirExprKind::Index { .. })
-                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_))
-                {
+                // Evaluate and keep the list receiver before a nontrivial index expression.
+                // This preserves receiver-before-index order even when the index calls a
+                // function that can mutate an alias of the list. The temp is an owned handle;
+                // it does not make the list unique or copy its elements.
+                let complex_list_index = matches!(base.ty, Ty::List(_))
+                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_));
+                let base_place = if complex_list_index {
                     let operand = self.lower_expr(base);
                     if self.terminated {
                         return MirOperand::ConstUnit;
                     }
+                    let operand = match operand {
+                        MirOperand::Place(MirPlace::Temp(_)) => operand,
+                        other => {
+                            self.assign_temp(base.ty.clone(), MirRvalue::Use(other), base.span)
+                        }
+                    };
                     let MirOperand::Place(place) = operand else {
-                        unreachable!("a list read produces a place")
+                        unreachable!("a list expression is stored in a CFG place")
                     };
                     place
                 } else {
                     self.lower_place(base)
                 };
-                let idx_op = self.lower_expr(index);
+                let mut idx_op = self.lower_expr(index);
                 if self.terminated {
                     return MirOperand::ConstUnit;
+                }
+                // CFG list-index emitters consume a scalar local or temp. Materialize field
+                // paths once so both the Perceus Dup and the read use the same index value.
+                if matches!(base.ty, Ty::List(_))
+                    && matches!(
+                        idx_op,
+                        MirOperand::Place(MirPlace::Field { .. } | MirPlace::Index { .. })
+                    )
+                {
+                    idx_op = self.assign_temp(index.ty.clone(), MirRvalue::Use(idx_op), index.span);
                 }
                 let read = MirOperand::Place(MirPlace::Index {
                     base: Box::new(base_place),
