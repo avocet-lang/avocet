@@ -406,7 +406,387 @@ pub fn build_hover(
         ));
     }
 
+    // Compiler intrinsics have no source declaration to put in the project index. Keep their
+    // signatures here so the same hover path can explain them alongside indexed functions.
+    let builtin_name = prefix_chain
+        .as_ref()
+        .map(|prefix| format!("{prefix}.{word}"))
+        .unwrap_or_else(|| word.clone());
+    if let Some((signature, description)) = builtin_function_hover(&builtin_name) {
+        return Some(hover_value(
+            builtin_hover_markdown(signature, description),
+            hover_range,
+        ));
+    }
+
+    if let Some(prefix) = &prefix_chain
+        && let Some(local) = find_enclosing_local(hir, offset, prefix)
+        && let Some((signature, description)) = builtin_method_hover(&local.ty, &word)
+    {
+        return Some(hover_value(
+            builtin_hover_markdown(signature, description),
+            hover_range,
+        ));
+    }
+
     None
+}
+
+fn builtin_hover_markdown(signature: &str, description: &str) -> String {
+    format!("```avocet\n{signature}\n```\n\n{description}")
+}
+
+fn builtin_function_hover(name: &str) -> Option<(String, &'static str)> {
+    Some(match name {
+        "print" => (
+            "fn print(value: T)".into(),
+            "Writes a formatted value to standard output.",
+        ),
+        "println" => (
+            "fn println(value: T)".into(),
+            "Writes a formatted value to standard output followed by LF.",
+        ),
+        "Some" => (
+            "fn Some<T>(value: T) -> T?".into(),
+            "Wraps a value in an optional value.",
+        ),
+        "Ok" => (
+            "fn Ok<T, E>(value: T) -> Result<T, E>".into(),
+            "Constructs the success case of a result.",
+        ),
+        "Err" => (
+            "fn Err<T, E>(error: E) -> Result<T, E>".into(),
+            "Constructs the error case of a result.",
+        ),
+        "i8" => (
+            "fn i8(value: T) -> i8".into(),
+            "Converts a numeric value to `i8`; out-of-range values trap.",
+        ),
+        "i16" => (
+            "fn i16(value: T) -> i16".into(),
+            "Converts a numeric value to `i16`; out-of-range values trap.",
+        ),
+        "i32" => (
+            "fn i32(value: T) -> i32".into(),
+            "Converts a numeric value to `i32`; out-of-range values trap.",
+        ),
+        "i64" => (
+            "fn i64(value: T) -> i64".into(),
+            "Converts a numeric value to `i64`; out-of-range values trap.",
+        ),
+        "u8" => (
+            "fn u8(value: T) -> u8".into(),
+            "Converts a numeric value to `u8`; out-of-range values trap.",
+        ),
+        "u16" => (
+            "fn u16(value: T) -> u16".into(),
+            "Converts a numeric value to `u16`; out-of-range values trap.",
+        ),
+        "u32" => (
+            "fn u32(value: T) -> u32".into(),
+            "Converts a numeric value to `u32`; out-of-range values trap.",
+        ),
+        "u64" => (
+            "fn u64(value: T) -> u64".into(),
+            "Converts a numeric value to `u64`; out-of-range values trap.",
+        ),
+        "f32" => (
+            "fn f32(value: T) -> f32".into(),
+            "Converts a numeric value to `f32`.",
+        ),
+        "f64" => (
+            "fn f64(value: T) -> f64".into(),
+            "Converts a numeric value to `f64`.",
+        ),
+        "py.as_buffer" => (
+            "fn py.as_buffer<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Creates a read-only, zero-copy Python buffer view.",
+        ),
+        "py.as_writable_buffer" => (
+            "fn py.as_writable_buffer<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Creates a writable Python buffer snapshot.",
+        ),
+        "py.to_dlpack" => (
+            "fn py.to_dlpack<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Copies a numeric list into an owned CPU DLPack object.",
+        ),
+        "py.from_dlpack" => (
+            "fn py.from_dlpack(value: py.Object) -> Result<py.Object, PyError>".into(),
+            "Imports a one-use DLPack provider while preserving its storage when possible.",
+        ),
+        "py.dlpack_to_list" => (
+            "fn py.dlpack_to_list<T>(value: py.Object) -> Result<[T], PyError>".into(),
+            "Copies a supported one-dimensional DLPack tensor into a host list.",
+        ),
+        "py.eval" => (
+            "fn py.eval(src: str) -> Result<py.Object, PyError>".into(),
+            "Evaluates a Python expression; the result type can be selected by context.",
+        ),
+        "py.available" => (
+            "fn py.available() -> bool".into(),
+            "Reports whether CPython can be loaded at runtime.",
+        ),
+        "py.free_threaded" => (
+            "fn py.free_threaded() -> bool".into(),
+            "Reports whether the loaded CPython build is free-threaded.",
+        ),
+        "py.version" => (
+            "fn py.version() -> str".into(),
+            "Returns the loaded CPython version.",
+        ),
+        "ffi.poll_callbacks" => (
+            "fn ffi.poll_callbacks() -> i64".into(),
+            "Runs queued callbacks on the thread that created them and returns the number run.",
+        ),
+        "ffi.is_null" => (
+            "fn ffi.is_null<T>(ptr: ffi.Ptr<T>?) -> bool".into(),
+            "Checks whether an FFI pointer is null.",
+        ),
+        "ffi.addr_of" => (
+            "fn ffi.addr_of<T>(mut value: T) -> ffi.Ptr<T>".into(),
+            "Returns a pointer to a mutable local for a C out-parameter.",
+        ),
+        "ffi.c_str_view" => (
+            "fn ffi.c_str_view(ptr: ffi.Ptr<i8>?) -> ffi.View<str>".into(),
+            "Creates a borrowed string view over a NUL-terminated C string.",
+        ),
+        "ffi.pin" => (
+            "fn ffi.pin<T>(value: T) -> ffi.PinGuard<T>".into(),
+            "Pins a value so an external caller can keep using its storage; release the guard when finished.",
+        ),
+        "ffi.callback" => (
+            "fn ffi.callback<F>(f: F) -> ffi.Callback<F>".into(),
+            "Creates a callback handle for a C API that stores the callback.",
+        ),
+        _ => return None,
+    })
+}
+
+fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static str)> {
+    use std::borrow::Cow;
+    let receiver = match receiver {
+        Ty::Str => "str",
+        Ty::List(inner) if **inner == Ty::Str => "[str]",
+        Ty::List(_) => "[T]",
+        Ty::Named { name, .. } if name == "py.Object" => "py.Object",
+        Ty::Named { name, .. } if name.ends_with("PyError") => "PyError",
+        Ty::Named { name, .. } if name == "ffi.View" => "ffi.View<T>",
+        Ty::Named { name, .. } if name == "ffi.PinGuard" || name == "ffi.Callback" => "ffi.Guard",
+        _ => return None,
+    };
+    let (sig, desc): (Cow<'static, str>, &'static str) = match (receiver, name) {
+        ("str", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of UTF-8 bytes in the string.",
+        ),
+        ("str", "is_empty") => (
+            "fn is_empty(self) -> bool".into(),
+            "Reports whether the string is empty.",
+        ),
+        ("str", "contains" | "starts_with" | "ends_with") => (
+            format!("fn {name}(self, value: str) -> bool").into(),
+            "Checks whether the string contains or has the given prefix or suffix.",
+        ),
+        ("str", "find") => (
+            "fn find(self, value: str) -> i64?".into(),
+            "Returns the byte offset of the first match, or `none`.",
+        ),
+        ("str", "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" | "clone") => (
+            format!("fn {name}(self) -> str").into(),
+            "Returns a string result without changing the receiver.",
+        ),
+        ("str", "replace") => (
+            "fn replace(self, from: str, to: str) -> str".into(),
+            "Replaces every matching substring.",
+        ),
+        ("str", "repeat") => (
+            "fn repeat(self, count: i64) -> str".into(),
+            "Repeats the string `count` times.",
+        ),
+        ("str", "split") => (
+            "fn split(self, separator: str) -> [str]".into(),
+            "Splits the string at each separator.",
+        ),
+        ("str", "lines" | "chars") => (
+            format!("fn {name}(self) -> [str]").into(),
+            "Returns the string's lines or Unicode scalar values as strings.",
+        ),
+        ("str", "slice") => (
+            "fn slice(self, start: i64, end: i64) -> str".into(),
+            "Returns the substring at the requested byte range.",
+        ),
+        ("str", "compare") => (
+            "fn compare(self, other: str) -> i64".into(),
+            "Compares two strings and returns a negative, zero, or positive value.",
+        ),
+        ("str", "parse_int") => (
+            "fn parse_int(self) -> i64?".into(),
+            "Parses an integer, returning `none` when parsing fails.",
+        ),
+        ("str", "parse_float") => (
+            "fn parse_float(self) -> f64?".into(),
+            "Parses a floating-point number, returning `none` when parsing fails.",
+        ),
+        ("str", "pad_left" | "pad_right") => (
+            format!("fn {name}(self, width: i64, fill: str) -> str").into(),
+            "Pads the string to the requested width.",
+        ),
+        ("[T]", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of elements.",
+        ),
+        ("[T]", "is_empty") => (
+            "fn is_empty(self) -> bool".into(),
+            "Reports whether the list is empty.",
+        ),
+        ("[T]", "push") => (
+            "fn push(mut self, value: T)".into(),
+            "Appends a value using copy-on-write.",
+        ),
+        ("[T]", "pop") => (
+            "fn pop(mut self) -> T?".into(),
+            "Removes and returns the last element, or `none` for an empty list.",
+        ),
+        ("[T]", "insert") => (
+            "fn insert(mut self, index: i64, value: T)".into(),
+            "Inserts at an index from zero through the list length; an invalid index traps.",
+        ),
+        ("[T]", "remove") => (
+            "fn remove(mut self, index: i64) -> T?".into(),
+            "Removes an element, or returns `none` when the index is out of range.",
+        ),
+        ("[T]", "clear") => (
+            "fn clear(mut self)".into(),
+            "Removes all elements using copy-on-write.",
+        ),
+        ("[T]", "clone" | "reversed" | "sorted") => (
+            format!("fn {name}(self) -> [T]").into(),
+            "Returns a new list derived from the receiver.",
+        ),
+        ("[T]", "slice") => (
+            "fn slice(self, start: i64, end: i64) -> [T]".into(),
+            "Returns a list containing the requested range.",
+        ),
+        ("[T]", "concat") => (
+            "fn concat(self, other: [T]) -> [T]".into(),
+            "Returns the concatenation of two lists.",
+        ),
+        ("[str]", "join") => (
+            "fn join(self, separator: str) -> str".into(),
+            "Joins strings with a separator.",
+        ),
+        ("[T]", "first" | "last") => (
+            format!("fn {name}(self) -> T?").into(),
+            "Returns an element when present, otherwise `none`.",
+        ),
+        ("[T]", "get") => (
+            "fn get(self, index: i64) -> T?".into(),
+            "Returns an element when present, otherwise `none`.",
+        ),
+        ("[T]", "contains" | "index_of") => (
+            format!("fn {name}(self, value: T) -> bool").into(),
+            "Searches the list for a matching value.",
+        ),
+        ("[T]", "map" | "filter" | "any" | "all" | "count" | "find") => (
+            format!("fn {name}(self, f: fn(T) -> U)").into(),
+            "Applies the closure to list elements.",
+        ),
+        ("[T]", "fold") => (
+            "fn fold<U>(self, init: U, f: fn(U, T) -> U) -> U".into(),
+            "Reduces the list to one value.",
+        ),
+        ("[T]", "sum" | "min" | "max") => (
+            format!("fn {name}(self) -> T?").into(),
+            "Returns an aggregate value, or `none` when the list is empty.",
+        ),
+        ("[T]", "enumerate") => (
+            "fn enumerate(self) -> [(i64, T)]".into(),
+            "Returns index and element pairs starting at index zero.",
+        ),
+        ("[T]", "sort_by") => (
+            "fn sort_by(mut self, compare: fn(T, T) -> bool)".into(),
+            "Sorts the list using the comparison closure.",
+        ),
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "to_str") => {
+            (
+                "fn to_str(self) -> str".into(),
+                "Formats the number as a string.",
+            )
+        }
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "abs") => {
+            ("fn abs(self) -> T".into(), "Returns the absolute value.")
+        }
+        (
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
+            "min" | "max",
+        ) => (
+            format!("fn {name}(self, other: T) -> T").into(),
+            "Returns the smaller or larger of two values.",
+        ),
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "clamp") => (
+            "fn clamp(self, min: T, max: T) -> T".into(),
+            "Limits the value to the inclusive range from `min` to `max`.",
+        ),
+        (
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
+            "to_fixed",
+        ) => (
+            "fn to_fixed(self, digits: i64) -> str".into(),
+            "Formats the number with a fixed number of fractional digits.",
+        ),
+        ("py.Object", "attr") => (
+            "fn attr(self, name: str) -> Result<py.Object, PyError>".into(),
+            "Reads a Python attribute.",
+        ),
+        ("py.Object", "to_f64" | "to_f32" | "to_i64" | "to_bool" | "to_str") => (
+            format!(
+                "fn {name}(self) -> Result<{}, PyError>",
+                match name {
+                    "to_f64" => "f64",
+                    "to_f32" => "f32",
+                    "to_i64" => "i64",
+                    "to_bool" => "bool",
+                    _ => "str",
+                }
+            )
+            .into(),
+            "Converts a Python object to the requested Avocet value.",
+        ),
+        ("py.Object", "to_f64_list" | "to_i64_list") => (
+            format!(
+                "fn {name}(self) -> Result<[{}], PyError>",
+                if name == "to_f64_list" { "f64" } else { "i64" }
+            )
+            .into(),
+            "Converts a Python sequence to a list.",
+        ),
+        ("py.Object", "len") => (
+            "fn len(self) -> Result<i64, PyError>".into(),
+            "Returns the length of a Python object.",
+        ),
+        ("PyError", "type_name" | "message") => (
+            format!("fn {name}(self) -> str").into(),
+            "Returns information about the Python exception.",
+        ),
+        ("ffi.View<T>", "to_owned") => (
+            "fn to_owned(self) -> [T]".into(),
+            "Copies the borrowed C view into an owned Avocet list.",
+        ),
+        ("ffi.View<T>", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of elements in the C view.",
+        ),
+        ("ffi.Guard", "release") => (
+            "fn release(self)".into(),
+            "Releases the pinned value or stored callback handle.",
+        ),
+        ("str", "as_c_str") => (
+            "fn as_c_str(self) -> ffi.CStr".into(),
+            "Returns a NUL-terminated C string view without copying.",
+        ),
+        _ => return None,
+    };
+    Some((sig.into_owned(), desc))
 }
 
 fn declared_member_at(
