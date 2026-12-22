@@ -4,7 +4,19 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use avocet_diag::ByteSpan;
+use avocet_parser::BinaryOp;
+
 use crate::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
+
+/// A typed `==` or `!=` site preserved until its operands are concrete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueEqRequirement {
+    pub op: BinaryOp,
+    pub operand_ty: Ty,
+    pub span: ByteSpan,
+    pub deferred: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ValueEqPlanId(pub u32);
@@ -80,10 +92,19 @@ pub struct ValueEqPlan {
     pub nodes: Vec<ValueEqPlanNode>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValueEqPlanError {
     pub ty: Ty,
     pub path: Vec<String>,
+}
+
+/// A generic equality requirement rejected after its type arguments become concrete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueEqInstantiationError {
+    pub op: BinaryOp,
+    pub span: ByteSpan,
+    pub operand_ty: Ty,
+    pub error: ValueEqPlanError,
 }
 
 impl std::fmt::Display for ValueEqPlanError {
@@ -120,6 +141,103 @@ impl ValueEqPlan {
 
     pub fn node(&self, id: ValueEqPlanId) -> &ValueEqPlanNode {
         &self.nodes[id.0 as usize]
+    }
+
+    /// Checks whether the legacy backend path can lower every node in this plan today.
+    /// Structural plan forms remain representable before all backends implement them.
+    pub fn validate_current_lowering(&self) -> Result<(), ValueEqPlanError> {
+        fn scalar_supported(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::Error
+                    | Ty::I8
+                    | Ty::I16
+                    | Ty::I32
+                    | Ty::I64
+                    | Ty::U8
+                    | Ty::U16
+                    | Ty::U32
+                    | Ty::U64
+                    | Ty::F32
+                    | Ty::F64
+                    | Ty::Bool
+                    | Ty::Str
+                    | Ty::Unit
+            ) || matches!(
+                ty,
+                Ty::Named { name, .. }
+                    if matches!(name.as_str(), "std.time.Duration" | "std.time.Instant" | "ffi.Ptr")
+            )
+        }
+
+        fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
+            scalar_supported(&node.ty)
+                || matches!(
+                    (&node.ty, &node.kind),
+                    (Ty::Named { name, .. }, ValueEqKind::IdentityEq) if name == "std.arena.Id"
+                )
+                || matches!(
+                    (&node.ty, &node.kind),
+                    (Ty::Tuple(elements), ValueEqKind::TupleEq { elements: plans })
+                        if elements.is_empty() && plans.is_empty()
+                )
+                || matches!(
+                    (&node.ty, &node.kind),
+                    (
+                        Ty::Optional(inner),
+                        ValueEqKind::VariantEq { .. }
+                    ) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
+                        || matches!(inner.as_ref(), Ty::Named { name, .. } if name == "ffi.Ptr")
+                )
+        }
+
+        fn check(
+            plan: &ValueEqPlan,
+            id: ValueEqPlanId,
+            path: &mut Vec<String>,
+            visited: &mut std::collections::HashSet<ValueEqPlanId>,
+        ) -> Result<(), ValueEqPlanError> {
+            if !visited.insert(id) {
+                return Ok(());
+            }
+            let node = plan.node(id);
+            let unsupported = || ValueEqPlanError {
+                ty: node.ty.clone(),
+                path: path.clone(),
+            };
+            match &node.kind {
+                ValueEqKind::ScalarEq if scalar_supported(&node.ty) => Ok(()),
+                ValueEqKind::IdentityEq if matches!(&node.ty, Ty::Named { name, .. } if name == "std.arena.Id") => {
+                    Ok(())
+                }
+                ValueEqKind::SequenceEq { element }
+                    if flat_element_supported(plan.node(*element)) =>
+                {
+                    Ok(())
+                }
+                ValueEqKind::VariantEq { variants }
+                    if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                {
+                    for (variant, fields) in variants {
+                        for (index, child) in fields.iter().enumerate() {
+                            path.push(format!("{variant}[{index}]"));
+                            check(plan, *child, path, visited)?;
+                            path.pop();
+                        }
+                    }
+                    Ok(())
+                }
+                ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
+                _ => Err(unsupported()),
+            }
+        }
+
+        check(
+            self,
+            self.root,
+            &mut Vec::new(),
+            &mut std::collections::HashSet::new(),
+        )
     }
 }
 

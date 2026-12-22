@@ -141,3 +141,56 @@ fn main() {}
     assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
     assert!(hir.program.value_eq_plans.is_empty());
 }
+
+#[test]
+fn generic_equality_requirement_preserves_operator_type_and_span() {
+    let source = SourceFile::new(
+        "generic-value-eq.avo",
+        "fn same<T>(left: T, right: T) -> bool { left == right }\nfn main() {}\n",
+    );
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    assert!(hir.program.value_eq_plans.is_empty());
+    let (span, requirement) = hir
+        .program
+        .value_eq_requirements
+        .iter()
+        .next()
+        .expect("generic equality should remain a typed requirement");
+    assert_eq!(*span, requirement.span);
+    assert_eq!(requirement.op, avocet_parser::BinaryOp::Eq);
+    assert_eq!(
+        requirement.operand_ty,
+        avocet_hir::Ty::Named {
+            name: "T".into(),
+            args: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn unsupported_nested_payload_diagnostic_names_its_variant_path() {
+    let source = SourceFile::new(
+        "value-eq-unsupported-payload.avo",
+        r#"
+enum MaybeCall {
+    No
+    Yes(fn(i64) -> i64)
+}
+fn same(left: MaybeCall, right: MaybeCall) -> bool { left == right }
+fn main() {}
+"#,
+    );
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = lower_and_check(&source, &parsed.program);
+    let diagnostic = hir
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "E4001")
+        .expect("function payload must make the enum incomparable");
+    assert!(diagnostic.message.contains("MaybeCall.Yes[0]"));
+    assert_eq!(diagnostic.spans[0].file, "value-eq-unsupported-payload.avo");
+}

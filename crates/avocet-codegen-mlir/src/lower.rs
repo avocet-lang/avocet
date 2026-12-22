@@ -510,6 +510,7 @@ struct FnLowerer<'a> {
     struct_fields: &'a StructFieldTys,
     value_layouts: &'a ValueLayouts<'a>,
     enum_defs: &'a EnumDefs,
+    value_eq_plans: &'a HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -763,6 +764,7 @@ impl<'a> FnLowerer<'a> {
             struct_fields,
             value_layouts,
             enum_defs,
+            value_eq_plans: &cfg.value_eq_plans,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -2505,15 +2507,27 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.wasm_eq".into(),
                         result: Some((res.clone(), MlirType::I1)),
                         operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "type".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&ty).expect("Ty is serializable"),
+                        attrs: {
+                            let mut attrs = vec![
+                                (
+                                    "type".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(&ty).expect("Ty is serializable"),
+                                    ),
                                 ),
-                            ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                        ],
+                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                            ];
+                            if let Some(plan) = self.value_eq_plans.get(&span) {
+                                attrs.push((
+                                    "plan".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(plan)
+                                            .expect("ValueEqPlan is serializable"),
+                                    ),
+                                ));
+                            }
+                            attrs
+                        },
                     });
                     return (res, MlirType::I1);
                 }

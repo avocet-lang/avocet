@@ -183,6 +183,7 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
+    value_eq_plans: HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -218,6 +219,7 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
+            value_eq_plans: HashMap::new(),
         }
     }
 
@@ -244,6 +246,7 @@ impl<'a> CfgFnBuilder<'a> {
             return_type: self.return_type,
             temps: self.temps,
             blocks: self.blocks,
+            value_eq_plans: self.value_eq_plans,
             elided_rc_pairs: 0,
         }
     }
@@ -1694,8 +1697,15 @@ impl<'a> CfgFnBuilder<'a> {
                 MirOperand::Place(MirPlace::Temp(result))
             }
             MirExprKind::Binary {
-                op, left, right, ..
+                op,
+                left,
+                right,
+                value_eq_plan,
+                ..
             } => {
+                if let Some(plan) = value_eq_plan {
+                    self.value_eq_plans.insert(expr.span, plan.clone());
+                }
                 if let Some((id, ascii)) = string_for::ascii_comparison(expr)
                     && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
                 {

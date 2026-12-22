@@ -813,6 +813,9 @@ pub struct MirCfgBody {
     pub return_type: Ty,
     pub temps: Vec<MirTempInfo>,
     pub blocks: Vec<BasicBlock>,
+    /// Equality plans keyed by their operation span within this CFG body.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub value_eq_plans: std::collections::HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     #[serde(default)]
     pub elided_rc_pairs: usize,
 }

@@ -23,6 +23,7 @@ use crate::mir::{
 pub(crate) struct MirBuilder<'a> {
     source: &'a SourceFile,
     value_eq_plans: &'a std::collections::HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
+    value_eq_requirements: &'a std::collections::HashMap<ByteSpan, avocet_hir::ValueEqRequirement>,
     fn_sigs: Vec<FnSig>,
     structs: &'a [HirStruct],
     const_indices: HashMap<String, String>,
@@ -37,6 +38,7 @@ impl<'a> MirBuilder<'a> {
         Self {
             source,
             value_eq_plans: &hir.value_eq_plans,
+            value_eq_requirements: &hir.value_eq_requirements,
             fn_sigs,
             structs: &hir.structs,
             const_indices,
@@ -136,6 +138,7 @@ impl<'a> MirBuilder<'a> {
             imported_structs: hir.imported_structs.clone(),
             imported_enums: hir.imported_enums.clone(),
             owned_imports: Default::default(),
+            value_eq_errors: Vec::new(),
         }
     }
 
@@ -356,6 +359,7 @@ impl<'a> MirBuilder<'a> {
                 left: Box::new(self.lower_expr(left, locals)),
                 right: Box::new(self.lower_expr(right, locals)),
                 value_eq_plan: self.value_eq_plans.get(&expr.span).cloned(),
+                value_eq_requirement: self.value_eq_requirements.get(&expr.span).cloned(),
             },
             HirExprKind::Call { callee, args } => {
                 return self.lower_call(callee, args, &expr.ty, expr.span, locals);

@@ -321,6 +321,11 @@ pub struct HirProgram {
     /// Concrete equality plans keyed by the source span of `==` / `!=` expressions.
     #[serde(default)]
     pub value_eq_plans: std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqPlan>,
+    /// Typed equality requests, including generic comparisons whose plans are deferred to
+    /// monomorphization.
+    #[serde(default)]
+    pub value_eq_requirements:
+        std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
 }
 
 impl HirProgram {

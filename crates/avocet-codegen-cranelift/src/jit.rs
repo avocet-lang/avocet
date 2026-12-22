@@ -7129,16 +7129,29 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
+                                let planned_structural_eq =
+                                    cfg.value_eq_plans.get(span).filter(|plan| {
+                                        needs_structural_eq(&plan.node(plan.root).ty)
+                                            && matches!(
+                                                &plan.node(plan.root).kind,
+                                                avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                    | avocet_hir::ValueEqKind::VariantEq { .. }
+                                            )
+                                    });
                                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                                    && needs_structural_eq(&lty)
+                                    && (planned_structural_eq.is_some()
+                                        || needs_structural_eq(&lty))
                                 {
+                                    let eq_ty = planned_structural_eq
+                                        .map(|plan| &plan.node(plan.root).ty)
+                                        .unwrap_or(&lty);
                                     let eq = emit_boxed_eq(
                                         &mut builder,
                                         rt.str_eq,
                                         list_eq,
                                         lv,
                                         rv,
-                                        &lty,
+                                        eq_ty,
                                     );
                                     if *op == BinaryOp::Ne {
                                         builder.ins().bxor_imm(eq, 1)

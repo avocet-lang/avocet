@@ -345,12 +345,16 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
             left,
             right,
             value_eq_plan,
+            value_eq_requirement,
         } => {
             fnv1a_bytes(h, &[b'X', *op as u8]);
             hash_mir_expr(left, h);
             hash_mir_expr(right, h);
             if let Some(plan) = value_eq_plan {
                 fnv1a_bytes(h, format!("{plan:?}").as_bytes());
+            }
+            if let Some(requirement) = value_eq_requirement {
+                fnv1a_bytes(h, format!("{requirement:?}").as_bytes());
             }
         }
         MirExprKind::Call { callee, args } => {

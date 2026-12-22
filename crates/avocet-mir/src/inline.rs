@@ -1094,11 +1094,13 @@ fn remap_expr(expr: &MirExpr, map: &HashMap<usize, LocalId>) -> MirExpr {
             left,
             right,
             value_eq_plan,
+            value_eq_requirement,
         } => MirExprKind::Binary {
             op: *op,
             left: Box::new(remap_expr(left, map)),
             right: Box::new(remap_expr(right, map)),
             value_eq_plan: value_eq_plan.clone(),
+            value_eq_requirement: value_eq_requirement.clone(),
         },
         MirExprKind::If {
             condition,

@@ -170,6 +170,8 @@ pub(crate) struct Lowerer<'a> {
     api_uses: Vec<ApiUse>,
     /// Concrete equality plans produced while checking equality expressions.
     value_eq_plans: HashMap<ByteSpan, crate::value_eq::ValueEqPlan>,
+    /// Typed equality requirements, including generic sites deferred to monomorphization.
+    value_eq_requirements: HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -213,6 +215,7 @@ impl<'a> Lowerer<'a> {
             inline_decls: HashSet::new(),
             api_uses: Vec::new(),
             value_eq_plans: HashMap::new(),
+            value_eq_requirements: HashMap::new(),
         }
     }
 
@@ -1005,6 +1008,7 @@ impl<'a> Lowerer<'a> {
             imported_structs,
             imported_enums,
             value_eq_plans: std::mem::take(&mut self.value_eq_plans),
+            value_eq_requirements: std::mem::take(&mut self.value_eq_requirements),
         }
     }
 
@@ -4939,26 +4943,28 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else {
                         (&l.ty, l.span)
                     };
+                    if !compared_ty.is_error() {
+                        let deferred = self.lowerer.has_generic_type_param(compared_ty, span);
+                        self.lowerer.value_eq_requirements.insert(
+                            span,
+                            crate::value_eq::ValueEqRequirement {
+                                op,
+                                operand_ty: compared_ty.clone(),
+                                span,
+                                deferred,
+                            },
+                        );
+                    }
                     if !compared_ty.is_error()
                         && !self.lowerer.has_generic_type_param(compared_ty, span)
                     {
-                        if !supports_value_eq(compared_ty)
-                            && !(compares_none && matches!(compared_ty, Ty::Optional(_)))
-                            && !compares_inferred_ok_values
-                        {
-                            let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                            self.lowerer.emit_error(
-                                ErrorCode::E4001,
-                                format!(
-                                    "Equality operator '{op_str}' is not supported on type '{compared_ty}'; compare fields or use 'match' instead."
-                                ),
-                                err_span,
-                                format!("'{compared_ty}' does not support value equality"),
-                            );
-                        } else if !compares_none && !compares_inferred_ok_values {
+                        if !compares_none && !compares_inferred_ok_values {
                             let (structs, enums) = self.lowerer.equality_type_definitions();
                             match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
-                            {
+                                .and_then(|plan| {
+                                    plan.validate_current_lowering()?;
+                                    Ok(plan)
+                                }) {
                                 Ok(plan) => {
                                     self.lowerer.value_eq_plans.insert(span, plan);
                                 }
@@ -7955,69 +7961,6 @@ fn collect_let_bindings(
         _ => {
             refutable.get_or_insert(pat.span);
         }
-    }
-}
-
-/// Whether `==` and `!=` compare values of `ty` rather than heap addresses.
-///
-/// Code generation supports value equality on scalars, `str`, flat lists of scalars/`str`,
-/// `Option<T>` and `Result<T, E>` (recursively). Structs, enums, non-empty tuples, maps,
-/// closures and nested containers do not have per-type equality helpers, so HIR rejects them
-/// (comparisons against `none` are handled separately in `check_binary`).
-fn supports_value_eq(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Optional(inner) => supports_value_eq(inner),
-        Ty::Result { ok, err } => supports_value_eq(ok) && supports_value_eq(err),
-        Ty::List(elem) => is_flat_eq_elem(elem),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        Ty::Map { .. } | Ty::Fn { .. } => false,
-    }
-}
-
-/// Element types that `avocet_list_eq` compares by value (8-byte scalars, `str`, `f64`, `f32`).
-fn is_flat_eq_elem(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        // Niche optionals (`ffi.Ptr<T>?`, `std.arena.Id<T>?`) are stored inline as one 8-byte word.
-        Ty::Optional(inner) => {
-            matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                || ffi::is_ffi_ptr(inner)
-        }
-        Ty::List(_) | Ty::Map { .. } | Ty::Result { .. } | Ty::Fn { .. } => false,
     }
 }
 
