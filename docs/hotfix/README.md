@@ -15,6 +15,6 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
-| [네이티브 구조체 필드 갱신과 리스트 인덱싱 지원](2026-12-22-restore-revision-native-codegen.md) | restore_revision 예제의 E4017 원인 조사와 네이티브 코드 생성 수정 | 초안 |
+| [네이티브 구조체 필드 갱신과 리스트 인덱싱 지원](2026-12-22-restore-revision-native-codegen.md) | restore_revision 예제의 E4017 원인 조사와 네이티브 코드 생성 수정 | 완료 |
 
 hotfix 계획은 [개발 로드맵](../roadmap/README.md)의 버전별 계획을 대체하지 않는다. 공개 의미론이나 내부 설계가 바뀌면 일반 문서 정책에 따라 명세·설계 문서도 함께 갱신한다.
