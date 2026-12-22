@@ -56,6 +56,8 @@ static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex
 
 /// `build --target`, which picks the `[native]` platform table.
 static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// `build`/`run --verbose`: list every function a Release build leaves to Cranelift.
+static VERBOSE_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn native_plan() -> pkg::NativePlan {
     NATIVE_PLAN
@@ -369,6 +371,9 @@ enum Commands {
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
+        /// List every function a Release build leaves to Cranelift, with its reason.
+        #[arg(long)]
+        verbose: bool,
     },
     /// Build a standalone native binary (single `.avo` or workspace) and execute it immediately.
     Run {
@@ -392,6 +397,9 @@ enum Commands {
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
+        /// List every function a Release build leaves to Cranelift, with its reason.
+        #[arg(long)]
+        verbose: bool,
         /// Arguments forwarded to the compiled binary after `--`.
         #[arg(last = true)]
         args: Vec<String>,
@@ -510,6 +518,12 @@ fn main() -> ExitCode {
         let _ = BUILD_TARGET.set(target.clone());
     }
 
+    if let Commands::Build { verbose: true, .. } | Commands::Run { verbose: true, .. } =
+        &cli.command
+    {
+        VERBOSE_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     match cli.command {
         Commands::Spec => {
             use std::io::Write;
@@ -569,6 +583,7 @@ fn main() -> ExitCode {
             emit_llvm_ir,
             emit_wit,
             error_format,
+            verbose: _,
         } => run_build_dispatch(
             file.as_deref(),
             manifest_path.as_deref(),
@@ -590,6 +605,7 @@ fn main() -> ExitCode {
             fat,
             strict_gpu,
             error_format,
+            verbose: _,
             args,
         } => run_aot_dispatch(
             file.as_deref(),
@@ -2614,12 +2630,13 @@ fn build_with_profile(
                     .collect()
             })
             .unwrap_or_default();
+        let left_report = describe_cranelift_fns(
+            &left,
+            VERBOSE_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
+        );
         let selection = selection.and_then(|(releases, tool)| {
             if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
-                Err(format!(
-                    "no function has an executable LLVM lowering ({})",
-                    describe_cranelift_fns(&left)
-                ))
+                Err(NO_LLVM_LOWERING.to_string())
             } else {
                 Ok((releases, tool))
             }
@@ -2636,9 +2653,8 @@ fn build_with_profile(
                 let mods = releases.len();
                 if !left.is_empty() {
                     eprintln!(
-                        "warning: LLVM Release leaves {} of {total} functions to Cranelift: {}",
+                        "warning: LLVM Release leaves {} of {total} functions to Cranelift:{left_report}",
                         left.len(),
-                        describe_cranelift_fns(&left)
                     );
                 }
                 let (eliminated, checks) = releases.iter().fold((0, 0), |(e, t), (_, r)| {
@@ -2699,7 +2715,14 @@ fn build_with_profile(
                 ));
             }
             Err(reason) => {
-                eprintln!("warning: LLVM Release unavailable: {reason}; falling back to Cranelift")
+                let report = if reason == NO_LLVM_LOWERING {
+                    format!(":{left_report}")
+                } else {
+                    String::new()
+                };
+                eprintln!(
+                    "warning: LLVM Release unavailable: {reason}; falling back to Cranelift{report}"
+                )
             }
         }
     }
@@ -2712,13 +2735,88 @@ fn build_with_profile(
     Ok((fallback()?, summary))
 }
 
-/// `f (reason), g (reason)` for the functions a Release build leaves to Cranelift.
+/// Why a Release build with no LLVM function falls back; the functions follow it.
 #[cfg(feature = "mlir")]
-fn describe_cranelift_fns(fns: &[(String, String)]) -> String {
-    fns.iter()
-        .map(|(name, reason)| format!("'{name}' ({reason})"))
-        .collect::<Vec<_>>()
-        .join(", ")
+const NO_LLVM_LOWERING: &str = "no function has an executable LLVM lowering";
+
+/// The functions a Release build leaves to Cranelift, one line per cause with its count and
+/// up to three functions; `verbose` lists each function as `'f' (reason)` under its cause.
+#[cfg(feature = "mlir")]
+fn describe_cranelift_fns(fns: &[(String, String)], verbose: bool) -> String {
+    const EXAMPLES: usize = 3;
+    let mut groups: Vec<(String, Vec<&(String, String)>)> = Vec::new();
+    for entry in fns {
+        let cause = fallback_cause(&entry.1);
+        match groups.iter_mut().find(|(c, _)| *c == cause) {
+            Some((_, members)) => members.push(entry),
+            None => groups.push((cause, vec![entry])),
+        }
+    }
+    // Stable: causes with the same count keep the order their first function appeared in.
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let width = groups.first().map_or(1, |(_, m)| m.len().to_string().len());
+    let mut out = String::new();
+    for (cause, members) in &groups {
+        out.push_str(&format!("\n  {:>width$}  {cause}", members.len()));
+        if verbose {
+            for (name, reason) in members {
+                out.push_str(&format!("\n  {:width$}    '{name}' ({reason})", ""));
+            }
+        } else {
+            let shown: Vec<_> = members
+                .iter()
+                .take(EXAMPLES)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            out.push_str(&format!(": {}", shown.join(", ")));
+            if members.len() > EXAMPLES {
+                out.push_str(&format!(", +{} more", members.len() - EXAMPLES));
+            }
+        }
+    }
+    if !verbose && !fns.is_empty() {
+        out.push_str("\n  = note: pass --verbose to list every function with its reason");
+    }
+    out
+}
+
+/// The cause a fallback reason is grouped under: a method by its name whatever the receiver,
+/// a module or runtime operation by its path, C calls together, and a type wherever it occurs.
+#[cfg(feature = "mlir")]
+fn fallback_cause(reason: &str) -> String {
+    let quoted = |prefix: &str| {
+        reason
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix('\''))
+    };
+    if let Some(op) = quoted("operation '") {
+        // Drop a generic instance (`$...`) and the operand types of a runtime operation.
+        let op = op.split(['$', '(']).next().unwrap_or(op);
+        if op.starts_with("c:") {
+            return "C function call".into();
+        }
+        if !["std.", "ffi.", "avocet."]
+            .iter()
+            .any(|p| op.starts_with(p))
+            && let Some((_, method)) = op.rsplit_once('.')
+            && method.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        {
+            return format!("method '.{method}'");
+        }
+        return format!("operation '{op}'");
+    }
+    if let Some(param) = quoted("parameter '")
+        && let Some((_, ty)) = param.split_once(": ")
+    {
+        return format!("type '{}'", ty.strip_prefix("mut ").unwrap_or(ty));
+    }
+    if let Some(ty) = quoted("value of type '").or_else(|| quoted("return type '")) {
+        return format!("type '{ty}'");
+    }
+    if reason.starts_with("call to '") {
+        return "call to a function Cranelift compiles".into();
+    }
+    reason.to_string()
 }
 
 #[cfg(not(feature = "mlir"))]

@@ -59,7 +59,8 @@ fn build(source: &Path, release: bool, dest: &Path) -> Output {
     let mut cmd = avocet();
     cmd.arg("build");
     if release {
-        cmd.arg("--release");
+        // `--verbose` lists each function left to Cranelift as `'f' (reason)`.
+        cmd.args(["--release", "--verbose"]);
     }
     let out = cmd.arg("-o").arg(dest).arg(source).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
@@ -640,6 +641,55 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
         ],
     ),
 ];
+
+/// Without `--verbose`, functions left to Cranelift are grouped by cause: a method whatever its
+/// receiver, with a count, at most three functions and a pointer to `--verbose`.
+#[test]
+fn fallback_warning_groups_functions_by_cause() {
+    let dir = scratch("fallback_groups");
+    let source = dir.join("groups.avo");
+    fs::write(
+        &source,
+        "fn commas(line: str) -> i64 {\n    line.split(\",\").len\n}\n\nfn semis(text: str) -> i64 {\n    text.split(\";\").len\n}\n\nfn main() {\n    println(commas(\"a,b\") + semis(\"c;d;e\"))\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "groups"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(
+            stderr.contains(
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  method '.split': commas, semis\n  = note: pass --verbose to list every function with its reason\n"
+            ),
+            "{}",
+            text(&out)
+        );
+        assert!(!stderr.contains("(operation "), "{}", text(&out));
+    }
+
+    let threads = repo().join("tests/ui/pass/remediation_r4_threads.avo");
+    let out = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "threads"))
+        .arg(&threads)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("  4  async function: share, $spawn$4, $spawn$5, +1 more"),
+            "{}",
+            text(&out)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn remaining_ui_pass_fallbacks_are_pinned_with_their_reasons() {

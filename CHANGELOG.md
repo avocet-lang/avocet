@@ -9,6 +9,10 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 - **Declaration attributes ([RFC-0020](docs/rfcs/0020-language-attributes.md)).** `@inline` asks the optimizer to inline a function outside loops as well, with the same safety checks as automatic inlining, and becomes LLVM `inlinehint` in Release builds. `@deprecated(since:, replacement:, note:)` and `@experimental(since:, note:)` make every use of a function, method, trait method, type, trait or constant warn (`W4025`, `W4026`) in the same module and across modules without failing the build. Unknown attributes, invalid arguments, unsupported targets and duplicates are `E4020`–`E4024`. `avocet fmt` sorts attributes, `avocet doc` shows the API status, and the language server tags deprecated uses and completions.
 
+### Changed
+
+- The Release warning about functions left to Cranelift groups them by cause (a method by name, a type, a module operation, C calls) with a count and up to three functions per line. `avocet build --verbose` and `avocet run --verbose` list every function with its reason.
+
 ### Fixed
 
 - Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.

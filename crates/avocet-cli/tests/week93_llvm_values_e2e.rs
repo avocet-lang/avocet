@@ -56,7 +56,7 @@ fn exe(dir: &Path, name: &str) -> PathBuf {
 /// environment does not require one.
 fn release(source: &Path, dest: &Path) -> Option<Output> {
     let out = avocet()
-        .args(["build", "--release", "-o"])
+        .args(["build", "--release", "--verbose", "-o"])
         .arg(dest)
         .arg(source)
         .output()

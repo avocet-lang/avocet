@@ -81,11 +81,17 @@ $ avocet build --release
 Built [release] ...\target\release\checkout.exe (2 package(s), ...) [MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0] [LLVM -O3: C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3]
 ```
 
-Release 결과 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 이유와 함께 경고가 나옵니다.
+Release 결과 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 경고가 나옵니다. 경고는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
 
 ```text
-warning: LLVM Release leaves <N> of <전체> functions to Cranelift: '<함수>' (<이유>), ...
+warning: LLVM Release leaves 105 of 696 functions to Cranelift:
+  64  method '.chars': terminal.style.color_from_hex, terminal.style.strip_ansi, terminal.tui.buffer.wrap_single_line, +61 more
+   7  type 'Session': terminal.tui.app.end, terminal.tui.app.area, terminal.tui.app.last_diff_count, +4 more
+   1  operation 'std.fs.exists': todo.storage.load_todos
+  = note: pass --verbose to list every function with its reason
 ```
+
+`--verbose`를 주면 원인마다 모든 함수를 `'<함수>' (<이유>)` 형식으로 한 줄씩 나열합니다. LLVM으로 하강할 수 있는 함수가 하나도 없어 전체를 Cranelift로 빌드할 때도 같은 목록이 경고 아래에 나옵니다.
 
 ### Cranelift로 대체되는 경우
 
