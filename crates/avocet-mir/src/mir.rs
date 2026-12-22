@@ -330,6 +330,9 @@ pub enum MirExprKind {
         op: BinaryOp,
         left: Box<MirExpr>,
         right: Box<MirExpr>,
+        /// Concrete equality plan retained from HIR for `==` and `!=`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_eq_plan: Option<avocet_hir::ValueEqPlan>,
     },
     Call {
         callee: MirCallee,

@@ -23,6 +23,7 @@ pub(super) fn ascii_comparison(expr: &MirExpr) -> Option<(LocalId, u8)> {
         op: BinaryOp::Eq | BinaryOp::Ne,
         left,
         right,
+        ..
     } = &expr.kind
     else {
         return None;

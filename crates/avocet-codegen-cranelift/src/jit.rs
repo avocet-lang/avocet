@@ -3403,7 +3403,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_integer_overflow(span, ty.to_string());
             arithmetic_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -3424,7 +3428,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_division_by_zero(*span);
             division_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -9024,6 +9032,7 @@ fn match_scale_add_expr<'a>(
         op: BinaryOp::Add,
         left,
         right,
+        ..
     } = &body.kind
     else {
         return None;
@@ -9037,6 +9046,7 @@ fn match_scale_add_expr<'a>(
                 op: BinaryOp::Mul,
                 left: ml,
                 right: mr,
+                ..
             } = &mul_side.kind
             else {
                 return None;
@@ -9068,7 +9078,10 @@ fn match_scale_add_expr<'a>(
 /// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
 fn match_zip_binop_expr(body: &MirExpr, x_id: LocalId, y_id: LocalId) -> Option<i64> {
     let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary { op, left, right } = &body.kind else {
+    let MirExprKind::Binary {
+        op, left, right, ..
+    } = &body.kind
+    else {
         return None;
     };
     let (MirExprKind::Local(l), MirExprKind::Local(r)) = (&left.kind, &right.kind) else {
@@ -9104,6 +9117,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Mul,
             left,
             right,
+            ..
         } => {
             if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(left, x_id)
@@ -9121,6 +9135,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } => {
             if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(right, x_id)
@@ -9157,6 +9172,7 @@ fn match_reduce_add_expr(body: &MirExpr, acc_id: LocalId, x_id: LocalId) -> bool
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } if matches!(
             (&left.kind, &right.kind),
             (MirExprKind::Local(l), MirExprKind::Local(r))

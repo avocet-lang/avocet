@@ -4705,7 +4705,9 @@ impl<'a> FnLowerer<'a> {
                 }
                 (res, oty)
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 let (lv, lty) = self.lower_par_kernel_expr(
                     left,
                     param_map,
@@ -4936,6 +4938,7 @@ fn can_speculate_kernel_expr(expr: &MirExpr) -> bool {
             op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
             left,
             right,
+            ..
         } => can_speculate_kernel_expr(left) && can_speculate_kernel_expr(right),
         MirExprKind::Call {
             callee: MirCallee::BuiltinCast(_),

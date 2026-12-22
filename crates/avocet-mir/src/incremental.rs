@@ -340,10 +340,18 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
             fnv1a_bytes(h, &[b'U', *op as u8]);
             hash_mir_expr(operand, h);
         }
-        MirExprKind::Binary { op, left, right } => {
+        MirExprKind::Binary {
+            op,
+            left,
+            right,
+            value_eq_plan,
+        } => {
             fnv1a_bytes(h, &[b'X', *op as u8]);
             hash_mir_expr(left, h);
             hash_mir_expr(right, h);
+            if let Some(plan) = value_eq_plan {
+                fnv1a_bytes(h, format!("{plan:?}").as_bytes());
+            }
         }
         MirExprKind::Call { callee, args } => {
             fnv1a_bytes(h, b"CALL");

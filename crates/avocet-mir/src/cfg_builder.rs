@@ -1608,6 +1608,7 @@ impl<'a> CfgFnBuilder<'a> {
                 op: BinaryOp::Coalesce,
                 left,
                 right,
+                ..
             } => {
                 let scrutinee = self.lower_expr(left);
                 if self.terminated {
@@ -1650,6 +1651,7 @@ impl<'a> CfgFnBuilder<'a> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
                 right,
+                ..
             } => {
                 let lhs = self.lower_expr(left);
                 if self.terminated {
@@ -1691,7 +1693,9 @@ impl<'a> CfgFnBuilder<'a> {
                 self.switch_to(merge_bb);
                 MirOperand::Place(MirPlace::Temp(result))
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 if let Some((id, ascii)) = string_for::ascii_comparison(expr)
                     && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
                 {

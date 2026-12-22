@@ -3,7 +3,7 @@ title: ValueEqPlan 구조적 값 동등 비교
 id: DESIGN-MIR-004
 type: design
 status: active
-implementation: not-started
+implementation: partial
 since: v0.1.4
 last-reviewed: 2026-12-22
 related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
@@ -43,7 +43,7 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 
 ## Implementation Status
 
-계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR plan 생성, MIR 표현, native/WASM lowering, helper 계측 및 회귀는 아직 구현하지 않았다.
+계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입 및 concrete 타입 plan builder가 추가됐으며 재귀 generic Record·Enum·Map 생성 테스트가 통과한다. HIR 비교식이 현재 지원하는 기존 타입의 plan을 보존하고 tree MIR까지 전달하는 경로도 테스트한다. Generic 요구 보존·단형화 구체화, CFG MIR 및 백엔드 소비, 구조적 비교 lowering, ownership 계측과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

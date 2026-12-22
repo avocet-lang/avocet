@@ -1089,10 +1089,16 @@ fn remap_expr(expr: &MirExpr, map: &HashMap<usize, LocalId>) -> MirExpr {
             op: *op,
             operand: Box::new(remap_expr(operand, map)),
         },
-        MirExprKind::Binary { op, left, right } => MirExprKind::Binary {
+        MirExprKind::Binary {
+            op,
+            left,
+            right,
+            value_eq_plan,
+        } => MirExprKind::Binary {
             op: *op,
             left: Box::new(remap_expr(left, map)),
             right: Box::new(remap_expr(right, map)),
+            value_eq_plan: value_eq_plan.clone(),
         },
         MirExprKind::If {
             condition,
