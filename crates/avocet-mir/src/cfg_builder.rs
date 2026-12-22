@@ -17,7 +17,10 @@ use crate::cfg::{
     MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
     ParamOwnership, TempId,
 };
-use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt, MirStringPart};
+use crate::mir::{
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
+    MirStmt, MirStringPart,
+};
 
 mod json;
 mod string_for;
@@ -651,7 +654,11 @@ impl<'a> CfgFnBuilder<'a> {
                     });
                 } else {
                     let compound_span = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                        let spelling = if *op == AssignOp::ShlAssign { "<<=" } else { ">>=" };
+                        let spelling = if *op == AssignOp::ShlAssign {
+                            "<<="
+                        } else {
+                            ">>="
+                        };
                         self.ctx
                             .source
                             .content()
@@ -780,7 +787,24 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan:
+                    MirIterationPlan {
+                        source: MirIterationSource::Range(range),
+                        ..
+                    },
+                body,
+                span,
+                ..
+            } => {
+                self.lower_range_for(pattern, range, body, *span);
+            }
+            MirStmt::For {
+                pattern,
+                plan:
+                    MirIterationPlan {
+                        source: MirIterationSource::Expression(iterable),
+                        ..
+                    },
                 body,
                 span,
             } if matches!(&iterable.ty, Ty::List(elem)
@@ -799,14 +823,22 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan:
+                    MirIterationPlan {
+                        source: MirIterationSource::Expression(iterable),
+                        ..
+                    },
                 body,
                 span,
             } if matches!(iterable.ty, Ty::Map { .. }) => {
                 self.lower_map_for(pattern, iterable, body, *span);
             }
             MirStmt::For {
-                iterable,
+                plan:
+                    MirIterationPlan {
+                        source: MirIterationSource::Expression(iterable),
+                        ..
+                    },
                 body,
                 span,
                 ..
@@ -869,6 +901,199 @@ impl<'a> CfgFnBuilder<'a> {
                 let _ = self.lower_expr(expr);
             }
         }
+    }
+
+    fn lower_range_for(
+        &mut self,
+        pattern: &HirPattern,
+        range: &MirRange,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        let start = self.lower_expr(&range.start);
+        let end = self.lower_expr(&range.end);
+        let step = range
+            .step
+            .as_ref()
+            .map(|step| self.lower_expr(step))
+            .unwrap_or_else(|| {
+                if range.ty.is_int() {
+                    MirOperand::ConstInt("1".into())
+                } else {
+                    MirOperand::ConstInt("1".into())
+                }
+            });
+        if self.terminated {
+            return;
+        }
+        let cursor = self.new_temp(range.ty.clone());
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(cursor),
+            rvalue: MirRvalue::Use(start),
+            span,
+        });
+        if range.step.is_some() {
+            let nonzero = self.assign_temp(
+                Ty::Bool,
+                MirRvalue::Binary {
+                    op: BinaryOp::Ne,
+                    left: step.clone(),
+                    right: MirOperand::ConstInt("0".into()),
+                },
+                range.span,
+            );
+            self.push_inst(MirInst::ContractCheck {
+                kind: ContractCheckKind::Assert,
+                condition: "range step != 0".into(),
+                target: None,
+                operand: Some(nonzero),
+                message: Some("range step cannot be zero".into()),
+                site: None,
+                span: range.span,
+            });
+        }
+        let header = self.new_block("range.header");
+        let ascending_check = self.new_block("range.ascending");
+        let descending_check = self.new_block("range.descending");
+        let item = self.new_block("range.body");
+        let exit = self.new_block("range.exit");
+        self.set_terminator(MirTerminator::Goto { target: header });
+        self.switch_to(header);
+        let current = MirOperand::Place(MirPlace::Temp(cursor));
+        let positive = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Gt,
+                left: step.clone(),
+                right: MirOperand::ConstInt("0".into()),
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: positive.clone(),
+            then_bb: ascending_check,
+            else_bb: descending_check,
+        });
+        self.switch_to(ascending_check);
+        let ascending = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: current.clone(),
+                right: end.clone(),
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: ascending,
+            then_bb: item,
+            else_bb: exit,
+        });
+        self.switch_to(descending_check);
+        let descending = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Gt,
+                left: current.clone(),
+                right: end,
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: descending,
+            then_bb: item,
+            else_bb: exit,
+        });
+        self.switch_to(item);
+        self.lower_pattern_bindings(pattern, &current, &range.ty, span);
+        let _ = self.lower_scoped_block(body);
+        if !self.terminated {
+            let (min, max) = range.ty.int_range().expect("Range type is integer");
+            let boundary = |value: i128| {
+                if range.ty == Ty::U64 {
+                    MirOperand::ConstU64(value.to_string())
+                } else {
+                    MirOperand::ConstInt(value.to_string())
+                }
+            };
+            let ascending_advance = self.new_block("range.advance.ascending");
+            let descending_check = self.new_block("range.advance.descending_check");
+            let advance = self.new_block("range.advance");
+            let unsigned = matches!(range.ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+            if unsigned {
+                self.set_terminator(MirTerminator::Goto {
+                    target: ascending_advance,
+                });
+            } else {
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: positive,
+                    then_bb: ascending_advance,
+                    else_bb: descending_check,
+                });
+            }
+            self.switch_to(ascending_advance);
+            let ascending_limit = self.assign_temp(
+                range.ty.clone(),
+                MirRvalue::Binary {
+                    op: BinaryOp::Sub,
+                    left: boundary(max),
+                    right: step.clone(),
+                },
+                span,
+            );
+            let ascending_safe = self.assign_temp(
+                Ty::Bool,
+                MirRvalue::Binary {
+                    op: BinaryOp::Le,
+                    left: current.clone(),
+                    right: ascending_limit,
+                },
+                span,
+            );
+            self.set_terminator(MirTerminator::SwitchBool {
+                cond: ascending_safe,
+                then_bb: advance,
+                else_bb: exit,
+            });
+            if !unsigned {
+                self.switch_to(descending_check);
+                let descending_limit = self.assign_temp(
+                    range.ty.clone(),
+                    MirRvalue::Binary {
+                        op: BinaryOp::Sub,
+                        left: boundary(min),
+                        right: step.clone(),
+                    },
+                    span,
+                );
+                let descending_safe = self.assign_temp(
+                    Ty::Bool,
+                    MirRvalue::Binary {
+                        op: BinaryOp::Ge,
+                        left: current.clone(),
+                        right: descending_limit,
+                    },
+                    span,
+                );
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: descending_safe,
+                    then_bb: advance,
+                    else_bb: exit,
+                });
+            }
+            self.switch_to(advance);
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Temp(cursor),
+                rvalue: MirRvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: current,
+                    right: step,
+                },
+                span,
+            });
+            self.set_terminator(MirTerminator::Goto { target: header });
+        }
+        self.switch_to(exit);
     }
 
     /// `for x in xs` over a list, as the tree translator runs it: the list and its length are
@@ -1510,11 +1735,7 @@ impl<'a> CfgFnBuilder<'a> {
                         right: rhs,
                     }
                 };
-                self.assign_temp(
-                    expr.ty.clone(),
-                    rvalue,
-                    span,
-                )
+                self.assign_temp(expr.ty.clone(), rvalue, span)
             }
             MirExprKind::Call { callee, args } => {
                 let (callee_name, mut lowered_args) = match callee {

@@ -82,6 +82,19 @@ fn python_with_wasmtime() -> Option<&'static str> {
     python
 }
 
+fn python_with_wasmtime_path() -> Option<PathBuf> {
+    let venv = workspace_root().join(".venv/bin/python3");
+    if venv.is_file()
+        && Command::new(&venv)
+            .args(["-c", "import wasmtime"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    {
+        return Some(venv);
+    }
+    python_with_wasmtime().map(PathBuf::from)
+}
+
 #[test]
 fn cli_build_wasm32_wasip2_emits_wit_component_and_executes_in_node_and_python() {
     let root = workspace_root();
@@ -193,6 +206,53 @@ fn cli_build_wasm32_wasip2_emits_wit_component_and_executes_in_node_and_python()
     let _ = fs::remove_file(&out_wit);
     let _ = fs::remove_file(&out_comp);
     let _ = fs::remove_file(&out_ll);
+}
+
+#[test]
+fn range_and_enumerate_run_on_wasm32_wasip2() {
+    let root = workspace_root();
+    let source = root.join("tests/wasm/range_enumerate.avo");
+    let output = temp_file("range_iteration", ".wasm");
+    let build = Command::new(avocet_bin())
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&output)
+        .arg(&source)
+        .output()
+        .expect("run Avocet WASM build");
+    assert!(
+        build.status.success(),
+        "WASM build failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(
+        output.is_file(),
+        "missing WASM artifact {}",
+        output.display()
+    );
+    let component = output.with_file_name(format!(
+        "{}.component.wasm",
+        output.file_stem().unwrap().to_string_lossy()
+    ));
+    if let Some(python) = python_with_wasmtime_path() {
+        let host = root.join("tests/wasm/host_component.py");
+        let run = Command::new(python)
+            .arg(host)
+            .arg("command")
+            .arg(&component)
+            .output()
+            .expect("run Range/enumerate WASM component");
+        assert!(
+            run.status.success(),
+            "WASM component failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "12\n6\n");
+    }
+    let _ = fs::remove_file(&component);
+    let _ = fs::remove_file(output.with_extension("wit"));
+    let _ = fs::remove_file(output);
 }
 
 #[test]

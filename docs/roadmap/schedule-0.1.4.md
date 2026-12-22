@@ -59,8 +59,18 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w6 — LANG-5 범위 반복과 `enumerate`
 
-- [ ] 승인된 RFC-0018에 따라 half-open `start..end [by step]` Range와 checked zero/direction/overflow 동작을 구현한다. 빈·경계 범위를 Cranelift 및 실제 LLVM에서 검증한다.
-- [ ] 승인된 RFC-0018에 따라 0-based `i64` index의 eager, composable `enumerate()`를 구현한다. 빈·한 원소·index 경계, 중첩 순회 및 adapter composition을 JIT·Debug·실제 LLVM Release에서 검증한다.
+- [x] Half-open `start..end [by step]` Range를 cursor loop로 구현했다. 오름·내림·역방향·빈 범위, 8개 정수 폭과 signed/unsigned 경계 예제를 JIT, Debug 및 실제 LLVM Release에서 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)).
+- [x] 정적 zero step 진단, 동적 zero step trap, 단일 평가 순서와 async suspension 뒤 endpoint 사용을 회귀로 검증했다. Map/List COW source와 generic range endpoint도 현재 회귀에 포함한다.
+- [x] Range가 다음 step이 타입 경계를 넘을 수 있는 signed/unsigned 상한·하한에서 endpoint 밖 덧셈을 피하는지 검증했다. `i8`, `u8`, `i64::MIN` step과 기존 `i64`/`u64` 상한 사례가 JIT, Debug 및 실제 LLVM Release 회귀에 포함된다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo)).
+- [x] 0-based `i64` index의 eager `enumerate()`를 List, `str.chars()`, Range 및 native Map에 연결하고 기존 eager adapter와 조합한다. 빈·한 원소, index 순서, List/Map COW, `map`/`sum` 조합과 JIT strict allocation audit, Debug 및 실제 LLVM Release를 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo), [`iteration.avo`](../../tests/benchmarks/language_features/iteration.avo)).
+- [x] Nested List/Range `enumerate()`, `return`·`?` 조기 종료, COW 결과와 item 소유권 경로를 strict allocation audit, Debug 및 실제 LLVM Release에서 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo)). Async cancellation 중 enumerate source가 살아 있는 loop body와 LIFO defer 정리를 Cranelift JIT/AOT에서 확인했다([`remediation_r4_e2e.rs`](../../crates/avocet-cli/tests/remediation_r4_e2e.rs)).
+- [x] `enumerate()` index 증가가 checked `i64` arithmetic으로 lowering되는지 LLVM IR에서 확인했다([`enumerate_index_advance_uses_checked_i64_arithmetic`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)). 경계 trap은 공통 checked integer lowering을 따르며 `i64` overflow의 `E3021` 계약은 [COR-6 회귀](../../crates/avocet-cli/tests/cor6_integer_e2e.rs)에서 검증한다. `i64::MAX` 크기의 source를 직접 materialize하는 검증은 현실적인 메모리 한계 때문에 수행하지 않았다.
+- [x] HIR/MIR 공통 typed plan에 source, item type, 순서 및 접근 정보를 연결했다. staged 구현 대비 paired LLVM Release workload는 +0.18%였고 checksum과 최대 RSS(28,712 KiB)가 같았다([W6 성능 보고서](../reports/benchmarks/0.1.4-w6-iteration-baseline.md)).
+- [x] Source Effect Summary에 side effects, traps, evaluation order, termination, ownership 및 item dependency 축을 추가하고 각 축에 `Known`/`Unknown` 상태를 둔다. 아직 증명하지 않은 사용자 표현식 효과와 소유권 사실은 `Unknown`으로 보존한다([IterationPlan 설계](../design/mir/iteration-plan.md)).
+- [x] 반복 source 평가 1회, Range start/end/step 순서와 유한 종료성의 최소 Known 사실을 HIR plan 생성에서 기록하고 MIR까지 전달한다. HIR unit tests가 Known/Unknown 분류를 고정한다.
+- [x] W6 관련 full regression을 다시 실행했다. week97 LLVM/Cranelift/JIT E2E 25개, async cancellation cleanup, WASM Range/List enumerate 실행 및 HIR unit tests가 통과했다.
+- [ ] Adapter/closure별 Effect Summary 및 composable adapter graph를 HIR/MIR에 연결하고 최적화 판정이 해당 사실을 소비하도록 한다.
+- [ ] Workload 크기별 측정 및 전체 성능 게이트를 완료한다. 따라서 LANG-5 전체 완료 조건은 아직 충족하지 않았다.
 
 ### 0.1.4-w7 — LANG-6 구조적 동등 비교
 
@@ -69,9 +79,24 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
 
-- [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 구현 예정으로 반영했다.
-- [ ] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 진행 중: 기능과 테스트, 기존 인라이너의 `return` 결함 수정이 들어갔고 명세의 구현 예정 표시를 제거했다. 다른 패키지 사이의 상태 경고 테스트가 남았다([설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)).
-- [ ] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다. 진행 중: `@inline` 유무 출력 비교는 JIT·Debug·실제 LLVM Release·WASM(Wasmtime)에서 통과했고, 보고서가 남았다.
+- [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 반영했다.
+- [x] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 현황은 [설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)에 있다.
+  - [x] 공통 문법·Formatter, Attribute 등록표와 HIR 검증(`E4020`~`E4024`).
+  - [x] `@deprecated`·`@experimental` 경고(`W4025`/`W4026`)와 경로 통합, 패키지·모듈 경계 경고, `since` 형식 검사.
+  - [x] 패키지 metadata: 모듈 interface 지문에 API 상태 반영.
+  - [x] `@inline`: MIR 인라인 후보 확장과 `InliningStats`, 인라이너 `return` 결함 수정, MLIR `avocet.inline_hint` → LLVM `inlinehint`.
+  - [x] `avocet doc`(HTML, `llms.txt`), LSP, MCP 연동.
+  - [x] 모든 명령·형식·빌드 캐시 적중에서 같은 경고 보고: 캐시 표시 파일의 진단 저장과 재출력([DESIGN-TOOL-005](../design/tooling/workspace-build-cache.md)), `build`·`run`의 AI-JSON 경고와 `run` 진단 스트림 분리([ADR-0022](../adr/0022-build-and-run-diagnostic-reports.md), 승인).
+  - [x] Release LLVM 객체 캐시의 API 상태 분리와 `@inline` 추적.
+  - [x] Debug 영속 Cranelift 함수 캐시([DESIGN-CG-007](../design/codegen/object-cache.md), [ADR-0023](../adr/0023-persistent-object-cache.md)): 구현, 코드 생성의 해시 순서 의존 제거, CLI 회귀 테스트, 기존 방식과의 빌드 시간·재사용률 비교([보고서](../reports/release-validation/0.1.4-w8-language-attributes.md#증분-빌드-성능)).
+- [x] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다. 결과는 [w8 보고서](../reports/release-validation/0.1.4-w8-language-attributes.md)에 있다.
+  - [x] Verification 항목별 테스트 대조와 백엔드별(J·D·L·W) 정확성 검증, 백엔드별 인라인 적용·미지원 범위 기록.
+  - [x] WASM 성능 회귀 수정: 방출기 원인 두 가지를 고쳐 인라인 쪽 차이가 약 1%로 다른 백엔드와 같은 수준이 되었다.
+  - [x] 명세의 구현 예정 표시 제거.
+  - [x] 최종 변경 뒤 RFC-0020 Verification 전체 재검증.
+  - [x] LLVM·Wasmtime 필수 조건의 전체 회귀 테스트와 결과 기록(502 통과, 기존 week97 결함 1 실패). w7 리스트 구조 비교의 LLVM lowering 결함(week97)은 별도로 관리한다.
+  - [x] Debug·Release 증분 빌드 성능 측정(최초 빌드, 변경 없는 재빌드, 단일 함수 변경, API 상태 변경)과 보고서 기록.
+  - [x] 설계·RFC·ADR·명세·보고서 일관성 확인, 문서 검사(문제 0), 신규 소스·테스트·문서 파일의 git 추적.
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
 
@@ -91,4 +116,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐으며 구현·회귀·성능 검증이 남아 있다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했으며 w8 검증 보고서와 패키지 간 상태 경고 테스트가 남았다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐으며 구현·회귀·성능 검증이 남아 있다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

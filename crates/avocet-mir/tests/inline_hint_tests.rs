@@ -157,3 +157,160 @@ fn main() {
     });
     assert_eq!(returns, 0, "{:#?}", main.body);
 }
+
+/// The RFC-0020 edge cases of `@inline`, all accepted without a diagnostic: a recursive
+/// function is never inlined into itself; a call through a function value stays indirect; a
+/// generic function keeps the hint on each monomorphic instance for the backends, though the
+/// MIR inliner takes no generic callee; `async fn` and `impl` methods are not MIR inlining
+/// candidates. Only the direct call to the plain helper is inlined.
+#[test]
+fn inline_hint_edge_cases_keep_their_calls() {
+    let program = lower(
+        r#"
+@inline
+fn fact(n: i64) -> i64 {
+    if n <= 1 {
+        return 1
+    }
+    return n * fact(n - 1)
+}
+
+@inline
+fn twice(x: i64) -> i64 {
+    return x * 2
+}
+
+@inline
+fn first<T>(a: T, b: T) -> T {
+    return a
+}
+
+@inline
+async fn later(x: i64) -> i64 {
+    return x + 1
+}
+
+struct P {
+    x: i64
+}
+
+impl P {
+    @inline
+    fn get(self) -> i64 {
+        return self.x
+    }
+}
+
+fn caller(a: i64) -> i64 {
+    let f = twice
+    let p = P { x: a }
+    return fact(a) + f(a) + twice(a) + first(a, 2) + p.get()
+}
+
+fn main() {
+    print("{caller(3)}")
+}
+"#,
+    );
+    let stats = &program.inlining_stats;
+    assert_eq!(
+        stats.hinted_callees, 1,
+        "only `twice` is a candidate: {stats:?}"
+    );
+    assert_eq!(stats.hinted_inlined_sites, 1, "{stats:?}");
+    let calls = direct_calls(&program, "caller");
+    assert!(calls.contains(&"fact".to_string()), "{calls:?}");
+    assert!(!calls.contains(&"twice".to_string()), "{calls:?}");
+    assert!(
+        calls.iter().any(|c| c.starts_with("first")),
+        "generic call stays: {calls:?}"
+    );
+    let fact = program
+        .functions
+        .iter()
+        .find(|f| f.sig.name == "fact")
+        .unwrap();
+    assert!(
+        direct_calls(&program, "fact").contains(&"fact".to_string()),
+        "recursion is not unrolled: {:#?}",
+        fact.body
+    );
+    let instances: Vec<_> = program
+        .functions
+        .iter()
+        .filter(|f| f.sig.name.starts_with("first") && f.sig.generic_params.is_empty())
+        .collect();
+    assert!(!instances.is_empty(), "no monomorphic instance of first");
+    assert!(
+        instances.iter().all(|f| f.sig.inline_hint),
+        "each instance keeps the hint"
+    );
+    let later = program
+        .functions
+        .iter()
+        .find(|f| f.sig.name == "later")
+        .unwrap();
+    assert!(later.sig.inline_hint && later.sig.is_async);
+    let get = program
+        .impls
+        .iter()
+        .flat_map(|i| &i.methods)
+        .find(|m| m.sig.name == "get")
+        .unwrap();
+    assert!(
+        get.sig.inline_hint,
+        "the backends still see the method hint"
+    );
+}
+
+/// A hinted function of another module keeps its hint in that module's export, but a caller
+/// sees only its interface, so the call stays an imported call (RFC-0020 "모듈 간 호출").
+#[test]
+fn hinted_function_of_another_module_is_called_not_inlined() {
+    let math = SourceFile::new(
+        "math.avo",
+        "@inline\npub fn twice(x: i64) -> i64 {\n    return x * 2\n}\n",
+    );
+    let parsed = avocet_parser::parse(&math);
+    let hir = avocet_hir::lower_and_check(&math, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let twice = hir
+        .program
+        .functions
+        .iter()
+        .find(|f| f.sig.name == "twice")
+        .unwrap();
+    assert!(twice.sig.inline_hint);
+    let mut registry = avocet_hir::ModuleRegistry::new();
+    registry.register(avocet_hir::ModuleExport::from_hir("math", &hir.program));
+
+    let main = SourceFile::new(
+        "main.avo",
+        "use math\nfn caller(a: i64) -> i64 {\n    return math.twice(a) + 1\n}\nfn main() {\n    print(\"{caller(3)}\")\n}\n",
+    );
+    let parsed = avocet_parser::parse(&main);
+    let hir = avocet_hir::lower_with_registry(&main, &parsed.program, &registry);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&main, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+    assert_eq!(mir.program.inlining_stats.hinted_inlined_sites, 0);
+    let caller = mir
+        .program
+        .functions
+        .iter()
+        .find(|f| f.sig.name == "caller")
+        .unwrap();
+    let mut imported = Vec::new();
+    avocet_mir::visit_block_stmts(&caller.body, &mut |stmt| {
+        if let MirStmt::Return { value: Some(v), .. } = stmt
+            && let MirExprKind::Binary { left, .. } = &v.kind
+            && let MirExprKind::Call {
+                callee: MirCallee::ImportedFunction { module, name },
+                ..
+            } = &left.kind
+        {
+            imported.push(format!("{module}.{name}"));
+        }
+    });
+    assert_eq!(imported, ["math.twice"], "{:#?}", caller.body);
+}

@@ -1,0 +1,11 @@
+async fn range_after_suspend() -> i64 {
+    let end = 5
+    await task.sleep_ms(0)
+    let mut total = 0
+    for i in 0..end { total += i }
+    total
+}
+
+test "range endpoint locals stay live across await" {
+    assert range_after_suspend() == 10
+}

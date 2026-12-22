@@ -68,7 +68,7 @@ Documentation comments are `///` line comments and `/** ... */` block comments. 
 
 ### Declaration Attributes
 
-> **Status:** implemented as specified in [RFC-0020](../rfcs/0020-language-attributes.md).
+> **Status:** implemented as specified in [RFC-0020](../rfcs/0020-language-attributes.md) and verified on Cranelift JIT, Debug/AOT, LLVM Release, and WebAssembly; results are in the [w8 validation report](../reports/release-validation/0.1.4-w8-language-attributes.md).
 
 An attribute is written as `@name` or `@name(key: value, ...)` on its own line before a declaration and its `pub`, `async`, or `extern` keyword. Documentation comments come first and stay attached across attributes. Names and keys are case-sensitive. Arguments are named only, in any order, and each value is a string literal without interpolation (ordinary escapes apply). Calls, names, and other expressions are not arguments. Only the built-in attributes below exist; there are no user-defined attributes and no conditional compilation.
 
@@ -79,7 +79,7 @@ An attribute is written as `@name` or `@name(key: value, ...)` on its own line b
 | `@experimental` | `since`, `note` (all optional) | same as `@deprecated` | Each use warns `W4026`. No opt-in or feature flag is required |
 
 - `since` is a version of the package that owns the declaration (the toolchain version for the standard library). Only its format is checked, as for a package version; it is not compared with the current version.
-- Uses include calls, function values, type references (annotations, literals, variant paths, trait bounds, `impl ... for`), and `const` reads, in the same module, the same package, or another package. A `use ... as` alias reports the original declaration. Calling a trait method through an implementation or a generic bound reports the trait method's state, so trait implementation methods cannot carry `@deprecated` or `@experimental`. One use path reports at most one warning of each kind, listing every affected declaration with its location and arguments. Warnings never fail a build.
+- Uses include calls, function values, type references (annotations, literals, variant paths, trait bounds, `impl ... for`), and `const` reads, in the same module, the same package, or another package. A `use ... as` alias reports the original declaration. Calling a trait method through an implementation or a generic bound reports the trait method's state, so trait implementation methods cannot carry `@deprecated` or `@experimental`. One use path reports at most one warning of each kind, listing every affected declaration with its location and arguments. Warnings never fail a build. `check`, `build`, `run`, and `test` report them in both diagnostic formats, also when a workspace build is reused from its cache; `run` writes compiler diagnostics to standard error so that standard output carries only the program's output ([CLI reference](../reference/cli.md#진단-출력)).
 - Both state attributes may appear on one declaration. Modules, fields, enum variants, parameters, locals, expressions, `use`, `impl`, and `test` take no attributes.
 - Errors: unknown attribute `E4020`, invalid argument (unknown key, non-string or interpolated value, malformed version, empty `()`) `E4021`, unsupported target `E4022`, duplicate attribute `E4023`, duplicate argument `E4024`. Malformed syntax uses the existing codes: a missing name or `:` is `E1021`, a missing value `E1023`, and an unclosed parenthesis `E1025`.
 - `avocet fmt` writes one attribute per line, sorted by name, with arguments in the order listed above; it keeps comments and does not remove duplicates.
@@ -176,8 +176,11 @@ let msg = match status {
 }
 
 for item in items { ... }
+for i in start..end by step { ... } // half-open integer range
 while cond { ... }
 ```
+
+An integer range is half-open: it includes values before `end` in the direction of `step`. `start`, `end` and an explicit `step` have the same concrete integer type; the default step is `1`. A zero literal is a type error and a dynamically zero step traps when iteration starts. Negative steps require a signed integer. A range in the opposite direction, or with equal endpoints, is empty. `enumerate()` eagerly returns owned `(i64, item)` pairs with indices starting at zero. Lists and ranges return a list of their items; native Maps return `(index, (key, value))` pairs in the Map's unspecified traversal order. WASM Map enumeration is unsupported because Map iteration is unsupported on that target.
 
 ### Core Library (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
@@ -187,8 +190,8 @@ Built-in methods need no `use`. List `push`, `pop`, `insert`, `remove` and `clea
 | :--- | :--- |
 | `str` | `len`, `is_empty`, `contains`, `starts_with`, `ends_with`, `find(s) -> i64?`, `trim`, `trim_start`, `trim_end`, `to_upper`, `to_lower`, `replace(from, to)`, `repeat(n)`, `split(sep) -> [str]`, `lines`, `chars`, `slice(start, end)` (byte offsets), `compare(s) -> i64`, `parse_int() -> i64?`, `parse_float() -> f64?`, `pad_left(width, fill)`, `pad_right(width, fill)`; `<`/`<=`/`>`/`>=` compare strings |
 | numbers | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`; floats add `to_fixed(digits)` |
-| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
-| `{K: V}` | `contains(key) -> bool` checks key presence without reading or copying its value; `get(key) -> V?` returns an owned value when present and `none` otherwise; `remove(key) -> V?` removes and returns the owned value or `none`; `keys() -> [K]` returns owned keys in unspecified order |
+| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted` (numbers, `bool`, `str`), `sort_by(\|a, b\| a < b)` (stable), `sum`, `min`/`max -> T?`, `join(sep)` (`[str]`), `enumerate() -> [(i64, T)]`, `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
+| `{K: V}` | `contains(key) -> bool` checks key presence without reading or copying its value; `get(key) -> V?` returns an owned value when present and `none` otherwise; `remove(key) -> V?` removes and returns the owned value or `none`; `keys() -> [K]` returns owned keys in unspecified order; `enumerate() -> [(i64, (K, V))]` eagerly returns entries with indices in unspecified traversal order |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | Opaque handle with read-only `index` and `generation` (`u32`); constructed only by a pool; equality includes pool identity. Internally a 128-bit value containing a private `u64` pool identity and a packed `(generation << 32) \| index` word. `Id<T>?` is allocation-free and has the same size |
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir` (with parents), `list_dir` (sorted), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. Fallible calls return `Result<T, str>`; the error starts with a stable kind: `NotFound:`, `PermissionDenied:`, `AlreadyExists:`, `DirectoryNotEmpty:`, ... `write_text` and `rename` replace an existing target; `write_new` and `rename_new` preserve an existing destination and return `AlreadyExists:` |

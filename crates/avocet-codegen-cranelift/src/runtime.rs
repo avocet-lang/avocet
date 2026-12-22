@@ -3,8 +3,8 @@ use std::cell::Cell;
 use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
     build_callback_released, build_division_by_zero, build_integer_overflow,
-    build_invalid_clamp_bounds, build_invalid_shift_count,
-    build_invariant_violation, build_postcondition_violation, build_precondition_violation,
+    build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
+    build_postcondition_violation, build_precondition_violation,
 };
 
 thread_local! {
@@ -119,7 +119,10 @@ pub(crate) enum TrapEntry {
         count_ty: String,
         width: u32,
     },
-    InvalidClampBounds { span: ByteSpan, ty: String },
+    InvalidClampBounds {
+        span: ByteSpan,
+        ty: String,
+    },
     ListBounds,
     /// A struct `invariant` that was false at a construct, field-assign or method-exit site.
     Invariant {
@@ -147,8 +150,14 @@ fn format_clamp_values(lo: i64, hi: i64, type_code: i64) -> (String, String) {
         6 => ((lo as u16).to_string(), (hi as u16).to_string()),
         7 => ((lo as u32).to_string(), (hi as u32).to_string()),
         8 => ((lo as u64).to_string(), (hi as u64).to_string()),
-        9 => ((f32::from_bits(lo as u32)).to_string(), (f32::from_bits(hi as u32)).to_string()),
-        10 => (f64::from_bits(lo as u64).to_string(), f64::from_bits(hi as u64).to_string()),
+        9 => (
+            (f32::from_bits(lo as u32)).to_string(),
+            (f32::from_bits(hi as u32)).to_string(),
+        ),
+        10 => (
+            f64::from_bits(lo as u64).to_string(),
+            f64::from_bits(hi as u64).to_string(),
+        ),
         _ => (lo.to_string(), hi.to_string()),
     }
 }
@@ -366,7 +375,12 @@ impl TrapTable {
             TrapEntry::DivisionByZero { span } => build_division_by_zero(source, *span),
             TrapEntry::CallbackReleased { span } => build_callback_released(source, *span),
             TrapEntry::IntegerOverflow { span, ty } => build_integer_overflow(source, *span, ty),
-            TrapEntry::InvalidShiftCount { span, value_ty, count_ty, width } => {
+            TrapEntry::InvalidShiftCount {
+                span,
+                value_ty,
+                count_ty,
+                width,
+            } => {
                 let count = avocet_rt::aot::take_shift_context()
                     .map(|(raw, _, code, _)| match code {
                         5 | 6 | 7 | 8 => match code {

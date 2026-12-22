@@ -83,4 +83,14 @@ fn attributes_on_parameters_statements_and_invariants_are_unsupported_targets() 
         codes("struct S {\n    x: i64\n    @deprecated invariant x > 0\n}"),
         ["E4022"]
     );
+    // An expression, a lambda included, is an unsupported target too; the expression after
+    // the attribute still parses, so no syntax error follows.
+    assert_eq!(
+        codes("fn f() -> i64 {\n    let g = @inline |x: i64| x + 1\n    return g(1)\n}"),
+        ["E4022"]
+    );
+    assert_eq!(
+        codes("fn f() -> i64 {\n    return @deprecated(note: \"x\") 1 + 2\n}"),
+        ["E4022"]
+    );
 }

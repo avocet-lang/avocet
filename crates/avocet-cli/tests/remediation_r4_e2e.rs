@@ -19,8 +19,13 @@ async fn cancel_worker(ready: str, log: str) -> Result<str, str> {
             defer fs.append_text(log, "outer")
             defer fs.append_text(log, "inner,")
             let _ready = fs.write_text(ready, "ready")
-            task.sleep_ms(10000)
-            let _wrong = fs.append_text(log, "ran")
+            let values = ["owned"]
+            for (index, item) in values.enumerate() {
+                defer fs.append_text(log, "item,")
+                assert index == 0 and item == "owned"
+                task.sleep_ms(10000)
+                let _wrong = fs.append_text(log, "ran")
+            }
         })
         let mut ticks = 0
         while not fs.exists(ready) and ticks < 2000 {
@@ -38,7 +43,7 @@ pub fn main() {
 }
 
 test "cancellation only resumes the registered LIFO cleanups" {
-    assert (cancel_worker("@READY@", "@LOG@") ?? "error") == "inner,outer"
+    assert (cancel_worker("@READY@", "@LOG@") ?? "error") == "item,inner,outer"
 }
 "#;
     let source = dir.join("main.avo");
@@ -67,7 +72,10 @@ test "cancellation only resumes the registered LIFO cleanups" {
         assert!(built.status.success(), "{built:?}");
         let run = Command::new(&output).output().unwrap();
         assert!(run.status.success(), "{run:?}");
-        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "inner,outer");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "item,inner,outer"
+        );
     }
     fs::remove_dir_all(dir).unwrap();
 }

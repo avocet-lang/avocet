@@ -92,13 +92,12 @@ impl Outliner {
                 }
                 MirStmt::While {
                     condition, body, ..
-                }
-                | MirStmt::For {
-                    iterable: condition,
-                    body,
-                    ..
                 } => {
                     self.expr(condition, locals, cfg);
+                    self.block(body, locals, cfg);
+                }
+                MirStmt::For { plan, body, .. } => {
+                    plan.visit_exprs_mut(|expr| self.expr(expr, locals, cfg));
                     self.block(body, locals, cfg);
                 }
                 _ => {}
@@ -161,9 +160,7 @@ impl Outliner {
                     MirCallee::Method { receiver, .. }
                     | MirCallee::BuiltinFloatAbs(receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. }
-                    | MirCallee::Dynamic(receiver) => {
-                        self.expr(receiver, locals, cfg)
-                    }
+                    | MirCallee::Dynamic(receiver) => self.expr(receiver, locals, cfg),
                     _ => {}
                 }
                 let kernel = match callee {

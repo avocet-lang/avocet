@@ -15,7 +15,8 @@ use avocet_hir::{
 };
 
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
 
 thread_local! {
@@ -90,7 +91,13 @@ pub fn lower_module_mir(
         };
     };
 
-    if !diagnostics.is_empty() {
+    // Warnings (`W4025`, `W4026`, ...) are reported and the module still lowers.
+    let has_errors = |diags: &[avocet_diag::Diagnostic]| {
+        diags
+            .iter()
+            .any(|d| d.severity == avocet_diag::Severity::Error)
+    };
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,
@@ -103,7 +110,7 @@ pub fn lower_module_mir(
     let mir = crate::lower_and_check(&source, &hir_prog);
     diagnostics.extend(mir.diagnostics);
 
-    if !diagnostics.is_empty() {
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,
@@ -230,13 +237,35 @@ fn hash_mir_block(block: &MirBlock, h: &mut u64) {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
                 fnv1a_bytes(h, b"FOR");
                 hash_hir_pattern(pattern, h);
-                hash_mir_expr(iterable, h);
+                fnv1a_str(h, &plan.item_type.to_string());
+                fnv1a_bytes(h, &[plan.order as u8, plan.access as u8]);
+                match &plan.source {
+                    MirIterationSource::Expression(expr) => {
+                        fnv1a_bytes(h, b"ITER");
+                        hash_mir_expr(expr, h);
+                    }
+                    MirIterationSource::Range(range) => {
+                        fnv1a_bytes(h, b"RNG");
+                        fnv1a_str(h, &range.ty.to_string());
+                        for expr in range.expressions() {
+                            hash_mir_expr(expr, h);
+                        }
+                        fnv1a_bytes(
+                            h,
+                            if range.step.is_some() {
+                                b"STEP"
+                            } else {
+                                b"DEF"
+                            },
+                        );
+                    }
+                }
                 hash_mir_block(body, h);
             }
             MirStmt::Defer { body, .. } => {

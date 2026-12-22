@@ -6,7 +6,7 @@ use avocet_diag::{
 };
 use avocet_hir::{
     BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind,
-    HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
+    HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
 };
 
 use crate::aliasing::{
@@ -15,8 +15,9 @@ use crate::aliasing::{
 };
 use crate::cfg_builder::CfgLoweringContext;
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirMapEntry,
-    MirMatchArm, MirProgram, MirStmt, MirStringPart, MirStructLitField, MirTest, RootPlace,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirIterationPlan,
+    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
+    MirStructLitField, MirTest, RootPlace,
 };
 
 pub(crate) struct MirBuilder<'a> {
@@ -220,12 +221,32 @@ impl<'a> MirBuilder<'a> {
             },
             HirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 span,
             } => MirStmt::For {
                 pattern: pattern.clone(),
-                iterable: self.lower_expr(iterable, locals),
+                plan: MirIterationPlan {
+                    source: match &plan.source {
+                        HirIterationSource::Expression(expr) => {
+                            MirIterationSource::Expression(self.lower_expr(expr, locals))
+                        }
+                        HirIterationSource::Range(range) => MirIterationSource::Range(MirRange {
+                            start: self.lower_expr(&range.start, locals),
+                            end: self.lower_expr(&range.end, locals),
+                            step: range
+                                .step
+                                .as_ref()
+                                .map(|step| self.lower_expr(step, locals)),
+                            ty: range.ty.clone(),
+                            span: range.span,
+                        }),
+                    },
+                    item_type: plan.item_type.clone(),
+                    order: plan.order,
+                    access: plan.access,
+                    effects: plan.effects.clone(),
+                },
                 body: self.lower_block(body, locals),
                 span: *span,
             },

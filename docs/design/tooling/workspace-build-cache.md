@@ -1,0 +1,99 @@
+---
+title: 작업 공간 빌드 캐시와 경고 재출력
+id: DESIGN-TOOL-005
+type: design
+status: active
+implementation: complete
+since: v0.1.4
+last-reviewed: 2026-12-22
+related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
+---
+
+# 작업 공간 빌드 캐시와 경고 재출력
+
+## Overview
+
+작업 공간의 `avocet build`와 `avocet run`은 입력이 바뀌지 않았으면 이전 출력 파일을 그대로 쓴다. 출력 옆의 표시 파일 `<출력>.avocet-cache`에 출력을 만든 입력의 지문, 출력 내용의 지문, 그 빌드가 보고한 경고를 저장한다. 캐시가 적중하면 프런트엔드를 실행하지 않고 저장한 경고를 처음 빌드와 같은 형식으로 다시 출력한다. 사용법은 [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)에 있다.
+
+## Goals and Non-goals
+
+- 바뀐 것이 없는 빌드와 실행은 컴파일 없이 끝낸다.
+- 적중한 빌드도 처음 빌드와 같은 진단을 보고한다. 경고는 캐시 적중 여부와 관계없이 빠지지 않는다.
+- 단일 파일, WASM, `--emit-llvm-ir`, `use py`를 쓰는 작업 공간은 대상이 아니다. 함수·모듈 단위 재사용은 이 캐시가 아니라 아래 객체 캐시가 맡는다.
+
+## Invariants
+
+1. 적중은 표시 파일의 형식 번호, 입력 지문, 출력 파일 내용의 지문이 모두 같을 때만 일어난다. 하나라도 다르거나 표시 파일을 읽거나 해석할 수 없으면 적중하지 않는다.
+2. 적중한 빌드가 보고하는 진단은 그 출력을 만든 빌드가 보고한 진단과 같다. 코드, 심각도, 범주, 메시지, 주·보조 위치(파일, 줄, 열, 코드 조각, 레이블), 문맥 기호, 패치를 그대로 저장하고 복원한다.
+3. 오류가 있는 빌드는 출력을 만들지 않으므로 표시 파일도 쓰지 않는다. 저장되는 진단은 경고뿐이다.
+4. 진단을 바꿀 수 있는 입력(모든 패키지의 매니페스트와 `.avo` 내용)은 입력 지문에 들어간다. 따라서 저장한 경고가 현재 소스와 다를 수 없다.
+
+## Data Structures
+
+표시 파일은 한 줄의 JSON이다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `format` | 표시 파일 형식 번호. 현재 4 |
+| `fingerprint` | 입력 지문(16진 64비트) |
+| `output` | 출력 파일 바이트의 지문 |
+| `diagnostics` | [AI-JSON v1.0](../../spec/ai-json-v1.0.schema.json)의 `Diagnostic` 배열. 처음 빌드가 보고한 경고 |
+
+## Algorithms
+
+입력 지문은 다음을 해시한다.
+
+- 형식 문자열 `avocet-cli-build-cache-v4`
+- 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일)
+- `[native]` 설정, FFI 옵션, `AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
+- 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
+- 진입 패키지, 출력 경로, 타깃, 프로필, `--emit-obj`, GPU 옵션
+- 실행 중인 `avocet` 실행 파일의 크기와 수정 시각
+
+적중하면 Lockfile을 갱신하고, `[native]` 계획을 설정하고, runtime 파일을 복사한 뒤 저장한 경고를 출력한다. 빗나가면 프런트엔드부터 다시 빌드하고, 출력이 만들어지면 표시 파일을 새로 쓴다.
+
+## Interfaces and Contracts
+
+경고를 출력하는 위치와 형식은 캐시 적중 여부와 관계없이 같다. 규칙은 [ADR-0022](../../adr/0022-build-and-run-diagnostic-reports.md)와 [CLI 레퍼런스](../../reference/cli.md#진단-출력)에 있다.
+
+### 진단 무효화와 코드 생성 무효화
+
+두 무효화는 키가 다르다.
+
+| 대상 | 키 | API 상태(`@deprecated`, `@experimental`)만 바꾼 경우 |
+| --- | --- | --- |
+| 진단(이 캐시) | 패키지 내용 체크섬을 포함한 입력 지문 | 빗나간다. 프런트엔드가 새 경고를 만든다 |
+| Release LLVM 객체 | 모듈 LLVM IR과 도구 식별자(`target/release/llvm-objects`) | IR이 같으므로 모듈 객체를 재사용한다(`llvm-cache=k/m`) |
+| Cranelift 함수 | 함수의 CLIF와 대상 ISA·플래그(`target/<프로필>/cranelift-objects`, [DESIGN-CG-007](../codegen/object-cache.md)) | CLIF가 같으므로 함수 기계어를 재사용한다(`cranelift-cache=k/m`) |
+
+API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../frontend/language-attributes.md)). 그래서 상태만 바꾼 빌드는 Debug와 Release 모두 경고를 새로 만들고 코드 생성 결과는 재사용한다.
+
+## Error Handling and Edge Cases
+
+- 표시 파일을 쓰지 못해도 빌드는 성공한다. 다음 빌드가 빗나갈 뿐이다.
+- 출력 파일을 지우거나 고치면 출력 지문이 달라져 빗나간다.
+- CRLF와 LF만 다른 소스는 체크섬이 같아 적중한다. 진단의 줄과 열은 같다.
+
+## Performance Considerations
+
+적중 여부를 판단하려면 모든 패키지의 소스를 읽어 체크섬을 계산하고 출력 파일을 한 번 해시한다. 프런트엔드와 코드 생성은 실행하지 않는다. 표시 파일을 쓸 때도 출력 파일을 한 번 해시한다.
+
+## Testing and Verification
+
+| 검증 | 테스트 |
+| --- | --- |
+| 적중한 `build`·`run`이 사람용·AI-JSON 형식 모두에서 처음 빌드와 같은 경고를 출력하고 프런트엔드를 실행하지 않음 | [`build_cache_hits_replay_the_warnings_of_the_cached_build`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs) |
+| 상태만 바꾸면 빗나가고 새 경고를 보고하며, 다음 적중은 새 경고를 다시 출력 | 같은 테스트 |
+| 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | [`release_object_cache_ignores_status_and_tracks_inline`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs) |
+
+## Implementation Status
+
+[`main.rs`](../../../crates/avocet-cli/src/main.rs)의 `workspace_build_cache`, `build_cache_hit`, `write_build_cache`에 구현되어 있다.
+
+## Known Limitations
+
+- 호환성 정책: 표시 파일은 로컬 빌드 산출물이며 공개 형식이 아니다. 필드나 의미가 바뀌면 형식 번호와 형식 문자열을 함께 올린다. 다른 형식의 표시 파일은 빗나가고 다음 빌드가 덮어쓴다. 입력 지문에 `avocet` 실행 파일이 들어가므로 다른 버전의 CLI는 서로의 캐시를 쓰지 않는다.
+
+## Related Documents
+
+[Cranelift 백엔드](../codegen/cranelift.md) · [Language Attribute](../frontend/language-attributes.md) · [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)

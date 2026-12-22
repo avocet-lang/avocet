@@ -54,6 +54,9 @@ pub struct BuildOptions {
     /// the exports its modules' objects converge to. With them, every module of a project
     /// compiles once and in parallel; without them, in dependency order until they converge.
     pub native_exports: Option<HashMap<String, crate::jit::NativeExport>>,
+    /// The directory of the persistent Cranelift function cache of a project build
+    /// (DESIGN-CG-007), or `None` to compile every function. Single-file builds ignore it.
+    pub object_cache: Option<PathBuf>,
 }
 
 /// Resolved `-l` libraries and `-L` directories handed to the system linker.
@@ -116,6 +119,9 @@ pub struct BuildReport {
     pub link_ms: f64,
     pub total_ms: f64,
     pub linker_used: String,
+    /// How the persistent function cache served a project build's Cranelift functions;
+    /// `None` without a cache.
+    pub cranelift_cache: Option<crate::object_cache::CacheUse>,
 }
 
 /// Discovered `avocet-rt` library artifacts on disk.
@@ -155,6 +161,7 @@ pub(crate) fn build_native(
                 emit_c_main,
                 target_triple: opts.target_triple.clone(),
                 llvm_symbols: HashSet::new(),
+                function_cache: None,
             },
             fat,
         )?;
@@ -185,6 +192,7 @@ pub fn build_mixed_host(
                 emit_c_main,
                 target_triple: None,
                 llvm_symbols,
+                function_cache: None,
             },
             None,
         )?;
@@ -234,6 +242,7 @@ fn build_host_objects(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: format!("none (--emit-obj, target={target_label})"),
+            cranelift_cache: None,
         });
     }
 
@@ -289,6 +298,7 @@ fn build_host_objects(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        cranelift_cache: None,
     })
 }
 
@@ -348,6 +358,13 @@ fn compile_project_objects(
                     .and_then(|symbols| symbols.get(mod_name))
                     .cloned()
                     .unwrap_or_default(),
+                function_cache: opts.object_cache.as_deref().map(|dir| {
+                    crate::object_cache::cranelift_pack_path(
+                        dir,
+                        mod_name,
+                        opts.target_triple.as_deref(),
+                    )
+                }),
             },
             fat,
             native_exports,
@@ -526,10 +543,17 @@ pub(crate) fn build_project_native(
         llvm.as_ref().map(|l| &l.symbols),
         prefer_direct_cc,
     )?;
+    let mut cranelift_cache = opts
+        .object_cache
+        .as_ref()
+        .map(|_| crate::object_cache::CacheUse::default());
     for ((mod_name, _), obj) in modules.iter().zip(objects) {
         let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
         total_compile_ms += obj.compile_ms;
+        if let (Some(total), Some(used)) = (&mut cranelift_cache, obj.cache_use) {
+            *total += used;
+        }
 
         if opts.emit_object_only {
             if is_entry {
@@ -586,6 +610,7 @@ pub(crate) fn build_project_native(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: "none (--emit-obj)".to_string(),
+            cranelift_cache,
         });
     }
 
@@ -607,6 +632,15 @@ pub(crate) fn build_project_native(
     }
     let linker_used = link_result?;
     let link_ms = link_start.elapsed().as_secs_f64() * 1000.0;
+    // The packs of modules this project no longer has (DESIGN-CG-007 capacity policy).
+    if let Some(dir) = &opts.object_cache {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| name.as_str()).collect();
+        crate::object_cache::remove_stale_cranelift_packs(
+            dir,
+            &names,
+            opts.target_triple.as_deref(),
+        );
+    }
 
     Ok(BuildReport {
         output_path: opts.output_path.clone(),
@@ -615,6 +649,7 @@ pub(crate) fn build_project_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        cranelift_cache,
     })
 }
 
@@ -948,6 +983,7 @@ fn build_cross_native(
             emit_c_main: true,
             target_triple: Some(triple.to_string()),
             llvm_symbols: HashSet::new(),
+            function_cache: None,
         },
         fat,
     )?;
@@ -1010,6 +1046,7 @@ fn build_cross_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used: format!("{cc_bin} (cross staticlib, target={triple})"),
+        cranelift_cache: None,
     })
 }
 

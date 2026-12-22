@@ -68,6 +68,8 @@ pub enum TokenKind {
     Comma,
     Colon,
     Dot,
+    /// Half-open range operator `..` (RFC-0018).
+    DotDot,
     Arrow,
     FatArrow,
     Question,
@@ -161,6 +163,7 @@ impl TokenKind {
             Self::Comma => "','",
             Self::Colon => "':'",
             Self::Dot => "'.'",
+            Self::DotDot => "'..'",
             Self::Arrow => "'->'",
             Self::FatArrow => "'=>'",
             Self::Question => "'?'",

@@ -1138,12 +1138,12 @@ impl ExprCollector<'_> {
             }
             HirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
                 self.visit_pattern(pattern);
-                self.visit_expr(iterable);
+                plan.visit_exprs(|expr| self.visit_expr(expr));
                 self.visit_block(body);
             }
             HirStmt::Defer { body, .. } => self.visit_expr(body),

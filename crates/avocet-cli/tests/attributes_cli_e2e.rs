@@ -122,6 +122,268 @@ fn doc_renders_api_status() {
     fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn workspace_check_reports_dependency_api_status_warnings() {
+    let root = temp_dir("dependency-status");
+    fs::create_dir_all(root.join("api/src")).unwrap();
+    fs::write(
+        root.join("api/Avocet.toml"),
+        "[package]\nname = \"api\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("api/src/lib.avo"),
+        "@deprecated(since: \"0.1.0\")\npub fn legacy() -> i64 { return 1 }\n@experimental\npub struct Draft { pub value: i64 }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(
+        root.join("app/Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\napi = { path = \"../api\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/src/main.avo"),
+        "use api\nfn main() { let d = api.Draft { value: api.legacy() }\n    print(\"{d.value}\")\n}\n",
+    )
+    .unwrap();
+    let result = cli()
+        .arg("check")
+        .arg("--error-format=ai-json")
+        .arg("--manifest-path")
+        .arg(root.join("app/Avocet.toml"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(stdout.matches("\"W4025\"").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("\"W4026\"").count(), 1, "{stdout}");
+    assert!(stdout.contains("api/src/lib.avo"), "{stdout}");
+    fs::remove_dir_all(root).ok();
+}
+
+const STATUS_LIB: &str = "@deprecated(since: \"0.1.0\")\npub fn legacy() -> i64 { return 1 }\n@experimental\npub struct Draft { pub value: i64 }\n";
+const STATUS_TEST: &str = "test \"plain\" {\n    assert 1 + 1 == 2\n}\n";
+
+/// A program using one deprecated function and one experimental type: as one file, or as an
+/// `app` package depending on an `api` package. Returns the arguments that select it.
+fn status_fixture(root: &Path, workspace: bool) -> Vec<String> {
+    if !workspace {
+        let source = root.join("main.avo");
+        let main = "fn main() { let d = Draft { value: legacy() }\n    print(\"{d.value}\")\n}\n";
+        fs::write(&source, format!("{STATUS_LIB}{main}{STATUS_TEST}")).unwrap();
+        return vec![source.display().to_string()];
+    }
+    fs::create_dir_all(root.join("api/src")).unwrap();
+    fs::write(
+        root.join("api/Avocet.toml"),
+        "[package]\nname = \"api\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("api/src/lib.avo"), STATUS_LIB).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(
+        root.join("app/Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\napi = { path = \"../api\" }\n",
+    )
+    .unwrap();
+    let main = "use api\nfn main() { let d = api.Draft { value: api.legacy() }\n    print(\"{d.value}\")\n}\n";
+    fs::write(
+        root.join("app/src/main.avo"),
+        format!("{main}{STATUS_TEST}"),
+    )
+    .unwrap();
+    vec![
+        "--manifest-path".into(),
+        root.join("app/Avocet.toml").display().to_string(),
+    ]
+}
+
+/// Where a command puts its compiler report: standard output, except for a `run` that
+/// starts the program, whose standard output is the program's own.
+fn report_stream<'a>(args: &[&str], output: &'a std::process::Output) -> std::borrow::Cow<'a, str> {
+    if args[0] == "run" {
+        String::from_utf8_lossy(&output.stderr)
+    } else {
+        String::from_utf8_lossy(&output.stdout)
+    }
+}
+
+/// The AI-JSON report of a successful command: all of standard output, or for `run` the
+/// first line of standard error.
+fn json_report(args: &[&str], output: &std::process::Output) -> serde_json::Value {
+    let stream = report_stream(args, output);
+    let text = if args[0] == "run" {
+        stream.lines().next().unwrap_or_default().to_string()
+    } else {
+        stream.into_owned()
+    };
+    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{err}: {text}"))
+}
+
+/// The codes of a report's diagnostics, sorted (a report orders them by source position).
+fn report_codes(report: &serde_json::Value) -> Vec<String> {
+    let mut codes: Vec<String> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap().to_string())
+        .collect();
+    codes.sort();
+    codes
+}
+
+/// RFC-0020 warnings through every command, as one file and as a workspace, in both formats:
+/// each warning is reported exactly once, a warnings-only result keeps `status: ok` and exit 0,
+/// `build` and `run` report warnings like `check`, and `run` keeps the program's standard
+/// output free of compiler output. `--dump-mir` keeps its documented contract.
+#[test]
+fn api_status_warnings_are_reported_once_by_every_command() {
+    let cases: &[(&str, &[&str])] = &[
+        ("check", &["check"]),
+        ("check-json", &["check", "--error-format=ai-json"]),
+        ("dump-mir", &["check", "--dump-mir"]),
+        ("build", &["build"]),
+        ("build-json", &["build", "--error-format=ai-json"]),
+        ("run", &["run"]),
+        ("run-json", &["run", "--error-format=ai-json"]),
+        ("test", &["test"]),
+        ("test-json", &["test", "--error-format=ai-json"]),
+    ];
+    for workspace in [false, true] {
+        for (label, args) in cases {
+            let root = temp_dir(&format!("once-{label}-{workspace}"));
+            let target = status_fixture(&root, workspace);
+            let mut command = cli();
+            command.args(*args).args(&target);
+            if args[0] == "build" && !workspace {
+                command.arg("-o").arg(root.join("main-bin"));
+            }
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let context = format!(
+                "{label} (workspace: {workspace})\n{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.status.code(), Some(0), "{context}");
+            if args.contains(&"--error-format=ai-json") {
+                let report = json_report(args, &output);
+                assert_eq!(report["status"], "ok", "{context}");
+                assert_eq!(report["summary"]["warnings"], 2, "{context}");
+                assert_eq!(report_codes(&report), ["W4025", "W4026"], "{context}");
+                assert_eq!(
+                    report.get("schema_version").and_then(|v| v.as_str()),
+                    Some("1.0")
+                );
+            } else {
+                let stream = report_stream(args, &output);
+                for code in ["W4025", "W4026"] {
+                    let needle = format!("warning[{code}]");
+                    assert_eq!(stream.matches(&needle).count(), 1, "{code}: {context}");
+                }
+            }
+            match *label {
+                // The documented `--dump-mir` contract: any diagnostic, even a warning,
+                // replaces the MIR with the report.
+                "dump-mir" => assert!(!stdout.contains("=== module"), "{context}"),
+                "build" => assert!(stdout.contains("Built [debug]"), "{context}"),
+                "run" | "run-json" => assert_eq!(stdout, "1", "{context}"),
+                _ => {}
+            }
+            fs::remove_dir_all(root).ok();
+        }
+    }
+}
+
+/// A workspace build cache hit reports the warnings of the build that wrote it, without
+/// running the frontend, for `build` and `run` in both formats; a status-only edit misses the
+/// cache and reports the new warnings.
+#[test]
+fn build_cache_hits_replay_the_warnings_of_the_cached_build() {
+    let cases: &[(&str, &[&str])] = &[
+        ("build", &["build"]),
+        ("build-json", &["build", "--error-format=ai-json"]),
+        ("run", &["run"]),
+        ("run-json", &["run", "--error-format=ai-json"]),
+    ];
+    for (label, args) in cases {
+        let root = temp_dir(&format!("cache-{label}"));
+        let target = status_fixture(&root, true);
+        let invoke = || {
+            let output = cli()
+                .args(*args)
+                .arg("--verbose")
+                .args(&target)
+                .output()
+                .unwrap();
+            let context = format!(
+                "{label}\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(output.status.code(), Some(0), "{context}");
+            (output, context)
+        };
+        // The compiler report without the `--verbose` stage times, which differ per build.
+        let report = |output: &std::process::Output| -> String {
+            if args.contains(&"--error-format=ai-json") {
+                return json_report(args, output).to_string();
+            }
+            let stream = report_stream(args, output);
+            let lines: Vec<&str> = stream
+                .lines()
+                .skip_while(|line| !line.starts_with("warning["))
+                .collect();
+            let end = lines
+                .iter()
+                .position(|line| line.starts_with("summary:"))
+                .map_or(0, |at| at + 1);
+            lines[..end].join("\n")
+        };
+        let (clean, clean_context) = invoke();
+        assert!(
+            String::from_utf8_lossy(&clean.stderr).contains("frontend"),
+            "{clean_context}"
+        );
+        let (cached, cached_context) = invoke();
+        let cached_err = String::from_utf8_lossy(&cached.stderr);
+        assert!(
+            !cached_err.contains("frontend"),
+            "a hit runs no frontend: {cached_context}"
+        );
+        assert!(cached_err.contains("build cache"), "{cached_context}");
+        assert!(!report(&clean).is_empty(), "{clean_context}");
+        assert_eq!(report(&clean), report(&cached), "{cached_context}");
+        if args[0] == "run" {
+            assert_eq!(
+                String::from_utf8_lossy(&cached.stdout),
+                "1",
+                "{cached_context}"
+            );
+        }
+
+        // Only the status changes: the cache misses and the new warning replaces the old one.
+        let lib = root.join("api/src/lib.avo");
+        let edited = STATUS_LIB.replace("@deprecated(since: \"0.1.0\")", "@experimental");
+        fs::write(&lib, edited).unwrap();
+        let (changed, changed_context) = invoke();
+        assert!(
+            String::from_utf8_lossy(&changed.stderr).contains("frontend"),
+            "{changed_context}"
+        );
+        let changed_report = report(&changed);
+        assert!(!changed_report.contains("W4025"), "{changed_context}");
+        assert!(changed_report.contains("W4026"), "{changed_context}");
+        let (recached, recached_context) = invoke();
+        assert_eq!(report(&changed), report(&recached), "{recached_context}");
+        fs::remove_dir_all(root).ok();
+    }
+}
+
 /// `@inline` and an un-hinted copy of the same program print the same thing on every native
 /// path. The helpers end in `if ... { return a } else { return b }`, the shape whose inlined
 /// `return`s used to return from the caller.
@@ -261,10 +523,20 @@ fn inline_attribute_keeps_native_output() {
                 .output()
                 .unwrap();
             assert!(build.status.success(), "{name} build {flags:?}: {build:?}");
-            if String::from_utf8_lossy(&build.stderr).contains("falling back to Cranelift") {
+            if !flags.is_empty() {
+                // A full or partial Cranelift fallback is not an LLVM result.
+                let stdout = String::from_utf8_lossy(&build.stdout);
+                let stderr = String::from_utf8_lossy(&build.stderr);
+                let all_llvm = stdout
+                    .split("llvm-fns=")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|count| count.split_once('/'))
+                    .is_some_and(|(done, all)| done == all)
+                    && !stderr.contains("to Cranelift");
                 assert!(
-                    std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
-                    "{name}: LLVM Release is required: {build:?}"
+                    all_llvm || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+                    "{name}: LLVM Release is required for every function: {build:?}"
                 );
             }
             let output = Command::new(&executable).output().unwrap();
@@ -276,5 +548,128 @@ fn inline_attribute_keeps_native_output() {
         }
         assert_wasm_output(&root, name, &source);
     }
+    fs::remove_dir_all(root).ok();
+}
+
+/// RFC-0020 "증분 컴파일과 캐시" through the LLVM Release object cache of a workspace, keyed by
+/// each module's LLVM IR: a status-only edit of `api` reuses both modules' objects and reports
+/// the new warning (no stale diagnostic); adding `@inline` to a function the LLVM heuristics do
+/// not already mark changes `api`'s IR (`inlinehint`), so only `api` is compiled again.
+/// Without LLVM the build falls back to Cranelift and the cache is not used: the test then
+/// requires `AVOCET_TEST_REQUIRE_LLVM` to be unset.
+#[test]
+fn release_object_cache_ignores_status_and_tracks_inline() {
+    let root = temp_dir("llvm-cache");
+    fs::create_dir_all(root.join("api/src")).unwrap();
+    fs::write(
+        root.join("api/Avocet.toml"),
+        "[package]\nname = \"api\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let lib = |attrs: &str| {
+        format!(
+            "fn twice(x: i64) -> i64 {{\n    return x * 2\n}}\n\n{attrs}\npub fn pick(xs: [i64], i: i64) -> i64 {{\n    return twice(xs[i])\n}}\n"
+        )
+    };
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(
+        root.join("app/Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\napi = { path = \"../api\" }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/src/main.avo"),
+        "use api\nfn main() { print(\"{api.pick([1, 2, 3], 1)}\") }\n",
+    )
+    .unwrap();
+    let build = |attrs: &str| {
+        fs::write(root.join("api/src/lib.avo"), lib(attrs)).unwrap();
+        let output = cli()
+            .args(["build", "--release", "--manifest-path"])
+            .arg(root.join("app/Avocet.toml"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        let cache = stdout
+            .split("llvm-cache=")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .map(str::to_string);
+        (cache, stdout, stderr)
+    };
+    let (first, stdout, stderr) = build("@deprecated(note: \"aa\")");
+    let Some(first) = first else {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "LLVM Release is required:\n{stdout}\n{stderr}"
+        );
+        fs::remove_dir_all(root).ok();
+        return;
+    };
+    assert_eq!(first, "0/2", "{stdout}");
+    assert!(stdout.contains("'pick' is deprecated. aa."), "{stdout}");
+
+    let (status, stdout, _) = build("@deprecated(note: \"bb\")");
+    assert_eq!(status.as_deref(), Some("2/2"), "{stdout}");
+    assert!(stdout.contains("'pick' is deprecated. bb."), "{stdout}");
+    assert!(!stdout.contains(". aa."), "stale warning: {stdout}");
+
+    let (hinted, stdout, _) = build("@deprecated(note: \"bb\") @inline");
+    assert_eq!(hinted.as_deref(), Some("1/2"), "{stdout}");
+    let program = Command::new(root.join("app/target/release/app"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&program.stdout), "4");
+    fs::remove_dir_all(root).ok();
+}
+
+/// Within one package: a use in another module of the same package warns with the declaring
+/// file as the secondary span; `since` is checked for form against a real manifest, and a
+/// version above the package's own (`0.1.0`) is accepted, never compared.
+#[test]
+fn same_package_modules_warn_and_since_is_checked_in_a_package() {
+    let root = temp_dir("same-package");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.avo"),
+        "use util\nfn main() { print(\"{util.stale()}\") }\n",
+    )
+    .unwrap();
+    let check = |since: &str| {
+        fs::write(
+            root.join("src/util.avo"),
+            format!("@deprecated(since: \"{since}\", note: \"x\")\npub fn stale() -> i64 {{ return 1 }}\n"),
+        )
+        .unwrap();
+        cli()
+            .args(["check", "--error-format=ai-json", "--manifest-path"])
+            .arg(root.join("Avocet.toml"))
+            .output()
+            .unwrap()
+    };
+    let ok = check("9.0.0");
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(ok.status.success(), "{stdout}");
+    assert_eq!(stdout.matches("\"W4025\"").count(), 1, "{stdout}");
+    assert!(
+        stdout.contains("'stale' is deprecated since 9.0.0. x."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("src/main.avo") && stdout.contains("src/util.avo"),
+        "{stdout}"
+    );
+
+    let bad = check("1 0");
+    let stdout = String::from_utf8_lossy(&bad.stdout);
+    assert_eq!(bad.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("\"E4021\""), "{stdout}");
     fs::remove_dir_all(root).ok();
 }

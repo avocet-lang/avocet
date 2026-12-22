@@ -335,10 +335,10 @@ impl StateMachineBuilder<'_> {
                     self.walk_expr(condition, &loop_uses);
                     self.walk_block(body);
                 }
-                MirStmt::For { iterable, body, .. } => {
+                MirStmt::For { plan, body, .. } => {
                     let mut loop_uses = future_uses.clone();
                     collect_block_local_uses(body, &mut loop_uses);
-                    self.walk_expr(iterable, &loop_uses);
+                    plan.visit_exprs(|expr| self.walk_expr(expr, &loop_uses));
                     self.walk_block(body);
                 }
                 MirStmt::Defer { body, .. } => {
@@ -515,8 +515,10 @@ fn count_spawns_in_block(block: &MirBlock) -> usize {
             MirStmt::While {
                 condition, body, ..
             } => n += count_spawns_in_expr(condition) + count_spawns_in_block(body),
-            MirStmt::For { iterable, body, .. } => {
-                n += count_spawns_in_expr(iterable) + count_spawns_in_block(body);
+            MirStmt::For { plan, body, .. } => {
+                let mut count = 0;
+                plan.visit_exprs(|expr| count += count_spawns_in_expr(expr));
+                n += count + count_spawns_in_block(body);
             }
             _ => {}
         }
@@ -597,8 +599,8 @@ fn collect_stmt_local_uses(stmt: &MirStmt, out: &mut BTreeSet<usize>) {
             collect_expr_local_uses(condition, out);
             collect_block_local_uses(body, out);
         }
-        MirStmt::For { iterable, body, .. } => {
-            collect_expr_local_uses(iterable, out);
+        MirStmt::For { plan, body, .. } => {
+            plan.visit_exprs(|expr| collect_expr_local_uses(expr, out));
             collect_block_local_uses(body, out);
         }
         _ => {}
@@ -811,8 +813,8 @@ impl<'a> OrphanTaskChecker<'a> {
                     self.check_expr(condition);
                     self.check_block(body, active_scope_return_check);
                 }
-                MirStmt::For { iterable, body, .. } => {
-                    self.check_expr(iterable);
+                MirStmt::For { plan, body, .. } => {
+                    plan.visit_exprs(|expr| self.check_expr(expr));
                     self.check_block(body, active_scope_return_check);
                 }
             }

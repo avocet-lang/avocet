@@ -1083,6 +1083,22 @@ impl Formatter<'_> {
                     self.push_char(')');
                 }
             }
+            ExprKind::Range { start, end, step } => {
+                let left_parens = expr_prec(start) < 56;
+                if left_parens {
+                    self.push_char('(');
+                }
+                self.fmt_expr(start);
+                if left_parens {
+                    self.push_char(')');
+                }
+                self.push(".. ");
+                self.fmt_expr(end);
+                if let Some(step) = step {
+                    self.push(" by ");
+                    self.fmt_expr(step);
+                }
+            }
             ExprKind::Call {
                 callee,
                 generic_args,
@@ -1540,6 +1556,7 @@ const fn binary_op_str(op: BinaryOp) -> &'static str {
 const fn expr_prec(expr: &Expr) -> u8 {
     match &expr.kind {
         ExprKind::Binary { op, .. } => binary_prec(*op),
+        ExprKind::Range { .. } => 56,
         ExprKind::Lambda { .. } => 5,
         ExprKind::Unary { .. } => 80,
         ExprKind::Call { .. }

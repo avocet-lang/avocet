@@ -893,7 +893,9 @@ pub fn build_invalid_shift_count(
 ) -> Diagnostic {
     Diagnostic::builder(
         ErrorCode::E3024,
-        format!("Invalid shift count {count} ({count_ty}) for {value_ty} ({bit_width}-bit integer)."),
+        format!(
+            "Invalid shift count {count} ({count_ty}) for {value_ty} ({bit_width}-bit integer)."
+        ),
     )
     .with_span(source.diagnostic_span(
         op_span,
