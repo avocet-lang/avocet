@@ -43,7 +43,7 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 
 ## Implementation Status
 
-계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입, concrete 타입 plan builder와 typed equality requirement가 추가됐다. 재귀 generic Record·Enum·Map 생성, generic requirement의 operator/type/span 보존, unsupported payload 경로 진단, concrete generic plan 생성 및 CFG body까지의 전달을 테스트한다. Plan validation은 현재 백엔드가 지원하는 형태만 허용한다. CFG plan을 비교 코드 생성에서 소비하는 연결, Record·Tuple·Enum·Map lowering, ownership 계측과 RFC 전체 회귀는 남아 있다.
+계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입, concrete 타입 plan builder와 typed equality requirement가 추가됐다. 재귀 generic Record·Enum·Map 생성, generic requirement의 operator/type/span 보존, unsupported payload 경로 진단, concrete generic plan 생성 및 CFG body까지의 전달을 테스트한다. Plan validation은 현재 백엔드가 지원하는 형태만 허용한다. LLVM Release는 flat List의 `SequenceEq` plan을 소비해 `avocet_list_eq`를 호출하며, 실제 LLVM 함수 선택과 실행 결과를 CLI E2E로 검증한다. Cranelift와 WASM의 기존 plan 전달도 회귀로 확인한다. 다른 scalar 및 Optional/Result 경로의 공통 plan 전환, 복합 타입 lowering, ownership 계측과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

@@ -2531,6 +2531,38 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::I1);
                 }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
+                        &plan.node(plan.root).kind
+                {
+                    let element_ty = &plan.node(*element).ty;
+                    let kind = match element_ty {
+                        Ty::Str => 1,
+                        Ty::F64 => 2,
+                        Ty::F32 => 3,
+                        _ => 0,
+                    };
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_list".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            ("kind".into(), MlirAttr::Int(kind)),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
                 let signs = [self.operand_signed(left), self.operand_signed(right)];
                 self.lower_binop(*op, (lv, lty), (rv, rty), signs, ops)
             }

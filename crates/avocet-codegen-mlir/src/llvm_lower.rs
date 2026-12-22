@@ -310,6 +310,10 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     );
     let _ = writeln!(out, "  llvm.func @avocet_promote_atomic(!llvm.ptr)");
     let _ = writeln!(out, "  llvm.func @avocet_list_len(!llvm.ptr) -> i64");
+    let _ = writeln!(
+        out,
+        "  llvm.func @avocet_list_eq(!llvm.ptr, !llvm.ptr, i64) -> i64"
+    );
     let _ = writeln!(out, "  llvm.func @avocet_par_alloc_list(i64) -> !llvm.ptr");
     let _ = writeln!(
         out,
@@ -846,6 +850,22 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         "    {res} = llvm.call {callee}({}) : ({}) -> !llvm.ptr",
                         operands.join(", "),
                         tys.join(", ")
+                    );
+                } else if op_name == "avocet.value_eq_list"
+                    && let Some((res, _)) = result
+                    && let [(left, _), (right, _)] = operands.as_slice()
+                {
+                    let id = *lbl_counter;
+                    *lbl_counter += 1;
+                    let kind = generic_int_attr(attrs, "kind");
+                    let pred = if bool_attr(attrs, "negate") {
+                        "eq"
+                    } else {
+                        "ne"
+                    };
+                    let _ = writeln!(
+                        out,
+                        "    %list_eq_kind_{id} = llvm.mlir.constant({kind} : i64) : i64\n    %list_eq_raw_{id} = llvm.call @avocet_list_eq({left}, {right}, %list_eq_kind_{id}) : (!llvm.ptr, !llvm.ptr, i64) -> i64\n    {res} = llvm.icmp \"{pred}\" %list_eq_raw_{id}, 0 : i64"
                     );
                 } else if op_name == "avocet.bounds_trap" && operands.len() == 2 {
                     let id = *lbl_counter;
@@ -2704,6 +2724,28 @@ impl LlvmIrEmitter {
                                 format_llvm_val(res)
                             );
                         }
+                    }
+                    "avocet.value_eq_list"
+                        if self.executable
+                            && let (Some((res, _)), [(left, _), (right, _)]) =
+                                (result, operands.as_slice()) =>
+                    {
+                        let left = self.resolve_val(left, remap);
+                        let right = self.resolve_val(right, remap);
+                        let kind = generic_int_attr(attrs, "kind");
+                        let pred = if bool_attr(attrs, "negate") {
+                            "eq"
+                        } else {
+                            "ne"
+                        };
+                        let word = self.fresh("list_eq");
+                        self.decls
+                            .insert("declare i64 @avocet_list_eq(ptr, ptr, i64)".into());
+                        let _ = writeln!(
+                            out,
+                            "  {word} = call i64 @avocet_list_eq(ptr {left}, ptr {right}, i64 {kind})\n  {} = icmp {pred} i64 {word}, 0",
+                            format_llvm_val(res)
+                        );
                     }
                     "avocet.call_builtin"
                         if self.executable
