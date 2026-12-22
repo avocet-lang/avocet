@@ -1388,6 +1388,98 @@ impl LlvmIrEmitter {
             .unwrap_or_else(|| format_llvm_val(v))
     }
 
+    fn emit_aggregate_eq_node(
+        &mut self,
+        out: &mut String,
+        plan: &avocet_hir::ValueEqPlan,
+        layouts: &[Vec<usize>],
+        node_id: avocet_hir::ValueEqPlanId,
+        left: &str,
+        right: &str,
+    ) -> Option<String> {
+        use avocet_hir::{Ty, ValueEqKind};
+        let node = plan.node(node_id);
+        let children: Vec<_> = match &node.kind {
+            ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
+            ValueEqKind::TupleEq { elements } => elements.clone(),
+            _ => return None,
+        };
+        let offsets = layouts.get(node_id.0 as usize)?;
+        if offsets.len() != children.len() {
+            return None;
+        }
+        let mut terms = Vec::new();
+        for (index, child) in children.into_iter().enumerate() {
+            let child_node = plan.node(child);
+            let ty = &child_node.ty;
+            if *ty == Ty::Unit {
+                continue;
+            }
+            let field_ty: String = match (&child_node.kind, ty) {
+                (ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }, _) => "ptr".into(),
+                (ValueEqKind::ScalarEq, Ty::Bool | Ty::I8 | Ty::U8) => "i8".into(),
+                (ValueEqKind::ScalarEq, Ty::I16 | Ty::U16) => "i16".into(),
+                (ValueEqKind::ScalarEq, Ty::I32 | Ty::U32) => "i32".into(),
+                (ValueEqKind::ScalarEq, Ty::I64 | Ty::U64) => "i64".into(),
+                (ValueEqKind::ScalarEq, Ty::Named { name, .. })
+                    if matches!(name.as_str(), "std.time.Duration" | "std.time.Instant") =>
+                {
+                    "i64".into()
+                }
+                (ValueEqKind::ScalarEq, Ty::F32) => "float".into(),
+                (ValueEqKind::ScalarEq, Ty::F64) => "double".into(),
+                (ValueEqKind::ScalarEq, Ty::Str | Ty::Named { name: _, .. }) => "ptr".into(),
+                _ => return None,
+            };
+            let left_ptr = self.fresh("eq_field_lptr");
+            let right_ptr = self.fresh("eq_field_rptr");
+            let left_val = self.fresh("eq_field_l");
+            let right_val = self.fresh("eq_field_r");
+            let _ = writeln!(
+                out,
+                "  {left_ptr} = getelementptr i8, ptr {left}, i64 {}\n  {right_ptr} = getelementptr i8, ptr {right}, i64 {}\n  {left_val} = load {field_ty}, ptr {left_ptr}, align 1\n  {right_val} = load {field_ty}, ptr {right_ptr}, align 1",
+                offsets[index], offsets[index]
+            );
+            let term = match child_node.kind {
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                    self.emit_aggregate_eq_node(out, plan, layouts, child, &left_val, &right_val)?
+                }
+                ValueEqKind::ScalarEq if *ty == Ty::Str => {
+                    self.decls
+                        .insert("declare i64 @avocet_str_eq(ptr, ptr)".into());
+                    let word = self.fresh("eq_string");
+                    let cmp = self.fresh("eq_string_cmp");
+                    let _ = writeln!(
+                        out,
+                        "  {word} = call i64 @avocet_str_eq(ptr {left_val}, ptr {right_val})\n  {cmp} = icmp ne i64 {word}, 0"
+                    );
+                    cmp
+                }
+                ValueEqKind::ScalarEq => {
+                    let cmp = self.fresh("eq_field_cmp");
+                    let pred = if ty.is_float() { "fcmp oeq" } else { "icmp eq" };
+                    let _ = writeln!(out, "  {cmp} = {pred} {field_ty} {left_val}, {right_val}");
+                    cmp
+                }
+                _ => return None,
+            };
+            terms.push(term);
+        }
+        if let Some(first) = terms.first() {
+            let mut prior = first.clone();
+            for term in terms.iter().skip(1) {
+                let combined = self.fresh("eq_fields_and");
+                let _ = writeln!(out, "  {combined} = and i1 {prior}, {term}");
+                prior = combined;
+            }
+            Some(prior)
+        } else {
+            let value = self.fresh("eq_empty_aggregate");
+            let _ = writeln!(out, "  {value} = add i1 0, 1");
+            Some(value)
+        }
+    }
+
     fn emit_ops(
         &mut self,
         out: &mut String,
@@ -2757,100 +2849,23 @@ impl LlvmIrEmitter {
                         }) else {
                             continue;
                         };
-                        let Some(offsets) = string_attr(attrs, "offsets")
-                            .and_then(|raw| serde_json::from_str::<Vec<usize>>(raw).ok())
+                        let Some(layouts) = string_attr(attrs, "layouts")
+                            .and_then(|raw| serde_json::from_str::<Vec<Vec<usize>>>(raw).ok())
                         else {
                             continue;
                         };
-                        let children: Vec<_> = match &plan.node(plan.root).kind {
-                            avocet_hir::ValueEqKind::RecordEq { fields } => {
-                                fields.iter().map(|(_, id)| *id).collect()
-                            }
-                            avocet_hir::ValueEqKind::TupleEq { elements } => elements.clone(),
-                            _ => continue,
-                        };
                         let left = self.resolve_val(left, remap);
                         let right = self.resolve_val(right, remap);
-                        let mut terms = Vec::new();
-                        for (index, child) in children.into_iter().enumerate() {
-                            let ty = &plan.node(child).ty;
-                            if *ty == avocet_hir::Ty::Unit {
-                                continue;
-                            }
-                            let field_ty = match ty {
-                                avocet_hir::Ty::Bool | avocet_hir::Ty::I8 | avocet_hir::Ty::U8 => {
-                                    "i8".to_owned()
-                                }
-                                avocet_hir::Ty::I16 | avocet_hir::Ty::U16 => "i16".to_owned(),
-                                avocet_hir::Ty::I32 | avocet_hir::Ty::U32 => "i32".to_owned(),
-                                avocet_hir::Ty::I64 | avocet_hir::Ty::U64 => "i64".to_owned(),
-                                avocet_hir::Ty::Named { name, .. }
-                                    if matches!(
-                                        name.as_str(),
-                                        "std.time.Duration" | "std.time.Instant"
-                                    ) =>
-                                {
-                                    "i64".to_owned()
-                                }
-                                avocet_hir::Ty::F32 => "float".to_owned(),
-                                avocet_hir::Ty::F64 => "double".to_owned(),
-                                avocet_hir::Ty::Str => "ptr".to_owned(),
-                                avocet_hir::Ty::Named { name, .. } if name == "ffi.Ptr" => {
-                                    "ptr".to_owned()
-                                }
-                                _ => continue,
-                            };
-                            let left_ptr = self.fresh("eq_field_lptr");
-                            let right_ptr = self.fresh("eq_field_rptr");
-                            let left_val = self.fresh("eq_field_l");
-                            let right_val = self.fresh("eq_field_r");
-                            let cmp = self.fresh("eq_field_cmp");
-                            let pred = if matches!(ty, avocet_hir::Ty::F32 | avocet_hir::Ty::F64) {
-                                "fcmp oeq"
-                            } else {
-                                "icmp eq"
-                            };
-                            let _ = writeln!(
-                                out,
-                                "  {left_ptr} = getelementptr i8, ptr {left}, i64 {}\n  {right_ptr} = getelementptr i8, ptr {right}, i64 {}\n  {left_val} = load {field_ty}, ptr {left_ptr}, align 1\n  {right_val} = load {field_ty}, ptr {right_ptr}, align 1",
-                                offsets[index], offsets[index]
-                            );
-                            if *ty == avocet_hir::Ty::Str {
-                                self.decls
-                                    .insert("declare i64 @avocet_str_eq(ptr, ptr)".into());
-                                let word = self.fresh("eq_string");
-                                let _ = writeln!(
-                                    out,
-                                    "  {word} = call i64 @avocet_str_eq(ptr {left_val}, ptr {right_val})\n  {cmp} = icmp ne i64 {word}, 0"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    out,
-                                    "  {cmp} = {pred} {field_ty} {left_val}, {right_val}"
-                                );
-                            }
-                            terms.push(cmp);
-                        }
-                        if let Some(first) = terms.first() {
-                            let mut prior = first.clone();
-                            for term in terms.iter().skip(1) {
-                                let combined = self.fresh("eq_fields_and");
-                                let _ = writeln!(out, "  {combined} = and i1 {prior}, {term}");
-                                prior = combined;
-                            }
-                            let result = format_llvm_val(res);
-                            if bool_attr(attrs, "negate") {
-                                let _ = writeln!(out, "  {result} = xor i1 {prior}, true");
-                            } else {
-                                let _ = writeln!(out, "  {result} = or i1 {prior}, false");
-                            }
+                        let Some(eq) = self
+                            .emit_aggregate_eq_node(out, &plan, &layouts, plan.root, &left, &right)
+                        else {
+                            continue;
+                        };
+                        let result = format_llvm_val(res);
+                        if bool_attr(attrs, "negate") {
+                            let _ = writeln!(out, "  {result} = xor i1 {eq}, true");
                         } else {
-                            let value = if bool_attr(attrs, "negate") {
-                                "false"
-                            } else {
-                                "true"
-                            };
-                            let _ = writeln!(out, "  {} = add i1 0, {value}", format_llvm_val(res));
+                            let _ = writeln!(out, "  {result} = or i1 {eq}, false");
                         }
                     }
                     "avocet.call_builtin"

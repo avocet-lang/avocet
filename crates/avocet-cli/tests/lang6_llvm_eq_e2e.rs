@@ -43,6 +43,8 @@ fn same_flat(left: Flat, right: Flat) -> bool { return left == right }
 fn different_flat(left: Flat, right: Flat) -> bool { return left != right }
 fn same_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left == right }
 fn different_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left != right }
+fn nested_same(left: (Flat, (i64, str)), right: (Flat, (i64, str))) -> bool { return left == right }
+fn nested_different(left: (Flat, (i64, str)), right: (Flat, (i64, str))) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
@@ -58,6 +60,8 @@ pub fn main() {
     println(different_flat(Flat { id: 1, value: 2.0, label: "x" }, Flat { id: 2, value: 2.0, label: "x" }))
     println(same_tuple((1, -0.0, "x"), (1, 0.0, "x")))
     println(different_tuple((1, 0.0, "x"), (1, 0.0, "y")))
+    println(nested_same((Flat { id: 1, value: 2.0, label: "x" }, (3, "y")), (Flat { id: 1, value: 2.0, label: "x" }, (3, "y"))))
+    println(nested_different((Flat { id: 1, value: 2.0, label: "x" }, (3, "y")), (Flat { id: 1, value: 2.0, label: "x" }, (3, "z"))))
 }
 
 "#,
@@ -84,7 +88,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=9/9"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=11/11"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -99,7 +103,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

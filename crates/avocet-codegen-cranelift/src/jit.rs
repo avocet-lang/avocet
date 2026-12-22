@@ -1203,8 +1203,8 @@ pub(crate) fn emit_boxed_eq(
     }
 }
 
-/// Compares a flat Record/Tuple whose fields are scalar ValueEqPlan leaves. Aggregate payloads
-/// are loaded from their declared memory layout; fields keep their scalar equality semantics.
+/// Compares Record/Tuple plan nodes recursively. Each aggregate is read through its declared
+/// memory layout; only active fields are loaded and scalar fields keep their native semantics.
 pub(crate) fn emit_scalar_aggregate_eq(
     builder: &mut FunctionBuilder<'_>,
     str_eq: FuncRef,
@@ -1213,47 +1213,65 @@ pub(crate) fn emit_scalar_aggregate_eq(
     plan: &avocet_hir::ValueEqPlan,
     structs: &[avocet_hir::HirStruct],
 ) -> Result<Value, String> {
-    use avocet_hir::{Ty, ValueEqKind, ValueLayouts};
-
-    let root = plan.node(plan.root);
-    let children: Vec<_> = match &root.kind {
-        ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
-        ValueEqKind::TupleEq { elements } => elements.clone(),
-        _ => return Err("expected a RecordEq or TupleEq plan".into()),
-    };
-    if children.is_empty() {
-        return Ok(builder.ins().iconst(types::I64, 1));
-    }
+    use avocet_hir::ValueLayouts;
     let layouts = ValueLayouts::new(structs);
-    let layout = layouts.record_layout(&root.ty)?;
-    let mut equal = None;
-    for (index, child) in children.into_iter().enumerate() {
-        let ty = &plan.node(child).ty;
-        if !matches!(plan.node(child).kind, ValueEqKind::ScalarEq) {
-            return Err(format!("aggregate equality child '{ty}' is not scalar"));
-        }
-        if *ty == Ty::Unit {
-            continue;
-        }
-        let offset = layout.field_offsets[index] as i32;
-        let left = load_layout_value(builder, lhs, offset, ty);
-        let right = load_layout_value(builder, rhs, offset, ty);
-        let field_eq = if *ty == Ty::Str {
-            let call = builder.ins().call(str_eq, &[left, right]);
-            builder.inst_results(call)[0]
-        } else if ty.is_float() {
-            let cmp = builder.ins().fcmp(FloatCC::Equal, left, right);
-            builder.ins().uextend(types::I64, cmp)
-        } else {
-            let cmp = builder.ins().icmp(IntCC::Equal, left, right);
-            builder.ins().uextend(types::I64, cmp)
+    fn emit_node(
+        builder: &mut FunctionBuilder<'_>,
+        str_eq: FuncRef,
+        lhs: Value,
+        rhs: Value,
+        plan: &avocet_hir::ValueEqPlan,
+        id: avocet_hir::ValueEqPlanId,
+        layouts: &avocet_hir::ValueLayouts<'_>,
+    ) -> Result<Value, String> {
+        use avocet_hir::{Ty, ValueEqKind};
+        let node = plan.node(id);
+        let children: Vec<_> = match &node.kind {
+            ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
+            ValueEqKind::TupleEq { elements } => elements.clone(),
+            _ => return Err(format!("expected aggregate plan node, found {}", node.ty)),
         };
-        equal = Some(match equal {
-            Some(prior) => builder.ins().band(prior, field_eq),
-            None => field_eq,
-        });
+        if children.is_empty() {
+            return Ok(builder.ins().iconst(types::I64, 1));
+        }
+        let layout = layouts.record_layout(&node.ty)?;
+        let mut equal = None;
+        for (index, child) in children.into_iter().enumerate() {
+            let child_node = plan.node(child);
+            let ty = &child_node.ty;
+            if *ty == Ty::Unit {
+                continue;
+            }
+            let offset = layout.field_offsets[index] as i32;
+            let left = load_layout_value(builder, lhs, offset, ty);
+            let right = load_layout_value(builder, rhs, offset, ty);
+            let field_eq = match child_node.kind {
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                    emit_node(builder, str_eq, left, right, plan, child, layouts)?
+                }
+                ValueEqKind::ScalarEq if *ty == Ty::Str => {
+                    let call = builder.ins().call(str_eq, &[left, right]);
+                    builder.inst_results(call)[0]
+                }
+                ValueEqKind::ScalarEq if ty.is_float() => {
+                    let cmp = builder.ins().fcmp(FloatCC::Equal, left, right);
+                    builder.ins().uextend(types::I64, cmp)
+                }
+                ValueEqKind::ScalarEq => {
+                    let cmp = builder.ins().icmp(IntCC::Equal, left, right);
+                    builder.ins().uextend(types::I64, cmp)
+                }
+                _ => return Err(format!("unsupported aggregate equality child '{ty}'")),
+            };
+            equal = Some(match equal {
+                Some(prior) => builder.ins().band(prior, field_eq),
+                None => field_eq,
+            });
+        }
+        Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
     }
-    Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
+
+    emit_node(builder, str_eq, lhs, rhs, plan, plan.root, &layouts)
 }
 
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those

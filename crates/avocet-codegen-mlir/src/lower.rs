@@ -2544,6 +2544,20 @@ impl<'a> FnLowerer<'a> {
                             .value_layouts
                             .record_layout(&plan.node(plan.root).ty)
                             .expect("validated aggregate equality has a value layout");
+                        let layouts: Vec<Vec<usize>> = plan
+                            .nodes
+                            .iter()
+                            .map(|node| match node.kind {
+                                avocet_hir::ValueEqKind::RecordEq { .. }
+                                | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                    self.value_layouts
+                                        .record_layout(&node.ty)
+                                        .expect("validated aggregate equality has a value layout")
+                                        .field_offsets
+                                }
+                                _ => Vec::new(),
+                            })
+                            .collect();
                         let res = self.fresh_val();
                         ops.push(MlirOp::AvocetGeneric {
                             op_name: "avocet.value_eq_aggregate".into(),
@@ -2562,6 +2576,13 @@ impl<'a> FnLowerer<'a> {
                                     MlirAttr::Str(
                                         serde_json::to_string(&layout.field_offsets)
                                             .expect("field offsets are serializable"),
+                                    ),
+                                ),
+                                (
+                                    "layouts".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(&layouts)
+                                            .expect("aggregate layouts are serializable"),
                                     ),
                                 ),
                                 ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),

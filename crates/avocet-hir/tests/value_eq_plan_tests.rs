@@ -196,7 +196,7 @@ fn main() {}
 }
 
 #[test]
-fn validates_flat_record_and_tuple_plans_but_rejects_nested_aggregate_fields() {
+fn validates_nested_aggregate_plans_but_rejects_recursive_types() {
     let hir = program(
         r#"
 struct Flat {
@@ -206,6 +206,9 @@ struct Flat {
 }
 struct Nested {
     inner: Flat
+}
+struct Recursive {
+    next: Recursive?
 }
 fn main() {}
 "#,
@@ -242,5 +245,16 @@ fn main() {}
         &hir.enums,
     )
     .unwrap();
-    assert!(nested.validate_current_lowering().is_err());
+    assert!(nested.validate_current_lowering().is_ok());
+
+    let recursive = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Recursive".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(recursive.validate_current_lowering().is_err());
 }

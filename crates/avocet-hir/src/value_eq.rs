@@ -191,6 +191,44 @@ impl ValueEqPlan {
                 )
         }
 
+        fn check_aggregate(
+            plan: &ValueEqPlan,
+            id: ValueEqPlanId,
+            path: &mut Vec<String>,
+            active: &mut std::collections::HashSet<ValueEqPlanId>,
+        ) -> Result<(), ValueEqPlanError> {
+            let node = plan.node(id);
+            let unsupported = || ValueEqPlanError {
+                ty: node.ty.clone(),
+                path: path.clone(),
+            };
+            if !active.insert(id) {
+                return Err(unsupported());
+            }
+            let result = match &node.kind {
+                ValueEqKind::ScalarEq if scalar_supported(&node.ty) => Ok(()),
+                ValueEqKind::RecordEq { fields } => {
+                    for (name, child) in fields {
+                        path.push(format!("field `{name}`"));
+                        check_aggregate(plan, *child, path, active)?;
+                        path.pop();
+                    }
+                    Ok(())
+                }
+                ValueEqKind::TupleEq { elements } => {
+                    for (index, child) in elements.iter().enumerate() {
+                        path.push(format!("tuple element {index}"));
+                        check_aggregate(plan, *child, path, active)?;
+                        path.pop();
+                    }
+                    Ok(())
+                }
+                _ => Err(unsupported()),
+            };
+            active.remove(&id);
+            result
+        }
+
         fn check(
             plan: &ValueEqPlan,
             id: ValueEqPlanId,
@@ -229,23 +267,10 @@ impl ValueEqPlan {
                     Ok(())
                 }
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
-                ValueEqKind::TupleEq { elements }
-                    if allow_aggregate_root
-                        && elements.iter().all(|child| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
+                ValueEqKind::TupleEq { .. } | ValueEqKind::RecordEq { .. }
+                    if allow_aggregate_root =>
                 {
-                    Ok(())
-                }
-                ValueEqKind::RecordEq { fields }
-                    if allow_aggregate_root
-                        && fields.iter().all(|(_, child)| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
-                {
-                    Ok(())
+                    check_aggregate(plan, id, path, &mut std::collections::HashSet::new())
                 }
                 _ => Err(unsupported()),
             }
