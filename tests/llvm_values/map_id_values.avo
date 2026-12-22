@@ -15,10 +15,23 @@ fn store_id_values() -> i64 {
     return 42
 }
 
+fn store_optional_id_values() -> i64 {
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { value: 42 })
+    let mut values: {i64: Id<Item>?} = {1: Some(id), 2: none}
+    let snapshot = values
+    let found = values[1]
+    let absent = values[2]
+    assert found == Some(id)
+    assert absent == none
+    assert snapshot[1] == Some(id)
+    return 42
+}
+
 pub fn main() {
-    println(store_id_values())
+    println(store_id_values() + store_optional_id_values())
 }
 
 test "LLVM Map stores, reads and removes two-word Id values" {
-    assert store_id_values() == 42
+    assert store_id_values() + store_optional_id_values() == 84
 }

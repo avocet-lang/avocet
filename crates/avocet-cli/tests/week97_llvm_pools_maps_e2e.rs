@@ -242,7 +242,7 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
-    debug_and_release("map_id_values", &source, 2, 2, &[], Some("42\n"));
+    debug_and_release("map_id_values", &source, 3, 3, &[], Some("84\n"));
 
     let dir = scratch("map_id_values_ir");
     let ir = dir.join("map.ll");
@@ -258,7 +258,7 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     for call in [
         "call ptr @avocet_value_descriptor_v1_for_id(",

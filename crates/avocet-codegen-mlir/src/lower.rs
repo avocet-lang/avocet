@@ -453,6 +453,9 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
         // `id_value` on MapInit selects the 16-byte trivial descriptor; this scalar kind only
         // admits the typed Map path shared with the existing one-word slot validation.
         Ty::Named { name, .. } if name == "std.arena.Id" => ValueKind::Scalar,
+        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
+            ValueKind::Scalar
+        }
         Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
         _ => return None,
     })
@@ -2812,7 +2815,11 @@ impl<'a> FnLowerer<'a> {
                 let optional_string = matches!(expected_avo_ty,
                     Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
                 let id_value = matches!(expected_avo_ty,
-                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"));
+                Some(Ty::Map { value, .. }) if matches!(value.as_ref(),
+                    Ty::Named { name, .. } if name == "std.arena.Id"
+                ) || matches!(value.as_ref(),
+                    Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
+                ));
                 let attrs = kinds
                     .map(|((key, value), _)| {
                         let mut attrs = vec![
