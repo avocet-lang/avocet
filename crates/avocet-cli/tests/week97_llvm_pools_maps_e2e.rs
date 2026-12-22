@@ -308,6 +308,8 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
     assert!(ir.contains("@avocet.map.clone."), "{ir}");
     assert!(ir.contains("@avocet.map.drop."), "{ir}");
     assert!(ir.contains("@avocet.scan."), "{ir}");
+    assert!(ir.contains("@avocet_map_get_owned_v1("), "{ir}");
+    assert!(ir.contains("@avocet_tagged_new1("), "{ir}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

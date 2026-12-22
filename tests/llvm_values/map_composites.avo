@@ -10,12 +10,30 @@ enum Change {
 }
 
 fn composite_map_values() -> i64 {
-    let mut values: {i64: Entry?} = {1: Some(Entry { name: "before", value: 7 })}
+    let mut values: {i64: Entry?} = {
+        1: Some(Entry { name: "before", value: 7 }),
+        2: none
+    }
     let snapshot = values
     values[1] = Some(Entry { name: "after", value: 11 })
     let present = values.contains(1)
+    let lookup = values.get(1)
     let key_count = values.keys().len()
-    assert present and key_count == 1 and values.len == 1
+    assert present and key_count == 2 and values.len == 2
+    assert match lookup {
+        Some(Some(entry)) => entry.value == 11,
+        Some(none) => false,
+        none => false
+    }
+    assert match values.get(2) {
+        Some(none) => true,
+        Some(Some(_)) => false,
+        none => false
+    }
+    assert match values.get(3) {
+        none => true,
+        Some(_) => false
+    }
     let current = match values[1] {
         Some(entry) => entry.value,
         none => 0
@@ -25,7 +43,7 @@ fn composite_map_values() -> i64 {
         Some(Some(entry)) => entry.value == 11,
         _ => false
     }
-    assert not values.contains(1) and values.len == 0
+    assert not values.contains(1) and values.len == 1
     assert match snapshot[1] {
         Some(entry) => entry.value == 7,
         none => false
@@ -83,6 +101,11 @@ fn direct_record_map_value() -> i64 {
     let mut values: {i64: Entry} = {1: Entry { name: "before", value: 23 }}
     let snapshot = values
     values[1] = Entry { name: "after", value: 29 }
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(entry) => entry.value == 29,
+        none => false
+    }
     let current_entry = values[1]
     let previous_entry = snapshot[1]
     let current = current_entry.value

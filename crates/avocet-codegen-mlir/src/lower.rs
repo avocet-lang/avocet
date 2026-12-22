@@ -3148,6 +3148,35 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 if self.native_release
+                    && callee == ".get"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                {
+                    let result = self.fresh_val();
+                    let result_ty = Ty::Optional(value.clone());
+                    let result_mlir_ty = ty_to_mlir(&result_ty);
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_try_get".into(),
+                        result: Some((result.clone(), result_mlir_ty.clone())),
+                        operands,
+                        attrs: vec![(
+                            "value_llvm_ty".into(),
+                            MlirAttr::Str(
+                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
+                                    .into_owned(),
+                            ),
+                        )],
+                    });
+                    return (result, result_mlir_ty);
+                }
+                if self.native_release
                     && callee == "value.__map_get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand

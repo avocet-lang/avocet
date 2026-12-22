@@ -2565,6 +2565,89 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.map_try_get" if self.executable => {
+                        if let (Some((res, result_ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let key = self.emit_bits_word(out, &key, key_ty);
+                            let value_ty = string_attr(attrs, "value_llvm_ty").unwrap_or("ptr");
+                            let value_ty = match value_ty {
+                                "i1" | "i64" | "i128" | "float" | "double" => value_ty,
+                                _ => "ptr",
+                            };
+                            let value_align = match value_ty {
+                                "i128" => 16,
+                                "i64" | "double" => 8,
+                                "i1" => 1,
+                                "i32" | "float" => 4,
+                                _ => 8,
+                            };
+                            self.decls.insert(
+                                "declare i32 @avocet_map_get_owned_v1(ptr, i64, ptr, ptr)".into(),
+                            );
+                            let slot = self.fresh("map_get_slot");
+                            let found_slot = self.fresh("map_get_found_slot");
+                            let status = self.fresh("map_get_status");
+                            let succeeded = self.fresh("map_get_ok");
+                            let found = self.fresh("map_get_found");
+                            let found_bool = self.fresh("map_get_found_bool");
+                            let some = self.fresh("map_get_some");
+                            let none = self.fresh("map_get_none");
+                            let join = self.fresh("map_get_join");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {value_ty}, align {value_align}\n  {found_slot} = alloca i8, align 1"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {status} = call i32 @avocet_map_get_owned_v1(ptr {map}, i64 {key}, ptr {slot}, ptr {found_slot})\n  {succeeded} = icmp eq i32 {status}, 0"
+                            );
+                            self.emit_trap_unless(
+                                out,
+                                &succeeded,
+                                avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                cur_label,
+                            );
+                            let value = self.fresh("map_get_value");
+                            if *result_ty == MlirType::I128 {
+                                let _ = writeln!(
+                                    out,
+                                    "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0\n  br i1 {found_bool}, label {some}, label {none}\n{}:\n  {value} = load i128, ptr {slot}, align {value_align}\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi i128 [ {value}, {some} ], [ 0, {none} ]",
+                                    some.trim_start_matches('%'),
+                                    none.trim_start_matches('%'),
+                                    join.trim_start_matches('%'),
+                                    format_llvm_val(res)
+                                );
+                                continue;
+                            }
+                            self.decls
+                                .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+                            let word = self.fresh("map_get_word");
+                            let conversion = match value_ty {
+                                "ptr" => format!("{word} = ptrtoint ptr {value} to i64"),
+                                "double" => format!("{word} = bitcast double {value} to i64"),
+                                "float" => {
+                                    let bits = self.fresh("map_get_bits32");
+                                    format!(
+                                        "{bits} = bitcast float {value} to i32\n  {word} = zext i32 {bits} to i64"
+                                    )
+                                }
+                                "i1" => format!("{word} = zext i1 {value} to i64"),
+                                _ => format!("{word} = add i64 {value}, 0"),
+                            };
+                            let boxed = self.fresh("map_get_some_box");
+                            let _ = writeln!(
+                                out,
+                                "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0\n  br i1 {found_bool}, label {some}, label {none}\n{}:\n  {value} = load {value_ty}, ptr {slot}, align {value_align}\n  {conversion}\n  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi ptr [ {boxed}, {some} ], [ null, {none} ]",
+                                some.trim_start_matches('%'),
+                                none.trim_start_matches('%'),
+                                join.trim_start_matches('%'),
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
                     "avocet.map_remove" if self.executable => {
                         if let (Some((res, result_ty)), [(map, _), (key, key_ty)]) =
                             (result, operands.as_slice())

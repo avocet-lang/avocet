@@ -1052,6 +1052,18 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             )
                     })
                 }
+                "avocet.map_try_get" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && string_attr(attrs, "value_llvm_ty").is_some()
+                        && result
+                            .as_ref()
+                            .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                }
                 "avocet.map_remove" => {
                     matches!(
                         operands.as_slice(),
