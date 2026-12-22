@@ -1190,6 +1190,7 @@ struct LlvmIrEmitter {
     globals: Vec<String>,
     /// Scanners and sizers of the release layouts (`lower::release_layout`) emitted so far.
     dtors: HashMap<String, String>,
+    map_descriptors: HashMap<String, String>,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
@@ -1227,6 +1228,7 @@ impl LlvmIrEmitter {
             decls: BTreeSet::new(),
             globals: Vec::new(),
             dtors: HashMap::new(),
+            map_descriptors: HashMap::new(),
             entry_allocas: String::new(),
             executable: false,
             c_abi: None,
@@ -1241,6 +1243,39 @@ impl LlvmIrEmitter {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         format!("%{prefix}{id}")
+    }
+
+    /// Emit a module-lifetime descriptor for a concrete stored representation. Boxed values
+    /// retain their top-level owner when cloned and use the shared release-layout machinery
+    /// to release active nested payloads.
+    fn map_value_descriptor(&mut self, size: usize, align: usize, layout: &str) -> String {
+        let key = format!("{size}:{align}:{layout}");
+        if let Some(symbol) = self.map_descriptors.get(&key) {
+            return symbol.clone();
+        }
+        let index = self.map_descriptors.len();
+        let descriptor = format!("@avocet.map.descriptor.{index}");
+        let (clone_fn, drop_fn) = if layout == "w" {
+            ("null".to_string(), "null".to_string())
+        } else {
+            self.decls.insert("declare void @avocet_dup(ptr)".into());
+            let clone_fn = format!("@avocet.map.clone.{index}");
+            let drop_fn = format!("@avocet.map.drop.{index}");
+            self.globals.push(format!(
+                "define internal i32 {clone_fn}(ptr %dst, ptr %src) {{\nentry:\n  %value = load ptr, ptr %src, align 8\n  call void @avocet_dup(ptr %value)\n  store ptr %value, ptr %dst, align 8\n  ret i32 0\n}}"
+            ));
+            let mut drop_body = String::new();
+            self.emit_drop_value(&mut drop_body, "%value", layout);
+            self.globals.push(format!(
+                "define internal void {drop_fn}(ptr %slot) {{\nentry:\n  %value = load ptr, ptr %slot, align 8\n{drop_body}  ret void\n}}"
+            ));
+            (clone_fn, drop_fn)
+        };
+        self.globals.push(format!(
+            "{descriptor} = internal constant {{ i32, i32, i64, i64, ptr, ptr }} {{ i32 1, i32 0, i64 {size}, i64 {align}, ptr {clone_fn}, ptr {drop_fn} }}, align 8"
+        ));
+        self.map_descriptors.insert(key, descriptor.clone());
+        descriptor
     }
 
     fn emit_module(&mut self, module: &MlirModule) -> String {
@@ -2427,34 +2462,21 @@ impl LlvmIrEmitter {
                                 "declare i32 @avocet_map_insert_owned_v1(ptr, i64, ptr)".into(),
                             );
                             let map = format_llvm_val(res);
-                            let (key_kind, value_kind) = (
-                                generic_int_attr(attrs, "key_kind"),
-                                generic_int_attr(attrs, "value_kind"),
-                            );
-                            let descriptor = self.fresh("map_descriptor");
+                            let key_kind = generic_int_attr(attrs, "key_kind");
+                            let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+                            let value_align =
+                                generic_int_attr(attrs, "value_align").max(1) as usize;
+                            let value_release = string_attr(attrs, "value_release").unwrap_or("w");
+                            let descriptor =
+                                self.map_value_descriptor(value_size, value_align, value_release);
                             let slot = self.fresh("map_out");
                             let status = self.fresh("map_new_status");
                             let key_kind_i32 = self.fresh("map_key_kind");
                             let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
-                            if bool_attr(attrs, "optional_str") {
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_optional_str()\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            } else if bool_attr(attrs, "id_value") {
-                                self.decls.insert(
-                                    "declare ptr @avocet_value_descriptor_v1_for_id()".into(),
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_id()\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_legacy_kind(i64 {value_kind})\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            }
+                            let _ = writeln!(
+                                out,
+                                "  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
+                            );
                             let succeeded = self.fresh("map_new_ok");
                             let _ = writeln!(out, "  {succeeded} = icmp eq i32 {status}, 0");
                             self.emit_trap_unless(
@@ -2471,29 +2493,19 @@ impl LlvmIrEmitter {
                                 let key = self.resolve_val(key, remap);
                                 let value = self.resolve_val(value, remap);
                                 let key = self.emit_bits_word(out, &key, key_ty);
+                                let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+                                let value_align = llvm_align_for_ty(value_ty);
                                 let value_slot = self.fresh("map_value_slot");
                                 let insert_status = self.fresh("map_insert_status");
                                 let insert_ok = self.fresh("map_insert_ok");
-                                if *value_ty == MlirType::I128 {
-                                    let _ = writeln!(
-                                        self.entry_allocas,
-                                        "  {value_slot} = alloca i128, align 8"
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  store i128 {value}, ptr {value_slot}, align 8\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
-                                    );
-                                } else {
-                                    let value = self.emit_bits_word(out, &value, value_ty);
-                                    let _ = writeln!(
-                                        self.entry_allocas,
-                                        "  {value_slot} = alloca i64, align 8"
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  store i64 {value}, ptr {value_slot}, align 8\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
-                                    );
-                                }
+                                let _ = writeln!(
+                                    self.entry_allocas,
+                                    "  {value_slot} = alloca {value_ty_ir}, align {value_align}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  store {value_ty_ir} {value}, ptr {value_slot}, align {value_align}\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
+                                );
                                 self.emit_trap_unless(
                                     out,
                                     &insert_ok,
@@ -2519,9 +2531,10 @@ impl LlvmIrEmitter {
                             );
                             let found_slot = self.fresh("map_found_slot");
                             let value_ty_ir = mlir_ty_to_llvm_ir(ty);
+                            let value_align = llvm_align_for_ty(ty);
                             let _ = writeln!(
                                 self.entry_allocas,
-                                "  {slot} = alloca {value_ty_ir}, align 8"
+                                "  {slot} = alloca {value_ty_ir}, align {value_align}"
                             );
                             let _ =
                                 writeln!(self.entry_allocas, "  {found_slot} = alloca i8, align 1");
@@ -2545,7 +2558,11 @@ impl LlvmIrEmitter {
                                 cur_label,
                             );
                             // The runtime has already duplicated the value for the caller.
-                            self.emit_word_load(out, res, ty, &slot, 0);
+                            let _ = writeln!(
+                                out,
+                                "  {} = load {value_ty_ir}, ptr {slot}, align {value_align}",
+                                format_llvm_val(res)
+                            );
                         }
                     }
                     "avocet.map_remove" if self.executable => {
@@ -2673,17 +2690,21 @@ impl LlvmIrEmitter {
                                 let _ = writeln!(out, "  call void @avocet_dup(ptr {key})");
                             }
                             let key = self.emit_bits_word(out, &key, key_ty);
-                            let value = self.emit_bits_word(out, &value, value_ty);
+                            let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+                            let value_align = llvm_align_for_ty(value_ty);
                             self.decls.insert(
                                 "declare i32 @avocet_map_insert_owned_v1(ptr, i64, ptr)".into(),
                             );
                             let slot = self.fresh("map_insert_slot");
                             let status = self.fresh("map_insert_status");
                             let succeeded = self.fresh("map_insert_ok");
-                            let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {value_ty_ir}, align {value_align}"
+                            );
                             let _ = writeln!(
                                 out,
-                                "  store i64 {value}, ptr {slot}, align 8\n  {status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {slot})\n  {succeeded} = icmp eq i32 {status}, 0"
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {value_align}\n  {status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {slot})\n  {succeeded} = icmp eq i32 {status}, 0"
                             );
                             self.emit_trap_unless(
                                 out,

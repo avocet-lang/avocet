@@ -891,9 +891,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
-                        && operands
-                            .iter()
-                            .all(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                        && operands.iter().all(|(_, ty)| {
+                            box_payload(ty)
+                                || *ty == MlirType::I128
+                                || matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                        })
                 }
                 "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
                 // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`
@@ -1027,7 +1029,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
-                    ["key_kind", "value_kind"]
+                    ["key_kind", "value_size", "value_align", "value_release"]
                         .iter()
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
                         && operands
@@ -1041,9 +1043,14 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             (_, MlirType::AvocetObj),
                             (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
                         ]
-                    ) && result
-                        .as_ref()
-                        .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                    ) && result.as_ref().is_some_and(|(_, ty)| {
+                        box_payload(ty)
+                            || *ty == MlirType::I128
+                            || matches!(
+                                ty,
+                                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::F32
+                            )
+                    })
                 }
                 "avocet.map_remove" => {
                     matches!(
@@ -1090,7 +1097,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]
-                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128)
+                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128
+                            || matches!(value, MlirType::I8 | MlirType::I16 | MlirType::I32))
                 ),
                 // An element of a list of heap values: replaced and released, or written back
                 // after `make_unique` (Week 97). Scalar lists store through memrefs.
@@ -1360,6 +1368,9 @@ fn box_payload(ty: &MlirType) -> bool {
             | MlirType::AvocetStr
             | MlirType::AvocetObj
             | MlirType::AvocetList
+            | MlirType::AvocetPtr
+            | MlirType::TensorDyn(_)
+            | MlirType::MemRefDyn(_)
     ) || is_word_list(ty)
 }
 

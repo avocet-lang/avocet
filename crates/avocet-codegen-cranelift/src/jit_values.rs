@@ -33,6 +33,10 @@ pub(super) fn map_value_supported(ty: &Ty) -> bool {
         || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
         || map_inline_layout(ty).is_some()
         || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
+        // Composite boxed values use compiler-generated ValueDescriptorV1 callbacks. The JIT
+        // ownership pass validates concrete record/enum layouts before code generation.
+        || matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. })
+        || matches!(ty, Ty::List(elem) if map_value_supported(elem))
 }
 
 /// Direct multiword values kept inline in a Map slot. `Id<T>` and its niche optional use the

@@ -3403,7 +3403,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_integer_overflow(span, ty.to_string());
             arithmetic_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -3424,7 +3428,11 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_division_by_zero(*span);
             division_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
             );
         }
         if let MirInst::Assign {
@@ -4309,6 +4317,71 @@ fn compile_native_cfg_body<M: Module>(
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
+            if let Ty::Map { value, .. } = ty {
+                let index = match index {
+                    MirOperand::ConstInt(raw) => {
+                        builder.ins().iconst(types::I64, parse_int_literal(raw)?)
+                    }
+                    MirOperand::ConstStr(_) => {
+                        return Err("unsupported CFG map string index".to_string());
+                    }
+                    MirOperand::ConstBool(value) => {
+                        builder.ins().iconst(types::I64, i64::from(*value))
+                    }
+                    MirOperand::Place(MirPlace::Local { id, .. }) => {
+                        read_local(builder, id.0, local_vars)
+                    }
+                    MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
+                    other => return Err(format!("unsupported CFG map index {other}")),
+                };
+                let (slot_size, slot_align) = jit_values::map_inline_layout(value)
+                    .map(|(size, align)| (size, align))
+                    .unwrap_or((8, 3));
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    slot_size,
+                    slot_align,
+                ));
+                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    1,
+                    0,
+                ));
+                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                let call = builder.ins().call(
+                    core_refs["avocet_map_get_owned_v1"],
+                    &[list, index, out, found_out],
+                );
+                let status = builder.inst_results(call)[0];
+                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                let ok = builder.create_block();
+                let failed = builder.create_block();
+                builder.ins().brif(succeeded, ok, &[], failed, &[]);
+                builder.switch_to_block(failed);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                builder.ins().jump(ok, &[]);
+                builder.switch_to_block(ok);
+                let found = builder.ins().stack_load(types::I8, found_slot, 0);
+                let present = builder.create_block();
+                let absent = builder.create_block();
+                builder.ins().brif(found, present, &[], absent, &[]);
+                builder.switch_to_block(absent);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                let zero = zero_value(builder, clif_val_ty(value));
+                builder.ins().return_(&[zero]);
+                builder.switch_to_block(present);
+                let result = builder.ins().stack_load(clif_val_ty(value), slot, 0);
+                return Ok((result, value.as_ref().clone()));
+            }
             let Ty::List(elem) = ty else {
                 return Err("unsupported CFG list index".to_string());
             };
@@ -7449,19 +7522,29 @@ fn compile_native_cfg_body<M: Module>(
                                         &[value_kind],
                                     );
                                     builder.inst_results(desc_call)[0]
-                                } else if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str)
+                                } else if let Some((size, align_log2)) =
+                                    jit_values::map_inline_layout(&value)
                                 {
-                                    let desc_call = builder.ins().call(
-                                        core_refs["avocet_value_descriptor_v1_for_optional_str"],
-                                        &[],
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                                     );
-                                    builder.inst_results(desc_call)[0]
-                                } else if let Some(def) =
-                                    jit_ownership::optional_record(meta, &value)
-                                {
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, i64::from(size));
+                                    let align =
+                                        builder.ins().iconst(types::I64, 1_i64 << align_log2);
+                                    let no_callback = builder.ins().iconst(ptr_ty, 0);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(no_callback, descriptor, 24);
+                                    builder.ins().stack_store(no_callback, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                } else {
                                     let (clone_id, drop_id) =
-                                        jit_ownership::compile_optional_record_map_callbacks(
-                                            module, rt_funcs, meta, def, ptr_ty,
+                                        jit_ownership::compile_map_value_callbacks(
+                                            module, rt_funcs, meta, &value, ptr_ty,
                                         )?;
                                     let clone_ref =
                                         module.declare_func_in_func(clone_id, &mut builder.func);
@@ -7483,27 +7566,6 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().stack_store(clone_addr, descriptor, 24);
                                     builder.ins().stack_store(drop_addr, descriptor, 32);
                                     builder.ins().stack_addr(ptr_ty, descriptor, 0)
-                                } else if let Some((size, align_log2)) =
-                                    jit_values::map_inline_layout(&value)
-                                {
-                                    let descriptor = builder.create_sized_stack_slot(
-                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
-                                    );
-                                    let abi = builder.ins().iconst(types::I32, 1);
-                                    let flags = builder.ins().iconst(types::I32, 0);
-                                    let size = builder.ins().iconst(types::I64, i64::from(size));
-                                    let align =
-                                        builder.ins().iconst(types::I64, 1_i64 << align_log2);
-                                    let no_callback = builder.ins().iconst(ptr_ty, 0);
-                                    builder.ins().stack_store(abi, descriptor, 0);
-                                    builder.ins().stack_store(flags, descriptor, 4);
-                                    builder.ins().stack_store(size, descriptor, 8);
-                                    builder.ins().stack_store(align, descriptor, 16);
-                                    builder.ins().stack_store(no_callback, descriptor, 24);
-                                    builder.ins().stack_store(no_callback, descriptor, 32);
-                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
-                                } else {
-                                    return Err("unsupported map value type".into());
                                 };
                                 let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,

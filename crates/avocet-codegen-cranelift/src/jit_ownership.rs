@@ -687,6 +687,7 @@ fn cfg_body_supported(
             // `p.pts[1].x`: the list may itself be a field path.
             MirPlace::Index { base, .. } => match cfg_place_ty(cfg, meta, base)? {
                 Ty::List(elem) => *elem,
+                Ty::Map { value, .. } => *value,
                 _ => return None,
             },
             _ => binding_ty(root)?,
@@ -3713,16 +3714,16 @@ pub(super) fn compile_record_scanners<M: Module>(
     Ok((record, optional))
 }
 
-/// Builds clone/drop callbacks for the pointer representation of an optional native record.
-/// The callbacks are specialized to the record scanner and remain alive with the JIT module.
-pub(super) fn compile_optional_record_map_callbacks<M: Module>(
+/// Builds pointer-slot Map callbacks from the same typed release path used by owned captures.
+/// This covers records, tuples, tagged values, and lists without a per-type runtime adapter.
+pub(super) fn compile_map_value_callbacks<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     meta: &ProgramMeta<'_>,
-    def: &HirStruct,
+    ty: &Ty,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
-    let (_, optional_scan) = compile_record_scanners(module, rt, meta, def, ptr_ty)?;
+    let release = compile_value_release(module, rt, meta, ty, ptr_ty)?;
 
     let mut clone_sig = module.make_signature();
     clone_sig
@@ -3763,37 +3764,21 @@ pub(super) fn compile_optional_record_map_callbacks<M: Module>(
         .map_err(|e| e.to_string())?;
     let mut drop_ctx = module.make_context();
     drop_ctx.func.signature = drop_sig;
-    let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut drop_ctx.func);
-    let scan = module.declare_func_in_func(optional_scan, &mut drop_ctx.func);
+    let release = module.declare_func_in_func(release, &mut drop_ctx.func);
     let mut drop_builder_ctx = FunctionBuilderContext::new();
     let mut drop_builder = FunctionBuilder::new(&mut drop_ctx.func, &mut drop_builder_ctx);
     let drop_entry = drop_builder.create_block();
-    let drop_value = drop_builder.create_block();
-    let drop_done = drop_builder.create_block();
     drop_builder.append_block_params_for_function_params(drop_entry);
     drop_builder.switch_to_block(drop_entry);
     let slot = drop_builder.block_params(drop_entry)[0];
     let value = drop_builder.ins().load(ptr_ty, MemFlags::new(), slot, 0);
-    let is_some = drop_builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
-    drop_builder
-        .ins()
-        .brif(is_some, drop_value, &[], drop_done, &[]);
-    drop_builder.switch_to_block(drop_value);
-    let size = drop_builder.ins().iconst(types::I64, 16);
-    let align = drop_builder.ins().iconst(types::I64, 8);
-    let scan_addr = drop_builder.ins().func_addr(ptr_ty, scan);
-    drop_builder
-        .ins()
-        .call(drop_deferred, &[value, size, align, scan_addr]);
-    drop_builder.ins().jump(drop_done, &[]);
-    drop_builder.switch_to_block(drop_done);
+    drop_builder.ins().call(release, &[value]);
     drop_builder.ins().return_(&[]);
     drop_builder.seal_all_blocks();
     drop_builder.finalize();
     module
         .define_function(drop_id, &mut drop_ctx)
         .map_err(|e| e.to_string())?;
-
     Ok((clone_id, drop_id))
 }
 

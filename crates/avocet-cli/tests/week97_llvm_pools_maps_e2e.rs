@@ -186,7 +186,9 @@ fn optional_string_map_values_use_the_v1_descriptor_in_llvm() {
     assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     for call in [
-        "call ptr @avocet_value_descriptor_v1_for_optional_str(",
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
+        "ptr @avocet.map.clone.0",
+        "ptr @avocet.map.drop.0",
         "call i32 @avocet_map_new_v1(",
         "call i32 @avocet_map_insert_owned_v1(",
         "call i32 @avocet_map_get_owned_v1(",
@@ -261,7 +263,7 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
     assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     for call in [
-        "call ptr @avocet_value_descriptor_v1_for_id(",
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
         "call i32 @avocet_map_new_v1(",
         "call i32 @avocet_map_insert_owned_v1(",
         "call i32 @avocet_map_get_owned_v1(",
@@ -271,6 +273,41 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
     }
     assert!(ir.contains("store i128 "), "{ir}");
     assert!(ir.contains("load i128, ptr "), "{ir}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn llvm_maps_use_generated_descriptors_for_composite_values() {
+    let source = repo().join("tests/llvm_values/map_composites.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_composites", &source, 5, 5, &[], Some("76\n"));
+
+    let dir = scratch("map_composites_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (5, 5), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    assert!(ir.contains("@avocet.map.descriptor."), "{ir}");
+    assert!(ir.contains("@avocet.map.clone."), "{ir}");
+    assert!(ir.contains("@avocet.map.drop."), "{ir}");
+    assert!(ir.contains("@avocet.scan."), "{ir}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

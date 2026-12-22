@@ -461,6 +461,20 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
     })
 }
 
+fn map_value_layout(
+    layouts: &ValueLayouts<'_>,
+    enums: &EnumDefs,
+    ty: &Ty,
+) -> Option<(usize, usize, String)> {
+    let layout = layouts.memory_layout(ty).ok()?;
+    let release = release_layout(layouts, enums, ty)?;
+    let llvm_ty = crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(ty));
+    if layout.align == 0 || (!matches!(llvm_ty.as_ref(), "ptr") && release != "w") {
+        return None;
+    }
+    Some((layout.size, layout.align, release))
+}
+
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
 pub fn ty_to_mlir(ty: &Ty) -> MlirType {
     match ty {
@@ -2795,8 +2809,8 @@ impl<'a> FnLowerer<'a> {
                 let kinds = match expected_avo_ty {
                     Some(Ty::Map { key, value }) => map_slot_kind(key)
                         .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
-                        .zip(map_slot_kind(value))
-                        .map(|kinds| (kinds, ty_to_mlir(value))),
+                        .zip(map_value_layout(self.value_layouts, self.enum_defs, value))
+                        .map(|(key_kind, descriptor)| (key_kind, descriptor, ty_to_mlir(value))),
                     _ => None,
                 };
                 let mut operands = Vec::with_capacity(entries.len() * 2);
@@ -2804,7 +2818,7 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(k, ops));
                     let (value, ty) = self.lower_operand(v, ops);
                     operands.push(match &kinds {
-                        Some((_, value_ty)) => (
+                        Some((_, _, value_ty)) => (
                             self.coerce_type(value, &ty, value_ty, ops),
                             value_ty.clone(),
                         ),
@@ -2812,27 +2826,14 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let res = self.fresh_val();
-                let optional_string = matches!(expected_avo_ty,
-                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
-                let id_value = matches!(expected_avo_ty,
-                Some(Ty::Map { value, .. }) if matches!(value.as_ref(),
-                    Ty::Named { name, .. } if name == "std.arena.Id"
-                ) || matches!(value.as_ref(),
-                    Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                ));
                 let attrs = kinds
-                    .map(|((key, value), _)| {
-                        let mut attrs = vec![
+                    .map(|(key, (size, align, release), _)| {
+                        vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
-                            ("value_kind".to_string(), MlirAttr::Int(value as i64)),
-                        ];
-                        if optional_string {
-                            attrs.push(("optional_str".to_string(), MlirAttr::Bool(true)));
-                        }
-                        if id_value {
-                            attrs.push(("id_value".to_string(), MlirAttr::Bool(true)));
-                        }
-                        attrs
+                            ("value_size".to_string(), MlirAttr::Int(size as i64)),
+                            ("value_align".to_string(), MlirAttr::Int(align as i64)),
+                            ("value_release".to_string(), MlirAttr::Str(release)),
+                        ]
                     })
                     .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
@@ -3151,8 +3152,8 @@ impl<'a> FnLowerer<'a> {
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { value, .. } = ty
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let ty = ty_to_mlir(&value);
@@ -3173,8 +3174,8 @@ impl<'a> FnLowerer<'a> {
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
                     && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let result_ty = expected_ty
@@ -3226,12 +3227,12 @@ impl<'a> FnLowerer<'a> {
                     && let [map] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { key, .. } = ty
+                    && let Ty::Map { key, value } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let list_ty = ty_to_mlir(&Ty::List(key.clone()));
-                    let stride = if *key == Ty::Bool { 1 } else { 8 };
+                    let stride = if **key == Ty::Bool { 1 } else { 8 };
                     let operands = vec![self.lower_operand(&map.operand, ops)];
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_keys".into(),
