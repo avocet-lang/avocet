@@ -3,10 +3,10 @@ title: 풀 ID에 런타임 풀 식별자 추가
 id: ADR-0004
 type: adr
 status: active
-implementation: verified
+implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-16
-related: [DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
+last-reviewed: 2026-12-22
+related: [RFC-0023, DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
 ---
 
 # ADR-0004: 풀 ID에 런타임 풀 식별자를 넣어 128비트로 한다
@@ -20,6 +20,8 @@ related: [DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
 ## Decision
 
 풀을 만들 때 프로세스에서 유일한 64비트 식별자를 발급하고 ID에 넣는다. ID는 `(세대 << 32) | 인덱스` 워드와 풀 식별자 워드로 이루어진 128비트 값이다. 풀 연산은 식별자가 다르면 실패한다. 풀의 복사본은 식별자를 공유한다.
+
+[RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)는 이 핵심 결정을 유지한다. `u32` generation이 소진된 slot은 0 sentinel의 retired 상태로 영구 폐기하며, Pool identity와 generation은 단일 Pool 상태 경로에서 과거 ID와 충돌하도록 재사용하지 않는다. 이 변경은 두 word ABI, Pool COW shared identity 및 post-copy collision의 기존 제한을 바꾸지 않는다.
 
 ## Alternatives
 
@@ -36,3 +38,4 @@ related: [DESIGN-MEM-007, DESIGN-MEM-006, ADR-0001]
 - ID의 저장 공간이 두 배가 된다.
 - 복사본을 각각 고친 뒤 같은 인덱스와 세대로 발급한 ID는 구별하지 못한다. 복사본끼리 ID를 섞지 않는 것은 프로그래머의 책임이다.
 - 컴파일러의 값 하나가 한 워드라는 가정이 깨져 [공통 Value Layout](0006-common-value-layout.md)이 필요해졌다.
+- generation 소진 slot은 저장 용량을 영구적으로 쓴다. slot index가 모두 소진되면 `E3026` trap으로 실패하며, 구현 전까지 이 후속 계약은 partial 상태다.

@@ -20,7 +20,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 - [x] [RFC-0008](../rfcs/0008-generic-map-value-storage.md)을 승인하고 [ADR-0018](../adr/0018-generic-map-value-storage.md)과 [현행 설계](../design/memory/generic-map-value-storage.md)에 결정과 계약을 반영했다. 공개 지원 범위 명세는 구현 검증 후 갱신한다.
 - [x] LANG-1·LANG-3~6의 현재 지원 범위, 관련 회귀 및 백엔드 근거, 기존 성능 기준선을 조사했다. 결과는 아래 w1 기준선에 기록한다.
 - [x] 공통 반복 의미론을 [RFC-0018](../rfcs/0018-common-iteration-design.md)에서 확정하고 [ADR-0019](../adr/0019-common-iteration-semantics.md) 및 [IterationPlan 현행 설계](../design/mir/iteration-plan.md)에 반영했다. 기본 Map iteration은 snapshot 대상마다 한 번 방문하며 order는 미정이다. 이 결정은 0.1.4 LANG-1 Map iteration과 LANG-5 Range/`enumerate` 범위를 고정한다. 공통 메모리 자원 고갈 최적화 정책은 Draft인 [RFC-0021](../rfcs/0021-memory-exhaustion-optimization-policy.md)에서 제안한다.
-- [ ] 구조적 비교 지원 타입·Map equality, LANG-3 리스트 변경 결과, LANG-4 연산 의미 및 Attribute 관계는 각각 [RFC-0019](../rfcs/0019-structural-value-comparison.md), [RFC-0020](../rfcs/0020-language-attributes.md) 및 해당 작업 검토에서 합의한 뒤 영문·한국어 명세에 반영한다.
+- [x] 구조적 비교의 지원 타입·Map equality·generic 단형화 검사·identity 경계는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)에서 승인했다. Pool/Id generation 순환 충돌은 [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)에서 slot retirement와 `E3026` 계약으로 승인했고 ADR, 영문·한국어 명세, 설계와 지원표에 반영했다. LANG-3 리스트 변경 결과와 LANG-4 연산 의미 및 Attribute 관계는 각각 해당 작업 검토와 [RFC-0020](../rfcs/0020-language-attributes.md)에 따른다.
 
 ### w1 기준선 조사
 
@@ -64,7 +64,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w7 — LANG-6 구조적 동등 비교
 
-- [ ] [RFC-0019](../rfcs/0019-structural-value-comparison.md)을 검토해 구조적 비교 타입과 의미를 정한다. 레코드, 튜플, enum, 리스트, Option·Result와 Map 지원 여부 및 부동소수점 NaN 동작을 명시한다.
+- [x] [RFC-0019](../rfcs/0019-structural-value-comparison.md)에서 Record, Tuple, Enum, List, Optional·Result와 Map의 기본 구조 비교, generic 단형화 검사 및 IEEE NaN 재귀 적용을 승인했다. [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)는 Pool/Id generation 소진 slot 폐기와 `E3026` 공개 계약을 승인했다. 구현·회귀·성능 검증은 남아 있다.
 - [ ] 지원 타입의 `==`·`!=`를 구현하고 중첩 값, 다른 variant, 빈 컬렉션, NaN과 백엔드 일치 회귀를 추가한다. 미지원 타입은 모호한 런타임 결과 대신 정확한 진단을 낸다.
 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
@@ -91,4 +91,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021, 구조적 비교 RFC-0019는 Draft이고, Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했으며 w8 검증 보고서와 패키지 간 상태 경고 테스트가 남았다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐으며 구현·회귀·성능 검증이 남아 있다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했으며 w8 검증 보고서와 패키지 간 상태 경고 테스트가 남았다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

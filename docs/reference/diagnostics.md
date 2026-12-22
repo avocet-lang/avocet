@@ -51,6 +51,7 @@
 | `E3023` | [리스트 읽기 범위 위반](../adr/0009-list-index-out-of-bounds.md) (`index_out_of_bounds`, 정적 오류 또는 동적 트랩) |
 | `E3024` | 잘못된 정수 시프트 횟수 (`invalid_shift_count`; 왼쪽 타입·폭, 횟수 타입·값 포함, 시프트 연산자 위치) |
 | `E3025` | 유효하지 않은 `clamp` 경계 (`invalid_clamp_bounds`; NaN 또는 `lo > hi`) |
+| `E3026` | Pool identity 고갈 (`pool_identity_exhausted`) 또는 재사용 가능한 slot·새 slot index 고갈 (`pool_slot_identity_exhausted`). 메모리 부족·target 주소 공간 고갈과는 다른 원인이다. `kind`, `operation` field를 포함하고 실패한 `Pool.new`, `Pool.with_capacity`, `Pool.insert` call expression을 가리킨다. |
 | `E3022` | 해제된 콜백 호출 |
 | `E3099` | `assert` 실패 또는 네이티브 맵에서 없는 키 읽기(`map key not found`) |
 

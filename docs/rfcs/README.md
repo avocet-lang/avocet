@@ -22,10 +22,11 @@
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
 | [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
 | [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
-| [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Draft | 없음 |
+| [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Accepted | [ADR-0021](../adr/0021-structural-value-equality.md) · [설계](../design/mir/value-equality-plan.md) |
 | [RFC-0020](0020-language-attributes.md) | 언어 Attribute | Accepted | [ADR-0020](../adr/0020-language-attributes.md) · [설계](../design/frontend/language-attributes.md) |
 | [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | 없음 |
 | [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
+| [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 
 ## 작성
 

@@ -1,0 +1,50 @@
+---
+title: ValueEqPlan 구조적 값 동등 비교
+id: DESIGN-MIR-004
+type: design
+status: active
+implementation: not-started
+since: v0.1.4
+last-reviewed: 2026-12-22
+related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
+---
+
+# ValueEqPlan 구조적 값 동등 비교
+
+## Overview
+
+`ValueEqPlan`은 구체 타입의 `==`와 `!=` 의미, 비교 가능성 및 backend lowering 입력을 하나로 표현한다. HIR이 generic body의 비교 요구를 기록하고, 단형화가 concrete plan을 만든다. plan은 HIR/MIR/Cranelift/LLVM/WASM 사이에서 공유하는 의미 계약이며 runtime reflection API는 아니다.
+
+## Invariants
+
+- `!=`는 같은 plan의 `==` 결과를 부정한다.
+- Record/Tuple은 선언 순서, List는 index 순서, Variant는 활성 payload만 비교한다. Map 순서는 지정하지 않는다.
+- 모든 variant payload가 비교 가능해야 Enum plan을 만들 수 있다. Function/Closure 또는 이를 포함하는 비교 불가능한 타입은 compile-time diagnostic이다.
+- Map plan은 size를 먼저 보고 한쪽을 순회해 다른 쪽을 borrowed lookup한다. key 부재와 Optional value의 `none`은 found 상태로 구분하며 clone, move, RC 변경 및 COW 분리를 하지 않는다.
+- Float scalar는 RFC-0022 IEEE equality를 따른다. padding, inactive payload, indirect address는 equality 근거가 아니다.
+- 재귀 타입 plan 생성은 concrete type identity의 in-progress/cache 표식으로 순환을 닫는다. runtime 재귀 값 비교는 native call stack에 비례해 깊어지지 않는다.
+- `Id<T>`는 Pool/Slot/Generation identity plan을 쓴다. Pool COW 분기의 기존 shared identity와 post-copy collision 제한은 DESIGN-MEM-007 및 RFC-0023을 따른다.
+
+## Plan Forms
+
+| Form | 동작 |
+| --- | --- |
+| `ScalarEq` | primitive/IEEE scalar 비교 |
+| `SequenceEq` | 길이 뒤 index 순서 비교 |
+| `RecordEq`, `TupleEq` | 선언된 구성 요소 plan 적용 |
+| `VariantEq` | tag 뒤 활성 payload plan 적용 |
+| `MapEq` | size와 borrowed lookup으로 key/value 비교 |
+| `IdentityEq` | 공개 identity key 비교 |
+| `Unsupported` | 비교 연산자 위치의 compile-time diagnostic |
+
+## Lowering and Ownership
+
+피연산자는 좌측·우측 순서로 각각 한 번 평가하고, 각 평가 시점의 값은 이후 MVS/COW 변화와 독립적으로 유지한다. 비교 helper는 borrowed read만 하며 입력의 ownership을 바꾸지 않는다. 주소 단축, `memcmp`, 벡터화 또는 융합은 평가 효과·trap을 보존하고 반사성·저장소 안정성 또는 byte equality를 증명한 경우에만 쓴다.
+
+## Implementation Status
+
+계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR plan 생성, MIR 표현, native/WASM lowering, helper 계측 및 회귀는 아직 구현하지 않았다.
+
+## Related Documents
+
+[RFC-0019](../../rfcs/0019-structural-value-comparison.md) · [ADR-0021](../../adr/0021-structural-value-equality.md) · [Pool과 핸들](../memory/pool-and-handle.md) · [백엔드 일치](../../quality/backend-parity.md)

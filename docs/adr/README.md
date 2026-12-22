@@ -24,3 +24,4 @@
 | [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |
 | [0019](0019-common-iteration-semantics.md) | IterationPlan으로 반복 의미와 소유권을 통일한다 |
 | [0020](0020-language-attributes.md) | 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입한다 |
+| [0021](0021-structural-value-equality.md) | 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다 |

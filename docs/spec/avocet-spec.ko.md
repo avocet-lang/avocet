@@ -205,7 +205,13 @@ while cond { ... }
 
 `exists`, `is_file`, `is_dir`는 찾을 수 없거나 메타데이터 조회가 실패하면 `false`를 반환한다. 실패할 수 있는 파일 연산은 `NotFound`, `PermissionDenied`, `AlreadyExists`, `InvalidInput`, `InvalidData`, `Interrupted`, `NotADirectory`, `IsADirectory`, `DirectoryNotEmpty`, `Unsupported`, `Other` 등 타깃의 오류 종류를 접두사로 반환한다. 지원하는 네이티브 오류에는 `FileTooLarge`와 `TimedOut`도 있다. WASI 오류 분류의 기본값은 `Other`다. 접두사 이후의 OS 오류 상세는 표시용이다.
 
-`Id<T>`는 풀 식별자, 슬롯 인덱스, 세대 번호로 구성된다. 새 풀은 프로세스 안에서 재사용하지 않는 고유한 64비트 식별자를 받는다. 식별자 공간이 소진되면 풀 생성은 트랩한다. 다른 풀의 ID를 `get`·`remove`에 넘기면 `none`, `contains`·`set`에 넘기면 `false`를 반환한다. `clear`와 슬롯 재사용은 풀 식별자를 바꾸지 않는다. 풀의 값 복사본과 copy-on-write 분기는 식별자를 공유하므로 복사 전 ID가 양쪽에서 해석된다. 복사 후 각 복사본에서 독립적으로 만든 ID가 같은 슬롯·세대를 가리키면 서로 교차 사용될 수 있으며, 이 충돌은 프로그래머가 관리한다. ID는 프로세스 간 영속 식별자가 아니다. 세대 번호는 `u32`이며 네이티브에서 순환하므로, 오래 보관하는 외부 키에는 별도 식별자를 사용한다.
+`Id<T>`는 풀 식별자, 슬롯 인덱스, 세대 번호로 구성된다. 새 풀은 프로세스 안에서 재사용하지 않는 0이 아닌 고유한 64비트 식별자를 받는다. identity equality는 이 세 값을 비교하며, 같다는 사실만으로 어느 handle이 현재 live 객체에 접근할 수 있음을 뜻하지 않는다. 다른 풀의 ID를 `get`·`remove`에 넘기면 `none`, `contains`·`set`에 넘기면 `false`를 반환한다.
+
+새 슬롯의 generation은 1이다. Live 슬롯은 nonzero generation과 value를, Free 슬롯은 nonzero generation과 빈 value를 가지며 free list에 정확히 한 번 존재한다. Retired 슬롯은 generation 0과 빈 value를 가지며 free list에 존재하지 않고 영구적으로 재사용하지 않는다. `u32::MAX`보다 작은 generation의 live 슬롯을 제거하거나 `clear`하면 generation을 하나 올려 Free로 만든다. generation이 `u32::MAX`인 live 슬롯을 제거하거나 `clear`하면 Retired로 만든다. generation 0은 내부 retired sentinel일 뿐 live Id에 발급하지 않고 nonzero live/free generation을 0으로 바꾸지 않는다. generation은 순환하지 않으며 `clear`는 기존 Free·Retired 슬롯을 바꾸지 않는다. 저장소 재배치 또는 capacity 축소는 풀 식별자, 논리 slot index/generation 이력과 retired 상태를 보존하며 과거 Id를 다시 발급하게 해서는 안 된다.
+
+Pool identity 공간이 소진되면 `Pool.new` 또는 `Pool.with_capacity`는 `E3026`(`pool_identity_exhausted`)으로 trap하고, 재사용 가능한 슬롯도 새 `u32` 슬롯 index도 없으면 `Pool.insert`는 `E3026`(`pool_slot_identity_exhausted`)으로 trap한다. 이 identity 고갈은 메모리 부족이나 target 주소 공간 고갈과 다른 실패 원인이다. 두 진단은 `kind`, `operation` field를 포함하고 실패한 call을 가리킨다. 인자 평가는 기존 계약을 따르며, identity 고갈 실패는 Pool의 slot·generation·free list membership·live value 또는 입력값 소유권을 바꾸지 않는다.
+
+풀의 값 복사본과 copy-on-write 분기는 풀 식별자를 공유하므로 복사 전 ID가 양쪽에서 해석된다. 복사 후 각 복사본에서 독립적으로 만든 ID가 같은 슬롯·세대를 가리킬 수 있으며 서로 다른 값을 가리킬 수 있다. 런타임은 이 충돌을 검출하지 않으며, 복사 이후 만든 ID를 다른 복사본과 섞지 않는 것은 프로그래머의 책임이다. Pool identity는 프로세스 지역이고 영속 식별자가 아니다. `Id<T>`는 128-bit 무할당 handle을 유지하며 이번 변경으로 새 Map key 타입이 되지 않는다.
 
 ### 문자열과 표준 출력
 

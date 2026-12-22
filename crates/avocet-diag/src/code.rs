@@ -8,8 +8,8 @@ use crate::ai_json::Severity;
 ///
 /// - `E1xxx`: Lexical & syntax errors (including forbidden patterns)
 /// - `E2xxx`: Memory / MVS aliasing (`E2041`) & mutability (`E2042`)
-/// - `E3xxx`: Contract and runtime-check violations (`E3012`, `E3013`, `E3014`, `E3020`, `E3021`,
-///   `E3022`, `E3023`, `E3099`)
+/// - `E3xxx`: Contract and runtime-check violations (`E3012`, `E3013`, `E3014`, `E3020`–`E3026`,
+///   `E3099`)
 /// - `E4xxx` / `W4xxx`: Type system, name resolution, and declaration attribute (RFC-0020)
 ///   diagnostics
 /// - `E5xxx`: GPU / parallel kernel safety (`E5010`)
@@ -58,6 +58,8 @@ pub enum ErrorCode {
     E3023,
     E3024,
     E3025,
+    /// Pool identity or reusable slot identity space is exhausted (RFC-0023).
+    E3026,
     E3099,
 
     // E4xxx: Type Checker & Name Resolution
@@ -150,6 +152,7 @@ impl ErrorCode {
             Self::E3023 => "E3023",
             Self::E3024 => "E3024",
             Self::E3025 => "E3025",
+            Self::E3026 => "E3026",
             Self::E3099 => "E3099",
             Self::E4001 => "E4001",
             Self::E4002 => "E4002",
@@ -228,6 +231,7 @@ impl ErrorCode {
             Self::E3023 => "index_out_of_bounds",
             Self::E3024 => "invalid_shift_count",
             Self::E3025 => "invalid_clamp_bounds",
+            Self::E3026 => "pool_identity_exhausted",
             Self::E3099 => "assertion_failed",
             Self::E4001 => "type_mismatch",
             Self::E4002 => "undefined_symbol",
