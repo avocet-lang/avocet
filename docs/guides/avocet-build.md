@@ -14,10 +14,48 @@ avocet build hello.avo -o dist/hello   # 출력 경로 지정
 
 ```text
 $ avocet build hello.avo
-Built [debug] hello.exe (10680 bytes obj, compile 1.18 ms, link 391.79 ms, total 430.04 ms via rustc (native linker + avocet-rt))
+Built [debug] hello
+  object: 13688 bytes, linked by cc (staticlib)
+  time:   448.34 ms (frontend 0.42 ms, native check 0.41 ms, code generation 9.32 ms, link 438.15 ms)
 ```
 
-결과 줄에는 프로필, 출력 경로, 작업 공간이면 패키지 수, 오브젝트 크기, 컴파일·링크 시간, 사용한 링커가 나옵니다.
+첫 줄은 프로필과 출력 경로입니다. 다음 줄들은 항목별로 나뉩니다.
+
+| 항목 | 내용 |
+| --- | --- |
+| `packages` | 작업 공간 빌드의 패키지 수 |
+| `object` | 오브젝트 크기와 사용한 링커 |
+| `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크 시간 |
+| `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
+| `backend` | Release가 LLVM을 쓰지 못하고 Cranelift로 빌드했을 때 `Cranelift fallback` |
+
+### 단계별 시간 측정
+
+`--verbose`를 주면 빌드가 끝난 뒤 단계별 처리 시간을 표준 오류로 출력합니다. `avocet run --verbose`는 실행 시간(`execute`)까지 포함합니다.
+
+```text
+$ avocet build hello.avo --release --verbose
+...
+profile (wall clock):
+  frontend                      0.35 ms    0.1%
+    load and parse              0.02 ms    0.0%
+    HIR                         0.11 ms    0.0%
+    MIR                         0.21 ms    0.0%
+  native check                  0.34 ms    0.1%
+  codegen                     499.02 ms   99.8%
+    MLIR analysis               0.64 ms    0.1%
+    LLVM selection             18.83 ms    3.8%
+      prepare MIR               0.02 ms    0.0%
+      select functions          0.11 ms    0.0%
+      find LLVM compiler       18.69 ms    3.7%
+    objects and link          479.49 ms   95.9%
+      LLVM IR                   0.16 ms    0.0%
+      clang                    19.95 ms    4.0%
+      link                    449.96 ms   90.0%
+  total                       499.78 ms
+```
+
+들여쓰기는 단계의 포함 관계를, 백분율은 전체 시간 대비 비율을 나타냅니다. 같은 단계가 여러 번 실행되면(작업 공간의 모듈별 `LLVM IR` 등) 한 줄로 합치고 `LLVM IR (x20)`처럼 횟수를 붙입니다. 작업 공간 Release는 모듈들의 `clang`을 병렬로 실행하므로 `clang`은 한 줄로 전체 경과 시간을 보입니다. 작업 공간 빌드에는 `resolve packages`, `copy runtime files`, `write build cache` 단계가 추가됩니다.
 
 ## 준비 사항
 
@@ -78,10 +116,15 @@ Windows에서는 실행 파일 옆에 디버그 정보 `.pdb`도 생깁니다. �
 
 ```text
 $ avocet build --release
-Built [release] ...\target\release\checkout.exe (2 package(s), ...) [MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0] [LLVM -O3: C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3]
+Built [release] ...\target\release\checkout.exe
+  packages:   2
+  object:     ...
+  time:       ...
+  MLIR->LLVM: noalias=0, bce=0/0, assumes=0, inline=1, folded=0
+  LLVM -O3:   C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3
 ```
 
-Release 결과 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 경고가 나옵니다. 경고는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
+`LLVM -O3` 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 경고가 나옵니다. 경고는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
 
 ```text
 warning: LLVM Release leaves 105 of 696 functions to Cranelift:
@@ -95,7 +138,7 @@ warning: LLVM Release leaves 105 of 696 functions to Cranelift:
 
 ### Cranelift로 대체되는 경우
 
-다음 경우에는 Release를 요청해도 전체를 Cranelift로 빌드하고 `warning: LLVM Release unavailable: ...; falling back to Cranelift` 경고와 결과 줄의 `[Cranelift fallback]` 표시로 알립니다. 빌드 자체는 성공합니다.
+다음 경우에는 Release를 요청해도 전체를 Cranelift로 빌드하고 `warning: LLVM Release unavailable: ...; falling back to Cranelift` 경고와 빌드 결과의 `backend: Cranelift fallback` 줄로 알립니다. 빌드 자체는 성공합니다.
 
 - `clang`이나 `llc`를 찾지 못함
 - CLI가 `mlir` 기능 없이 빌드됨
@@ -104,7 +147,7 @@ warning: LLVM Release leaves 105 of 696 functions to Cranelift:
 - `--fat` 또는 `--strict-gpu`로 GPU 커널을 포함함
 - LLVM으로 하강할 수 있는 함수가 하나도 없음
 
-성능 측정 전에는 결과 줄에 `[LLVM -O3: ...]`가 있는지 확인합니다.
+성능 측정 전에는 빌드 결과에 `LLVM -O3:` 줄이 있는지 확인합니다.
 
 ### LLVM IR 저장
 
@@ -137,7 +180,12 @@ avocet build app.avo --target wasm32-wasip2 --emit-wit app.wit
 ```
 
 ```text
-Built [wasm32-wasip2] app.wasm (1971 bytes core .wasm, 18758 bytes component, wit=app.wit, exports=1, nonatomic_rc=0, elided_atomics=0)
+Built [wasm32-wasip2] app.wasm
+  binary:           1971 bytes core .wasm, 18758 bytes component
+  wit:              app.wit
+  exports:          1
+  reference counts: nonatomic_rc=0, elided_atomics=0
+  time:             18.19 ms
 ```
 
 - 코어 모듈 `app.wasm`과 WASI 0.2 컴포넌트 `app.component.wasm`을 만듭니다. `--emit-wit`을 주면 컴포넌트 인터페이스의 WIT도 저장합니다.

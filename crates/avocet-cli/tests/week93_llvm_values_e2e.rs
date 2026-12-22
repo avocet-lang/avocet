@@ -62,7 +62,7 @@ fn release(source: &Path, dest: &Path) -> Option<Output> {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    if !stdout(&out).contains("[LLVM -O3:") {
+    if !stdout(&out).contains("LLVM -O3:") {
         assert!(
             std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
             "{}",
@@ -93,7 +93,7 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
     let counts = summary
         .split("llvm-fns=")
         .nth(1)
-        .and_then(|rest| rest.split(']').next())
+        .and_then(|rest| rest.split([']', '\n']).next())
         .unwrap_or_else(|| panic!("{}", text(out)));
     let (k, n) = counts.split_once('/').unwrap();
     (k.parse().unwrap(), n.parse().unwrap())
@@ -128,7 +128,7 @@ fn owned_string_append_preserves_values_in_jit_debug_and_llvm() {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", text(&build));
-    if stdout(&build).contains("[LLVM -O3:") {
+    if stdout(&build).contains("LLVM -O3:") {
         let (compiled, total) = llvm_fns(&build);
         assert_eq!(compiled, total, "{}", text(&build));
         let ir = fs::read_to_string(ir).unwrap();
@@ -246,7 +246,7 @@ pub fn main() {{
             .output()
             .unwrap();
         assert!(build.status.success(), "{name}: {}", text(&build));
-        if !stdout(&build).contains("[LLVM -O3:") {
+        if !stdout(&build).contains("LLVM -O3:") {
             assert!(
                 std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
                 "{}",
@@ -354,13 +354,13 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
 fn mixed_release_links_llvm_and_cranelift_functions_and_keeps_mut_writes() {
     let dir = scratch("mixed");
     let source = dir.join("mixed.avo");
-    // `clif_flip` and `clif_part` call `str.split`, which LLVM does not lower yet, so
+    // `clif_flip` and `clif_part` call `str.lines`, which LLVM does not lower yet, so
     // Cranelift compiles them (they held a `[[i64]]` until Week 97 lowered nested lists); `llvm_bump` and `main` are LLVM functions calling across the
     // boundary.
     fs::write(
         &source,
         r#"fn clif_flip(flag: mut bool, s: mut str, n: mut i64) {
-    let grid = "a".split(",")
+    let grid = "a".lines()
     flag = not flag
     s = s + "!"
     n += grid.len()
@@ -372,7 +372,7 @@ fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
 }
 
 fn clif_part() -> str {
-    let grid = "a,b".split(",")
+    let grid = "a\nb".lines()
     let mut f = true
     let mut s = "x"
     let mut n = grid.len()

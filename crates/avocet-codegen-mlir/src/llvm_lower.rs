@@ -25,7 +25,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::dialect::{
     ArithFloatBinOp, ArithIntBinOp, MlirAttr, MlirFunc, MlirModule, MlirOp, MlirParam,
@@ -940,8 +940,8 @@ pub(crate) fn builtin_name(attrs: &[(String, MlirAttr)]) -> Option<&str> {
 }
 
 /// The runtime function of a built-in `str` method, the LLVM types of its arguments after the
-/// receiver, and its result (`i64`, `bool` returned as a word, or a fresh `ptr` string), as
-/// Cranelift's native path calls them.
+/// receiver, and its result (`i64`, `bool` returned as a word, a fresh `ptr` string, or a
+/// fresh `list` of fresh strings), as Cranelift's native path calls them.
 pub(crate) fn str_method_sig(
     method: &str,
 ) -> Option<(&'static str, &'static [&'static str], &'static str)> {
@@ -961,6 +961,8 @@ pub(crate) fn str_method_sig(
         "slice" => ("avocet_str_slice", &["i64", "i64"], "ptr"),
         "pad_left" => ("avocet_str_pad_left", &["i64", "ptr"], "ptr"),
         "pad_right" => ("avocet_str_pad_right", &["i64", "ptr"], "ptr"),
+        "chars" => ("avocet_str_chars", &[], "list"),
+        "split" => ("avocet_str_split", &["ptr"], "list"),
         _ => return None,
     })
 }
@@ -2847,7 +2849,11 @@ impl LlvmIrEmitter {
                         if let (Some((res, _)), Some((symbol, params, ret))) =
                             (result, str_method_sig(method))
                         {
-                            let ret_ir = if ret == "bool" { "i64" } else { ret };
+                            let ret_ir = match ret {
+                                "bool" => "i64",
+                                "list" => "ptr",
+                                _ => ret,
+                            };
                             let mut decl_params = vec!["ptr"];
                             decl_params.extend_from_slice(params);
                             self.decls.insert(format!(
@@ -2874,6 +2880,22 @@ impl LlvmIrEmitter {
                                     args.join(", ")
                                 );
                             }
+                        }
+                    }
+                    // `parts.join(sep)` over `[str]`: a fresh string; both operands are borrowed.
+                    "avocet.str_join" => {
+                        if let (Some((res, _)), [(list, _), (sep, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            self.decls
+                                .insert("declare ptr @avocet_str_join(ptr, ptr)".into());
+                            let list = self.resolve_val(list, remap);
+                            let sep = self.resolve_val(sep, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_str_join(ptr {list}, ptr {sep})",
+                                format_llvm_val(res)
+                            );
                         }
                     }
                     "avocet.str_interp" if self.executable => {
@@ -5903,6 +5925,48 @@ pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String
         .map_err(|e| format!("failed to read LLVM object '{}': {e}", obj_path.display()));
     let _ = fs::remove_file(&obj_path);
     bytes
+}
+
+/// [`compile_llvm_ir_with`] for several modules at once: one compiler process per module, at
+/// most one per available CPU. The objects keep the order of `irs`; the first failure in that
+/// order is returned.
+pub fn compile_llvm_irs_with(tool: &str, irs: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(irs.len());
+    if workers <= 1 {
+        return irs
+            .iter()
+            .map(|ir| compile_llvm_ir_with(tool, ir))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<Vec<u8>, String>>> = irs.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(ir) = irs.get(index) else {
+                            break done;
+                        };
+                        done.push((index, compile_llvm_ir_with(tool, ir)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (index, result) in handle.join().expect("LLVM compile worker panicked") {
+                results[index] = Some(result);
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("every LLVM module is compiled"))
+        .collect()
 }
 
 fn format_llvm_sym(name: &str) -> String {

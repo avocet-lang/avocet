@@ -83,7 +83,7 @@ fn check_case(
             if let Some(counts) = summary
                 .split("llvm-fns=")
                 .nth(1)
-                .and_then(|s| s.split(']').next())
+                .and_then(|s| s.split([']', '\n']).next())
             {
                 let (actual, total) = counts.split_once('/').unwrap();
                 assert_eq!(actual, total, "{ty} {name}: {}", text(&compiled));

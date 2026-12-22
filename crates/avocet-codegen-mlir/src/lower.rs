@@ -1516,6 +1516,8 @@ impl<'a> FnLowerer<'a> {
                 Ty::Tuple(elems) if self.native_release || self.wasm => {
                     elems.get(field.parse::<usize>().ok()?).cloned()
                 }
+                // `s.len`, `xs.len`, `m.len`: the length reads below.
+                Ty::Str | Ty::List(_) | Ty::Map { .. } if field == "len" => Some(Ty::I64),
                 _ => None,
             },
             MirPlace::Index { base, .. } => match self.place_avo_ty(base)? {
@@ -3444,6 +3446,7 @@ impl<'a> FnLowerer<'a> {
                     );
                     let res_ty = match ret {
                         "ptr" => MlirType::AvocetStr,
+                        "list" => MlirType::AvocetList,
                         "bool" => MlirType::I1,
                         _ => MlirType::I64,
                     };
@@ -3455,6 +3458,27 @@ impl<'a> FnLowerer<'a> {
                         attrs: vec![("method".into(), MlirAttr::Str(method.to_string()))],
                     });
                     return (res, res_ty);
+                }
+                // `parts.join(sep)` over `[str]` calls Cranelift's `avocet_str_join`; it borrows
+                // the list and the separator and returns a fresh string.
+                if !self.wasm
+                    && !self.fn_ret_tys.contains_key(callee)
+                    && let Some((receiver, "__join", [sep])) =
+                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                    && matches!(self.place_avo_ty(&receiver), Some(Ty::List(elem)) if *elem == Ty::Str)
+                {
+                    let operands = vec![
+                        self.lower_place_read(&receiver, ops),
+                        self.lower_operand(&sep.operand, ops),
+                    ];
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.str_join".into(),
+                        result: Some((res.clone(), MlirType::AvocetStr)),
+                        operands,
+                        attrs: Vec::new(),
+                    });
+                    return (res, MlirType::AvocetStr);
                 }
                 // `Pool.new` / `Pool.with_capacity` on the native path: a pool that owns one
                 // reference to each value and releases it as the element's layout says (Week 97).

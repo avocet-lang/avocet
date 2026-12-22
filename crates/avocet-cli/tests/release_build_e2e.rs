@@ -151,7 +151,7 @@ pub fn main() {
     build(&debug, &[], false);
     let optimized = build(&release, &["--release"], false);
     let stdout = String::from_utf8_lossy(&optimized.stdout);
-    let llvm_used = stdout.contains("[LLVM -O3:");
+    let llvm_used = stdout.contains("LLVM -O3:");
     if llvm_used || std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_some() {
         assert!(llvm_used, "{optimized:?}");
         let ir = fs::read_to_string(&ir).unwrap();
@@ -183,7 +183,7 @@ pub fn main() {
     }
     let missing = build(&fallback, &["--release"], true);
     assert!(String::from_utf8_lossy(&missing.stderr).contains("LLVM compiler unavailable"));
-    assert!(String::from_utf8_lossy(&missing.stdout).contains("[Cranelift fallback]"));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("Cranelift fallback"));
     assert_eq!(run(&debug), "LLVM ✓\n1\n42\n3\ntrue\n");
     assert_eq!(run(&release), run(&debug));
     assert_eq!(run(&fallback), run(&debug));
@@ -290,14 +290,14 @@ pub fn main() {
     );
     let build_stdout = String::from_utf8_lossy(&build_out.stdout);
     assert!(
-        build_stdout.contains("[release]") && build_stdout.contains("[MLIR->LLVM: noalias="),
+        build_stdout.contains("[release]") && build_stdout.contains("MLIR->LLVM: noalias="),
         "expected Release MLIR->LLVM summary in build output, got:\n{build_stdout}"
     );
 
     // The Release IR holds the functions LLVM compiles: `withdraw` uses `old`, so Cranelift
     // compiles it (Week 93); `main` builds an enum, which LLVM lowers since Week 94.
     let ll = fs::read_to_string(&ll_path).expect("expected emitted .ll file");
-    if build_stdout.contains("[LLVM -O3:") {
+    if build_stdout.contains("LLVM -O3:") {
         assert!(build_stdout.contains("llvm-fns=3/4"), "{build_stdout}");
         assert!(
             ll.contains("define internal ptr @avocet_native_increment_head(ptr %arg0)"),

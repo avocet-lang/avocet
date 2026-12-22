@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{Diagnostic, SourceFile};
-use avocet_hir::{HirEnum, HirEnumVariantKind, HirStruct, Ty};
+use avocet_hir::{HirEnum, HirStruct, Ty};
 use avocet_mir::{MirFn, MirProgram};
 use cranelift_module::FuncId;
 
@@ -21,6 +21,21 @@ use crate::jit::{ProgramMeta, inline_imported_consts, prepare_program, target_ty
 /// its imports in one pass. Allocation auditing controls runtime accounting only, never whether
 /// a body is supported.
 pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) -> Vec<Diagnostic> {
+    native_codegen_selection(modules).diagnostics
+}
+
+/// The result of [`native_codegen_selection`].
+pub struct NativeSelection {
+    /// The bodies the host cannot compile natively.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The functions and methods each module's object offers to native bodies of other modules
+    /// (`module.fn`, `module.Type::method`), as the build selects them.
+    pub exports: HashMap<String, crate::jit::NativeExport>,
+}
+
+/// [`native_codegen_diagnostics`] that also returns the project's native exports, so a Release
+/// build can reuse the selection instead of compiling every module to find them.
+pub fn native_codegen_selection(modules: &[(&str, &SourceFile, &MirProgram)]) -> NativeSelection {
     let raw: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
     let prepared: Vec<_> = raw
         .iter()
@@ -30,8 +45,16 @@ pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) 
             mir
         })
         .collect();
-    let prepared: Vec<_> = prepared.iter().collect();
-    native_codegen_diagnostics_prepared(modules, &prepared)
+    let prepared_modules: Vec<_> = modules
+        .iter()
+        .zip(&prepared)
+        .map(|((name, source, _), mir)| (*name, *source, mir))
+        .collect();
+    let selection = native_project_selection(&prepared_modules, &HashMap::new());
+    NativeSelection {
+        diagnostics: selection.diagnostics,
+        exports: selection.module_exports.into_iter().flatten().collect(),
+    }
 }
 
 /// Selects native bodies from already prepared, dependency-first project MIR.
@@ -375,60 +398,9 @@ fn native_module_selection_once(
     (meta.native_exports(name, mir), diagnostics)
 }
 
-/// `ty` as another module spells it: a struct or enum `local` to `module` becomes
-/// `module.Name`.
-pub(crate) fn qualify_ty(ty: &Ty, module: &str, local: &HashSet<&str>) -> Ty {
-    let q = |t: &Ty| Box::new(qualify_ty(t, module, local));
-    match ty {
-        Ty::Named { name, args } => Ty::Named {
-            name: if local.contains(name.as_str()) {
-                format!("{module}.{name}")
-            } else {
-                name.clone()
-            },
-            args: args.iter().map(|a| qualify_ty(a, module, local)).collect(),
-        },
-        Ty::List(elem) => Ty::List(q(elem)),
-        Ty::Optional(inner) => Ty::Optional(q(inner)),
-        Ty::Map { key, value } => Ty::Map {
-            key: q(key),
-            value: q(value),
-        },
-        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(|e| qualify_ty(e, module, local)).collect()),
-        Ty::Result { ok, err } => Ty::Result {
-            ok: q(ok),
-            err: q(err),
-        },
-        Ty::Fn { params, ret } => Ty::Fn {
-            params: params
-                .iter()
-                .map(|p| qualify_ty(p, module, local))
-                .collect(),
-            ret: q(ret),
-        },
-        other => other.clone(),
-    }
-}
-
-/// The struct and enum names `mir` defines.
-pub(crate) fn local_types(mir: &MirProgram) -> HashSet<&str> {
-    mir.structs
-        .iter()
-        .map(|s| s.name.as_str())
-        .chain(mir.enums.iter().map(|e| e.name.as_str()))
-        .collect()
-}
-
-const RUNTIME_RECORDS: &[&str] = &[
-    "std.json.JsonError",
-    "std.io.IoError",
-    "std.url.Url",
-    "std.process.ProcessOutput",
-];
-
-pub(crate) fn is_runtime_record(name: &str) -> bool {
-    RUNTIME_RECORDS.contains(&name)
-}
+pub(crate) use avocet_mir::project_types::{
+    RUNTIME_RECORDS, is_runtime_record, local_types, qualify_ty,
+};
 
 pub(crate) fn native_runtime_record(definition: &HirStruct) -> HirStruct {
     definition.clone()
@@ -452,43 +424,9 @@ pub(crate) fn project_types(
         }
     }
     let mut enums = own_mir.enums.clone();
-    for (idx, (module, mir)) in modules.iter().enumerate() {
-        if idx == own {
-            continue;
-        }
-        let local = local_types(mir);
-        for s in &mir.structs {
-            if is_runtime_record(&s.name) || s.name.starts_with(avocet_ffi::C_MODULE_PREFIX) {
-                continue;
-            }
-            let mut s = s.clone();
-            s.name = format!("{module}.{}", s.name);
-            for field in &mut s.fields {
-                field.ty = qualify_ty(&field.ty, module, &local);
-            }
-            structs.push(s);
-        }
-        for e in &mir.enums {
-            let mut e = e.clone();
-            e.name = format!("{module}.{}", e.name);
-            for variant in &mut e.variants {
-                match &mut variant.kind {
-                    HirEnumVariantKind::Unit => {}
-                    HirEnumVariantKind::Tuple(tys) => {
-                        for t in tys {
-                            *t = qualify_ty(t, module, &local);
-                        }
-                    }
-                    HirEnumVariantKind::Struct(fields) => {
-                        for f in fields {
-                            f.ty = qualify_ty(&f.ty, module, &local);
-                        }
-                    }
-                }
-            }
-            enums.push(e);
-        }
-    }
+    let (foreign_structs, foreign_enums) = avocet_mir::project_types::foreign_types(own, modules);
+    structs.extend(foreign_structs);
+    enums.extend(foreign_enums);
     (structs, enums)
 }
 

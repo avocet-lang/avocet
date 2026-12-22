@@ -1,0 +1,11 @@
+use app
+
+pub fn main() {
+    let mut session = app.open("demo", 3)
+    let copy = session
+    app.render(session)
+    app.render(session)
+    println(app.width(session))
+    println(app.describe(session))
+    println(app.describe(copy))
+}

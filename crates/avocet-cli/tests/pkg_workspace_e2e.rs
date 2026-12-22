@@ -330,8 +330,8 @@ test "app transitive workspace call" {
         String::from_utf8_lossy(&out_build.stderr)
     );
     assert!(
-        build_stdout.contains("3 package(s)"),
-        "expected 3 package(s) in build report:\n{build_stdout}"
+        build_stdout.contains("packages: 3"),
+        "expected `packages: 3` in build report:\n{build_stdout}"
     );
 
     let exe_name = if cfg!(windows) { "app.exe" } else { "app" };
@@ -360,7 +360,7 @@ test "app transitive workspace call" {
         String::from_utf8_lossy(&out_rel.stderr)
     );
     assert!(rel_stdout.contains("[release]"));
-    assert!(rel_stdout.contains("[MLIR->LLVM:"));
+    assert!(rel_stdout.contains("MLIR->LLVM:"));
 
     let rel_bin = root.join("target/release").join(exe_name);
     assert!(

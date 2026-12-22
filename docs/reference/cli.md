@@ -38,7 +38,7 @@
 | 옵션 | 명령 | 동작 |
 | --- | --- | --- |
 | `--release` | 둘 다 | LLVM `-O3`로 빌드한다. LLVM이 지원하지 않는 함수는 경고와 함께 Cranelift로 컴파일한다. |
-| `--verbose` | 둘 다 | Release에서 Cranelift로 남는 함수를 원인별 요약 대신 모두 나열한다. [Release 빌드](../guides/avocet-build.md) |
+| `--verbose` | 둘 다 | Release에서 Cranelift로 남는 함수를 원인별 요약 대신 모두 나열하고, 빌드·실행 단계별 처리 시간을 표준 오류로 출력한다. [Release 빌드](../guides/avocet-build.md), [단계별 시간 측정](../guides/avocet-build.md#단계별-시간-측정) |
 | `--fat` | 둘 다 | GPU 커널을 포함하고, 쓸 수 없으면 CPU로 실행한다. |
 | `--strict-gpu` | 둘 다 | GPU 커널을 포함하고, 디스패치에 실패하면 오류로 알린다. |
 | `-o, --output <PATH>` | `build` | 출력 경로 |

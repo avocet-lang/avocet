@@ -311,20 +311,6 @@ pub struct LlvmModules {
     pub compile_ms: f64,
 }
 
-/// The functions each module's Cranelift object offers to native bodies of other modules
-/// (`module.fn` spelling), as a Cranelift-only workspace build computes them.
-pub fn project_native_exports(
-    modules: &[(String, &MirProgram)],
-    entry_module: &str,
-    opts: &BuildOptions,
-) -> Result<HashMap<String, crate::jit::NativeExport>, String> {
-    let objects = compile_project_objects(modules, entry_module, opts, None, None, false)?;
-    Ok(objects
-        .into_iter()
-        .flat_map(|obj| obj.native_exports)
-        .collect())
-}
-
 /// Compiles every module of a project to a Cranelift object, importing the functions named in
 /// `llvm` instead of compiling them.
 fn compile_project_objects(
