@@ -656,6 +656,16 @@ fn variant_eq_payload_supported(
             let item = plan.node(*element);
             matches!(item.kind, avocet_hir::ValueEqKind::ScalarEq) && scalar(&item.ty)
         }
+        avocet_hir::ValueEqKind::VariantEq { variants } => {
+            matches!(node.ty, Ty::Optional(_) | Ty::Result { .. })
+                && variants.len() == 2
+                && variants.iter().all(|(_, fields)| {
+                    fields.len() <= 1
+                        && fields
+                            .iter()
+                            .all(|child| variant_eq_payload_supported(plan, *child))
+                })
+        }
         _ => false,
     }
 }

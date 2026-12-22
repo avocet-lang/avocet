@@ -49,6 +49,8 @@ fn same_optional(left: f64?, right: f64?) -> bool { return left == right }
 fn different_optional(left: f64?, right: f64?) -> bool { return left != right }
 fn same_result(left: Result<f64, str>, right: Result<f64, str>) -> bool { return left == right }
 fn different_result(left: Result<f64, str>, right: Result<f64, str>) -> bool { return left != right }
+fn same_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool { return left == right }
+fn different_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
@@ -68,6 +70,8 @@ pub fn main() {
     println(nested_different((Flat { id: 1, value: 2.0, label: "x" }, (3, "y")), (Flat { id: 1, value: 2.0, label: "x" }, (3, "z"))))
     let nan = 0.0 / 0.0
     println(same_optional(none, none))
+    println(same_optional(none, Some(0.0)))
+    println(different_optional(none, Some(nan)))
     println(same_optional(Some(-0.0), Some(0.0)))
     println(same_optional(Some(nan), Some(nan)))
     println(different_optional(Some(nan), Some(nan)))
@@ -76,6 +80,12 @@ pub fn main() {
     println(same_result(Ok(1.0), Err("bad")))
     println(different_result(Ok(1.0), Err("bad")))
     println(same_result(Ok(nan), Ok(nan)))
+    println(same_nested_result(Ok(Some(-0.0)), Ok(Some(0.0))))
+    println(same_nested_result(Ok(none), Ok(none)))
+    println(same_nested_result(Ok(none), Ok(Some(0.0))))
+    println(same_nested_result(Ok(Some(nan)), Ok(Some(nan))))
+    println(different_nested_result(Ok(Some(nan)), Ok(Some(nan))))
+    println(different_nested_result(Ok(Some(1.0)), Err("bad")))
 }
 
 "#,
@@ -102,7 +112,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=15/15"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=17/17"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -117,7 +127,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

@@ -1483,6 +1483,7 @@ impl LlvmIrEmitter {
     fn emit_variant_payload_eq(
         &mut self,
         out: &mut String,
+        cur_label: &mut String,
         plan: &avocet_hir::ValueEqPlan,
         child: avocet_hir::ValueEqPlanId,
         left: &str,
@@ -1503,6 +1504,23 @@ impl LlvmIrEmitter {
             out,
             "  {left_ptr} = getelementptr i8, ptr {left}, i64 8\n  {right_ptr} = getelementptr i8, ptr {right}, i64 8\n  {left_word} = load i64, ptr {left_ptr}, align 8\n  {right_word} = load i64, ptr {right_ptr}, align 8"
         );
+        if matches!(node.kind, ValueEqKind::VariantEq { .. }) {
+            let left_nested = self.fresh("variant_nested_l");
+            let right_nested = self.fresh("variant_nested_r");
+            let _ = writeln!(
+                out,
+                "  {left_nested} = inttoptr i64 {left_word} to ptr\n  {right_nested} = inttoptr i64 {right_word} to ptr"
+            );
+            return self.emit_variant_eq_node(
+                out,
+                cur_label,
+                plan,
+                child,
+                &left_nested,
+                &right_nested,
+                matches!(node.ty, Ty::Optional(_)),
+            );
+        }
         match &node.kind {
             ValueEqKind::ScalarEq if node.ty == Ty::F64 => {
                 let left_float = self.fresh("variant_f64_l");
@@ -1574,11 +1592,12 @@ impl LlvmIrEmitter {
         out: &mut String,
         cur_label: &mut String,
         plan: &avocet_hir::ValueEqPlan,
+        node_id: avocet_hir::ValueEqPlanId,
         left: &str,
         right: &str,
         nullable: bool,
     ) -> Option<String> {
-        let avocet_hir::ValueEqKind::VariantEq { variants } = &plan.node(plan.root).kind else {
+        let avocet_hir::ValueEqKind::VariantEq { variants } = &plan.node(node_id).kind else {
             return None;
         };
         if variants.len() != 2 || variants.iter().any(|(_, fields)| fields.len() > 1) {
@@ -1630,10 +1649,11 @@ impl LlvmIrEmitter {
             "  {tag0} = icmp eq i64 {left_tag}, 0\n  br i1 {tag0}, label %{}, label %{}",
             cases[0], cases[1]
         );
-        for (index, ((_, fields), label)) in variants.iter().zip(&cases).enumerate() {
+        for ((_, fields), label) in variants.iter().zip(&cases) {
             let _ = writeln!(out, "{label}:");
+            *cur_label = label.clone();
             let value = if let Some(child) = fields.first() {
-                let Some(value) = self.emit_variant_payload_eq(out, plan, *child, left, right)
+                let Some(value) = self.emit_variant_payload_eq(out, cur_label, plan, *child, left, right)
                 else {
                     return None;
                 };
@@ -1644,8 +1664,7 @@ impl LlvmIrEmitter {
                 value
             };
             let _ = writeln!(out, "  br label %{merge}");
-            incoming.push((value, label.clone()));
-            let _ = index;
+            incoming.push((value, cur_label.clone()));
         }
         let phi = self.fresh("variant_eq");
         let incoming = incoming
@@ -3061,7 +3080,15 @@ impl LlvmIrEmitter {
                         let nullable =
                             matches!(plan.node(plan.root).ty, avocet_hir::Ty::Optional(_));
                         let Some(eq) = self
-                            .emit_variant_eq_node(out, cur_label, &plan, &left, &right, nullable)
+                            .emit_variant_eq_node(
+                                out,
+                                cur_label,
+                                &plan,
+                                plan.root,
+                                &left,
+                                &right,
+                                nullable,
+                            )
                         else {
                             continue;
                         };
