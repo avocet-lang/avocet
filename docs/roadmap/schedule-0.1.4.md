@@ -103,9 +103,9 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 - [ ] **LLVM descriptor 경로:** MLIR이 `ValueKind`/고정 8바이트 슬롯에 기대는 Map lowering을 식별하고, RFC-0008의 `ValueDescriptorV1` 크기·정렬·clone·drop 계약을 LLVM에서 구성해 Map 생성과 삽입에 전달한다. 타입별 descriptor와 callback 코드는 Map이 살아 있는 동안 유효해야 한다.
 - [ ] **LLVM 읽기·변경 경로:** Map 인덱스 조회와 `get`, `contains`, `remove`, `keys`, `len`, COW, drop이 같은 descriptor ABI를 사용하게 한다. 결과 슬롯은 실제 레이아웃과 정렬로 할당하며 Optional/Result·레코드·튜플·중첩 List/Map·다중 워드 Id의 소유 복사와 이동을 검증한다.
-- [ ] **실제 LLVM 회귀:** 새 값을 생성하고 조회·교체·삭제·복사·전달·해제하는 공식 픽스처를 추가한다. Release 결과가 Debug/Cranelift와 같고, 테스트가 해당 함수의 LLVM 선택 수와 LLVM IR의 v1 ABI 호출을 확인하도록 한다. 자동 Cranelift 전환만으로 LLVM 지원을 주장하지 않는다.
+- [x] **실제 LLVM 회귀:** 현재 LLVM Map 지원 레이아웃의 공식 픽스처가 생성·조회·교체·삭제·복사·전달·해제를 다룬다. Release 결과가 Debug/Cranelift와 같고, E2E가 함수별 LLVM 선택 수와 LLVM IR의 v1 ABI 호출을 확인한다. 복합·다중 워드 레이아웃은 descriptor 및 연산 항목에 남긴다.
 - [ ] **혼합 모듈 경계:** Cranelift 함수가 생성한 Map을 LLVM 함수에 전달하고 반대 방향으로도 전달한다. 각 경계에서 clone, 변경, 반환 및 마지막 해제가 정확히 한 번 일어나는지 확인하고 함수·모듈 단위 혼합 빌드 결과를 비교한다.
-- [ ] **타깃·지원 판정:** LLVM에서 지원하는 Map 값 레이아웃과 타깃 조건을 명시적으로 검사한다. WASM에서 Map 기능 확장은 WASM-1로 남기되, Map 사용 지점에 결정적 `E4017`이 발생하고 JIT/Debug/LLVM 판정과 충돌하지 않는지 확인한다.
+- [x] **타깃·지원 판정:** 현재 LLVM Map 값 레이아웃과 미완성 범위를 지원표에 명시했다. 기존 native unsupported Map value 진단은 `check`·`run`·`build`가 일치하고, WASM Map 순회·enumerate는 source span의 `E4017`을 낸다. `week85_check_build_parity_e2e` 및 `week97_llvm_pools_maps_e2e`에서 검증했다.
 - [ ] **PERF-5 및 메모리 게이트:** 기존 `map_scalar_lookup` 기준선을 같은 Release 환경에서 다시 측정하고, descriptor 읽기 경로의 시간·할당 수·메모리 사용량을 비교한다. `AVOCET_STRICT_ALLOC_AUDIT=1`과 ASAN 결과를 포함하고 회귀 허용 기준을 근거와 함께 기록한다.
 - [ ] 결과를 [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), 타깃 지원표 및 w10 통합 게이트에 반영한다. 미지원 또는 환경 제약으로 실행하지 못한 항목은 통과로 표시하지 않는다.
   - [x] 첫 LLVM descriptor vertical slice로 `str?` Map 값을 생성·조회·대입·COW·해제하고, JIT strict allocation audit 및 LLVM Release의 Debug 결과 일치를 검사한다([`map_optional_str.avo`](../../tests/llvm_values/map_optional_str.avo), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)).
