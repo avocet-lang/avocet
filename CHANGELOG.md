@@ -13,6 +13,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 - The Release warning about functions left to Cranelift groups them by cause (a method by name, a type, a module operation, C calls) with a count and up to three functions per line. `avocet build --verbose` and `avocet run --verbose` list every function with its reason.
 - The build summary prints one category per line (`packages`, `object`, `time`, `MLIR->LLVM`, `LLVM -O3`, `backend`) instead of one long line, and its `time` line is the real elapsed time split into frontend, native check, code generation and link. `--verbose` also prints a per-stage wall-clock profile of `avocet build` and `avocet run` to stderr.
+- Workspace builds are faster (the todo example: Release 7.7 s → 4.0 s, Debug 3.8 s → 2.9 s). Release runs `clang` for the modules in parallel and reuses the native check's exports instead of compiling every module with Cranelift an extra time to find them. A Git dependency is fetched only when its `rev`, `tag` or `branch` is not in the checkout yet, so a build no longer waits on the network every time.
 - Release builds generate `str.chars()`, `str.split(sep)` and `[str].join(sep)` with LLVM instead of leaving the calling function to Cranelift.
 - In workspace Release builds, LLVM compiles functions whose records hold records of modules their own module does not import, as Cranelift does. `.len` of a string, list or Map can be an interpolated part or a C call argument in LLVM functions.
 

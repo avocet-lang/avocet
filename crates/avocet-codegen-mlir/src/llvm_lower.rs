@@ -25,7 +25,7 @@ use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::dialect::{
     ArithFloatBinOp, ArithIntBinOp, MlirAttr, MlirFunc, MlirModule, MlirOp, MlirParam,
@@ -5925,6 +5925,48 @@ pub fn compile_llvm_ir_with(tool: &str, llvm_ir: &str) -> Result<Vec<u8>, String
         .map_err(|e| format!("failed to read LLVM object '{}': {e}", obj_path.display()));
     let _ = fs::remove_file(&obj_path);
     bytes
+}
+
+/// [`compile_llvm_ir_with`] for several modules at once: one compiler process per module, at
+/// most one per available CPU. The objects keep the order of `irs`; the first failure in that
+/// order is returned.
+pub fn compile_llvm_irs_with(tool: &str, irs: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(irs.len());
+    if workers <= 1 {
+        return irs
+            .iter()
+            .map(|ir| compile_llvm_ir_with(tool, ir))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<Vec<u8>, String>>> = irs.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(ir) = irs.get(index) else {
+                            break done;
+                        };
+                        done.push((index, compile_llvm_ir_with(tool, ir)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (index, result) in handle.join().expect("LLVM compile worker panicked") {
+                results[index] = Some(result);
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("every LLVM module is compiled"))
+        .collect()
 }
 
 fn format_llvm_sym(name: &str) -> String {

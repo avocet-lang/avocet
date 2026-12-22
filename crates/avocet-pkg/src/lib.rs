@@ -1446,8 +1446,12 @@ fn checkout_git_dependency(
         let local_repo = canonicalize_clean(Path::new(git_url))?;
         remove_dir_all_force(&checkout_dir);
         clone_local_git_repo(&local_repo, &checkout_dir, dep_name)?;
-    } else {
-        // Best-effort fetch so remote tags and branches stay up to date.
+    } else if let Some(target_ref) = spec.git_ref()
+        && !git_has_commit(&checkout_dir, target_ref)
+    {
+        // Best-effort fetch of a reference the checkout does not have yet. A fetch moves only
+        // remote refs, so it cannot change a checkout without a reference or one whose
+        // reference is already present; skipping it there keeps builds off the network.
         let _ = Command::new("git")
             .arg("-C")
             .arg(&checkout_dir)
@@ -1493,6 +1497,17 @@ fn checkout_git_dependency(
     }
     let rev = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
     Ok((canonicalize_clean(&checkout_dir)?, rev))
+}
+
+/// Whether `reference` names a commit in the checkout's repository.
+fn git_has_commit(checkout_dir: &Path, reference: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(checkout_dir)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{reference}^{{commit}}"))
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// Clones a local Git repository (regular or bare) by copying its `.git` object/ref database
@@ -2150,5 +2165,70 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
         let parsed = Lockfile::parse(&text).expect("parse lockfile");
         assert_eq!(lock, parsed);
         assert_eq!(text, parsed.to_toml_string());
+    }
+
+    /// A remote Git dependency is fetched only when its reference is missing from the checkout.
+    #[test]
+    fn remote_git_dependency_fetches_only_missing_references() {
+        let root = std::env::temp_dir().join(format!("avocet_pkg_fetch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&workspace).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=Avocet", "-c", "user.email=ci@avocet.dev"])
+                .args(args)
+                .output()
+                .expect("invoke git");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let commit = |message: &str| {
+            fs::write(repo.join("file.txt"), message).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", message]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "--quiet"]);
+        let first = commit("first");
+        git(&["tag", "v1"]);
+        // A `file://` URL is not a directory path, so it takes the remote clone/fetch path.
+        let url = format!("file://{}", repo.to_string_lossy().replace('\\', "/"));
+        let spec = |tag: Option<&str>| DependencySpec {
+            git: Some(url.clone()),
+            tag: tag.map(ToOwned::to_owned),
+            ..Default::default()
+        };
+        let checkout = |tag| {
+            checkout_git_dependency(&workspace, "dep", &url, &spec(tag))
+                .unwrap()
+                .1
+        };
+
+        assert_eq!(checkout(Some("v1")), first);
+        // A tag made after the clone is missing from the checkout, so it is fetched.
+        let second = commit("second");
+        git(&["tag", "v2"]);
+        assert_eq!(checkout(Some("v2")), second);
+        // Present references and dependencies without one do not fetch: the checkout's
+        // remote-tracking refs keep the old commit.
+        commit("third");
+        assert_eq!(checkout(Some("v1")), first);
+        assert_eq!(checkout(None), first);
+        let dep = workspace.join(".avocet/deps/dep");
+        let tracked = Command::new("git")
+            .arg("-C")
+            .arg(&dep)
+            .args(["for-each-ref", "--format=%(objectname)", "refs/remotes"])
+            .output()
+            .unwrap();
+        let tracked = String::from_utf8_lossy(&tracked.stdout);
+        assert!(tracked.lines().all(|rev| rev == second), "{tracked}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

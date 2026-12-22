@@ -53,7 +53,7 @@ MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에
 
 ## Interfaces and Contracts
 
-`native_module_selection`은 dependency-first prepared modules와 해당 dependency exports를 받아 마지막 모듈의 진단 및 native exports를 계산한다. `native_codegen_diagnostics`는 CLI 및 안전한 폴백을 위해 프로젝트 전체 입력을 받는다.
+`native_module_selection`은 dependency-first prepared modules와 해당 dependency exports를 받아 마지막 모듈의 진단 및 native exports를 계산한다. `native_codegen_diagnostics`는 CLI 및 안전한 폴백을 위해 프로젝트 전체 입력을 받는다. `native_codegen_selection`은 같은 계산에서 프로젝트 전체 native exports도 돌려주며, CLI의 작업 공간 Release 빌드가 LLVM 함수 선택에 재사용한다.
 
 ## Error Handling and Edge Cases
 

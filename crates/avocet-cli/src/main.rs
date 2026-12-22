@@ -1057,14 +1057,16 @@ struct CompiledWorkspace {
 }
 
 impl CompiledWorkspace {
-    fn native_codegen_diagnostics(&self) -> Vec<avocet_diag::Diagnostic> {
+    /// The native check: the bodies the host cannot compile and the native exports a Release
+    /// build reuses to select its LLVM functions.
+    fn native_selection(&self) -> avocet_codegen_cranelift::NativeSelection {
         let modules: Vec<_> = self
             .modules
             .iter()
             .map(|module| (module.module.name.as_str(), &module.source, &module.mir))
             .collect();
         profile::stage("native check", || {
-            avocet_codegen_cranelift::native_codegen_diagnostics(&modules)
+            avocet_codegen_cranelift::native_codegen_selection(&modules)
         })
     }
 }
@@ -1333,7 +1335,7 @@ fn run_check_dispatch(
                 Ok(c) => c,
                 Err(code) => return code,
             };
-            let diagnostics = compiled.native_codegen_diagnostics();
+            let diagnostics = compiled.native_selection().diagnostics;
             if dump_mir && diagnostics.is_empty() {
                 for m in &compiled.modules {
                     println!("=== module {} ===\n{}", m.module.name, m.mir.dump_cfg());
@@ -1734,11 +1736,17 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            // An explicit native target uses Cranelift only, so it needs no native exports.
+            let mut native_exports = std::collections::HashSet::new();
             if cross_triple.is_none() {
-                let diagnostics = compiled.native_codegen_diagnostics();
-                if has_errors(&diagnostics) {
-                    return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
+                let selection = compiled.native_selection();
+                if has_errors(&selection.diagnostics) {
+                    return emit_report(
+                        &AiJsonReport::from_diagnostics(selection.diagnostics),
+                        error_format,
+                    );
                 }
+                native_exports = selection.exports.into_keys().collect();
             }
             let opts = BuildOptions {
                 output_path,
@@ -1759,6 +1767,7 @@ fn run_build_dispatch(
                         &entry_pkg.module_name,
                     ),
                     &project_mirs,
+                    &native_exports,
                     &opts,
                     release,
                     gpu,
@@ -1824,10 +1833,14 @@ fn run_aot_dispatch(
                 Ok(c) => c,
                 Err(code) => return code,
             };
-            let diagnostics = compiled.native_codegen_diagnostics();
-            if has_errors(&diagnostics) {
-                return emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
+            let selection = compiled.native_selection();
+            if has_errors(&selection.diagnostics) {
+                return emit_report(
+                    &AiJsonReport::from_diagnostics(selection.diagnostics),
+                    error_format,
+                );
             }
+            let native_exports = selection.exports.into_keys().collect();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
                 Err(err) => {
@@ -1863,6 +1876,7 @@ fn run_aot_dispatch(
                         &entry_pkg.module_name,
                     ),
                     &project_mirs,
+                    &native_exports,
                     &opts,
                     release,
                     gpu,
@@ -2577,6 +2591,7 @@ fn build_source_with_profile(
 fn build_project_with_profile(
     (path, mir, entry): (&Path, &avocet_mir::MirProgram, &str),
     modules: &[(String, &avocet_mir::MirProgram)],
+    native_exports: &std::collections::HashSet<String>,
     opts: &BuildOptions,
     release: bool,
     gpu: GpuBuild,
@@ -2586,7 +2601,7 @@ fn build_project_with_profile(
         .enabled()
         .then_some("GPU fat builds use the Cranelift host wrapper");
     // Week 94: each module of a workspace gets its own LLVM object.
-    let workspace = (modules.len() != 1).then_some((modules, entry));
+    let workspace = (modules.len() != 1).then_some((modules, entry, native_exports));
     build_with_profile(
         path,
         mir,
@@ -2599,14 +2614,18 @@ fn build_project_with_profile(
     )
 }
 
-/// The modules of a workspace build and its entry module.
-type WorkspaceModules<'a> = (&'a [(String, &'a avocet_mir::MirProgram)], &'a str);
+/// The modules of a workspace build, its entry module and the native exports of its native
+/// check (`module.fn`, `module.Type::method`).
+type WorkspaceModules<'a> = (
+    &'a [(String, &'a avocet_mir::MirProgram)],
+    &'a str,
+    &'a std::collections::HashSet<String>,
+);
 
 /// Prepares each module of a workspace for a mixed Release build (Week 94).
 #[cfg(feature = "mlir")]
 fn prepare_workspace_release(
-    (modules, entry): WorkspaceModules<'_>,
-    build: &BuildOptions,
+    (modules, _, native_exports): WorkspaceModules<'_>,
 ) -> Result<Vec<(Option<String>, avocet_codegen_mlir::NativeRelease)>, String> {
     let prepared: Vec<(String, avocet_mir::MirProgram)> = profile::stage("prepare MIR", || {
         modules
@@ -2621,12 +2640,6 @@ fn prepare_workspace_release(
         .iter()
         .map(|(name, mir)| (name.clone(), mir))
         .collect();
-    let native_exports: std::collections::HashSet<String> =
-        profile::stage("native exports", || {
-            avocet_codegen_cranelift::project_native_exports(modules, entry, build)
-        })?
-        .into_keys()
-        .collect();
     prepared
         .iter()
         .map(|(name, mir)| {
@@ -2637,7 +2650,7 @@ fn prepare_workspace_release(
             let module = avocet_codegen_mlir::WorkspaceModule {
                 name,
                 project: &project,
-                native_exports: &native_exports,
+                native_exports,
             };
             profile::stage("select functions", || {
                 avocet_codegen_mlir::prepare_native_release_module(mir, &opts, &module)
@@ -2721,7 +2734,7 @@ fn build_with_profile(
                     .map(|_| "explicit native targets use Cranelift"))
                 .map_or_else(
                     || match workspace {
-                        Some(workspace) => prepare_workspace_release(workspace, build),
+                        Some(workspace) => prepare_workspace_release(workspace),
                         None => {
                             let native = profile::stage("prepare MIR", || {
                                 avocet_codegen_cranelift::prepare_native_mir(mir)
@@ -2808,7 +2821,7 @@ fn build_with_profile(
                             })
                         })?
                     }
-                    Some((modules, entry)) => {
+                    Some((modules, entry, _)) => {
                         let start = Instant::now();
                         let mut llvm_modules = avocet_codegen_cranelift::LlvmModules {
                             symbols: std::collections::HashMap::new(),
@@ -2816,6 +2829,7 @@ fn build_with_profile(
                             compile_ms: 0.0,
                         };
                         let mut all_ir = String::new();
+                        let mut irs = Vec::new();
                         for (module, release) in &releases {
                             if release.llvm_symbols.is_empty() {
                                 continue;
@@ -2824,14 +2838,15 @@ fn build_with_profile(
                             let ir =
                                 profile::stage("LLVM IR", || llvm::native_release_ir(release))?;
                             all_ir.push_str(&format!("; ---- module {module} ----\n{ir}\n"));
-                            llvm_modules.objects.push(profile::stage("clang", || {
-                                llvm::compile_llvm_ir_with(&tool, &ir)
-                            })?);
+                            irs.push(ir);
                             llvm_modules
                                 .symbols
                                 .insert(module, release.llvm_symbols.iter().cloned().collect());
                         }
                         write_ir(&all_ir)?;
+                        // The modules are independent, so their compilers run in parallel.
+                        llvm_modules.objects =
+                            profile::stage("clang", || llvm::compile_llvm_irs_with(&tool, &irs))?;
                         llvm_modules.compile_ms = start.elapsed().as_secs_f64() * 1000.0;
                         cranelift_stage(|| {
                             avocet_codegen_cranelift::build_mixed_project(

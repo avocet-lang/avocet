@@ -55,7 +55,7 @@ profile (wall clock):
   total                       499.78 ms
 ```
 
-들여쓰기는 단계의 포함 관계를, 백분율은 전체 시간 대비 비율을 나타냅니다. 같은 단계가 여러 번 실행되면(작업 공간의 모듈별 `clang` 등) 한 줄로 합치고 `clang (x20)`처럼 횟수를 붙입니다. 작업 공간 빌드에는 `resolve packages`, `native exports`, `copy runtime files`, `write build cache` 단계가 추가됩니다.
+들여쓰기는 단계의 포함 관계를, 백분율은 전체 시간 대비 비율을 나타냅니다. 같은 단계가 여러 번 실행되면(작업 공간의 모듈별 `LLVM IR` 등) 한 줄로 합치고 `LLVM IR (x20)`처럼 횟수를 붙입니다. 작업 공간 Release는 모듈들의 `clang`을 병렬로 실행하므로 `clang`은 한 줄로 전체 경과 시간을 보입니다. 작업 공간 빌드에는 `resolve packages`, `copy runtime files`, `write build cache` 단계가 추가됩니다.
 
 ## 준비 사항
 

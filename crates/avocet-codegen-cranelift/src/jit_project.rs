@@ -21,6 +21,21 @@ use crate::jit::{ProgramMeta, inline_imported_consts, prepare_program, target_ty
 /// its imports in one pass. Allocation auditing controls runtime accounting only, never whether
 /// a body is supported.
 pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) -> Vec<Diagnostic> {
+    native_codegen_selection(modules).diagnostics
+}
+
+/// The result of [`native_codegen_selection`].
+pub struct NativeSelection {
+    /// The bodies the host cannot compile natively.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The functions and methods each module's object offers to native bodies of other modules
+    /// (`module.fn`, `module.Type::method`), as the build selects them.
+    pub exports: HashMap<String, crate::jit::NativeExport>,
+}
+
+/// [`native_codegen_diagnostics`] that also returns the project's native exports, so a Release
+/// build can reuse the selection instead of compiling every module to find them.
+pub fn native_codegen_selection(modules: &[(&str, &SourceFile, &MirProgram)]) -> NativeSelection {
     let raw: Vec<_> = modules.iter().map(|(name, _, mir)| (*name, *mir)).collect();
     let prepared: Vec<_> = raw
         .iter()
@@ -30,8 +45,16 @@ pub fn native_codegen_diagnostics(modules: &[(&str, &SourceFile, &MirProgram)]) 
             mir
         })
         .collect();
-    let prepared: Vec<_> = prepared.iter().collect();
-    native_codegen_diagnostics_prepared(modules, &prepared)
+    let prepared_modules: Vec<_> = modules
+        .iter()
+        .zip(&prepared)
+        .map(|((name, source, _), mir)| (*name, *source, mir))
+        .collect();
+    let selection = native_project_selection(&prepared_modules, &HashMap::new());
+    NativeSelection {
+        diagnostics: selection.diagnostics,
+        exports: selection.module_exports.into_iter().flatten().collect(),
+    }
 }
 
 /// Selects native bodies from already prepared, dependency-first project MIR.
