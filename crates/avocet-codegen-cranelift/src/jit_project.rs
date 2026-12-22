@@ -85,6 +85,23 @@ struct NativeProjectSelection {
     diagnostics: Vec<Diagnostic>,
 }
 
+/// What a module's selection read from the other modules: for each name its MIR calls, the
+/// native export and the function or method behind it. Selection consults the imported
+/// exports, functions and methods only through the names a body calls.
+type CalledImports = Vec<(
+    Option<crate::jit::NativeExport>,
+    Option<(FuncId, Ty, bool)>,
+    Option<Vec<bool>>,
+    Option<FuncId>,
+)>;
+
+/// A module's selection from an earlier pass, with what it read.
+struct ModuleSelection {
+    called: CalledImports,
+    exports: HashMap<String, crate::jit::NativeExport>,
+    diagnostics: Vec<Diagnostic>,
+}
+
 fn native_project_selection(
     modules: &[(&str, &SourceFile, &MirProgram)],
     dependency_exports: &HashMap<String, crate::jit::NativeExport>,
@@ -107,6 +124,16 @@ fn native_project_selection(
     let mut final_module_exports = Vec::new();
     let mut final_module_diagnostics = Vec::new();
     let mut final_diagnostics = Vec::new();
+    // Each fixed-point pass after the first selects again only the modules whose called
+    // imports changed; the others keep their last selection.
+    let callees: Vec<Vec<String>> = modules
+        .iter()
+        .map(|(_, _, mir)| {
+            let names: std::collections::BTreeSet<&str> = crate::linker::mir_callees(mir).collect();
+            names.into_iter().map(str::to_string).collect()
+        })
+        .collect();
+    let mut last: Vec<Option<ModuleSelection>> = modules.iter().map(|_| None).collect();
 
     for _ in 0..=if has_generic_bodies { modules.len() } else { 0 } {
         let mut next = available.clone();
@@ -147,7 +174,7 @@ fn native_project_selection(
                     }
                 }
             }
-            let fn_ids = mir
+            let fn_ids: Vec<Option<FuncId>> = mir
                 .functions
                 .iter()
                 .enumerate()
@@ -159,6 +186,42 @@ fn native_project_selection(
                     })
                 })
                 .collect();
+            let called: CalledImports = callees[index]
+                .iter()
+                .map(|callee| {
+                    let method = callee
+                        .split_once("::")
+                        .map(|(ty, method)| (ty.to_string(), method.to_string()));
+                    let function = callee.rsplit_once('.').and_then(|(module, f)| {
+                        imported_fns.get(&(module.to_string(), f.to_string()))
+                    });
+                    (
+                        imported_native.get(callee).cloned(),
+                        method.as_ref().and_then(|key| methods.get(key).cloned()),
+                        method
+                            .as_ref()
+                            .and_then(|key| owned_method_params.get(key).cloned()),
+                        function.copied(),
+                    )
+                })
+                .collect();
+            if let Some(previous) = &last[index]
+                && previous.called == called
+            {
+                imported_native.extend(previous.exports.clone());
+                next.extend(previous.exports.clone());
+                module_exports.push(previous.exports.clone());
+                diagnostics.extend(previous.diagnostics.iter().cloned());
+                module_diagnostics.push(previous.diagnostics.clone());
+                for (function, id) in mir.functions.iter().zip(fn_ids) {
+                    if let Some(id) = id
+                        && (function.sig.is_pub || function.sig.is_default_thunk())
+                    {
+                        imported_fns.insert((name.to_string(), function.sig.name.clone()), id);
+                    }
+                }
+                continue;
+            }
             let mut meta = ProgramMeta {
                 gpu_sites: HashMap::new(),
                 structs: &structs,
@@ -215,9 +278,14 @@ fn native_project_selection(
             let exports = meta.native_exports(name, mir);
             imported_native.extend(exports.clone());
             next.extend(exports.clone());
-            module_exports.push(exports);
+            module_exports.push(exports.clone());
             diagnostics.extend(module_diags.iter().cloned());
-            module_diagnostics.push(module_diags);
+            module_diagnostics.push(module_diags.clone());
+            last[index] = Some(ModuleSelection {
+                called,
+                exports,
+                diagnostics: module_diags,
+            });
             for (function, id) in mir.functions.iter().zip(meta.fn_ids) {
                 if let Some(id) = id
                     && (function.sig.is_pub || function.sig.is_default_thunk())
