@@ -34,34 +34,44 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 - [x] Git 설정·환경 주입 차단, 지원하지 않는 transport 및 인증 정보 입력 거부, stderr 비노출, filter/hook 차단, submodule/LFS/symlink 거부를 Linux 단위·CLI 회귀로 검증했다.
 - [ ] 모든 보안 정책 경계와 경로 탈출을 플랫폼별로 검증하고 SSH host key·HTTPS certificate 검증을 포함한 전체 회귀를 완료한다.
+  - [x] Git tree 상대 경로에서 `..`, 절대 경로, 역슬래시 기반 escape를 거부하는 Linux 단위 테스트를 추가했다.
+  - [ ] Windows drive/prefix 경로와 실제 SSH host-key·HTTPS certificate 검증은 이 Linux 환경에서 실행할 수 없어 스킵했다. Windows 실행기와 제어 가능한 SSH/HTTPS Git endpoint가 필요하다.
   - 검증: 임시 로컬 Git fixture 기반 보안 테스트; Git stderr credential redaction 테스트
 
 ### 0.1.5-w5 — Windows lock과 파일 교체
 
 - [ ] Windows 프로세스 간 workspace lock과 원자 파일 교체를 빌드·실행 검증한다. 교체 실패와 프로세스 중단에서 최종 경로에 완전한 old 또는 new 파일이 남고 복구 진단이 정확한지 확인한다.
+  - [ ] 이 세션에서는 Windows 검증을 스킵했다. 실행 호스트는 Linux이고 `x86_64-pc-windows-*` Rust target, Wine, PowerShell 실행기가 설치되지 않아 Windows 프로세스 lock·원자 교체를 실행할 수 없다. Windows CI에서 수행해야 한다.
   - 검증: Windows CI에서 `cargo test -p avocet-pkg` 및 CLI 패키지 E2E
 
 ### 0.1.5-w6 — 잠금 모드와 일반 CLI 계약
 
 - [x] `--locked`, `--offline`, `--frozen`을 구현하고 lock 누락·오래됨, offline cache miss 및 `--frozen`과 `--locked --offline` 동등 동작의 CLI E2E를 통과했다.
-- [ ] 모든 적용 명령·오류 분류와 정상 warm-cache에서 네트워크 접근이 없다는 성능 계약을 회귀 검증한다.
+- [x] `--locked`, `--offline`, `--frozen`을 `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에서 검증했다. 손상 lock, lock 불일치, 소스 cache miss/무결성, 미완료 트랜잭션 및 의존성 충돌 진단을 확인했고 정상 warm-cache build에서 `clone`, `fetch`, `ls-remote`가 실행되지 않음을 확인했다.
   - 검증: CLI 단위·E2E 테스트; `cargo test -p avocet-cli --test pkg_workspace_e2e`
 
 ### 0.1.5-w7 — 최소 변경 업데이트와 결과 보고
 
 - [x] 선택 update에서 동일 저장소/ref 후보 SHA 재사용, dry-run lock/snapshot 불변, 변경 패키지의 이전·새 SHA 출력과 변경 없음 보고를 구현하고 로컬 Git E2E로 확인했다.
-- [ ] 전체·공유 전이 update의 최소 변경 및 충돌 오류와 동일 저장소/ref 다중 경로 후보 일치를 직접 검증한다.
+- [x] 전체·공유 전이 update의 최소 변경, 충돌 오류와 동일 저장소/ref 다중 경로 후보 일치를 직접 검증했다.
+  - [x] 선택 update 중 같은 저장소/ref를 공유하는 두 전이 경로를 검증했다. 첫 경로 해석 뒤 원격 branch를 이동시켜도 두 번째 경로가 같은 후보 SHA를 재사용했고 선택되지 않은 패키지의 SHA는 유지됐다.
+  - [x] 같은 fixture에서 전체 update가 도달 가능한 shared/other 가변 Git ref를 모두 현재 SHA로 갱신하는 것도 확인했다.
+  - [x] 공유 패키지의 두 참조 branch가 다른 SHA로 이동하면 `conflicting package` 오류를 내고 기존 lock을 보존하는 것을 확인했다.
   - 검증: 로컬 Git 다중 의존성 fixture; update dry-run 전후 lock/snapshot byte 비교
 
 ### 0.1.5-w8 — LSP/MCP 제한 분석
 
-- [ ] LSP/MCP가 lock을 쓰거나 네트워크에 접근하지 않도록 하고, lock 누락·오래됨·필요 snapshot cache miss에서 확정되지 않은 외부 의존성을 고르지 않는 제한 분석과 진단을 제공한다. 분석 세션의 snapshot은 고정하고 갱신은 다음 분석 경계에서 반영한다.
+- [x] LSP/MCP에서 lock 누락·오래됨·필요 snapshot cache miss 상태의 Git 의존성은 고르지 않고 import 진단으로 제한 분석한다. lock·매니페스트를 바꾸지 않으며, lock 갱신은 다음 요청 경계에서 새 immutable snapshot으로 반영한다.
+  - 검증: 각 백엔드의 Git package fixture에서 세 제한 상태, lock/source 불변, 업데이트 후 다음 분석 요청의 old/new snapshot 선택을 확인했다.
   - 검증: `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`
 
 ### 0.1.5-w9 — add/remove 복구와 통합 실패 행렬
 
 - [x] add의 의존성 해석 실패 시 manifest와 lock 복구, journal의 lock 교체 전·후 프로세스 중단 복구를 회귀 검증했다.
-- [ ] remove 실패, 두 파일 교체 사이 장애, 복구 실패 및 journal 손상 진단을 추가 검증하고 `LOCK_OUT_OF_DATE`와 `TRANSACTION_INCOMPLETE`를 구분한다.
+- [x] remove 실패, 두 파일 교체 사이 장애, 복구 실패 및 journal 손상 진단을 검증하고 `LOCK_OUT_OF_DATE`와 `TRANSACTION_INCOMPLETE`를 구분했다.
+  - [x] remove 실패에서 기존 manifest/lock 복원과 journal 제거를 CLI E2E로 확인했다.
+  - [x] lock commit 전·후 프로세스 중단, 복구 실패 후 journal 유지 및 재시도 복구를 패키지 단위 회귀로 확인했다.
+  - [x] journal 손상/복구 실패 진단은 `TRANSACTION_INCOMPLETE`, 정상 manifest 변경과 stale lock은 `LOCK_OUT_OF_DATE`로 구분했다.
   - 검증: CLI 정상·경계·실패 E2E; `git diff --check`
 
 ### 0.1.5-w10 — 빌드·배포 도구와 릴리스 검증
@@ -80,4 +90,4 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ## Status
 
-진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, 일부 journal 및 Git 보안 경계, CLI 잠금 모드와 선택 업데이트가 구현되어 있다. journal의 전체 장애 행렬, 사용자 노출 LSP/MCP 제한 분석 진단, Windows 실행 검증 및 TOOL-1~3·TOOL-5의 완료 근거는 남아 있다. 현재 진행 근거와 제약은 [패키지 관리자 설계](../design/tooling/package-manager.md)에 기록한다.
+진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, journal/CLI 잠금 모드, 선택·전체 update, LSP/MCP offline 제한 분석이 회귀 검증됐다. Git의 플랫폼별 SSH/TLS 검증, Windows lock/원자 교체, 전용 LSP/MCP lock 원인 진단, Windows 패키지와 TOOL-1~3·TOOL-5의 완료 근거가 남아 있다. 환경에서 실행할 수 없는 항목은 해당 주차에 사유를 기록한다.
