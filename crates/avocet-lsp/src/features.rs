@@ -414,7 +414,7 @@ pub fn build_hover(
         .unwrap_or_else(|| word.clone());
     if let Some((signature, description)) = builtin_function_hover(&builtin_name) {
         return Some(hover_value(
-            builtin_hover_markdown(signature, description),
+            builtin_hover_markdown(&signature, description),
             hover_range,
         ));
     }
@@ -424,7 +424,7 @@ pub fn build_hover(
         && let Some((signature, description)) = builtin_method_hover(&local.ty, &word)
     {
         return Some(hover_value(
-            builtin_hover_markdown(signature, description),
+            builtin_hover_markdown(&signature, description),
             hover_range,
         ));
     }
