@@ -263,7 +263,6 @@ fn build_host_objects(
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
-            .map(|()| "cc (staticlib)".to_string())
     } else if let Some(rlib) = &rt.rlib {
         link_with_rustc(&obj_paths, rlib, &rt.dep_dirs, &native, &opts.output_path)
             .map(|()| "rustc (native linker + avocet-rt)".to_string())
@@ -539,7 +538,6 @@ pub(crate) fn build_project_native(
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&tmp_objs, staticlib, &native, &opts.output_path)
-            .map(|()| "cc (staticlib)".to_string())
     } else if let Some(rlib) = &rt.rlib {
         link_with_rustc(&tmp_objs, rlib, &rt.dep_dirs, &native, &opts.output_path)
             .map(|()| "rustc (native linker + avocet-rt)".to_string())
@@ -576,14 +574,30 @@ fn has_cc_linker() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Whether the default Linux link uses LLVM `lld`: it links the large `avocet-rt` staticlib
+/// several times faster than GNU ld. `AVOCET_CC` selects a linker explicitly and turns this off.
+fn use_lld() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("AVOCET_CC").is_none()
+        && Command::new("ld.lld")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
+/// Links with the host C compiler and returns the linker description for the build summary.
 fn link_with_cc(
     obj_paths: &[PathBuf],
     staticlib: &Path,
     native: &NativeLibs,
     output_path: &Path,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let cc = host_cc();
+    let lld = use_lld();
     let mut cmd = Command::new(&cc);
+    if lld {
+        cmd.arg("-fuse-ld=lld");
+    }
     for obj in obj_paths {
         cmd.arg(obj);
     }
@@ -607,7 +621,11 @@ fn link_with_cc(
             cc.to_string_lossy()
         ));
     }
-    Ok(())
+    Ok(if lld {
+        "cc + lld (staticlib)".to_string()
+    } else {
+        "cc (staticlib)".to_string()
+    })
 }
 
 fn link_with_rustc(

@@ -24,7 +24,7 @@ Built [debug] hello
 | 항목 | 내용 |
 | --- | --- |
 | `packages` | 작업 공간 빌드의 패키지 수 |
-| `object` | 오브젝트 크기와 사용한 링커 |
+| `object` | 오브젝트 크기와 사용한 링커. Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
 | `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크 시간 |
 | `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
 | `backend` | Release가 LLVM을 쓰지 못하고 Cranelift로 빌드했을 때 `Cranelift fallback` |
@@ -55,7 +55,7 @@ profile (wall clock):
   total                       499.78 ms
 ```
 
-들여쓰기는 단계의 포함 관계를, 백분율은 전체 시간 대비 비율을 나타냅니다. 같은 단계가 여러 번 실행되면(작업 공간의 모듈별 `LLVM IR` 등) 한 줄로 합치고 `LLVM IR (x20)`처럼 횟수를 붙입니다. 작업 공간 Release는 모듈들의 `clang`을 병렬로 실행하므로 `clang`은 한 줄로 전체 경과 시간을 보입니다. 작업 공간 빌드에는 `resolve packages`, `copy runtime files`, `write build cache` 단계가 추가됩니다.
+들여쓰기는 단계의 포함 관계를, 백분율은 전체 시간 대비 비율을 나타냅니다. 같은 단계가 여러 번 실행되면(작업 공간의 모듈별 `LLVM IR` 등) 한 줄로 합치고 `LLVM IR (x20)`처럼 횟수를 붙입니다. 작업 공간 Release는 모듈들의 `clang`을 병렬로 실행하므로 `clang`은 한 줄로 전체 경과 시간을 보입니다. 작업 공간 빌드에는 `build cache`(캐시 확인), `resolve packages`, `copy runtime files`, `write build cache` 단계가 추가됩니다.
 
 ## 준비 사항
 
@@ -230,8 +230,14 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 ```
 
 - 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
-- 단일 파일 빌드, WASM, `--emit-llvm-ir`, `[native]`를 선언하거나 `use c`·`use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
+- `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
+- `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
+- 단일 파일 빌드, WASM, `--emit-llvm-ir`, `use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
 - 강제로 다시 빌드하려면 출력 파일이나 `<출력>.avocet-cache`를 지웁니다.
+
+### LLVM 오브젝트 캐시
+
+모듈이 여러 개인 작업 공간의 Release 빌드는 모듈마다 LLVM 오브젝트를 `target/release/llvm-objects`에 보관합니다. 다음 빌드에서 LLVM IR, LLVM 컴파일러와 그 버전, `avocet` 실행 파일이 같은 모듈은 `clang`을 다시 실행하지 않고 보관한 오브젝트를 씁니다. 그래서 의존 패키지는 그대로 두고 자기 코드만 고치면 바뀐 모듈만 컴파일합니다. 빌드 결과의 `LLVM -O3` 줄에 `llvm-cache=k/m`(재사용한 오브젝트 수/LLVM 오브젝트 수)이 나옵니다. 캐시를 읽거나 쓰지 못하면 다시 컴파일할 뿐 빌드는 실패하지 않습니다. 디렉터리를 지우면 캐시가 비워집니다.
 
 ## 진단 형식
 

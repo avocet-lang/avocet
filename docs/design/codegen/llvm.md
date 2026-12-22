@@ -32,7 +32,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.
 5. Cranelift 오브젝트와 링크한다. 프로그램 진입점은 Cranelift 오브젝트에 있다.
 
-작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/jit_project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
+작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만들고, 모듈들의 `clang`을 CPU 수만큼 병렬로 실행한다. 각 오브젝트는 `target/release/llvm-objects`에 키(컴파일러와 버전, `avocet` 실행 파일, LLVM IR 전문)와 함께 한 파일로 저장하고, 키가 같으면 다음 빌드가 재사용한다. 파일은 임시 파일을 이름 바꾸기로 교체하므로 동시에 빌드해도 키와 다른 오브젝트가 짝지어지지 않는다. [LLVM 오브젝트 캐시](../../guides/avocet-build.md#llvm-오브젝트-캐시) 모듈 간 호출에 쓸 수 있는 함수(native exports)는 빌드 전 네이티브 검사([`native_codegen_selection`](../../../crates/avocet-codegen-cranelift/src/jit_project.rs))의 결과를 그대로 쓰며, Cranelift 오브젝트를 미리 만들어 구하지 않는다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
 
 ## Interfaces and Contracts
 
