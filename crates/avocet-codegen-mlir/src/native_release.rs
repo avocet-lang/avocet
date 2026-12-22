@@ -657,14 +657,14 @@ fn variant_eq_payload_supported(
             matches!(item.kind, avocet_hir::ValueEqKind::ScalarEq) && scalar(&item.ty)
         }
         avocet_hir::ValueEqKind::VariantEq { variants } => {
-            matches!(node.ty, Ty::Optional(_) | Ty::Result { .. })
-                && variants.len() == 2
-                && variants.iter().all(|(_, fields)| {
-                    fields.len() <= 1
-                        && fields
-                            .iter()
-                            .all(|child| variant_eq_payload_supported(plan, *child))
-                })
+            matches!(
+                node.ty,
+                Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+            ) && variants.iter().all(|(_, fields)| {
+                fields
+                    .iter()
+                    .all(|child| variant_eq_payload_supported(plan, *child))
+            })
         }
         _ => false,
     }
@@ -675,13 +675,14 @@ fn variant_eq_plan_supported(plan: &avocet_hir::ValueEqPlan) -> bool {
     let avocet_hir::ValueEqKind::VariantEq { variants } = &node.kind else {
         return false;
     };
-    matches!(node.ty, Ty::Optional(_) | Ty::Result { .. })
-        && variants.iter().all(|(_, fields)| {
-            fields.len() <= 1
-                && fields
-                    .iter()
-                    .all(|id| variant_eq_payload_supported(plan, *id))
-        })
+    matches!(
+        node.ty,
+        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+    ) && variants.iter().all(|(_, fields)| {
+        fields
+            .iter()
+            .all(|id| variant_eq_payload_supported(plan, *id))
+    })
 }
 
 fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {

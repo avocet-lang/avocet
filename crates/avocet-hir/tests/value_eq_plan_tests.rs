@@ -210,6 +210,11 @@ struct Nested {
 struct Recursive {
     next: Recursive?
 }
+enum Token {
+    Empty
+    Number(f64)
+    Pair(i64, str)
+}
 fn main() {}
 "#,
     );
@@ -246,6 +251,17 @@ fn main() {}
     )
     .unwrap();
     assert!(nested.validate_current_lowering().is_ok());
+
+    let token = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Token".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(token.validate_current_lowering().is_ok());
 
     let recursive = ValueEqPlan::build(
         &avocet_hir::Ty::Named {

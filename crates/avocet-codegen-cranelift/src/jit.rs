@@ -1274,6 +1274,114 @@ pub(crate) fn emit_scalar_aggregate_eq(
     emit_node(builder, str_eq, lhs, rhs, plan, plan.root, &layouts)
 }
 
+/// Compares a user enum through its typed variant plan. A tag is checked before any payload
+/// field is read; each field is loaded only in the matching variant block.
+fn emit_enum_plan_eq(
+    builder: &mut FunctionBuilder<'_>,
+    str_eq: FuncRef,
+    list_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    structs: &[avocet_hir::HirStruct],
+) -> Result<Value, String> {
+    use avocet_hir::ValueEqKind;
+    let ValueEqKind::VariantEq { variants } = &plan.node(plan.root).kind else {
+        return Err("expected enum variant equality plan".into());
+    };
+    if variants.is_empty() {
+        return Err("enum equality plan has no variants".into());
+    }
+    let tags_bb = builder.create_block();
+    let dispatch_bb = builder.create_block();
+    let mismatch_bb = builder.create_block();
+    let merge_bb = builder.create_block();
+    builder.append_block_param(merge_bb, types::I64);
+    builder.ins().jump(tags_bb, &[]);
+    builder.switch_to_block(tags_bb);
+    builder.seal_block(tags_bb);
+    let left_tag = builder.ins().load(types::I64, MemFlags::new(), lhs, 0);
+    let right_tag = builder.ins().load(types::I64, MemFlags::new(), rhs, 0);
+    let tags_match = builder.ins().icmp(IntCC::Equal, left_tag, right_tag);
+    let zero = builder.ins().iconst(types::I64, 0);
+    builder
+        .ins()
+        .brif(tags_match, dispatch_bb, &[], mismatch_bb, &[]);
+    builder.switch_to_block(mismatch_bb);
+    builder.seal_block(mismatch_bb);
+    builder.ins().jump(merge_bb, &[zero]);
+
+    builder.switch_to_block(dispatch_bb);
+    builder.seal_block(dispatch_bb);
+    let mut test_bb = dispatch_bb;
+    for (tag, (_, fields)) in variants.iter().enumerate() {
+        builder.switch_to_block(test_bb);
+        let case_bb = builder.create_block();
+        let next_bb = builder.create_block();
+        let is_variant = builder.ins().icmp_imm(IntCC::Equal, left_tag, tag as i64);
+        builder.ins().brif(is_variant, case_bb, &[], next_bb, &[]);
+        builder.switch_to_block(case_bb);
+        builder.seal_block(case_bb);
+        let mut equal = builder.ins().iconst(types::I64, 1);
+        for (index, child) in fields.iter().enumerate() {
+            let child_node = plan.node(*child);
+            let offset = (index + 1) * 8;
+            let left_field = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), lhs, offset as i32);
+            let right_field = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), rhs, offset as i32);
+            let field_eq = match child_node.kind {
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                    emit_scalar_aggregate_eq(
+                        builder,
+                        str_eq,
+                        left_field,
+                        right_field,
+                        plan,
+                        structs,
+                    )?
+                }
+                ValueEqKind::VariantEq { .. }
+                    if matches!(child_node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                {
+                    emit_boxed_eq(
+                        builder,
+                        str_eq,
+                        list_eq,
+                        left_field,
+                        right_field,
+                        &child_node.ty,
+                    )
+                }
+                ValueEqKind::ScalarEq | ValueEqKind::SequenceEq { .. } => emit_boxed_eq(
+                    builder,
+                    str_eq,
+                    list_eq,
+                    left_field,
+                    right_field,
+                    &child_node.ty,
+                ),
+                _ => return Err(format!("unsupported enum payload type '{}'", child_node.ty)),
+            };
+            equal = builder.ins().band(equal, field_eq);
+        }
+        builder.ins().jump(merge_bb, &[equal]);
+        builder.switch_to_block(next_bb);
+        if tag + 1 == variants.len() {
+            builder.seal_block(next_bb);
+            builder.ins().jump(merge_bb, &[zero]);
+        } else {
+            builder.seal_block(next_bb);
+            test_bb = next_bb;
+        }
+    }
+    builder.switch_to_block(merge_bb);
+    builder.seal_block(merge_bb);
+    Ok(builder.block_params(merge_bb)[0])
+}
+
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
 /// no `alloc_at` on the token keeps in place.
 fn reuse_released_fields(
@@ -7213,6 +7321,7 @@ fn compile_native_cfg_body<M: Module>(
                                                 plan.node(plan.root).kind,
                                                 avocet_hir::ValueEqKind::RecordEq { .. }
                                                     | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                    | avocet_hir::ValueEqKind::VariantEq { .. }
                                             ))
                                     });
                                 let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
@@ -7241,6 +7350,29 @@ fn compile_native_cfg_body<M: Module>(
                                         emit_scalar_aggregate_eq(
                                             &mut builder,
                                             rt.str_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            meta.structs,
+                                        )?
+                                    } else if let Some(plan) =
+                                        planned_structural_eq.filter(|plan| {
+                                            matches!(
+                                                (
+                                                    &plan.node(plan.root).ty,
+                                                    &plan.node(plan.root).kind
+                                                ),
+                                                (
+                                                    Ty::Named { .. },
+                                                    avocet_hir::ValueEqKind::VariantEq { .. }
+                                                )
+                                            )
+                                        })
+                                    {
+                                        emit_enum_plan_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            list_eq,
                                             lv,
                                             rv,
                                             plan,

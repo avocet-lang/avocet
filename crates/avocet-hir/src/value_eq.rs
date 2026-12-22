@@ -255,7 +255,10 @@ impl ValueEqPlan {
                     Ok(())
                 }
                 ValueEqKind::VariantEq { variants }
-                    if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                    if matches!(
+                        node.ty,
+                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+                    ) =>
                 {
                     for (variant, fields) in variants {
                         for (index, child) in fields.iter().enumerate() {

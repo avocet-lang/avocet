@@ -39,6 +39,11 @@ fn different(left: [i64], right: [i64]) -> bool { return left != right }
 fn same_float(left: f64, right: f64) -> bool { return left == right }
 fn different_float(left: f64, right: f64) -> bool { return left != right }
 struct Flat { id: i64, value: f64, label: str }
+enum Token {
+    Empty
+    Number(f64)
+    Pair(i64, str)
+}
 fn same_flat(left: Flat, right: Flat) -> bool { return left == right }
 fn different_flat(left: Flat, right: Flat) -> bool { return left != right }
 fn same_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left == right }
@@ -51,6 +56,8 @@ fn same_result(left: Result<f64, str>, right: Result<f64, str>) -> bool { return
 fn different_result(left: Result<f64, str>, right: Result<f64, str>) -> bool { return left != right }
 fn same_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool { return left == right }
 fn different_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool { return left != right }
+fn same_token(left: Token, right: Token) -> bool { return left == right }
+fn different_token(left: Token, right: Token) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
@@ -86,6 +93,11 @@ pub fn main() {
     println(same_nested_result(Ok(Some(nan)), Ok(Some(nan))))
     println(different_nested_result(Ok(Some(nan)), Ok(Some(nan))))
     println(different_nested_result(Ok(Some(1.0)), Err("bad")))
+    println(same_token(Token.Empty, Token.Empty))
+    println(same_token(Token.Number(nan), Token.Number(nan)))
+    println(same_token(Token.Pair(2, "x"), Token.Pair(2, "x")))
+    println(different_token(Token.Pair(2, "x"), Token.Pair(2, "y")))
+    println(different_token(Token.Number(1.0), Token.Empty))
 }
 
 "#,
@@ -112,7 +124,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=17/17"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=19/19"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -127,7 +139,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

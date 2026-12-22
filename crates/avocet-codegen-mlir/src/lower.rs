@@ -2598,7 +2598,10 @@ impl<'a> FnLowerer<'a> {
                         plan.node(plan.root).kind,
                         avocet_hir::ValueEqKind::VariantEq { .. }
                     )
-                    && matches!(plan.node(plan.root).ty, Ty::Optional(_) | Ty::Result { .. })
+                    && matches!(
+                        plan.node(plan.root).ty,
+                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+                    )
                     && !matches!(
                         &plan.node(plan.root).ty,
                         Ty::Optional(inner)

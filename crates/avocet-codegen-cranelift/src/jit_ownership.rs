@@ -1773,6 +1773,32 @@ fn cfg_body_supported(
                                                     avocet_hir::ValueEqKind::RecordEq { .. }
                                                         | avocet_hir::ValueEqKind::TupleEq { .. }
                                                 )
+                                                || plan.node(plan.root).ty == lhs
+                                                    && matches!(
+                                                        (
+                                                            &plan.node(plan.root).ty,
+                                                            &plan.node(plan.root).kind,
+                                                        ),
+                                                        (
+                                                            Ty::Named { .. },
+                                                            avocet_hir::ValueEqKind::VariantEq { variants },
+                                                        ) if variants.iter().all(|(_, fields)| {
+                                                            fields.iter().all(|id| {
+                                                                let node = plan.node(*id);
+                                                                matches!(
+                                                                    node.kind,
+                                                                    avocet_hir::ValueEqKind::ScalarEq
+                                                                        | avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                                ) || matches!(
+                                                                    (&node.ty, &node.kind),
+                                                                    (
+                                                                        Ty::Optional(_) | Ty::Result { .. },
+                                                                        avocet_hir::ValueEqKind::VariantEq { .. },
+                                                                    )
+                                                                )
+                                                            })
+                                                        })
+                                                    )
                                         }) =>
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
