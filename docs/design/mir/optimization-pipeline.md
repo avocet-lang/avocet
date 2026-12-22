@@ -23,7 +23,7 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 | 순서 | 패스 | 하는 일 | 이 위치에 있는 이유 |
 | ---: | --- | --- | --- |
-| 1 | `mvs`, `aliasing` | HIR을 MIR로 하강하고 `E2041`, `E2042`, `E2043`을 검사 | 사용자가 쓴 구조에서 검사해야 위치가 정확하다. |
+| 1 | `mvs`, `aliasing` | HIR을 MIR로 하강하고 `E2041`, `E2042`, `E2043`을 검사한다. CFG 만들기 전에 [IterationPlan adapter gate](iteration-plan.md#plan-model)로 증명된 identity `map`만 제거한다. | 사용자가 쓴 구조에서 검사해야 위치가 정확하고, 최적화가 소유권 cleanup 전에 CFG source를 확정한다. |
 | 2 | `inline` | 반복문에서 부르는 작은 비재귀 함수를 펼침 | 뒤의 재사용과 스택 승격이 함수 경계를 넘어 동작한다. |
 | 3 | `async_lower` | `async` 상태 기계, 태스크 탈출 검사 `E2044` | 태스크 핸들의 수명은 소유권 분석 전에 확정한다. |
 | 4 | `ffi_safety`, `kernel_safety` | `E6010`, `E6022`, `W6030`, `E5010` | 변환되지 않은 사용자 코드를 검사한다. |

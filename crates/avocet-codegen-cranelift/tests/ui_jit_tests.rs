@@ -54,9 +54,15 @@ fn direct_range_and_list_iteration_have_no_per_item_allocations() {
     for (test, expected_allocations) in [
         ("direct range iteration does not allocate per item", 0),
         ("direct list iteration does not allocate per item", 0),
+        ("identity map iteration preserves values", 0),
     ] {
+        let file = if test == "identity map iteration preserves values" {
+            "tests/llvm_values/iteration_identity_adapter.avo"
+        } else {
+            "tests/llvm_values/iteration_allocations.avo"
+        };
         let before = avocet_rt::alloc_stats();
-        let report = run_file_filtered("tests/llvm_values/iteration_allocations.avo", Some(test));
+        let report = run_file_filtered(file, Some(test));
         let after = avocet_rt::alloc_stats();
         assert_eq!(report.passed_count(), 1, "{}", report.format_human());
         assert!(report.all_passed(), "{}", report.format_human());

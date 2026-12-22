@@ -1079,6 +1079,7 @@ fn run_doc(
                             }
                         }
                     }
+                    WorkspaceInput::Resolved(workspace) => workspace,
                     WorkspaceInput::Siblings(_, workspace) => workspace,
                 };
                 let modules = match workspace_modules::load(&workspace) {
@@ -1147,6 +1148,7 @@ enum TargetInput {
 /// modules its `use` declarations name (see `siblings`).
 enum WorkspaceInput {
     Manifest(PathBuf),
+    Resolved(pkg::ResolvedWorkspace),
     Siblings(PathBuf, pkg::ResolvedWorkspace),
 }
 
@@ -1154,7 +1156,7 @@ impl WorkspaceInput {
     /// The file a single-file build started from.
     fn single_file(&self) -> Option<&Path> {
         match self {
-            WorkspaceInput::Manifest(_) => None,
+            WorkspaceInput::Manifest(_) | WorkspaceInput::Resolved(_) => None,
             WorkspaceInput::Siblings(entry, _) => Some(entry),
         }
     }
@@ -1361,6 +1363,7 @@ fn compile_workspace_to_mir_stages(
             };
             Ok(workspace)
         }
+        WorkspaceInput::Resolved(workspace) => Ok(workspace.clone()),
         WorkspaceInput::Siblings(_, workspace) => Ok(workspace.clone()),
     })?;
 
@@ -1783,7 +1786,7 @@ struct BuildCache {
 }
 
 fn workspace_build_cache(
-    input: &WorkspaceInput,
+    workspace: &pkg::ResolvedWorkspace,
     package: Option<&str>,
     output: Option<&Path>,
     target: Option<&str>,
@@ -1791,10 +1794,6 @@ fn workspace_build_cache(
     emit_obj: bool,
     gpu: GpuBuild,
 ) -> Option<BuildCache> {
-    let WorkspaceInput::Manifest(manifest_path) = input else {
-        return None;
-    };
-    let workspace = resolve_workspace_cli(manifest_path).ok()?;
     let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
     let plan = workspace.native_plan(os).ok()?;
     let mut c_dirs = Vec::new();
@@ -2072,10 +2071,26 @@ fn run_build_dispatch(
             run_build(&p, &opts, release, gpu, emit_llvm_ir, error_format)
         }
         Ok(TargetInput::Workspace(mp)) => {
+            let workspace = match &mp {
+                WorkspaceInput::Manifest(manifest_path) => {
+                    match resolve_workspace_cli(&manifest_path) {
+                        Ok(workspace) => workspace,
+                        Err(error) => {
+                            eprintln!("error: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                WorkspaceInput::Resolved(workspace) | WorkspaceInput::Siblings(_, workspace) => {
+                    workspace.clone()
+                }
+            };
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
                 profile::stage("build cache", || {
-                    workspace_build_cache(&mp, package, output, target, release, emit_obj, gpu)
-                        .map(|cache| (cache.current_diagnostics(), cache))
+                    workspace_build_cache(
+                        &workspace, package, output, target, release, emit_obj, gpu,
+                    )
+                    .map(|cache| (cache.current_diagnostics(), cache))
                 })
             } else {
                 None
@@ -2104,10 +2119,11 @@ fn run_build_dispatch(
                 return ExitCode::SUCCESS;
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled = match compile_workspace_to_mir(&mp, None) {
-                Ok(c) => c,
-                Err(failure) => return failure.report(error_format),
-            };
+            let compiled =
+                match compile_workspace_to_mir(&WorkspaceInput::Resolved(workspace), None) {
+                    Ok(c) => c,
+                    Err(failure) => return failure.report(error_format),
+                };
             let mut warnings = compiled.diagnostics.clone();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
@@ -2268,8 +2284,22 @@ fn run_aot_dispatch(
         Ok(TargetInput::SingleFile(p)) => run_aot(&p, release, gpu, error_format, args),
         Ok(TargetInput::Workspace(mp)) => {
             // `run` builds where `build` does and shares its cache.
+            let workspace = match &mp {
+                WorkspaceInput::Manifest(manifest_path) => {
+                    match resolve_workspace_cli(manifest_path) {
+                        Ok(workspace) => workspace,
+                        Err(error) => {
+                            eprintln!("error: {error}");
+                            return ExitCode::from(2);
+                        }
+                    }
+                }
+                WorkspaceInput::Resolved(workspace) | WorkspaceInput::Siblings(_, workspace) => {
+                    workspace.clone()
+                }
+            };
             let cache = profile::stage("build cache", || {
-                workspace_build_cache(&mp, package, None, None, release, false, gpu)
+                workspace_build_cache(&workspace, package, None, None, release, false, gpu)
                     .map(|cache| (cache.current_diagnostics(), cache))
             });
             if let Some((Some(diagnostics), cached)) = cache {
@@ -2286,10 +2316,11 @@ fn run_aot_dispatch(
                 return run_exit_code(execute_built(&cached.output, args, true));
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled = match compile_workspace_to_mir(&mp, None) {
-                Ok(c) => c,
-                Err(failure) => return failure.report(error_format),
-            };
+            let compiled =
+                match compile_workspace_to_mir(&WorkspaceInput::Resolved(workspace), None) {
+                    Ok(c) => c,
+                    Err(failure) => return failure.report(error_format),
+                };
             let mut warnings = compiled.diagnostics.clone();
             let selection = compiled.native_selection();
             if has_errors(&selection.diagnostics) {

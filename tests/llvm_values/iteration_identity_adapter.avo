@@ -1,0 +1,15 @@
+fn sum_identity(values: [i64]) -> i64 {
+    let mut sum = 0
+    for value in values.map(|item| item) {
+        sum += value
+    }
+    sum
+}
+
+test "identity map iteration preserves values" {
+    assert sum_identity([1, 2, 3, 4]) == 10
+}
+
+pub fn main() {
+    println(sum_identity([1, 2, 3, 4]))
+}

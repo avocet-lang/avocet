@@ -229,9 +229,8 @@ impl<'a> MirBuilder<'a> {
                 plan,
                 body,
                 span,
-            } => MirStmt::For {
-                pattern: pattern.clone(),
-                plan: MirIterationPlan {
+            } => {
+                let mut mir_plan = MirIterationPlan {
                     source: match &plan.source {
                         HirIterationSource::Expression(expr) => {
                             MirIterationSource::Expression(self.lower_expr(expr, locals))
@@ -251,10 +250,16 @@ impl<'a> MirBuilder<'a> {
                     order: plan.order,
                     access: plan.access,
                     effects: plan.effects.clone(),
-                },
-                body: self.lower_block(body, locals),
-                span: *span,
-            },
+                    adapters: plan.adapters.clone(),
+                };
+                mir_plan.apply_adapter_optimizations();
+                MirStmt::For {
+                    pattern: pattern.clone(),
+                    plan: mir_plan,
+                    body: self.lower_block(body, locals),
+                    span: *span,
+                }
+            }
             HirStmt::Defer { body, span } => MirStmt::Defer {
                 body: self.lower_expr(body, locals),
                 span: *span,

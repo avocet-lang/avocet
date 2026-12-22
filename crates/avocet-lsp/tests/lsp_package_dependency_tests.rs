@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use avocet_lsp::protocol::uri_to_normalized_path;
 use avocet_lsp::{LspServer, path_to_uri};
@@ -56,6 +57,37 @@ fn definition(server: &mut LspServer, path: &Path, line: u32, character: u32) ->
         }
     }));
     out[0]["result"].clone()
+}
+
+fn init_git_repo(repo: &Path) {
+    write(
+        &repo.join("Avocet.toml"),
+        &manifest("shared", &[]).replace(
+            "version = \"0.1.0\"",
+            "version = \"0.1.0\"\nentry = \"src/lib.avo\"",
+        ),
+    );
+    write(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 42 }\n",
+    );
+    let run = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&["init", "--quiet", "--initial-branch=main"]);
+    run(&["config", "user.email", "ci@avocet.dev"]);
+    run(&["config", "user.name", "Avocet CI"]);
+    run(&["add", "."]);
+    run(&["commit", "--quiet", "-m", "initial"]);
 }
 
 const SHARED: &str = "pub struct Acc {\n    pub hits: i64\n}\n\npub fn make(n: i64) -> Acc {\n    return Acc { hits: n }\n}\n";
@@ -181,6 +213,131 @@ fn dependencies_of_the_manifest_resolve_by_package_name() {
     assert_eq!(target["uri"], path_to_uri(&dir.join("shared/src/lib.avo")));
     assert_eq!(target["range"]["start"]["line"], 4);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unresolved_git_dependencies_remain_limited_and_read_only() {
+    for (case, manifest_branch, lock_branch) in [
+        ("missing", "main", None),
+        ("stale", "renamed", Some("main")),
+        ("cache_miss", "main", Some("main")),
+    ] {
+        let dir = scratch(case);
+        let repo = dir.join("shared-repo");
+        let app = dir.join("app");
+        init_git_repo(&repo);
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+        write(
+            &app.join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", branch = \"{manifest_branch}\" }}\n"
+            ),
+        );
+        let main = app.join("src/main.avo");
+        write(&main, "use shared\nfn main() { println(shared.value()) }\n");
+        if let Some(branch) = lock_branch {
+            write(
+                &app.join("Avocet.lock"),
+                &format!(
+                    "lockfile_version = 2\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}#{branch}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
+                    "0".repeat(40)
+                ),
+            );
+        }
+        let manifest_before = fs::read(app.join("Avocet.toml")).unwrap();
+        let lock_before = fs::read(app.join("Avocet.lock")).ok();
+
+        let mut server = LspServer::new();
+        server.load_workspace_dir(&app).unwrap();
+        let diagnostics = open(&mut server, &main);
+        assert!(
+            !diagnostics.is_empty(),
+            "{case}: unresolved Git import must remain visible in limited analysis"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.to_string().contains("shared")),
+            "{case}: diagnostic must name unresolved package: {diagnostics:?}"
+        );
+        assert_eq!(fs::read(app.join("Avocet.toml")).unwrap(), manifest_before);
+        assert_eq!(fs::read(app.join("Avocet.lock")).ok(), lock_before);
+        assert!(
+            !app.join(".avocet").exists(),
+            "{case}: LSP must not create package cache or choose an external source"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn lsp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
+    let dir = scratch("snapshot_update_boundary");
+    let repo = dir.join("shared-repo");
+    let app = dir.join("app");
+    init_git_repo(&repo);
+    let manifest_path = app.join("Avocet.toml");
+    write(
+        &manifest_path,
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\", branch = \"main\" }}\n",
+            repo.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    let main = app.join("src/main.avo");
+    write(&main, "use shared\nfn main() { println(shared.value()) }\n");
+    let initial = avocet_pkg::resolve_workspace(&manifest_path).unwrap();
+    let old_entry = initial
+        .package_by_name("shared")
+        .unwrap()
+        .entry_file
+        .clone();
+
+    let mut server = LspServer::new();
+    server.load_workspace_dir(&app).unwrap();
+    let diagnostics = open(&mut server, &main);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let old_target = definition(&mut server, &main, 0, 5);
+    assert_eq!(old_target["uri"], path_to_uri(&old_entry));
+
+    write(
+        &repo.join("src/lib.avo"),
+        "pub fn replacement() -> i64 { return 99 }\n",
+    );
+    let run_git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&["add", "."]);
+    run_git(&["commit", "--quiet", "-m", "update API"]);
+    avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
+    let lock_after_update = fs::read(app.join("Avocet.lock")).unwrap();
+
+    // The next LSP request observes the atomically replaced lock and moves to its new snapshot.
+    let diagnostics = open(&mut server, &main);
+    assert!(
+        !diagnostics.is_empty(),
+        "the updated source removed shared.value"
+    );
+    let new_target = definition(&mut server, &main, 0, 5);
+    assert_ne!(new_target["uri"], old_target["uri"]);
+    assert!(
+        new_target["uri"].as_str().unwrap().contains("/snapshots/"),
+        "expected an immutable Git snapshot: {new_target}"
+    );
+    assert_eq!(
+        fs::read(app.join("Avocet.lock")).unwrap(),
+        lock_after_update
+    );
+    assert!(old_entry.is_file(), "the old session snapshot was removed");
 }
 
 #[test]
