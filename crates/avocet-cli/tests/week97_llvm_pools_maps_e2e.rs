@@ -286,7 +286,7 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
-    debug_and_release("map_composites", &source, 8, 8, &[], Some("140\n"));
+    debug_and_release("map_composites", &source, 8, 8, &[], Some("147\n"));
 
     let dir = scratch("map_composites_ir");
     let ir = dir.join("map.ll");

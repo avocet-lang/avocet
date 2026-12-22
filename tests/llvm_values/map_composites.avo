@@ -65,6 +65,8 @@ fn result_map_value() -> i64 {
     let mut values: {i64: Result<i64, str>} = {1: Ok(13), 2: Err("failure")}
     let snapshot = values
     values[1] = Err("replaced")
+    let fetched = values.get(2)
+    let missing = values.get(3)
     let previous = snapshot[1]
     let current = values[1]
     let value = match previous {
@@ -75,7 +77,16 @@ fn result_map_value() -> i64 {
         Ok(_) => 0,
         Err(message) => message.len()
     }
-    return value + replaced
+    let fetched_length = match fetched {
+        Some(Err(message)) => message.len(),
+        Some(Ok(_)) => 0,
+        none => 0
+    }
+    assert match missing {
+        none => true,
+        Some(_) => false
+    }
+    return value + replaced + fetched_length
 }
 
 fn enum_map_value() -> i64 {
@@ -85,7 +96,13 @@ fn enum_map_value() -> i64 {
         3: Change.Idle
     }
     let snapshot = values
+    let fetched = snapshot.get(1)
     values[1] = Change.Idle
+    assert match fetched {
+        Some(Change.Inserted(entry)) => entry.value == 17,
+        Some(_) => false,
+        none => false
+    }
     let previous = match snapshot[1] {
         Change.Inserted(entry) => entry.value,
         _ => 0
@@ -142,7 +159,7 @@ pub fn main() {
 test "LLVM Maps use generated descriptors for optional record values" {
     assert composite_map_values() == 11
     assert tuple_map_value() == 8
-    assert result_map_value() == 21
+    assert result_map_value() == 28
     assert enum_map_value() == 36
     assert direct_record_map_value() == 52
     assert list_map_value() == 2

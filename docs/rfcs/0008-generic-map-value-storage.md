@@ -208,6 +208,8 @@ LANG-1의 맵 조작 기능과 PERF-5의 LLVM 읽기를 재작성하지 않고 �
 | 백엔드 | Cranelift JIT/Debug/Release와 실제 LLVM Release의 결과 비교, JIT 엄격 할당 감사, 네이티브 혼합 모듈 경계(생성·전달·해제), Windows/Linux, JSON 회귀. descriptor와 callback 코드가 JIT 세션 종료 전까지 유지되는지 검증하고, 동적 모듈 해제를 지원하지 않는 동안 저장된 Map이 모듈 해제 뒤에도 살아남는 경로가 차단되는지 확인한다. WASM-1에서 Wasmtime 일치 검증을 별도로 완료한다. |
 | 메모리·성능 | `AVOCET_STRICT_ALLOC_AUDIT=1`에서 새 픽스처 및 기존 회귀 게이트 통과, ASAN의 잘못된 접근/이중 해제 검사. 같은 환경과 기준선에서 아래 워크로드별 시간·할당 수·메모리 사용량을 비교하고, 스칼라 값별 신규 힙 할당이 없어야 한다. 성능 허용 기준은 기준선 측정 후 승인한다. |
 
+0.1.4-w9 중간 근거(완료 판정 아님): common LLVM descriptors와 actual LLVM Release가 `Entry?`, direct record, tuple, Result, fixture enum 및 nested `List<str>`/`Map<i64, str>`를 검사한다. composite fixture에서 `get` hit/stored `none`/missing, `contains`, `keys`, `len`, `remove`, COW 및 drop을 확인하고, direct record field projection 소유권 회귀를 strict audit로 고정했다. 이 composite fixture는 Linux nightly ASAN에서 `detect_leaks=0`으로 통과했다. 남은 값 조합·정확한 소유권 횟수·혼합 복합 타입·Windows/LSan·PERF-5 행렬은 아래 완료 게이트에서 계속 검증한다.
+
 성능 측정은 다음 워크로드를 분리한다.
 
 | 벤치마크 | 측정 대상 |
