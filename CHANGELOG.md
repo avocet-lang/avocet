@@ -11,6 +11,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ### Fixed
 
+- Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.
 - Inlining a helper that ends in `if ... { return a } else { return b }` no longer makes the caller return early. Native programs that called such a helper in a loop printed nothing after the call.
 
 ## [0.1.3] - Unreleased

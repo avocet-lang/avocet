@@ -2510,6 +2510,20 @@ impl LlvmIrEmitter {
                             self.emit_word_load(out, res, ty, &slot, 0);
                         }
                     }
+                    // `map.keys()`: a new owned list; string keys are fresh strings it owns.
+                    "avocet.map_keys" if self.executable => {
+                        if let (Some((res, _)), [(map, _)]) = (result, operands.as_slice()) {
+                            self.decls
+                                .insert("declare ptr @avocet_map_keys_v1(ptr, i64)".into());
+                            let map = self.resolve_val(map, remap);
+                            let stride = generic_int_attr(attrs, "stride");
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_map_keys_v1(ptr {map}, i64 {stride})",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
                     "avocet.map_insert" => {
                         if let [(map, _), (key, key_ty), (value, value_ty)] = operands.as_slice() {
                             let map = self.resolve_val(map, remap);

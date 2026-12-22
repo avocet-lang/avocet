@@ -5,6 +5,8 @@
 //! - `tests/llvm_values/id_boundary.avo` passes `Id<T>` and `Id<T>?` between LLVM and the
 //!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
+//! - `tests/llvm_values/map_iteration.avo` and `map_iteration_kinds.avo` iterate Maps with
+//!   LLVM through `Map.keys` and keyed reads.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
 //! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
 //!   inputs, and that sorting leaves its source list unchanged.
@@ -177,6 +179,19 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
 fn map_iteration_compiles_with_llvm_and_matches_debug() {
     let source = repo().join("tests/llvm_values/map_iteration.avo");
     debug_and_release("map_iteration", &source, 1, 1, &[], Some("2\n3\n"));
+}
+
+#[test]
+fn map_iteration_key_and_value_kinds_compile_with_llvm() {
+    let source = repo().join("tests/llvm_values/map_iteration_kinds.avo");
+    debug_and_release(
+        "map_iteration_kinds",
+        &source,
+        3,
+        3,
+        &[],
+        Some("50\n8\n3\n6\n6\n8\n0\n35\n"),
+    );
 }
 
 #[test]

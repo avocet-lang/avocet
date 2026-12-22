@@ -989,6 +989,24 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         ]
                     ) && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
                 }
+                // `map.keys()`: an owned list of `bool`, `i64` or `str` keys at its stride.
+                "avocet.map_keys" => {
+                    let stride = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Int(v) if key == "stride" => Some(*v),
+                        _ => None,
+                    });
+                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        && match result.as_ref().map(|(_, ty)| ty) {
+                            Some(MlirType::AvocetList) => stride == Some(8),
+                            Some(MlirType::TensorDyn(elem) | MlirType::MemRefDyn(elem)) => {
+                                matches!(
+                                    (elem.as_ref(), stride),
+                                    (MlirType::I1, Some(1)) | (MlirType::I64, Some(8))
+                                )
+                            }
+                            _ => false,
+                        }
+                }
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]

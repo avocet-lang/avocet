@@ -3127,6 +3127,28 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (result, ty);
                 }
+                // `map.keys()`: the runtime copies the keys into a new list at the stride
+                // Cranelift uses (one byte for `bool`, a word otherwise).
+                if self.native_release
+                    && callee == ".keys"
+                    && let [map] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && map_slot_kind(&ty).is_some()
+                    && let Ty::Map { key, .. } = ty
+                {
+                    let result = self.fresh_val();
+                    let list_ty = ty_to_mlir(&Ty::List(key.clone()));
+                    let stride = if *key == Ty::Bool { 1 } else { 8 };
+                    let operands = vec![self.lower_operand(&map.operand, ops)];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_keys".into(),
+                        result: Some((result.clone(), list_ty.clone())),
+                        operands,
+                        attrs: vec![("stride".into(), MlirAttr::Int(stride))],
+                    });
+                    return (result, list_ty);
+                }
                 if self.wasm
                     && let Some(target) =
                         Ty::from_primitive_name(callee).filter(|ty| ty.narrow_int_range().is_some())

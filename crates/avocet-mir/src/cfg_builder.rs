@@ -1079,10 +1079,12 @@ impl<'a> CfgFnBuilder<'a> {
             base: Box::new(MirPlace::Temp(keys)),
             index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
         });
-        let maybe_value = self.assign_temp(
-            Ty::Optional(Box::new(value_ty.clone())),
+        // Every snapshot key is in the retained Map, so the lookup is the `map[key]` read
+        // that every native backend lowers; it cannot miss.
+        let value_op = self.assign_temp(
+            value_ty.clone(),
             MirRvalue::Call {
-                callee: ".get".to_string(),
+                callee: "value.__map_get".to_string(),
                 args: vec![
                     MirCfgArg {
                         operand: MirOperand::Place(MirPlace::Temp(map)),
@@ -1096,7 +1098,6 @@ impl<'a> CfgFnBuilder<'a> {
             },
             span,
         );
-        let value_op = self.assign_temp(value_ty.clone(), MirRvalue::UnwrapTry(maybe_value), span);
         let item = self.assign_temp(
             item_ty.clone(),
             MirRvalue::TupleInit(vec![key_op, value_op]),
