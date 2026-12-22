@@ -438,6 +438,10 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
     use avocet_rt::ValueKind;
     Some(match ty {
         Ty::Str => ValueKind::String,
+        // LLVM has a dedicated stable descriptor for the nullable string niche. The legacy
+        // kind is only used to admit the one-word slot; map creation carries the descriptor
+        // choice separately so `none` is never treated as an owned string pointer.
+        Ty::Optional(inner) if **inner == Ty::Str => ValueKind::String,
         Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
         Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
         Ty::Map { key, value }
@@ -2802,12 +2806,18 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let res = self.fresh_val();
+                let optional_string = matches!(expected_avo_ty,
+                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
                 let attrs = kinds
                     .map(|((key, value), _)| {
-                        vec![
+                        let mut attrs = vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
                             ("value_kind".to_string(), MlirAttr::Int(value as i64)),
-                        ]
+                        ];
+                        if optional_string {
+                            attrs.push(("optional_str".to_string(), MlirAttr::Bool(true)));
+                        }
+                        attrs
                     })
                     .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
@@ -3142,6 +3152,56 @@ impl<'a> FnLowerer<'a> {
                         attrs: Vec::new(),
                     });
                     return (result, ty);
+                }
+                if self.native_release
+                    && callee == ".remove"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && map_slot_kind(&ty).is_some()
+                    && let Ty::Map { value, .. } = ty
+                {
+                    let result = self.fresh_val();
+                    let result_ty = expected_ty
+                        .cloned()
+                        .unwrap_or_else(|| ty_to_mlir(&Ty::Optional(value.clone())));
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_remove".into(),
+                        result: Some((result.clone(), result_ty.clone())),
+                        operands,
+                        attrs: vec![(
+                            "value_llvm_ty".into(),
+                            MlirAttr::Str(
+                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(&value))
+                                    .into_owned(),
+                            ),
+                        )],
+                    });
+                    return (result, result_ty);
+                }
+                if self.native_release
+                    && callee == ".contains"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && matches!(self.place_avo_ty(place), Some(Ty::Map { .. }))
+                {
+                    let result = self.fresh_val();
+                    let result_ty = MlirType::I1;
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_contains".into(),
+                        result: Some((result.clone(), result_ty.clone())),
+                        operands,
+                        attrs: Vec::new(),
+                    });
+                    return (result, result_ty);
                 }
                 // `map.keys()`: the runtime copies the keys into a new list at the stride
                 // Cranelift uses (one byte for `bool`, a word otherwise).

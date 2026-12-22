@@ -101,8 +101,19 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
 
-- [ ] MLIR/LLVM의 Map 연산을 같은 런타임 계약에 연결하고 PERF-5의 읽기 경로를 검증한다. 실제 LLVM Release 및 Cranelift/LLVM 혼합 모듈에서 값 생성·조회·전달·해제 결과를 비교한다.
-- [ ] 타깃별 지원 판정과 WASM 미지원 진단을 검증한다. WASM 맵 지원 확대 자체는 WASM-1 범위로 남긴다.
+- [ ] **LLVM descriptor 경로:** MLIR이 `ValueKind`/고정 8바이트 슬롯에 기대는 Map lowering을 식별하고, RFC-0008의 `ValueDescriptorV1` 크기·정렬·clone·drop 계약을 LLVM에서 구성해 Map 생성과 삽입에 전달한다. 타입별 descriptor와 callback 코드는 Map이 살아 있는 동안 유효해야 한다.
+- [ ] **LLVM 읽기·변경 경로:** Map 인덱스 조회와 `get`, `contains`, `remove`, `keys`, `len`, COW, drop이 같은 descriptor ABI를 사용하게 한다. 결과 슬롯은 실제 레이아웃과 정렬로 할당하며 Optional/Result·레코드·튜플·중첩 List/Map·다중 워드 Id의 소유 복사와 이동을 검증한다.
+- [ ] **실제 LLVM 회귀:** 새 값을 생성하고 조회·교체·삭제·복사·전달·해제하는 공식 픽스처를 추가한다. Release 결과가 Debug/Cranelift와 같고, 테스트가 해당 함수의 LLVM 선택 수와 LLVM IR의 v1 ABI 호출을 확인하도록 한다. 자동 Cranelift 전환만으로 LLVM 지원을 주장하지 않는다.
+- [ ] **혼합 모듈 경계:** Cranelift 함수가 생성한 Map을 LLVM 함수에 전달하고 반대 방향으로도 전달한다. 각 경계에서 clone, 변경, 반환 및 마지막 해제가 정확히 한 번 일어나는지 확인하고 함수·모듈 단위 혼합 빌드 결과를 비교한다.
+- [ ] **타깃·지원 판정:** LLVM에서 지원하는 Map 값 레이아웃과 타깃 조건을 명시적으로 검사한다. WASM에서 Map 기능 확장은 WASM-1로 남기되, Map 사용 지점에 결정적 `E4017`이 발생하고 JIT/Debug/LLVM 판정과 충돌하지 않는지 확인한다.
+- [ ] **PERF-5 및 메모리 게이트:** 기존 `map_scalar_lookup` 기준선을 같은 Release 환경에서 다시 측정하고, descriptor 읽기 경로의 시간·할당 수·메모리 사용량을 비교한다. `AVOCET_STRICT_ALLOC_AUDIT=1`과 ASAN 결과를 포함하고 회귀 허용 기준을 근거와 함께 기록한다.
+- [ ] 결과를 [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), 타깃 지원표 및 w10 통합 게이트에 반영한다. 미지원 또는 환경 제약으로 실행하지 못한 항목은 통과로 표시하지 않는다.
+  - [x] 첫 LLVM descriptor vertical slice로 `str?` Map 값을 생성·조회·대입·COW·해제하고, JIT strict allocation audit 및 LLVM Release의 Debug 결과 일치를 검사한다([`map_optional_str.avo`](../../tests/llvm_values/map_optional_str.avo), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)).
+  - [x] 해당 `str?` 값에 대한 `Map.remove`를 LLVM v1 ABI에 연결하고, 키 존재/부재와 내부 Optional `none`, COW 별칭 보존을 LLVM Release 및 strict JIT allocation audit에서 확인한다. 같은 픽스처에서 LLVM 선택 함수 2개와 Debug 결과 일치를 검사한다.
+  - [x] LLVM `Map.remove`가 `i64`, `bool`, `f32`, `f64` payload 비트를 보존하는 별도 fixture를 strict JIT audit, Debug 및 LLVM Release에서 확인한다([`map_remove_scalars.avo`](../../tests/llvm_values/map_remove_scalars.avo)).
+  - [x] 같은 LLVM fixture에서 `Map.contains`를 v1 borrowed lookup으로 연결해 삭제 전 true와 삭제 후 false를 확인한다.
+  - [x] LLVM IR에서 optional-string descriptor factory와 Map v1 create/insert/get/remove/contains/drop 호출을 각각 확인해 fallback이 아닌 런타임 ABI 선택을 고정한다.
+  - [x] 하나의 혼합 Release 실행과 3-package workspace에서 Cranelift가 생성한 Map을 LLVM 함수에 전달하고, LLVM이 생성·반환한 Map을 Cranelift 함수에 전달해 양방향 경계의 조회·변경·COW·해제를 확인한다. workspace에서 LLVM module 2/3, LLVM function 3/5를 확인하고 strict JIT audit 및 Debug/Release 결과 일치를 검사한다([`map_mixed.avo`](../../tests/llvm_values/map_mixed.avo), [`map_mixed workspace`](../../tests/workspaces/map_mixed/Avocet.toml)).
 
 ### 0.1.4-w10 — LANG-1·3~7 통합 검증 및 릴리스 게이트
 

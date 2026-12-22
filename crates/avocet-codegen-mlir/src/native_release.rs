@@ -1039,6 +1039,30 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         ]
                     ) && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
                 }
+                "avocet.map_remove" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && result
+                        .as_ref()
+                        .is_some_and(|(_, ty)| *ty == MlirType::AvocetObj)
+                        && matches!(
+                            string_attr(attrs, "value_llvm_ty"),
+                            Some("i1" | "i64" | "float" | "double" | "ptr")
+                        )
+                }
+                "avocet.map_contains" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && result.as_ref().is_some_and(|(_, ty)| *ty == MlirType::I1)
+                }
                 // `map.keys()`: an owned list of `bool`, `i64` or `str` keys at its stride.
                 "avocet.map_keys" => {
                     let stride = attrs.iter().find_map(|(key, value)| match value {

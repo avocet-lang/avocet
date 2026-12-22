@@ -1,0 +1,31 @@
+fn remove_scalar_values() -> i64 {
+    let mut integers: {str: i64} = {"integer": 4}
+    let integer = match integers.remove("integer") {
+        Some(value) => value,
+        none => 0,
+    }
+    let mut flags: {str: bool} = {"flag": true}
+    let flag = match flags.remove("flag") {
+        Some(value) => if value { 5 } else { 0 },
+        none => 0,
+    }
+    let mut floats: {str: f64} = {"float": 2.5}
+    let float = match floats.remove("float") {
+        Some(value) => if value == 2.5 { 3 } else { 0 },
+        none => 0,
+    }
+    let mut narrow_floats: {str: f32} = {"float": 1.25}
+    let narrow_float = match narrow_floats.remove("float") {
+        Some(value) => if value == 1.25 { 4 } else { 0 },
+        none => 0,
+    }
+    return integer + flag + float + narrow_float
+}
+
+pub fn main() {
+    println(remove_scalar_values())
+}
+
+test "LLVM removes scalar Map payloads without changing their bits" {
+    assert remove_scalar_values() == 16
+}

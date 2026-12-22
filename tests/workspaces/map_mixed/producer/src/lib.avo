@@ -1,0 +1,10 @@
+pub fn make() -> {str: i64} {
+    let lines = "a".lines()
+    return {"from-producer": lines.len}
+}
+
+pub fn read(map: mut {str: i64}) -> i64 {
+    let lines = "b".lines()
+    map["from-consumer"] = map["from-consumer"] + 1
+    return map["from-consumer"] + lines.len
+}
