@@ -1485,6 +1485,7 @@ impl LlvmIrEmitter {
         out: &mut String,
         cur_label: &mut String,
         plan: &avocet_hir::ValueEqPlan,
+        layouts: &[Vec<usize>],
         child: avocet_hir::ValueEqPlanId,
         field_index: usize,
         left: &str,
@@ -1507,17 +1508,36 @@ impl LlvmIrEmitter {
             (field_index + 1) * 8,
             (field_index + 1) * 8
         );
-        if matches!(node.kind, ValueEqKind::VariantEq { .. }) {
+        if matches!(
+            node.kind,
+            ValueEqKind::VariantEq { .. }
+                | ValueEqKind::RecordEq { .. }
+                | ValueEqKind::TupleEq { .. }
+        ) {
             let left_nested = self.fresh("variant_nested_l");
             let right_nested = self.fresh("variant_nested_r");
             let _ = writeln!(
                 out,
                 "  {left_nested} = inttoptr i64 {left_word} to ptr\n  {right_nested} = inttoptr i64 {right_word} to ptr"
             );
+            if matches!(
+                node.kind,
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+            ) {
+                return self.emit_aggregate_eq_node(
+                    out,
+                    plan,
+                    layouts,
+                    child,
+                    &left_nested,
+                    &right_nested,
+                );
+            }
             return self.emit_variant_eq_node(
                 out,
                 cur_label,
                 plan,
+                layouts,
                 child,
                 &left_nested,
                 &right_nested,
@@ -1595,6 +1615,7 @@ impl LlvmIrEmitter {
         out: &mut String,
         cur_label: &mut String,
         plan: &avocet_hir::ValueEqPlan,
+        layouts: &[Vec<usize>],
         node_id: avocet_hir::ValueEqPlanId,
         left: &str,
         right: &str,
@@ -1664,6 +1685,7 @@ impl LlvmIrEmitter {
                     out,
                     cur_label,
                     plan,
+                    layouts,
                     *child,
                     field_index,
                     left,
@@ -3098,12 +3120,17 @@ impl LlvmIrEmitter {
                         }) else {
                             continue;
                         };
+                        let Some(layouts) = string_attr(attrs, "layouts")
+                            .and_then(|raw| serde_json::from_str::<Vec<Vec<usize>>>(raw).ok())
+                        else {
+                            continue;
+                        };
                         let left = self.resolve_val(left, remap);
                         let right = self.resolve_val(right, remap);
                         let nullable =
                             matches!(plan.node(plan.root).ty, avocet_hir::Ty::Optional(_));
                         let Some(eq) = self.emit_variant_eq_node(
-                            out, cur_label, &plan, plan.root, &left, &right, nullable,
+                            out, cur_label, &plan, &layouts, plan.root, &left, &right, nullable,
                         ) else {
                             continue;
                         };

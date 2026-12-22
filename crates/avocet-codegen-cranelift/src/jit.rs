@@ -1211,6 +1211,7 @@ pub(crate) fn emit_scalar_aggregate_eq(
     lhs: Value,
     rhs: Value,
     plan: &avocet_hir::ValueEqPlan,
+    node_id: avocet_hir::ValueEqPlanId,
     structs: &[avocet_hir::HirStruct],
 ) -> Result<Value, String> {
     use avocet_hir::ValueLayouts;
@@ -1271,7 +1272,7 @@ pub(crate) fn emit_scalar_aggregate_eq(
         Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
     }
 
-    emit_node(builder, str_eq, lhs, rhs, plan, plan.root, &layouts)
+    emit_node(builder, str_eq, lhs, rhs, plan, node_id, &layouts)
 }
 
 /// Compares a user enum through its typed variant plan. A tag is checked before any payload
@@ -1283,10 +1284,11 @@ fn emit_enum_plan_eq(
     lhs: Value,
     rhs: Value,
     plan: &avocet_hir::ValueEqPlan,
+    node_id: avocet_hir::ValueEqPlanId,
     structs: &[avocet_hir::HirStruct],
 ) -> Result<Value, String> {
     use avocet_hir::ValueEqKind;
-    let ValueEqKind::VariantEq { variants } = &plan.node(plan.root).kind else {
+    let ValueEqKind::VariantEq { variants } = &plan.node(node_id).kind else {
         return Err("expected enum variant equality plan".into());
     };
     if variants.is_empty() {
@@ -1340,6 +1342,19 @@ fn emit_enum_plan_eq(
                         left_field,
                         right_field,
                         plan,
+                        *child,
+                        structs,
+                    )?
+                }
+                ValueEqKind::VariantEq { .. } if matches!(child_node.ty, Ty::Named { .. }) => {
+                    emit_enum_plan_eq(
+                        builder,
+                        str_eq,
+                        list_eq,
+                        left_field,
+                        right_field,
+                        plan,
+                        *child,
                         structs,
                     )?
                 }
@@ -7353,6 +7368,7 @@ fn compile_native_cfg_body<M: Module>(
                                             lv,
                                             rv,
                                             plan,
+                                            plan.root,
                                             meta.structs,
                                         )?
                                     } else if let Some(plan) =
@@ -7376,6 +7392,7 @@ fn compile_native_cfg_body<M: Module>(
                                             lv,
                                             rv,
                                             plan,
+                                            plan.root,
                                             meta.structs,
                                         )?
                                     } else {

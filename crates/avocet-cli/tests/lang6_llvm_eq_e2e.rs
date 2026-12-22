@@ -43,6 +43,13 @@ enum Token {
     Empty
     Number(f64)
     Pair(i64, str)
+    Record(Flat)
+    Tuple((i64, str))
+    Values([f64])
+}
+enum Wrapper {
+    Empty
+    Value(Token)
 }
 fn same_flat(left: Flat, right: Flat) -> bool { return left == right }
 fn different_flat(left: Flat, right: Flat) -> bool { return left != right }
@@ -58,6 +65,8 @@ fn same_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool
 fn different_nested_result(left: Result<f64?, str>, right: Result<f64?, str>) -> bool { return left != right }
 fn same_token(left: Token, right: Token) -> bool { return left == right }
 fn different_token(left: Token, right: Token) -> bool { return left != right }
+fn same_wrapper(left: Wrapper, right: Wrapper) -> bool { return left == right }
+fn different_wrapper(left: Wrapper, right: Wrapper) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
@@ -98,6 +107,10 @@ pub fn main() {
     println(same_token(Token.Pair(2, "x"), Token.Pair(2, "x")))
     println(different_token(Token.Pair(2, "x"), Token.Pair(2, "y")))
     println(different_token(Token.Number(1.0), Token.Empty))
+    println(same_token(Token.Record(Flat { id: 3, value: 4.0, label: "z" }), Token.Record(Flat { id: 3, value: 4.0, label: "z" })))
+    println(different_token(Token.Record(Flat { id: 3, value: 4.0, label: "z" }), Token.Record(Flat { id: 3, value: 5.0, label: "z" })))
+    println(same_wrapper(Wrapper.Value(Token.Pair(4, "nested")), Wrapper.Value(Token.Pair(4, "nested"))))
+    println(different_wrapper(Wrapper.Value(Token.Empty), Wrapper.Value(Token.Number(1.0))))
 }
 
 "#,
@@ -124,7 +137,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=19/19"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=21/21"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -132,6 +145,7 @@ pub fn main() {
         "{}\n{ir}",
         text(&build)
     );
+    assert!(ir.matches("call i64 @avocet_list_eq(").count() >= 4, "{ir}");
     assert!(ir.contains("call i64 @avocet_str_eq(ptr"), "{ir}");
     assert!(ir.contains("fcmp oeq double"), "{ir}");
     let run = Command::new(&executable).output().unwrap();
@@ -139,7 +153,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

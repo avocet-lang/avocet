@@ -214,6 +214,13 @@ enum Token {
     Empty
     Number(f64)
     Pair(i64, str)
+    Record(Flat)
+    Tuple((i64, str))
+    Values([f64])
+}
+enum Wrapper {
+    Empty
+    Value(Token)
 }
 fn main() {}
 "#,
@@ -262,6 +269,17 @@ fn main() {}
     )
     .unwrap();
     assert!(token.validate_current_lowering().is_ok());
+
+    let wrapper = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Wrapper".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(wrapper.validate_current_lowering().is_ok());
 
     let recursive = ValueEqPlan::build(
         &avocet_hir::Ty::Named {

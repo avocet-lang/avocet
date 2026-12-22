@@ -263,7 +263,17 @@ impl ValueEqPlan {
                     for (variant, fields) in variants {
                         for (index, child) in fields.iter().enumerate() {
                             path.push(format!("{variant}[{index}]"));
-                            check(plan, *child, path, visited, false)?;
+                            match &plan.node(*child).kind {
+                                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                                    check_aggregate(
+                                        plan,
+                                        *child,
+                                        path,
+                                        &mut std::collections::HashSet::new(),
+                                    )?;
+                                }
+                                _ => check(plan, *child, path, visited, false)?,
+                            }
                             path.pop();
                         }
                     }

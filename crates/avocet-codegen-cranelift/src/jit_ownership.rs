@@ -1789,10 +1789,12 @@ fn cfg_body_supported(
                                                                     node.kind,
                                                                     avocet_hir::ValueEqKind::ScalarEq
                                                                         | avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                                        | avocet_hir::ValueEqKind::RecordEq { .. }
+                                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
                                                                 ) || matches!(
                                                                     (&node.ty, &node.kind),
                                                                     (
-                                                                        Ty::Optional(_) | Ty::Result { .. },
+                                                                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. },
                                                                         avocet_hir::ValueEqKind::VariantEq { .. },
                                                                     )
                                                                 )
