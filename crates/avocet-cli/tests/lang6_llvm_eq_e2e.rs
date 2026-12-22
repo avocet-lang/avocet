@@ -33,12 +33,18 @@ fn llvm_release_consumes_value_eq_plan_for_lists() {
         r#"
 fn same(left: [i64], right: [i64]) -> bool { return left == right }
 fn different(left: [i64], right: [i64]) -> bool { return left != right }
+fn same_float(left: f64, right: f64) -> bool { return left == right }
+fn different_float(left: f64, right: f64) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
     println(same([1, 2], [1, 3]))
     println(same([], []))
     println(different([1, 2], [1, 3]))
+    let nan = 0.0 / 0.0
+    println(same_float(nan, nan))
+    println(different_float(nan, nan))
+    println(same_float(-0.0, 0.0))
 }
 "#,
     )
@@ -74,7 +80,10 @@ pub fn main() {
     let run = Command::new(&executable).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     let release_stdout = String::from_utf8(run.stdout).unwrap();
-    assert_eq!(release_stdout, "true\nfalse\ntrue\ntrue\n");
+    assert_eq!(
+        release_stdout,
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n"
+    );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));
     assert_eq!(release_stdout, String::from_utf8(debug.stdout).unwrap());

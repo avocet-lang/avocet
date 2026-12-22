@@ -7138,6 +7138,14 @@ fn compile_native_cfg_body<M: Module>(
                                                     | avocet_hir::ValueEqKind::VariantEq { .. }
                                             )
                                     });
+                                let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
+                                    matches!(
+                                        &plan.node(plan.root).kind,
+                                        avocet_hir::ValueEqKind::ScalarEq
+                                    )
+                                    .then_some(&plan.node(plan.root).ty)
+                                });
+                                let comparison_ty = scalar_eq_ty.unwrap_or(&lty);
                                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                     && (planned_structural_eq.is_some()
                                         || needs_structural_eq(&lty))
@@ -7158,7 +7166,7 @@ fn compile_native_cfg_body<M: Module>(
                                     } else {
                                         eq
                                     }
-                                } else if lty == Ty::Str {
+                                } else if *comparison_ty == Ty::Str {
                                     let function = match op {
                                         BinaryOp::Add => rt.str_concat,
                                         BinaryOp::Eq | BinaryOp::Ne => rt.str_eq,
@@ -7217,7 +7225,13 @@ fn compile_native_cfg_body<M: Module>(
                                     let cmp = builder.ins().icmp(unsigned_order(*op), lv, rv);
                                     builder.ins().uextend(types::I64, cmp)
                                 } else {
-                                    emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
+                                    emit_cfg_binop(
+                                        &mut builder,
+                                        *op,
+                                        lv,
+                                        rv,
+                                        comparison_ty.is_float(),
+                                    )?
                                 }
                             }
                             MirRvalue::Shift {
