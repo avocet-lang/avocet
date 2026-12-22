@@ -564,14 +564,22 @@ fn builtin_function_hover(name: &str) -> Option<(String, &'static str)> {
 
 fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static str)> {
     use std::borrow::Cow;
+    let string_list = matches!(receiver, Ty::List(inner) if **inner == Ty::Str);
     let receiver = match receiver {
         Ty::Str => "str",
-        Ty::List(inner) if **inner == Ty::Str => "[str]",
         Ty::List(_) => "[T]",
+        Ty::Map { .. } => "{K: V}",
+        Ty::Bool => "bool",
         Ty::Named { name, .. } if name == "py.Object" => "py.Object",
         Ty::Named { name, .. } if name.ends_with("PyError") => "PyError",
         Ty::Named { name, .. } if name == "ffi.View" => "ffi.View<T>",
         Ty::Named { name, .. } if name == "ffi.PinGuard" || name == "ffi.Callback" => "ffi.Guard",
+        Ty::Named { name, .. } if name == "std.time.Duration" => "Duration",
+        Ty::Named { name, .. } if name == "std.time.Instant" => "Instant",
+        Ty::Named { name, .. } if name == "std.tensor.Tensor" => "Tensor<T>",
+        Ty::Named { name, .. } if name == "std.db.Pool" => "Pool",
+        Ty::Named { name, .. } if name == "std.db.Connection" => "Connection",
+        Ty::Named { name, .. } if name == "std.db.Transaction" => "Transaction",
         _ => return None,
     };
     let (sig, desc): (Cow<'static, str>, &'static str) = match (receiver, name) {
@@ -671,7 +679,7 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
             "fn concat(self, other: [T]) -> [T]".into(),
             "Returns the concatenation of two lists.",
         ),
-        ("[str]", "join") => (
+        ("[T]", "join") if string_list => (
             "fn join(self, separator: str) -> str".into(),
             "Joins strings with a separator.",
         ),
@@ -703,6 +711,10 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
             "fn enumerate(self) -> [(i64, T)]".into(),
             "Returns index and element pairs starting at index zero.",
         ),
+        ("{K: V}", "enumerate") => (
+            "fn enumerate(self) -> [(i64, (K, V))]".into(),
+            "Returns index and key-value pairs in the map's iteration order.",
+        ),
         ("[T]", "sort_by") => (
             "fn sort_by(mut self, compare: fn(T, T) -> bool)".into(),
             "Sorts the list using the comparison closure.",
@@ -713,6 +725,10 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
                 "Formats the number as a string.",
             )
         }
+        ("bool", "to_str") => (
+            "fn to_str(self) -> str".into(),
+            "Formats the boolean as `true` or `false`.",
+        ),
         ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "abs") => {
             ("fn abs(self) -> T".into(), "Returns the absolute value.")
         }
@@ -783,6 +799,90 @@ fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static s
         ("str", "as_c_str") => (
             "fn as_c_str(self) -> ffi.CStr".into(),
             "Returns a NUL-terminated C string view without copying.",
+        ),
+        ("Duration", "as_nanos" | "as_micros" | "as_millis" | "as_secs") => (
+            format!("fn {name}(self) -> i64").into(),
+            "Returns the duration in the requested whole unit.",
+        ),
+        ("Duration", "as_secs_f64") => (
+            "fn as_secs_f64(self) -> f64".into(),
+            "Returns the duration in seconds as a floating-point value.",
+        ),
+        ("Duration", "mul" | "div") => (
+            format!("fn {name}(self, scalar: i64) -> Duration").into(),
+            "Scales the duration by an integer.",
+        ),
+        ("Duration", "abs") => (
+            "fn abs(self) -> Duration".into(),
+            "Returns the absolute duration.",
+        ),
+        ("Duration", "to_str") => (
+            "fn to_str(self) -> str".into(),
+            "Formats the duration as a string.",
+        ),
+        ("Instant", "elapsed") => (
+            "fn elapsed(self) -> Duration".into(),
+            "Returns the duration elapsed since this instant.",
+        ),
+        ("Instant", "since") => (
+            "fn since(self, earlier: Instant) -> Duration".into(),
+            "Returns the duration between two instants.",
+        ),
+        ("Instant", "plus") => (
+            "fn plus(self, duration: Duration) -> Instant".into(),
+            "Returns an instant advanced by a duration.",
+        ),
+        ("Pool", "acquire") => (
+            "fn acquire(self) -> Result<Connection, str>".into(),
+            "Acquires a database connection from the pool.",
+        ),
+        ("Connection", "release") => (
+            "fn release(self)".into(),
+            "Returns the connection to its pool.",
+        ),
+        ("Connection", "begin") => (
+            "fn begin(self) -> Result<Transaction, str>".into(),
+            "Begins a database transaction.",
+        ),
+        ("Connection" | "Transaction", "query") => (
+            "fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>".into(),
+            "Executes a query and returns rows of nullable string values.",
+        ),
+        ("Transaction", "insert") => (
+            "fn insert(self, table: str, row: {str: str?}) -> Result<i64, str>".into(),
+            "Inserts a row and returns the affected row count.",
+        ),
+        ("Transaction", "commit" | "rollback") => (
+            format!("fn {name}(self) -> Result<(), str>").into(),
+            "Finishes the database transaction.",
+        ),
+        ("Tensor<T>", "shape") => (
+            "fn shape(self) -> [i64]".into(),
+            "Returns the tensor dimensions.",
+        ),
+        ("Tensor<T>", "device_type" | "device_id") => (
+            format!("fn {name}(self) -> i64").into(),
+            "Returns the tensor's device type or device identifier.",
+        ),
+        ("Tensor<T>", "to_list") => (
+            "fn to_list(self) -> Result<[T], str>".into(),
+            "Copies tensor values into a host list.",
+        ),
+        ("Tensor<T>", "to_cpu") => (
+            "fn to_cpu(self) -> Result<Tensor<T>, str>".into(),
+            "Moves or copies the tensor to CPU storage.",
+        ),
+        ("Tensor<T>", "to_cuda") => (
+            "fn to_cuda(self, ordinal: i64) -> Result<Tensor<T>, str>".into(),
+            "Moves or copies the tensor to the selected CUDA device.",
+        ),
+        ("Tensor<T>", "to_dlpack") => (
+            "fn to_dlpack(self) -> Result<py.Object, PyError>".into(),
+            "Exports the tensor as a DLPack object.",
+        ),
+        ("Tensor<T>", "add" | "matmul") => (
+            format!("fn {name}(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>").into(),
+            "Performs an elementwise or matrix operation on compatible tensors.",
         ),
         _ => return None,
     };

@@ -241,6 +241,48 @@ pub fn make_warm(c: f64) -> Temperature
     );
 }
 
+#[test]
+fn builtin_list_method_hover_handles_string_lists_at_nested_loop_bindings() {
+    let mut server = LspServer::new();
+    let uri = "file:///workspace/src/nested_enumeration.avo";
+    let source = r#"test "nested enumeration" {
+    let rows = [["Ada", "Grace"], ["Linus"]]
+    for (row_index, row) in rows.enumerate() {
+        for (column_index, _) in row.enumerate() {
+            assert row_index + column_index >= 0
+        }
+    }
+}
+"#;
+    let _ = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {"textDocument": {
+            "uri": uri, "languageId": "avocet", "version": 1, "text": source
+        }}
+    }));
+
+    for (id, line) in [(1, 2usize), (2, 3usize)] {
+        let character = source.lines().nth(line).unwrap().find("enumerate").unwrap() + 2;
+        let response = server.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        let markdown = response[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            markdown.contains("fn enumerate(self) -> [(i64, T)]"),
+            "line={line}, hover={markdown}"
+        );
+    }
+}
+
 /// GEN-3: a generic call without type arguments shows the type the expected type inferred,
 /// the same one `check` and the MIR use.
 #[test]
