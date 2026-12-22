@@ -1,0 +1,23 @@
+fn clif_make() -> {str: i64} {
+    let lines = "a".lines()
+    return {"from-clif": lines.len}
+}
+
+fn llvm_use(map: {str: i64}) -> i64 {
+    return map["from-clif"]
+}
+
+fn llvm_make() -> {str: i64} {
+    return {"from-llvm": 7}
+}
+
+fn clif_use(map: {str: i64}) -> i64 {
+    let lines = "b".lines()
+    return map["from-llvm"] + lines.len
+}
+
+pub fn main() {
+    let first = llvm_use(clif_make())
+    let second = clif_use(llvm_make())
+    println(first + second)
+}

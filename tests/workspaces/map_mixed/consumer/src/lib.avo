@@ -1,0 +1,8 @@
+pub fn make() -> {str: i64} {
+    return {"from-consumer": 7}
+}
+
+pub fn read(map: mut {str: i64}) -> i64 {
+    map["from-producer"] = map["from-producer"] + 1
+    return map["from-producer"]
+}

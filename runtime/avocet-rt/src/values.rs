@@ -372,6 +372,7 @@ static DESC_OPTIONAL_STRING: ValueDescriptorV1 = ValueDescriptorV1 {
     drop_at: Some(drop_optional_string),
     ..ValueDescriptorV1::trivial(8, 8)
 };
+static DESC_ID: ValueDescriptorV1 = ValueDescriptorV1::trivial(16, 8);
 static DESC_LIST: ValueDescriptorV1 = ValueDescriptorV1 {
     clone_into: Some(clone_pointer),
     drop_at: Some(drop_list),
@@ -444,6 +445,12 @@ pub extern "C" fn avocet_value_descriptor_v1_for_legacy_kind(
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_value_descriptor_v1_for_optional_str() -> *const ValueDescriptorV1 {
     &DESC_OPTIONAL_STRING
+}
+
+/// Returns the process-lifetime trivial descriptor for a two-word `Id<T>` value.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_value_descriptor_v1_for_id() -> *const ValueDescriptorV1 {
+    &DESC_ID
 }
 
 fn parse_key_kind(kind: u32) -> Option<ValueKind> {
@@ -859,6 +866,17 @@ mod map_descriptor_tests {
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static CLONES_BEFORE_FAILURE: AtomicUsize = AtomicUsize::new(usize::MAX);
     static DROP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn id_descriptor_is_a_trivial_two_word_value() {
+        let descriptor = avocet_value_descriptor_v1_for_id();
+        assert!(!descriptor.is_null());
+        let descriptor = unsafe { &*descriptor };
+        assert_eq!(descriptor.abi_version, 1);
+        assert_eq!((descriptor.size, descriptor.align), (16, 8));
+        assert!(descriptor.clone_into.is_none());
+        assert!(descriptor.drop_at.is_none());
+    }
 
     unsafe extern "C" fn clone_failing_after_one(dst: *mut u8, src: *const u8) -> i32 {
         let prior = CLONES_BEFORE_FAILURE.fetch_sub(1, Ordering::SeqCst);

@@ -1,0 +1,26 @@
+use producer
+use consumer
+
+pub fn main() {
+    let mut first_map = producer.make()
+    let first_snapshot = first_map
+    let first = consumer.read(first_map)
+    let mut second_map = consumer.make()
+    let second_snapshot = second_map
+    let second = producer.read(second_map)
+    assert first_snapshot["from-producer"] == 1
+    assert second_snapshot["from-consumer"] == 7
+    println(first + second)
+}
+
+test "Maps cross Cranelift and LLVM module boundaries with COW" {
+    let mut first_map = producer.make()
+    let first_snapshot = first_map
+    assert consumer.read(first_map) == 2
+    assert first_snapshot["from-producer"] == 1
+
+    let mut second_map = consumer.make()
+    let second_snapshot = second_map
+    assert producer.read(second_map) == 9
+    assert second_snapshot["from-consumer"] == 7
+}

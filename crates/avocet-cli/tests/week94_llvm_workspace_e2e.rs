@@ -149,6 +149,40 @@ fn records_of_modules_a_module_does_not_import_compile_with_llvm() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
+    let dir = scratch("map_mixed");
+    let manifest = repo().join("tests/workspaces/map_mixed/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let debug_exe = exe(&dir, "map_debug");
+    build(&args, false, &debug_exe);
+    let expected = stdout(&run(&debug_exe));
+    assert_eq!(expected, "11\n");
+
+    let release_exe = exe(&dir, "map_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("producer.make") && stderr.contains("producer.read"),
+            "{}",
+            text(&out)
+        );
+        assert_eq!(llvm_fns(&out), (3, 5), "{}", text(&out));
+        assert!(stdout(&out).contains("llvm-modules=2/3"), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `(k, m)` of the `llvm-cache=k/m` build summary: LLVM objects reused from the cache.
 fn llvm_cache(out: &Output) -> (usize, usize) {
     let summary = stdout(out);

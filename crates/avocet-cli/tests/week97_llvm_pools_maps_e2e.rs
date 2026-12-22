@@ -158,6 +158,123 @@ fn maps_and_nested_lists_compile_with_llvm_and_match_debug() {
 }
 
 #[test]
+fn optional_string_map_values_use_the_v1_descriptor_in_llvm() {
+    let source = repo().join("tests/llvm_values/map_optional_str.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_optional_str", &source, 2, 2, &[], Some("13\n"));
+
+    let dir = scratch("map_optional_str_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    for call in [
+        "call ptr @avocet_value_descriptor_v1_for_optional_str(",
+        "call i32 @avocet_map_new_v1(",
+        "call i32 @avocet_map_insert_owned_v1(",
+        "call i32 @avocet_map_get_owned_v1(",
+        "call i32 @avocet_map_remove_owned_v1(",
+        "call i64 @avocet_map_contains_v1(",
+        "call void @avocet_map_drop_v1(",
+    ] {
+        assert!(ir.contains(call), "missing LLVM IR call {call}\n{ir}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn maps_cross_cranelift_and_llvm_function_boundaries_both_ways() {
+    let source = repo().join("tests/llvm_values/map_mixed.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_mixed",
+        &source,
+        5,
+        3,
+        &["clif_make", "clif_use"],
+        Some("9\n"),
+    );
+}
+
+#[test]
+fn llvm_map_remove_preserves_scalar_payload_bits() {
+    let source = repo().join("tests/llvm_values/map_remove_scalars.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_remove_scalars", &source, 2, 2, &[], Some("16\n"));
+}
+
+#[test]
+fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
+    let source = repo().join("tests/llvm_values/map_id_values.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_id_values", &source, 3, 3, &[], Some("84\n"));
+
+    let dir = scratch("map_id_values_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    for call in [
+        "call ptr @avocet_value_descriptor_v1_for_id(",
+        "call i32 @avocet_map_new_v1(",
+        "call i32 @avocet_map_insert_owned_v1(",
+        "call i32 @avocet_map_get_owned_v1(",
+        "call i32 @avocet_map_remove_owned_v1(",
+    ] {
+        assert!(ir.contains(call), "missing LLVM IR call {call}\n{ir}");
+    }
+    assert!(ir.contains("store i128 "), "{ir}");
+    assert!(ir.contains("load i128, ptr "), "{ir}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn map_lookup_preserves_owned_values_and_scalar_bits() {
     let source = repo().join("tests/llvm_values/map_reads.avo");
     let jit = avocet()

@@ -43,6 +43,8 @@
 
 네이티브 맵의 값은 단어 크기 스칼라, `str`, 스칼라와 `str`의 리스트, 맵, 함수 값, Python 핸들이다.
 
+0.1.4-w9 기준으로 LLVM Release는 스칼라·문자열·스칼라/문자열 리스트·중첩 Map, `str?`, `Id<T>` 및 niche `Id<T>?` Map 값에 v1 Map 런타임 ABI를 사용한다. LLVM `contains`, `get`, 인덱스 조회, `keys`, `len`, `remove`, COW 및 drop은 해당 lowering이 지원하는 레이아웃에서 검증했다. Id 값은 trivial 16-byte descriptor를 사용한다. LLVM의 일반 compiler-generated descriptor와 optional record 등 나머지 복합·다중 워드 레이아웃은 아직 지원 완료가 아니다. 지원된 LLVM 경로와 혼합 Cranelift/LLVM workspace 경계는 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) 및 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)에서 추적한다. Map 순회는 WASM에서 계속 미지원이며 iterable source에 `E4017`을 보고한다.
+
 ## 표준 라이브러리
 
 | 모듈 | 네이티브 | WASI |
