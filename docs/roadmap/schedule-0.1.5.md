@@ -1,0 +1,83 @@
+# 0.1.5 주간 일정 — 빌드·배포 도구와 패키지 의존성
+
+## Objective
+
+Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 패키지 의존성 해석·업데이트 계약을 구현하고 검증한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#015--빌드와-배포-도구)에 둔다. 패키지 관리자의 현행 설계는 [패키지 관리자 설계](../design/tooling/package-manager.md)를 따른다.
+
+## Related Documents
+
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0024](../rfcs/0024-package-resolution-and-update.md) · [패키지 관리자 설계](../design/tooling/package-manager.md)
+- [매니페스트 표준](../spec/package-manifest.ko.md) · [CLI 참조](../reference/cli.md) · [패키지 사용 안내](../guides/avocet-pkg.md)
+- [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
+
+## Tasks
+
+### 0.1.5-w1 — 현재 계약과 v1 복구 진단
+
+- [x] resolver 호출 경로, lock 처리, 기존 `pkg add/remove/tree`와 LSP/MCP 분석 경로를 코드 및 기존 회귀 테스트에서 확인했다.
+- [ ] lock v1 fixture를 추가하고 유실된 SHA 복구를 가변 ref와 고정 tag/rev로 구분하는 오류·복구 안내를 RFC 계약대로 구현한다.
+  - 검증: `cargo test -p avocet-pkg`; v1 lock 회귀 테스트
+
+### 0.1.5-w2 — 영속 journal과 강제 종료 복구
+
+- [x] workspace lock, lock 원자 교체, recovery journal, pre/post lock-commit 프로세스 중단 복구 기반을 구현하고 Linux 단위·하위 프로세스 회귀를 통과했다.
+- [ ] manifest/lock 교체의 모든 장애 경계와 복구 실패를 주입해 회귀 검증한다.
+  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test pkg_workspace_e2e`
+
+### 0.1.5-w3 — 프로세스 간 snapshot 수명과 격리
+
+- [x] 프로세스 간 workspace lock과 자동 snapshot GC 미사용을 구현했다. 별도 update 프로세스가 lock을 갱신한 뒤에도 이전 commit snapshot이 남는 CLI 회귀를 통과했다.
+- [ ] 빌드·분석과 update를 실제로 겹쳐 실행해 기존 immutable snapshot의 사용 중 수명과 lock 범위를 검증한다.
+  - 검증: 동시 프로세스 회귀 테스트; lock 성공 전후 old/new snapshot 검증
+
+### 0.1.5-w4 — Git 보안 회귀
+
+- [x] Git 설정·환경 주입 차단, 지원하지 않는 transport 및 인증 정보 입력 거부, stderr 비노출, filter/hook 차단, submodule/LFS/symlink 거부를 Linux 단위·CLI 회귀로 검증했다.
+- [ ] 모든 보안 정책 경계와 경로 탈출을 플랫폼별로 검증하고 SSH host key·HTTPS certificate 검증을 포함한 전체 회귀를 완료한다.
+  - 검증: 임시 로컬 Git fixture 기반 보안 테스트; Git stderr credential redaction 테스트
+
+### 0.1.5-w5 — Windows lock과 파일 교체
+
+- [ ] Windows 프로세스 간 workspace lock과 원자 파일 교체를 빌드·실행 검증한다. 교체 실패와 프로세스 중단에서 최종 경로에 완전한 old 또는 new 파일이 남고 복구 진단이 정확한지 확인한다.
+  - 검증: Windows CI에서 `cargo test -p avocet-pkg` 및 CLI 패키지 E2E
+
+### 0.1.5-w6 — 잠금 모드와 일반 CLI 계약
+
+- [x] `--locked`, `--offline`, `--frozen`을 구현하고 lock 누락·오래됨, offline cache miss 및 `--frozen`과 `--locked --offline` 동등 동작의 CLI E2E를 통과했다.
+- [ ] 모든 적용 명령·오류 분류와 정상 warm-cache에서 네트워크 접근이 없다는 성능 계약을 회귀 검증한다.
+  - 검증: CLI 단위·E2E 테스트; `cargo test -p avocet-cli --test pkg_workspace_e2e`
+
+### 0.1.5-w7 — 최소 변경 업데이트와 결과 보고
+
+- [x] 선택 update에서 동일 저장소/ref 후보 SHA 재사용, dry-run lock/snapshot 불변, 변경 패키지의 이전·새 SHA 출력과 변경 없음 보고를 구현하고 로컬 Git E2E로 확인했다.
+- [ ] 전체·공유 전이 update의 최소 변경 및 충돌 오류와 동일 저장소/ref 다중 경로 후보 일치를 직접 검증한다.
+  - 검증: 로컬 Git 다중 의존성 fixture; update dry-run 전후 lock/snapshot byte 비교
+
+### 0.1.5-w8 — LSP/MCP 제한 분석
+
+- [ ] LSP/MCP가 lock을 쓰거나 네트워크에 접근하지 않도록 하고, lock 누락·오래됨·필요 snapshot cache miss에서 확정되지 않은 외부 의존성을 고르지 않는 제한 분석과 진단을 제공한다. 분석 세션의 snapshot은 고정하고 갱신은 다음 분석 경계에서 반영한다.
+  - 검증: `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`
+
+### 0.1.5-w9 — add/remove 복구와 통합 실패 행렬
+
+- [x] add의 의존성 해석 실패 시 manifest와 lock 복구, journal의 lock 교체 전·후 프로세스 중단 복구를 회귀 검증했다.
+- [ ] remove 실패, 두 파일 교체 사이 장애, 복구 실패 및 journal 손상 진단을 추가 검증하고 `LOCK_OUT_OF_DATE`와 `TRANSACTION_INCOMPLETE`를 구분한다.
+  - 검증: CLI 정상·경계·실패 E2E; `git diff --check`
+
+### 0.1.5-w10 — 빌드·배포 도구와 릴리스 검증
+
+- [ ] Windows 패키지의 Rust 도구 버전 의존성을 제거하고, 사용하지 않는 런타임 링크 제외·작은 Debug 빌드 링크 시간·일반 CI 패키지 smoke test를 완료 근거와 함께 검증한다.
+- [x] 현재 Linux 환경에서 `avocet-pkg`, CLI package E2E, LSP, MCP 테스트와 CLI check를 실행했다. Windows와 TOOL-1~3·TOOL-5 검증은 완료하지 않았다.
+  - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli -- --test-threads=1`; `cargo test -p avocet-lsp`; `cargo test -p avocet-mcp`; `cargo check -p avocet-cli`; `python tools/check-docs.py`
+
+## Acceptance Criteria
+
+- [ ] PKG-1~5와 TOOL-1~3·TOOL-5가 [마일스톤](milestone-0.1.md#작업-정의-및-완료-조건)의 명령·측정 근거와 연결된다.
+- [ ] journal 강제 종료 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock 및 원자 교체의 정상·경계·실패 회귀가 통과한다.
+- [ ] `--locked`, `--offline`, `--frozen`, 선택 update, LSP/MCP 제한 분석, Lock v1 복구 진단의 계약이 구현·사용 안내·참조 문서에서 일치한다.
+- [ ] 변경한 설계·명세·CLI 문서를 구현과 대조하고 `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 확인한다.
+- [ ] 환경에서 실행할 수 없는 플랫폼 검증과 미완료 기준은 근거 및 후속 작업을 기록하고 완료로 표시하지 않는다.
+
+## Status
+
+진행 중이다. lock v2 resolver, 일부 journal 및 Git 보안 경계, CLI 잠금 모드와 선택 업데이트가 구현되어 있다. journal의 전체 장애 행렬, 사용자 노출 LSP/MCP 제한 분석 진단, Lock v1 복구 진단, Windows 실행 검증 및 TOOL-1~3·TOOL-5의 완료 근거는 남아 있다. 현재 진행 근거와 제약은 [패키지 관리자 설계](../design/tooling/package-manager.md)에 기록한다.

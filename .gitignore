@@ -5,7 +5,10 @@
 /docs/**/*.pdf
 /PROMPTS.md
 /target/
+.avocet/
 __pycache__/
+/temp/
+/tmp/
 
 # Release archives produced by tools/package-release.py
 /dist/

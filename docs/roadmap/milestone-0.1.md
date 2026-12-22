@@ -55,7 +55,10 @@
 
 - [ ] Windows 네이티브 빌드의 `rustc` 버전 의존성을 제거한다.
 - [ ] 사용하지 않는 런타임 링크 제외, 링크 시간 단축과 일반 CI 패키지 스모크를 검증한다.
+- [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
+- [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
 - 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
+- 구현 계획과 검증 기준: [0.1.5 일정](schedule-0.1.5.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
 
 ### 0.1.6 — WASM과 LLVM 지원
 
@@ -93,6 +96,11 @@
 | TOOL-2 | 0.1.5 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.5 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |
 | TOOL-5 | 0.1.5 | Rust가 없거나 다른 `rustc` 버전이어도 Windows 패키지로 네이티브 빌드가 된다. |
+| PKG-1 | 0.1.5 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. |
+| PKG-2 | 0.1.5 | Git source digest와 실제 immutable snapshot을 각각 검증한다. 프로세스 간 workspace lock, journal 영속성, 원자 교체 및 강제 종료 복구가 기존 또는 새 lock pair를 보존하고, 사용 중 snapshot은 변경·삭제되지 않는다. |
+| PKG-3 | 0.1.5 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
+| PKG-4 | 0.1.5 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. |
+| PKG-5 | 0.1.5 | Git transport/config/helper/filter/hook/submodule/LFS/symlink/credential 정책과 Windows lock·원자 파일 교체를 정상·경계·실패 회귀로 검증한다. |
 | WASM-1 | 0.1.6 | 외부 시스템을 사용하지 않는 지원 픽스처가 WASM에서도 네이티브와 같은 결과를 낸다. |
 | TOOL-4 | 0.1.6 | `check`가 WASI 미지원 기능을 빌드 전에 진단한다. |
 | LLVM-1 | 0.1.6 | 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 정책을 검증한다. |

@@ -112,10 +112,10 @@ fn pkg_init_add_lock_tree_and_determinism() {
     let lock_path = app_dir.join("Avocet.lock");
     assert!(lock_path.is_file(), "expected Avocet.lock to be generated");
     let lock_first = fs::read_to_string(&lock_path).expect("read Avocet.lock");
-    assert!(lock_first.contains("lockfile_version = 1"));
+    assert!(lock_first.contains("lockfile_version = 2"));
     assert!(lock_first.contains("name = \"demo\""));
     assert!(lock_first.contains("name = \"geom\""));
-    assert!(lock_first.contains("checksum = \"sha256:"));
+    assert!(lock_first.contains("declaration_fingerprint = \"sha256:"));
     assert!(lock_first.contains("dependencies = [\"geom\"]"));
 
     // 3. Verify `avocet pkg lock --check` succeeds and re-locking is byte-identical.
@@ -533,6 +533,26 @@ test "uses git dependency" {
     assert!(lock_text.contains("#v0.1.0"));
     assert!(lock_text.contains("checksum = \"sha256:"));
 
+    let snapshots = consumer_dir.join(".avocet/deps/snapshots");
+    let repo_snapshots = snapshots
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path();
+    let snapshot = repo_snapshots.join(&expected_rev);
+    let held_snapshot = repo_snapshots.join(format!("{expected_rev}.held"));
+    fs::rename(&snapshot, &held_snapshot).unwrap();
+    let check_without_cache = Command::new(avocet_bin())
+        .args(["pkg", "lock", "--check"])
+        .current_dir(&consumer_dir)
+        .output()
+        .unwrap();
+    assert!(!check_without_cache.status.success());
+    assert!(String::from_utf8_lossy(&check_without_cache.stderr).contains("SOURCE_UNAVAILABLE"));
+    fs::rename(&held_snapshot, &snapshot).unwrap();
+
     // 4. `avocet test` runs consumer's test calling the Git dependency.
     let out_test = Command::new(avocet_bin())
         .arg("test")
@@ -771,4 +791,318 @@ fn package_submodule_exports_resolve_and_link_in_each_native_profile() {
         "{result}"
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pkg_remove_updates_manifest_and_lock() {
+    let root = temp_workspace_dir("pkg_remove");
+    let dep = root.join("pricing");
+    let app = root.join("app");
+    write_file(
+        &dep.join("Avocet.toml"),
+        "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(
+        &dep.join("src/lib.avo"),
+        "pub fn total() -> i64 { return 3 }\n",
+    );
+    write_file(
+        &app.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\npricing = { path = \"../pricing\" }\n",
+    );
+    write_file(&app.join("src/main.avo"), "fn main() {}\n");
+    let locked = Command::new(avocet_bin())
+        .args(["pkg", "lock", "--manifest-path"])
+        .arg(&app)
+        .output()
+        .expect("lock package before removal");
+    assert!(locked.status.success(), "{locked:?}");
+    let removed = Command::new(avocet_bin())
+        .args(["pkg", "remove", "pricing", "--manifest-path"])
+        .arg(&app)
+        .output()
+        .expect("remove direct dependency");
+    assert!(removed.status.success(), "{removed:?}");
+    let manifest = fs::read_to_string(app.join("Avocet.toml")).unwrap();
+    assert!(!manifest.contains("pricing ="));
+    let lock = fs::read_to_string(app.join("Avocet.lock")).unwrap();
+    assert!(!lock.contains("name = \"pricing\""));
+}
+
+#[test]
+fn pkg_add_failure_restores_manifest_and_lock() {
+    let root = temp_workspace_dir("pkg_add_failure_restore");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    );
+    write_file(&root.join("src/main.avo"), "fn main() {}\n");
+    let locked = Command::new(avocet_bin())
+        .args(["pkg", "lock", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(locked.status.success(), "{locked:?}");
+    let manifest_before = fs::read(&manifest).unwrap();
+    let lock_path = root.join("Avocet.lock");
+    let lock_before = fs::read(&lock_path).unwrap();
+
+    let failed_add = Command::new(avocet_bin())
+        .args([
+            "pkg",
+            "add",
+            "missing",
+            "--path",
+            "../missing",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(!failed_add.status.success());
+    assert_eq!(fs::read(&manifest).unwrap(), manifest_before);
+    assert_eq!(fs::read(&lock_path).unwrap(), lock_before);
+    assert!(!root.join(".avocet/transactions/manifest-lock").exists());
+}
+
+#[test]
+fn locked_resolution_rejects_missing_or_stale_lock_without_writing() {
+    let root = temp_workspace_dir("locked_resolution");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    );
+    write_file(&root.join("src/main.avo"), "fn main() {}\n");
+    let missing_lock = Command::new(avocet_bin())
+        .args(["check", "--locked"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!missing_lock.status.success());
+    assert!(String::from_utf8_lossy(&missing_lock.stderr).contains("LOCK_OUT_OF_DATE"));
+    assert!(!root.join("Avocet.lock").exists());
+
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    let locked = Command::new(avocet_bin())
+        .args(["check", "--locked"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(locked.status.success(), "{locked:?}");
+    let old_lock = fs::read(root.join("Avocet.lock")).unwrap();
+
+    write_file(
+        &root.join("dep/Avocet.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(&root.join("dep/src/lib.avo"), "pub fn dep() {}\n");
+    let mut changed_manifest = fs::read_to_string(&manifest).unwrap();
+    changed_manifest.push_str("\n[dependencies]\ndep = { path = \"dep\" }\n");
+    fs::write(&manifest, changed_manifest).unwrap();
+    let stale_lock = Command::new(avocet_bin())
+        .args(["check", "--locked"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!stale_lock.status.success());
+    assert!(String::from_utf8_lossy(&stale_lock.stderr).contains("LOCK_OUT_OF_DATE"));
+    assert_eq!(fs::read(root.join("Avocet.lock")).unwrap(), old_lock);
+}
+
+#[test]
+fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
+    let root = temp_workspace_dir("pkg_update_branch");
+    let repo = root.join("repo");
+    let app = root.join("app");
+    write_file(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(&repo.join(".gitattributes"), "src/lib.avo filter=probe\n");
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 1 }\n",
+    );
+    fs::create_dir_all(repo.join("assets")).unwrap();
+    fs::write(repo.join("assets/data.bin"), [0, 13, 10, 255, 1]).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["config", "user.email", "ci@avocet.dev"]);
+    git(&["config", "user.name", "Avocet CI"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "first"]);
+    let old_rev = git(&["rev-parse", "HEAD"]);
+    let filter_marker = root.join("git-filter-ran");
+    let hook_marker = root.join("git-hook-ran");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = repo.join(".git/hooks/post-checkout");
+        write_file(
+            &hook,
+            &format!("#!/bin/sh\ntouch {}\n", hook_marker.display()),
+        );
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let filter_command = if cfg!(windows) {
+        format!("cmd /C echo pwned > {}", filter_marker.display())
+    } else {
+        format!("touch {}", filter_marker.display())
+    };
+    git(&["config", "filter.probe.smudge", &filter_command]);
+    let url = repo.to_string_lossy().replace('\\', "/");
+    write_file(
+        &app.join("Avocet.toml"),
+        &format!(
+            "[package]\nname = \"app\"\nentry = \"src/main.avo\"\n\n[dependencies]\ngreeter = {{ git = \"{url}\", branch = \"main\" }}\n"
+        ),
+    );
+    write_file(
+        &app.join("src/main.avo"),
+        "use greeter\nfn main() { println(greeter.value()) }\n",
+    );
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+    assert!(!filter_marker.exists(), "Git checkout filter executed");
+    assert!(!hook_marker.exists(), "Git post-checkout hook executed");
+    let snapshots = app.join(".avocet/deps/snapshots");
+    let old_snapshot = snapshots
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path()
+        .join(&old_rev);
+    let hidden_snapshot = old_snapshot.with_extension("hidden");
+    fs::rename(&old_snapshot, &hidden_snapshot).unwrap();
+    let offline = Command::new(avocet_bin())
+        .args(["check", "--offline"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(!offline.status.success());
+    assert!(String::from_utf8_lossy(&offline.stderr).contains("SOURCE_UNAVAILABLE"));
+    let frozen = Command::new(avocet_bin())
+        .args(["check", "--frozen"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    let explicit_frozen = Command::new(avocet_bin())
+        .args(["check", "--locked", "--offline"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert_eq!(frozen.status.code(), explicit_frozen.status.code());
+    assert_eq!(frozen.stderr, explicit_frozen.stderr);
+    fs::rename(hidden_snapshot, &old_snapshot).unwrap();
+    assert_eq!(
+        fs::read(old_snapshot.join("assets/data.bin")).unwrap(),
+        [0, 13, 10, 255, 1]
+    );
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 2 }\n",
+    );
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "second"]);
+    let new_rev = git(&["rev-parse", "HEAD"]);
+    let lock_before_dry_run = fs::read(app.join("Avocet.lock")).unwrap();
+    let dry_run = Command::new(avocet_bin())
+        .args(["pkg", "update", "greeter", "--dry-run"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        dry_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry_run.stderr)
+    );
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains("greeter"));
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains(&old_rev[..12]));
+    assert!(String::from_utf8_lossy(&dry_run.stdout).contains(&new_rev[..12]));
+    assert_eq!(
+        fs::read(app.join("Avocet.lock")).unwrap(),
+        lock_before_dry_run
+    );
+    let snapshot_root = app.join(".avocet/deps/snapshots");
+    let snapshot_revs: Vec<_> = fs::read_dir(&snapshot_root)
+        .unwrap()
+        .flatten()
+        .flat_map(|repo| fs::read_dir(repo.path()).unwrap().flatten())
+        .map(|snapshot| snapshot.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(snapshot_revs.contains(&old_rev));
+    assert!(!snapshot_revs.contains(&new_rev));
+    let updated = Command::new(avocet_bin())
+        .args(["pkg", "update", "greeter"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
+    assert!(String::from_utf8_lossy(&updated.stdout).contains("greeter"));
+    assert!(String::from_utf8_lossy(&updated.stdout).contains(&old_rev[..12]));
+    assert!(String::from_utf8_lossy(&updated.stdout).contains(&new_rev[..12]));
+    let lock_text = fs::read_to_string(app.join("Avocet.lock")).unwrap();
+    assert!(lock_text.contains(&new_rev));
+    assert!(!lock_text.contains(&old_rev));
+    assert!(fs::read_dir(&snapshots).unwrap().next().is_some());
+    let verify = Command::new(avocet_bin())
+        .args(["pkg", "lock", "--check", "--verify-sources"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        verify.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let snapshot_file = snapshots
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path()
+        .join(&new_rev)
+        .join("src/lib.avo");
+    let mut permissions = fs::metadata(&snapshot_file).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&snapshot_file, permissions).unwrap();
+    fs::write(&snapshot_file, "tampered snapshot\n").unwrap();
+    let verify_tampered = Command::new(avocet_bin())
+        .args(["pkg", "lock", "--check", "--verify-sources"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(!verify_tampered.status.success());
+    assert!(String::from_utf8_lossy(&verify_tampered.stderr).contains("SOURCE_INTEGRITY"));
 }

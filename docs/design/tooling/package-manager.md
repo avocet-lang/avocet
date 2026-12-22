@@ -3,9 +3,9 @@ title: 패키지 관리자
 id: DESIGN-TOOL-001
 type: design
 status: active
-implementation: verified
+implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-22
 related: [DESIGN-RT-001, ARCH-COMP-001]
 ---
 
@@ -18,8 +18,9 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 ## Invariants
 
 - 같은 매니페스트와 의존 소스는 같은 잠금 파일을 만든다.
-- 패키지 내용의 해시는 정규화한 경로 순서와 LF 줄바꿈으로 계산해 운영체제에 따라 달라지지 않는다.
-- 언어 서버는 네트워크를 사용하지 않고 해석한다.
+- lock v2와 기존 SHA 재사용, Git tree/blob 원본 바이트 snapshot, 실제 snapshot 내용·파일 집합 검증을 구현했다. Workspace transaction lock은 CLI resolve/update/add/remove의 그래프 처리와 lock 게시를 보호한다. RFC-0024의 전체 CLI 모드 및 다중 프로세스 복구 검증은 진행 중이다.
+- LSP/MCP는 네트워크 없이 lock/cache를 읽는다. lock 누락·오래됨 및 snapshot cache miss의 전용 limited-analysis 진단 계약은 아직 구현 중이다.
+- Git 실행은 system/global 설정, `GIT_*` 설정 주입, credential helper, hook 및 미지원 transport를 제한한다. Git LFS와 symlink를 거부한다. Git 실행의 모든 플랫폼 보안 회귀 검증은 진행 중이다.
 - 의존 패키지의 `[native]` 경로는 자기 디렉터리 밖을 가리킬 수 없다.
 - 레지스트리에 게시한 버전은 바뀌지 않는다.
 

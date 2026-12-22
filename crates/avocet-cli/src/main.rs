@@ -26,6 +26,15 @@ static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+    /// Fail if dependency resolution would change Avocet.lock.
+    #[arg(long, global = true)]
+    locked: bool,
+    /// Do not access the network while resolving dependencies.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// Equivalent to `--locked --offline`.
+    #[arg(long, global = true)]
+    frozen: bool,
     /// C include directory for `use c "header.h"` (repeatable; also `AVOCET_C_INCLUDE_PATH`).
     #[arg(short = 'I', long = "include-dir", global = true, value_name = "DIR")]
     include_dirs: Vec<PathBuf>,
@@ -46,6 +55,20 @@ struct FfiCliConfig {
 }
 
 static FFI_CONFIG: std::sync::OnceLock<FfiCliConfig> = std::sync::OnceLock::new();
+static PACKAGE_RESOLUTION_MODE: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+
+fn package_resolution_mode() -> (bool, bool) {
+    PACKAGE_RESOLUTION_MODE.get().copied().unwrap_or_default()
+}
+
+fn resolve_workspace_cli(manifest: &Path) -> Result<pkg::ResolvedWorkspace, String> {
+    let (locked, offline) = package_resolution_mode();
+    pkg::resolve_workspace_with_policy(manifest, locked, offline)
+}
+
+fn short_rev(rev: &str) -> &str {
+    &rev[..rev.len().min(12)]
+}
 
 fn ffi_config() -> &'static FfiCliConfig {
     FFI_CONFIG.get_or_init(FfiCliConfig::default)
@@ -263,6 +286,25 @@ enum PkgCommands {
         #[arg(long)]
         manifest_path: Option<PathBuf>,
     },
+    /// Explicitly update all or selected mutable Git dependencies.
+    Update {
+        /// Optional package names to update (default: all reachable mutable Git dependencies).
+        names: Vec<String>,
+        /// Resolve and display changes without replacing `Avocet.lock`.
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional path to `Avocet.toml` (auto-discovered if omitted).
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
+    },
+    /// Remove a direct dependency and refresh `Avocet.lock`.
+    Remove {
+        /// Dependency package name.
+        name: String,
+        /// Optional path to `Avocet.toml` (auto-discovered if omitted).
+        #[arg(long)]
+        manifest_path: Option<PathBuf>,
+    },
     /// Resolve all local/Git dependencies and generate or verify deterministic `Avocet.lock`.
     Lock {
         /// Optional path to `Avocet.toml` (auto-discovered if omitted).
@@ -271,6 +313,9 @@ enum PkgCommands {
         /// Verify that existing `Avocet.lock` is up to date without rewriting it.
         #[arg(long)]
         check: bool,
+        /// Verify cached immutable Git snapshots against their Git blobs (never accesses network).
+        #[arg(long, requires = "check")]
+        verify_sources: bool,
     },
     /// Display the resolved dependency tree for the current package or workspace.
     Tree {
@@ -506,6 +551,39 @@ enum Commands {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let locked = cli.locked || cli.frozen;
+    let offline = cli.offline || cli.frozen;
+    let _ = PACKAGE_RESOLUTION_MODE.set((locked, offline));
+    if (locked || offline)
+        && matches!(
+            &cli.command,
+            Commands::Pkg {
+                command: PkgCommands::Add { .. }
+                    | PkgCommands::Remove { .. }
+                    | PkgCommands::Update { .. }
+                    | PkgCommands::Init { .. }
+                    | PkgCommands::Publish { .. }
+            }
+        )
+    {
+        eprintln!(
+            "error: --locked/--offline/--frozen do not apply to this package-management command"
+        );
+        return ExitCode::from(2);
+    }
+    if (locked || offline)
+        && matches!(
+            &cli.command,
+            Commands::Fmt { .. }
+                | Commands::Spec
+                | Commands::EmitMlir { .. }
+                | Commands::Mcp { .. }
+                | Commands::Lsp { .. }
+        )
+    {
+        eprintln!("error: --locked/--offline/--frozen apply only to package resolution commands");
+        return ExitCode::from(2);
+    }
     let _ = FFI_CONFIG.set(FfiCliConfig {
         include_dirs: cli.include_dirs.clone(),
         link: avocet_codegen_cranelift::FfiLinkOptions {
@@ -774,9 +852,10 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                 }
             }
         }
-        PkgCommands::Lock {
+        PkgCommands::Update {
+            names,
+            dry_run,
             manifest_path,
-            check,
         } => {
             let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
             let manifest = match pkg::discover_manifest(&start) {
@@ -786,7 +865,90 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let resolved = match pkg::resolve_workspace(&manifest) {
+            match pkg::update_dependencies(&manifest, &names, dry_run) {
+                Ok((_resolved, changes)) => {
+                    if changes.is_empty() {
+                        println!(
+                            "No package sources changed{}",
+                            if dry_run {
+                                " (dry-run; lock unchanged)"
+                            } else {
+                                ""
+                            }
+                        );
+                    } else {
+                        println!(
+                            "{} package source(s) changed{}:",
+                            changes.len(),
+                            if dry_run {
+                                " (dry-run; lock unchanged)"
+                            } else {
+                                ""
+                            }
+                        );
+                        for change in changes {
+                            let old = change.old_rev.as_deref().map(short_rev).unwrap_or("<none>");
+                            let new = change.new_rev.as_deref().map(short_rev).unwrap_or("<none>");
+                            println!("  {}: {} -> {}", change.name, old, new);
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        PkgCommands::Remove {
+            name,
+            manifest_path,
+        } => {
+            let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
+            let manifest = match pkg::discover_manifest(&start) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            match pkg::remove_dependency(&manifest, &name) {
+                Ok(resolved) => {
+                    println!(
+                        "Removed dependency '{name}' from {} (locked {} package(s))",
+                        manifest.display(),
+                        resolved.packages.len()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        PkgCommands::Lock {
+            manifest_path,
+            check,
+            verify_sources,
+        } => {
+            let start = manifest_path.unwrap_or_else(|| PathBuf::from("."));
+            let manifest = match pkg::discover_manifest(&start) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            let resolved = match if check {
+                if verify_sources {
+                    pkg::resolve_workspace_verify_sources(&manifest)
+                } else {
+                    pkg::resolve_workspace_lock_check(&manifest)
+                }
+            } else {
+                resolve_workspace_cli(&manifest)
+            } {
                 Ok(r) => r,
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -794,25 +956,35 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                 }
             };
             let expected_lock = resolved.to_lockfile();
-            let expected_text = expected_lock.to_toml_string();
             let lock_path = resolved.root_dir.join(pkg::LOCKFILE_NAME);
             if check {
                 match fs::read_to_string(&lock_path) {
                     Ok(existing) => match pkg::Lockfile::parse(&existing) {
-                        Ok(parsed) if parsed == expected_lock && existing == expected_text => {
-                            println!(
-                                "Lockfile {} is up to date ({} package(s))",
-                                lock_path.display(),
-                                resolved.packages.len()
-                            );
-                            ExitCode::SUCCESS
-                        }
-                        Ok(_) => {
-                            eprintln!(
-                                "error: `{}` is out of date; run `avocet pkg lock` to update",
-                                lock_path.display()
-                            );
-                            ExitCode::from(1)
+                        Ok(parsed) => {
+                            let mut comparable = expected_lock.clone();
+                            if !verify_sources {
+                                for actual in &mut comparable.packages {
+                                    if let Some(locked) =
+                                        parsed.packages.iter().find(|p| p.name == actual.name)
+                                    {
+                                        actual.checksum = locked.checksum.clone();
+                                    }
+                                }
+                            }
+                            if parsed == comparable && (verify_sources || !existing.is_empty()) {
+                                println!(
+                                    "Lockfile {} is up to date ({} package(s))",
+                                    lock_path.display(),
+                                    resolved.packages.len()
+                                );
+                                ExitCode::SUCCESS
+                            } else {
+                                eprintln!(
+                                    "error: `{}` is out of date; run `avocet pkg lock` to update",
+                                    lock_path.display()
+                                );
+                                ExitCode::from(1)
+                            }
                         }
                         Err(err) => {
                             eprintln!(
@@ -828,20 +1000,12 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                     }
                 }
             } else {
-                match resolved.write_lockfile() {
-                    Ok(path) => {
-                        println!(
-                            "Locked {} package(s) -> {}",
-                            resolved.packages.len(),
-                            path.display()
-                        );
-                        ExitCode::SUCCESS
-                    }
-                    Err(err) => {
-                        eprintln!("error: {err}");
-                        ExitCode::from(2)
-                    }
-                }
+                println!(
+                    "Locked {} package(s) -> {}",
+                    resolved.packages.len(),
+                    lock_path.display()
+                );
+                ExitCode::SUCCESS
             }
         }
         PkgCommands::Tree { manifest_path } => {
@@ -853,7 +1017,7 @@ fn run_pkg(command: PkgCommands) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match pkg::resolve_workspace(&manifest) {
+            match resolve_workspace_cli(&manifest) {
                 Ok(resolved) => {
                     print!("{}", resolved.format_tree());
                     ExitCode::SUCCESS
@@ -907,7 +1071,7 @@ fn run_doc(
             TargetInput::Workspace(input) => {
                 let workspace = match input {
                     WorkspaceInput::Manifest(manifest_path) => {
-                        match pkg::resolve_workspace(&manifest_path) {
+                        match resolve_workspace_cli(&manifest_path) {
                             Ok(workspace) => workspace,
                             Err(error) => {
                                 eprintln!("error: {error}");
@@ -1104,18 +1268,13 @@ fn compile_workspace_to_mir_stages(
 ) -> Result<CompiledWorkspace, ExitCode> {
     let workspace = profile::stage("resolve packages", || match input {
         WorkspaceInput::Manifest(manifest_path) => {
-            let workspace = match pkg::resolve_workspace(manifest_path) {
+            let workspace = match resolve_workspace_cli(manifest_path) {
                 Ok(w) => w,
                 Err(err) => {
                     eprintln!("error: {err}");
                     return Err(ExitCode::from(2));
                 }
             };
-            // Keep Avocet.lock synchronized automatically when building/testing a workspace.
-            if let Err(err) = workspace.write_lockfile() {
-                eprintln!("error: {err}");
-                return Err(ExitCode::from(2));
-            }
             Ok(workspace)
         }
         WorkspaceInput::Siblings(_, workspace) => Ok(workspace.clone()),
@@ -1542,7 +1701,6 @@ fn default_workspace_output(
 }
 
 struct BuildCache {
-    workspace: pkg::ResolvedWorkspace,
     /// The `[native]` settings, set as the build's native plan when the cache is reused.
     plan: pkg::NativePlan,
     output: PathBuf,
@@ -1561,7 +1719,7 @@ fn workspace_build_cache(
     let WorkspaceInput::Manifest(manifest_path) = input else {
         return None;
     };
-    let workspace = pkg::resolve_workspace(manifest_path).ok()?;
+    let workspace = resolve_workspace_cli(manifest_path).ok()?;
     let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
     let plan = workspace.native_plan(os).ok()?;
     let mut c_dirs = Vec::new();
@@ -1593,7 +1751,6 @@ fn workspace_build_cache(
         gpu,
     )?;
     Some(BuildCache {
-        workspace,
         plan,
         output,
         fingerprint,
@@ -1606,13 +1763,9 @@ impl BuildCache {
         build_cache_hit(&self.output, &self.fingerprint)
     }
 
-    /// Prepares to use the cached output: refreshes `Avocet.lock`, as a build does, and sets
-    /// the native plan that `run` and runtime-file copying read.
+    /// Prepares to use the cached output and sets the native plan used by `run` and runtime-file
+    /// copying. Resolution already synchronized the lock under the workspace transaction lock.
     fn reuse(&self) -> Result<(), ExitCode> {
-        if let Err(error) = self.workspace.write_lockfile() {
-            eprintln!("error: {error}");
-            return Err(ExitCode::from(2));
-        }
         if let Ok(mut slot) = NATIVE_PLAN.lock() {
             *slot = Some(self.plan.clone());
         }

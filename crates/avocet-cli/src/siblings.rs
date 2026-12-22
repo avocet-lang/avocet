@@ -93,6 +93,7 @@ pub fn sibling_workspace(entry: &Path) -> Result<Option<ResolvedWorkspace>, Stri
                 has_main_entry: m.has_main,
                 source: PackageSource::Path(rel),
                 checksum: String::new(),
+                declaration_fingerprint: String::new(),
                 dependencies: m.dependencies,
                 is_workspace_member: is_entry,
                 native: Default::default(),

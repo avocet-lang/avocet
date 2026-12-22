@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | `pkg init` | 새 패키지의 매니페스트와 진입 파일을 만든다. | `Avocet.toml`, `src/main.avo` 또는 `src/lib.avo` |
 | `pkg add` | 의존성을 추가하거나 바꾸고 잠금 파일을 갱신한다. | `Avocet.toml`, `Avocet.lock` |
+| `pkg remove` | 직접 의존성을 제거하고 잠금 파일을 갱신한다. | `Avocet.toml`, `Avocet.lock` |
+| `pkg update` | 가변 Git 의존성을 모두 또는 선택해 갱신한다. | `Avocet.lock` |
 | `pkg lock` | 의존 그래프를 해석해 잠금 파일을 쓰거나 검사한다. | `Avocet.lock`(`--check`이면 없음) |
 | `pkg tree` | 해석한 의존 트리를 출력한다. | 없음(Git 의존성은 체크아웃할 수 있음) |
 | `pkg publish` | 로컬 디렉터리 레지스트리에 패키지 버전을 등록한다. | 레지스트리 디렉터리 |
@@ -45,7 +47,7 @@ Initialized Avocet library package at pricing\Avocet.toml
 
 ## 의존성 추가하기: `pkg add`
 
-`pkg add <NAME>`은 의존성 출처 하나를 받습니다. 같은 이름이 이미 있으면 새 값으로 바꿉니다. 기록한 뒤 전체 그래프를 해석해 `Avocet.lock`을 다시 씁니다.
+`pkg add <NAME>`은 의존성 출처 하나를 받습니다. 같은 이름이 이미 있으면 새 값으로 바꿉니다. 기록한 뒤 전체 그래프를 해석해 `Avocet.lock`을 다시 씁니다. 해석이나 lock 기록이 정상 오류로 실패하면 기존 매니페스트를 복구합니다.
 
 ### 로컬 경로
 
@@ -98,23 +100,44 @@ pricing = { path = "C:\\work\\registry\\packages\\pricing\\0.1.0", version = "0.
 - `--version`만 있는 의존성(중앙 레지스트리)은 아직 지원하지 않습니다. `--path`, `--git`, `--registry` 중 하나가 필요합니다.
 - 의존 패키지의 매니페스트는 의존성 키와 같은 패키지 이름을 선언해야 합니다.
 
+## 의존성 업데이트하기: `pkg update`
+
+```sh
+avocet pkg update                 # 모든 가변 Git 의존성
+avocet pkg update terminal        # 지정한 의존성
+avocet pkg update --dry-run       # lock을 쓰지 않고 후보 확인
+```
+
+`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots` 아래 별도 source snapshot으로 보관합니다.
+변경이 있으면 패키지별 이전/새 커밋의 짧은 SHA를 출력하고, 변경이 없으면 그 사실을 출력합니다. `--dry-run`은 같은 결과를 보여 주지만 lock을 쓰지 않습니다.
+
+## 의존성 제거하기: `pkg remove`
+
+```sh
+avocet pkg remove pricing
+```
+
+직접 의존성 하나를 제거하고 다시 도달 가능한 그래프를 해석합니다. 정상 오류에서는 기존 매니페스트를 복구합니다.
+
 ## 잠금 파일 관리하기: `pkg lock`
 
 ```sh
 avocet pkg lock            # Avocet.lock을 만들거나 갱신
-avocet pkg lock --check    # 고치지 않고 최신인지 검사
+avocet pkg lock --check                   # 네트워크 없이 구조와 선언 검사
+avocet pkg lock --check --verify-sources  # cache의 Git snapshot 무결성도 검사
 ```
 
-`Avocet.lock`은 루트 `Avocet.toml` 옆에 생기며, 해석한 모든 패키지의 이름, 버전, 출처, Git 커밋, SHA-256 체크섬, 직접 의존성을 이름순으로 기록합니다. 체크섬은 `Avocet.toml`과 모든 `.avo` 파일로 계산하므로 의존 패키지의 소스가 바뀌면 잠금 파일도 바뀝니다.
+`Avocet.lock`은 루트 `Avocet.toml` 옆에 생기며, 해석한 모든 패키지의 이름, 버전, 출처, Git 커밋, SHA-256 체크섬, 직접 의존성을 이름순으로 기록합니다. 패키지 checksum은 lockfile을 제외한 패키지 내 일반 파일의 상대 경로와 원본 바이트로 계산합니다. 바이너리 파일과 줄바꿈 차이를 보존합니다.
 
 ```toml
-lockfile_version = 1
+lockfile_version = 2
 
 [[package]]
 name = "pricing"
 version = "0.1.0"
 source = "path:../pricing"
 checksum = "sha256:6956dbbd..."
+declaration_fingerprint = "sha256:8a2e4c..."
 dependencies = []
 ```
 
@@ -129,9 +152,9 @@ dependencies = []
 
 ### 잠금 파일이 바뀌는 시점
 
-`pkg add`, `pkg lock` 외에도 작업 공간을 대상으로 하는 [`check`](avocet-check.md), [`test`](avocet-test.md), [`build`](avocet-build.md), `run`이 해석 결과로 `Avocet.lock`을 다시 씁니다. 의존 패키지를 고친 뒤 이 명령들을 실행하면 잠금 파일의 체크섬이 갱신되므로 변경 사항을 함께 커밋합니다.
+`Avocet.lock`은 의존성 선택의 입력이다. 일반 `check`, `build`, `run`, `test`, `doc` 명령은 lock이 없거나 선언이 바뀌면 그래프를 조정하고 lock을 쓴다. 기존 유효 Git commit은 자동 최신화하지 않는다. Path 소스 파일 편집은 lock을 바꾸지 않으며 빌드 및 분석 캐시 입력만 바꾼다. 원격 Git의 새 commit을 반영하려면 `pkg update`를 실행한다.
 
-현재 해석은 `Avocet.lock`을 입력으로 읽지 않습니다. Git 의존성은 매번 매니페스트의 참조대로 체크아웃하므로, 같은 커밋으로 빌드해야 한다면 `branch` 대신 `tag`나 `rev`를 지정합니다. 잠금 파일은 해석 결과를 기록하고 `--check`로 변경을 감지하는 데 씁니다.
+`--locked`는 현재 lock이 없거나 매니페스트에 맞지 않으면 실패하고 lock을 수정하지 않는다. `--offline`은 네트워크 접근을 막으며 필요한 잠금 SHA의 source snapshot이 캐시에 없으면 실패한다. `--frozen`은 `--locked --offline`과 동일하다.
 
 ## 의존 트리 보기: `pkg tree`
 

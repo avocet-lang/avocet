@@ -24,6 +24,9 @@
 
 | 옵션 | 동작 |
 | --- | --- |
+| `--locked` | `Avocet.lock`이 없거나 해석 결과가 달라지면 실패한다. lock을 쓰지 않는다. |
+| `--offline` | 네트워크를 사용하지 않는다. 필요한 잠금 SHA의 source snapshot이 cache에 없으면 실패한다. |
+| `--frozen` | `--locked --offline`과 같은 동작이다. |
 | `-I, --include-dir <DIR>` | `use c`의 헤더를 찾을 디렉터리. 반복할 수 있다. |
 | `-l, --link <LIB>` | 링크할 네이티브 라이브러리. 헤더 이름에서 추정한 라이브러리를 대체한다. |
 | `-L, --lib-dir <DIR>` | 네이티브 라이브러리를 찾을 디렉터리 |
@@ -32,6 +35,8 @@
 | `-p, --package <NAME>` | 작업 공간의 패키지 선택. `test`, `build`, `run`에서 쓴다. |
 
 패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
+
+이 옵션은 package-resolving `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용한다. `pkg update`, `pkg add`, `pkg remove`와는 함께 사용할 수 없다. `--locked`만 사용하면 잠금된 SHA를 가져올 수 있지만 lock을 갱신하지 않는다. `--offline`만 사용하면 cache source로 선언 변경을 반영해 lock을 쓸 수 있다.
 
 ## build와 run
 
@@ -64,9 +69,11 @@
 | --- | --- |
 | `pkg init [DIR] [--name <NAME>] [--lib]` | 새 패키지를 만든다. |
 | `pkg add <NAME> --path <PATH>` | 로컬 의존성을 추가한다. |
+| `pkg remove <NAME>` | 직접 의존성을 제거한다. |
+| `pkg update [NAME...] [--dry-run]` | 모든 가변 Git 의존성 또는 지정 패키지를 갱신한다. |
 | `pkg add <NAME> --git <URL> [--branch\|--tag\|--rev <값>]` | Git 의존성을 추가한다. |
 | `pkg add <NAME> --registry <DIR> --version <버전>` | [로컬 레지스트리](local-package-registry.md)의 의존성을 추가한다. |
-| `pkg lock [--check]` | `Avocet.lock`을 만든다. `--check`는 고치지 않고 최신인지만 검사한다. |
+| `pkg lock [--check] [--verify-sources]` | `Avocet.lock`을 만들거나 검사한다. `--check`는 네트워크 없이 검사하고 `--verify-sources`는 cache snapshot을 검증한다. |
 | `pkg tree` | 의존성 트리를 출력한다. |
 | `pkg publish --registry <DIR>` | 로컬 레지스트리에 패키지를 등록한다. |
 
