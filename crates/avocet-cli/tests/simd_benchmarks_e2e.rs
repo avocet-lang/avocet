@@ -351,7 +351,7 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         // The `std.par` kernels stay on Cranelift; since Week 93 the rest of the program may
         // compile with LLVM.
         assert!(
-            String::from_utf8_lossy(&build.stdout).contains("[Cranelift fallback]")
+            String::from_utf8_lossy(&build.stdout).contains("Cranelift fallback")
                 || String::from_utf8_lossy(&build.stderr).contains("to Cranelift"),
             "{build:?}"
         );

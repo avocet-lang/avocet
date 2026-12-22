@@ -62,7 +62,7 @@ fn release(source: &Path, dest: &Path) -> Option<Output> {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    if !stdout(&out).contains("[LLVM -O3:") {
+    if !stdout(&out).contains("LLVM -O3:") {
         assert!(
             std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
             "{}",
@@ -93,7 +93,7 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
     let counts = summary
         .split("llvm-fns=")
         .nth(1)
-        .and_then(|rest| rest.split(']').next())
+        .and_then(|rest| rest.split([']', '\n']).next())
         .unwrap_or_else(|| panic!("{}", text(out)));
     let (k, n) = counts.split_once('/').unwrap();
     (k.parse().unwrap(), n.parse().unwrap())
@@ -128,7 +128,7 @@ fn owned_string_append_preserves_values_in_jit_debug_and_llvm() {
         .output()
         .unwrap();
     assert!(build.status.success(), "{}", text(&build));
-    if stdout(&build).contains("[LLVM -O3:") {
+    if stdout(&build).contains("LLVM -O3:") {
         let (compiled, total) = llvm_fns(&build);
         assert_eq!(compiled, total, "{}", text(&build));
         let ir = fs::read_to_string(ir).unwrap();
@@ -246,7 +246,7 @@ pub fn main() {{
             .output()
             .unwrap();
         assert!(build.status.success(), "{name}: {}", text(&build));
-        if !stdout(&build).contains("[LLVM -O3:") {
+        if !stdout(&build).contains("LLVM -O3:") {
             assert!(
                 std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
                 "{}",

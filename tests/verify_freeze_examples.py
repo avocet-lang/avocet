@@ -80,7 +80,7 @@ def build(avocet, source, output, profile, *flags, require_llvm=False):
     if profile == "debug":
         assert "Built [debug]" in result.stdout, result.stdout
         return "Cranelift"
-    if "[LLVM -O3:" in result.stdout:
+    if "LLVM -O3:" in result.stdout:
         return "LLVM -O3"
     assert not require_llvm, f"{source}: {result.stdout}{result.stderr}"
     assert "Cranelift" in result.stdout + result.stderr, result

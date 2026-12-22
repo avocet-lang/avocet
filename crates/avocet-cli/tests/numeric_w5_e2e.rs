@@ -41,7 +41,7 @@ fn build(source: &Path, binary: &Path, release: bool) -> Output {
     assert!(output.status.success(), "{}", text(&output));
     if release {
         assert!(
-            String::from_utf8_lossy(&output.stdout).contains("[LLVM -O3:"),
+            String::from_utf8_lossy(&output.stdout).contains("LLVM -O3:"),
             "release must execute the real LLVM backend: {}",
             text(&output)
         );
@@ -49,7 +49,7 @@ fn build(source: &Path, binary: &Path, release: bool) -> Output {
         let counts = summary
             .split("llvm-fns=")
             .nth(1)
-            .and_then(|rest| rest.split(']').next())
+            .and_then(|rest| rest.split([']', '\n']).next())
             .expect("LLVM function selection summary");
         let (compiled, total) = counts.split_once('/').unwrap();
         assert_eq!(compiled, total, "{}", text(&output));

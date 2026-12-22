@@ -1,4 +1,5 @@
 mod docgen;
+mod profile;
 mod siblings;
 mod test_isolation;
 mod workspace_modules;
@@ -56,8 +57,9 @@ static NATIVE_PLAN: std::sync::Mutex<Option<pkg::NativePlan>> = std::sync::Mutex
 
 /// `build --target`, which picks the `[native]` platform table.
 static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-/// `build`/`run --verbose`: list every function a Release build leaves to Cranelift.
-static VERBOSE_FALLBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
+/// the time of each build stage.
+static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn native_plan() -> pkg::NativePlan {
     NATIVE_PLAN
@@ -371,7 +373,8 @@ enum Commands {
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
-        /// List every function a Release build leaves to Cranelift, with its reason.
+        /// List every function a Release build leaves to Cranelift, with its reason, and print
+        /// the time of each build stage.
         #[arg(long)]
         verbose: bool,
     },
@@ -397,7 +400,8 @@ enum Commands {
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
-        /// List every function a Release build leaves to Cranelift, with its reason.
+        /// List every function a Release build leaves to Cranelift, with its reason, and print
+        /// the time of each build stage.
         #[arg(long)]
         verbose: bool,
         /// Arguments forwarded to the compiled binary after `--`.
@@ -521,7 +525,7 @@ fn main() -> ExitCode {
     if let Commands::Build { verbose: true, .. } | Commands::Run { verbose: true, .. } =
         &cli.command
     {
-        VERBOSE_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+        VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     match cli.command {
@@ -1059,7 +1063,9 @@ impl CompiledWorkspace {
             .iter()
             .map(|module| (module.module.name.as_str(), &module.source, &module.mir))
             .collect();
-        avocet_codegen_cranelift::native_codegen_diagnostics(&modules)
+        profile::stage("native check", || {
+            avocet_codegen_cranelift::native_codegen_diagnostics(&modules)
+        })
     }
 }
 
@@ -1084,7 +1090,17 @@ fn compile_workspace_to_mir(
     error_format: ErrorFormat,
     tests: Option<TestSelection<'_>>,
 ) -> Result<CompiledWorkspace, ExitCode> {
-    let workspace = match input {
+    profile::stage("frontend", || {
+        compile_workspace_to_mir_stages(input, error_format, tests)
+    })
+}
+
+fn compile_workspace_to_mir_stages(
+    input: &WorkspaceInput,
+    error_format: ErrorFormat,
+    tests: Option<TestSelection<'_>>,
+) -> Result<CompiledWorkspace, ExitCode> {
+    let workspace = profile::stage("resolve packages", || match input {
         WorkspaceInput::Manifest(manifest_path) => {
             let workspace = match pkg::resolve_workspace(manifest_path) {
                 Ok(w) => w,
@@ -1098,10 +1114,10 @@ fn compile_workspace_to_mir(
                 eprintln!("error: {err}");
                 return Err(ExitCode::from(2));
             }
-            workspace
+            Ok(workspace)
         }
-        WorkspaceInput::Siblings(_, workspace) => workspace.clone(),
-    };
+        WorkspaceInput::Siblings(_, workspace) => Ok(workspace.clone()),
+    })?;
 
     // NAT-1..2: the `[native]` settings of the target platform; wasm has none.
     let target = BUILD_TARGET.get().map(String::as_str);
@@ -1122,7 +1138,7 @@ fn compile_workspace_to_mir(
         *slot = Some(plan);
     }
 
-    let mut inputs = workspace_modules::load(&workspace)?;
+    let mut inputs = profile::stage("load and parse", || workspace_modules::load(&workspace))?;
     let mut diagnostics: Vec<_> = inputs
         .iter_mut()
         .flat_map(|input| std::mem::take(&mut input.diagnostics))
@@ -1136,11 +1152,13 @@ fn compile_workspace_to_mir(
 
     let mut exports = std::collections::HashMap::<String, avocet_hir::ModuleExport>::new();
     let mut hirs = Vec::with_capacity(inputs.len());
-    for input in &inputs {
-        let hir = input.lower(&mut exports);
-        diagnostics.extend(hir.diagnostics);
-        hirs.push(hir.program);
-    }
+    profile::stage("HIR", || {
+        for input in &inputs {
+            let hir = input.lower(&mut exports);
+            diagnostics.extend(hir.diagnostics);
+            hirs.push(hir.program);
+        }
+    });
     let hir_diagnostics = diagnostics;
 
     // A module that calls another module's generic function requests a concrete instance of it,
@@ -1152,8 +1170,9 @@ fn compile_workspace_to_mir(
     let mut round = 0;
     let (mut diagnostics, mut mir_programs) = loop {
         round += 1;
-        let (diagnostics, programs, requests) =
-            lower_workspace_mir(&inputs, &hirs, &exports, &instances);
+        let (diagnostics, programs, requests) = profile::stage("MIR", || {
+            lower_workspace_mir(&inputs, &hirs, &exports, &instances)
+        });
         let fresh: Vec<_> = requests
             .into_iter()
             .filter(|r| !instances.contains(r))
@@ -1732,26 +1751,34 @@ fn run_build_dispatch(
                 .iter()
                 .find(|m| m.module.name == entry_pkg.module_name)
                 .expect("entry package present");
-            let build = build_project_with_profile(
-                (
-                    &entry_mod.module.path,
-                    &entry_mod.mir,
-                    &entry_pkg.module_name,
-                ),
-                &project_mirs,
-                &opts,
-                release,
-                gpu,
-                emit_llvm_ir,
-            );
+            let build = profile::stage("codegen", || {
+                build_project_with_profile(
+                    (
+                        &entry_mod.module.path,
+                        &entry_mod.mir,
+                        &entry_pkg.module_name,
+                    ),
+                    &project_mirs,
+                    &opts,
+                    release,
+                    gpu,
+                    emit_llvm_ir,
+                )
+            });
             match build {
-                Ok((report, release_note)) => {
-                    if !emit_obj && let Err(err) = copy_runtime_files(&report.output_path) {
+                Ok((report, backend)) => {
+                    if !emit_obj
+                        && let Err(err) = profile::stage("copy runtime files", || {
+                            copy_runtime_files(&report.output_path)
+                        })
+                    {
                         eprintln!("error: {err}");
                         return ExitCode::from(2);
                     }
                     if let Some(cached) = &cache {
-                        write_build_cache(&report.output_path, &cached.fingerprint);
+                        profile::stage("write build cache", || {
+                            write_build_cache(&report.output_path, &cached.fingerprint)
+                        });
                     }
                     match error_format {
                         ErrorFormat::AiJson => {
@@ -1760,16 +1787,11 @@ fn run_build_dispatch(
                         }
                         ErrorFormat::Human => {
                             let profile = if release { "release" } else { "debug" };
-                            println!(
-                                "Built [{profile}] {} ({} package(s), {} bytes obj, compile {:.2} ms, link {:.2} ms, total {:.2} ms via {}){}",
-                                report.output_path.display(),
-                                compiled.workspace.packages.len(),
-                                report.object_bytes,
-                                report.compile_ms,
-                                report.link_ms,
-                                report.total_ms,
-                                report.linker_used,
-                                release_note,
+                            print_built(
+                                profile,
+                                &report,
+                                Some(compiled.workspace.packages.len()),
+                                &backend,
                             );
                         }
                     }
@@ -1833,27 +1855,26 @@ fn run_aot_dispatch(
                 .iter()
                 .find(|m| m.module.name == entry_pkg.module_name)
                 .expect("entry package present");
-            if let Err(err) = build_project_with_profile(
-                (
-                    &entry_mod.module.path,
-                    &entry_mod.mir,
-                    &entry_pkg.module_name,
-                ),
-                &project_mirs,
-                &opts,
-                release,
-                gpu,
-                None,
-            ) {
+            if let Err(err) = profile::stage("codegen", || {
+                build_project_with_profile(
+                    (
+                        &entry_mod.module.path,
+                        &entry_mod.mir,
+                        &entry_pkg.module_name,
+                    ),
+                    &project_mirs,
+                    &opts,
+                    release,
+                    gpu,
+                    None,
+                )
+            }) {
                 eprintln!("error: workspace AOT build failed: {err}");
                 native_failure_note();
                 return ExitCode::from(2);
             }
 
-            let mut command = Command::new(&tmp_exe);
-            add_native_search_path(&mut command);
-            let status = command.args(args).status();
-            let _ = fs::remove_file(&tmp_exe);
+            let status = execute_built(&tmp_exe, args);
 
             match status {
                 Ok(st) => {
@@ -2074,25 +2095,30 @@ fn compile_to_mir_or_emit(
     error_format: ErrorFormat,
     check_host_codegen: bool,
 ) -> Result<avocet_mir::MirProgram, ExitCode> {
-    let source = load_source(path)?;
-    let parsed = avocet_parser::parse(&source);
-    let mut diagnostics = parsed.diagnostics;
-    if !diagnostics.is_empty() {
-        return Err(emit_report(
-            &AiJsonReport::from_diagnostics(diagnostics),
-            error_format,
-        ));
-    }
-    let hir = lower_hir(&source, &parsed.program);
-    diagnostics.extend(hir.diagnostics);
-    let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
-    diagnostics.extend(mir.diagnostics);
+    let (source, mir, mut diagnostics) = profile::stage("frontend", || {
+        let (source, parsed) = profile::stage("load and parse", || {
+            let source = load_source(path)?;
+            let parsed = avocet_parser::parse(&source);
+            Ok::<_, ExitCode>((source, parsed))
+        })?;
+        if !parsed.diagnostics.is_empty() {
+            return Err(emit_report(
+                &AiJsonReport::from_diagnostics(parsed.diagnostics),
+                error_format,
+            ));
+        }
+        let hir = profile::stage("HIR", || lower_hir(&source, &parsed.program));
+        let mir = profile::stage("MIR", || {
+            avocet_mir::lower_and_check_for_codegen(&source, &hir.program)
+        });
+        let mut diagnostics = hir.diagnostics;
+        diagnostics.extend(mir.diagnostics);
+        Ok((source, mir.program, diagnostics))
+    })?;
     if check_host_codegen && !has_errors(&diagnostics) {
-        diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
-            "",
-            &source,
-            &mir.program,
-        )]));
+        diagnostics.extend(profile::stage("native check", || {
+            avocet_codegen_cranelift::native_codegen_diagnostics(&[("", &source, &mir)])
+        }));
     }
     if has_errors(&diagnostics) {
         return Err(emit_report(
@@ -2107,7 +2133,7 @@ fn compile_to_mir_or_emit(
             AiJsonReport::from_diagnostics(diagnostics).format_human()
         );
     }
-    Ok(mir.program)
+    Ok(mir)
 }
 
 fn has_errors(diagnostics: &[avocet_diag::Diagnostic]) -> bool {
@@ -2255,16 +2281,32 @@ fn emit_wasm_artifacts(
             let _ = emit_report(&ok, error_format);
         }
         ErrorFormat::Human => {
-            println!(
-                "Built [wasm32-wasip2] {} ({} bytes core .wasm, {} bytes component, wit={}, exports={}, nonatomic_rc={}, elided_atomics={})",
-                output_path.display(),
-                report.binary.core_wasm.len(),
-                report.binary.component_wasm.len(),
-                wit_path.display(),
-                report.binary.exported_functions.len(),
-                report.wasm_rc.nonatomic_rc_inc_ops + report.wasm_rc.nonatomic_rc_dec_ops,
-                report.wasm_rc.elided_atomic_promotions,
-            );
+            println!("Built [wasm32-wasip2] {}", output_path.display());
+            print_summary_lines(&[
+                (
+                    "binary",
+                    format!(
+                        "{} bytes core .wasm, {} bytes component",
+                        report.binary.core_wasm.len(),
+                        report.binary.component_wasm.len()
+                    ),
+                ),
+                ("wit", wit_path.display().to_string()),
+                (
+                    "exports",
+                    report.binary.exported_functions.len().to_string(),
+                ),
+                (
+                    "reference counts",
+                    format!(
+                        "nonatomic_rc={}, elided_atomics={}",
+                        report.wasm_rc.nonatomic_rc_inc_ops + report.wasm_rc.nonatomic_rc_dec_ops,
+                        report.wasm_rc.elided_atomic_promotions
+                    ),
+                ),
+                ("time", format!("{:.2} ms", profile::elapsed_ms())),
+            ]);
+            print_profile();
         }
     }
     ExitCode::SUCCESS
@@ -2345,9 +2387,11 @@ fn run_build(
         Err(code) => return code,
     };
 
-    let build = build_source_with_profile(path, &mir, opts, release, gpu, emit_llvm_ir);
+    let build = profile::stage("codegen", || {
+        build_source_with_profile(path, &mir, opts, release, gpu, emit_llvm_ir)
+    });
     match build {
-        Ok((report, release_note)) => {
+        Ok((report, backend)) => {
             match error_format {
                 ErrorFormat::AiJson => {
                     let ok = AiJsonReport::from_diagnostics(Vec::new());
@@ -2355,16 +2399,7 @@ fn run_build(
                 }
                 ErrorFormat::Human => {
                     let profile = if release { "release" } else { "debug" };
-                    println!(
-                        "Built [{profile}] {} ({} bytes obj, compile {:.2} ms, link {:.2} ms, total {:.2} ms via {}){}",
-                        report.output_path.display(),
-                        report.object_bytes,
-                        report.compile_ms,
-                        report.link_ms,
-                        report.total_ms,
-                        report.linker_used,
-                        release_note,
-                    );
+                    print_built(profile, &report, None, &backend);
                 }
             }
             ExitCode::SUCCESS
@@ -2437,7 +2472,86 @@ impl GpuBuild {
     }
 }
 
-type ProfileBuild = Result<(avocet_codegen_cranelift::BuildReport, String), String>;
+/// A build's report and the summary lines of its backends (`MLIR->LLVM`, `LLVM -O3`, ...).
+type ProfileBuild = Result<(avocet_codegen_cranelift::BuildReport, Vec<SummaryLine>), String>;
+
+/// One `label: value` line of the build summary.
+type SummaryLine = (&'static str, String);
+
+/// Prints the `Built` summary: the profile and output, then one line per category. With
+/// `--verbose` the stage timings follow on stderr.
+fn print_built(
+    profile_name: &str,
+    report: &avocet_codegen_cranelift::BuildReport,
+    packages: Option<usize>,
+    backend: &[SummaryLine],
+) {
+    let mut lines: Vec<SummaryLine> = Vec::new();
+    if let Some(packages) = packages {
+        lines.push(("packages", packages.to_string()));
+    }
+    lines.push((
+        "object",
+        format!(
+            "{} bytes, linked by {}",
+            report.object_bytes, report.linker_used
+        ),
+    ));
+    lines.push(("time", time_summary(report.link_ms)));
+    lines.extend(backend.iter().cloned());
+    println!("Built [{profile_name}] {}", report.output_path.display());
+    print_summary_lines(&lines);
+    print_profile();
+}
+
+fn print_summary_lines(lines: &[SummaryLine]) {
+    let width = lines
+        .iter()
+        .map(|(label, _)| label.len() + 1)
+        .max()
+        .unwrap_or(0);
+    for (label, value) in lines {
+        println!("  {:<width$} {value}", format!("{label}:"));
+    }
+}
+
+/// `total` is the wall clock since the command started; the stages it names are measured
+/// around the frontend, the native selection check, code generation and the link.
+fn time_summary(link_ms: f64) -> String {
+    let check = profile::top_level_ms("native check");
+    let codegen = (profile::top_level_ms("codegen") - link_ms).max(0.0);
+    let mut parts = vec![format!(
+        "frontend {:.2} ms",
+        profile::top_level_ms("frontend")
+    )];
+    if check > 0.0 {
+        parts.push(format!("native check {check:.2} ms"));
+    }
+    parts.push(format!("code generation {codegen:.2} ms"));
+    if link_ms > 0.0 {
+        parts.push(format!("link {link_ms:.2} ms"));
+    }
+    format!("{:.2} ms ({})", profile::elapsed_ms(), parts.join(", "))
+}
+
+/// Runs the Cranelift build `build` (its objects and the link) as a stage, with the link time
+/// the backend measured as its child.
+fn cranelift_stage(
+    build: impl FnOnce() -> Result<avocet_codegen_cranelift::BuildReport, String>,
+) -> Result<avocet_codegen_cranelift::BuildReport, String> {
+    profile::stage("objects and link", || {
+        let report = build()?;
+        profile::record("link", report.link_ms);
+        Ok(report)
+    })
+}
+
+/// With `--verbose`, prints the stage timings on stderr.
+fn print_profile() {
+    if VERBOSE.load(Ordering::Relaxed) {
+        eprintln!("{}", profile::report());
+    }
+}
 
 fn build_source_with_profile(
     path: &Path,
@@ -2494,21 +2608,25 @@ fn prepare_workspace_release(
     (modules, entry): WorkspaceModules<'_>,
     build: &BuildOptions,
 ) -> Result<Vec<(Option<String>, avocet_codegen_mlir::NativeRelease)>, String> {
-    let prepared: Vec<(String, avocet_mir::MirProgram)> = modules
-        .iter()
-        .map(|(name, mir)| {
-            let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
-            (name.clone(), native)
-        })
-        .collect();
+    let prepared: Vec<(String, avocet_mir::MirProgram)> = profile::stage("prepare MIR", || {
+        modules
+            .iter()
+            .map(|(name, mir)| {
+                let native = avocet_codegen_cranelift::prepare_module_mir(name, mir, modules);
+                (name.clone(), native)
+            })
+            .collect()
+    });
     let project: Vec<(String, &avocet_mir::MirProgram)> = prepared
         .iter()
         .map(|(name, mir)| (name.clone(), mir))
         .collect();
     let native_exports: std::collections::HashSet<String> =
-        avocet_codegen_cranelift::project_native_exports(modules, entry, build)?
-            .into_keys()
-            .collect();
+        profile::stage("native exports", || {
+            avocet_codegen_cranelift::project_native_exports(modules, entry, build)
+        })?
+        .into_keys()
+        .collect();
     prepared
         .iter()
         .map(|(name, mir)| {
@@ -2521,8 +2639,10 @@ fn prepare_workspace_release(
                 project: &project,
                 native_exports: &native_exports,
             };
-            avocet_codegen_mlir::prepare_native_release_module(mir, &opts, &module)
-                .map(|release| (Some(name.clone()), release))
+            profile::stage("select functions", || {
+                avocet_codegen_mlir::prepare_native_release_module(mir, &opts, &module)
+            })
+            .map(|release| (Some(name.clone()), release))
         })
         .collect()
 }
@@ -2543,7 +2663,7 @@ fn build_with_profile(
     use std::time::Instant;
 
     if !release && emit_llvm_ir.is_none() {
-        return Ok((fallback()?, String::new()));
+        return Ok((cranelift_stage(fallback)?, Vec::new()));
     }
     let mod_name = path
         .file_stem()
@@ -2554,29 +2674,32 @@ fn build_with_profile(
         module_name: mod_name,
         include_tests: false,
     };
-    let analysis = match build.target_triple.as_deref() {
+    let analysis = profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
         Some(spec) => {
             let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
             avocet_codegen_mlir::emit_llvm_for_target(mir, &opts, ct)
         }
         None => avocet_codegen_mlir::emit_llvm_release(mir, &opts),
-    };
+    });
     let rel = match analysis {
         Ok(report) => report,
         Err(err) if emit_llvm_ir.is_none() => {
             eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
-            return Ok((fallback()?, " [Cranelift fallback]".into()));
+            return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
         }
         Err(err) => return Err(err),
     };
-    let summary = format!(
-        " [MLIR->LLVM: noalias={}, bce={}/{}, assumes={}, inline={}, folded={}]",
-        rel.llvm.noalias_stats.total_noalias_params,
-        rel.contract_opt.eliminated_bounds_checks,
-        rel.contract_opt.total_bounds_checks,
-        rel.llvm.assume_intrinsics,
-        rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
-        rel.hot_opt.folded_arith_ops,
+    let summary: SummaryLine = (
+        "MLIR->LLVM",
+        format!(
+            "noalias={}, bce={}/{}, assumes={}, inline={}, folded={}",
+            rel.llvm.noalias_stats.total_noalias_params,
+            rel.contract_opt.eliminated_bounds_checks,
+            rel.contract_opt.total_bounds_checks,
+            rel.llvm.assume_intrinsics,
+            rel.hot_opt.alwaysinline_fns + rel.hot_opt.inlinehint_fns,
+            rel.hot_opt.folded_arith_ops,
+        ),
     );
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
@@ -2589,27 +2712,34 @@ fn build_with_profile(
         let library_object = build
             .emit_object_only
             .then_some("object files use the Cranelift object ABI");
-        let selection = restriction
-            .or(library_object)
-            .or(build
-                .target_triple
-                .as_ref()
-                .map(|_| "explicit native targets use Cranelift"))
-            .map_or_else(
-                || match workspace {
-                    Some(workspace) => prepare_workspace_release(workspace, build),
-                    None => {
-                        let native = avocet_codegen_cranelift::prepare_native_mir(mir);
-                        llvm::prepare_native_release(&native, &opts).map(|r| vec![(None, r)])
-                    }
-                },
-                |reason| Err(reason.into()),
-            )
-            .and_then(|prepared| {
-                llvm::find_llvm_o3_compiler()
-                    .map(|tool| (prepared, tool))
-                    .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
-            });
+        let selection = profile::stage("LLVM selection", || {
+            restriction
+                .or(library_object)
+                .or(build
+                    .target_triple
+                    .as_ref()
+                    .map(|_| "explicit native targets use Cranelift"))
+                .map_or_else(
+                    || match workspace {
+                        Some(workspace) => prepare_workspace_release(workspace, build),
+                        None => {
+                            let native = profile::stage("prepare MIR", || {
+                                avocet_codegen_cranelift::prepare_native_mir(mir)
+                            });
+                            profile::stage("select functions", || {
+                                llvm::prepare_native_release(&native, &opts)
+                            })
+                            .map(|r| vec![(None, r)])
+                        }
+                    },
+                    |reason| Err(reason.into()),
+                )
+                .and_then(|prepared| {
+                    profile::stage("find LLVM compiler", llvm::find_llvm_o3_compiler)
+                        .map(|tool| (prepared, tool))
+                        .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
+                })
+        });
         // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
         // entry point, and the objects are linked together. A workspace (Week 94) has one LLVM
         // object per module that has an LLVM function.
@@ -2630,10 +2760,8 @@ fn build_with_profile(
                     .collect()
             })
             .unwrap_or_default();
-        let left_report = describe_cranelift_fns(
-            &left,
-            VERBOSE_FALLBACK.load(std::sync::atomic::Ordering::Relaxed),
-        );
+        let left_report =
+            describe_cranelift_fns(&left, VERBOSE.load(std::sync::atomic::Ordering::Relaxed));
         let selection = selection.and_then(|(releases, tool)| {
             if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
                 Err(NO_LLVM_LOWERING.to_string())
@@ -2667,12 +2795,17 @@ fn build_with_profile(
                     None => {
                         let release = &releases[0].1;
                         let symbols = release.llvm_symbols.iter().cloned().collect();
-                        avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
-                            let start = Instant::now();
-                            let ir = llvm::native_release_ir(release)?;
-                            write_ir(&ir)?;
-                            let object = llvm::compile_llvm_ir_with(&tool, &ir)?;
-                            Ok((object, start.elapsed().as_secs_f64() * 1000.0))
+                        cranelift_stage(|| {
+                            avocet_codegen_cranelift::build_mixed_host(mir, build, symbols, || {
+                                let start = Instant::now();
+                                let ir =
+                                    profile::stage("LLVM IR", || llvm::native_release_ir(release))?;
+                                write_ir(&ir)?;
+                                let object = profile::stage("clang", || {
+                                    llvm::compile_llvm_ir_with(&tool, &ir)
+                                })?;
+                                Ok((object, start.elapsed().as_secs_f64() * 1000.0))
+                            })
                         })?
                     }
                     Some((modules, entry)) => {
@@ -2688,30 +2821,39 @@ fn build_with_profile(
                                 continue;
                             }
                             let module = module.clone().unwrap_or_default();
-                            let ir = llvm::native_release_ir(release)?;
+                            let ir =
+                                profile::stage("LLVM IR", || llvm::native_release_ir(release))?;
                             all_ir.push_str(&format!("; ---- module {module} ----\n{ir}\n"));
-                            llvm_modules
-                                .objects
-                                .push(llvm::compile_llvm_ir_with(&tool, &ir)?);
+                            llvm_modules.objects.push(profile::stage("clang", || {
+                                llvm::compile_llvm_ir_with(&tool, &ir)
+                            })?);
                             llvm_modules
                                 .symbols
                                 .insert(module, release.llvm_symbols.iter().cloned().collect());
                         }
                         write_ir(&all_ir)?;
                         llvm_modules.compile_ms = start.elapsed().as_secs_f64() * 1000.0;
-                        avocet_codegen_cranelift::build_mixed_project(
-                            modules,
-                            entry,
-                            build,
-                            llvm_modules,
-                        )?
+                        cranelift_stage(|| {
+                            avocet_codegen_cranelift::build_mixed_project(
+                                modules,
+                                entry,
+                                build,
+                                llvm_modules,
+                            )
+                        })?
                     }
                 };
                 return Ok((
                     report,
-                    format!(
-                        "{summary} [LLVM -O3: {tool}, cfg-bce={eliminated}/{checks}, llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}]"
-                    ),
+                    vec![
+                        summary,
+                        (
+                            "LLVM -O3",
+                            format!(
+                                "{tool}, cfg-bce={eliminated}/{checks}, llvm-modules={llvm_mods}/{mods}, llvm-fns={llvm_fns}/{total}"
+                            ),
+                        ),
+                    ],
                 ));
             }
             Err(reason) => {
@@ -2727,12 +2869,16 @@ fn build_with_profile(
         }
     }
     write_ir(&rel.llvm.llvm_ir)?;
-    let summary = if release {
-        format!("{summary} [Cranelift fallback]")
-    } else {
-        summary
-    };
-    Ok((fallback()?, summary))
+    let mut lines = vec![summary];
+    if release {
+        lines.push(cranelift_fallback());
+    }
+    Ok((cranelift_stage(fallback)?, lines))
+}
+
+/// The summary line of a Release build that Cranelift compiled entirely.
+fn cranelift_fallback() -> SummaryLine {
+    ("backend", "Cranelift fallback".into())
 }
 
 /// Why a Release build with no LLVM function falls back; the functions follow it.
@@ -2838,11 +2984,22 @@ fn build_with_profile(
         eprintln!(
             "warning: LLVM Release unavailable: CLI built without the mlir feature; falling back to Cranelift"
         );
-        " [Cranelift fallback]"
+        vec![cranelift_fallback()]
     } else {
-        ""
+        Vec::new()
     };
-    Ok((fallback()?, summary.into()))
+    Ok((cranelift_stage(fallback)?, summary))
+}
+
+/// Runs the executable `run` built, then removes it. With `--verbose` the stage timings, the
+/// run included, follow the program's output on stderr.
+fn execute_built(exe: &Path, args: &[String]) -> io::Result<std::process::ExitStatus> {
+    let mut command = Command::new(exe);
+    add_native_search_path(&mut command);
+    let status = profile::stage("execute", || command.args(args).status());
+    let _ = fs::remove_file(exe);
+    print_profile();
+    status
 }
 
 fn run_aot(
@@ -2869,15 +3026,14 @@ fn run_aot(
         ffi: ffi_link_options(),
     };
 
-    if let Err(err) = build_source_with_profile(path, &mir, &opts, release, gpu, None) {
+    if let Err(err) = profile::stage("codegen", || {
+        build_source_with_profile(path, &mir, &opts, release, gpu, None)
+    }) {
         eprintln!("error: AOT build failed: {err}");
         return ExitCode::from(2);
     }
 
-    let mut command = Command::new(&tmp_exe);
-    add_native_search_path(&mut command);
-    let status = command.args(args).status();
-    let _ = fs::remove_file(&tmp_exe);
+    let status = execute_built(&tmp_exe, args);
 
     match status {
         Ok(st) => {

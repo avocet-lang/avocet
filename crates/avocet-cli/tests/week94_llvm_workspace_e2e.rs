@@ -67,7 +67,7 @@ fn build(args: &[&std::ffi::OsStr], release: bool, dest: &Path) -> Output {
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
 fn used_llvm(out: &Output) -> bool {
-    if stdout(out).contains("[LLVM -O3:") {
+    if stdout(out).contains("LLVM -O3:") {
         return true;
     }
     assert!(
@@ -90,7 +90,7 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
     let counts = summary
         .split("llvm-fns=")
         .nth(1)
-        .and_then(|rest| rest.split(']').next())
+        .and_then(|rest| rest.split([']', '\n']).next())
         .unwrap_or_else(|| panic!("{}", text(out)));
     let (k, n) = counts.split_once('/').unwrap();
     (k.parse().unwrap(), n.parse().unwrap())
