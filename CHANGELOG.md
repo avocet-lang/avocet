@@ -12,6 +12,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 ### Changed
 
 - The Release warning about functions left to Cranelift groups them by cause (a method by name, a type, a module operation, C calls) with a count and up to three functions per line. `avocet build --verbose` and `avocet run --verbose` list every function with its reason.
+- Release builds generate `str.chars()`, `str.split(sep)` and `[str].join(sep)` with LLVM instead of leaving the calling function to Cranelift.
 
 ### Fixed
 

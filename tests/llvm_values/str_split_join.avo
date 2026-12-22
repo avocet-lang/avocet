@@ -1,0 +1,57 @@
+// `str.chars`, `str.split` and `[str].join` with LLVM: multi-byte characters, empty strings,
+// an empty separator, empty fields, an empty list, a field receiver and calls in a loop.
+struct Field {
+    pub value: str
+}
+
+fn count_chars(text: str) -> i64 {
+    text.chars().len
+}
+
+fn field_chars(f: Field) -> i64 {
+    f.value.chars().len
+}
+
+fn reverse_words(line: str) -> str {
+    let words = line.split(" ")
+    let mut out: [str] = []
+    let mut i = words.len - 1
+    while i >= 0 {
+        out.push(words[i])
+        i -= 1
+    }
+    out.join("-")
+}
+
+fn first_char(text: str) -> str {
+    let cs = text.chars()
+    if cs.len == 0 { return "" }
+    cs[0]
+}
+
+fn csv(parts: [str]) -> str {
+    parts.join(",")
+}
+
+fn main() {
+    println(count_chars("héllo✓"))
+    println(count_chars(""))
+    println(field_chars(Field { value: "añb" }))
+    println(reverse_words("a bb ccc"))
+    println(reverse_words(""))
+    println(first_char("ünï"))
+    println(first_char(""))
+    println(csv(["x", "y", "z"]))
+    let empty: [str] = []
+    println("[" + csv(empty) + "]")
+    println("abc".split("").len)
+    println("a,,b,".split(",").len)
+    println(csv("a,,b,".split(",")))
+    let mut total = 0
+    let mut i = 0
+    while i < 3 {
+        total += count_chars("xyz") + "p q".split(" ").len
+        i += 1
+    }
+    println(total)
+}

@@ -940,8 +940,8 @@ pub(crate) fn builtin_name(attrs: &[(String, MlirAttr)]) -> Option<&str> {
 }
 
 /// The runtime function of a built-in `str` method, the LLVM types of its arguments after the
-/// receiver, and its result (`i64`, `bool` returned as a word, or a fresh `ptr` string), as
-/// Cranelift's native path calls them.
+/// receiver, and its result (`i64`, `bool` returned as a word, a fresh `ptr` string, or a
+/// fresh `list` of fresh strings), as Cranelift's native path calls them.
 pub(crate) fn str_method_sig(
     method: &str,
 ) -> Option<(&'static str, &'static [&'static str], &'static str)> {
@@ -961,6 +961,8 @@ pub(crate) fn str_method_sig(
         "slice" => ("avocet_str_slice", &["i64", "i64"], "ptr"),
         "pad_left" => ("avocet_str_pad_left", &["i64", "ptr"], "ptr"),
         "pad_right" => ("avocet_str_pad_right", &["i64", "ptr"], "ptr"),
+        "chars" => ("avocet_str_chars", &[], "list"),
+        "split" => ("avocet_str_split", &["ptr"], "list"),
         _ => return None,
     })
 }
@@ -2847,7 +2849,11 @@ impl LlvmIrEmitter {
                         if let (Some((res, _)), Some((symbol, params, ret))) =
                             (result, str_method_sig(method))
                         {
-                            let ret_ir = if ret == "bool" { "i64" } else { ret };
+                            let ret_ir = match ret {
+                                "bool" => "i64",
+                                "list" => "ptr",
+                                _ => ret,
+                            };
                             let mut decl_params = vec!["ptr"];
                             decl_params.extend_from_slice(params);
                             self.decls.insert(format!(
@@ -2874,6 +2880,22 @@ impl LlvmIrEmitter {
                                     args.join(", ")
                                 );
                             }
+                        }
+                    }
+                    // `parts.join(sep)` over `[str]`: a fresh string; both operands are borrowed.
+                    "avocet.str_join" => {
+                        if let (Some((res, _)), [(list, _), (sep, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            self.decls
+                                .insert("declare ptr @avocet_str_join(ptr, ptr)".into());
+                            let list = self.resolve_val(list, remap);
+                            let sep = self.resolve_val(sep, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = call ptr @avocet_str_join(ptr {list}, ptr {sep})",
+                                format_llvm_val(res)
+                            );
                         }
                     }
                     "avocet.str_interp" if self.executable => {

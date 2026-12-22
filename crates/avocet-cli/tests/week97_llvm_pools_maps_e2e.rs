@@ -3,10 +3,12 @@
 //!
 //! - `tests/ui/pass/remediation_r2_arena.avo` builds every function with LLVM.
 //! - `tests/llvm_values/id_boundary.avo` passes `Id<T>` and `Id<T>?` between LLVM and the
-//!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
+//!   functions Cranelift keeps (`str.lines`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
 //! - `tests/llvm_values/map_iteration.avo` and `map_iteration_kinds.avo` iterate Maps with
 //!   LLVM through `Map.keys` and keyed reads.
+//! - `tests/llvm_values/str_split_join.avo` calls `str.chars`, `str.split` and `[str].join`
+//!   with LLVM.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
 //! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
 //!   inputs, and that sorting leaves its source list unchanged.
@@ -193,6 +195,13 @@ fn map_iteration_key_and_value_kinds_compile_with_llvm() {
         &[],
         Some("50\n8\n3\n6\n6\n8\n0\n35\n"),
     );
+}
+
+#[test]
+fn str_chars_split_and_join_compile_with_llvm_and_match_debug() {
+    let source = repo().join("tests/llvm_values/str_split_join.avo");
+    let expected = "6\n0\n3\nccc-bb-a\n\nü\n\nx,y,z\n[]\n3\n4\na,,b,\n15\n";
+    debug_and_release("str_split_join", &source, 6, 6, &[], Some(expected));
 }
 
 #[test]
@@ -451,10 +460,10 @@ test "borrowed comparator parameters" {
     let release_exe = exe(&dir, "release");
     let release_build = build(&source, true, &release_exe);
     if used_llvm(&release_build) {
-        // `names` joins strings, which LLVM leaves to Cranelift; every comparator is LLVM.
+        // Every function, including `names`, which joins strings, compiles with LLVM.
         assert_eq!(
             count(&release_build, "llvm-fns"),
-            (6, 7),
+            (7, 7),
             "{}",
             text(&release_build)
         );
@@ -586,7 +595,7 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
         5,
         3,
         &[
-            "'summary' (operation 'line.split')",
+            "'summary' (operation 'words.__sorted_str')",
             "'parsed' (operation 'text.lines')",
         ],
     ),
@@ -634,11 +643,8 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     (
         "std_fs_no_replace",
         3,
-        1,
-        &[
-            "'status' (operation 'e.split')",
-            "'run' (operation 'std.fs.temp_dir')",
-        ],
+        2,
+        &["'run' (operation 'std.fs.temp_dir')"],
     ),
 ];
 
@@ -650,7 +656,7 @@ fn fallback_warning_groups_functions_by_cause() {
     let source = dir.join("groups.avo");
     fs::write(
         &source,
-        "fn commas(line: str) -> i64 {\n    line.split(\",\").len\n}\n\nfn semis(text: str) -> i64 {\n    text.split(\";\").len\n}\n\nfn main() {\n    println(commas(\"a,b\") + semis(\"c;d;e\"))\n}\n",
+        "fn rows(table: str) -> i64 {\n    table.lines().len\n}\n\nfn paragraphs(text: str) -> i64 {\n    text.lines().len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
     )
     .unwrap();
     let out = avocet()
@@ -664,7 +670,7 @@ fn fallback_warning_groups_functions_by_cause() {
         let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
         assert!(
             stderr.contains(
-                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  method '.split': commas, semis\n  = note: pass --verbose to list every function with its reason\n"
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  method '.lines': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
             ),
             "{}",
             text(&out)

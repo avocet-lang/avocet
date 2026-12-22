@@ -896,9 +896,16 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::I64)]
                 ),
+                // `[str].join(sep)` borrows both and returns a fresh string.
+                "avocet.str_join" => {
+                    matches!(
+                        operands.as_slice(),
+                        [(_, MlirType::AvocetList), (_, MlirType::AvocetStr)]
+                    ) && matches!(result, Some((_, MlirType::AvocetStr)))
+                }
                 "avocet.str_method" => string_attr(attrs, "method")
                     .and_then(crate::llvm_lower::str_method_sig)
-                    .is_some_and(|(_, params, _)| {
+                    .is_some_and(|(_, params, ret)| {
                         let arg_ty = |ty: &str| {
                             if ty == "ptr" {
                                 MlirType::AvocetStr
@@ -906,7 +913,14 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 MlirType::I64
                             }
                         };
-                        operands.len() == params.len() + 1
+                        let ret = match ret {
+                            "list" => MlirType::AvocetList,
+                            "ptr" => MlirType::AvocetStr,
+                            "bool" => MlirType::I1,
+                            _ => MlirType::I64,
+                        };
+                        result.as_ref().is_none_or(|(_, ty)| *ty == ret)
+                            && operands.len() == params.len() + 1
                             && operands[0].1 == MlirType::AvocetStr
                             && operands[1..]
                                 .iter()

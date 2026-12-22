@@ -52,6 +52,8 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 리스트 `__slice(start, end)`는 `avocet.list_slice`로 하강하고 `avocet_list_slice`를 호출한다. 상자 목록(`AvocetList`)과 고유 크기로 저장한 스칼라 목록(`[i64]`, `[f64]`, `[bool]`, `[i32]`, `[u8]` 등)을 받으며, 결과는 입력과 같은 목록 타입이다. 런타임이 원소 stride를 보존해 `start..end` 범위를 복사하며 경계는 런타임과 동일하게 입력 길이에 맞춰 제한한다. 원소가 참조 카운트 대상이면 결과 목록의 각 원소에 `avocet_list_dup_elems`를 호출한다. 이는 Cranelift의 `CoreShared` 메서드 호출 규칙과 같다. 이 연산을 포함한 정렬 함수도 함수 전체를 LLVM으로 내릴 수 있다.
 
+내장 `str` 메서드는 `avocet.str_method`로 하강해 Cranelift 네이티브 경로와 같은 런타임 함수를 호출한다. 인자는 빌리고 새 값을 돌려받는다. `chars()`와 `split(sep)`은 [`avocet_str_chars`·`avocet_str_split`](../../../runtime/avocet-rt/src/core.rs)이 만든 새 문자열들의 소유 `[str]` 목록(`AvocetList`)을 받는다. 빈 구분자는 `chars()`와 같다. `[str]`의 `join(sep)`(MIR `__join`)은 `avocet.str_join`으로 하강해 `avocet_str_join`을 호출하고 목록과 구분자를 빌려 새 문자열을 받는다. 받은 값의 해제는 MIR의 규칙을 따른다. [실행 검증](../../../tests/llvm_values/str_split_join.avo)
+
 LLVM 도구가 없거나, 하강할 수 있는 함수가 없거나, 네이티브 교차 타깃 또는 `--emit-obj`이면 전체를 Cranelift로 빌드한다.
 
 ## Testing and Verification
@@ -67,7 +69,7 @@ Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 
 다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
 
 - 비동기 함수
-- 문자열의 `chars`, `split`, `lines`와 슬라이스
+- 문자열의 `lines`, 정렬(`__sorted_str`)과 슬라이스
 - `std.path`, `std.time`, `std.fs`, `std.env`, `std.io`
 - 동적 값 메서드(`value.__fmt` 등)
 
