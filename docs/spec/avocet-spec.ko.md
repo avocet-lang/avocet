@@ -175,8 +175,11 @@ let label = match status {
 }
 
 for item in items { ... }
+for i in start..end by step { ... } // 끝을 포함하지 않는 정수 범위
 while cond { ... }
 ```
+
+정수 범위는 반열림 범위이며 `step` 방향에서 `end`에 도달하기 전의 값을 포함한다. `start`, `end`, 명시적 `step`은 같은 구체 정수 타입이어야 하고 기본 step은 `1`이다. 리터럴 0 step은 타입 검사 오류이며 동적 0 step은 반복 시작 시 트랩한다. 음수 step은 부호 있는 정수에서만 허용한다. 방향이 맞지 않거나 양 끝이 같으면 빈 범위다. `enumerate()`는 인덱스 0부터 시작하는 `(i64, item)` 쌍의 소유 목록을 즉시 만든다. 리스트와 범위는 각 원소를, 네이티브 Map은 순서가 보장되지 않는 방문 순서의 `(key, value)`를 `item`으로 사용한다. Map 순회가 지원되지 않는 WASM에서는 Map `enumerate()`도 지원하지 않는다.
 
 ### 기본 라이브러리 (`std.core`, `std.collections`, `std.arena`, `std.fs`, `std.path`, `std.time`, `std.env`, `std.io`, `std.process`)
 
@@ -186,8 +189,8 @@ while cond { ... }
 | :--- | :--- |
 | `str` | `len`, `is_empty`, `contains`, `starts_with`, `ends_with`, `find(s) -> i64?`, `trim`, `trim_start`, `trim_end`, `to_upper`, `to_lower`, `replace(from, to)`, `repeat(n)`, `split(sep) -> [str]`, `lines`, `chars`, `slice(start, end)`(바이트 오프셋), `compare(s) -> i64`, `parse_int() -> i64?`, `parse_float() -> f64?`, `pad_left(width, fill)`, `pad_right(width, fill)`. `<`/`<=`/`>`/`>=`로 문자열을 비교합니다 |
 | 숫자 | `to_str`, `abs`, `min(x)`, `max(x)`, `clamp(lo, hi)`. 부동소수점은 `to_fixed(digits)`도 지원합니다 |
-| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
-| `{K: V}` | `contains(key) -> bool`: 값을 읽거나 복사하지 않고 키 존재 여부를 확인합니다. `get(key) -> V?`: 키가 있으면 소유 값을, 없으면 `none`을 반환합니다. `remove(key) -> V?`: 키를 삭제하고 소유 값을 반환하거나, 키가 없으면 `none`을 반환합니다. `keys() -> [K]`: 순서가 보장되지 않는 소유 키 목록을 반환합니다 |
+| `[T]` | `len`, `is_empty`, `push`, `pop() -> T?`, `insert(index, value)`, `remove(index) -> T?`, `clear()`, `get(i) -> T?`, `first`, `last`, `contains`, `index_of -> i64?`, `slice(start, end)`, `concat`, `reversed`, `sorted`(숫자·`bool`·`str`), `sort_by(\|a, b\| a < b)`(안정 정렬), `sum`, `min`/`max -> T?`, `join(sep)`(`[str]`), `enumerate() -> [(i64, T)]`, `map`, `filter`, `any`, `all`, `count`, `find -> T?`, `fold(init, \|acc, x\| ...)` |
+| `{K: V}` | `contains(key) -> bool`: 값을 읽거나 복사하지 않고 키 존재 여부를 확인합니다. `get(key) -> V?`: 키가 있으면 소유 값을, 없으면 `none`을 반환합니다. `remove(key) -> V?`: 키를 삭제하고 소유 값을 반환하거나, 키가 없으면 `none`을 반환합니다. `keys() -> [K]`: 순서가 보장되지 않는 소유 키 목록을 반환합니다. `enumerate() -> [(i64, (K, V))]`: 순서가 보장되지 않는 방문 순서로 항목과 0 기반 인덱스를 담은 소유 목록을 반환합니다 |
 | `Pool<T>` | `Pool.new<T>()`, `Pool.with_capacity<T>(n)`, `insert(v) -> Id<T>`, `get(id) -> T?`, `set(id, v) -> bool`, `remove(id) -> T?`, `contains`, `len`, `is_empty`, `clear` |
 | `Id<T>` | 불투명 핸들의 읽기 전용 `index`, `generation`(`u32`), 풀 식별자를 포함한 `==`. 풀에서만 생성할 수 있습니다. 내부 핸들은 비공개 풀 식별자 `u64`와 `(generation << 32) | index` 워드로 이루어진 128비트 값입니다. `Id<T>?`는 같은 크기의 무할당 값입니다 |
 | `std.fs` | `read_bytes`, `write_bytes`, `read_text`, `read_lines`, `write_text`, `write_new`, `append_text`, `exists`, `is_file`, `is_dir`, `create_dir`(상위 디렉터리 포함), `list_dir`(정렬됨), `file_size`, `modified_ms`, `copy`, `rename`, `rename_new`, `remove_file`, `remove_dir`, `remove_dir_all`, `temp_dir`, `current_dir`. 실패할 수 있는 호출은 `Result<T, str>`를 반환하며 오류 문자열은 `NotFound: `, `PermissionDenied: `, `AlreadyExists: `, `DirectoryNotEmpty: ` 같은 고정된 종류 이름으로 시작합니다. `write_text`와 `rename`은 기존 대상을 덮어쓰고, `write_new`와 `rename_new`는 기존 목적지를 보존하며 `AlreadyExists: `를 반환합니다 |

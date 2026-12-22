@@ -274,11 +274,17 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
-            MirRvalue::Shift { op, left, right, .. } => {
+            MirRvalue::Shift {
+                op, left, right, ..
+            } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
             MirRvalue::FloatAbs { operand } => write!(f, "float_abs({operand})"),
-            MirRvalue::FloatMinMax { is_max, left, right } => write!(
+            MirRvalue::FloatMinMax {
+                is_max,
+                left,
+                right,
+            } => write!(
                 f,
                 "float_{}({left}, {right})",
                 if *is_max { "max" } else { "min" }

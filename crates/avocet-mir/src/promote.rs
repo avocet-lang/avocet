@@ -695,11 +695,11 @@ impl BoundaryFinder<'_> {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
-                self.walk_expr(iterable);
+                plan.visit_exprs(|expr| self.walk_expr(expr));
                 if self.active_scope_span.is_some() {
                     collect_pattern_locals(pattern, &mut self.scope_locals);
                 }
@@ -978,11 +978,11 @@ pub(crate) fn collect_block_local_uses(
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
-                collect_expr_local_uses(iterable, defined_inside, referenced);
+                plan.visit_exprs(|expr| collect_expr_local_uses(expr, defined_inside, referenced));
                 collect_pattern_locals(pattern, defined_inside);
                 collect_block_local_uses(body, defined_inside, referenced);
             }

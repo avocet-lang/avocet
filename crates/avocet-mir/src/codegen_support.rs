@@ -16,7 +16,8 @@ use avocet_parser::UnaryOp;
 
 use crate::kernel_safety::kernel_arg_index;
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
 
 /// Reports every construct in `program` that code generation does not support yet.
@@ -149,8 +150,8 @@ impl Visitor<'_, '_> {
                 self.expr(condition);
                 self.block(body);
             }
-            MirStmt::For { iterable, body, .. } => {
-                self.expr(iterable);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| self.expr(expr));
                 self.block(body);
             }
             MirStmt::Defer { body, .. } => {
@@ -463,8 +464,11 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
     ) {
         for stmt in &block.stmts {
             match stmt {
-                MirStmt::For { iterable, body, .. } => {
-                    if matches!(iterable.ty, Ty::Map { .. }) && reported.insert(iterable.span) {
+                MirStmt::For { plan, body, .. } => {
+                    if let MirIterationSource::Expression(iterable) = &plan.source
+                        && matches!(iterable.ty, Ty::Map { .. })
+                        && reported.insert(iterable.span)
+                    {
                         out.push(
                             Diagnostic::builder(
                                 ErrorCode::E4017,
@@ -484,7 +488,9 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                         );
                     }
                     map_loops(body, source, reported, out);
-                    map_expr(iterable, source, reported, out);
+                    if let MirIterationSource::Expression(iterable) = &plan.source {
+                        map_expr(iterable, source, reported, out);
+                    }
                 }
                 MirStmt::While {
                     condition, body, ..

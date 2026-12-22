@@ -1385,12 +1385,12 @@ fn collect_block_strings(block: &MirBlock, out: &mut BTreeSet<String>) {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
                 collect_pattern_strings(pattern, out);
-                collect_expr_strings(iterable, out);
+                plan.visit_exprs(|expr| collect_expr_strings(expr, out));
                 collect_block_strings(body, out);
             }
             MirStmt::Assert { condition, .. } => collect_expr_strings(condition, out),
@@ -1428,7 +1428,9 @@ fn collect_expr_strings(expr: &MirExpr, out: &mut BTreeSet<String>) {
             match callee {
                 MirCallee::Method { receiver, .. }
                 | MirCallee::BuiltinFloatAbs(receiver)
-                | MirCallee::BuiltinFloatMinMax { receiver, .. } => collect_expr_strings(receiver, out),
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
+                    collect_expr_strings(receiver, out)
+                }
                 MirCallee::Dynamic(inner) => collect_expr_strings(inner, out),
                 // RFC-0004 §3: Python calls pass the module and attribute path as strings.
                 MirCallee::ImportedFunction { module, name } => {
@@ -1572,8 +1574,8 @@ fn collect_imported_calls_in_block(block: &MirBlock, out: &mut ImportedFnSigs) {
                 collect_imported_calls_in_expr(condition, out);
                 collect_imported_calls_in_block(body, out);
             }
-            MirStmt::For { iterable, body, .. } => {
-                collect_imported_calls_in_expr(iterable, out);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| collect_imported_calls_in_expr(expr, out));
                 collect_imported_calls_in_block(body, out);
             }
             MirStmt::Assert { condition, .. } => collect_imported_calls_in_expr(condition, out),

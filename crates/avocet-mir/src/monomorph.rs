@@ -13,7 +13,8 @@ use std::collections::HashMap;
 
 use crate::cross_module::{InstanceRoot, RootTemplate};
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
 use avocet_hir::{FnId, HirContract, HirExpr, HirExprKind, HirPattern, HirPatternKind, Ty};
 
@@ -260,8 +261,8 @@ fn rewrite_stmt(stmt: &mut MirStmt, st: &mut Mono<'_>) {
             rewrite_expr(condition, st);
             rewrite_block(body, st);
         }
-        MirStmt::For { iterable, body, .. } => {
-            rewrite_expr(iterable, st);
+        MirStmt::For { plan, body, .. } => {
+            plan.visit_exprs_mut(|expr| rewrite_expr(expr, st));
             rewrite_block(body, st);
         }
         MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}
@@ -678,12 +679,16 @@ fn subst_stmt(stmt: &mut MirStmt, subst: &HashMap<String, Ty>) {
         }
         MirStmt::For {
             pattern,
-            iterable,
+            plan,
             body,
             ..
         } => {
             subst_pattern(pattern, subst);
-            subst_expr(iterable, subst);
+            plan.visit_exprs_mut(|expr| subst_expr(expr, subst));
+            plan.item_type = subst_ty(&plan.item_type, subst);
+            if let MirIterationSource::Range(range) = &mut plan.source {
+                range.ty = subst_ty(&range.ty, subst);
+            }
             subst_block(body, subst);
         }
         MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}

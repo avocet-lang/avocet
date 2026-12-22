@@ -1880,6 +1880,31 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
+            if self.check(&TokenKind::DotDot) {
+                const RANGE_BP: u8 = 56;
+                if RANGE_BP < min_bp {
+                    break;
+                }
+                self.bump();
+                let end = self.parse_expr_bp(RANGE_BP + 1);
+                let step = if matches!(self.peek_kind(), TokenKind::Ident(name) if name == "by") {
+                    self.bump();
+                    Some(Box::new(self.parse_expr_bp(RANGE_BP + 1)))
+                } else {
+                    None
+                };
+                let span = lhs.span.merge(step.as_deref().map_or(end.span, |s| s.span));
+                lhs = Expr {
+                    kind: ExprKind::Range {
+                        start: Box::new(lhs),
+                        end: Box::new(end),
+                        step,
+                    },
+                    span,
+                };
+                continue;
+            }
+
             // Infix binary operators
             let Some((op, l_bp, r_bp, forbidden_pipe_pipe_span)) = self.peek_infix_op() else {
                 break;

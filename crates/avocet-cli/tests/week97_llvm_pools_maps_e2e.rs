@@ -186,6 +186,135 @@ fn map_iteration_compiles_with_llvm_and_matches_debug() {
 }
 
 #[test]
+fn range_iteration_compiles_with_llvm_and_matches_debug() {
+    let source = repo().join("tests/llvm_values/range_iteration.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "range_iteration",
+        &source,
+        22,
+        22,
+        &[],
+        Some(
+            "15\n9\n9223372036854775806\n-9223372036854775807\n6\n9\n9\nM8\nSEP9\n6\n0\n0\n9\n27\n0\n",
+        ),
+    );
+}
+
+#[test]
+fn dynamic_zero_range_step_traps_in_debug_and_release() {
+    let dir = scratch("range_zero_step");
+    let source = dir.join("main.avo");
+    for (case, body) in [
+        ("for", "for i in 0..3 by step { print(i) }"),
+        ("enumerate", "let values = (0..3 by step).enumerate()"),
+    ] {
+        fs::write(
+            &source,
+            format!("fn run(step: i64) {{ {body} }}\nfn main() {{ run(0) }}\n"),
+        )
+        .unwrap();
+        for (profile, release) in [("debug", false), ("release", true)] {
+            let executable = exe(&dir, &format!("{case}_{profile}"));
+            let mut command = avocet();
+            command.arg("build");
+            if release {
+                command.args(["--release", "--verbose"]);
+            }
+            let build = command
+                .arg("-o")
+                .arg(&executable)
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{}", text(&build));
+            let run = Command::new(&executable).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains("contract or assertion failed"),
+                "{}",
+                text(&run)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enumerate_index_advance_uses_checked_i64_arithmetic() {
+    let dir = scratch("enumerate_index_checked");
+    let source = dir.join("main.avo");
+    fs::write(
+        &source,
+        "fn sum_indices(values: [i64]) -> i64 {\n    let mut sum = 0\n    for (index, _) in values.enumerate() { sum += index }\n    sum\n}\nfn main() { println(sum_indices([7, 8, 9])) }\n",
+    )
+    .unwrap();
+    let executable = exe(&dir, "release");
+    let ir_path = dir.join("main.ll");
+    let build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    if used_llvm(&build) {
+        assert_eq!(count(&build, "llvm-fns"), (2, 2), "{}", text(&build));
+        let ir = fs::read_to_string(ir_path).unwrap();
+        assert!(
+            ir.contains("@llvm.sadd.with.overflow.i64"),
+            "enumerate's i64 index advance must use checked arithmetic"
+        );
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "3\n", "{}", text(&run));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invalid_range_steps_are_compile_time_diagnostics() {
+    let dir = scratch("range_invalid_step");
+    let source = dir.join("main.avo");
+    for body in [
+        "for i in 0..4 by 0 { print(i) }",
+        "let items = (0..4 by 0).enumerate()",
+        "let step: u8 = 1\n    for i in 0..4 by -step { print(i) }",
+    ] {
+        fs::write(&source, format!("fn main() {{ {body} }}\n")).unwrap();
+        let out = avocet()
+            .args(["check", "--error-format=ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["diagnostics"][0]["code"], "E4001", "{report}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn range_endpoints_remain_live_across_async_suspension() {
+    let source = repo().join("tests/llvm_values/range_async_liveness.avo");
+    let out = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
 fn map_iteration_key_and_value_kinds_compile_with_llvm() {
     let source = repo().join("tests/llvm_values/map_iteration_kinds.avo");
     debug_and_release(
@@ -273,6 +402,30 @@ fn wasm_map_iteration_reports_the_iterable_expression() {
         .arg("--target=wasm32-wasip2")
         .arg("-o")
         .arg(dir.join("map_iteration.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert!(diagnostic.contains("E4017"), "{diagnostic}");
+    assert!(diagnostic.contains("values"), "{diagnostic}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasm_map_enumerate_reports_the_map_source() {
+    let dir = scratch("wasm_map_enumerate");
+    let source = dir.join("map_enumerate.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let values = {\"key\": 1}\n    println(values.enumerate().len)\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("build")
+        .arg("--target=wasm32-wasip2")
+        .arg("-o")
+        .arg(dir.join("map_enumerate.wasm"))
         .arg(&source)
         .output()
         .unwrap();

@@ -59,8 +59,18 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w6 — LANG-5 범위 반복과 `enumerate`
 
-- [ ] 승인된 RFC-0018에 따라 half-open `start..end [by step]` Range와 checked zero/direction/overflow 동작을 구현한다. 빈·경계 범위를 Cranelift 및 실제 LLVM에서 검증한다.
-- [ ] 승인된 RFC-0018에 따라 0-based `i64` index의 eager, composable `enumerate()`를 구현한다. 빈·한 원소·index 경계, 중첩 순회 및 adapter composition을 JIT·Debug·실제 LLVM Release에서 검증한다.
+- [x] Half-open `start..end [by step]` Range를 cursor loop로 구현했다. 오름·내림·역방향·빈 범위, 8개 정수 폭과 signed/unsigned 경계 예제를 JIT, Debug 및 실제 LLVM Release에서 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)).
+- [x] 정적 zero step 진단, 동적 zero step trap, 단일 평가 순서와 async suspension 뒤 endpoint 사용을 회귀로 검증했다. Map/List COW source와 generic range endpoint도 현재 회귀에 포함한다.
+- [x] Range가 다음 step이 타입 경계를 넘을 수 있는 signed/unsigned 상한·하한에서 endpoint 밖 덧셈을 피하는지 검증했다. `i8`, `u8`, `i64::MIN` step과 기존 `i64`/`u64` 상한 사례가 JIT, Debug 및 실제 LLVM Release 회귀에 포함된다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo)).
+- [x] 0-based `i64` index의 eager `enumerate()`를 List, `str.chars()`, Range 및 native Map에 연결하고 기존 eager adapter와 조합한다. 빈·한 원소, index 순서, List/Map COW, `map`/`sum` 조합과 JIT strict allocation audit, Debug 및 실제 LLVM Release를 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo), [`iteration.avo`](../../tests/benchmarks/language_features/iteration.avo)).
+- [x] Nested List/Range `enumerate()`, `return`·`?` 조기 종료, COW 결과와 item 소유권 경로를 strict allocation audit, Debug 및 실제 LLVM Release에서 검증했다([`range_iteration.avo`](../../tests/llvm_values/range_iteration.avo)). Async cancellation 중 enumerate source가 살아 있는 loop body와 LIFO defer 정리를 Cranelift JIT/AOT에서 확인했다([`remediation_r4_e2e.rs`](../../crates/avocet-cli/tests/remediation_r4_e2e.rs)).
+- [x] `enumerate()` index 증가가 checked `i64` arithmetic으로 lowering되는지 LLVM IR에서 확인했다([`enumerate_index_advance_uses_checked_i64_arithmetic`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)). 경계 trap은 공통 checked integer lowering을 따르며 `i64` overflow의 `E3021` 계약은 [COR-6 회귀](../../crates/avocet-cli/tests/cor6_integer_e2e.rs)에서 검증한다. `i64::MAX` 크기의 source를 직접 materialize하는 검증은 현실적인 메모리 한계 때문에 수행하지 않았다.
+- [x] HIR/MIR 공통 typed plan에 source, item type, 순서 및 접근 정보를 연결했다. staged 구현 대비 paired LLVM Release workload는 +0.18%였고 checksum과 최대 RSS(28,712 KiB)가 같았다([W6 성능 보고서](../reports/benchmarks/0.1.4-w6-iteration-baseline.md)).
+- [x] Source Effect Summary에 side effects, traps, evaluation order, termination, ownership 및 item dependency 축을 추가하고 각 축에 `Known`/`Unknown` 상태를 둔다. 아직 증명하지 않은 사용자 표현식 효과와 소유권 사실은 `Unknown`으로 보존한다([IterationPlan 설계](../design/mir/iteration-plan.md)).
+- [x] 반복 source 평가 1회, Range start/end/step 순서와 유한 종료성의 최소 Known 사실을 HIR plan 생성에서 기록하고 MIR까지 전달한다. HIR unit tests가 Known/Unknown 분류를 고정한다.
+- [x] W6 관련 full regression을 다시 실행했다. week97 LLVM/Cranelift/JIT E2E 25개, async cancellation cleanup, WASM Range/List enumerate 실행 및 HIR unit tests가 통과했다.
+- [ ] Adapter/closure별 Effect Summary 및 composable adapter graph를 HIR/MIR에 연결하고 최적화 판정이 해당 사실을 소비하도록 한다.
+- [ ] Workload 크기별 측정 및 전체 성능 게이트를 완료한다. 따라서 LANG-5 전체 완료 조건은 아직 충족하지 않았다.
 
 ### 0.1.4-w7 — LANG-6 구조적 동등 비교
 
