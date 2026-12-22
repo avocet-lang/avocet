@@ -75,8 +75,19 @@ fn enum_map_value() -> i64 {
     return previous + removed
 }
 
+fn direct_record_map_value() -> i64 {
+    let mut values: {i64: Entry} = {1: Entry { name: "before", value: 23 }}
+    let snapshot = values
+    values[1] = Entry { name: "after", value: 29 }
+    let current_entry = values[1]
+    let previous_entry = snapshot[1]
+    let current = current_entry.value
+    let previous = previous_entry.value
+    return current + previous
+}
+
 pub fn main() {
-    println(composite_map_values() + tuple_map_value() + result_map_value() + enum_map_value())
+    println(composite_map_values() + tuple_map_value() + result_map_value() + enum_map_value() + direct_record_map_value())
 }
 
 test "LLVM Maps use generated descriptors for optional record values" {
@@ -84,4 +95,5 @@ test "LLVM Maps use generated descriptors for optional record values" {
     assert tuple_map_value() == 8
     assert result_map_value() == 21
     assert enum_map_value() == 36
+    assert direct_record_map_value() == 52
 }

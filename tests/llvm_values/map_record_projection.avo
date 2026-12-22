@@ -1,0 +1,13 @@
+struct Entry {
+    name: str
+    value: i64
+}
+
+fn record_field_projection() -> i64 {
+    let values: {i64: Entry} = {1: Entry { name: "abc", value: 23 }}
+    return values[1].name.len() + values[1].value
+}
+
+test "Map record field projection releases its owned lookup" {
+    assert record_field_projection() == 26
+}

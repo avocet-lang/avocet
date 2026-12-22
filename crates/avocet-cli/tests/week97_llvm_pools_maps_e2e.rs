@@ -286,7 +286,7 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
-    debug_and_release("map_composites", &source, 5, 5, &[], Some("76\n"));
+    debug_and_release("map_composites", &source, 6, 6, &[], Some("128\n"));
 
     let dir = scratch("map_composites_ir");
     let ir = dir.join("map.ll");
@@ -302,13 +302,25 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(count(&out, "llvm-fns"), (5, 5), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (6, 6), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     assert!(ir.contains("@avocet.map.descriptor."), "{ir}");
     assert!(ir.contains("@avocet.map.clone."), "{ir}");
     assert!(ir.contains("@avocet.map.drop."), "{ir}");
     assert!(ir.contains("@avocet.scan."), "{ir}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cranelift_drops_owned_record_lookup_after_field_projection() {
+    let source = repo().join("tests/llvm_values/map_record_projection.avo");
+    let output = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
 }
 
 #[test]

@@ -4485,6 +4485,9 @@ fn compile_native_cfg_body<M: Module>(
                 path.push(field.as_str());
                 root = base.as_ref();
             }
+            let owned_index_base = matches!(root, MirPlace::Index { base, .. }
+                if matches!(jit_ownership::cfg_place_ty(cfg, meta, base), Some(Ty::Map { .. })));
+            let owned_direct_index_base = owned_index_base && path.is_empty();
             let (mut base_ptr, mut base_ty) = match root {
                 MirPlace::Local { id, .. } => (
                     read_local(builder, id.0, local_vars),
@@ -4556,6 +4559,23 @@ fn compile_native_cfg_body<M: Module>(
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
             let offset = field_offset as i32;
             let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
+            if owned_direct_index_base && meta.struct_def(&base_ty).is_some() {
+                if avocet_mir::needs_rc(&fty) {
+                    builder.ins().call(rt.dup, &[val]);
+                }
+                let size = builder
+                    .ins()
+                    .iconst(types::I64, meta.struct_payload_size(&sname) as i64);
+                let align = builder.ins().iconst(types::I64, 8);
+                if let Some(&(record_scan, _)) = struct_scanners.get(&sname) {
+                    let scan = builder.ins().func_addr(ptr_ty, record_scan);
+                    builder
+                        .ins()
+                        .call(rt.drop_deferred, &[base_ptr, size, align, scan]);
+                } else {
+                    builder.ins().call(rt.drop, &[base_ptr, size, align]);
+                }
+            }
             // A narrow field is read into a word (see `cfg_body_supported`).
             if jit_ownership::narrow_int(&fty) {
                 return Ok((val, Ty::I64));
@@ -7969,12 +7989,37 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.trap, &[trap_id]);
                                         builder.ins().jump(inserted, &[]);
                                         builder.switch_to_block(inserted);
-                                    } else {
+                                    } else if jit_values::value_kind(value).is_some() {
                                         let val = float_to_word(&mut builder, val);
                                         builder.ins().call(
                                             core_refs["avocet_map_insert"],
                                             &[list, index, val],
                                         );
+                                    } else {
+                                        let val = float_to_word(&mut builder, val);
+                                        let slot = builder.create_sized_stack_slot(
+                                            StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                        );
+                                        builder.ins().stack_store(val, slot, 0);
+                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                        let new_map = builder.ins().call(
+                                            core_refs["avocet_map_insert_owned_v1"],
+                                            &[list, index, value_ptr],
+                                        );
+                                        let status = builder.inst_results(new_map)[0];
+                                        let succeeded =
+                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                        let inserted = builder.create_block();
+                                        let failed = builder.create_block();
+                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                        builder.switch_to_block(failed);
+                                        let trap_id = builder.ins().iconst(
+                                            types::I64,
+                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                        );
+                                        builder.ins().call(rt.trap, &[trap_id]);
+                                        builder.ins().jump(inserted, &[]);
+                                        builder.switch_to_block(inserted);
                                     }
                                     continue;
                                 }
