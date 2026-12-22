@@ -27,6 +27,7 @@
 | [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | 없음 |
 | [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
+| [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 
 ## 작성
 
