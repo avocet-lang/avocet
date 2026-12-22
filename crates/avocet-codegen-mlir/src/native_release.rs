@@ -959,7 +959,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
-                        && operands.iter().all(|(_, ty)| box_payload(ty))
+                        && operands
+                            .iter()
+                            .all(|(_, ty)| box_payload(ty) || matches!(ty, MlirType::MemRefDyn(_)))
                 }
                 "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
                 // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`

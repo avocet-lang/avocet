@@ -109,6 +109,10 @@ pub fn main() {
     println(different_token(Token.Number(1.0), Token.Empty))
     println(same_token(Token.Record(Flat { id: 3, value: 4.0, label: "z" }), Token.Record(Flat { id: 3, value: 4.0, label: "z" })))
     println(different_token(Token.Record(Flat { id: 3, value: 4.0, label: "z" }), Token.Record(Flat { id: 3, value: 5.0, label: "z" })))
+    println(same_token(Token.Values([]), Token.Values([])))
+    println(same_token(Token.Values([1.0, -0.0]), Token.Values([1.0, 0.0])))
+    println(same_token(Token.Values([nan]), Token.Values([nan])))
+    println(different_token(Token.Values([nan]), Token.Values([nan])))
     println(same_wrapper(Wrapper.Value(Token.Pair(4, "nested")), Wrapper.Value(Token.Pair(4, "nested"))))
     println(different_wrapper(Wrapper.Value(Token.Empty), Wrapper.Value(Token.Number(1.0))))
 }
@@ -153,7 +157,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));
