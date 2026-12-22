@@ -150,6 +150,11 @@ impl LspServer {
             .unwrap_or_default();
 
         let mut stamps = vec![(manifest.to_path_buf(), modified(manifest))];
+        let lockfile = manifest
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(avocet_pkg::LOCKFILE_NAME);
+        stamps.push((lockfile.clone(), modified(&lockfile)));
         let mut entries = Vec::new();
         let workspace = match avocet_pkg::resolve_workspace_offline(manifest) {
             Ok(workspace) => {
