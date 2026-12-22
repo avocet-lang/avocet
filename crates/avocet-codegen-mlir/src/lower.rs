@@ -2594,6 +2594,41 @@ impl<'a> FnLowerer<'a> {
                 if self.native_release
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::VariantEq { .. }
+                    )
+                    && matches!(plan.node(plan.root).ty, Ty::Optional(_) | Ty::Result { .. })
+                    && !matches!(
+                        &plan.node(plan.root).ty,
+                        Ty::Optional(inner)
+                            if matches!(inner.as_ref(), Ty::Named { name, .. }
+                                if name == "std.arena.Id" || name == "ffi.Ptr")
+                    )
+                    && lty == MlirType::AvocetObj
+                    && rty == MlirType::AvocetObj
+                {
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_variant".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
                     && let avocet_hir::ValueEqKind::SequenceEq { element } =
                         &plan.node(plan.root).kind
                 {

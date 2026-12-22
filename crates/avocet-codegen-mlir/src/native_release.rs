@@ -623,6 +623,57 @@ fn collect_callees(ops: &[MlirOp], out: &mut Vec<String>) {
     }
 }
 
+fn variant_eq_payload_supported(
+    plan: &avocet_hir::ValueEqPlan,
+    id: avocet_hir::ValueEqPlanId,
+) -> bool {
+    let node = plan.node(id);
+    let scalar = |ty: &Ty| {
+        matches!(
+            ty,
+            Ty::Bool
+                | Ty::I8
+                | Ty::I16
+                | Ty::I32
+                | Ty::I64
+                | Ty::U8
+                | Ty::U16
+                | Ty::U32
+                | Ty::U64
+                | Ty::F32
+                | Ty::F64
+                | Ty::Str
+                | Ty::Unit
+        ) || matches!(
+            ty,
+            Ty::Named { name, .. }
+                if matches!(name.as_str(), "std.time.Duration" | "std.time.Instant" | "ffi.Ptr")
+        )
+    };
+    match &node.kind {
+        avocet_hir::ValueEqKind::ScalarEq => scalar(&node.ty),
+        avocet_hir::ValueEqKind::SequenceEq { element } => {
+            let item = plan.node(*element);
+            matches!(item.kind, avocet_hir::ValueEqKind::ScalarEq) && scalar(&item.ty)
+        }
+        _ => false,
+    }
+}
+
+fn variant_eq_plan_supported(plan: &avocet_hir::ValueEqPlan) -> bool {
+    let node = plan.node(plan.root);
+    let avocet_hir::ValueEqKind::VariantEq { variants } = &node.kind else {
+        return false;
+    };
+    matches!(node.ty, Ty::Optional(_) | Ty::Result { .. })
+        && variants.iter().all(|(_, fields)| {
+            fields.len() <= 1
+                && fields
+                    .iter()
+                    .all(|id| variant_eq_payload_supported(plan, *id))
+        })
+}
+
 fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
     for op in ops {
         let supported = match op {
@@ -978,6 +1029,24 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 };
                                 offsets.len() == count
                             }) && plan.validate_current_lowering().is_ok()
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
+                "avocet.value_eq_variant" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan),
+                        (
+                            [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                        ) if variant_eq_plan_supported(plan)
                     ) && attrs
                         .iter()
                         .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
