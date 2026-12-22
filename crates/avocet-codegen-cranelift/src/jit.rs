@@ -1203,6 +1203,59 @@ pub(crate) fn emit_boxed_eq(
     }
 }
 
+/// Compares a flat Record/Tuple whose fields are scalar ValueEqPlan leaves. Aggregate payloads
+/// are loaded from their declared memory layout; fields keep their scalar equality semantics.
+pub(crate) fn emit_scalar_aggregate_eq(
+    builder: &mut FunctionBuilder<'_>,
+    str_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    structs: &[avocet_hir::HirStruct],
+) -> Result<Value, String> {
+    use avocet_hir::{Ty, ValueEqKind, ValueLayouts};
+
+    let root = plan.node(plan.root);
+    let children: Vec<_> = match &root.kind {
+        ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
+        ValueEqKind::TupleEq { elements } => elements.clone(),
+        _ => return Err("expected a RecordEq or TupleEq plan".into()),
+    };
+    if children.is_empty() {
+        return Ok(builder.ins().iconst(types::I64, 1));
+    }
+    let layouts = ValueLayouts::new(structs);
+    let layout = layouts.record_layout(&root.ty)?;
+    let mut equal = None;
+    for (index, child) in children.into_iter().enumerate() {
+        let ty = &plan.node(child).ty;
+        if !matches!(plan.node(child).kind, ValueEqKind::ScalarEq) {
+            return Err(format!("aggregate equality child '{ty}' is not scalar"));
+        }
+        if *ty == Ty::Unit {
+            continue;
+        }
+        let offset = layout.field_offsets[index] as i32;
+        let left = load_layout_value(builder, lhs, offset, ty);
+        let right = load_layout_value(builder, rhs, offset, ty);
+        let field_eq = if *ty == Ty::Str {
+            let call = builder.ins().call(str_eq, &[left, right]);
+            builder.inst_results(call)[0]
+        } else if ty.is_float() {
+            let cmp = builder.ins().fcmp(FloatCC::Equal, left, right);
+            builder.ins().uextend(types::I64, cmp)
+        } else {
+            let cmp = builder.ins().icmp(IntCC::Equal, left, right);
+            builder.ins().uextend(types::I64, cmp)
+        };
+        equal = Some(match equal {
+            Some(prior) => builder.ins().band(prior, field_eq),
+            None => field_eq,
+        });
+    }
+    Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
+}
+
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
 /// no `alloc_at` on the token keeps in place.
 fn reuse_released_fields(
@@ -7131,12 +7184,18 @@ fn compile_native_cfg_body<M: Module>(
                                 )?;
                                 let planned_structural_eq =
                                     cfg.value_eq_plans.get(span).filter(|plan| {
-                                        needs_structural_eq(&plan.node(plan.root).ty)
-                                            && matches!(
-                                                &plan.node(plan.root).kind,
-                                                avocet_hir::ValueEqKind::SequenceEq { .. }
-                                                    | avocet_hir::ValueEqKind::VariantEq { .. }
-                                            )
+                                        matches!(
+                                            &plan.node(plan.root).kind,
+                                            avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                | avocet_hir::ValueEqKind::VariantEq { .. }
+                                                | avocet_hir::ValueEqKind::RecordEq { .. }
+                                                | avocet_hir::ValueEqKind::TupleEq { .. }
+                                        ) && (needs_structural_eq(&plan.node(plan.root).ty)
+                                            || matches!(
+                                                plan.node(plan.root).kind,
+                                                avocet_hir::ValueEqKind::RecordEq { .. }
+                                                    | avocet_hir::ValueEqKind::TupleEq { .. }
+                                            ))
                                     });
                                 let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
                                     matches!(
@@ -7153,14 +7212,32 @@ fn compile_native_cfg_body<M: Module>(
                                     let eq_ty = planned_structural_eq
                                         .map(|plan| &plan.node(plan.root).ty)
                                         .unwrap_or(&lty);
-                                    let eq = emit_boxed_eq(
-                                        &mut builder,
-                                        rt.str_eq,
-                                        list_eq,
-                                        lv,
-                                        rv,
-                                        eq_ty,
-                                    );
+                                    let eq = if let Some(plan) =
+                                        planned_structural_eq.filter(|plan| {
+                                            matches!(
+                                                plan.node(plan.root).kind,
+                                                avocet_hir::ValueEqKind::RecordEq { .. }
+                                                    | avocet_hir::ValueEqKind::TupleEq { .. }
+                                            )
+                                        }) {
+                                        emit_scalar_aggregate_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            meta.structs,
+                                        )?
+                                    } else {
+                                        emit_boxed_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            list_eq,
+                                            lv,
+                                            rv,
+                                            eq_ty,
+                                        )
+                                    };
                                     if *op == BinaryOp::Ne {
                                         builder.ins().bxor_imm(eq, 1)
                                     } else {

@@ -117,13 +117,20 @@ fn main() {
     let hir = avocet_hir::lower_and_check(&source, &parsed.program);
     assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
     let mir = avocet_mir::lower_and_check(&source, &hir.program);
-    assert_eq!(mir.program.value_eq_errors.len(), 2);
+    assert_eq!(mir.program.value_eq_errors.len(), 1);
     assert!(mir.diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "E4001"
             && diagnostic.message.contains("Holder")
             && diagnostic.message.contains("callback")
     }));
-    assert!(mir.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == "E4001" && diagnostic.message.contains("Point")
+    assert!(mir.program.functions.iter().any(|function| {
+        function.sig.name.starts_with("same__")
+            && function.cfg.value_eq_plans.values().any(|plan| {
+                plan.node(plan.root).ty
+                    == avocet_hir::Ty::Named {
+                        name: "Point".into(),
+                        args: vec![],
+                    }
+            })
     }));
 }

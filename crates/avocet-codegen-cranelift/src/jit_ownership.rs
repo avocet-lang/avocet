@@ -1764,6 +1764,19 @@ fn cfg_body_supported(
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
+                                (Some(lhs), Some(rhs))
+                                    if lhs == rhs
+                                        && cfg.value_eq_plans.values().any(|plan| {
+                                            plan.node(plan.root).ty == lhs
+                                                && matches!(
+                                                    plan.node(plan.root).kind,
+                                                    avocet_hir::ValueEqKind::RecordEq { .. }
+                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                )
+                                        }) =>
+                                {
+                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                }
                                 (Some(Ty::Str), Some(Ty::Str)) => {
                                     matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::Ne)
                                 }

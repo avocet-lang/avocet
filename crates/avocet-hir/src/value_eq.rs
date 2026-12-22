@@ -196,6 +196,7 @@ impl ValueEqPlan {
             id: ValueEqPlanId,
             path: &mut Vec<String>,
             visited: &mut std::collections::HashSet<ValueEqPlanId>,
+            allow_aggregate_root: bool,
         ) -> Result<(), ValueEqPlanError> {
             if !visited.insert(id) {
                 return Ok(());
@@ -221,13 +222,31 @@ impl ValueEqPlan {
                     for (variant, fields) in variants {
                         for (index, child) in fields.iter().enumerate() {
                             path.push(format!("{variant}[{index}]"));
-                            check(plan, *child, path, visited)?;
+                            check(plan, *child, path, visited, false)?;
                             path.pop();
                         }
                     }
                     Ok(())
                 }
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
+                ValueEqKind::TupleEq { elements }
+                    if allow_aggregate_root
+                        && elements.iter().all(|child| {
+                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
+                                && scalar_supported(&plan.node(*child).ty)
+                        }) =>
+                {
+                    Ok(())
+                }
+                ValueEqKind::RecordEq { fields }
+                    if allow_aggregate_root
+                        && fields.iter().all(|(_, child)| {
+                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
+                                && scalar_supported(&plan.node(*child).ty)
+                        }) =>
+                {
+                    Ok(())
+                }
                 _ => Err(unsupported()),
             }
         }
@@ -237,6 +256,7 @@ impl ValueEqPlan {
             self.root,
             &mut Vec::new(),
             &mut std::collections::HashSet::new(),
+            true,
         )
     }
 }
