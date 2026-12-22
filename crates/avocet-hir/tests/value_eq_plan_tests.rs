@@ -194,3 +194,53 @@ fn main() {}
     assert!(diagnostic.message.contains("MaybeCall.Yes[0]"));
     assert_eq!(diagnostic.spans[0].file, "value-eq-unsupported-payload.avo");
 }
+
+#[test]
+fn validates_flat_record_and_tuple_plans_but_rejects_nested_aggregate_fields() {
+    let hir = program(
+        r#"
+struct Flat {
+    count: i64
+    ratio: f64
+    label: str
+}
+struct Nested {
+    inner: Flat
+}
+fn main() {}
+"#,
+    );
+    let flat = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Flat".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(flat.validate_current_lowering().is_ok());
+
+    let tuple = ValueEqPlan::build(
+        &avocet_hir::Ty::Tuple(vec![
+            avocet_hir::Ty::I64,
+            avocet_hir::Ty::F64,
+            avocet_hir::Ty::Str,
+        ]),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(tuple.validate_current_lowering().is_ok());
+
+    let nested = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Nested".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested.validate_current_lowering().is_err());
+}

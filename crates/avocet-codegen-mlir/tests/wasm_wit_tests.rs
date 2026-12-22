@@ -473,6 +473,31 @@ pub fn main() {
 }
 
 #[test]
+fn wasm_flat_aggregate_equality_consumes_record_and_tuple_plans() {
+    let mir = compile_mir(
+        "wasm_value_eq_aggregate.avo",
+        r#"
+pub struct Pair { pub left: i64, pub right: f64 }
+pub fn record_eq(a: Pair, b: Pair) -> bool { return a == b }
+pub fn tuple_eq(a: (i64, str), b: (i64, str)) -> bool { return a == b }
+pub fn tuple_ne(a: (i64, str), b: (i64, str)) -> bool { return a != b }
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_value_eq_aggregate".to_string(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &opts)
+        .expect("flat Record/Tuple ValueEqPlans should lower to WASM");
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    assert!(text.contains("avocet.value_eq_aggregate"), "{text}");
+    assert!(text.contains("RecordEq"), "{text}");
+    assert!(text.contains("TupleEq"), "{text}");
+}
+
+#[test]
 fn wasm_lowers_id_values_as_two_i64_function_lanes() {
     let src = r#"
 struct Node {

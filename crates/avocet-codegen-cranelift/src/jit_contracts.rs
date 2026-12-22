@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirCallee, HirExpr, HirExprKind, Ty};
+use avocet_hir::{HirCallee, HirExpr, HirExprKind, Ty, ValueEqKind, ValueEqPlan};
 use avocet_mir::MirFn;
 use avocet_parser::{BinaryOp, ContractKind, UnaryOp};
 use cranelift_codegen::ir::{
@@ -18,8 +18,8 @@ use cranelift_module::{FuncId, Module};
 use super::{
     ConstVal, LocalRtRefs, LocalStringSource, ProgramMeta, RtFuncs, StringSource, TrapTable,
     clif_val_ty, collect_old_exprs, emit_boxed_eq, emit_checked_integer_binop,
-    emit_native_narrow_check, load_layout_value, needs_structural_eq, parse_float_literal,
-    parse_int_literal, target_type_name, zero_value,
+    emit_native_narrow_check, emit_scalar_aggregate_eq, load_layout_value, needs_structural_eq,
+    parse_float_literal, parse_int_literal, target_type_name, zero_value,
 };
 
 struct ContractEmitter<'a, 'b> {
@@ -336,6 +336,29 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 rhs,
                 left_ty,
             );
+            if op == BinaryOp::Eq {
+                return Ok(eq);
+            }
+            let ne = self.builder.ins().icmp_imm(IntCC::Equal, eq, 0);
+            return Ok(self.builder.ins().uextend(types::I64, ne));
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && matches!(left_ty, Ty::Tuple(_) | Ty::Named { .. })
+            && let Ok(plan) = ValueEqPlan::build(left_ty, self.meta.structs, self.meta.enums)
+            && plan.validate_current_lowering().is_ok()
+            && matches!(
+                plan.node(plan.root).kind,
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+            )
+        {
+            let eq = emit_scalar_aggregate_eq(
+                &mut self.builder,
+                self.rt.str_eq,
+                lhs,
+                rhs,
+                &plan,
+                self.meta.structs,
+            )?;
             if op == BinaryOp::Eq {
                 return Ok(eq);
             }

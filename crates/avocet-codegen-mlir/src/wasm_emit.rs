@@ -2554,6 +2554,62 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
+                "avocet.value_eq_aggregate" => {
+                    if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
+                    {
+                        let plan = attr_str(attrs, "plan").and_then(|raw| {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        });
+                        let offsets = attr_str(attrs, "offsets")
+                            .and_then(|raw| serde_json::from_str::<Vec<u32>>(raw).ok());
+                        if let (Some(plan), Some(offsets)) = (plan, offsets) {
+                            let children: Vec<_> = match &plan.node(plan.root).kind {
+                                avocet_hir::ValueEqKind::RecordEq { fields } => {
+                                    fields.iter().map(|(_, id)| *id).collect()
+                                }
+                                avocet_hir::ValueEqKind::TupleEq { elements } => elements.clone(),
+                                _ => {
+                                    self.unsupported
+                                        .push("aggregate equality has a non-aggregate plan".into());
+                                    return;
+                                }
+                            };
+                            let mut first = true;
+                            for (index, child) in children.into_iter().enumerate() {
+                                let ty = &plan.node(child).ty;
+                                if *ty == avocet_hir::Ty::Unit {
+                                    continue;
+                                }
+                                let field_mlir_ty = crate::lower::ty_to_mlir(ty);
+                                let field_ty = mlir_ty_to_wasm(&field_mlir_ty);
+                                let locals = [left, right].map(|value| {
+                                    self.emit_get(value, WasmValType::I32);
+                                    self.emit_wasm_load_typed(&field_mlir_ty, offsets[index]);
+                                    let local = self.alloc_anon_local(field_ty);
+                                    wasm_indexed(&mut self.code, 0x21, local);
+                                    local
+                                });
+                                self.emit_value_eq(ty, locals[0], locals[1]);
+                                if !first {
+                                    self.code.push(0x71); // i32.and
+                                }
+                                first = false;
+                            }
+                            if first {
+                                wasm_i32(&mut self.code, 1);
+                            }
+                            if attrs.iter().any(|(key, value)| {
+                                key == "negate" && matches!(value, MlirAttr::Bool(true))
+                            }) {
+                                self.code.push(0x45); // i32.eqz
+                            }
+                            self.emit_set(res, WasmValType::I32);
+                        } else {
+                            self.unsupported
+                                .push("aggregate equality has invalid plan or offsets".into());
+                        }
+                    }
+                }
                 "avocet.cmp_eq" if operands.iter().all(|(_, ty)| *ty == MlirType::AvocetStr) => {
                     if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
                     {
@@ -2885,6 +2941,11 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x05);
                 wasm_i32(&mut self.code, 0);
                 self.code.push(0x0B);
+            }
+            Ty::Named { name, .. } if name == "ffi.Ptr" => {
+                wasm_indexed(&mut self.code, 0x20, a);
+                wasm_indexed(&mut self.code, 0x20, b);
+                self.code.push(0x46); // i32.eq
             }
             Ty::Tuple(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } | Ty::Error => {
                 self.unsupported

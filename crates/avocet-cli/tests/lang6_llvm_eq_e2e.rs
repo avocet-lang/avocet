@@ -2,8 +2,11 @@
 
 use std::{fs, path::PathBuf, process::Command};
 
-fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("avocet_lang6_llvm_eq_{}", std::process::id()));
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "avocet_lang6_llvm_eq_{name}_{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -23,8 +26,8 @@ fn text(out: &std::process::Output) -> String {
 }
 
 #[test]
-fn llvm_release_consumes_value_eq_plan_for_lists() {
-    let dir = scratch();
+fn llvm_release_consumes_value_eq_plans_for_lists_records_and_tuples() {
+    let dir = scratch("release");
     let source = dir.join("list_eq.avo");
     let executable = dir.join(format!("list_eq{}", std::env::consts::EXE_SUFFIX));
     let llvm_ir = dir.join("list_eq.ll");
@@ -35,6 +38,11 @@ fn same(left: [i64], right: [i64]) -> bool { return left == right }
 fn different(left: [i64], right: [i64]) -> bool { return left != right }
 fn same_float(left: f64, right: f64) -> bool { return left == right }
 fn different_float(left: f64, right: f64) -> bool { return left != right }
+struct Flat { id: i64, value: f64, label: str }
+fn same_flat(left: Flat, right: Flat) -> bool { return left == right }
+fn different_flat(left: Flat, right: Flat) -> bool { return left != right }
+fn same_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left == right }
+fn different_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left != right }
 
 pub fn main() {
     println(same([1, 2], [1, 2]))
@@ -45,7 +53,13 @@ pub fn main() {
     println(same_float(nan, nan))
     println(different_float(nan, nan))
     println(same_float(-0.0, 0.0))
+    println(same_flat(Flat { id: 1, value: 2.0, label: "x" }, Flat { id: 1, value: 2.0, label: "x" }))
+    println(same_flat(Flat { id: 1, value: 2.0, label: "x" }, Flat { id: 2, value: 2.0, label: "x" }))
+    println(different_flat(Flat { id: 1, value: 2.0, label: "x" }, Flat { id: 2, value: 2.0, label: "x" }))
+    println(same_tuple((1, -0.0, "x"), (1, 0.0, "x")))
+    println(different_tuple((1, 0.0, "x"), (1, 0.0, "y")))
 }
+
 "#,
     )
     .unwrap();
@@ -70,6 +84,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
+    assert!(summary.contains("llvm-fns=9/9"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -77,15 +92,40 @@ pub fn main() {
         "{}\n{ir}",
         text(&build)
     );
+    assert!(ir.contains("call i64 @avocet_str_eq(ptr"), "{ir}");
+    assert!(ir.contains("fcmp oeq double"), "{ir}");
     let run = Command::new(&executable).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));
     assert_eq!(release_stdout, String::from_utf8(debug.stdout).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jitted_contracts_compare_flat_records_structurally() {
+    let dir = scratch("contract");
+    let source = dir.join("record_contract.avo");
+    fs::write(
+        &source,
+        r#"
+struct Pair { left: i64, right: f64 }
+fn same(left: Pair, right: Pair) -> bool
+    requires left == right
+{ return true }
+pub fn main() {
+    println(same(Pair { left: 2, right: -0.0 }, Pair { left: 2, right: 0.0 }))
+}
+"#,
+    )
+    .unwrap();
+    let run = avocet().args(["run"]).arg(&source).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "true\n");
     fs::remove_dir_all(dir).unwrap();
 }
