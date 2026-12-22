@@ -260,6 +260,77 @@ fn c_calls_and_callbacks_compile_with_llvm_and_pin_the_fallback_list() {
     let _ = fs::remove_dir_all(&lib);
 }
 
+/// A C call that takes `s.as_c_str()` and `s.len` compiles with LLVM: the `len` field of a
+/// `str` is a C integer argument like any `i64`.
+#[test]
+fn c_call_with_string_length_argument_compiles_with_llvm() {
+    let Some(compiler) = compiler() else {
+        return;
+    };
+    let dir = scratch("str_len_arg");
+    fs::write(
+        dir.join("bytes.h"),
+        "#include <stdint.h>\nint64_t byte_sum(const char *text, int64_t len);\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("bytes.c"),
+        "#include \"bytes.h\"\nint64_t byte_sum(const char *text, int64_t len) {\n    int64_t total = 0;\n    for (int64_t i = 0; i < len; i++) total += (unsigned char)text[i];\n    return total;\n}\n",
+    )
+    .unwrap();
+    let source = dir.join("lens.avo");
+    fs::write(
+        &source,
+        r#"use c "bytes.h" as c
+
+fn sum(text: str) -> i64 {
+    return ffi { c.byte_sum(text.as_c_str(), text.len) }
+}
+
+fn sum_parts(parts: [str]) -> i64 {
+    let mut total = 0
+    for part in parts {
+        total += ffi { c.byte_sum(part.as_c_str(), part.len) }
+    }
+    return total
+}
+
+fn main() {
+    let tail = "yz"
+    let name = "x{tail}"
+    println(sum("abc"))
+    println(sum(name))
+    println(sum(""))
+    println(sum("é"))
+    println(sum_parts(["a", name, ""]))
+}
+"#,
+    )
+    .unwrap();
+    shared_library(compiler, &dir.join("bytes.c"), &dir, "bytes");
+    let args = [
+        "-L".as_ref(),
+        dir.as_os_str(),
+        "-l".as_ref(),
+        "bytes".as_ref(),
+        source.as_os_str(),
+    ];
+    let expected = "294\n363\n0\n364\n460\n";
+    let debug_exe = exe(&dir, "lens_debug");
+    build(&args, false, &debug_exe);
+    assert_eq!(stdout(&run(&debug_exe, Some(&dir))), expected);
+
+    let release_exe = exe(&dir, "lens_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("leaves"), "{}", text(&out));
+        assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe, Some(&dir))), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn elm_acceptance_example_builds_every_module_with_llvm() {
     let Some(compiler) = compiler() else {

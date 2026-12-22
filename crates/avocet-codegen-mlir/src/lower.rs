@@ -1516,6 +1516,8 @@ impl<'a> FnLowerer<'a> {
                 Ty::Tuple(elems) if self.native_release || self.wasm => {
                     elems.get(field.parse::<usize>().ok()?).cloned()
                 }
+                // `s.len`, `xs.len`, `m.len`: the length reads below.
+                Ty::Str | Ty::List(_) | Ty::Map { .. } if field == "len" => Some(Ty::I64),
                 _ => None,
             },
             MirPlace::Index { base, .. } => match self.place_avo_ty(base)? {

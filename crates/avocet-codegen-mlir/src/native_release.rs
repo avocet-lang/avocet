@@ -284,13 +284,44 @@ pub fn prepare_native_release(
     prepare(program, options, None)
 }
 
-/// [`prepare_native_release`] for one module of a workspace (Week 94).
+/// [`prepare_native_release`] for one module of a workspace (Week 94). The module sees every
+/// other module's records and enums, as Cranelift's workspace build does, so a record of an
+/// imported module lays out even when the records inside it come from modules it does not
+/// import itself.
 pub fn prepare_native_release_module(
     program: &MirProgram,
     options: &MlirLowerOptions,
     module: &WorkspaceModule<'_>,
 ) -> Result<NativeRelease, String> {
-    prepare(program, options, Some(module))
+    let view: Vec<(&str, &MirProgram)> = module
+        .project
+        .iter()
+        .map(|(name, mir)| (name.as_str(), *mir))
+        .collect();
+    let Some(own) = view.iter().position(|(name, _)| *name == module.name) else {
+        return prepare(program, options, Some(module));
+    };
+    let (structs, enums) = avocet_mir::project_types::foreign_types(own, &view);
+    let mut program = program.clone();
+    for s in structs {
+        if !program
+            .imported_structs
+            .iter()
+            .any(|known| known.name == s.name)
+        {
+            program.imported_structs.push(s);
+        }
+    }
+    for e in enums {
+        if !program
+            .imported_enums
+            .iter()
+            .any(|known| known.name == e.name)
+        {
+            program.imported_enums.push(e);
+        }
+    }
+    prepare(&program, options, Some(module))
 }
 
 fn prepare(

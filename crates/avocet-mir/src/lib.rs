@@ -17,6 +17,7 @@ pub mod mir;
 pub mod monomorph;
 mod mvs;
 pub mod perceus;
+pub mod project_types;
 pub mod promote;
 mod task_outline;
 pub mod uniqueness;

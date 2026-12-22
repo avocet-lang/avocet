@@ -1,0 +1,5 @@
+// A record with a heap field that `app` reaches only through `cell`.
+pub struct Style {
+    pub name: str
+    pub bold: bool
+}

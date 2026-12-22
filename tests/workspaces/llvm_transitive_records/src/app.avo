@@ -1,0 +1,26 @@
+// `app` imports `cell` but not `style`: LLVM lays out `Session` from every module's records.
+use cell
+
+pub struct Session {
+    pub title: str
+    pub grid: cell.Grid
+    pub frames: i64
+}
+
+pub fn open(title: str, n: i64) -> Session {
+    return Session { title: title, grid: cell.grid(n, title), frames: 0 }
+}
+
+pub fn width(session: Session) -> i64 {
+    return session.grid.cells.len
+}
+
+pub fn render(session: mut Session) {
+    session.frames += 1
+    session.title = session.title + "*"
+}
+
+pub fn describe(session: Session) -> str {
+    let first = session.grid.cells[0]
+    return "{session.title} {session.frames} {session.grid.cells.len} {first.symbol} {first.style.name}"
+}

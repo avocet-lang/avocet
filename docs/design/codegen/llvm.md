@@ -32,7 +32,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 4. `clang -O3` 또는 `llc -O3`로 오브젝트를 만든다.
 5. Cranelift 오브젝트와 링크한다. 프로그램 진입점은 Cranelift 오브젝트에 있다.
 
-작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만든다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다.
+작업 공간은 모듈마다 LLVM 오브젝트를 하나씩 만든다. 다른 모듈의 함수는 [모듈 ABI](abi-lowering.md#모듈-심볼)로 호출한다. 각 모듈은 직접 가져온 모듈뿐 아니라 작업 공간 모든 모듈의 레코드와 enum을 정규화된 이름으로 본다. Cranelift 작업 공간 빌드와 같은 [`avocet_mir::project_types`](../../../crates/avocet-mir/src/project_types.rs)를 사용하므로, 가져온 레코드 안에 가져오지 않은 모듈의 레코드가 들어 있어도 두 백엔드가 같은 배치로 해제한다. [실행 검증](../../../tests/workspaces/llvm_transitive_records)
 
 ## Interfaces and Contracts
 
@@ -51,6 +51,8 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
 
 리스트 `__slice(start, end)`는 `avocet.list_slice`로 하강하고 `avocet_list_slice`를 호출한다. 상자 목록(`AvocetList`)과 고유 크기로 저장한 스칼라 목록(`[i64]`, `[f64]`, `[bool]`, `[i32]`, `[u8]` 등)을 받으며, 결과는 입력과 같은 목록 타입이다. 런타임이 원소 stride를 보존해 `start..end` 범위를 복사하며 경계는 런타임과 동일하게 입력 길이에 맞춰 제한한다. 원소가 참조 카운트 대상이면 결과 목록의 각 원소에 `avocet_list_dup_elems`를 호출한다. 이는 Cranelift의 `CoreShared` 메서드 호출 규칙과 같다. 이 연산을 포함한 정렬 함수도 함수 전체를 LLVM으로 내릴 수 있다.
+
+`str`, 리스트, Map의 `len` 필드는 `i64`로 타입이 정해진다. 따라서 문자열 보간의 일부나 C 함수의 정수 인자(`ffi { c.f(s.as_c_str(), s.len) }`)로 쓰여도 LLVM이 그대로 하강한다. [보간 검증](../../../tests/llvm_values/len_interpolation.avo)
 
 내장 `str` 메서드는 `avocet.str_method`로 하강해 Cranelift 네이티브 경로와 같은 런타임 함수를 호출한다. 인자는 빌리고 새 값을 돌려받는다. `chars()`와 `split(sep)`은 [`avocet_str_chars`·`avocet_str_split`](../../../runtime/avocet-rt/src/core.rs)이 만든 새 문자열들의 소유 `[str]` 목록(`AvocetList`)을 받는다. 빈 구분자는 `chars()`와 같다. `[str]`의 `join(sep)`(MIR `__join`)은 `avocet.str_join`으로 하강해 `avocet_str_join`을 호출하고 목록과 구분자를 빌려 새 문자열을 받는다. 받은 값의 해제는 MIR의 규칙을 따른다. [실행 검증](../../../tests/llvm_values/str_split_join.avo)
 

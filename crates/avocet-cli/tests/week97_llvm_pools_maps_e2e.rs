@@ -9,6 +9,7 @@
 //!   LLVM through `Map.keys` and keyed reads.
 //! - `tests/llvm_values/str_split_join.avo` calls `str.chars`, `str.split` and `[str].join`
 //!   with LLVM.
+//! - `tests/llvm_values/len_interpolation.avo` interpolates `str`, list and Map `.len` fields.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
 //! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
 //!   inputs, and that sorting leaves its source list unchanged.
@@ -202,6 +203,13 @@ fn str_chars_split_and_join_compile_with_llvm_and_match_debug() {
     let source = repo().join("tests/llvm_values/str_split_join.avo");
     let expected = "6\n0\n3\nccc-bb-a\n\nü\n\nx,y,z\n[]\n3\n4\na,,b,\n15\n";
     debug_and_release("str_split_join", &source, 6, 6, &[], Some(expected));
+}
+
+#[test]
+fn len_fields_interpolate_with_llvm_and_match_debug() {
+    let source = repo().join("tests/llvm_values/len_interpolation.avo");
+    let expected = "héllo: 6 bytes, 3 items, 2 keys\n: 0 bytes, 0 items, 0 keys\nkim (2) 3\n";
+    debug_and_release("len_interpolation", &source, 3, 3, &[], Some(expected));
 }
 
 #[test]

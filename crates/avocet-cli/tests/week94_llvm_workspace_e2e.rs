@@ -8,6 +8,8 @@
 //!   and record lists, and a binding a second `match` shadows compile to LLVM: the
 //!   `tests/llvm_values/records_enums.avo` fixture builds with no function left to Cranelift and
 //!   prints what the Debug build prints.
+//! - A module's records may hold records of modules it does not import
+//!   (`tests/workspaces/llvm_transitive_records`).
 
 use std::{
     fs,
@@ -118,6 +120,30 @@ fn workspace_release_compiles_every_module_with_llvm_and_matches_debug() {
         assert!(ir.contains("; ---- module geo ----"), "{ir}");
         assert!(ir.contains("; ---- module app ----"), "{ir}");
         assert!(ir.contains("avocet_mod_67656f_fn_label"), "{ir}");
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `app` imports `cell` but not `style`, whose record `cell.Cell` holds: each module sees every
+/// other module's records, as Cranelift's workspace build does, so `app.Session` lays out and
+/// every function compiles with LLVM.
+#[test]
+fn records_of_modules_a_module_does_not_import_compile_with_llvm() {
+    let dir = scratch("transitive");
+    let manifest = repo().join("tests/workspaces/llvm_transitive_records/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let debug_exe = exe(&dir, "tr_debug");
+    build(&args, false, &debug_exe);
+    let expected = stdout(&run(&debug_exe));
+    assert_eq!(expected, "3\ndemo** 2 3 c0 demo\ndemo 0 3 c0 demo\n");
+
+    let release_exe = exe(&dir, "tr_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("leaves"), "{}", text(&out));
+        assert_eq!(llvm_fns(&out), (6, 6), "{}", text(&out));
         assert_eq!(stdout(&run(&release_exe)), expected);
     }
     let _ = fs::remove_dir_all(&dir);
