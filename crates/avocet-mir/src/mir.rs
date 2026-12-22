@@ -7,8 +7,8 @@ use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
     EnumId, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, IterationAccess, IterationEffectSummary, IterationOrder, LocalId, LocalInfo,
-    StructId, TraitId, Ty,
+    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,8 @@ pub struct MirIterationPlan {
     pub order: IterationOrder,
     pub access: IterationAccess,
     pub effects: IterationEffectSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapters: Option<IterationAdapterGraph>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +186,22 @@ pub enum MirIterationSource {
 }
 
 impl MirIterationPlan {
+    /// Applies conservative adapter rewrites before CFG ownership analysis consumes the plan.
+    pub fn apply_adapter_optimizations(&mut self) {
+        let MirIterationSource::Expression(expr) = &mut self.source else {
+            return;
+        };
+        let Some(graph) = &mut self.adapters else {
+            return;
+        };
+        *expr = optimize_adapter_expression(expr, graph);
+    }
+
+    /// Returns the normalized source consumed by CFG lowering after the MIR adapter pass.
+    pub fn optimized_source(&self) -> MirIterationSource {
+        self.source.clone()
+    }
+
     pub fn visit_exprs(&self, mut visit: impl FnMut(&MirExpr)) {
         match &self.source {
             MirIterationSource::Expression(expr) => visit(expr),
@@ -196,6 +214,122 @@ impl MirIterationPlan {
             MirIterationSource::Expression(expr) => visit(expr),
             MirIterationSource::Range(range) => range.expressions_mut().for_each(visit),
         }
+    }
+}
+
+fn optimize_adapter_expression(expr: &MirExpr, graph: &mut IterationAdapterGraph) -> MirExpr {
+    if let MirExprKind::Block(block) = &expr.kind {
+        if !graph.permits_pure_fusion() {
+            return expr.clone();
+        }
+        let candidate = graph.nodes.iter().position(|node| {
+            node.span == expr.span
+                && node.kind == IterationAdapterKind::Map
+                && matches!(&node.input_type, Ty::List(_))
+                && node.input_type == node.output_type
+                && node.closure.as_ref().is_some_and(|closure| {
+                    closure.identity_parameter == Some(0)
+                        && closure.effects.permits_pure_fusion_with(&closure.effects)
+                })
+        });
+        if let Some(index) = candidate
+            && let Some(MirStmt::For { plan, .. }) = block
+                .stmts
+                .iter()
+                .find(|stmt| matches!(stmt, MirStmt::For { .. }))
+        {
+            graph.nodes[index].elided = true;
+            if let MirIterationSource::Expression(source) = &plan.source {
+                let optimized = optimize_adapter_expression(source, graph);
+                let identity_map_chain = graph.nodes.iter().all(|node| {
+                    node.kind == IterationAdapterKind::Map
+                        && node.input_type == node.output_type
+                        && node.closure.as_ref().is_some_and(|closure| {
+                            closure.identity_parameter == Some(0)
+                                && closure.effects.permits_pure_fusion_with(&closure.effects)
+                        })
+                });
+                if identity_map_chain
+                    && optimized.ty == graph.source_type
+                    && graph.permits_pure_fusion()
+                {
+                    for node in &mut graph.nodes {
+                        node.elided = true;
+                    }
+                }
+                return optimized;
+            }
+        }
+        let mut rewritten = block.clone();
+        for stmt in &mut rewritten.stmts {
+            if let MirStmt::For { plan, .. } = stmt
+                && let MirIterationSource::Expression(source) = &mut plan.source
+            {
+                *source = optimize_adapter_expression(source, graph);
+            }
+        }
+        return MirExpr {
+            kind: MirExprKind::Block(rewritten),
+            ty: expr.ty.clone(),
+            span: expr.span,
+        };
+    }
+
+    let MirExprKind::Call {
+        callee:
+            MirCallee::Method {
+                receiver,
+                method,
+                is_mut_self,
+            },
+        args,
+    } = &expr.kind
+    else {
+        return expr.clone();
+    };
+
+    let receiver = optimize_adapter_expression(receiver, graph);
+    let graph_allows_fusion = graph.permits_pure_fusion();
+    let Some(node) = graph.nodes.iter_mut().find(|node| node.span == expr.span) else {
+        return MirExpr {
+            kind: MirExprKind::Call {
+                callee: MirCallee::Method {
+                    receiver: Box::new(receiver),
+                    method: method.clone(),
+                    is_mut_self: *is_mut_self,
+                },
+                args: args.clone(),
+            },
+            ty: expr.ty.clone(),
+            span: expr.span,
+        };
+    };
+    let can_elide_identity_map = method == "map"
+        && node.kind == IterationAdapterKind::Map
+        && matches!(&node.input_type, Ty::List(_))
+        && node.input_type == node.output_type
+        && graph_allows_fusion
+        && node.closure.as_ref().is_some_and(|closure| {
+            closure.identity_parameter == Some(0)
+                && closure.effects.permits_pure_fusion_with(&closure.effects)
+        });
+    if can_elide_identity_map {
+        node.elided = true;
+        return receiver;
+    }
+    node.elided = false;
+
+    MirExpr {
+        kind: MirExprKind::Call {
+            callee: MirCallee::Method {
+                receiver: Box::new(receiver),
+                method: method.clone(),
+                is_mut_self: *is_mut_self,
+            },
+            args: args.clone(),
+        },
+        ty: expr.ty.clone(),
+        span: expr.span,
     }
 }
 

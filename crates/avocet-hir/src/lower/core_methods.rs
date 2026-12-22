@@ -22,7 +22,8 @@ use avocet_parser as ast;
 use super::BodyChecker;
 use crate::hir::{
     BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan, HirMatchArm,
-    HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart, LocalId,
+    HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart, IterationAdapterGraph,
+    IterationAdapterKind, IterationClosureSummary, LocalId,
 };
 use crate::ty::Ty;
 
@@ -1434,7 +1435,7 @@ impl BodyChecker<'_, '_> {
                     b.for_(
                         x,
                         elem,
-                        recv,
+                        recv.clone(),
                         vec![b.set(acc, elem, AssignOp::AddAssign, b.local(x, elem))],
                     ),
                 ];
@@ -1522,16 +1523,35 @@ impl BodyChecker<'_, '_> {
                     vec![b.local(acc, &acc_ty), b.local(x, elem)],
                     &acc_ty,
                 );
+                let input_ty = recv.ty.clone();
                 let stmts = vec![
                     b.let_(acc, init),
                     b.for_(
                         x,
                         elem,
-                        recv,
+                        recv.clone(),
                         vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
                     ),
                 ];
-                b.block_expr(stmts, b.local(acc, &acc_ty))
+                let mut graph = IterationAdapterGraph::from_expression(&recv)
+                    .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
+                graph.append(
+                    IterationAdapterKind::Fold,
+                    input_ty,
+                    acc_ty.clone(),
+                    Some(IterationClosureSummary::from_expression(&f)),
+                    b.span,
+                );
+                let mut output = b.block_expr(stmts, b.local(acc, &acc_ty));
+                if let HirExprKind::Block(block) = &mut output.kind
+                    && let Some(HirStmt::For { plan, .. }) = block
+                        .stmts
+                        .iter_mut()
+                        .find(|stmt| matches!(stmt, HirStmt::For { .. }))
+                {
+                    plan.adapters = Some(graph);
+                }
+                output
             }
             "sort_by" => {
                 let Some(arg) = args.first() else {
@@ -1681,8 +1701,33 @@ impl BodyChecker<'_, '_> {
                     }
                 };
                 let init_ty = init.ty.clone();
+                let input_ty = recv.ty.clone();
+                let output_ty = init_ty.clone();
+                let mut graph = IterationAdapterGraph::from_expression(&recv)
+                    .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
+                let kind = match name {
+                    "map" => IterationAdapterKind::Map,
+                    "filter" => IterationAdapterKind::Filter,
+                    _ => IterationAdapterKind::Count,
+                };
+                graph.append(
+                    kind,
+                    input_ty,
+                    output_ty,
+                    Some(IterationClosureSummary::from_expression(f)),
+                    b.span,
+                );
                 let stmts = vec![b.let_(acc_ty, init), b.for_(x, elem, recv, body)];
-                b.block_expr(stmts, b.local(acc_ty, &init_ty))
+                let mut output = b.block_expr(stmts, b.local(acc_ty, &init_ty));
+                if let HirExprKind::Block(block) = &mut output.kind
+                    && let Some(HirStmt::For { plan, .. }) = block
+                        .stmts
+                        .iter_mut()
+                        .find(|stmt| matches!(stmt, HirStmt::For { .. }))
+                {
+                    plan.adapters = Some(graph);
+                }
+                output
             }
             "any" | "all" | "find" => {
                 let negate = name == "all";

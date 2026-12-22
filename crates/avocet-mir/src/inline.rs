@@ -1015,6 +1015,7 @@ fn remap_iteration_plan(
         order: plan.order,
         access: plan.access,
         effects: plan.effects.clone(),
+        adapters: plan.adapters.clone(),
     }
 }
 

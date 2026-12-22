@@ -391,6 +391,8 @@ pub struct HirIterationPlan {
     pub order: IterationOrder,
     pub access: IterationAccess,
     pub effects: IterationEffectSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapters: Option<IterationAdapterGraph>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +410,207 @@ pub enum IterationOrder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IterationAccess {
     ReadOnlyBorrow,
+}
+
+/// Source-to-result adapter chain, in evaluation order (innermost first).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IterationAdapterGraph {
+    pub source_type: Ty,
+    pub nodes: Vec<IterationAdapterNode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IterationAdapterKind {
+    Map,
+    Filter,
+    Enumerate,
+    Any,
+    All,
+    Count,
+    Find,
+    Fold,
+    Reversed,
+    Sorted,
+    SortBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IterationAdapterNode {
+    pub kind: IterationAdapterKind,
+    pub input_type: Ty,
+    pub output_type: Ty,
+    pub closure: Option<IterationClosureSummary>,
+    pub span: ByteSpan,
+    #[serde(default)]
+    pub elided: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IterationClosureSummary {
+    pub effects: IterationEffectSummary,
+    /// The closure returns its sole parameter unchanged and captures no values.
+    pub identity_parameter: Option<usize>,
+}
+
+impl IterationAdapterGraph {
+    pub fn from_expression(expr: &HirExpr) -> Option<Self> {
+        fn adapter_kind(method: &str) -> Option<IterationAdapterKind> {
+            Some(match method {
+                "map" => IterationAdapterKind::Map,
+                "filter" => IterationAdapterKind::Filter,
+                "enumerate" => IterationAdapterKind::Enumerate,
+                "any" => IterationAdapterKind::Any,
+                "all" => IterationAdapterKind::All,
+                "count" => IterationAdapterKind::Count,
+                "find" => IterationAdapterKind::Find,
+                "fold" => IterationAdapterKind::Fold,
+                "reversed" => IterationAdapterKind::Reversed,
+                "sorted" => IterationAdapterKind::Sorted,
+                "sort_by" => IterationAdapterKind::SortBy,
+                _ => return None,
+            })
+        }
+
+        fn closure_summary(args: &[HirExpr]) -> Option<IterationClosureSummary> {
+            let HirExpr {
+                kind: HirExprKind::Lambda { params, body },
+                ..
+            } = args.first()?
+            else {
+                return None;
+            };
+            let identity_parameter = match (&params[..], &body.kind) {
+                ([param], HirExprKind::Local(local)) if *local == param.local_id => Some(0),
+                _ => None,
+            };
+            let effects = if identity_parameter.is_some() {
+                IterationEffectSummary::pure_item_callback()
+            } else {
+                IterationEffectSummary::unknown_callback()
+            };
+            Some(IterationClosureSummary {
+                effects,
+                identity_parameter,
+            })
+        }
+
+        fn collect(expr: &HirExpr, nodes: &mut Vec<IterationAdapterNode>) -> Option<Ty> {
+            if let HirExprKind::Block(block) = &expr.kind {
+                fn nested_graph(block: &HirBlock) -> Option<IterationAdapterGraph> {
+                    for stmt in block.stmts.iter().rev() {
+                        match stmt {
+                            HirStmt::For { plan, .. } => {
+                                if let Some(graph) = &plan.adapters {
+                                    return Some(graph.clone());
+                                }
+                            }
+                            HirStmt::While { body, .. } => {
+                                if let Some(graph) = nested_graph(body) {
+                                    return Some(graph);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    None
+                }
+                let graph = nested_graph(block)?;
+                nodes.extend(graph.nodes);
+                return Some(graph.source_type);
+            }
+            let HirExprKind::Call {
+                callee:
+                    HirCallee::Method {
+                        receiver, method, ..
+                    },
+                args,
+            } = &expr.kind
+            else {
+                return None;
+            };
+            let kind = adapter_kind(method)?;
+            let source_type = collect(receiver, nodes).unwrap_or_else(|| receiver.ty.clone());
+            nodes.push(IterationAdapterNode {
+                kind,
+                input_type: receiver.ty.clone(),
+                output_type: expr.ty.clone(),
+                closure: closure_summary(args),
+                span: expr.span,
+                elided: false,
+            });
+            Some(source_type)
+        }
+
+        let mut nodes = Vec::new();
+        let source_type = collect(expr, &mut nodes)?;
+        Some(Self { source_type, nodes })
+    }
+
+    pub fn empty(source_type: Ty) -> Self {
+        Self {
+            source_type,
+            nodes: Vec::new(),
+        }
+    }
+
+    pub fn append(
+        &mut self,
+        kind: IterationAdapterKind,
+        input_type: Ty,
+        output_type: Ty,
+        closure: Option<IterationClosureSummary>,
+        span: ByteSpan,
+    ) {
+        self.nodes.push(IterationAdapterNode {
+            kind,
+            input_type,
+            output_type,
+            closure,
+            span,
+            elided: false,
+        });
+    }
+
+    /// Conservative gate used by MIR before it removes or combines adapter stages.
+    pub fn permits_pure_fusion(&self) -> bool {
+        let Some(first) = self.nodes.first().and_then(|node| node.closure.as_ref()) else {
+            return false;
+        };
+        if !first.effects.permits_pure_fusion_with(&first.effects) {
+            return false;
+        }
+        self.nodes.windows(2).all(|pair| {
+            let (Some(left), Some(right)) = (pair[0].closure.as_ref(), pair[1].closure.as_ref())
+            else {
+                return false;
+            };
+            left.effects.permits_pure_fusion_with(&right.effects)
+        })
+    }
+}
+
+impl IterationClosureSummary {
+    pub fn from_expression(expr: &HirExpr) -> Self {
+        let HirExprKind::Lambda { params, body } = &expr.kind else {
+            return Self {
+                effects: IterationEffectSummary::unknown_callback(),
+                identity_parameter: None,
+            };
+        };
+        let identity_parameter = match (&params[..], &body.kind) {
+            ([param], HirExprKind::Local(local)) if *local == param.local_id => Some(0),
+            _ => None,
+        };
+        let effects = if identity_parameter.is_some() {
+            IterationEffectSummary::pure_item_callback()
+        } else {
+            IterationEffectSummary::unknown_callback()
+        };
+        Self {
+            effects,
+            identity_parameter,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,6 +645,7 @@ pub enum IterationTrapSet {
 pub enum IterationEvaluationOrder {
     SourceOnceBeforeIteration,
     RangeStartEndStep,
+    AdapterInvocationInSourceOrder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,6 +665,32 @@ pub enum IterationItemDependency {
 }
 
 impl IterationEffectSummary {
+    fn pure_item_callback() -> Self {
+        Self {
+            side_effects: IterationFact::Known(IterationSideEffectSet::None),
+            traps: IterationFact::Known(IterationTrapSet::None),
+            evaluation_order: IterationFact::Known(
+                IterationEvaluationOrder::AdapterInvocationInSourceOrder,
+            ),
+            termination: IterationFact::Known(IterationTermination::Finite),
+            ownership: IterationFact::Known(IterationOwnership::SourceRetainedItemBorrowed),
+            item_dependencies: IterationFact::Known(IterationItemDependency::Independent),
+        }
+    }
+
+    fn unknown_callback() -> Self {
+        Self {
+            side_effects: IterationFact::Unknown,
+            traps: IterationFact::Unknown,
+            evaluation_order: IterationFact::Known(
+                IterationEvaluationOrder::AdapterInvocationInSourceOrder,
+            ),
+            termination: IterationFact::Unknown,
+            ownership: IterationFact::Unknown,
+            item_dependencies: IterationFact::Unknown,
+        }
+    }
+
     fn for_expression_source() -> Self {
         Self {
             side_effects: IterationFact::Unknown,
@@ -521,12 +751,14 @@ impl HirIterationPlan {
         } else {
             IterationOrder::SourceDefined
         };
+        let adapters = IterationAdapterGraph::from_expression(&source);
         Self {
             source: HirIterationSource::Expression(source),
             item_type,
             order,
             access: IterationAccess::ReadOnlyBorrow,
             effects: IterationEffectSummary::for_expression_source(),
+            adapters,
         }
     }
 
@@ -537,6 +769,7 @@ impl HirIterationPlan {
             order: IterationOrder::SourceDefined,
             access: IterationAccess::ReadOnlyBorrow,
             effects: IterationEffectSummary::for_range_source(),
+            adapters: None,
         }
     }
 

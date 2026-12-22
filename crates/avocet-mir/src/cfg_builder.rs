@@ -787,93 +787,10 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirStmt::For {
                 pattern,
-                plan:
-                    MirIterationPlan {
-                        source: MirIterationSource::Range(range),
-                        ..
-                    },
+                plan,
                 body,
                 span,
-                ..
-            } => {
-                self.lower_range_for(pattern, range, body, *span);
-            }
-            MirStmt::For {
-                pattern,
-                plan:
-                    MirIterationPlan {
-                        source: MirIterationSource::Expression(iterable),
-                        ..
-                    },
-                body,
-                span,
-            } if matches!(&iterable.ty, Ty::List(elem)
-                    if simple_for_pattern(pattern) || self.pattern_lowerable(pattern, elem))
-                || iterable.ty == Ty::Str
-                    && matches!(
-                        pattern.kind,
-                        HirPatternKind::Binding(_) | HirPatternKind::Wildcard
-                    ) =>
-            {
-                if let Some(source) = string_for::source(iterable) {
-                    self.lower_string_for(pattern, source, body, *span);
-                } else {
-                    self.lower_list_for(pattern, iterable, body, *span);
-                }
-            }
-            MirStmt::For {
-                pattern,
-                plan:
-                    MirIterationPlan {
-                        source: MirIterationSource::Expression(iterable),
-                        ..
-                    },
-                body,
-                span,
-            } if matches!(iterable.ty, Ty::Map { .. }) => {
-                self.lower_map_for(pattern, iterable, body, *span);
-            }
-            MirStmt::For {
-                plan:
-                    MirIterationPlan {
-                        source: MirIterationSource::Expression(iterable),
-                        ..
-                    },
-                body,
-                span,
-                ..
-            } => {
-                let iter_op = self.lower_expr(iterable);
-                if self.terminated {
-                    return;
-                }
-                let header_bb = self.new_block("for.header");
-                let body_bb = self.new_block("for.body");
-                let exit_bb = self.new_block("for.exit");
-
-                self.set_terminator(MirTerminator::Goto { target: header_bb });
-
-                self.switch_to(header_bb);
-                let next_tmp = self.new_temp(Ty::Bool);
-                self.push_inst(MirInst::Assign {
-                    place: MirPlace::Temp(next_tmp),
-                    rvalue: MirRvalue::IterNext(iter_op),
-                    span: *span,
-                });
-                self.set_terminator(MirTerminator::SwitchBool {
-                    cond: MirOperand::Place(MirPlace::Temp(next_tmp)),
-                    then_bb: body_bb,
-                    else_bb: exit_bb,
-                });
-
-                self.switch_to(body_bb);
-                let _ = self.lower_scoped_block(body);
-                if !self.terminated {
-                    self.set_terminator(MirTerminator::Goto { target: header_bb });
-                }
-
-                self.switch_to(exit_bb);
-            }
+            } => self.lower_for(pattern, plan, body, *span),
             MirStmt::Defer { body, span } => {
                 let summary = self
                     .ctx
@@ -899,6 +816,68 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirStmt::Expr(expr) => {
                 let _ = self.lower_expr(expr);
+            }
+        }
+    }
+
+    fn lower_for(
+        &mut self,
+        pattern: &HirPattern,
+        plan: &MirIterationPlan,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        match plan.optimized_source() {
+            MirIterationSource::Range(range) => self.lower_range_for(pattern, &range, body, span),
+            MirIterationSource::Expression(iterable)
+                if matches!(&iterable.ty, Ty::List(elem)
+                    if simple_for_pattern(pattern) || self.pattern_lowerable(pattern, elem))
+                    || iterable.ty == Ty::Str
+                        && matches!(
+                            pattern.kind,
+                            HirPatternKind::Binding(_) | HirPatternKind::Wildcard
+                        ) =>
+            {
+                if let Some(source) = string_for::source(&iterable) {
+                    self.lower_string_for(pattern, source, body, span);
+                } else {
+                    self.lower_list_for(pattern, &iterable, body, span);
+                }
+            }
+            MirIterationSource::Expression(iterable) if matches!(iterable.ty, Ty::Map { .. }) => {
+                self.lower_map_for(pattern, &iterable, body, span);
+            }
+            MirIterationSource::Expression(iterable) => {
+                let iter_op = self.lower_expr(&iterable);
+                if self.terminated {
+                    return;
+                }
+                let header_bb = self.new_block("for.header");
+                let body_bb = self.new_block("for.body");
+                let exit_bb = self.new_block("for.exit");
+
+                self.set_terminator(MirTerminator::Goto { target: header_bb });
+
+                self.switch_to(header_bb);
+                let next_tmp = self.new_temp(Ty::Bool);
+                self.push_inst(MirInst::Assign {
+                    place: MirPlace::Temp(next_tmp),
+                    rvalue: MirRvalue::IterNext(iter_op),
+                    span,
+                });
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: MirOperand::Place(MirPlace::Temp(next_tmp)),
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.switch_to(body_bb);
+                let _ = self.lower_scoped_block(body);
+                if !self.terminated {
+                    self.set_terminator(MirTerminator::Goto { target: header_bb });
+                }
+
+                self.switch_to(exit_bb);
             }
         }
     }

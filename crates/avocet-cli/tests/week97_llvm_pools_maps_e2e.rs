@@ -208,6 +208,26 @@ fn range_iteration_compiles_with_llvm_and_matches_debug() {
 }
 
 #[test]
+fn identity_map_iteration_uses_the_source_plan_across_backends() {
+    let source = repo().join("tests/llvm_values/iteration_identity_adapter.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "iteration_identity_adapter",
+        &source,
+        2,
+        2,
+        &[],
+        Some("10\n"),
+    );
+}
+
+#[test]
 fn dynamic_zero_range_step_traps_in_debug_and_release() {
     let dir = scratch("range_zero_step");
     let source = dir.join("main.avo");
