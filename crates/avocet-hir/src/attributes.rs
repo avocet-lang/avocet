@@ -171,11 +171,17 @@ pub(crate) fn validate_attributes(
         seen.push((attr_name, attr.span));
 
         let mut valid = true;
-        if spec.args.is_empty() && attr.has_parens {
+        // Empty parentheses are a second spelling of the bare attribute (RFC-0020).
+        if attr.has_parens && (spec.args.is_empty() || attr.args.is_empty()) {
+            let message = if spec.args.is_empty() {
+                format!("Attribute '@{attr_name}' takes no arguments; write '@{attr_name}'.")
+            } else {
+                format!("Write '@{attr_name}' without parentheses when it has no arguments.")
+            };
             invalid_argument(
                 source,
                 diagnostics,
-                format!("Attribute '@{attr_name}' takes no arguments; write '@{attr_name}'."),
+                message,
                 attr.span,
                 "remove the parentheses",
             );
@@ -468,4 +474,76 @@ fn describe_state(state: &ApiState, word: &str) -> String {
         text.push_str(&format!(" Use '{replacement}' instead."));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use avocet_diag::SpanRole;
+
+    /// RFC-0020 path merging. The grammar has no path through two declarations with a state
+    /// yet (modules, variants and fields take none, `use ... as` names modules), so this
+    /// drives the merge with the records such a path would produce: uses of one kind nested in
+    /// one path become one diagnostic naming each declaration once; another kind and another
+    /// path stay separate.
+    #[test]
+    fn nested_uses_merge_per_kind_and_keep_every_declaration() {
+        let text = "fn f() {}\nfn g() {}\nx = lib.Old.make()\ny = lib.Old\n";
+        let source = SourceFile::new("m.avo", text);
+        let at = |needle: &str, nth: usize| {
+            let start = text.match_indices(needle).nth(nth).unwrap().0;
+            ByteSpan::new(start, start + needle.len())
+        };
+        let state = |name: &str, decl: ByteSpan| ApiState {
+            since: Some("1.0.0".into()),
+            replacement: None,
+            note: None,
+            name: name.into(),
+            declaration: source.diagnostic_span(decl, SpanRole::Secondary, None, false),
+        };
+        let old = state("Old", at("f", 0));
+        let make = state("Old.make", at("g", 0));
+        let used = |kind, span, state: &ApiState| ApiUse {
+            kind,
+            span,
+            state: state.clone(),
+        };
+        let deprecated = ApiUseKind::Deprecated;
+        let diags = api_use_diagnostics(
+            &source,
+            vec![
+                used(deprecated, at("lib.Old.make", 0), &make),
+                used(deprecated, at("lib.Old", 0), &old),
+                // The same declaration again inside the path is named once.
+                used(deprecated, at("Old", 0), &old),
+                used(ApiUseKind::Experimental, at("lib.Old", 0), &old),
+                used(deprecated, at("lib.Old", 1), &old),
+            ],
+        );
+        let rows: Vec<_> = diags
+            .iter()
+            .map(|d| (d.code.as_str(), d.spans.len(), d.message.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "W4025",
+                    3,
+                    "'Old.make' is deprecated since 1.0.0. 'Old' is deprecated since 1.0.0."
+                ),
+                ("W4025", 2, "'Old' is deprecated since 1.0.0."),
+                ("W4026", 2, "'Old' is experimental since 1.0.0."),
+            ],
+            "{diags:#?}"
+        );
+        let merged = &diags[0];
+        assert_eq!(merged.spans[0].line, 3);
+        assert_eq!(
+            merged.spans[1..].iter().map(|s| s.line).collect::<Vec<_>>(),
+            [2, 1],
+            "each declaration is a secondary span"
+        );
+        assert_eq!(diags[1].spans[0].line, 4, "another path warns on its own");
+    }
 }

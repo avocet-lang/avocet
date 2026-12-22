@@ -25,3 +25,5 @@
 | [0019](0019-common-iteration-semantics.md) | IterationPlan으로 반복 의미와 소유권을 통일한다 |
 | [0020](0020-language-attributes.md) | 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입한다 |
 | [0021](0021-structural-value-equality.md) | 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다 |
+| [0022](0022-build-and-run-diagnostic-reports.md) | `build`와 `run`도 경고를 보고하고 `run`은 진단을 표준 오류로 낸다 |
+| [0023](0023-persistent-object-cache.md) | Cranelift 객체를 함수 단위로 CLIF를 키로 하여 디스크에 보관한다 |

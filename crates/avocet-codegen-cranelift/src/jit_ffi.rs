@@ -107,14 +107,17 @@ pub(crate) type ForeignFnTable = HashMap<(String, String), ForeignFn>;
 /// [`ForeignFn::callbacks`]) imported into one function body.
 pub(crate) type ForeignRef = (FuncRef, ForeignFn, Vec<(FuncRef, FuncRef)>);
 
-/// Imports every called C function and its trampolines into `func`.
+/// Imports every called C function and its trampolines into `func`, in name order so the
+/// function's CLIF does not depend on hash order (DESIGN-CG-007).
 pub(crate) fn foreign_refs<M: Module>(
     module: &mut M,
     func: &mut Function,
     table: &ForeignFnTable,
 ) -> HashMap<(String, String), ForeignRef> {
-    table
-        .iter()
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+        .into_iter()
         .map(|(k, foreign)| {
             let callbacks = foreign
                 .callbacks

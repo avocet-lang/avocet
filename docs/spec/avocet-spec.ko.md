@@ -67,7 +67,7 @@ Avocet은 정적 타입·네이티브 컴파일·이기종(CPU, WASM, GPU) 언�
 
 ### 선언 Attribute
 
-> **상태:** [RFC-0020](../rfcs/0020-language-attributes.md)대로 구현되었다.
+> **상태:** [RFC-0020](../rfcs/0020-language-attributes.md)대로 구현되었고 Cranelift JIT, Debug/AOT, LLVM Release, WebAssembly에서 검증했다. 결과는 [w8 검증 보고서](../reports/release-validation/0.1.4-w8-language-attributes.md)에 있다.
 
 Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 `pub`, `async`, `extern` 키워드 앞에 한 줄씩 쓴다. 문서 주석이 가장 앞에 오며 Attribute를 사이에 두어도 선언에 연결된다. 이름과 인자 이름은 대소문자를 구분한다. 인자는 이름 있는 인자만 쓰며 순서는 자유다. 값은 보간 없는 문자열 리터럴이고 일반 이스케이프를 따른다. 호출, 이름, 그 밖의 식은 인자가 될 수 없다. 아래 built-in만 존재하며 사용자 정의 Attribute와 조건부 컴파일은 없다.
 
@@ -78,7 +78,7 @@ Attribute는 `@name` 또는 `@name(key: value, ...)` 형식으로 선언과 그 
 | `@experimental` | `since`, `note` (모두 선택) | `@deprecated`와 같음 | 사용할 때마다 `W4026` 경고. opt-in이나 feature 설정이 필요 없다 |
 
 - `since`는 선언을 소유한 패키지의 버전이다(표준 라이브러리는 툴체인 버전). 패키지 버전과 같은 형식만 검사하며 현재 버전과 비교하지 않는다.
-- 사용에는 같은 모듈·같은 패키지·다른 패키지에서의 호출, 함수 값, 타입 참조(주석, 리터럴, variant 경로, trait 제약, `impl ... for`)와 `const` 읽기가 포함된다. `use ... as` 별칭은 원본 선언으로 보고한다. 구현체나 제네릭 제약을 통한 trait 메서드 호출은 trait 메서드 선언의 상태로 보고하므로 trait 구현 메서드에는 `@deprecated`·`@experimental`을 쓸 수 없다. 사용 경로 하나는 경고 종류별로 최대 한 번 보고하며 관련 선언의 위치와 인자를 모두 포함한다. 경고는 빌드를 실패시키지 않는다.
+- 사용에는 같은 모듈·같은 패키지·다른 패키지에서의 호출, 함수 값, 타입 참조(주석, 리터럴, variant 경로, trait 제약, `impl ... for`)와 `const` 읽기가 포함된다. `use ... as` 별칭은 원본 선언으로 보고한다. 구현체나 제네릭 제약을 통한 trait 메서드 호출은 trait 메서드 선언의 상태로 보고하므로 trait 구현 메서드에는 `@deprecated`·`@experimental`을 쓸 수 없다. 사용 경로 하나는 경고 종류별로 최대 한 번 보고하며 관련 선언의 위치와 인자를 모두 포함한다. 경고는 빌드를 실패시키지 않는다. `check`, `build`, `run`, `test`는 두 진단 형식 모두에서 경고를 보고하며, 작업 공간 빌드를 캐시에서 재사용할 때도 보고한다. `run`은 컴파일러 진단을 표준 오류에 써서 표준 출력에는 프로그램 출력만 남긴다([CLI 레퍼런스](../reference/cli.md#진단-출력)).
 - 두 상태 Attribute는 한 선언에 함께 쓸 수 있다. 모듈, 필드, enum variant, 매개변수, 지역 변수, 식, `use`, `impl`, `test`에는 Attribute를 쓸 수 없다.
 - 오류: 알 수 없는 Attribute `E4020`, 잘못된 인자(알 수 없는 이름, 문자열이 아니거나 보간된 값, 잘못된 버전, 빈 `()`) `E4021`, 지원하지 않는 적용 대상 `E4022`, 중복 Attribute `E4023`, 중복 인자 `E4024`. 잘못된 구문은 기존 코드를 쓴다: 이름이나 `:`가 없으면 `E1021`, 값이 없으면 `E1023`, 닫히지 않은 괄호는 `E1025`.
 - `avocet fmt`는 Attribute를 한 줄에 하나씩 이름순으로 정렬하고 인자를 위 표의 순서로 정렬한다. 주석을 보존하며 중복을 제거하지 않는다.

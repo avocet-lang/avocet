@@ -1137,6 +1137,9 @@ struct WasmFnCompiler<'a> {
     code: Vec<u8>,
     /// Operations this backend cannot compile; any entry fails the build (WASM-2).
     unsupported: Vec<String>,
+    /// Scalar `memref.alloca` slots kept in WASM locals, with their element types
+    /// (see [`register_scalar_slots`]).
+    register_slots: HashMap<String, MlirType>,
 }
 
 impl<'a> WasmFnCompiler<'a> {
@@ -1174,6 +1177,7 @@ impl<'a> WasmFnCompiler<'a> {
             param_count,
             code: Vec::with_capacity(256),
             unsupported: Vec::new(),
+            register_slots: register_scalar_slots(func),
         }
     }
 
@@ -1401,6 +1405,11 @@ impl<'a> WasmFnCompiler<'a> {
                 MlirOp::IndexCast { result, to_ty, .. } => {
                     self.alloc_typed_local(&result.0, to_ty);
                 }
+                MlirOp::MemRefAlloca { result, elem_ty }
+                    if self.register_slots.contains_key(&result.0) =>
+                {
+                    self.alloc_typed_local(&result.0, elem_ty);
+                }
                 MlirOp::MemRefAlloca { result, .. }
                 | MlirOp::MemRefAlloc { result, .. }
                 | MlirOp::AvocetDropReuse { result, .. }
@@ -1529,24 +1538,48 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
             }
             ("mul", _) => {
-                self.emit_get(rhs, WORD);
-                self.code.extend([0x50, 0x45, 0x04, 0x40]); // if rhs != 0
+                // The overflow flag is computed in the current block and one `if` traps, so
+                // every use of the operands is in one block. Checks nested under `if rhs != 0`
+                // made Wasmtime compute an operand defined by earlier code (an inlined
+                // callee's result) once inside the check and again after it.
+                //
+                // overflow = special | (rhs != 0 & result / divisor != lhs), where `special`
+                // is the signed `MIN * -1` case and `divisor` is 1 whenever dividing by `rhs`
+                // would trap.
+                let divisor = self.alloc_anon_local(WORD);
+                let special = self.alloc_anon_local(WasmValType::I32);
                 if signed {
                     self.emit_get(result, WORD);
                     self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51);
+                    self.code.push(0x51); // i64.eq
                     self.emit_get(rhs, WORD);
                     self.emit_i64_const(-1);
-                    self.code.extend([0x51, 0x71]);
-                    self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                    self.code.extend([0x51, 0x71]); // i64.eq; i32.and
+                } else {
+                    self.code.extend([0x41, 0x00]); // i32.const 0
                 }
-                self.emit_get(result, WORD);
+                self.code.push(0x21); // local.set special
+                write_u32_leb(&mut self.code, special);
+                self.emit_i64_const(1);
                 self.emit_get(rhs, WORD);
-                self.code.push(if signed { 0x7F } else { 0x80 });
+                self.emit_get(rhs, WORD);
+                self.code.push(0x50); // i64.eqz
+                self.code.push(0x20); // local.get special
+                write_u32_leb(&mut self.code, special);
+                self.code.extend([0x72, 0x1B]); // i32.or; select
+                self.code.push(0x21); // local.set divisor
+                write_u32_leb(&mut self.code, divisor);
+                self.code.push(0x20); // local.get special
+                write_u32_leb(&mut self.code, special);
+                self.emit_get(rhs, WORD);
+                self.code.extend([0x50, 0x45]); // i64.eqz; i32.eqz
+                self.emit_get(result, WORD);
+                self.code.push(0x20); // local.get divisor
+                write_u32_leb(&mut self.code, divisor);
+                self.code.push(if signed { 0x7F } else { 0x80 }); // i64.div_s / div_u
                 self.emit_get(lhs, WORD);
-                self.code.push(0x52); // i64.ne
+                self.code.extend([0x52, 0x71, 0x72]); // i64.ne; i32.and; i32.or
                 self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
-                self.code.push(0x0B);
             }
             _ => unreachable!(),
         }
@@ -1745,6 +1778,8 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(opcode);
                 self.emit_set(result, WasmValType::I32);
             }
+            // A register slot is its predeclared local: it needs no storage of its own.
+            MlirOp::MemRefAlloca { result, .. } if self.register_slots.contains_key(&result.0) => {}
             MlirOp::MemRefAlloca { result, elem_ty } => {
                 // Mutable scalar slots use the same memory width as the shared layout.
                 self.code.push(0x41);
@@ -1773,6 +1808,15 @@ impl<'a> WasmFnCompiler<'a> {
             MlirOp::MemRefLoad {
                 result,
                 memref,
+                elem_ty,
+                ..
+            } if self.register_slots.contains_key(&memref.0) => {
+                self.emit_get_typed(memref, elem_ty);
+                self.emit_set_typed(result, elem_ty);
+            }
+            MlirOp::MemRefLoad {
+                result,
+                memref,
                 indices,
                 elem_ty,
                 ..
@@ -1793,6 +1837,28 @@ impl<'a> WasmFnCompiler<'a> {
                     self.emit_wasm_load_typed(elem_ty, 0);
                     self.emit_set(result, wt);
                 }
+            }
+            MlirOp::MemRefStore {
+                value,
+                memref,
+                elem_ty,
+                ..
+            } if self.register_slots.contains_key(&memref.0) => {
+                self.emit_get_typed(value, elem_ty);
+                // Keep the truncation a narrow memory store would apply, so a later load
+                // reads the same zero-extended value.
+                match elem_ty {
+                    MlirType::I1 | MlirType::I8 => {
+                        wasm_i32(&mut self.code, 0xFF);
+                        self.code.push(0x71); // i32.and
+                    }
+                    MlirType::I16 => {
+                        wasm_i32(&mut self.code, 0xFFFF);
+                        self.code.push(0x71);
+                    }
+                    _ => {}
+                }
+                self.emit_set_typed(memref, elem_ty);
             }
             MlirOp::MemRefStore {
                 value,
@@ -3680,6 +3746,117 @@ fn mlir_op_kind(op: &MlirOp) -> String {
         .to_string()
 }
 
+/// The rank-0 `memref.alloca` slots of `func` whose address never leaves a scalar
+/// `memref.load`/`memref.store`, mapped to their element types.
+///
+/// `scf_memref_lower` turns each non-escaping mutable local into such a slot. Their addresses
+/// are never observed, so the emitter keeps them in WASM locals instead of allocating linear
+/// memory per slot and loading and storing through it on every access. Any other use of the
+/// slot value (a call argument, a branch or yield value, a capture) keeps it in memory.
+fn register_scalar_slots(func: &MlirFunc) -> HashMap<String, MlirType> {
+    fn collect(ops: &[MlirOp], slots: &mut HashMap<String, MlirType>) {
+        for op in ops {
+            if let MlirOp::MemRefAlloca { result, elem_ty } = op {
+                slots.insert(result.0.clone(), elem_ty.clone());
+            }
+            for_each_region(op, |inner| collect(inner, slots));
+        }
+    }
+    fn escape(ops: &[MlirOp], slots: &HashMap<String, MlirType>, escaped: &mut BTreeSet<String>) {
+        for op in ops {
+            let operands = crate::verifier::op_operands(op);
+            let slot_access = match op {
+                MlirOp::MemRefLoad {
+                    memref, indices, ..
+                } if indices.is_empty() => Some(memref),
+                MlirOp::MemRefStore {
+                    memref, indices, ..
+                } if indices.is_empty() => Some(memref),
+                _ => None,
+            };
+            let mut uses: Vec<&MlirValue> = operands.into_iter().map(|(value, _)| value).collect();
+            match op {
+                MlirOp::ScfFor { yield_vals, .. } | MlirOp::AffineFor { yield_vals, .. } => {
+                    uses.extend(yield_vals.iter().map(|(value, _)| value));
+                }
+                MlirOp::LinalgGeneric { yield_val, .. } => uses.push(&yield_val.0),
+                MlirOp::AvocetParMap {
+                    kernel_body: Some(kernel),
+                    ..
+                }
+                | MlirOp::AvocetParReduce {
+                    kernel_body: Some(kernel),
+                    ..
+                } => {
+                    uses.extend(kernel.captures.iter().map(|(value, _)| value));
+                    uses.extend(kernel.yield_val.iter().map(|(value, _)| value));
+                }
+                _ => {}
+            }
+            let mut skipped_access = false;
+            for value in uses {
+                // The slot operand of a scalar load or store is the one permitted use; the
+                // stored value is still a use of its own.
+                if !skipped_access && slot_access.is_some_and(|slot| std::ptr::eq(slot, value)) {
+                    skipped_access = true;
+                    continue;
+                }
+                if slots.contains_key(&value.0) {
+                    escaped.insert(value.0.clone());
+                }
+            }
+            for_each_region(op, |inner| escape(inner, slots, escaped));
+        }
+    }
+    let mut slots = HashMap::new();
+    for bb in &func.blocks {
+        collect(&bb.ops, &mut slots);
+    }
+    if slots.is_empty() {
+        return slots;
+    }
+    let mut escaped = BTreeSet::new();
+    for bb in &func.blocks {
+        escape(&bb.ops, &slots, &mut escaped);
+        let used = match &bb.terminator {
+            MlirTerminator::Br { .. } => None,
+            MlirTerminator::CondBr { cond, .. } => Some(cond),
+            MlirTerminator::Return { value } => value.as_ref().map(|(value, _)| value),
+        };
+        if let Some(value) = used
+            && slots.contains_key(&value.0)
+        {
+            escaped.insert(value.0.clone());
+        }
+    }
+    slots.retain(|name, _| !escaped.contains(name));
+    slots
+}
+
+/// Calls `visit` with each nested operation region of `op`.
+fn for_each_region(op: &MlirOp, mut visit: impl FnMut(&[MlirOp])) {
+    match op {
+        MlirOp::ScfIf {
+            then_ops, else_ops, ..
+        } => {
+            visit(then_ops);
+            visit(else_ops);
+        }
+        MlirOp::ScfFor { body_ops, .. }
+        | MlirOp::AffineFor { body_ops, .. }
+        | MlirOp::LinalgGeneric { body_ops, .. } => visit(body_ops),
+        MlirOp::AvocetParMap {
+            kernel_body: Some(kernel),
+            ..
+        }
+        | MlirOp::AvocetParReduce {
+            kernel_body: Some(kernel),
+            ..
+        } => visit(&kernel.body_ops),
+        _ => {}
+    }
+}
+
 fn compile_mlir_func_to_wasm(
     func: &MlirFunc,
     fn_index_map: &HashMap<String, (u32, WasmFuncSig)>,
@@ -3914,5 +4091,89 @@ fn write_i64_leb(out: &mut Vec<u8>, mut v: i64) {
         if done {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(name: &str) -> MlirValue {
+        MlirValue(name.to_string())
+    }
+
+    fn slot(name: &str) -> MlirOp {
+        MlirOp::MemRefAlloca {
+            result: value(name),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    fn load(result: &str, slot: &str) -> MlirOp {
+        MlirOp::MemRefLoad {
+            result: value(result),
+            memref: value(slot),
+            indices: Vec::new(),
+            memref_ty: MlirType::MemRef0D(Box::new(MlirType::I64)),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    fn store(stored: &str, slot: &str) -> MlirOp {
+        MlirOp::MemRefStore {
+            value: value(stored),
+            memref: value(slot),
+            indices: Vec::new(),
+            memref_ty: MlirType::MemRef0D(Box::new(MlirType::I64)),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    #[test]
+    fn only_slots_used_by_scalar_loads_and_stores_become_locals() {
+        let ops = vec![
+            slot("%local"),
+            slot("%nested"),
+            slot("%called"),
+            slot("%stored"),
+            slot("%returned"),
+            store("%x", "%local"),
+            load("%y", "%local"),
+            MlirOp::ScfIf {
+                cond: value("%c"),
+                then_ops: vec![store("%y", "%nested"), load("%z", "%nested")],
+                else_ops: Vec::new(),
+            },
+            MlirOp::FuncCall {
+                result: None,
+                callee: "f".to_string(),
+                args: vec![(
+                    value("%called"),
+                    MlirType::MemRef0D(Box::new(MlirType::I64)),
+                )],
+            },
+            // The address itself is stored, so it escapes even though a store uses it.
+            store("%stored", "%local"),
+        ];
+        let func = MlirFunc {
+            name: "f".to_string(),
+            is_private: false,
+            params: Vec::new(),
+            return_ty: Some(MlirType::MemRef0D(Box::new(MlirType::I64))),
+            attrs: Vec::new(),
+            blocks: vec![crate::dialect::MlirBlock {
+                label: "bb0".to_string(),
+                ops,
+                terminator: MlirTerminator::Return {
+                    value: Some((
+                        value("%returned"),
+                        MlirType::MemRef0D(Box::new(MlirType::I64)),
+                    )),
+                },
+            }],
+        };
+        let mut promoted: Vec<_> = register_scalar_slots(&func).into_keys().collect();
+        promoted.sort();
+        assert_eq!(promoted, ["%local", "%nested"]);
     }
 }

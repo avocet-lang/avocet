@@ -3,9 +3,9 @@ title: 선언 Attribute
 id: DESIGN-FE-002
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: pending
-last-reviewed: 2026-12-21
+last-reviewed: 2026-12-22
 related: [RFC-0020, ADR-0020, RFC-0010, DESIGN-TOOL-002, DESIGN-MIR-001, DESIGN-CG-004]
 ---
 
@@ -89,7 +89,7 @@ ApiKey         = Fn | ExternFn | Type | Trait | Const | Method { ty, name } | Tr
 
 1. 렉서는 `@`를 `TokenKind::At`으로 만든다.
 2. 파서는 선언을 시작할 수 있는 위치(최상위, `impl`·`trait` 본문, 구조체 필드, enum variant)에서 `@`가 보이면 `parse_attributes`로 목록을 읽고 다음 선언에 붙인다. `pub` 분기([`parser.rs`](../../../crates/avocet-parser/src/parser.rs)의 `parse_item`)보다 먼저 읽는다. 인자 오류 뒤에는 다음 `,`나 `)`까지 건너뛰어 오류를 하나만 낸다.
-3. 매개변수, 문장(지역 `const` 포함) 시작, 구조체 `invariant` 앞의 `@이름`도 같은 함수로 읽고 파서가 `E4022`를 낸 뒤 버린다. 파서 오류이므로 이런 파일은 Formatter가 거부한다. 이름이 따라오지 않는 그 밖의 `@`는 식 위치에서 `E1023`이다.
+3. 매개변수, 문장(지역 `const` 포함) 시작, 구조체 `invariant`, 식(람다 포함) 앞의 `@이름`도 같은 함수로 읽고 파서가 `E4022`를 낸 뒤 버린다. 그 뒤의 식이나 선언은 그대로 파싱하므로 구문 오류가 이어지지 않는다. 파서 오류이므로 이런 파일은 Formatter가 거부한다. 이름이 따라오지 않는 그 밖의 `@`는 식 위치에서 `E1023`이다.
 
 ### 문서 주석 연결
 
@@ -102,7 +102,7 @@ HIR [`lower.rs`](../../../crates/avocet-hir/src/lower.rs)의 선언 수집 단�
 1. 이름을 등록표에서 찾는다. 없으면 `E4020`이고 대소문자만 다른 이름이 있으면 수정 패치를 붙인다.
 2. 대상 종류가 `targets`에 없으면 `E4022`. trait 구현 메서드(`impl Trait for T`)의 상태 Attribute와 본문 없는 선언의 `@inline`이 여기에 걸린다. 필드, variant, `use`, `impl`, `test`에는 Attribute를 붙일 수 없다.
 3. 같은 이름이 앞서 나왔으면 `E4023`(보조 위치: 첫 Attribute).
-4. 인자 없는 Attribute에 괄호가 있으면 `E4021`. 같은 키가 앞서 나왔으면 `E4024`(보조 위치: 첫 인자).
+4. 인자 없는 Attribute에 괄호가 있거나 인자를 받는 Attribute에 빈 `()`를 쓰면 `E4021`이다. 빈 `()`는 괄호 없는 철자와 뜻이 같으므로 허용하지 않는다. 같은 키가 앞서 나왔으면 `E4024`(보조 위치: 첫 인자).
 5. 키가 `AttrArgSpec`에 없거나, 값이 `Invalid`·`Interpolated`이거나, `replacement`가 비었거나, `since`가 패키지 버전 형식이 아니면 `E4021`.
 6. 오류가 없는 Attribute만 `inline_hint`·`ApiStatus`로 바꾼다.
 
@@ -185,7 +185,7 @@ API 상태 진단은 HIR에서 끝나므로 백엔드와 무관하다. LLVM Rele
 ## Performance Considerations
 
 - 검증은 선언당 Attribute 수에 비례한다. 사용 위치 진단은 이미 하는 이름 해석에 상태 조회 하나를 더한다.
-- `ApiStatus` 변경은 의존 모듈의 HIR 재검사를 일으키지만 MIR 지문을 바꾸지 않으므로 코드 생성 결과는 재사용된다.
+- `ApiStatus` 변경은 의존 모듈의 HIR 재검사를 일으키지만 MIR 지문과 LLVM IR을 바꾸지 않는다. 함수 단위 Cranelift 객체 캐시(`IncrementalProject`)와 LLVM Release 모듈 객체 캐시(`llvm-cache`)는 그 객체를 재사용하고 진단은 새로 만든다. 워크스페이스 빌드 캐시는 소스 내용이 키이므로 상태 변경에 빗나가 새 경고를 보고하고, 적중하면 저장한 경고를 다시 출력한다([DESIGN-TOOL-005](../tooling/workspace-build-cache.md)).
 - 상태 선언의 위치가 바뀌면 의존 모듈이 다시 검사된다. 상태가 있는 선언에만 해당하므로 일반 본문 편집의 증분 비용은 바뀌지 않는다.
 - `@inline`은 코드 크기를 늘릴 수 있다. 성능 주장은 재현 가능한 벤치마크로만 한다.
 
@@ -195,23 +195,25 @@ API 상태 진단은 HIR에서 끝나므로 백엔드와 무관하다. LLVM Rele
 
 | 불변 조건 | 검사 위치 |
 | --- | --- |
-| 구문, 대상 위치 | [`avocet-parser/tests/attribute_tests.rs`](../../../crates/avocet-parser/tests/attribute_tests.rs), 등록표 단위 테스트 [`attributes.rs`](../../../crates/avocet-parser/src/attributes.rs) |
-| 1–3 | [`err_attributes.avo`](../../../tests/ui/fail_hir/err_attributes.avo) AI-JSON 스냅샷(`E4020`~`E4024`, `W4025`, `W4026`), [`avocet-hir/tests/attribute_tests.rs`](../../../crates/avocet-hir/tests/attribute_tests.rs) |
-| 4 | 같은 모듈·다른 모듈·별칭·경로 통합·span 없는 export: [`avocet-hir/tests/attribute_tests.rs`](../../../crates/avocet-hir/tests/attribute_tests.rs). 다른 패키지 경로는 아직 별도 테스트가 없다 |
-| 5 | MIR 인라인: [`inline_hint_tests.rs`](../../../crates/avocet-mir/tests/inline_hint_tests.rs). `@inline` 유무 출력 비교(`run`, `test`, Debug·Release `build`): [`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs). LLVM `inlinehint`: [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs). 백엔드별 실행 비교는 검증 보고서에 남긴다 |
+| 구문, 대상 위치 | [`avocet-parser/tests/attribute_tests.rs`](../../../crates/avocet-parser/tests/attribute_tests.rs), 등록표 단위 테스트 [`attributes.rs`](../../../crates/avocet-parser/src/attributes.rs), 적용 대상 표 전체 조합 `every_target_accepts_or_rejects_each_attribute_as_the_table_says` |
+| 1–3 | [`err_attributes.avo`](../../../tests/ui/fail_hir/err_attributes.avo) AI-JSON 스냅샷(`E4020`~`E4024`, `W4025`, `W4026`), [`avocet-hir/tests/attribute_tests.rs`](../../../crates/avocet-hir/tests/attribute_tests.rs)(인자 값 규칙 포함) |
+| 4 | 같은 모듈·다른 모듈·별칭·span 없는 export: [`avocet-hir/tests/attribute_tests.rs`](../../../crates/avocet-hir/tests/attribute_tests.rs). 경로 병합: [`attributes.rs`](../../../crates/avocet-hir/src/attributes.rs) 단위 테스트. 같은 패키지 다른 모듈, 의존 패키지, 명령·형식·스트림별 출력([ADR-0022](../../adr/0022-build-and-run-diagnostic-reports.md)), 빌드 캐시 적중 시 재출력: [`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs) |
+| 5 | MIR 인라인과 재귀·함수 값·제네릭·`async`·모듈 간 경우: [`inline_hint_tests.rs`](../../../crates/avocet-mir/tests/inline_hint_tests.rs). 평가 순서, MVS·COW·Perceus, 트랩, 계약, 진단의 경로별 비교(JIT, Debug, LLVM Release, WASM): [`attributes_inline_semantics_e2e.rs`](../../../crates/avocet-cli/tests/attributes_inline_semantics_e2e.rs), [`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs). LLVM `inlinehint`: [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs) |
 | 6 | `interface_hash_tracks_attributes_and_declaration_origin` ([`avocet-hir/tests/attribute_tests.rs`](../../../crates/avocet-hir/tests/attribute_tests.rs)) |
-| 7 | `inline_hint_changes_the_mir_fingerprint` ([`inline_hint_tests.rs`](../../../crates/avocet-mir/tests/inline_hint_tests.rs)). `ApiStatus`는 `hash_mir_fn` 입력이 아니다 |
+| 7 | `inline_hint_changes_the_mir_fingerprint` ([`inline_hint_tests.rs`](../../../crates/avocet-mir/tests/inline_hint_tests.rs)). 객체 캐시 재사용: [`incremental_api_status_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/incremental_api_status_tests.rs), LLVM 객체 캐시 `release_object_cache_ignores_status_and_tracks_inline` |
 | 도구 | `avocet check`·`avocet doc`: [`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs). LSP: [`lsp_protocol_tests.rs`](../../../crates/avocet-lsp/tests/lsp_protocol_tests.rs). MCP: [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs) |
 | Formatter | `avocet-parser`의 [`fmt_tests.rs`](../../../crates/avocet-parser/tests/fmt_tests.rs) |
 
 ## Implementation Status
 
-부분 구현이다(2026-12-21).
+구현 완료다(2026-12-22). 항목별 근거와 수치는 [w8 검증 보고서](../../reports/release-validation/0.1.4-w8-language-attributes.md)에 있다.
 
-- 구현·테스트 완료: 구문과 Formatter, 등록표와 HIR 검증(`E4020`~`E4024`), 같은 모듈·다른 모듈의 `W4025`/`W4026`과 경로 통합, 모듈 interface 지문, MIR 인라인 후보 확장과 `InliningStats`, MIR 지문, MLIR `avocet.inline_hint` → LLVM `inlinehint`, 문서 인덱스·`avocet doc`, LSP, MCP. 근거는 [Testing and Verification](#testing-and-verification)의 테스트다.
-- 인라이너 결함 수정: `build_inline_template`이 본문 끝의 tail `if`에 든 `return`을 검사하지 않아, `if ... { return a } else { return b }`로 끝나는 helper를 인라인하면 그 `return`이 호출자를 빠져나갔다(`@inline` 없이 반복문 안 호출에서도 재현). 이제 tail `if`도 문장 형태와 같이 값으로 정규화하고, `return` 검사는 `visit_block_stmts`로 모든 깊이를 본다. 정규화 뒤 `return`이 남는 함수는 후보에서 뺀다. 회귀: `returning_if_tail_is_inlined_without_returns`, `inline_attribute_keeps_native_output`.
-- 백엔드 검증: `inline_attribute_keeps_native_output`이 `@inline` 유무 두 프로그램의 출력을 `run`, JIT `test`, Debug `build`, LLVM Release `build`(clang 18.1.3 `-O3`), `wasm32-wasip2` 컴포넌트(Wasmtime 52.0.0)에서 비교한다. `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1`로 실행해 fallback이나 실행기 누락 없이 통과했다(2026-12-21).
-- 남은 일: 다른 패키지 사이의 상태 경고 테스트와 [RFC-0020 Verification](../../rfcs/0020-language-attributes.md#verification) 결과 보고서.
+- 구현·테스트 완료: 구문과 Formatter, 등록표와 HIR 검증(`E4020`~`E4024`, 적용 대상 표 전체), `W4025`/`W4026`과 경로 통합, 모듈 interface 지문, MIR 인라인 후보 확장과 `InliningStats`, MIR 지문, MLIR `avocet.inline_hint` → LLVM `inlinehint`, 문서 인덱스·`avocet doc`, LSP, MCP, 함수 단위 Cranelift 객체 캐시와 LLVM 객체 캐시의 상태 분리.
+- RFC-0020 Verification의 정확성 항목은 Cranelift JIT·Debug/AOT, 전 함수 LLVM Release, WASM(Wasmtime)에서 통과했다.
+- WASM 성능: 인라인한 코드를 느리게 하던 WASM 방출기의 원인 두 가지(검사된 곱셈의 중첩 분기, 스칼라 슬롯의 선형 메모리 할당)를 고쳤다([DESIGN-CG-005](../codegen/wasm.md)). 남은 차이는 두 workload 모두 약 1%로 Debug·Release와 같은 수준이다.
+- 경고 보고: 모든 컴파일 명령이 형식·입력·캐시 적중과 관계없이 같은 경고를 보고한다([ADR-0022](../../adr/0022-build-and-run-diagnostic-reports.md)).
+- 빌드 사이 재사용: API 상태만 바꾼 빌드는 Debug의 Cranelift 함수 캐시([DESIGN-CG-007](../codegen/object-cache.md))와 Release의 LLVM 객체 캐시에서 코드 생성 결과를 재사용하고 새 경고를 보고한다.
+- 최종 변경 뒤 RFC-0020 Verification과 LLVM·Wasmtime 필수 조건의 전체 회귀를 다시 실행했다.
 
 ## Known Limitations
 
@@ -222,6 +224,9 @@ API 상태 진단은 HIR에서 끝나므로 백엔드와 무관하다. LLVM Rele
 - LSP는 서버가 열지 않은 다른 파일의 보조 위치를 BMP 문자 기준 열로 변환한다. 그 줄에 BMP 밖 문자가 있으면 열이 어긋난다.
 - Attribute와 선언 사이에 둔 문서 주석은 연결하지 않는다. 문서 주석은 첫 Attribute 앞에 둔다.
 - 패키지 버전 형식은 레지스트리 경로 검사 수준이다(`"one"`도 허용). 매니페스트 명세가 형식을 정하면 함께 따른다.
+- 서로 다른 상태 선언 둘을 지나는 사용 경로는 현재 문법으로 만들 수 없다(모듈·variant·필드는 상태가 없고 정적 메서드 경로와 항목 별칭이 없다). 병합 규칙은 단위 테스트로만 검증한다.
+- 런타임 트랩 보고의 `trap_id`는 코드 생성기의 트랩 위치 번호라 인라인 여부에 따라 바뀐다. 진단 코드와 소스 위치는 같다.
+- 워크스페이스 빌드 캐시는 소스 내용이 키이므로 상태만 바뀌어도 빗나간다. 이때 Release는 LLVM 객체를 재사용하지만 Debug는 Cranelift 객체를 다시 만든다.
 
 ## Related Documents
 

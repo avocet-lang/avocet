@@ -69,9 +69,24 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ### 0.1.4-w8 — LANG-6 컴파일 타임 Attribute
 
-- [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 구현 예정으로 반영했다.
-- [ ] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 진행 중: 기능과 테스트, 기존 인라이너의 `return` 결함 수정이 들어갔고 명세의 구현 예정 표시를 제거했다. 다른 패키지 사이의 상태 경고 테스트가 남았다([설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)).
-- [ ] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다. 진행 중: `@inline` 유무 출력 비교는 JIT·Debug·실제 LLVM Release·WASM(Wasmtime)에서 통과했고, 보고서가 남았다.
+- [x] [RFC-0020](../rfcs/0020-language-attributes.md)을 승인했다. 범위는 `@inline`, `@deprecated`, `@experimental`이며 `@cfg`와 조건부 컴파일은 제외한다. 결정은 [ADR-0020](../adr/0020-language-attributes.md), 내부 구조는 [Language Attribute 설계](../design/frontend/language-attributes.md)에 있고 영문·한국어 명세와 EBNF에 반영했다.
+- [x] 설계에 따라 공통 문법·검증, 세 Attribute, 진단 코드, 패키지 metadata, Formatter·LSP·MCP·`avocet doc` 연동과 캐시 무효화를 구현한다. 현황은 [설계 구현 현황](../design/frontend/language-attributes.md#implementation-status)에 있다.
+  - [x] 공통 문법·Formatter, Attribute 등록표와 HIR 검증(`E4020`~`E4024`).
+  - [x] `@deprecated`·`@experimental` 경고(`W4025`/`W4026`)와 경로 통합, 패키지·모듈 경계 경고, `since` 형식 검사.
+  - [x] 패키지 metadata: 모듈 interface 지문에 API 상태 반영.
+  - [x] `@inline`: MIR 인라인 후보 확장과 `InliningStats`, 인라이너 `return` 결함 수정, MLIR `avocet.inline_hint` → LLVM `inlinehint`.
+  - [x] `avocet doc`(HTML, `llms.txt`), LSP, MCP 연동.
+  - [x] 모든 명령·형식·빌드 캐시 적중에서 같은 경고 보고: 캐시 표시 파일의 진단 저장과 재출력([DESIGN-TOOL-005](../design/tooling/workspace-build-cache.md)), `build`·`run`의 AI-JSON 경고와 `run` 진단 스트림 분리([ADR-0022](../adr/0022-build-and-run-diagnostic-reports.md), 승인).
+  - [x] Release LLVM 객체 캐시의 API 상태 분리와 `@inline` 추적.
+  - [x] Debug 영속 Cranelift 함수 캐시([DESIGN-CG-007](../design/codegen/object-cache.md), [ADR-0023](../adr/0023-persistent-object-cache.md)): 구현, 코드 생성의 해시 순서 의존 제거, CLI 회귀 테스트, 기존 방식과의 빌드 시간·재사용률 비교([보고서](../reports/release-validation/0.1.4-w8-language-attributes.md#증분-빌드-성능)).
+- [x] [RFC-0020 Verification](../rfcs/0020-language-attributes.md#verification)의 정상·경계·실패 회귀를 Cranelift JIT·Debug/AOT, 실제 LLVM Release와 현재 WASM 경로에서 실행하고, 백엔드별 인라인 적용 범위와 미지원 범위를 보고서에 기록한 뒤 명세의 구현 예정 표시를 제거한다. 결과는 [w8 보고서](../reports/release-validation/0.1.4-w8-language-attributes.md)에 있다.
+  - [x] Verification 항목별 테스트 대조와 백엔드별(J·D·L·W) 정확성 검증, 백엔드별 인라인 적용·미지원 범위 기록.
+  - [x] WASM 성능 회귀 수정: 방출기 원인 두 가지를 고쳐 인라인 쪽 차이가 약 1%로 다른 백엔드와 같은 수준이 되었다.
+  - [x] 명세의 구현 예정 표시 제거.
+  - [x] 최종 변경 뒤 RFC-0020 Verification 전체 재검증.
+  - [x] LLVM·Wasmtime 필수 조건의 전체 회귀 테스트와 결과 기록(502 통과, 기존 week97 결함 1 실패). w7 리스트 구조 비교의 LLVM lowering 결함(week97)은 별도로 관리한다.
+  - [x] Debug·Release 증분 빌드 성능 측정(최초 빌드, 변경 없는 재빌드, 단일 함수 변경, API 상태 변경)과 보고서 기록.
+  - [x] 설계·RFC·ADR·명세·보고서 일관성 확인, 문서 검사(문제 0), 신규 소스·테스트·문서 파일의 git 추적.
 
 ### 0.1.4-w9 — LANG-7 LLVM 및 혼합 실행
 
@@ -91,4 +106,4 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐으며 구현·회귀·성능 검증이 남아 있다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했으며 w8 검증 보고서와 패키지 간 상태 경고 테스트가 남았다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2 LANG-7 공통 값 계약과 런타임 구현은 진행 중이다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐으며 구현·회귀·성능 검증이 남아 있다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.

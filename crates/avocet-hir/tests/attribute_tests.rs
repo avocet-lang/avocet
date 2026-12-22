@@ -354,3 +354,200 @@ fn interface_hash_tracks_attributes_and_declaration_origin() {
     }
     assert_eq!(both, swapped, "attribute order does not matter");
 }
+
+/// Codes of the parser diagnostics of `source`, or of its HIR check when it parses cleanly.
+fn front_codes(source: &str) -> Vec<String> {
+    let src = SourceFile::new("main.avo", source);
+    let parsed = avocet_parser::parse(&src);
+    let diags = if parsed.diagnostics.is_empty() {
+        lower_and_check(&src, &parsed.program).diagnostics
+    } else {
+        parsed.diagnostics
+    };
+    diags.into_iter().map(|d| d.code).collect()
+}
+
+/// RFC-0020 "적용 대상": every row of the target table with each attribute. `A` is where the
+/// attribute goes; `-` allows it and `E4022` rejects it ("금지" and "제외" alike). Modules have
+/// no declaration syntax, so they have no row.
+#[test]
+fn every_target_accepts_or_rejects_each_attribute_as_the_table_says() {
+    const ROWS: &[(&str, &str, [&str; 3])] = &[
+        (
+            "function",
+            "A\nfn f() -> i64 {\n    return 1\n}\n",
+            ["-", "-", "-"],
+        ),
+        (
+            "async function",
+            "A\nasync fn f() -> i64 {\n    return 1\n}\n",
+            ["-", "-", "-"],
+        ),
+        (
+            "inherent method",
+            "struct S {\n    x: i64\n}\nimpl S {\n    A\n    fn m(self) -> i64 {\n        return self.x\n    }\n}\n",
+            ["-", "-", "-"],
+        ),
+        (
+            "trait method declaration",
+            "trait T {\n    A\n    fn m(self) -> i64\n}\n",
+            ["E4022", "-", "-"],
+        ),
+        (
+            "trait implementation method",
+            "trait T {\n    fn m(self) -> i64\n}\nstruct S {\n    x: i64\n}\nimpl T for S {\n    A\n    fn m(self) -> i64 {\n        return self.x\n    }\n}\n",
+            ["-", "E4022", "E4022"],
+        ),
+        (
+            "extern fn",
+            "A\npub extern fn ext(x: i64) -> i64\n",
+            ["E4022", "-", "-"],
+        ),
+        (
+            "struct",
+            "A\nstruct S {\n    x: i64\n}\n",
+            ["E4022", "-", "-"],
+        ),
+        ("enum", "A\nenum E {\n    A\n}\n", ["E4022", "-", "-"]),
+        (
+            "trait",
+            "A\ntrait T {\n    fn m(self) -> i64\n}\n",
+            ["E4022", "-", "-"],
+        ),
+        ("const", "A\nconst C: i64 = 1\n", ["E4022", "-", "-"]),
+        (
+            "field",
+            "struct S {\n    A\n    x: i64\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "enum variant",
+            "enum E {\n    A\n    V\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "parameter",
+            "fn f(A x: i64) -> i64 {\n    return x\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "local variable",
+            "fn f() -> i64 {\n    A\n    let x = 1\n    return x\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "lambda",
+            "fn f() -> i64 {\n    let g = A |x: i64| x + 1\n    return g(1)\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "expression",
+            "fn f() -> i64 {\n    return A 1 + 2\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        ("use", "A\nuse std.fs\n", ["E4022", "E4022", "E4022"]),
+        (
+            "impl",
+            "struct S {\n    x: i64\n}\nA\nimpl S {\n    fn m(self) -> i64 {\n        return self.x\n    }\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+        (
+            "test",
+            "A\ntest \"t\" {\n    assert true\n}\n",
+            ["E4022", "E4022", "E4022"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (target, template, expected) in ROWS {
+        for (attr, want) in ["@inline", "@deprecated", "@experimental"]
+            .iter()
+            .zip(expected)
+        {
+            let source = format!("{}fn main() {{\n}}\n", template.replacen('A', attr, 1));
+            let got = front_codes(&source).join(",");
+            let got = if got.is_empty() { "-".to_string() } else { got };
+            if got != *want {
+                wrong.push(format!("{target} {attr}: want {want}, got {got}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// RFC-0020 argument rules: only string literals, no interpolation, escapes and triple quotes
+/// allowed, known names only, `since` checked for form but not compared with any version.
+#[test]
+fn attribute_arguments_follow_the_value_rules() {
+    let cases: &[(&str, &[&str])] = &[
+        ("@deprecated(note: 1 + 2)", &["E4021"]),
+        ("@deprecated(note: C)", &["E4021"]),
+        ("@deprecated(note: \"n{C}\")", &["E4021"]),
+        ("@deprecated(note: \"tab\\tand \\\"quote\\\"\")", &[]),
+        ("@deprecated(note: \"\"\"two\nlines\"\"\")", &[]),
+        ("@deprecated(replacement: \"\")", &["E4021"]),
+        ("@deprecated(reason: \"x\")", &["E4021"]),
+        ("@experimental(replacement: \"g\")", &["E4021"]),
+        ("@inline(always: \"yes\")", &["E4021"]),
+        ("@inline()", &["E4021"]),
+        ("@deprecated()", &["E4021"]),
+        ("@deprecated(since: \"one two\")", &["E4021"]),
+        ("@deprecated(since: \"\")", &["E4021"]),
+        ("@deprecated(since: \"..\")", &["E4021"]),
+        // Larger than any package version: allowed, `since` is never compared.
+        ("@deprecated(since: \"99.0.0-rc.1+build\")", &[]),
+        ("@experimental(since: \"0.1.5\", note: \"n\")", &[]),
+        ("@deprecated(note: \"a\", note: \"b\")", &["E4024"]),
+        ("@deprecated\n@deprecated", &["E4023"]),
+        ("@Deprecated", &["E4020"]),
+    ];
+    let mut wrong = Vec::new();
+    for (attrs, want) in cases {
+        let source = format!(
+            "const C: i64 = 1\n\n{attrs}\nfn f() -> i64 {{\n    return 1\n}}\n\nfn main() {{\n}}\n"
+        );
+        let got = front_codes(&source);
+        if got != *want {
+            wrong.push(format!("{attrs:?}: want {want:?}, got {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A declaration with both states warns once per kind at each use; `@inline async fn` is
+/// accepted without a diagnostic and keeps its hint (the MIR inliner ignores it).
+#[test]
+fn both_states_warn_separately_and_async_inline_is_silent() {
+    let diags = check_single(
+        r#"
+@deprecated(since: "1.0.0")
+@experimental(note: "Both.")
+fn twin() -> i64 {
+    return 2
+}
+
+@inline
+async fn later() -> i64 {
+    return 1
+}
+
+fn main() {
+    print("{twin()} {twin()}")
+}
+"#,
+    );
+    let got: Vec<_> = summary(&diags)
+        .into_iter()
+        .map(|(code, line, col, message)| (code, line, col, message))
+        .collect();
+    let row = |code: &str, col, message: &str| (code.to_string(), 14, col, message.to_string());
+    assert_eq!(
+        got,
+        vec![
+            row("W4025", 13, "'twin' is deprecated since 1.0.0."),
+            row("W4025", 22, "'twin' is deprecated since 1.0.0."),
+            row("W4026", 13, "'twin' is experimental. Both."),
+            row("W4026", 22, "'twin' is experimental. Both."),
+        ],
+        "{diags:#?}"
+    );
+}

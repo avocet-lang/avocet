@@ -128,6 +128,7 @@ fn sqlite_example_runs_in_jit_and_as_native_binary_without_wrappers() {
             target_triple: None,
             ffi,
             native_exports: None,
+            object_cache: None,
         },
     )
     .expect("sqlite example must link against the system library");

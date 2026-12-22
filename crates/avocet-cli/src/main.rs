@@ -1052,6 +1052,9 @@ struct CompiledModule {
 struct CompiledWorkspace {
     workspace: pkg::ResolvedWorkspace,
     modules: Vec<CompiledModule>,
+    /// Warnings of the frontend and MIR. The compile step does not print them: each command
+    /// reports them once, in its own output.
+    diagnostics: Vec<avocet_diag::Diagnostic>,
     /// Tests that did not compile, failed alone (`avocet test` only, see `test_isolation`).
     isolated: Option<test_isolation::Isolated>,
 }
@@ -1087,21 +1090,102 @@ impl TestSelection<'_> {
     }
 }
 
+/// Why a workspace did not compile.
+enum CompileFailure {
+    /// Diagnostics with at least one error, which the command reports.
+    Diagnostics(Vec<avocet_diag::Diagnostic>),
+    /// A failure already printed to stderr (manifest, dependencies, generic depth).
+    Exit(ExitCode),
+}
+
+impl From<ExitCode> for CompileFailure {
+    fn from(code: ExitCode) -> Self {
+        Self::Exit(code)
+    }
+}
+
+impl CompileFailure {
+    /// Reports the failure in `error_format` and returns the command's exit code.
+    fn report(self, error_format: ErrorFormat) -> ExitCode {
+        match self {
+            Self::Diagnostics(diagnostics) => {
+                emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format)
+            }
+            Self::Exit(code) => code,
+        }
+    }
+}
+
+/// Prints a `build`'s warnings before its result line. AI-JSON carries them in the report that
+/// [`report_built`] prints when the build ends.
+fn print_build_warnings(diagnostics: &[avocet_diag::Diagnostic], error_format: ErrorFormat) {
+    if !diagnostics.is_empty() && matches!(error_format, ErrorFormat::Human) {
+        println!(
+            "{}",
+            AiJsonReport::from_diagnostics(diagnostics.to_vec()).format_human()
+        );
+    }
+}
+
+/// The AI-JSON result of a successful `build`: a report with `status: ok` that carries the
+/// build's warnings, then the `--verbose` stage times on standard error. Human output prints
+/// its own result lines instead.
+fn report_built(diagnostics: Vec<avocet_diag::Diagnostic>, error_format: ErrorFormat) {
+    if matches!(error_format, ErrorFormat::AiJson) {
+        let _ = emit_report(&AiJsonReport::from_diagnostics(diagnostics), error_format);
+        print_profile();
+    }
+}
+
+/// Reports a `run`'s compiler warnings before the program starts. Standard output belongs to
+/// the program, so they go to standard error: in human form when there are any, and in AI-JSON
+/// always as one report on a single line, written before the program can write anything.
+fn report_run_warnings(
+    diagnostics: Vec<avocet_diag::Diagnostic>,
+    error_format: ErrorFormat,
+) -> Result<(), ExitCode> {
+    let report = AiJsonReport::from_diagnostics(diagnostics);
+    match error_format {
+        ErrorFormat::Human => {
+            if !report.diagnostics.is_empty() {
+                eprintln!("{}", report.format_human());
+            }
+        }
+        ErrorFormat::AiJson => match serde_json::to_string(&report) {
+            Ok(json) => eprintln!("{json}"),
+            Err(err) => {
+                eprintln!("error: failed to serialize AI-JSON report: {err}");
+                return Err(ExitCode::from(2));
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Reports diagnostics that stop a command: the warnings found before the failing stage
+/// together with that stage's errors, as `check` reports them.
+fn report_failure(
+    mut warnings: Vec<avocet_diag::Diagnostic>,
+    errors: Vec<avocet_diag::Diagnostic>,
+    error_format: ErrorFormat,
+) -> ExitCode {
+    warnings.extend(errors);
+    emit_report(&AiJsonReport::from_diagnostics(warnings), error_format)
+}
+
+/// Compiles a workspace to MIR. Diagnostics are returned, never printed: errors in the
+/// failure, warnings in [`CompiledWorkspace::diagnostics`].
 fn compile_workspace_to_mir(
     input: &WorkspaceInput,
-    error_format: ErrorFormat,
     tests: Option<TestSelection<'_>>,
-) -> Result<CompiledWorkspace, ExitCode> {
-    profile::stage("frontend", || {
-        compile_workspace_to_mir_stages(input, error_format, tests)
-    })
+) -> Result<CompiledWorkspace, CompileFailure> {
+    profile::stage("frontend", || compile_workspace_to_mir_stages(input, tests))
 }
 
 fn compile_workspace_to_mir_stages(
     input: &WorkspaceInput,
-    error_format: ErrorFormat,
     tests: Option<TestSelection<'_>>,
-) -> Result<CompiledWorkspace, ExitCode> {
+) -> Result<CompiledWorkspace, CompileFailure> {
     let workspace = profile::stage("resolve packages", || match input {
         WorkspaceInput::Manifest(manifest_path) => {
             let workspace = match pkg::resolve_workspace(manifest_path) {
@@ -1131,7 +1215,7 @@ fn compile_workspace_to_mir_stages(
             Ok(plan) => plan,
             Err(err) => {
                 eprintln!("error: {err}");
-                return Err(ExitCode::from(2));
+                return Err(CompileFailure::Exit(ExitCode::from(2)));
             }
         }
     };
@@ -1146,10 +1230,7 @@ fn compile_workspace_to_mir_stages(
         .flat_map(|input| std::mem::take(&mut input.diagnostics))
         .collect();
     if !diagnostics.is_empty() {
-        return Err(emit_report(
-            &AiJsonReport::from_diagnostics(diagnostics),
-            error_format,
-        ));
+        return Err(CompileFailure::Diagnostics(diagnostics));
     }
 
     let mut exports = std::collections::HashMap::<String, avocet_hir::ModuleExport>::new();
@@ -1194,7 +1275,7 @@ fn compile_workspace_to_mir_stages(
                 "error: generic functions instantiate each other across modules more than {MAX_GENERIC_ROUNDS} levels deep; last request: {}.{}",
                 fresh[0].module, fresh[0].template
             );
-            return Err(ExitCode::from(2));
+            return Err(CompileFailure::Exit(ExitCode::from(2)));
         }
         for r in fresh {
             if !instances.contains(&r) {
@@ -1225,18 +1306,9 @@ fn compile_workspace_to_mir_stages(
         );
     }
 
+    // Warnings do not stop the workspace build or test run; the command reports them.
     if has_errors(&diagnostics) {
-        return Err(emit_report(
-            &AiJsonReport::from_diagnostics(diagnostics),
-            error_format,
-        ));
-    }
-    // Warnings do not stop the workspace build or test run.
-    if !diagnostics.is_empty() && matches!(error_format, ErrorFormat::Human) {
-        println!(
-            "{}",
-            AiJsonReport::from_diagnostics(diagnostics).format_human()
-        );
+        return Err(CompileFailure::Diagnostics(diagnostics));
     }
 
     // A package's `[native] libs` replace the libraries its `use c` headers imply.
@@ -1264,6 +1336,7 @@ fn compile_workspace_to_mir_stages(
     Ok(CompiledWorkspace {
         workspace,
         modules,
+        diagnostics,
         isolated,
     })
 }
@@ -1407,11 +1480,13 @@ fn run_check_dispatch(
     match resolve_target_input(file, manifest_path) {
         Ok(TargetInput::SingleFile(p)) => run_check(&p, error_format, dump_mir),
         Ok(TargetInput::Workspace(mp)) => {
-            let compiled = match compile_workspace_to_mir(&mp, error_format, None) {
+            let compiled = match compile_workspace_to_mir(&mp, None) {
                 Ok(c) => c,
-                Err(code) => return code,
+                Err(failure) => return failure.report(error_format),
             };
-            let diagnostics = compiled.native_selection().diagnostics;
+            let native_diagnostics = compiled.native_selection().diagnostics;
+            let mut diagnostics = compiled.diagnostics;
+            diagnostics.extend(native_diagnostics);
             if dump_mir && diagnostics.is_empty() {
                 for m in &compiled.modules {
                     println!("=== module {} ===\n{}", m.module.name, m.mir.dump_cfg());
@@ -1436,9 +1511,9 @@ fn run_test_dispatch(
         Ok(TargetInput::SingleFile(p)) => run_test(&p, filter, error_format),
         Ok(TargetInput::Workspace(mp)) => {
             let selection = TestSelection { package, filter };
-            let mut compiled = match compile_workspace_to_mir(&mp, error_format, Some(selection)) {
+            let mut compiled = match compile_workspace_to_mir(&mp, Some(selection)) {
                 Ok(c) => c,
-                Err(code) => return code,
+                Err(failure) => return failure.report(error_format),
             };
             if let Some(pkg_name) = package
                 && !compiled.modules.iter().any(|m| m.pkg.name == pkg_name)
@@ -1473,12 +1548,12 @@ fn run_test_dispatch(
                 matches!(error_format, ErrorFormat::Human),
             ) {
                 Ok(mut test_report) => {
-                    let mut extra = Vec::new();
+                    let mut diagnostics = std::mem::take(&mut compiled.diagnostics);
                     if let Some(isolated) = isolated {
                         test_report.outcomes.extend(isolated.outcomes);
-                        extra = isolated.extra;
+                        diagnostics.extend(isolated.extra);
                     }
-                    report_tests(&test_report, extra, error_format)
+                    report_tests(&test_report, diagnostics, error_format)
                 }
                 Err(err) => {
                     eprintln!("error: Cranelift JIT failed: {err}");
@@ -1583,6 +1658,9 @@ fn workspace_build_cache(
         })
         .collect::<Vec<_>>();
     inputs.extend(native_build_inputs(&plan, &c_dirs));
+    // The stored warnings name source files by absolute path, and checksums do not cover
+    // where a package lives: a moved or copied workspace is a miss.
+    inputs.push(format!("root={}", workspace.root_dir.display()));
     let fingerprint = build_cache_fingerprint(
         &inputs,
         &entry.name,
@@ -1601,8 +1679,9 @@ fn workspace_build_cache(
 }
 
 impl BuildCache {
-    /// Whether the output was built from the same inputs and has not changed since.
-    fn is_current(&self) -> bool {
+    /// The warnings of the build that wrote the output, when it was built from the same inputs
+    /// and has not changed since; `None` otherwise.
+    fn current_diagnostics(&self) -> Option<Vec<avocet_diag::Diagnostic>> {
         build_cache_hit(&self.output, &self.fingerprint)
     }
 
@@ -1733,7 +1812,7 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v3".hash(&mut hasher);
+    "avocet-cli-build-cache-v4".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -1761,28 +1840,40 @@ fn output_fingerprint(path: &Path) -> Option<String> {
     Some(format!("{:016x}", hasher.finish()))
 }
 
-fn build_cache_hit(output: &Path, fingerprint: &str) -> bool {
+/// The version of the `.avocet-cache` marker. A marker of another version, or one that does
+/// not parse, is a miss that the next build overwrites (DESIGN-TOOL-005).
+const BUILD_CACHE_FORMAT: u64 = 4;
+
+/// The warnings stored with `output` when its marker names `fingerprint` and the output's
+/// current contents; `None` on any mismatch.
+fn build_cache_hit(output: &Path, fingerprint: &str) -> Option<Vec<avocet_diag::Diagnostic>> {
     if !output.is_file() {
-        return false;
+        return None;
     }
-    let Some(content) = fs::read_to_string(cache_marker(output)).ok() else {
-        return false;
-    };
-    let Some((stored_fingerprint, stored_output)) = content.trim().split_once(' ') else {
-        return false;
-    };
-    stored_fingerprint == fingerprint
-        && output_fingerprint(output).as_deref() == Some(stored_output)
+    let content = fs::read_to_string(cache_marker(output)).ok()?;
+    let marker: serde_json::Value = serde_json::from_str(&content).ok()?;
+    if marker["format"].as_u64() != Some(BUILD_CACHE_FORMAT)
+        || marker["fingerprint"].as_str() != Some(fingerprint)
+        || marker["output"].as_str() != output_fingerprint(output).as_deref()
+    {
+        return None;
+    }
+    serde_json::from_value(marker["diagnostics"].clone()).ok()
 }
 
-fn write_build_cache(output: &Path, fingerprint: &str) {
+/// Records that `output` was built from the inputs behind `fingerprint` with `diagnostics`
+/// (warnings only: a build with errors writes no output).
+fn write_build_cache(output: &Path, fingerprint: &str, diagnostics: &[avocet_diag::Diagnostic]) {
     let Some(binary_fingerprint) = output_fingerprint(output) else {
         return;
     };
-    let _ = fs::write(
-        cache_marker(output),
-        format!("{fingerprint} {binary_fingerprint}\n"),
-    );
+    let marker = serde_json::json!({
+        "format": BUILD_CACHE_FORMAT,
+        "fingerprint": fingerprint,
+        "output": binary_fingerprint,
+        "diagnostics": diagnostics,
+    });
+    let _ = fs::write(cache_marker(output), format!("{marker}\n"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1823,6 +1914,7 @@ fn run_build_dispatch(
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: None,
+                object_cache: None,
             };
             run_build(&p, &opts, release, gpu, emit_llvm_ir, error_format)
         }
@@ -1830,12 +1922,13 @@ fn run_build_dispatch(
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
                 profile::stage("build cache", || {
                     workspace_build_cache(&mp, package, output, target, release, emit_obj, gpu)
-                        .map(|cache| (cache.is_current(), cache))
+                        .map(|cache| (cache.current_diagnostics(), cache))
                 })
             } else {
                 None
             };
-            if let Some((true, cached)) = &cache {
+            if let Some((Some(diagnostics), cached)) = cache {
+                // The cached build's warnings, as that build reported them.
                 if let Err(code) = cached.reuse() {
                     return code;
                 }
@@ -1844,24 +1937,25 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
                 match error_format {
-                    ErrorFormat::Human => println!(
-                        "Reused cached [{}] build {}",
-                        if release { "release" } else { "debug" },
-                        cached.output.display()
-                    ),
-                    ErrorFormat::AiJson => {
-                        let _ =
-                            emit_report(&AiJsonReport::from_diagnostics(Vec::new()), error_format);
+                    ErrorFormat::Human => {
+                        print_build_warnings(&diagnostics, error_format);
+                        println!(
+                            "Reused cached [{}] build {}",
+                            if release { "release" } else { "debug" },
+                            cached.output.display()
+                        );
+                        print_profile();
                     }
+                    ErrorFormat::AiJson => report_built(diagnostics, error_format),
                 }
-                print_profile();
                 return ExitCode::SUCCESS;
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled = match compile_workspace_to_mir(&mp, error_format, None) {
+            let compiled = match compile_workspace_to_mir(&mp, None) {
                 Ok(c) => c,
-                Err(code) => return code,
+                Err(failure) => return failure.report(error_format),
             };
+            let mut warnings = compiled.diagnostics.clone();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
                 Err(err) => {
@@ -1888,17 +1982,16 @@ fn run_build_dispatch(
                     &entry_mod.mir,
                 );
                 if !target_diagnostics.is_empty() {
-                    return emit_report(
-                        &AiJsonReport::from_diagnostics(target_diagnostics),
-                        error_format,
-                    );
+                    return report_failure(warnings, target_diagnostics, error_format);
                 }
+                print_build_warnings(&warnings, error_format);
                 return emit_wasm_artifacts(
                     &entry_mod.module.path,
                     &entry_mod.mir,
                     &out_path,
                     emit_llvm_ir,
                     emit_wit,
+                    warnings,
                     error_format,
                 );
             }
@@ -1933,13 +2026,12 @@ fn run_build_dispatch(
             if cross_triple.is_none() {
                 let selection = compiled.native_selection();
                 if has_errors(&selection.diagnostics) {
-                    return emit_report(
-                        &AiJsonReport::from_diagnostics(selection.diagnostics),
-                        error_format,
-                    );
+                    return report_failure(warnings, selection.diagnostics, error_format);
                 }
+                warnings.extend(selection.diagnostics);
                 exports = Some(selection.exports);
             }
+            print_build_warnings(&warnings, error_format);
             let native_exports: std::collections::HashSet<String> =
                 exports.iter().flat_map(|e| e.keys().cloned()).collect();
             let opts = BuildOptions {
@@ -1948,6 +2040,7 @@ fn run_build_dispatch(
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: exports,
+                object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
             let entry_mod = compiled
                 .modules
@@ -1981,14 +2074,11 @@ fn run_build_dispatch(
                     }
                     if let Some(cached) = &cache {
                         profile::stage("write build cache", || {
-                            write_build_cache(&report.output_path, &cached.fingerprint)
+                            write_build_cache(&report.output_path, &cached.fingerprint, &warnings)
                         });
                     }
                     match error_format {
-                        ErrorFormat::AiJson => {
-                            let ok = AiJsonReport::from_diagnostics(Vec::new());
-                            let _ = emit_report(&ok, error_format);
-                        }
+                        ErrorFormat::AiJson => report_built(warnings, error_format),
                         ErrorFormat::Human => {
                             let profile = if release { "release" } else { "debug" };
                             print_built(
@@ -2027,9 +2117,9 @@ fn run_aot_dispatch(
             // `run` builds where `build` does and shares its cache.
             let cache = profile::stage("build cache", || {
                 workspace_build_cache(&mp, package, None, None, release, false, gpu)
-                    .map(|cache| (cache.is_current(), cache))
+                    .map(|cache| (cache.current_diagnostics(), cache))
             });
-            if let Some((true, cached)) = &cache {
+            if let Some((Some(diagnostics), cached)) = cache {
                 if let Err(code) = cached.reuse() {
                     return code;
                 }
@@ -2037,20 +2127,22 @@ fn run_aot_dispatch(
                     eprintln!("error: {err}");
                     return ExitCode::from(2);
                 }
+                if let Err(code) = report_run_warnings(diagnostics, error_format) {
+                    return code;
+                }
                 return run_exit_code(execute_built(&cached.output, args, true));
             }
             let cache = cache.map(|(_, cache)| cache);
-            let compiled = match compile_workspace_to_mir(&mp, error_format, None) {
+            let compiled = match compile_workspace_to_mir(&mp, None) {
                 Ok(c) => c,
-                Err(code) => return code,
+                Err(failure) => return failure.report(error_format),
             };
+            let mut warnings = compiled.diagnostics.clone();
             let selection = compiled.native_selection();
             if has_errors(&selection.diagnostics) {
-                return emit_report(
-                    &AiJsonReport::from_diagnostics(selection.diagnostics),
-                    error_format,
-                );
+                return report_failure(warnings, selection.diagnostics, error_format);
             }
+            warnings.extend(selection.diagnostics);
             let native_exports = selection.exports.keys().cloned().collect();
             let entry_pkg = match compiled.workspace.select_entry_package(package) {
                 Ok(p) => p,
@@ -2088,6 +2180,7 @@ fn run_aot_dispatch(
                 target_triple: None,
                 ffi: ffi_link_options(),
                 native_exports: Some(selection.exports),
+                object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
             let entry_mod = compiled
                 .modules
@@ -2130,11 +2223,20 @@ fn run_aot_dispatch(
                         return ExitCode::from(2);
                     }
                     profile::stage("write build cache", || {
-                        write_build_cache(&cached.output, &cached.fingerprint)
+                        write_build_cache(&cached.output, &cached.fingerprint, &warnings)
                     });
+                    if let Err(code) = report_run_warnings(warnings, error_format) {
+                        return code;
+                    }
                     execute_built(&cached.output, args, true)
                 }
-                None => execute_built(&tmp_exe, args, false),
+                None => {
+                    if let Err(code) = report_run_warnings(warnings, error_format) {
+                        let _ = fs::remove_file(&tmp_exe);
+                        return code;
+                    }
+                    execute_built(&tmp_exe, args, false)
+                }
             };
             run_exit_code(status)
         }
@@ -2349,11 +2451,13 @@ fn default_build_output(file: &Path, emit_obj: bool) -> PathBuf {
         .map_or_else(|| PathBuf::from(&file_name), |p| p.join(&file_name))
 }
 
+/// Compiles a single file to MIR for `build` and `run`, with its warnings. Errors are
+/// reported here, together with the warnings, and end the command.
 fn compile_to_mir_or_emit(
     path: &Path,
     error_format: ErrorFormat,
     check_host_codegen: bool,
-) -> Result<avocet_mir::MirProgram, ExitCode> {
+) -> Result<(avocet_mir::MirProgram, Vec<avocet_diag::Diagnostic>), ExitCode> {
     let (source, mir, mut diagnostics) = profile::stage("frontend", || {
         let (source, parsed) = profile::stage("load and parse", || {
             let source = load_source(path)?;
@@ -2385,14 +2489,7 @@ fn compile_to_mir_or_emit(
             error_format,
         ));
     }
-    // Warnings do not stop a build; human output shows them before the build line.
-    if !diagnostics.is_empty() && matches!(error_format, ErrorFormat::Human) {
-        println!(
-            "{}",
-            AiJsonReport::from_diagnostics(diagnostics).format_human()
-        );
-    }
-    Ok(mir)
+    Ok((mir, diagnostics))
 }
 
 fn has_errors(diagnostics: &[avocet_diag::Diagnostic]) -> bool {
@@ -2426,8 +2523,8 @@ fn run_wasm_build(
     emit_wit: Option<&Path>,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format, false) {
-        Ok(m) => m,
+    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, false) {
+        Ok(compiled) => compiled,
         Err(code) => return code,
     };
     // Target diagnostics at source spans, before the emitter runs (FN-4).
@@ -2437,11 +2534,9 @@ fn run_wasm_build(
     };
     let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(&source, &mir);
     if !target_diagnostics.is_empty() {
-        return emit_report(
-            &AiJsonReport::from_diagnostics(target_diagnostics),
-            error_format,
-        );
+        return report_failure(warnings, target_diagnostics, error_format);
     }
+    print_build_warnings(&warnings, error_format);
     let output_path = output
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_wasm_output(path));
@@ -2451,6 +2546,7 @@ fn run_wasm_build(
         &output_path,
         emit_llvm_ir,
         emit_wit,
+        warnings,
         error_format,
     )
 }
@@ -2462,6 +2558,7 @@ fn emit_wasm_artifacts(
     output_path: &Path,
     emit_llvm_ir: Option<&Path>,
     emit_wit: Option<&Path>,
+    warnings: Vec<avocet_diag::Diagnostic>,
     error_format: ErrorFormat,
 ) -> ExitCode {
     let mod_name = path
@@ -2535,10 +2632,7 @@ fn emit_wasm_artifacts(
     }
 
     match error_format {
-        ErrorFormat::AiJson => {
-            let ok = AiJsonReport::from_diagnostics(Vec::new());
-            let _ = emit_report(&ok, error_format);
-        }
+        ErrorFormat::AiJson => report_built(warnings, error_format),
         ErrorFormat::Human => {
             println!("Built [wasm32-wasip2] {}", output_path.display());
             print_summary_lines(&[
@@ -2578,6 +2672,7 @@ fn emit_wasm_artifacts(
     _output_path: &Path,
     _emit_llvm_ir: Option<&Path>,
     _emit_wit: Option<&Path>,
+    _warnings: Vec<avocet_diag::Diagnostic>,
     _error_format: ErrorFormat,
 ) -> ExitCode {
     eprintln!("error: WebAssembly backend requires building `avocet-cli` with `--features mlir`.");
@@ -2641,10 +2736,12 @@ fn run_build(
     emit_llvm_ir: Option<&Path>,
     error_format: ErrorFormat,
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format, opts.target_triple.is_none()) {
-        Ok(m) => m,
-        Err(code) => return code,
-    };
+    let (mir, warnings) =
+        match compile_to_mir_or_emit(path, error_format, opts.target_triple.is_none()) {
+            Ok(compiled) => compiled,
+            Err(code) => return code,
+        };
+    print_build_warnings(&warnings, error_format);
 
     let build = profile::stage("codegen", || {
         build_source_with_profile(path, &mir, opts, release, gpu, emit_llvm_ir)
@@ -2652,10 +2749,7 @@ fn run_build(
     match build {
         Ok((report, backend)) => {
             match error_format {
-                ErrorFormat::AiJson => {
-                    let ok = AiJsonReport::from_diagnostics(Vec::new());
-                    let _ = emit_report(&ok, error_format);
-                }
+                ErrorFormat::AiJson => report_built(warnings, error_format),
                 ErrorFormat::Human => {
                     let profile = if release { "release" } else { "debug" };
                     print_built(profile, &report, None, &backend);
@@ -2749,10 +2843,15 @@ fn print_built(
     if let Some(packages) = packages {
         lines.push(("packages", packages.to_string()));
     }
+    // `cranelift-cache=k/m`: Cranelift functions reused from the function cache / defined.
+    let cache = report
+        .cranelift_cache
+        .map(|used| format!(", cranelift-cache={}/{}", used.reused, used.defined))
+        .unwrap_or_default();
     lines.push((
         "object",
         format!(
-            "{} bytes, linked by {}",
+            "{} bytes, linked by {}{cache}",
             report.object_bytes, report.linker_used
         ),
     ));
@@ -2871,6 +2970,14 @@ struct WorkspaceModules<'a> {
     llvm_cache: Option<&'a Path>,
 }
 
+/// The persistent Cranelift function cache of a workspace (DESIGN-CG-007):
+/// `target/<profile>/cranelift-objects` under its root.
+fn cranelift_cache_dir(root: &Path, release: bool) -> PathBuf {
+    root.join("target")
+        .join(if release { "release" } else { "debug" })
+        .join("cranelift-objects")
+}
+
 /// The LLVM object cache of a workspace: `target/release/llvm-objects` under its root.
 fn llvm_cache_dir(root: &Path) -> PathBuf {
     root.join("target").join("release").join("llvm-objects")
@@ -2922,12 +3029,16 @@ fn prepare_workspace_release(
 /// directory, a module whose IR, LLVM compiler and `avocet` executable are the same as in the
 /// last Release build reuses that build's object. Returns the objects in order and how many
 /// were reused. The cache is best effort: an unreadable or unwritable cache only recompiles.
+///
+/// Each module has one pack (DESIGN-CG-007) holding one entry: the SHA-256 of its IR and the
+/// object. The identity names the compiler and the `avocet` executable.
 #[cfg(feature = "mlir")]
 fn compile_llvm_modules(
     tool: &str,
     modules: &[(String, String)],
     cache: Option<&Path>,
 ) -> Result<(Vec<Vec<u8>>, usize), String> {
+    use avocet_codegen_cranelift::object_cache as packs;
     use avocet_codegen_mlir as llvm;
     let irs: Vec<&str> = modules.iter().map(|(_, ir)| ir.as_str()).collect();
     let identity = cache
@@ -2936,31 +3047,16 @@ fn compile_llvm_modules(
     let Some((dir, identity)) = identity else {
         return Ok((llvm::compile_llvm_irs_with(tool, &irs)?, 0));
     };
-    // One file per module: the length of its key, the key (the identity followed by the IR)
-    // and the object. It is replaced by renaming a complete file, so concurrent builds of one
-    // workspace never see a key with another build's object.
-    let slot = |module: &str| {
-        let name: String = module
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        dir.join(format!("module-{name}.llvm-object"))
-    };
-    let key = |ir: &str| [identity.as_bytes(), ir.as_bytes()].concat();
+    remove_legacy_llvm_objects(dir);
+    let slot = |module: &str| dir.join(format!("module-{}.llvm-pack", packs::file_segment(module)));
+    let keys: Vec<Vec<u8>> = irs
+        .iter()
+        .map(|ir| packs::content_key(ir.as_bytes()))
+        .collect();
     let mut objects: Vec<Option<Vec<u8>>> = modules
         .iter()
-        .map(|(module, ir)| {
-            let mut entry = fs::read(slot(module)).ok()?;
-            let len = u64::from_le_bytes(entry.get(..8)?.try_into().ok()?) as usize;
-            let stored = entry.get(8..8usize.checked_add(len)?)?;
-            (stored == key(ir).as_slice()).then(|| entry.split_off(8 + len))
-        })
+        .zip(&keys)
+        .map(|((module, _), key)| packs::read_pack(&slot(module), &identity).remove(key))
         .collect();
     let reused = objects.iter().filter(|o| o.is_some()).count();
     let missing: Vec<usize> = (0..modules.len())
@@ -2969,17 +3065,29 @@ fn compile_llvm_modules(
     let missing_irs: Vec<&str> = missing.iter().map(|&i| irs[i]).collect();
     let compiled = llvm::compile_llvm_irs_with(tool, &missing_irs)?;
     for (&i, object) in missing.iter().zip(compiled) {
-        let (module, ir) = &modules[i];
-        let key = key(ir);
-        let entry = [&(key.len() as u64).to_le_bytes()[..], &key, &object].concat();
-        let path = slot(module);
-        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if fs::write(&temp, entry).is_err() || fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&temp);
-        }
+        packs::write_pack(
+            &slot(&modules[i].0),
+            &identity,
+            [(keys[i].as_slice(), object.as_slice())],
+        );
         objects[i] = Some(object);
     }
     Ok((objects.into_iter().flatten().collect(), reused))
+}
+
+/// Removes the objects of the first LLVM cache format (`module-*.llvm-object`), which no build
+/// reads any more.
+#[cfg(feature = "mlir")]
+fn remove_legacy_llvm_objects(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "llvm-object") {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// What an LLVM object depends on besides its IR: the compiler and its version, and the
@@ -2994,7 +3102,7 @@ fn llvm_cache_identity(tool: &str) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     Some(format!(
-        "avocet-llvm-object-v1\n{tool}\n{}\n{} {}\n",
+        "avocet-llvm-object-v2\n{tool}\n{}\n{} {}\n",
         String::from_utf8_lossy(&version.stdout).trim(),
         exe.len(),
         modified.as_nanos()
@@ -3380,8 +3488,8 @@ fn run_aot(
     error_format: ErrorFormat,
     args: &[String],
 ) -> ExitCode {
-    let mir = match compile_to_mir_or_emit(path, error_format, true) {
-        Ok(m) => m,
+    let (mir, warnings) = match compile_to_mir_or_emit(path, error_format, true) {
+        Ok(compiled) => compiled,
         Err(code) => return code,
     };
 
@@ -3396,6 +3504,7 @@ fn run_aot(
         target_triple: None,
         ffi: ffi_link_options(),
         native_exports: None,
+        object_cache: None,
     };
 
     if let Err(err) = profile::stage("codegen", || {
@@ -3405,6 +3514,10 @@ fn run_aot(
         return ExitCode::from(2);
     }
 
+    if let Err(code) = report_run_warnings(warnings, error_format) {
+        let _ = fs::remove_file(&tmp_exe);
+        return code;
+    }
     let status = execute_built(&tmp_exe, args, false);
 
     match status {

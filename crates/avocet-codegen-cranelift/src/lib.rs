@@ -5,6 +5,7 @@ mod aot;
 mod incremental;
 mod jit;
 mod linker;
+pub mod object_cache;
 mod runtime;
 
 pub use aot::{AotObjectArtifact, ObjectOptions};

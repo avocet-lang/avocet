@@ -2253,6 +2253,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_prefix_expr(&mut self) -> Expr {
+        // Attributes before an expression (a lambda included) are an unsupported target, as
+        // on statements: report them and parse the expression they precede.
+        if self.starts_attribute() {
+            self.reject_attributes("an expression");
+        }
         match self.peek_kind().clone() {
             TokenKind::If => self.parse_if_expr(),
             TokenKind::Match => self.parse_match_expr(),

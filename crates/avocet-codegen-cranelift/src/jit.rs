@@ -574,7 +574,17 @@ pub(crate) enum StringSource<'b> {
 
 enum LocalStringSource<'b> {
     Jit(&'b mut StringPool),
-    Aot(HashMap<String, GlobalValue>),
+    Aot(AotStrings),
+}
+
+/// The `.rodata` strings an AOT function may use. Each one becomes a global value of the
+/// function at its first use, so the function's CLIF depends only on the strings it uses, in the
+/// order it uses them: deterministic, and unchanged when another function's strings change,
+/// which the persistent function cache relies on (DESIGN-CG-007).
+struct AotStrings {
+    /// Each string's data object, whether the linker resolves it in this object, and TLS.
+    symbols: HashMap<String, (DataId, bool, bool)>,
+    declared: HashMap<String, GlobalValue>,
 }
 
 impl<'b> StringSource<'b> {
@@ -593,12 +603,18 @@ impl<'b> StringSource<'b> {
         match self {
             StringSource::Jit(pool) => LocalStringSource::Jit(pool),
             StringSource::Aot(ids) => {
-                let mut gvs = HashMap::with_capacity(ids.len());
-                for (s, &data_id) in ids {
-                    let gv = module.declare_data_in_func(data_id, func);
-                    gvs.insert(s.clone(), gv);
-                }
-                LocalStringSource::Aot(gvs)
+                let _ = func;
+                let symbols = ids
+                    .iter()
+                    .map(|(s, &data_id)| {
+                        let decl = module.declarations().get_data_decl(data_id);
+                        (s.clone(), (data_id, decl.linkage.is_final(), decl.tls))
+                    })
+                    .collect();
+                LocalStringSource::Aot(AotStrings {
+                    symbols,
+                    declared: HashMap::new(),
+                })
             }
         }
     }
@@ -616,10 +632,33 @@ impl LocalStringSource<'_> {
                 let ptr = pool.intern(s);
                 builder.ins().iconst(ptr_ty, ptr as i64)
             }
-            LocalStringSource::Aot(gvs) => {
-                let &gv = gvs
-                    .get(s)
-                    .ok_or_else(|| format!("missing AOT .rodata entry for string literal {s:?}"))?;
+            LocalStringSource::Aot(strings) => {
+                let gv = match strings.declared.get(s) {
+                    Some(&gv) => gv,
+                    None => {
+                        let &(data_id, colocated, tls) =
+                            strings.symbols.get(s).ok_or_else(|| {
+                                format!("missing AOT .rodata entry for string literal {s:?}")
+                            })?;
+                        // As `Module::declare_data_in_func`.
+                        let name = builder.func.declare_imported_user_function(
+                            cranelift_codegen::ir::UserExternalName {
+                                namespace: 1,
+                                index: data_id.as_u32(),
+                            },
+                        );
+                        let gv = builder.func.create_global_value(
+                            cranelift_codegen::ir::GlobalValueData::Symbol {
+                                name: cranelift_codegen::ir::ExternalName::user(name),
+                                offset: cranelift_codegen::ir::immediates::Imm64::new(0),
+                                colocated,
+                                tls,
+                            },
+                        );
+                        strings.declared.insert(s.to_string(), gv);
+                        gv
+                    }
+                };
                 builder.ins().symbol_value(ptr_ty, gv)
             }
         };
@@ -3211,10 +3250,13 @@ fn compile_native_cfg_body<M: Module>(
     ptr_ty: Type,
     polling: bool,
 ) -> Result<(), String> {
-    let mut spawn_adapters = HashMap::new();
-    let mut closure_adapters = HashMap::new();
+    // Ordered maps: their function references are declared in key order, so the function's
+    // CLIF does not depend on hash order (DESIGN-CG-007).
+    let mut spawn_adapters = std::collections::BTreeMap::new();
+    let mut closure_adapters = std::collections::BTreeMap::new();
     // Release functions of the captures the runtime does not classify (records, enums, ...).
-    let mut capture_releases: HashMap<String, FuncId> = HashMap::new();
+    let mut capture_releases: std::collections::BTreeMap<String, FuncId> =
+        std::collections::BTreeMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         if let MirInst::Assign {
             place,
@@ -3359,11 +3401,7 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_integer_overflow(span, ty.to_string());
             arithmetic_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src {
-                    traps.aot_operand(id)
-                } else {
-                    i64::from(id)
-                },
+                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
             );
         }
         if let MirInst::Assign {
@@ -3384,11 +3422,7 @@ fn compile_native_cfg_body<M: Module>(
             let id = traps.register_division_by_zero(*span);
             division_checks.insert(
                 inst as *const MirInst,
-                if is_aot_src {
-                    traps.aot_operand(id)
-                } else {
-                    i64::from(id)
-                },
+                if is_aot_src { traps.aot_operand(id) } else { i64::from(id) },
             );
         }
         if let MirInst::Assign {

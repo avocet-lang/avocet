@@ -233,7 +233,14 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 - `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
 - `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
 - 단일 파일 빌드, WASM, `--emit-llvm-ir`, `use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
+- 재사용할 때도 처음 빌드가 보고한 경고를 같은 형식으로 다시 출력합니다. 경고는 `<출력>.avocet-cache`에 저장되며, 소스를 다시 검사하지 않습니다. `@deprecated` 같은 API 상태만 바꿔도 소스가 바뀐 것이므로 다시 빌드해 새 경고를 보고합니다. 이때 코드 생성 결과는 아래 함수 캐시와 LLVM 오브젝트 캐시에서 재사용합니다.
 - 강제로 다시 빌드하려면 출력 파일이나 `<출력>.avocet-cache`를 지웁니다.
+
+키, 무효화 조건, 표시 파일 형식은 [작업 공간 빌드 캐시 설계](../design/tooling/workspace-build-cache.md)에 있습니다.
+
+### Cranelift 함수 캐시
+
+작업 공간 빌드는 Cranelift가 컴파일한 함수의 기계어를 `target/<프로필>/cranelift-objects`에 모듈과 타깃마다 보관합니다. 다음 빌드에서 함수의 Cranelift IR과 대상·컴파일 옵션이 같으면 다시 컴파일하지 않습니다. 함수 하나를 고치면 그 함수와, 그 함수를 인라인했거나 시그니처가 바뀐 호출자만 다시 컴파일합니다. 빌드 결과의 `object` 줄에 `cranelift-cache=k/m`(재사용한 함수 수/정의한 함수 수)이 나옵니다. 캐시가 손상되었거나 읽고 쓸 수 없으면 다시 컴파일할 뿐 빌드는 실패하지 않습니다. 디렉터리를 지우면 캐시가 비워집니다. 동작은 [영속 객체 캐시 설계](../design/codegen/object-cache.md)에 있습니다.
 
 ### LLVM 오브젝트 캐시
 
@@ -241,7 +248,13 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 
 ## 진단 형식
 
-컴파일 오류는 [`avocet check`](avocet-check.md)와 같은 형식으로 보고합니다. `--error-format ai-json`이면 성공해도 결과 줄 대신 `"status": "ok"`인 AI-JSON 보고서를 출력합니다.
+컴파일 오류는 [`avocet check`](avocet-check.md)와 같은 보고서로, 그때까지 찾은 경고와 함께 표준 출력에 씁니다. 경고는 빌드를 실패시키지 않습니다.
+
+- 사람용 형식은 경고를 결과 줄(`Built ...`, `Reused cached ...`) 앞에 출력합니다.
+- `--error-format ai-json`이면 성공해도 결과 줄 대신 `"status": "ok"`인 AI-JSON 보고서 하나를 출력합니다. 경고는 그 보고서의 `diagnostics`에 들어갑니다.
+- `avocet run`의 표준 출력은 프로그램의 것입니다. 경고는 프로그램이 시작하기 전에 표준 오류로 나옵니다. `--error-format ai-json`이면 경고가 없어도 표준 오류의 첫 줄에 한 줄짜리 보고서를 씁니다. 컴파일이 실패하면 프로그램을 실행하지 않고 보고서를 표준 출력에 씁니다.
+
+명령별 출력 위치는 [CLI 레퍼런스](../reference/cli.md#진단-출력)에 정리되어 있습니다.
 
 ## 종료 코드
 
