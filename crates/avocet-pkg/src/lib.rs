@@ -26,6 +26,9 @@ pub const LOCKFILE_NAME: &str = "Avocet.lock";
 pub const LOCKFILE_VERSION: u32 = 2;
 
 static ATOMIC_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static TRANSACTION_TEST_FAILURES: std::sync::OnceLock<std::sync::Mutex<BTreeSet<String>>> =
+    std::sync::OnceLock::new();
 
 /// Process-safe exclusive lock for dependency graph and source-cache transactions.
 struct WorkspaceLock {
@@ -454,9 +457,15 @@ impl ResolvedWorkspace {
         let parent = path.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+        let label = match path.file_name().and_then(|name| name.to_str()) {
+            Some(MANIFEST_FILE) => "manifest-atomic",
+            Some(LOCKFILE_NAME) => "lock-atomic",
+            _ => "file-atomic",
+        };
         let seq = ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
         let temp = parent.join(format!(".avocet-tmp-{}-{seq}", std::process::id()));
         let result = (|| {
+            transaction_test_fail(&format!("{label}-before-temp-create"))?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -464,12 +473,18 @@ impl ResolvedWorkspace {
                 .map_err(|e| {
                     format!("failed to create temporary file '{}': {e}", temp.display())
                 })?;
+            transaction_test_fail(&format!("{label}-after-temp-create"))?;
             file.write_all(bytes)
                 .map_err(|e| format!("failed to write temporary file '{}': {e}", temp.display()))?;
+            transaction_test_fail(&format!("{label}-after-temp-write"))?;
             file.sync_all()
                 .map_err(|e| format!("failed to sync temporary file '{}': {e}", temp.display()))?;
+            transaction_test_fail(&format!("{label}-after-temp-sync"))?;
             drop(file);
+            transaction_test_fail(&format!("{label}-before-rename"))?;
             Self::replace_file(&temp, path)?;
+            transaction_test_fail(&format!("{label}-after-rename"))?;
+            transaction_test_fail(&format!("{label}-before-directory-sync"))?;
             sync_directory(parent)?;
             Ok(())
         })();
@@ -1438,19 +1453,23 @@ fn replace_manifest_and_lock(
         );
     }
     let journal_parent = journal.parent().expect("journal has parent");
+    transaction_test_fail("journal-directory-create")?;
     fs::create_dir_all(journal_parent)
         .map_err(|e| format!("failed to create recovery journal directory: {e}"))?;
     let staging = journal_parent.join(format!(
         "manifest-lock-stage-{}",
         ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    transaction_test_fail("journal-staging-create")?;
     fs::create_dir(&staging)
         .map_err(|e| format!("failed to create recovery journal staging: {e}"))?;
     let journal_write = (|| {
         write_synced_file(&staging.join("manifest.backup"), &previous_manifest)?;
+        transaction_test_fail("journal-manifest-backup")?;
         if let Some(bytes) = &previous_lock {
             write_synced_file(&staging.join("lock.backup"), bytes)?;
         }
+        transaction_test_fail("journal-lock-backup")?;
         write_synced_file(
             &staging.join("lock-existed"),
             if previous_lock.is_some() {
@@ -1459,8 +1478,12 @@ fn replace_manifest_and_lock(
                 &b"no"[..]
             },
         )?;
+        transaction_test_fail("journal-lock-marker")?;
+        transaction_test_fail("journal-directory-sync")?;
         sync_directory(&staging)?;
+        transaction_test_fail("journal-activate")?;
         durable_rename_directory(&staging, &journal)?;
+        transaction_test_fail("journal-active")?;
         Ok(())
     })();
     if let Err(error) = journal_write {
@@ -1470,6 +1493,12 @@ fn replace_manifest_and_lock(
         }
         return Err(error);
     }
+    transaction_test_fail("manifest-replace").map_err(|error| {
+        match recover_transaction(manifest_path) {
+            Ok(()) => error,
+            Err(recovery_error) => format!("{error}; TRANSACTION_INCOMPLETE: {recovery_error}"),
+        }
+    })?;
     if let Err(error) =
         ResolvedWorkspace::atomic_replace_file(manifest_path, candidate.to_toml_string().as_bytes())
     {
@@ -1482,23 +1511,31 @@ fn replace_manifest_and_lock(
     }
     transaction_test_crash("after-manifest-replace");
     let result = (|| {
+        transaction_test_fail("manifest-committed")?;
         let resolved = resolve_workspace_with(manifest_path, Resolve::Fetch, None)?;
         let candidate_lock = resolved.to_lockfile().to_toml_string();
+        transaction_test_fail("lock-digest")?;
         write_synced_file(
             &journal.join("new-lock-digest"),
             bytes_digest(candidate_lock.as_bytes()).as_bytes(),
         )?;
+        transaction_test_fail("lock-digest-sync")?;
         sync_directory(&journal)?;
+        transaction_test_fail("lock-digest-committed")?;
         transaction_test_crash("after-new-lock-digest");
+        transaction_test_fail("lock-replace")?;
         resolved.write_lockfile_locked()?;
+        transaction_test_fail("lock-committed")?;
         transaction_test_crash("after-lock-replace");
         Ok(resolved)
     })();
     match result {
-        Ok(resolved) => {
-            finalize_transaction(&journal)?;
-            Ok(resolved)
-        }
+        Ok(resolved) => match finalize_transaction(&journal) {
+            Ok(()) => Ok(resolved),
+            Err(error) => Err(format!(
+                "lock transaction committed; recovery journal finalization failed: {error}"
+            )),
+        },
         Err(error) => {
             let recover = recover_transaction(manifest_path);
             match recover {
@@ -1512,25 +1549,34 @@ fn replace_manifest_and_lock(
 }
 
 fn restore_transaction(journal: &Path, manifest: &Path, lock: &Path) -> Result<(), String> {
+    transaction_test_fail("restore-manifest")?;
+    transaction_test_fail("restore-manifest-read")?;
     let old_manifest = fs::read(journal.join("manifest.backup"))
         .map_err(|e| format!("cannot read manifest recovery backup: {e}"))?;
     ResolvedWorkspace::atomic_replace_file(manifest, &old_manifest)?;
+    transaction_test_fail("restore-lock-marker")?;
+    transaction_test_fail("restore-lock-marker-read")?;
     let lock_existed = fs::read_to_string(journal.join("lock-existed"))
         .map_err(|e| format!("cannot read lock recovery marker: {e}"))?
         == "yes";
     if lock_existed {
+        transaction_test_fail("restore-lock")?;
+        transaction_test_fail("restore-lock-read")?;
         let old_lock = fs::read(journal.join("lock.backup"))
             .map_err(|e| format!("cannot read lock recovery backup: {e}"))?;
         ResolvedWorkspace::atomic_replace_file(lock, &old_lock)?;
     } else if lock.exists() {
+        transaction_test_fail("restore-remove-lock")?;
         fs::remove_file(lock).map_err(|e| format!("cannot remove candidate lock: {e}"))?;
     }
+    transaction_test_fail("restore-journal-cleanup")?;
     fs::remove_dir_all(journal).map_err(|e| format!("cannot clear recovery journal: {e}"))?;
     sync_directory(journal.parent().unwrap_or(Path::new(".")))?;
     Ok(())
 }
 
 fn finalize_transaction(journal: &Path) -> Result<(), String> {
+    transaction_test_fail("finalize-rename")?;
     let parent = journal.parent().unwrap_or(Path::new("."));
     let committed = parent.join(format!(
         "manifest-lock-committed-{}-{}",
@@ -1554,9 +1600,11 @@ fn recover_transaction(manifest_path: &Path) -> Result<(), String> {
     }
     let digest_path = journal.join("new-lock-digest");
     if digest_path.exists() {
+        transaction_test_fail("recover-digest-read")?;
         let expected = fs::read_to_string(&digest_path).map_err(|error| {
             format!("TRANSACTION_INCOMPLETE: cannot read commit digest: {error}")
         })?;
+        transaction_test_fail("recover-candidate-lock-read")?;
         let current_lock = fs::read(parent.join(LOCKFILE_NAME)).map_err(|error| {
             format!("TRANSACTION_INCOMPLETE: cannot read candidate lockfile: {error}")
         })?;
@@ -1574,6 +1622,25 @@ fn transaction_test_crash(point: &str) {
     }
     #[cfg(not(test))]
     let _ = point;
+}
+
+fn transaction_test_fail(point: &str) -> Result<(), String> {
+    #[cfg(test)]
+    if std::env::var("AVOCET_TEST_FAIL_TXN").is_ok_and(|requested| {
+        requested
+            .split(',')
+            .any(|candidate| candidate.trim() == point)
+    }) {
+        let fired =
+            TRANSACTION_TEST_FAILURES.get_or_init(|| std::sync::Mutex::new(BTreeSet::new()));
+        let mut fired = fired.lock().expect("transaction failure lock poisoned");
+        if fired.insert(point.to_owned()) {
+            return Err(format!("injected transaction failure at {point}"));
+        }
+    }
+    #[cfg(not(test))]
+    let _ = point;
+    Ok(())
 }
 
 /// Read-only resolver entry points must not repair a transaction by changing workspace files.
@@ -1755,23 +1822,27 @@ fn resolve_workspace_with(
 
     let root_manifest = Manifest::load(&canonical_manifest)?;
     let lock_path = root_dir.join(LOCKFILE_NAME);
-    let locked_packages: HashMap<String, LockedPackage> = if lock_path.is_file() {
-        let text = fs::read_to_string(&lock_path)
-            .map_err(|e| format!("failed to read '{}': {e}", lock_path.display()))?;
-        let lock = Lockfile::parse(&text).map_err(|e| format!("LOCK_INVALID: {e}"))?;
-        if lock.lockfile_version > LOCKFILE_VERSION {
-            return Err(format!(
-                "LOCK_INVALID: unsupported lockfile version {}",
-                lock.lockfile_version
-            ));
-        }
-        lock.packages
-            .into_iter()
-            .map(|p| (p.name.clone(), p))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+    let (lockfile_version, locked_packages): (u32, HashMap<String, LockedPackage>) =
+        if lock_path.is_file() {
+            let text = fs::read_to_string(&lock_path)
+                .map_err(|e| format!("failed to read '{}': {e}", lock_path.display()))?;
+            let lock = Lockfile::parse(&text).map_err(|e| format!("LOCK_INVALID: {e}"))?;
+            if lock.lockfile_version > LOCKFILE_VERSION {
+                return Err(format!(
+                    "LOCK_INVALID: unsupported lockfile version {}",
+                    lock.lockfile_version
+                ));
+            }
+            (
+                lock.lockfile_version,
+                lock.packages
+                    .into_iter()
+                    .map(|p| (p.name.clone(), p))
+                    .collect(),
+            )
+        } else {
+            (LOCKFILE_VERSION, HashMap::new())
+        };
 
     struct LoadedPkg {
         name: String,
@@ -1791,6 +1862,7 @@ fn resolve_workspace_with(
     struct ResolverState {
         workspace_root: PathBuf,
         mode: Resolve,
+        lockfile_version: u32,
         locked_packages: HashMap<String, LockedPackage>,
         update_names: Option<BTreeSet<String>>,
         update_candidates: HashMap<(String, String), String>,
@@ -1902,6 +1974,7 @@ fn resolve_workspace_with(
                     dep_name,
                     dep_spec,
                     self.mode,
+                    self.lockfile_version,
                     self.locked_packages.get(dep_name),
                     self.update_names
                         .as_ref()
@@ -1928,6 +2001,7 @@ fn resolve_workspace_with(
     let mut state = ResolverState {
         workspace_root: root_dir.clone(),
         mode,
+        lockfile_version,
         locked_packages,
         update_names,
         update_candidates: HashMap::new(),
@@ -2058,6 +2132,7 @@ fn resolve_dependency_source(
     dep_name: &str,
     spec: &DependencySpec,
     mode: Resolve,
+    lockfile_version: u32,
     locked: Option<&LockedPackage>,
     update_selected: bool,
     update_candidates: &mut HashMap<(String, String), String>,
@@ -2099,9 +2174,46 @@ fn resolve_dependency_source(
             }
         }
         let effective = if pinned.rev.is_some() { &pinned } else { spec };
+        let legacy_locked_entry = (lockfile_version == 1)
+            .then_some(locked)
+            .flatten()
+            .filter(|lock| lock.source == requested_source);
+        let legacy_locked_rev = legacy_locked_entry.and_then(|lock| lock.rev.as_deref());
+        let explicit_mutable_update = matches!(mode, Resolve::Update | Resolve::UpdateDryRun)
+            && update_selected
+            && spec.tag.is_none()
+            && spec.rev.is_none();
+        if legacy_locked_entry.is_some() && legacy_locked_rev.is_none() && !explicit_mutable_update
+        {
+            return Err(lock_v1_recovery_diagnostic(dep_name, spec, None));
+        }
         let (checkout_dir, rev) = match mode {
             Resolve::Fetch => {
-                checkout_git_dependency(workspace_root, dep_name, git_url, effective, false, true)?
+                match checkout_git_dependency(
+                    workspace_root,
+                    dep_name,
+                    git_url,
+                    effective,
+                    false,
+                    true,
+                ) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        let unavailable_legacy_rev = legacy_locked_rev.is_some_and(|legacy_rev| {
+                            let repository = repository_path(workspace_root, git_url);
+                            repository.join(".git").exists()
+                                && !git_has_commit(&repository, legacy_rev)
+                        });
+                        if unavailable_legacy_rev {
+                            return Err(lock_v1_recovery_diagnostic(
+                                dep_name,
+                                spec,
+                                legacy_locked_rev,
+                            ));
+                        }
+                        return Err(error);
+                    }
+                }
             }
             Resolve::Update | Resolve::UpdateDryRun
                 if update_selected && spec.tag.is_none() && spec.rev.is_none() =>
@@ -2176,6 +2288,30 @@ fn resolve_dependency_source(
     Err(format!(
         "dependency '{dep_name}' requires a `path` or `git` source (central registry not yet enabled in v0.1.0-beta.1)"
     ))
+}
+
+fn lock_v1_recovery_diagnostic(
+    dep_name: &str,
+    spec: &DependencySpec,
+    locked_rev: Option<&str>,
+) -> String {
+    let locked_rev = locked_rev.unwrap_or("<missing from lock v1>");
+    let recovery = if let Some(tag) = &spec.tag {
+        format!(
+            "Dependency '{dep_name}' is pinned to tag '{tag}'. Restore the exact recorded commit or explicitly change the tag in Avocet.toml and run `avocet pkg lock`. A moved tag or different SHA will not be accepted implicitly."
+        )
+    } else if let Some(rev) = &spec.rev {
+        format!(
+            "Dependency '{dep_name}' is pinned to rev '{rev}'. Restore the exact recorded commit or explicitly change the rev in Avocet.toml and run `avocet pkg lock`. A different SHA will not be accepted implicitly."
+        )
+    } else {
+        format!(
+            "Dependency '{dep_name}' uses a mutable Git reference. Restore the recorded commit or run `avocet pkg update {dep_name}` to explicitly select the current remote commit. Normal resolution will not replace the recorded SHA."
+        )
+    };
+    format!(
+        "LOCK_V1_RECOVERY_REQUIRED: cannot recover the SHA '{locked_rev}' recorded for dependency '{dep_name}' in lock v1. {recovery}"
+    )
 }
 
 fn checkout_git_dependency(
@@ -3330,6 +3466,207 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
+    fn legacy_git_workspace(
+        root: &Path,
+        reference_kind: &str,
+        locked_rev: Option<&str>,
+    ) -> (PathBuf, String) {
+        let repo = root.join("repo");
+        let app = root.join("app");
+        git_fixture(&repo);
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(
+            repo.join(MANIFEST_FILE),
+            "[package]\nname = \"legacy_dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("src/lib.avo"),
+            "pub fn value() -> i64 { return 7 }\n",
+        )
+        .unwrap();
+        git_fixture_run(&repo, &["add", "."]);
+        git_fixture_run(&repo, &["commit", "--quiet", "-m", "initial"]);
+        let current_rev = git_fixture_run(&repo, &["rev-parse", "HEAD"]);
+        if reference_kind != "branch" {
+            git_fixture_run(&repo, &["tag", "v1"]);
+        }
+
+        fs::create_dir_all(app.join("src")).unwrap();
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+        let reference = match reference_kind {
+            "tag" => "tag = \"v1\"",
+            "rev" => "rev = \"v1\"",
+            _ => "branch = \"main\"",
+        };
+        fs::write(
+            app.join(MANIFEST_FILE),
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nlegacy_dep = {{ git = \"{git_url}\", {reference} }}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(app.join("src/main.avo"), "fn main() {}\n").unwrap();
+        let stable_url = sanitize_git_url(&git_url);
+        let source_ref = if reference_kind == "branch" {
+            "#main"
+        } else {
+            "#v1"
+        };
+        let revision_field = locked_rev
+            .map(|rev| format!("rev = \"{rev}\"\n"))
+            .unwrap_or_default();
+        fs::write(
+            app.join(LOCKFILE_NAME),
+            format!(
+                "lockfile_version = 1\n\n[[package]]\nname = \"legacy_dep\"\nversion = \"0.1.0\"\nsource = \"git:{stable_url}{source_ref}\"\n{revision_field}checksum = \"sha256:legacy\"\ndependencies = []\n"
+            ),
+        )
+        .unwrap();
+        (app.join(MANIFEST_FILE), current_rev)
+    }
+
+    #[test]
+    fn lock_v1_recovers_exact_git_sha_and_migrates_without_update() {
+        for (case, reference_kind) in [("branch", "branch"), ("tag", "tag"), ("rev", "rev")] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_lock_v1_recovered_{case}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let (manifest, original_rev) = legacy_git_workspace(&root, reference_kind, None);
+            let repo = root.join("repo");
+            let git_url = repo.to_string_lossy().replace('\\', "/");
+            let stable_url = sanitize_git_url(&git_url);
+            let source_ref = if reference_kind == "branch" {
+                "#main"
+            } else {
+                "#v1"
+            };
+            fs::write(
+                manifest.parent().unwrap().join(LOCKFILE_NAME),
+                format!(
+                    "lockfile_version = 1\n\n[[package]]\nname = \"legacy_dep\"\nversion = \"0.1.0\"\nsource = \"git:{stable_url}{source_ref}\"\nrev = \"{original_rev}\"\nchecksum = \"sha256:legacy\"\ndependencies = []\n"
+                ),
+            )
+            .unwrap();
+
+            let resolved = resolve_workspace(&manifest).unwrap();
+            let dependency = resolved.package_by_name("legacy_dep").unwrap();
+            assert!(
+                matches!(&dependency.source, PackageSource::Git { rev, .. } if rev == &original_rev)
+            );
+            let migrated = Lockfile::parse(
+                &fs::read_to_string(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(migrated.lockfile_version, LOCKFILE_VERSION);
+            assert_eq!(
+                migrated
+                    .packages
+                    .iter()
+                    .find(|pkg| pkg.name == "legacy_dep")
+                    .and_then(|pkg| pkg.rev.as_deref()),
+                Some(original_rev.as_str())
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn lock_v1_unavailable_sha_has_distinct_mutable_and_fixed_recovery_guidance() {
+        let missing_rev = "f".repeat(40);
+        for (case, reference_kind, locked_rev, expected_marker, expected_recovery) in [
+            (
+                "mutable",
+                "branch",
+                Some(missing_rev.as_str()),
+                missing_rev.as_str(),
+                "avocet pkg update legacy_dep",
+            ),
+            (
+                "fixed-tag",
+                "tag",
+                Some(missing_rev.as_str()),
+                missing_rev.as_str(),
+                "explicitly change the tag in Avocet.toml",
+            ),
+            (
+                "fixed-rev",
+                "rev",
+                Some(missing_rev.as_str()),
+                missing_rev.as_str(),
+                "explicitly change the rev in Avocet.toml",
+            ),
+            (
+                "missing-rev",
+                "branch",
+                None,
+                "<missing from lock v1>",
+                "avocet pkg update legacy_dep",
+            ),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_lock_v1_{case}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let (manifest, current_rev) = legacy_git_workspace(&root, reference_kind, locked_rev);
+            let lock_path = manifest.parent().unwrap().join(LOCKFILE_NAME);
+            let lock_before = fs::read(&lock_path).unwrap();
+            let error = resolve_workspace(&manifest).unwrap_err();
+            assert!(error.contains("LOCK_V1_RECOVERY_REQUIRED"), "{error}");
+            assert!(error.contains(expected_marker), "{error}");
+            assert!(error.contains(expected_recovery), "{error}");
+            assert!(
+                !error.contains(&current_rev),
+                "must not select current SHA: {error}"
+            );
+            assert_eq!(fs::read(&lock_path).unwrap(), lock_before);
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn lock_v1_mutable_missing_sha_is_recovered_only_by_explicit_update() {
+        let root = std::env::temp_dir().join(format!(
+            "avocet_lock_v1_update_{}_{}",
+            std::process::id(),
+            ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let (manifest, current_rev) = legacy_git_workspace(&root, "branch", None);
+        let error = resolve_workspace(&manifest).unwrap_err();
+        assert!(error.contains("LOCK_V1_RECOVERY_REQUIRED"), "{error}");
+
+        let (resolved, changes) =
+            update_dependencies(&manifest, &["legacy_dep".to_owned()], false).unwrap();
+        assert!(changes.iter().any(|change| change.name == "legacy_dep"));
+        assert!(matches!(
+            &resolved.package_by_name("legacy_dep").unwrap().source,
+            PackageSource::Git { rev, .. } if rev == &current_rev
+        ));
+        let migrated = Lockfile::parse(
+            &fs::read_to_string(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(migrated.lockfile_version, LOCKFILE_VERSION);
+        assert_eq!(
+            migrated
+                .packages
+                .iter()
+                .find(|pkg| pkg.name == "legacy_dep")
+                .and_then(|pkg| pkg.rev.as_deref()),
+            Some(current_rev.as_str())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn recovery_journal_restores_manifest_and_lock_after_interruption() {
         let root = std::env::temp_dir().join(format!("avocet_recovery_{}", std::process::id()));
@@ -3367,6 +3704,23 @@ mod tests {
         };
         let _ = add_dependency(&manifest, "dep", spec);
         panic!("transaction crash hook did not terminate the child process");
+    }
+
+    #[test]
+    fn transaction_fail_child() {
+        let Ok(root) = std::env::var("AVOCET_TEST_FAIL_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let manifest = root.join(MANIFEST_FILE);
+        let spec = DependencySpec {
+            path: Some("dep".into()),
+            ..DependencySpec::default()
+        };
+        match add_dependency(&manifest, "dep", spec) {
+            Ok(_) => panic!("transaction failure hook did not fail the child process"),
+            Err(error) => println!("{error}"),
+        }
     }
 
     #[test]
@@ -3518,6 +3872,238 @@ mod tests {
                 assert_eq!(manifest.as_bytes(), old_manifest);
                 assert_eq!(lock, old_lock);
             }
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn transaction_failure_injection_covers_replace_and_recovery_boundaries() {
+        fn prepare_workspace(root: &Path) -> (PathBuf, Vec<u8>, Vec<u8>) {
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::create_dir_all(root.join("dep/src")).unwrap();
+            fs::write(
+                root.join(MANIFEST_FILE),
+                b"[package]\nname = \"app\"\nentry = \"src/lib.avo\"\n",
+            )
+            .unwrap();
+            fs::write(root.join("src/lib.avo"), b"pub fn app() {}\n").unwrap();
+            fs::write(
+                root.join("dep/Avocet.toml"),
+                b"[package]\nname = \"dep\"\nentry = \"src/lib.avo\"\n",
+            )
+            .unwrap();
+            fs::write(root.join("dep/src/lib.avo"), b"pub fn dep() {}\n").unwrap();
+            resolve_workspace(&root.join(MANIFEST_FILE)).unwrap();
+            (
+                root.join(MANIFEST_FILE),
+                fs::read(root.join(MANIFEST_FILE)).unwrap(),
+                fs::read(root.join(LOCKFILE_NAME)).unwrap(),
+            )
+        }
+
+        fn run_failure(root: &Path, point: &str) -> (PathBuf, Vec<u8>, Vec<u8>, String) {
+            let (manifest, old_manifest, old_lock) = prepare_workspace(root);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::transaction_fail_child", "--nocapture"])
+                .current_dir(root)
+                .env("AVOCET_TEST_FAIL_ROOT", root)
+                .env("AVOCET_TEST_FAIL_TXN", point)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "transaction fail child failed unexpectedly at {point}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (
+                manifest,
+                old_manifest,
+                old_lock,
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            )
+        }
+
+        let failures_before_commit = [
+            "journal-directory-create",
+            "journal-staging-create",
+            "journal-manifest-backup",
+            "journal-lock-backup",
+            "journal-lock-marker",
+            "journal-directory-sync",
+            "journal-activate",
+            "journal-active",
+            "manifest-replace",
+            "manifest-committed",
+            "lock-digest",
+            "lock-digest-sync",
+            "lock-digest-committed",
+            "lock-replace",
+            "manifest-atomic-before-temp-create",
+            "manifest-atomic-after-temp-create",
+            "manifest-atomic-after-temp-write",
+            "manifest-atomic-after-temp-sync",
+            "manifest-atomic-before-rename",
+            "manifest-atomic-after-rename",
+            "manifest-atomic-before-directory-sync",
+            "lock-atomic-before-temp-create",
+            "lock-atomic-after-temp-create",
+            "lock-atomic-after-temp-write",
+            "lock-atomic-after-temp-sync",
+            "lock-atomic-before-rename",
+        ];
+        for point in failures_before_commit {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_txn_fail_{point}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let (manifest, old_manifest, old_lock, output) = run_failure(&root, point);
+            assert!(
+                output.contains("injected transaction failure"),
+                "{point}: {output}"
+            );
+            assert_eq!(fs::read(&manifest).unwrap(), old_manifest, "{point}");
+            assert_eq!(
+                fs::read(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap(),
+                old_lock,
+                "{point}"
+            );
+            assert!(
+                !manifest
+                    .parent()
+                    .unwrap()
+                    .join(".avocet/transactions/manifest-lock")
+                    .exists(),
+                "{point}"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+
+        for point in [
+            "lock-committed",
+            "lock-atomic-after-rename",
+            "lock-atomic-before-directory-sync",
+            "finalize-rename",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_txn_commit_fail_{point}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let (manifest, old_manifest, old_lock, output) = run_failure(&root, point);
+            assert!(
+                output.contains("injected transaction failure"),
+                "{point}: {output}"
+            );
+            assert_ne!(fs::read(&manifest).unwrap(), old_manifest, "{point}");
+            assert_ne!(
+                fs::read(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap(),
+                old_lock,
+                "{point}"
+            );
+            if point == "finalize-rename" {
+                assert!(output.contains("lock transaction committed"), "{output}");
+                assert!(
+                    manifest
+                        .parent()
+                        .unwrap()
+                        .join(".avocet/transactions/manifest-lock")
+                        .exists()
+                );
+                recover_transaction(&manifest).unwrap();
+            }
+            assert!(
+                !manifest
+                    .parent()
+                    .unwrap()
+                    .join(".avocet/transactions/manifest-lock")
+                    .exists(),
+                "{point}"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+
+        for point in [
+            "restore-manifest",
+            "restore-manifest-read",
+            "restore-lock-marker",
+            "restore-lock-marker-read",
+            "restore-lock",
+            "restore-lock-read",
+            "restore-journal-cleanup",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_txn_recovery_fail_{point}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let requested = format!("manifest-committed,{point}");
+            let (manifest, old_manifest, old_lock, output) = run_failure(&root, &requested);
+            assert!(
+                output.contains("TRANSACTION_INCOMPLETE"),
+                "{point}: {output}"
+            );
+            assert!(ensure_transaction_complete(&manifest).is_err(), "{point}");
+            recover_transaction(&manifest).unwrap();
+            assert_eq!(fs::read(&manifest).unwrap(), old_manifest, "{point}");
+            assert_eq!(
+                fs::read(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap(),
+                old_lock,
+                "{point}"
+            );
+            assert!(
+                !manifest
+                    .parent()
+                    .unwrap()
+                    .join(".avocet/transactions/manifest-lock")
+                    .exists(),
+                "{point}"
+            );
+            let _ = fs::remove_dir_all(root);
+        }
+
+        for (point, fail_at, committed) in [
+            ("recover-digest-read", "lock-digest-committed", false),
+            ("recover-candidate-lock-read", "lock-committed", true),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "avocet_txn_commit_recovery_fail_{point}_{}_{}",
+                std::process::id(),
+                ATOMIC_FILE_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let requested = format!("{fail_at},{point}");
+            let (manifest, old_manifest, old_lock, output) = run_failure(&root, &requested);
+            assert!(
+                output.contains("TRANSACTION_INCOMPLETE"),
+                "{point}: {output}"
+            );
+            assert!(ensure_transaction_complete(&manifest).is_err(), "{point}");
+            recover_transaction(&manifest).unwrap();
+            let manifest_after = fs::read(&manifest).unwrap();
+            let lock_after = fs::read(manifest.parent().unwrap().join(LOCKFILE_NAME)).unwrap();
+            if committed {
+                assert_ne!(manifest_after, old_manifest, "{point}");
+                assert_ne!(lock_after, old_lock, "{point}");
+            } else {
+                assert_eq!(manifest_after, old_manifest, "{point}");
+                assert_eq!(lock_after, old_lock, "{point}");
+            }
+            assert!(
+                !manifest
+                    .parent()
+                    .unwrap()
+                    .join(".avocet/transactions/manifest-lock")
+                    .exists(),
+                "{point}"
+            );
             let _ = fs::remove_dir_all(root);
         }
     }

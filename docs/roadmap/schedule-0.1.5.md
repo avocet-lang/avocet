@@ -15,20 +15,20 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 ### 0.1.5-w1 — 현재 계약과 v1 복구 진단
 
 - [x] resolver 호출 경로, lock 처리, 기존 `pkg add/remove/tree`와 LSP/MCP 분석 경로를 코드 및 기존 회귀 테스트에서 확인했다.
-- [ ] lock v1 fixture를 추가하고 유실된 SHA 복구를 가변 ref와 고정 tag/rev로 구분하는 오류·복구 안내를 RFC 계약대로 구현한다.
+- [x] lock v1 fixture에서 기존 SHA가 복구되면 branch, tag, rev 선택을 유지해 lock v2로 이행한다. SHA가 없거나 복구되지 않으면 `LOCK_V1_RECOVERY_REQUIRED`를 내고, 가변 ref는 명시적 `pkg update`, 고정 tag/rev는 정확한 commit 복구 또는 manifest 변경을 안내한다. 다른 SHA는 수용하지 않는다.
   - 검증: `cargo test -p avocet-pkg`; v1 lock 회귀 테스트
 
 ### 0.1.5-w2 — 영속 journal과 강제 종료 복구
 
 - [x] workspace lock, lock 원자 교체, recovery journal, pre/post lock-commit 프로세스 중단 복구 기반을 구현하고 Linux 단위·하위 프로세스 회귀를 통과했다.
-- [ ] manifest/lock 교체의 모든 장애 경계와 복구 실패를 주입해 회귀 검증한다.
+- [x] journal 준비·활성화, manifest/lock의 임시 파일 생성·쓰기·sync·rename 전후, lock commit 및 finalize 실패와 복구 경로의 실패를 주입해 검증했다. pre-commit은 기존 pair 복원, atomic lock rename 뒤에는 새 pair 유지, 복구 실패는 journal 보존과 재시도로 확인했다.
   - 검증: `cargo test -p avocet-pkg`; `cargo test -p avocet-cli --test pkg_workspace_e2e`
 
 ### 0.1.5-w3 — 프로세스 간 snapshot 수명과 격리
 
 - [x] 프로세스 간 workspace lock과 자동 snapshot GC 미사용을 구현했다. 별도 update 프로세스가 lock을 갱신한 뒤에도 이전 commit snapshot이 남는 CLI 회귀를 통과했다.
-- [ ] 빌드·분석과 update를 실제로 겹쳐 실행해 기존 immutable snapshot의 사용 중 수명과 lock 범위를 검증한다.
-  - 검증: 동시 프로세스 회귀 테스트; lock 성공 전후 old/new snapshot 검증
+- [x] 빌드·분석과 update를 실제로 겹쳐 실행해 기존 immutable snapshot의 사용 중 수명과 lock 범위를 검증했다. 빌드는 확보한 workspace snapshot을 캐시 확인과 컴파일에 재사용하고, update는 그래프·snapshot 게시 구간에서 lock을 얻은 뒤 기존 snapshot을 보존한다.
+  - 검증: 동시 프로세스 CLI 회귀 테스트에서 update가 컴파일 중 완료되고, 빌드 결과가 old API를 사용하며 lock은 new SHA를 가리키고 old snapshot은 남는 것을 확인했다.
 
 ### 0.1.5-w4 — Git 보안 회귀
 
@@ -80,4 +80,4 @@ Windows 네이티브 빌드와 배포 도구를 개선하고, [RFC-0024](../rfcs
 
 ## Status
 
-진행 중이다. lock v2 resolver, 일부 journal 및 Git 보안 경계, CLI 잠금 모드와 선택 업데이트가 구현되어 있다. journal의 전체 장애 행렬, 사용자 노출 LSP/MCP 제한 분석 진단, Lock v1 복구 진단, Windows 실행 검증 및 TOOL-1~3·TOOL-5의 완료 근거는 남아 있다. 현재 진행 근거와 제약은 [패키지 관리자 설계](../design/tooling/package-manager.md)에 기록한다.
+진행 중이다. lock v2 resolver, lock v1 SHA 복구·명시적 복구 진단, 일부 journal 및 Git 보안 경계, CLI 잠금 모드와 선택 업데이트가 구현되어 있다. journal의 전체 장애 행렬, 사용자 노출 LSP/MCP 제한 분석 진단, Windows 실행 검증 및 TOOL-1~3·TOOL-5의 완료 근거는 남아 있다. 현재 진행 근거와 제약은 [패키지 관리자 설계](../design/tooling/package-manager.md)에 기록한다.

@@ -156,6 +156,8 @@ dependencies = []
 
 `--locked`는 현재 lock이 없거나 매니페스트에 맞지 않으면 실패하고 lock을 수정하지 않는다. `--offline`은 네트워크 접근을 막으며 필요한 잠금 SHA의 source snapshot이 캐시에 없으면 실패한다. `--frozen`은 `--locked --offline`과 동일하다.
 
+lock v1의 Git SHA를 복구할 수 없으면 `LOCK_V1_RECOVERY_REQUIRED`로 실패한다. branch 또는 기본 참조는 기존 SHA를 자동 대체하지 않는다. 현재 원격 커밋을 명시적으로 선택하려면 `avocet pkg update <NAME>`을 실행한다. 고정 tag/rev는 기록된 SHA를 복구하거나 `Avocet.toml`의 고정 참조를 명시적으로 바꾼 뒤 `avocet pkg lock`을 실행해야 한다. 이동한 tag나 다른 SHA를 자동으로 수용하지 않는다.
+
 ## 의존 트리 보기: `pkg tree`
 
 ```text
