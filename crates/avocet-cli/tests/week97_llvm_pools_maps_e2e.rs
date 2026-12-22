@@ -199,6 +199,53 @@ fn map_iteration_key_and_value_kinds_compile_with_llvm() {
 }
 
 #[test]
+fn list_mutation_matches_debug_and_preserves_cow_ownership() {
+    let source = repo().join("tests/llvm_values/list_mutation.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "list_mutation",
+        &source,
+        1,
+        1,
+        &[],
+        Some("true\ntrue\ntrue\ntrue\n2\n4\n6\ntrue\n2\nfirst\nlast\n0\n"),
+    );
+}
+
+#[test]
+fn list_insert_out_of_bounds_traps_in_debug_and_release() {
+    let dir = scratch("list_insert_bounds");
+    let source = dir.join("list_insert_bounds.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let mut values = [1]\n    values.insert(2, 3)\n}\n",
+    )
+    .unwrap();
+
+    for (name, release) in [("debug", false), ("release", true)] {
+        let executable = exe(&dir, name);
+        let build_out = build(&source, release, &executable);
+        if release {
+            let _ = used_llvm(&build_out);
+        }
+        let run = Command::new(&executable).output().unwrap();
+        assert!(!run.status.success(), "{}", text(&run));
+        let diagnostic = format!("{}{}", stdout(&run), String::from_utf8_lossy(&run.stderr));
+        assert!(
+            diagnostic.contains("E3023 index_out_of_bounds"),
+            "{diagnostic}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn str_chars_split_and_join_compile_with_llvm_and_match_debug() {
     let source = repo().join("tests/llvm_values/str_split_join.avo");
     let expected = "6\n0\n3\nccc-bb-a\n\nü\n\nx,y,z\n[]\n3\n4\na,,b,\n15\n";

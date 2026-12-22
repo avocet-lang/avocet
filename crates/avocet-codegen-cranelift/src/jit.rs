@@ -14,8 +14,9 @@ use avocet_mir::{
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
-    avocet_list_get_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
-    avocet_list_push, avocet_list_push_bytes, avocet_list_set, avocet_list_set_bytes,
+    avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
+    avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
+    avocet_list_set, avocet_list_set_bytes,
     avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
     avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
     avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
@@ -2142,6 +2143,14 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         avocet_list_push_bytes as *const u8,
     );
     jit_builder.symbol(
+        "avocet_list_insert_bytes",
+        avocet_list_insert_bytes as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_list_remove_bytes",
+        avocet_list_remove_bytes as *const u8,
+    );
+    jit_builder.symbol(
         "avocet_trap_list_bounds",
         crate::runtime::jit_list_bounds as *const u8,
     );
@@ -3920,6 +3929,8 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_list_drop_str_pairs",
         "avocet_list_drop_sized",
         "avocet_list_drop_closures",
+        "avocet_list_insert_bytes",
+        "avocet_list_remove_bytes",
         "avocet_closure_new",
         "avocet_closure_set_release",
         "avocet_closure_entry",

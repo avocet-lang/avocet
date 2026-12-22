@@ -3095,6 +3095,8 @@ impl LlvmIrEmitter {
                             self.decls.insert(
                                 "declare i64 @avocet_list_insert_bytes(ptr, i64, ptr, i64)".into(),
                             );
+                            self.decls
+                                .insert("declare i64 @avocet_list_len(ptr)".into());
                             self.decls.insert(
                                 "declare void @avocet_trap_list_bounds(i64, i64, i32, i32) noreturn".into(),
                             );
@@ -3116,7 +3118,9 @@ impl LlvmIrEmitter {
                             );
                             let _ = writeln!(
                                 out,
-                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label %{good}, label %{fail}\n{fail}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 0, i32 0)\n  unreachable\n{good}:"
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {align}\n  {status} = call i64 @avocet_list_insert_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})\n  {ok} = icmp eq i64 {status}, 1\n  br i1 {ok}, label {good}, label {fail}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  call void @avocet_trap_list_bounds(i64 {index}, i64 {len}, i32 0, i32 0)\n  unreachable\n{}:",
+                                fail.trim_start_matches('%'),
+                                good.trim_start_matches('%'),
                             );
                         }
                     }
@@ -3194,8 +3198,11 @@ impl LlvmIrEmitter {
                                 };
                                 let _ = writeln!(
                                     out,
-                                    "  {found} = icmp eq i64 {status}, 1\n  br i1 {found}, label %{some}, label %{none}\n{some}:\n  {value} = load {elem_ty_ir}, ptr {slot}, align 8\n  {word_conversion}\n  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})\n  br label %{join}\n{none}:\n  br label %{join}\n{join}:\n  {} = phi ptr [ {boxed}, %{some} ], [ null, %{none} ]",
-                                    format_llvm_val(result_value)
+                                    "  {found} = icmp eq i64 {status}, 1\n  br i1 {found}, label {some}, label {none}\n{}:\n  {value} = load {elem_ty_ir}, ptr {slot}, align 8\n  {word_conversion}\n  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi ptr [ {boxed}, {some} ], [ null, {none} ]",
+                                    some.trim_start_matches('%'),
+                                    none.trim_start_matches('%'),
+                                    join.trim_start_matches('%'),
+                                    format_llvm_val(result_value),
                                 );
                             }
                         }
@@ -3229,7 +3236,9 @@ impl LlvmIrEmitter {
                             );
                             let _ = writeln!(
                                 out,
-                                "  br label %{head}\n{head}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {more} = icmp sgt i64 {len}, 0\n  br i1 {more}, label %{body}, label %{done}\n{body}:\n  {index} = sub i64 {len}, 1\n  {status} = call i64 @avocet_list_remove_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})"
+                                "  br label {head}\n{}:\n  {len} = call i64 @avocet_list_len(ptr {list})\n  {more} = icmp sgt i64 {len}, 0\n  br i1 {more}, label {body}, label {done}\n{}:\n  {index} = sub i64 {len}, 1\n  {status} = call i64 @avocet_list_remove_bytes(ptr {list}, i64 {index}, ptr {slot}, i64 {size})",
+                                head.trim_start_matches('%'),
+                                body.trim_start_matches('%'),
                             );
                             if matches!(
                                 attrs.iter().find(|(key, _)| key == "elem_rc"),
@@ -3249,7 +3258,11 @@ impl LlvmIrEmitter {
                                 }
                                 let _ = writeln!(out, "  call void @avocet_drop(i64 {word})");
                             }
-                            let _ = writeln!(out, "  br label %{head}\n{done}:");
+                            let _ = writeln!(
+                                out,
+                                "  br label {head}\n{}:",
+                                done.trim_start_matches('%')
+                            );
                         }
                     }
                     "avocet.len" if matches!(operands.as_slice(), [(_, MlirType::AvocetStr)]) => {

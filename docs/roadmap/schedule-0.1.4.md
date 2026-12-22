@@ -48,7 +48,7 @@ LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장을 구현·검증한다. 
 
 - [x] 승인된 RFC-0018에 따라 native Map 기본 순회를 구현하고 snapshot/COW, snapshot의 각 entry를 정확히 한 번 방문, unordered 방문 의미와 source-expression diagnostic span을 명세·구현한다. 정렬 순서가 필요한 연산은 명시적 sorted traversal을 사용한다. JIT·Debug·실제 LLVM Release와 fallback 선택을 검증한다. Map iteration WASM 지원은 WASM-1 범위로 남기고 정확히 진단한다.
 - [x] 리스트 `pop`, `insert`, `remove`, `clear`를 Cranelift JIT, Cranelift Debug/AOT와 실제 LLVM Release lowering에 연결한다. `pop`/`remove`는 `Option`을 반환하고 범위 밖 `remove`는 `none`을 반환한다. `insert`는 `0..=len` 범위를 허용하고 그 밖에서는 trap을 발생시킨다. `clear`는 unit을 반환하고 요소별 typed drop을 수행한다. WASM 구현은 이 주차의 범위 밖이다.
-- [ ] 정상·경계·실패, COW/소유권 및 Cranelift와 실제 LLVM Release의 일치 회귀를 추가하고 실행한다.
+- [x] 정상·경계·실패, COW/소유권 및 Cranelift와 실제 LLVM Release의 일치 회귀를 추가하고 실행했다. [`list_mutation.avo`](../../tests/llvm_values/list_mutation.avo)와 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)는 strict JIT allocation audit, List `pop`/`insert`/`remove`/`clear`의 경계·COW·소유권과 범위 밖 `insert`의 `E3023` trap을 Debug 및 실제 LLVM Release에서 확인한다. 같은 E2E의 Map fixtures는 snapshot/COW·source 단일 평가·unordered entry 종류와 WASM iterable-expression 진단을 확인한다.
 
 ### 0.1.4-w5 — LANG-4 수학 연산과 메서드
 
