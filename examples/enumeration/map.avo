@@ -1,0 +1,30 @@
+pub fn main() {
+    let stock = {"tea": 4, "coffee": 7, "cocoa": 2}
+    let mut count = 0
+    let mut total = 0
+    let mut index_sum = 0
+
+    // Map traversal order is unspecified. Aggregate values without relying on that order.
+    for (index, entry) in stock.enumerate() {
+        count += 1
+        total += entry.1
+        index_sum += index
+    }
+
+    println("entries={count} total={total} index_sum={index_sum}")
+}
+
+test "map enumeration visits every key-value pair" {
+    let stock = {"tea": 4, "coffee": 7, "cocoa": 2}
+    let mut count = 0
+    let mut total = 0
+    let mut index_sum = 0
+    for (index, entry) in stock.enumerate() {
+        count += 1
+        total += entry.1
+        index_sum += index
+    }
+    assert count == 3
+    assert total == 13
+    assert index_sum == 3
+}

@@ -1,0 +1,19 @@
+pub fn main() {
+    let rows = [["Ada", "Grace"], ["Linus"]]
+    for (row_index, row) in rows.enumerate() {
+        for (column_index, name) in row.enumerate() {
+            println("({row_index}, {column_index}) {name}")
+        }
+    }
+}
+
+test "nested enumeration keeps each collection's index local" {
+    let rows = [["Ada", "Grace"], ["Linus"]]
+    let mut total = 0
+    for (row_index, row) in rows.enumerate() {
+        for (column_index, _) in row.enumerate() {
+            total += row_index + column_index
+        }
+    }
+    assert total == 2
+}

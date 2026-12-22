@@ -1,0 +1,23 @@
+pub fn main() {
+    let names = ["Ada", "Grace", "Linus"]
+    for (index, name) in names.enumerate() {
+        println("{index}: {name}")
+    }
+}
+
+test "list enumeration starts at zero and follows list order" {
+    let indexed = ["Ada", "Grace", "Linus"].enumerate()
+    assert indexed.len == 3
+    assert indexed[0].0 == 0
+    assert indexed[0].1 == "Ada"
+    assert indexed[2].0 == 2
+    assert indexed[2].1 == "Linus"
+}
+
+test "empty and single-element lists can be enumerated" {
+    let empty: [i64] = []
+    assert empty.enumerate().len == 0
+    let one = [42].enumerate()
+    assert one[0].0 == 0
+    assert one[0].1 == 42
+}

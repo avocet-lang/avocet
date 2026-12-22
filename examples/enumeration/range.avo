@@ -1,0 +1,27 @@
+pub fn main() {
+    let values = (3..10 by 3).enumerate()
+    for (index, value) in values {
+        println("{index} -> {value}")
+    }
+
+    let checksum = (3..10 by 3)
+        .enumerate()
+        .map(|pair| pair.0 + pair.1)
+        .sum()
+    println("checksum={checksum}")
+}
+
+test "range enumeration composes with eager adapters" {
+    let values = (3..10 by 3).enumerate()
+    assert values.len == 3
+    assert values[0].0 == 0
+    assert values[0].1 == 3
+    assert values[2].0 == 2
+    assert values[2].1 == 9
+    assert values.map(|pair| pair.0 + pair.1).sum() == 21
+}
+
+test "empty ranges produce empty enumerations" {
+    assert (5..5).enumerate().len == 0
+    assert (0..4 by -1).enumerate().len == 0
+}

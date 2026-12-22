@@ -1,0 +1,18 @@
+pub fn main() {
+    let mut names = ["before", "kept"]
+    let indexed_snapshot = names.enumerate()
+    names[0] = "after"
+
+    for (index, name) in indexed_snapshot {
+        println("snapshot {index}: {name}")
+    }
+    println("current: {names[0]}")
+}
+
+test "enumerated values keep the collection snapshot" {
+    let mut names = ["before", "kept"]
+    let indexed_snapshot = names.enumerate()
+    names[0] = "after"
+    assert indexed_snapshot[0].1 == "before"
+    assert names[0] == "after"
+}

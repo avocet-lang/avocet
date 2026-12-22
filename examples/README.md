@@ -46,6 +46,19 @@ avocet run examples/tutorials/hello.avo
 | [15. 루프백 HTTP 서버](recipes/15-loopback-server.avo) | 200과 404 응답을 3회씩 보낸 뒤 `GET /stop`을 받으면 연결을 닫고 종료 | `127.0.0.1:<포트>` |
 | [16. 이미지 HTTP 왕복](recipes/16-image-roundtrip.avo) | `std.fs`와 `std.http`로 동일한 바이트 전송, `std.url` 파싱, `std.mime` 조회 | `image round trip passed` |
 
+## `enumerate()` 실습
+
+[enumeration 예제 모음](enumeration/README.md)은 List, Range, Map, `str.chars()`, 중첩 반복과 COW snapshot에서 0 기반 index가 쓰이는 방법을 보여 줍니다. 각 `.avo` 파일은 자체 인라인 테스트를 포함하며 `avocet test <파일 경로>`로 확인할 수 있습니다.
+
+| 소스 | 확인할 동작 |
+| --- | --- |
+| [list.avo](enumeration/list.avo) | 리스트 순서, 0 기반 index, 빈·한 원소 |
+| [range.avo](enumeration/range.avo) | stepped Range와 eager adapter 합성 |
+| [map.avo](enumeration/map.avo) | 방문 순서에 의존하지 않는 Map 집계 |
+| [strings.avo](enumeration/strings.avo) | `str.chars()`의 Unicode scalar index |
+| [nested.avo](enumeration/nested.avo) | 중첩 컬렉션마다 독립된 index |
+| [cow.avo](enumeration/cow.avo) | 원본을 변경한 뒤에도 유지되는 enumeration snapshot |
+
 내적 예제를 Release 경로로도 실행할 수 있습니다.
 
 ```sh
