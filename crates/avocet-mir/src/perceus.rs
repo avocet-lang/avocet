@@ -15,89 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub use avocet_hir::needs_rc;
 use avocet_hir::{LocalId, Ty};
 
 use crate::cfg::{
     BlockId, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership,
 };
 use crate::mir::MirProgram;
-
-/// Returns `true` if values of type `ty` are heap-managed under Perceus RC.
-///
-/// Stack scalars (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `()`, `!`) never require RC.
-pub fn needs_rc(ty: &Ty) -> bool {
-    match ty {
-        Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Unit
-        | Ty::Error => false,
-        // `std.arena.Id<T>` is an inline pool identity and slot handle. It owns no heap object,
-        // so it needs no RC (docs/design/memory/pool-and-handle.md).
-        Ty::Named { name, .. } if name == "std.arena.Id" => false,
-        Ty::Named { name, .. } if matches!(name.as_str(), "TaskScope" | "TaskHandle") => false,
-        // Week 50 `std.time.Duration` / `Instant` are signed / monotonic nanosecond counts.
-        Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => {
-            false
-        }
-        // RFC-0004 FFI handles are raw machine words, never Perceus-managed: `ffi.Ptr<T>` and
-        // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
-        // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
-        Ty::Named { name, .. } if name.starts_with("ffi.") => false,
-        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
-        // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record
-        // like any other. Python stub types stay unmanaged.
-        Ty::Named { name, .. }
-            if avocet_ffi::is_foreign_module(name)
-                && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
-        {
-            false
-        }
-        // RFC-0004 짠3 Python handles: `py.Object` owns a CPython reference and `PyError` a boxed
-        // exception record. The native layout releases both through the Python runtime.
-        Ty::Str | Ty::List(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } => true,
-        // `Some`/`Ok`/`Err` allocate a tagged box even around a plain scalar payload.
-        // A component nothing gives a type (the error side of `let r = Ok(1)`) never holds a
-        // value and is stored inline like `()`; the box around the other side is still owned.
-        Ty::Optional(inner) => needs_rc(inner) || inline_payload(inner),
-        Ty::Result { ok, err } => {
-            needs_rc(ok) || needs_rc(err) || (inline_payload(ok) && inline_payload(err))
-        }
-        // Code generation allocates every non-empty tuple, even one of scalars.
-        Ty::Tuple(elems) => !elems.is_empty(),
-    }
-}
-
-fn inline_payload(ty: &Ty) -> bool {
-    is_plain_scalar(ty) || ty.is_error()
-}
-
-/// Numbers, `bool` and `()`: payloads that a tagged box stores inline.
-fn is_plain_scalar(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::F32
-            | Ty::F64
-            | Ty::Bool
-            | Ty::Unit
-    )
-}
 
 /// Ordered key identifying an RC-tracked local or compiler temporary inside a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

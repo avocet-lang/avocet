@@ -9,6 +9,8 @@
 | WASM의 트랩 진단은 호스트 backtrace에 의존한다. | COR-1 필수 검증은 통과했으나 다른 트랩 및 소스 위치·AI-JSON 전달은 아직 통일되지 않았다. | [WASM 설계](../design/codegen/wasm.md)의 진단 전달 계약을 별도로 개선한다. |
 | 검사된 정수 GPU 실행과 SIMD 정수 합 최적화 | 검사 없는 GPU 산술 실행은 선택하지 않으며, 정수 합은 중간 결과 오버플로를 보존하기 위해 순차 검사 경로를 사용한다. | [ADR-0007](../adr/0007-checked-integer-arithmetic.md)에 따라 정확한 검사 및 동일 진단을 보장하는 최적화를 검증한다. |
 | 리스트의 리스트가 상자 원소를 담는 형태(`[[(i64, str)]]`, `[[i64?]]`)를 네이티브로 해제하지 못한다. | 트리 방출기 제거 전에는 실행되던 형태가 `run`·`build`에서 실패한다. | 안쪽 리스트를 원소 크기와 스캐너로 해제하는 런타임 함수를 추가한다. |
+| Cranelift가 값의 위치마다 타입을 따로 분류한다(`payload_kind`, `leaf_payload`, `native_tuple`, `list_field`, `value_kind`, `map_value_supported`, 풀의 해제 배치). | 새 내장 타입이나 조합이 일부 위치에서만 빠진다. `Duration`은 튜플 원소, enum payload, 맵 값에서 `E4017`이고 `u8?`은 enum payload와 풀에서 `E4017`이다. | 저장·해제 분류를 한 곳에서 도출하는 RFC를 쓴다. [조사 결과](../hotfix/2026-12-22-native-builtin-optional-support.md#5-설계-개선-필요성) |
+| 네이티브 `Pool<T>`가 enum 원소를 해제하지 않는다. `pool_layouts`에 enum이 없어 해제 없음으로 처리한다. | `Pool<Msg>`를 만들고 버리면 payload가 있는 원소가 남는다(100만 회에 약 58 MB). | variant마다 상자 크기가 다르므로 풀 런타임에 크기 함수를 넘기거나, 그 전까지 `E4017`로 거부한다. |
 | LLVM Release가 레코드의 좁은 정수 튜플 필드(`small: (i32, u8)`)를 선언 배치로 읽는다. | Cranelift는 워드 튜플로 저장하고 읽지만 LLVM 경로는 `s.small.1`을 잘못 읽는다(200 대신 255). 트리 방출기 제거 전에도 같다. | 레코드의 튜플 필드 배치를 백엔드 사이에서 하나로 정한다. |
 | 보관 콜백의 트랩 정보가 해제 후에도 남는다([`callback.rs`](../../runtime/avocet-rt/src/callback.rs)의 `traps`). | 콜백을 계속 만들고 해제하면 100만 개에 약 58 MB가 쌓인다. | 해제된 세대의 위치 정보를 한정된 크기로 유지한다. |
 | 0.1.1 Cranelift의 `sort_bench`가 0.1.0보다 약 11% 느리다. `cow_loop`와 `parser_scan`도 약 5% 느리다. | Debug와 LLVM이 없는 Release | 원인을 측정하고 회귀 기준을 둔다. |

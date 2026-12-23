@@ -32,6 +32,69 @@ pub enum AbiLowering {
     Indirect,
 }
 
+/// Whether an optional keeps its payload's own representation, with zero for `none`:
+/// `std.arena.Id<T>?` (a live id has a non-zero pool identity) and `ffi.Ptr<T>?` (null).
+/// Every other optional is null or a pointer to a heap box that owns its payload slot, whatever
+/// the payload is, so its box is reference counted even when the payload is not.
+pub fn is_niche_optional(ty: &Ty) -> bool {
+    matches!(ty, Ty::Optional(inner) if matches!(
+        inner.named_type_name(),
+        Some("std.arena.Id" | avocet_ffi::FFI_PTR)
+    ))
+}
+
+/// Returns `true` if values of type `ty` are heap-managed under Perceus RC.
+///
+/// Stack scalars (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `()`, `!`) never require RC.
+pub fn needs_rc(ty: &Ty) -> bool {
+    match ty {
+        Ty::I8
+        | Ty::I16
+        | Ty::I32
+        | Ty::I64
+        | Ty::U8
+        | Ty::U16
+        | Ty::U32
+        | Ty::U64
+        | Ty::F32
+        | Ty::F64
+        | Ty::Bool
+        | Ty::Unit
+        | Ty::Error => false,
+        // `std.arena.Id<T>` is an inline pool identity and slot handle. It owns no heap object,
+        // so it needs no RC (docs/design/memory/pool-and-handle.md).
+        Ty::Named { name, .. } if name == "std.arena.Id" => false,
+        Ty::Named { name, .. } if matches!(name.as_str(), "TaskScope" | "TaskHandle") => false,
+        // Week 50 `std.time.Duration` / `Instant` are signed / monotonic nanosecond counts.
+        Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => {
+            false
+        }
+        // RFC-0004 FFI handles are raw machine words, never Perceus-managed: `ffi.Ptr<T>` and
+        // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
+        // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
+        Ty::Named { name, .. } if name.starts_with("ffi.") => false,
+        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
+        // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record
+        // like any other. Python stub types stay unmanaged.
+        Ty::Named { name, .. }
+            if avocet_ffi::is_foreign_module(name)
+                && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
+        {
+            false
+        }
+        // RFC-0004 짠3 Python handles: `py.Object` owns a CPython reference and `PyError` a boxed
+        // exception record. The native layout releases both through the Python runtime.
+        Ty::Str | Ty::List(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } => true,
+        // `Some`/`Ok`/`Err` allocate a tagged box whatever the payload is. The box is owned
+        // separately from its payload: a payload Perceus does not count (`Duration?`) still
+        // leaves a box to release. Only a niche optional has no box.
+        Ty::Optional(_) => !is_niche_optional(ty),
+        Ty::Result { .. } => true,
+        // Code generation allocates every non-empty tuple, even one of scalars.
+        Ty::Tuple(elems) => !elems.is_empty(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ValueLayouts<'a> {
     structs: HashMap<&'a str, &'a HirStruct>,

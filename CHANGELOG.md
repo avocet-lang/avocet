@@ -27,6 +27,8 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ### Fixed
 
+- `std.time.Duration?`, `std.time.Instant?`, `Result` with either type, and optionals of lists of them compile natively again; since 0.1.2 they were `E4017`. Their boxes are now released: earlier versions leaked one for each `Some`, `Ok` or `Err`.
+- `avocet check` reports `E4017` for a Map whose values are an optional enum, `Duration?` or `Instant?`. It accepted them before, and `test` failed with an internal error.
 - Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.
 - Inlining a helper that ends in `if ... { return a } else { return b }` no longer makes the caller return early. Native programs that called such a helper in a loop printed nothing after the call.
 - `avocet check` of a workspace prints each warning once instead of twice, and `avocet test --error-format ai-json` of a workspace includes warnings, as for a single file.

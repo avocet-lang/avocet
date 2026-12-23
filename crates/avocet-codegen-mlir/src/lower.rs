@@ -197,12 +197,7 @@ fn release_kind(
     let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
     let layout = match ty {
         // Niche optionals hold the handle itself: nothing to release.
-        Ty::Optional(inner)
-            if matches!(inner.as_ref(), Ty::Named { name, .. }
-                if name == "std.arena.Id" || name.starts_with("ffi.")) =>
-        {
-            Some("w".into())
-        }
+        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Some("w".into()),
         Ty::Optional(inner) => kind(inner).map(|k| format!("O#{id}({k})")),
         Ty::Result { ok, err } => (|| Some(format!("X#{id}({};{})", kind(ok)?, kind(err)?)))(),
         Ty::Tuple(_) | Ty::Named { .. } if layouts.record_layout(ty).is_ok() => (|| {
