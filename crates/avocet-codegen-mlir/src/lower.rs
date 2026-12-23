@@ -427,33 +427,28 @@ fn pool_elem(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// The runtime `ValueKind` a map slot of type `ty` drops itself with, as Cranelift's
-/// `value_kind` gives it; `None` for a value a native map literal does not hold.
-fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
-    use avocet_rt::ValueKind;
+/// The runtime Map key representation for `ty`. Map values use their concrete descriptor.
+fn map_key_kind(ty: &Ty) -> Option<avocet_rt::MapKeyKind> {
+    use avocet_rt::MapKeyKind;
     Some(match ty {
-        Ty::Str => ValueKind::String,
-        // LLVM has a dedicated stable descriptor for the nullable string niche. The legacy
-        // kind is only used to admit the one-word slot; map creation carries the descriptor
-        // choice separately so `none` is never treated as an owned string pointer.
-        Ty::Optional(inner) if **inner == Ty::Str => ValueKind::String,
-        Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
-        Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
-        Ty::Map { key, value }
-            if matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str)
-                && map_slot_kind(value).is_some() =>
-        {
-            ValueKind::Map
-        }
-        // `id_value` on MapInit selects the 16-byte trivial descriptor; this scalar kind only
-        // admits the typed Map path shared with the existing one-word slot validation.
-        Ty::Named { name, .. } if name == "std.arena.Id" => ValueKind::Scalar,
-        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
-            ValueKind::Scalar
-        }
-        Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
+        Ty::Str => MapKeyKind::String,
+        Ty::I64 | Ty::Bool => MapKeyKind::Scalar,
         _ => return None,
     })
+}
+
+fn map_value_layout(
+    layouts: &ValueLayouts<'_>,
+    enums: &EnumDefs,
+    ty: &Ty,
+) -> Option<(usize, usize, String)> {
+    let layout = layouts.memory_layout(ty).ok()?;
+    let release = release_layout(layouts, enums, ty)?;
+    let llvm_ty = crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(ty));
+    if layout.align == 0 || (!matches!(llvm_ty.as_ref(), "ptr") && release != "w") {
+        return None;
+    }
+    Some((layout.size, layout.align, release))
 }
 
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
@@ -2529,58 +2524,211 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::I1);
                 }
-                if self.native_release || self.wasm {
-                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                        && let Some(plan) = self.value_eq_plans.get(&span)
-                        && matches!(
-                            plan.node(plan.root).kind,
+                if (self.native_release || self.wasm)
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. }
+                    )
+                {
+                    let layout = self
+                        .value_layouts
+                        .record_layout(&plan.node(plan.root).ty)
+                        .expect("validated aggregate equality has a value layout");
+                    let layouts: Vec<Vec<usize>> = plan
+                        .nodes
+                        .iter()
+                        .map(|node| match node.kind {
                             avocet_hir::ValueEqKind::RecordEq { .. }
-                                | avocet_hir::ValueEqKind::TupleEq { .. }
-                        )
-                    {
-                        let layout = self
-                            .value_layouts
-                            .record_layout(&plan.node(plan.root).ty)
-                            .expect("validated aggregate equality has a value layout");
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.value_eq_aggregate".into(),
-                            result: Some((res.clone(), MlirType::I1)),
-                            operands: vec![(lv, lty), (rv, rty)],
-                            attrs: vec![
-                                (
-                                    "plan".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(plan)
-                                            .expect("ValueEqPlan is serializable"),
-                                    ),
+                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                self.value_layouts
+                                    .record_layout(&node.ty)
+                                    .expect("validated aggregate equality has a value layout")
+                                    .field_offsets
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_aggregate".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
                                 ),
-                                (
-                                    "offsets".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(&layout.field_offsets)
-                                            .expect("field offsets are serializable"),
-                                    ),
+                            ),
+                            (
+                                "offsets".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layout.field_offsets)
+                                        .expect("field offsets are serializable"),
                                 ),
-                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            ],
-                        });
-                        return (res, MlirType::I1);
-                    }
+                            ),
+                            (
+                                "layouts".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layouts)
+                                        .expect("aggregate layouts are serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::MapEq { .. }
+                    )
+                {
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_map".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
                 }
                 if self.native_release
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && let Some(plan) = self.value_eq_plans.get(&span)
                     && let avocet_hir::ValueEqKind::SequenceEq { element } =
                         &plan.node(plan.root).kind
+                    && matches!(
+                        (&plan.node(*element).ty, &plan.node(*element).kind),
+                        (
+                            _,
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                                | avocet_hir::ValueEqKind::TupleEq { .. }
+                        ) | (Ty::Named { .. }, avocet_hir::ValueEqKind::VariantEq { .. })
+                    )
                 {
-                    let element_ty = &plan.node(*element).ty;
-                    let kind = match element_ty {
-                        Ty::Str => 1,
-                        Ty::F64 => 2,
-                        Ty::F32 => 3,
-                        _ => 0,
-                    };
+                    let layouts: Vec<Vec<usize>> = plan
+                        .nodes
+                        .iter()
+                        .map(|node| match node.kind {
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                self.value_layouts
+                                    .record_layout(&node.ty)
+                                    .expect("validated list aggregate equality has a layout")
+                                    .field_offsets
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_list_composite".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            (
+                                "layouts".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layouts)
+                                        .expect("aggregate layouts are serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::VariantEq { .. }
+                    )
+                    && matches!(
+                        plan.node(plan.root).ty,
+                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+                    )
+                    && !matches!(
+                        &plan.node(plan.root).ty,
+                        Ty::Optional(inner)
+                            if matches!(inner.as_ref(), Ty::Named { name, .. }
+                                if name == "std.arena.Id" || name == "ffi.Ptr")
+                    )
+                    && lty == MlirType::AvocetObj
+                    && rty == MlirType::AvocetObj
+                {
+                    let layouts: Vec<Vec<usize>> = plan
+                        .nodes
+                        .iter()
+                        .map(|node| match node.kind {
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                self.value_layouts
+                                    .record_layout(&node.ty)
+                                    .expect("validated aggregate equality has a value layout")
+                                    .field_offsets
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_variant".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            (
+                                "layouts".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layouts)
+                                        .expect("aggregate layouts are serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && let avocet_hir::ValueEqKind::SequenceEq { .. } = &plan.node(plan.root).kind
+                {
+                    let kind = plan
+                        .sequence_eq_kind(plan.root)
+                        .expect("sequence equality plan has a runtime kind");
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.value_eq_list".into(),
@@ -2863,13 +3011,12 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetObj)
             }
             MirRvalue::MapInit(entries) => {
-                // The runtime slot kinds of the keys and values, as Cranelift's map literal
-                // passes them to `avocet_map_new`; a native Release build needs both (Week 97).
+                // The runtime key representation and concrete descriptor for the moved values.
                 let kinds = match expected_avo_ty {
-                    Some(Ty::Map { key, value }) => map_slot_kind(key)
+                    Some(Ty::Map { key, value }) => map_key_kind(key)
                         .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
-                        .zip(map_slot_kind(value))
-                        .map(|kinds| (kinds, ty_to_mlir(value))),
+                        .zip(map_value_layout(self.value_layouts, self.enum_defs, value))
+                        .map(|(key_kind, descriptor)| (key_kind, descriptor, ty_to_mlir(value))),
                     _ => None,
                 };
                 let mut operands = Vec::with_capacity(entries.len() * 2);
@@ -2877,7 +3024,7 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(k, ops));
                     let (value, ty) = self.lower_operand(v, ops);
                     operands.push(match &kinds {
-                        Some((_, value_ty)) => (
+                        Some((_, _, value_ty)) => (
                             self.coerce_type(value, &ty, value_ty, ops),
                             value_ty.clone(),
                         ),
@@ -2885,27 +3032,14 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let res = self.fresh_val();
-                let optional_string = matches!(expected_avo_ty,
-                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
-                let id_value = matches!(expected_avo_ty,
-                Some(Ty::Map { value, .. }) if matches!(value.as_ref(),
-                    Ty::Named { name, .. } if name == "std.arena.Id"
-                ) || matches!(value.as_ref(),
-                    Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                ));
                 let attrs = kinds
-                    .map(|((key, value), _)| {
-                        let mut attrs = vec![
+                    .map(|(key, (size, align, release), _)| {
+                        vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
-                            ("value_kind".to_string(), MlirAttr::Int(value as i64)),
-                        ];
-                        if optional_string {
-                            attrs.push(("optional_str".to_string(), MlirAttr::Bool(true)));
-                        }
-                        if id_value {
-                            attrs.push(("id_value".to_string(), MlirAttr::Bool(true)));
-                        }
-                        attrs
+                            ("value_size".to_string(), MlirAttr::Int(size as i64)),
+                            ("value_align".to_string(), MlirAttr::Int(align as i64)),
+                            ("value_release".to_string(), MlirAttr::Str(release)),
+                        ]
                     })
                     .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
@@ -3220,15 +3354,44 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 if self.native_release
+                    && callee == ".get"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                {
+                    let result = self.fresh_val();
+                    let result_ty = Ty::Optional(value.clone());
+                    let result_mlir_ty = ty_to_mlir(&result_ty);
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_try_get".into(),
+                        result: Some((result.clone(), result_mlir_ty.clone())),
+                        operands,
+                        attrs: vec![(
+                            "value_llvm_ty".into(),
+                            MlirAttr::Str(
+                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
+                                    .into_owned(),
+                            ),
+                        )],
+                    });
+                    return (result, result_mlir_ty);
+                }
+                if self.native_release
                     && callee == "value.__map_get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { value, .. } = ty
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
-                    let ty = ty_to_mlir(&value);
+                    let ty = ty_to_mlir(value);
                     let operands = vec![
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
@@ -3246,8 +3409,8 @@ impl<'a> FnLowerer<'a> {
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
                     && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let result_ty = expected_ty
@@ -3299,12 +3462,12 @@ impl<'a> FnLowerer<'a> {
                     && let [map] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { key, .. } = ty
+                    && let Ty::Map { key, value } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let list_ty = ty_to_mlir(&Ty::List(key.clone()));
-                    let stride = if *key == Ty::Bool { 1 } else { 8 };
+                    let stride = if **key == Ty::Bool { 1 } else { 8 };
                     let operands = vec![self.lower_operand(&map.operand, ops)];
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_keys".into(),
@@ -5204,6 +5367,7 @@ fn mark_inline_hint(func: Option<&mut MlirFunc>, sig: &FnSig) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_cfg_body(
     cfg: &MirCfgBody,
     body: Option<&MirBlock>,

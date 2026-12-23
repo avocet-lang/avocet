@@ -357,6 +357,7 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 lhs,
                 rhs,
                 &plan,
+                plan.root,
                 self.meta.structs,
             )?;
             if op == BinaryOp::Eq {

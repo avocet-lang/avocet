@@ -929,13 +929,7 @@ impl<'a> CfgFnBuilder<'a> {
             .step
             .as_ref()
             .map(|step| self.lower_expr(step))
-            .unwrap_or_else(|| {
-                if range.ty.is_int() {
-                    MirOperand::ConstInt("1".into())
-                } else {
-                    MirOperand::ConstInt("1".into())
-                }
-            });
+            .unwrap_or_else(|| MirOperand::ConstInt("1".into()));
         if self.terminated {
             return;
         }
@@ -1726,6 +1720,8 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
+                // The byte comparison above has integer operands, so the `str` plan of this
+                // expression must not reach the backends for it.
                 if let Some(plan) = value_eq_plan {
                     self.value_eq_plans.insert(expr.span, plan.clone());
                 }

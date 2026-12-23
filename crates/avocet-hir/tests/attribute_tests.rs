@@ -273,7 +273,9 @@ fn function_equality_is_rejected_at_the_operand_with_a_type_error() {
         .find(|diagnostic| diagnostic.code == "E4001")
         .expect("function equality must be rejected during HIR checking");
     assert!(
-        diagnostic.message.contains("Equality operator '==' is not supported")
+        diagnostic
+            .message
+            .contains("Equality operator '==' is not supported")
             && diagnostic.message.contains("fn() -> i64"),
         "{diagnostic:#?}"
     );
@@ -557,10 +559,7 @@ fn main() {
 }
 "#,
     );
-    let got: Vec<_> = summary(&diags)
-        .into_iter()
-        .map(|(code, line, col, message)| (code, line, col, message))
-        .collect();
+    let got: Vec<_> = summary(&diags).into_iter().collect();
     let row = |code: &str, col, message: &str| (code.to_string(), 14, col, message.to_string());
     assert_eq!(
         got,

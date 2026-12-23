@@ -89,7 +89,11 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
             st.rewrite_function(idx);
         }
     }
+    // The methods of a generic impl are templates too: `method_instance` specializes them.
     for imp in 0..st.impls.len() {
+        if !st.impls[imp].generic_params.is_empty() {
+            continue;
+        }
         for meth in 0..st.impls[imp].methods.len() {
             if st.impls[imp].methods[meth].sig.generic_params.is_empty() {
                 st.rewrite_method(imp, meth);

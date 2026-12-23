@@ -186,7 +186,9 @@ fn optional_string_map_values_use_the_v1_descriptor_in_llvm() {
     assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     for call in [
-        "call ptr @avocet_value_descriptor_v1_for_optional_str(",
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
+        "ptr @avocet.map.clone.0",
+        "ptr @avocet.map.drop.0",
         "call i32 @avocet_map_new_v1(",
         "call i32 @avocet_map_insert_owned_v1(",
         "call i32 @avocet_map_get_owned_v1(",
@@ -261,7 +263,7 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
     assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
     let ir = std::fs::read_to_string(ir).unwrap();
     for call in [
-        "call ptr @avocet_value_descriptor_v1_for_id(",
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
         "call i32 @avocet_map_new_v1(",
         "call i32 @avocet_map_insert_owned_v1(",
         "call i32 @avocet_map_get_owned_v1(",
@@ -272,6 +274,79 @@ fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
     assert!(ir.contains("store i128 "), "{ir}");
     assert!(ir.contains("load i128, ptr "), "{ir}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn llvm_maps_use_generated_descriptors_for_composite_values() {
+    let source = repo().join("tests/llvm_values/map_composites.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_composites", &source, 8, 8, &[], Some("147\n"));
+
+    let dir = scratch("map_composites_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (8, 8), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    assert!(ir.contains("@avocet.map.descriptor."), "{ir}");
+    assert!(ir.contains("@avocet.map.clone."), "{ir}");
+    assert!(ir.contains("@avocet.map.drop."), "{ir}");
+    assert!(ir.contains("@avocet.scan."), "{ir}");
+    assert!(ir.contains("@avocet_map_get_owned_v1("), "{ir}");
+    assert!(ir.contains("@avocet_tagged_new1("), "{ir}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn nested_optional_id_map_get_reports_the_current_native_limit() {
+    let dir = scratch("nested_optional_id_get");
+    let source = dir.join("nested_optional_id_get.avo");
+    fs::write(
+        &source,
+        "struct Item { value: i64 }\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 42 })\n    let values: {i64: Id<Item>?} = {1: Some(id)}\n    let fetched = values.get(1)\n    println(fetched == Some(Some(id)))\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("check")
+        .arg("--error-format")
+        .arg("ai-json")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E4017", "{report}");
+    assert!(diagnostic.to_string().contains("Id<Item>??"), "{report}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cranelift_drops_owned_record_lookup_after_field_projection() {
+    let source = repo().join("tests/llvm_values/map_record_projection.avo");
+    let output = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
 }
 
 #[test]

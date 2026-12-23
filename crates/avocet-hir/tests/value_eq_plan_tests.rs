@@ -64,10 +64,78 @@ fn main() {}
     );
     let map_ty = avocet_hir::Ty::Map {
         key: Box::new(avocet_hir::Ty::Str),
-        value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::I64))),
+        value: Box::new(avocet_hir::Ty::I64),
     };
     let map = ValueEqPlan::build(&map_ty, &hir.structs, &hir.enums).unwrap();
     assert!(matches!(map.node(map.root).kind, ValueEqKind::MapEq { .. }));
+    assert!(map.validate_current_lowering().is_ok());
+    let float_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::F64),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(float_map.validate_current_lowering().is_ok());
+    let list_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::List(Box::new(avocet_hir::Ty::I64))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(list_map.validate_current_lowering().is_ok());
+    let error = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::F64),
+            value: Box::new(avocet_hir::Ty::I64),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Map key"));
+    let optional_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::Str),
+            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::Str))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(optional_map.validate_current_lowering().is_ok());
+    let unsupported_optional_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::Str),
+            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::I64))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    let error = unsupported_optional_map
+        .validate_current_lowering()
+        .unwrap_err();
+    assert!(error.to_string().contains("Map value"));
+    let result_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::Str),
+            value: Box::new(avocet_hir::Ty::Result {
+                ok: Box::new(avocet_hir::Ty::I64),
+                err: Box::new(avocet_hir::Ty::Str),
+            }),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    let error = result_map.validate_current_lowering().unwrap_err();
+    assert!(error.to_string().contains("Map value"));
 
     let call_ty = avocet_hir::Ty::Named {
         name: "MaybeCall".into(),
@@ -196,7 +264,7 @@ fn main() {}
 }
 
 #[test]
-fn validates_flat_record_and_tuple_plans_but_rejects_nested_aggregate_fields() {
+fn validates_nested_aggregate_plans_but_rejects_recursive_types() {
     let hir = program(
         r#"
 struct Flat {
@@ -206,6 +274,21 @@ struct Flat {
 }
 struct Nested {
     inner: Flat
+}
+struct Recursive {
+    next: Recursive?
+}
+enum Token {
+    Empty
+    Number(f64)
+    Pair(i64, str)
+    Record(Flat)
+    Tuple((i64, str))
+    Values([f64])
+}
+enum Wrapper {
+    Empty
+    Value(Token)
 }
 fn main() {}
 "#,
@@ -233,6 +316,137 @@ fn main() {}
     .unwrap();
     assert!(tuple.validate_current_lowering().is_ok());
 
+    let record_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Named {
+            name: "Flat".into(),
+            args: Vec::new(),
+        })),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(record_list.validate_current_lowering().is_ok());
+    assert_eq!(record_list.sequence_eq_kind(record_list.root), None);
+    let tuple_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Tuple(vec![
+            avocet_hir::Ty::I64,
+            avocet_hir::Ty::Str,
+        ]))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(tuple_list.validate_current_lowering().is_ok());
+    assert_eq!(tuple_list.sequence_eq_kind(tuple_list.root), None);
+    let enum_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Named {
+            name: "Token".into(),
+            args: Vec::new(),
+        })),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(enum_list.validate_current_lowering().is_ok());
+    assert_eq!(enum_list.sequence_eq_kind(enum_list.root), None);
+
+    let nested_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::List(Box::new(
+            avocet_hir::Ty::F64,
+        )))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested_list.validate_current_lowering().is_ok());
+    assert_eq!(nested_list.sequence_eq_kind(nested_list.root), Some(258));
+    let nested_string_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::List(Box::new(
+            avocet_hir::Ty::Str,
+        )))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested_string_list.validate_current_lowering().is_ok());
+    assert_eq!(
+        nested_string_list.sequence_eq_kind(nested_string_list.root),
+        Some(257)
+    );
+    let id_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Named {
+            name: "std.arena.Id".into(),
+            args: vec![avocet_hir::Ty::I64],
+        })),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(id_list.validate_current_lowering().is_ok());
+    assert_eq!(id_list.sequence_eq_kind(id_list.root), Some(4));
+    let nested_id_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::List(Box::new(
+            avocet_hir::Ty::Named {
+                name: "std.arena.Id".into(),
+                args: vec![avocet_hir::Ty::I64],
+            },
+        )))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested_id_list.validate_current_lowering().is_ok());
+    assert_eq!(
+        nested_id_list.sequence_eq_kind(nested_id_list.root),
+        Some(260)
+    );
+    let optional_float_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Optional(Box::new(
+            avocet_hir::Ty::F64,
+        )))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(optional_float_list.validate_current_lowering().is_ok());
+    assert_eq!(
+        optional_float_list.sequence_eq_kind(optional_float_list.root),
+        Some(18)
+    );
+    let result_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Result {
+            ok: Box::new(avocet_hir::Ty::F64),
+            err: Box::new(avocet_hir::Ty::Str),
+        })),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(result_list.validate_current_lowering().is_ok());
+    assert_eq!(result_list.sequence_eq_kind(result_list.root), Some(50));
+    let empty_tuple_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Tuple(Vec::new()))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(empty_tuple_list.validate_current_lowering().is_ok());
+    assert_eq!(
+        empty_tuple_list.sequence_eq_kind(empty_tuple_list.root),
+        Some(5)
+    );
+    let record_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::Named {
+            name: "Flat".into(),
+            args: Vec::new(),
+        })),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(record_list.validate_current_lowering().is_ok());
+    assert_eq!(record_list.sequence_eq_kind(record_list.root), None);
+
     let nested = ValueEqPlan::build(
         &avocet_hir::Ty::Named {
             name: "Nested".into(),
@@ -242,5 +456,38 @@ fn main() {}
         &hir.enums,
     )
     .unwrap();
-    assert!(nested.validate_current_lowering().is_err());
+    assert!(nested.validate_current_lowering().is_ok());
+
+    let token = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Token".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(token.validate_current_lowering().is_ok());
+
+    let wrapper = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Wrapper".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(wrapper.validate_current_lowering().is_ok());
+
+    let recursive = ValueEqPlan::build(
+        &avocet_hir::Ty::Named {
+            name: "Recursive".into(),
+            args: vec![],
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(recursive.validate_current_lowering().is_err());
 }

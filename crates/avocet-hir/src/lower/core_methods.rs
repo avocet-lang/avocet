@@ -629,6 +629,7 @@ impl BodyChecker<'_, '_> {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn map_enumerate(
         &mut self,
         b: B,

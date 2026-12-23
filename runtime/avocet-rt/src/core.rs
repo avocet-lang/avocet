@@ -24,13 +24,14 @@ use std::ptr;
 use crate::arena::{
     avocet_arena_clear, avocet_arena_clone, avocet_arena_contains, avocet_arena_drop,
     avocet_arena_get, avocet_arena_insert, avocet_arena_len, avocet_arena_new,
-    avocet_arena_new_owned, avocet_arena_owns, avocet_arena_remove, avocet_arena_replace,
-    avocet_arena_set, avocet_cow_pool,
+    avocet_arena_new_owned, avocet_arena_new_sized, avocet_arena_owns, avocet_arena_remove,
+    avocet_arena_replace, avocet_arena_set, avocet_cow_pool,
 };
 use crate::collections::{
     AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_insert_bytes, avocet_list_len,
     avocet_list_new_layout, avocet_list_push_bytes, avocet_list_remove_bytes,
-    avocet_par_alloc_list, avocet_str_bytes, avocet_str_new, list_elems_raw,
+    avocet_par_alloc_list, avocet_str_bytes, avocet_str_new, avocet_tagged_field,
+    avocet_tagged_tag, list_elems_raw, read_elem_bits,
 };
 use crate::sys::media::{avocet_mime_from_extension, avocet_url_parse};
 use crate::sys::{
@@ -95,8 +96,10 @@ use crate::values::{
     avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
     avocet_closure_set_release, avocet_map_contains_v1, avocet_map_copy, avocet_map_copy_v1,
     avocet_map_cow_owned_v1, avocet_map_drop, avocet_map_drop_v1, avocet_map_get,
-    avocet_map_get_owned_v1, avocet_map_insert, avocet_map_insert_owned_v1, avocet_map_keys_v1,
-    avocet_map_len, avocet_map_new, avocet_map_new_v1, avocet_map_remove_owned_v1,
+    avocet_map_get_owned_v1, avocet_map_insert, avocet_map_insert_owned_v1,
+    avocet_map_iter_begin_v1, avocet_map_iter_end_v1, avocet_map_iter_next_v1,
+    avocet_map_iter_state_size_v1, avocet_map_keys_v1, avocet_map_len,
+    avocet_map_lookup_borrowed_v1, avocet_map_new, avocet_map_new_v1, avocet_map_remove_owned_v1,
     avocet_value_descriptor_v1_for_id, avocet_value_descriptor_v1_for_legacy_kind,
     avocet_value_descriptor_v1_for_optional_str,
 };
@@ -249,6 +252,11 @@ core_fns! {
     avocet_map_insert_owned_v1(I64, I64, I64) -> I32;
     avocet_map_get_owned_v1(I64, I64, I64, I64) -> I32;
     avocet_map_contains_v1(I64, I64) -> I64;
+    avocet_map_iter_state_size_v1() -> I64;
+    avocet_map_iter_begin_v1(I64, I64) -> I32;
+    avocet_map_iter_next_v1(I64, I64, I64, I64, I64, I64) -> I32;
+    avocet_map_iter_end_v1(I64);
+    avocet_map_lookup_borrowed_v1(I64, I64, I64, I64, I64, I64) -> I32;
     avocet_map_remove_owned_v1(I64, I64, I64, I64) -> I32;
     avocet_map_keys_v1(I64, I64) -> I64;
     avocet_map_copy_v1(I64, I64) -> I32;
@@ -324,6 +332,7 @@ core_fns! {
     avocet_arena_len(I64) -> I64;
     avocet_arena_clear(I64);
     avocet_arena_new_owned(I64, I64, I64, I64) -> I64;
+    avocet_arena_new_sized(I64, I64, I64) -> I64;
     avocet_arena_replace(I64, I64, I64, I64) -> I64;
     avocet_arena_drop(I64);
     avocet_arena_owns(I64) -> I64;
@@ -967,8 +976,10 @@ pub unsafe extern "C" fn avocet_list_sorted_str(list: *const u8) -> *mut u8 {
     })
 }
 
-/// `a == b` on lists, element by element. `kind`: 0 compares 8-byte values, 1 strings by
-/// content, 2 `f64` and 3 `f32` numerically (stored as bits).
+/// `a == b` on lists, element by element. The low four bits select the leaf equality: 0 compares
+/// word values, 1 strings by content, 2 `f64`, 3 `f32`, 4 two-word `Id` identities, 16–19
+/// Optional scalar payloads, and 32–127 Result scalar payload pairs. Higher bytes encode nested
+/// List depth, so kind 258 compares a List of List<f64>.
 ///
 /// # Safety
 /// `a` and `b` must be null or valid Avocet lists whose elements match `kind`.
@@ -1010,20 +1021,117 @@ pub unsafe extern "C" fn avocet_list_eq(a: *const u8, b: *const u8, kind: i64) -
         });
         return i64::from(equal);
     }
-    let (xs, ys) = unsafe {
+    let (a_list, b_list) = (a.cast::<AvocetList>(), b.cast::<AvocetList>());
+    let (a_len, b_len) = unsafe {
         (
-            crate::collections::list_elem_words(a),
-            crate::collections::list_elem_words(b),
+            if a_list.is_null() { 0 } else { (*a_list).len },
+            if b_list.is_null() { 0 } else { (*b_list).len },
         )
     };
-    if xs.len() != ys.len() {
+    if a_len != b_len {
         return 0;
     }
-    let eq = xs.iter().zip(&ys).all(|(&x, &y)| match kind {
-        1 => unsafe { avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8) },
-        2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
-        3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
-        _ => x == y,
+    if a_len == 0 {
+        return 1;
+    }
+    if a_list.is_null() || b_list.is_null() {
+        return 0;
+    }
+    let (a_list, b_list) = unsafe { (&*a_list, &*b_list) };
+    if a_list.stride != b_list.stride {
+        return 0;
+    }
+    let depth = kind >> 8;
+    let leaf_kind = kind & 255;
+    if depth == 0 && leaf_kind == 5 {
+        return 1;
+    }
+    let eq = (0..a_len).all(|index| {
+        let a_element = unsafe { a_list.data.cast::<u8>().add(index * a_list.stride) };
+        let b_element = unsafe { b_list.data.cast::<u8>().add(index * b_list.stride) };
+        if depth > 0 {
+            if a_list.stride != 8 {
+                return false;
+            }
+            let nested_kind = ((depth - 1) << 8) | leaf_kind;
+            let x = unsafe { read_elem_bits(a_element, 8) };
+            let y = unsafe { read_elem_bits(b_element, 8) };
+            unsafe { avocet_list_eq(x as *const u8, y as *const u8, nested_kind) != 0 }
+        } else if (16..=19).contains(&leaf_kind) {
+            let x = unsafe { read_elem_bits(a_element, a_list.stride) } as *const u8;
+            let y = unsafe { read_elem_bits(b_element, b_list.stride) } as *const u8;
+            let (x_tag, y_tag) = unsafe { (avocet_tagged_tag(x), avocet_tagged_tag(y)) };
+            if x_tag != y_tag {
+                return false;
+            }
+            if x_tag < 0 {
+                return true;
+            }
+            if x_tag != 1 {
+                return false;
+            }
+            let (x, y) = unsafe { (avocet_tagged_field(x, 0), avocet_tagged_field(y, 0)) };
+            match leaf_kind - 16 {
+                1 => unsafe {
+                    avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8)
+                },
+                2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
+                3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
+                0 => x == y,
+                _ => false,
+            }
+        } else if (32..128).contains(&leaf_kind) {
+            let x = unsafe { read_elem_bits(a_element, a_list.stride) } as *const u8;
+            let y = unsafe { read_elem_bits(b_element, b_list.stride) } as *const u8;
+            let (x_tag, y_tag) = unsafe { (avocet_tagged_tag(x), avocet_tagged_tag(y)) };
+            if x_tag != y_tag || !matches!(x_tag, 0 | 1) {
+                return false;
+            }
+            let result_leaf = leaf_kind - 32;
+            let payload_kind = if x_tag == 0 {
+                result_leaf & 15
+            } else {
+                result_leaf >> 4
+            };
+            let (x, y) = unsafe { (avocet_tagged_field(x, 0), avocet_tagged_field(y, 0)) };
+            match payload_kind {
+                1 => unsafe {
+                    avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8)
+                },
+                2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
+                3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
+                0 => x == y,
+                _ => false,
+            }
+        } else if leaf_kind == 4 {
+            if a_list.stride < 16 {
+                return false;
+            }
+            let (x0, x1, y0, y1) = unsafe {
+                (
+                    a_element.cast::<u64>().read_unaligned(),
+                    a_element.add(8).cast::<u64>().read_unaligned(),
+                    b_element.cast::<u64>().read_unaligned(),
+                    b_element.add(8).cast::<u64>().read_unaligned(),
+                )
+            };
+            x0 == y0 && x1 == y1
+        } else {
+            if a_list.stride > 8 {
+                return false;
+            }
+            let x = unsafe { read_elem_bits(a_element, a_list.stride) } as i64;
+            let y = unsafe { read_elem_bits(b_element, b_list.stride) } as i64;
+            match leaf_kind {
+                1 => unsafe {
+                    avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8)
+                },
+                2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
+                3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
+                0 => x == y,
+                _ => false,
+            }
+        }
     });
     i64::from(eq)
 }
@@ -1231,6 +1339,91 @@ mod tests {
             assert_eq!(actual, b);
             avocet_list_get_bytes(sliced, 0, actual.as_mut_ptr().cast(), 16);
             assert_eq!(actual, b);
+        }
+    }
+
+    #[test]
+    fn nested_list_equality_uses_leaf_ieee_equality() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let inner_a = new_list(&[1.0f64.to_bits() as i64, (-0.0f64).to_bits() as i64]);
+            let inner_b = new_list(&[1.0f64.to_bits() as i64, 0.0f64.to_bits() as i64]);
+            let inner_short = new_list(&[1.0f64.to_bits() as i64]);
+            let outer_a = new_list(&[inner_a as i64]);
+            let outer_b = new_list(&[inner_b as i64]);
+            let outer_short = new_list(&[inner_short as i64]);
+
+            assert_eq!(avocet_list_eq(outer_a, outer_b, 258), 1);
+            assert_eq!(avocet_list_eq(outer_a, outer_short, 258), 0);
+
+            let nan = f64::NAN.to_bits() as i64;
+            let inner_nan_a = new_list(&[nan]);
+            let inner_nan_b = new_list(&[nan]);
+            let outer_nan_a = new_list(&[inner_nan_a as i64]);
+            let outer_nan_b = new_list(&[inner_nan_b as i64]);
+            assert_eq!(avocet_list_eq(outer_nan_a, outer_nan_b, 258), 0);
+
+            let inner_str_a = new_list(&[s("left") as i64, s("right") as i64]);
+            let inner_str_b = new_list(&[s("left") as i64, s("right") as i64]);
+            let inner_str_different = new_list(&[s("left") as i64, s("other") as i64]);
+            let outer_str_a = new_list(&[inner_str_a as i64]);
+            let outer_str_b = new_list(&[inner_str_b as i64]);
+            let outer_str_different = new_list(&[inner_str_different as i64]);
+            assert_eq!(avocet_list_eq(outer_str_a, outer_str_b, 257), 1);
+            assert_eq!(avocet_list_eq(outer_str_a, outer_str_different, 257), 0);
+
+            let make_ids = |values: [[u64; 2]; 2]| {
+                let list = avocet_list_new_layout(values.len(), 16);
+                for value in values {
+                    avocet_list_push_bytes(list, value.as_ptr().cast(), 16);
+                }
+                list
+            };
+            let ids_a = make_ids([[11, (4 << 32) | 2], [11, (4 << 32) | 3]]);
+            let ids_b = make_ids([[11, (4 << 32) | 2], [11, (4 << 32) | 3]]);
+            let ids_different = make_ids([[11, (4 << 32) | 2], [11, (5 << 32) | 3]]);
+            assert_eq!(avocet_list_eq(ids_a, ids_b, 4), 1);
+            assert_eq!(avocet_list_eq(ids_a, ids_different, 4), 0);
+
+            let nested_ids_a = new_list(&[ids_a as i64]);
+            let nested_ids_b = new_list(&[ids_b as i64]);
+            let nested_ids_different = new_list(&[ids_different as i64]);
+            assert_eq!(avocet_list_eq(nested_ids_a, nested_ids_b, 260), 1);
+            assert_eq!(avocet_list_eq(nested_ids_a, nested_ids_different, 260), 0);
+
+            let some_zero_a = crate::collections::avocet_tagged_new1(1, (-0.0f64).to_bits() as i64);
+            let some_zero_b = crate::collections::avocet_tagged_new1(1, 0.0f64.to_bits() as i64);
+            let some_nan_a = crate::collections::avocet_tagged_new1(1, f64::NAN.to_bits() as i64);
+            let some_nan_b = crate::collections::avocet_tagged_new1(1, f64::NAN.to_bits() as i64);
+            let optional_a = new_list(&[some_zero_a as i64, 0]);
+            let optional_b = new_list(&[some_zero_b as i64, 0]);
+            let optional_nan_a = new_list(&[some_nan_a as i64]);
+            let optional_nan_b = new_list(&[some_nan_b as i64]);
+            assert_eq!(avocet_list_eq(optional_a, optional_b, 18), 1);
+            assert_eq!(avocet_list_eq(optional_nan_a, optional_nan_b, 18), 0);
+
+            let ok_a = crate::collections::avocet_tagged_new1(0, (-0.0f64).to_bits() as i64);
+            let ok_b = crate::collections::avocet_tagged_new1(0, 0.0f64.to_bits() as i64);
+            let err_a = crate::collections::avocet_tagged_new1(1, s("bad") as i64);
+            let err_b = crate::collections::avocet_tagged_new1(1, s("bad") as i64);
+            let err_different = crate::collections::avocet_tagged_new1(1, s("other") as i64);
+            let ok_list_a = new_list(&[ok_a as i64]);
+            let ok_list_b = new_list(&[ok_b as i64]);
+            let err_list_a = new_list(&[err_a as i64]);
+            let err_list_b = new_list(&[err_b as i64]);
+            let err_list_different = new_list(&[err_different as i64]);
+            assert_eq!(avocet_list_eq(ok_list_a, ok_list_b, 50), 1);
+            assert_eq!(avocet_list_eq(err_list_a, err_list_b, 50), 1);
+            assert_eq!(avocet_list_eq(ok_list_a, err_list_a, 50), 0);
+            assert_eq!(avocet_list_eq(err_list_a, err_list_different, 50), 0);
+
+            let empty_tuple_a = avocet_list_new_layout(2, 1);
+            let empty_tuple_b = avocet_list_new_layout(2, 1);
+            avocet_list_push_bytes(empty_tuple_a, [0_u8].as_ptr(), 1);
+            avocet_list_push_bytes(empty_tuple_a, [1_u8].as_ptr(), 1);
+            avocet_list_push_bytes(empty_tuple_b, [9_u8].as_ptr(), 1);
+            avocet_list_push_bytes(empty_tuple_b, [8_u8].as_ptr(), 1);
+            assert_eq!(avocet_list_eq(empty_tuple_a, empty_tuple_b, 5), 1);
         }
     }
 

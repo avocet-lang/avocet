@@ -136,6 +136,11 @@ fn character_loops_and_checked_field_updates_are_released() {
 }
 
 #[test]
+fn enum_values_of_pools_are_released() {
+    verify_memory_program("pool_enum_release", "6000");
+}
+
+#[test]
 fn nested_records_are_released() {
     verify_memory_program("remediation_r2_nested", "29777786");
 }

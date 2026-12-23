@@ -1142,6 +1142,32 @@ pub(crate) fn needs_structural_eq(ty: &Ty) -> bool {
     }
 }
 
+fn list_eq_kind(ty: &Ty) -> i64 {
+    let Ty::List(element) = ty else { return 0 };
+    let mut element = element.as_ref();
+    let mut depth = 0i64;
+    while let Ty::List(inner) = element {
+        depth += 1;
+        element = inner;
+    }
+    let scalar_leaf = |ty: &Ty| match ty {
+        Ty::Str => 1,
+        Ty::F64 => 2,
+        Ty::F32 => 3,
+        _ => 0,
+    };
+    let leaf = match element {
+        Ty::Str | Ty::F64 | Ty::F32 => scalar_leaf(element),
+        Ty::Named { name, .. } if name == "std.arena.Id" => 4,
+        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Named { name, .. } if matches!(name.as_str(), "std.arena.Id" | "ffi.Ptr")) => {
+            16 + scalar_leaf(inner)
+        }
+        Ty::Result { ok, err } => 32 + scalar_leaf(ok) + (scalar_leaf(err) << 4),
+        _ => 0,
+    };
+    (depth << 8) | leaf
+}
+
 /// `1` when two values of type `ty`, in their boxed 8-byte form, are equal: strings by
 /// content, floats numerically, `T?` / `Result<T, E>` by variant and payload, lists element
 /// by element, and everything else by its 8-byte value. Shared by both translators.
@@ -1183,14 +1209,7 @@ pub(crate) fn emit_boxed_eq(
             })
         }
         Ty::List(elem) => {
-            // 0: 8-byte values, 1: strings, 2: f64, 3: f32. Nested containers compare by
-            // their 8-byte value.
-            let kind = match elem.as_ref() {
-                Ty::Str => 1,
-                Ty::F64 => 2,
-                Ty::F32 => 3,
-                _ => 0,
-            };
+            let kind = list_eq_kind(&Ty::List(elem.clone()));
             let k = builder.ins().iconst(types::I64, kind);
             let c = builder.ins().call(list_eq, &[lhs, rhs, k]);
             builder.inst_results(c)[0]
@@ -1202,57 +1221,495 @@ pub(crate) fn emit_boxed_eq(
     }
 }
 
-/// Compares a flat Record/Tuple whose fields are scalar ValueEqPlan leaves. Aggregate payloads
-/// are loaded from their declared memory layout; fields keep their scalar equality semantics.
+/// Compares Record/Tuple plan nodes recursively. Each aggregate is read through its declared
+/// memory layout; only active fields are loaded and scalar fields keep their native semantics.
 pub(crate) fn emit_scalar_aggregate_eq(
     builder: &mut FunctionBuilder<'_>,
     str_eq: FuncRef,
     lhs: Value,
     rhs: Value,
     plan: &avocet_hir::ValueEqPlan,
+    node_id: avocet_hir::ValueEqPlanId,
     structs: &[avocet_hir::HirStruct],
 ) -> Result<Value, String> {
-    use avocet_hir::{Ty, ValueEqKind, ValueLayouts};
-
-    let root = plan.node(plan.root);
-    let children: Vec<_> = match &root.kind {
-        ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
-        ValueEqKind::TupleEq { elements } => elements.clone(),
-        _ => return Err("expected a RecordEq or TupleEq plan".into()),
-    };
-    if children.is_empty() {
-        return Ok(builder.ins().iconst(types::I64, 1));
-    }
+    use avocet_hir::ValueLayouts;
     let layouts = ValueLayouts::new(structs);
-    let layout = layouts.record_layout(&root.ty)?;
-    let mut equal = None;
-    for (index, child) in children.into_iter().enumerate() {
-        let ty = &plan.node(child).ty;
-        if !matches!(plan.node(child).kind, ValueEqKind::ScalarEq) {
-            return Err(format!("aggregate equality child '{ty}' is not scalar"));
-        }
-        if *ty == Ty::Unit {
-            continue;
-        }
-        let offset = layout.field_offsets[index] as i32;
-        let left = load_layout_value(builder, lhs, offset, ty);
-        let right = load_layout_value(builder, rhs, offset, ty);
-        let field_eq = if *ty == Ty::Str {
-            let call = builder.ins().call(str_eq, &[left, right]);
-            builder.inst_results(call)[0]
-        } else if ty.is_float() {
-            let cmp = builder.ins().fcmp(FloatCC::Equal, left, right);
-            builder.ins().uextend(types::I64, cmp)
-        } else {
-            let cmp = builder.ins().icmp(IntCC::Equal, left, right);
-            builder.ins().uextend(types::I64, cmp)
+    fn emit_node(
+        builder: &mut FunctionBuilder<'_>,
+        str_eq: FuncRef,
+        lhs: Value,
+        rhs: Value,
+        plan: &avocet_hir::ValueEqPlan,
+        id: avocet_hir::ValueEqPlanId,
+        layouts: &avocet_hir::ValueLayouts<'_>,
+    ) -> Result<Value, String> {
+        use avocet_hir::{Ty, ValueEqKind};
+        let node = plan.node(id);
+        let children: Vec<_> = match &node.kind {
+            ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
+            ValueEqKind::TupleEq { elements } => elements.clone(),
+            _ => return Err(format!("expected aggregate plan node, found {}", node.ty)),
         };
-        equal = Some(match equal {
-            Some(prior) => builder.ins().band(prior, field_eq),
-            None => field_eq,
-        });
+        if children.is_empty() {
+            return Ok(builder.ins().iconst(types::I64, 1));
+        }
+        let layout = layouts.record_layout(&node.ty)?;
+        let mut equal = None;
+        for (index, child) in children.into_iter().enumerate() {
+            let child_node = plan.node(child);
+            let ty = &child_node.ty;
+            if *ty == Ty::Unit {
+                continue;
+            }
+            let offset = layout.field_offsets[index] as i32;
+            let left = load_layout_value(builder, lhs, offset, ty);
+            let right = load_layout_value(builder, rhs, offset, ty);
+            let field_eq = match child_node.kind {
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                    emit_node(builder, str_eq, left, right, plan, child, layouts)?
+                }
+                ValueEqKind::ScalarEq if *ty == Ty::Str => {
+                    let call = builder.ins().call(str_eq, &[left, right]);
+                    builder.inst_results(call)[0]
+                }
+                ValueEqKind::ScalarEq if ty.is_float() => {
+                    let cmp = builder.ins().fcmp(FloatCC::Equal, left, right);
+                    builder.ins().uextend(types::I64, cmp)
+                }
+                ValueEqKind::ScalarEq => {
+                    let cmp = builder.ins().icmp(IntCC::Equal, left, right);
+                    builder.ins().uextend(types::I64, cmp)
+                }
+                _ => return Err(format!("unsupported aggregate equality child '{ty}'")),
+            };
+            equal = Some(match equal {
+                Some(prior) => builder.ins().band(prior, field_eq),
+                None => field_eq,
+            });
+        }
+        Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
     }
-    Ok(equal.unwrap_or_else(|| builder.ins().iconst(types::I64, 1)))
+
+    emit_node(builder, str_eq, lhs, rhs, plan, node_id, &layouts)
+}
+
+/// Compares Lists whose elements are boxed Record/Tuple values using their shared aggregate plan.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_list_aggregate_eq(
+    builder: &mut FunctionBuilder<'_>,
+    str_eq: FuncRef,
+    list_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    element_id: avocet_hir::ValueEqPlanId,
+    structs: &[avocet_hir::HirStruct],
+) -> Result<Value, String> {
+    let len_at = |builder: &mut FunctionBuilder<'_>, list: Value| {
+        let field = builder
+            .ins()
+            .iadd_imm(list, avocet_rt::AVOCET_LIST_LEN_OFFSET as i64);
+        builder.ins().load(types::I64, MemFlags::new(), field, 0)
+    };
+    let left_len = len_at(builder, lhs);
+    let right_len = len_at(builder, rhs);
+    let same_len = builder.ins().icmp(IntCC::Equal, left_len, right_len);
+    let head = builder.create_block();
+    builder.append_block_param(head, types::I64);
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let mismatch = builder.create_block();
+    let merge = builder.create_block();
+    builder.append_block_param(merge, types::I64);
+    let zero = builder.ins().iconst(types::I64, 0);
+    builder.ins().brif(same_len, head, &[zero], mismatch, &[]);
+
+    builder.switch_to_block(head);
+    let index = builder.block_params(head)[0];
+    let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, left_len);
+    builder.ins().brif(in_bounds, body, &[], done, &[]);
+
+    builder.switch_to_block(body);
+    let left_data_field = builder
+        .ins()
+        .iadd_imm(lhs, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+    let right_data_field = builder
+        .ins()
+        .iadd_imm(rhs, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+    let left_data = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), left_data_field, 0);
+    let right_data = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), right_data_field, 0);
+    let offset = builder.ins().imul_imm(index, 8);
+    let left_slot = builder.ins().iadd(left_data, offset);
+    let right_slot = builder.ins().iadd(right_data, offset);
+    let left_element = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), left_slot, 0);
+    let right_element = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), right_slot, 0);
+    let equal = match plan.node(element_id).kind {
+        avocet_hir::ValueEqKind::RecordEq { .. } | avocet_hir::ValueEqKind::TupleEq { .. } => {
+            emit_scalar_aggregate_eq(
+                builder,
+                str_eq,
+                left_element,
+                right_element,
+                plan,
+                element_id,
+                structs,
+            )?
+        }
+        avocet_hir::ValueEqKind::VariantEq { .. } => emit_enum_plan_eq(
+            builder,
+            str_eq,
+            list_eq,
+            left_element,
+            right_element,
+            plan,
+            element_id,
+            structs,
+        )?,
+        _ => return Err("unsupported composite List equality element".into()),
+    };
+    let next_index = builder.ins().iadd_imm(index, 1);
+    builder
+        .ins()
+        .brif(equal, head, &[next_index], mismatch, &[]);
+
+    builder.seal_block(head);
+    builder.seal_block(body);
+    builder.switch_to_block(mismatch);
+    builder.seal_block(mismatch);
+    builder.ins().jump(merge, &[zero]);
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder.ins().jump(merge, &[one]);
+    builder.switch_to_block(merge);
+    builder.seal_block(merge);
+    Ok(builder.block_params(merge)[0])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_scalar_map_eq(
+    builder: &mut FunctionBuilder<'_>,
+    map_len: FuncRef,
+    iter_begin: FuncRef,
+    iter_next: FuncRef,
+    iter_end: FuncRef,
+    lookup: FuncRef,
+    str_eq: FuncRef,
+    list_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    value_id: avocet_hir::ValueEqPlanId,
+) -> Result<Value, String> {
+    use avocet_hir::{Ty, ValueEqKind};
+    let value_node = plan.node(value_id);
+    let optional_string = matches!(
+        (&value_node.ty, &value_node.kind),
+        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+    );
+    let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
+        && plan.sequence_eq_kind(value_id).is_some();
+    if !matches!(value_node.kind, ValueEqKind::ScalarEq) && !optional_string && !list_value {
+        return Err(format!(
+            "unsupported Map equality value '{}'",
+            value_node.ty
+        ));
+    }
+    let left_len_call = builder.ins().call(map_len, &[lhs]);
+    let right_len_call = builder.ins().call(map_len, &[rhs]);
+    let left_len = builder.inst_results(left_len_call)[0];
+    let right_len = builder.inst_results(right_len_call)[0];
+    let same_len = builder.ins().icmp(IntCC::Equal, left_len, right_len);
+    let zero = builder.ins().iconst(types::I64, 0);
+    let begin = builder.create_block();
+    let len_mismatch = builder.create_block();
+    let head = builder.create_block();
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let value_mismatch = builder.create_block();
+    let lookup_mismatch = builder.create_block();
+    let merge = builder.create_block();
+    builder.append_block_param(merge, types::I64);
+    builder.ins().brif(same_len, begin, &[], len_mismatch, &[]);
+
+    builder.switch_to_block(begin);
+    let iter_slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        avocet_rt::AVOCET_MAP_ITER_STATE_BYTES as u32,
+        3,
+    ));
+    let key_word_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_bytes_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_len_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let left_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let right_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let found_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
+    let ptr_ty = builder.func.dfg.value_type(lhs);
+    let iter_ptr = builder.ins().stack_addr(ptr_ty, iter_slot, 0);
+    let key_word_ptr = builder.ins().stack_addr(ptr_ty, key_word_slot, 0);
+    let key_bytes_ptr = builder.ins().stack_addr(ptr_ty, key_bytes_slot, 0);
+    let key_len_ptr = builder.ins().stack_addr(ptr_ty, key_len_slot, 0);
+    let left_value_ptr = builder.ins().stack_addr(ptr_ty, left_value_slot, 0);
+    let right_value_ptr = builder.ins().stack_addr(ptr_ty, right_value_slot, 0);
+    let found_ptr = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+    let _ = builder.ins().call(iter_begin, &[lhs, iter_ptr]);
+    builder.ins().jump(head, &[]);
+
+    builder.switch_to_block(head);
+    let zero_word = builder.ins().iconst(types::I64, 0);
+    let zero_byte = builder.ins().iconst(types::I8, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_word_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_bytes_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_len_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, left_value_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_byte, found_ptr, 0);
+    let next_status = builder.ins().call(
+        iter_next,
+        &[
+            iter_ptr,
+            key_word_ptr,
+            key_bytes_ptr,
+            key_len_ptr,
+            left_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(next_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let has_entry = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    builder.ins().brif(has_entry, body, &[], done, &[]);
+
+    builder.switch_to_block(body);
+    let key_word = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_word_ptr, 0);
+    let key_bytes = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_bytes_ptr, 0);
+    let key_len = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_len_ptr, 0);
+    let lookup_status = builder.ins().call(
+        lookup,
+        &[
+            rhs,
+            key_word,
+            key_bytes,
+            key_len,
+            right_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(lookup_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let found_key = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    let compare = builder.create_block();
+    builder
+        .ins()
+        .brif(found_key, compare, &[], lookup_mismatch, &[]);
+
+    builder.switch_to_block(compare);
+    let left_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), left_value_ptr, 0);
+    let right_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), right_value_ptr, 0);
+    let left = load_layout_value(builder, left_value, 0, &value_node.ty);
+    let right = load_layout_value(builder, right_value, 0, &value_node.ty);
+    let equal = if optional_string || list_value {
+        emit_boxed_eq(builder, str_eq, list_eq, left, right, &value_node.ty)
+    } else if value_node.ty == Ty::Str {
+        let call = builder.ins().call(str_eq, &[left, right]);
+        builder.inst_results(call)[0]
+    } else if value_node.ty.is_float() {
+        let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
+        builder.ins().uextend(types::I64, equal)
+    } else {
+        let equal = builder.ins().icmp(IntCC::Equal, left, right);
+        builder.ins().uextend(types::I64, equal)
+    };
+    let equal = builder.ins().icmp_imm(IntCC::NotEqual, equal, 0);
+    builder.ins().brif(equal, head, &[], value_mismatch, &[]);
+
+    builder.switch_to_block(done);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder.ins().jump(merge, &[one]);
+
+    builder.switch_to_block(value_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(lookup_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(len_mismatch);
+    builder.ins().jump(merge, &[zero]);
+
+    for block in [
+        begin,
+        head,
+        body,
+        compare,
+        done,
+        value_mismatch,
+        lookup_mismatch,
+        len_mismatch,
+    ] {
+        builder.seal_block(block);
+    }
+    builder.switch_to_block(merge);
+    builder.seal_block(merge);
+    Ok(builder.block_params(merge)[0])
+}
+
+/// Compares a user enum through its typed variant plan. A tag is checked before any payload
+/// field is read; each field is loaded only in the matching variant block.
+#[allow(clippy::too_many_arguments)]
+fn emit_enum_plan_eq(
+    builder: &mut FunctionBuilder<'_>,
+    str_eq: FuncRef,
+    list_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    node_id: avocet_hir::ValueEqPlanId,
+    structs: &[avocet_hir::HirStruct],
+) -> Result<Value, String> {
+    use avocet_hir::ValueEqKind;
+    let ValueEqKind::VariantEq { variants } = &plan.node(node_id).kind else {
+        return Err("expected enum variant equality plan".into());
+    };
+    if variants.is_empty() {
+        return Err("enum equality plan has no variants".into());
+    }
+    let tags_bb = builder.create_block();
+    let dispatch_bb = builder.create_block();
+    let mismatch_bb = builder.create_block();
+    let merge_bb = builder.create_block();
+    builder.append_block_param(merge_bb, types::I64);
+    builder.ins().jump(tags_bb, &[]);
+    builder.switch_to_block(tags_bb);
+    builder.seal_block(tags_bb);
+    let left_tag = builder.ins().load(types::I64, MemFlags::new(), lhs, 0);
+    let right_tag = builder.ins().load(types::I64, MemFlags::new(), rhs, 0);
+    let tags_match = builder.ins().icmp(IntCC::Equal, left_tag, right_tag);
+    let zero = builder.ins().iconst(types::I64, 0);
+    builder
+        .ins()
+        .brif(tags_match, dispatch_bb, &[], mismatch_bb, &[]);
+    builder.switch_to_block(mismatch_bb);
+    builder.seal_block(mismatch_bb);
+    builder.ins().jump(merge_bb, &[zero]);
+
+    builder.switch_to_block(dispatch_bb);
+    builder.seal_block(dispatch_bb);
+    let mut test_bb = dispatch_bb;
+    for (tag, (_, fields)) in variants.iter().enumerate() {
+        builder.switch_to_block(test_bb);
+        let case_bb = builder.create_block();
+        let next_bb = builder.create_block();
+        let is_variant = builder.ins().icmp_imm(IntCC::Equal, left_tag, tag as i64);
+        builder.ins().brif(is_variant, case_bb, &[], next_bb, &[]);
+        builder.switch_to_block(case_bb);
+        builder.seal_block(case_bb);
+        let mut equal = builder.ins().iconst(types::I64, 1);
+        for (index, child) in fields.iter().enumerate() {
+            let child_node = plan.node(*child);
+            let offset = (index + 1) * 8;
+            let left_field = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), lhs, offset as i32);
+            let right_field = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), rhs, offset as i32);
+            let field_eq = match child_node.kind {
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                    emit_scalar_aggregate_eq(
+                        builder,
+                        str_eq,
+                        left_field,
+                        right_field,
+                        plan,
+                        *child,
+                        structs,
+                    )?
+                }
+                ValueEqKind::VariantEq { .. } if matches!(child_node.ty, Ty::Named { .. }) => {
+                    emit_enum_plan_eq(
+                        builder,
+                        str_eq,
+                        list_eq,
+                        left_field,
+                        right_field,
+                        plan,
+                        *child,
+                        structs,
+                    )?
+                }
+                ValueEqKind::VariantEq { .. }
+                    if matches!(child_node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                {
+                    emit_boxed_eq(
+                        builder,
+                        str_eq,
+                        list_eq,
+                        left_field,
+                        right_field,
+                        &child_node.ty,
+                    )
+                }
+                ValueEqKind::ScalarEq | ValueEqKind::SequenceEq { .. } => emit_boxed_eq(
+                    builder,
+                    str_eq,
+                    list_eq,
+                    left_field,
+                    right_field,
+                    &child_node.ty,
+                ),
+                _ => return Err(format!("unsupported enum payload type '{}'", child_node.ty)),
+            };
+            equal = builder.ins().band(equal, field_eq);
+        }
+        builder.ins().jump(merge_bb, &[equal]);
+        builder.switch_to_block(next_bb);
+        if tag + 1 == variants.len() {
+            builder.seal_block(next_bb);
+            builder.ins().jump(merge_bb, &[zero]);
+        } else {
+            builder.seal_block(next_bb);
+            test_bb = next_bb;
+        }
+    }
+    builder.switch_to_block(merge_bb);
+    builder.seal_block(merge_bb);
+    Ok(builder.block_params(merge_bb)[0])
 }
 
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
@@ -4023,6 +4480,10 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_new_v1",
         "avocet_map_insert_owned_v1",
         "avocet_map_get_owned_v1",
+        "avocet_map_iter_begin_v1",
+        "avocet_map_iter_end_v1",
+        "avocet_map_iter_next_v1",
+        "avocet_map_lookup_borrowed_v1",
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
@@ -4153,8 +4614,10 @@ fn compile_native_cfg_body<M: Module>(
     }
 
     // A native pool records how it releases its values: `(kind, size, scanner)` per value type
-    // (see `avocet_arena_new_owned`).
+    // (see `avocet_arena_new_owned`), or the sizer and scanner of an enum, whose box size
+    // differs by variant (see `avocet_arena_new_sized`).
     let mut pool_layouts: HashMap<String, (i64, i64, Option<FuncRef>)> = HashMap::new();
+    let mut pool_enum_layouts: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
     let pool_types = cfg
         .locals
         .iter()
@@ -4167,7 +4630,24 @@ fn compile_native_cfg_body<M: Module>(
             continue;
         };
         uses_pools = true;
-        if pool_layouts.contains_key(&elem.to_string()) {
+        let key = elem.to_string();
+        if pool_layouts.contains_key(&key) || pool_enum_layouts.contains_key(&key) {
+            continue;
+        }
+        if matches!(elem, Ty::Named { .. })
+            && meta.struct_def(&elem).is_none()
+            && jit_ownership::tagged_variants(meta, &elem).is_some()
+        {
+            let sizer = jit_ownership::compile_tagged_sizer(module, meta, &elem, ptr_ty)?;
+            let scan =
+                jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
+            pool_enum_layouts.insert(
+                key,
+                (
+                    module.declare_func_in_func(sizer, &mut ctx.func),
+                    scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                ),
+            );
             continue;
         }
         let layout = if elem == Ty::Str {
@@ -4200,16 +4680,21 @@ fn compile_native_cfg_body<M: Module>(
                 None
             };
             (2, meta.struct_payload_size(&def.name) as i64, scan)
+        } else if avocet_mir::needs_rc(&elem) {
+            return Err(format!(
+                "no release layout for the values of 'Pool<{elem}>'"
+            ));
         } else {
             (0, 0, None)
         };
         let (kind, size, scan) = layout;
         let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        pool_layouts.insert(elem.to_string(), (kind, size, scan));
+        pool_layouts.insert(key, (kind, size, scan));
     }
     if uses_pools {
         for symbol in [
             "avocet_arena_new_owned",
+            "avocet_arena_new_sized",
             "avocet_arena_drop",
             "avocet_arena_set",
             "avocet_arena_contains",
@@ -4380,6 +4865,70 @@ fn compile_native_cfg_body<M: Module>(
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
+            if let Ty::Map { value, .. } = ty {
+                let index = match index {
+                    MirOperand::ConstInt(raw) => {
+                        builder.ins().iconst(types::I64, parse_int_literal(raw)?)
+                    }
+                    MirOperand::ConstStr(_) => {
+                        return Err("unsupported CFG map string index".to_string());
+                    }
+                    MirOperand::ConstBool(value) => {
+                        builder.ins().iconst(types::I64, i64::from(*value))
+                    }
+                    MirOperand::Place(MirPlace::Local { id, .. }) => {
+                        read_local(builder, id.0, local_vars)
+                    }
+                    MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
+                    other => return Err(format!("unsupported CFG map index {other}")),
+                };
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(value).unwrap_or((8, 3));
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    slot_size,
+                    slot_align,
+                ));
+                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    1,
+                    0,
+                ));
+                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                let call = builder.ins().call(
+                    core_refs["avocet_map_get_owned_v1"],
+                    &[list, index, out, found_out],
+                );
+                let status = builder.inst_results(call)[0];
+                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                let ok = builder.create_block();
+                let failed = builder.create_block();
+                builder.ins().brif(succeeded, ok, &[], failed, &[]);
+                builder.switch_to_block(failed);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                builder.ins().jump(ok, &[]);
+                builder.switch_to_block(ok);
+                let found = builder.ins().stack_load(types::I8, found_slot, 0);
+                let present = builder.create_block();
+                let absent = builder.create_block();
+                builder.ins().brif(found, present, &[], absent, &[]);
+                builder.switch_to_block(absent);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                let zero = zero_value(builder, clif_val_ty(value));
+                builder.ins().return_(&[zero]);
+                builder.switch_to_block(present);
+                let result = builder.ins().stack_load(clif_val_ty(value), slot, 0);
+                return Ok((result, value.as_ref().clone()));
+            }
             let Ty::List(elem) = ty else {
                 return Err("unsupported CFG list index".to_string());
             };
@@ -4483,6 +5032,9 @@ fn compile_native_cfg_body<M: Module>(
                 path.push(field.as_str());
                 root = base.as_ref();
             }
+            let owned_index_base = matches!(root, MirPlace::Index { base, .. }
+                if matches!(jit_ownership::cfg_place_ty(cfg, meta, base), Some(Ty::Map { .. })));
+            let owned_direct_index_base = owned_index_base && path.is_empty();
             let (mut base_ptr, mut base_ty) = match root {
                 MirPlace::Local { id, .. } => (
                     read_local(builder, id.0, local_vars),
@@ -4554,6 +5106,23 @@ fn compile_native_cfg_body<M: Module>(
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
             let offset = field_offset as i32;
             let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
+            if owned_direct_index_base && meta.struct_def(&base_ty).is_some() {
+                if avocet_mir::needs_rc(&fty) {
+                    builder.ins().call(rt.dup, &[val]);
+                }
+                let size = builder
+                    .ins()
+                    .iconst(types::I64, meta.struct_payload_size(&sname) as i64);
+                let align = builder.ins().iconst(types::I64, 8);
+                if let Some(&(record_scan, _)) = struct_scanners.get(&sname) {
+                    let scan = builder.ins().func_addr(ptr_ty, record_scan);
+                    builder
+                        .ins()
+                        .call(rt.drop_deferred, &[base_ptr, size, align, scan]);
+                } else {
+                    builder.ins().call(rt.drop, &[base_ptr, size, align]);
+                }
+            }
             // A narrow field is read into a word (see `cfg_body_supported`).
             if jit_ownership::narrow_int(&fty) {
                 return Ok((val, Ty::I64));
@@ -5178,9 +5747,8 @@ fn compile_native_cfg_body<M: Module>(
                 let [(map, _), (key, _)] = args else {
                     return Err("invalid map lookup".into());
                 };
-                let (slot_size, slot_align) = jit_values::map_inline_layout(result_ty)
-                    .map(|(size, align)| (size, align))
-                    .unwrap_or((8, 3));
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(result_ty).unwrap_or((8, 3));
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
                     slot_size,
@@ -5781,9 +6349,8 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let (slot_size, slot_align) = jit_values::map_inline_layout(value)
-                        .map(|(size, align)| (size, align))
-                        .unwrap_or((8, 3));
+                    let (slot_size, slot_align) =
+                        jit_values::map_inline_layout(value).unwrap_or((8, 3));
                     let map_result_ty = clif_val_ty(result_ty);
                     let map = if kind == NativeMethod::MapRemove {
                         builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
@@ -6892,7 +7459,6 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let elem = jit_ownership::pool_elem(&dest_ty)
                                     .ok_or("Pool constructor outside a Pool binding")?;
-                                let (kind, size, scan) = pool_layouts[&elem.to_string()];
                                 // A negative capacity request is treated as "no pre-allocation".
                                 let cap = match args.first() {
                                     Some(arg) => {
@@ -6910,16 +7476,32 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => builder.ins().iconst(types::I64, 0),
                                 };
-                                let kind = builder.ins().iconst(types::I64, kind);
-                                let size = builder.ins().iconst(types::I64, size);
-                                let scan = match scan {
-                                    Some(f) => builder.ins().func_addr(ptr_ty, f),
-                                    None => builder.ins().iconst(ptr_ty, 0),
+                                let key = elem.to_string();
+                                let scan_addr =
+                                    |builder: &mut FunctionBuilder<'_>, scan: Option<FuncRef>| {
+                                        match scan {
+                                            Some(f) => builder.ins().func_addr(ptr_ty, f),
+                                            None => builder.ins().iconst(ptr_ty, 0),
+                                        }
+                                    };
+                                let call = if let Some(&(sizer, scan)) = pool_enum_layouts.get(&key)
+                                {
+                                    let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_sized"],
+                                        &[cap, sizer, scan],
+                                    )
+                                } else {
+                                    let (kind, size, scan) = pool_layouts[&key];
+                                    let kind = builder.ins().iconst(types::I64, kind);
+                                    let size = builder.ins().iconst(types::I64, size);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_owned"],
+                                        &[cap, kind, size, scan],
+                                    )
                                 };
-                                let call = builder.ins().call(
-                                    core_refs["avocet_arena_new_owned"],
-                                    &[cap, kind, size, scan],
-                                );
                                 builder.inst_results(call)[0]
                             }
                             MirRvalue::Call { callee, args }
@@ -7200,11 +7782,14 @@ fn compile_native_cfg_body<M: Module>(
                                                 | avocet_hir::ValueEqKind::VariantEq { .. }
                                                 | avocet_hir::ValueEqKind::RecordEq { .. }
                                                 | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                | avocet_hir::ValueEqKind::MapEq { .. }
                                         ) && (needs_structural_eq(&plan.node(plan.root).ty)
                                             || matches!(
                                                 plan.node(plan.root).kind,
                                                 avocet_hir::ValueEqKind::RecordEq { .. }
                                                     | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                    | avocet_hir::ValueEqKind::VariantEq { .. }
+                                                    | avocet_hir::ValueEqKind::MapEq { .. }
                                             ))
                                     });
                                 let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
@@ -7222,7 +7807,67 @@ fn compile_native_cfg_body<M: Module>(
                                     let eq_ty = planned_structural_eq
                                         .map(|plan| &plan.node(plan.root).ty)
                                         .unwrap_or(&lty);
-                                    let eq = if let Some(plan) =
+                                    let eq = if let Some(plan) = planned_structural_eq.filter(|plan| {
+                                        matches!(
+                                            &plan.node(plan.root).kind,
+                                            avocet_hir::ValueEqKind::MapEq { .. }
+                                        )
+                                    }) {
+                                        let avocet_hir::ValueEqKind::MapEq { value, .. } =
+                                            &plan.node(plan.root).kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        emit_scalar_map_eq(
+                                            &mut builder,
+                                            core_refs["avocet_map_len"],
+                                            core_refs["avocet_map_iter_begin_v1"],
+                                            core_refs["avocet_map_iter_next_v1"],
+                                            core_refs["avocet_map_iter_end_v1"],
+                                            core_refs["avocet_map_lookup_borrowed_v1"],
+                                            rt.str_eq,
+                                            list_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            *value,
+                                        )?
+                                    } else if let Some(plan) = planned_structural_eq.filter(|plan| {
+                                        matches!(
+                                            &plan.node(plan.root).kind,
+                                            avocet_hir::ValueEqKind::SequenceEq { element }
+                                                if matches!(
+                                                    (
+                                                        &plan.node(*element).ty,
+                                                        &plan.node(*element).kind
+                                                    ),
+                                                    (
+                                                        _,
+                                                        avocet_hir::ValueEqKind::RecordEq { .. }
+                                                            | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                    ) | (
+                                                        Ty::Named { .. },
+                                                        avocet_hir::ValueEqKind::VariantEq { .. }
+                                                    )
+                                                )
+                                        )
+                                    }) {
+                                        let avocet_hir::ValueEqKind::SequenceEq { element } =
+                                            &plan.node(plan.root).kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        emit_list_aggregate_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            list_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            *element,
+                                            meta.structs,
+                                        )?
+                                    } else if let Some(plan) =
                                         planned_structural_eq.filter(|plan| {
                                             matches!(
                                                 plan.node(plan.root).kind,
@@ -7236,6 +7881,31 @@ fn compile_native_cfg_body<M: Module>(
                                             lv,
                                             rv,
                                             plan,
+                                            plan.root,
+                                            meta.structs,
+                                        )?
+                                    } else if let Some(plan) =
+                                        planned_structural_eq.filter(|plan| {
+                                            matches!(
+                                                (
+                                                    &plan.node(plan.root).ty,
+                                                    &plan.node(plan.root).kind
+                                                ),
+                                                (
+                                                    Ty::Named { .. },
+                                                    avocet_hir::ValueEqKind::VariantEq { .. }
+                                                )
+                                            )
+                                        })
+                                    {
+                                        emit_enum_plan_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            list_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            plan.root,
                                             meta.structs,
                                         )?
                                     } else {
@@ -7558,7 +8228,7 @@ fn compile_native_cfg_body<M: Module>(
                                 else {
                                     return Err("invalid map type".into());
                                 };
-                                let key = jit_values::value_kind(&key)
+                                let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
                                 let descriptor = if let Some(value_kind) =
@@ -7571,40 +8241,6 @@ fn compile_native_cfg_body<M: Module>(
                                         &[value_kind],
                                     );
                                     builder.inst_results(desc_call)[0]
-                                } else if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str)
-                                {
-                                    let desc_call = builder.ins().call(
-                                        core_refs["avocet_value_descriptor_v1_for_optional_str"],
-                                        &[],
-                                    );
-                                    builder.inst_results(desc_call)[0]
-                                } else if let Some(def) =
-                                    jit_ownership::optional_record(meta, &value)
-                                {
-                                    let (clone_id, drop_id) =
-                                        jit_ownership::compile_optional_record_map_callbacks(
-                                            module, rt_funcs, meta, def, ptr_ty,
-                                        )?;
-                                    let clone_ref =
-                                        module.declare_func_in_func(clone_id, &mut builder.func);
-                                    let drop_ref =
-                                        module.declare_func_in_func(drop_id, &mut builder.func);
-                                    let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
-                                    let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
-                                    let descriptor = builder.create_sized_stack_slot(
-                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
-                                    );
-                                    let abi = builder.ins().iconst(types::I32, 1);
-                                    let flags = builder.ins().iconst(types::I32, 0);
-                                    let size = builder.ins().iconst(types::I64, 8);
-                                    let align = builder.ins().iconst(types::I64, 8);
-                                    builder.ins().stack_store(abi, descriptor, 0);
-                                    builder.ins().stack_store(flags, descriptor, 4);
-                                    builder.ins().stack_store(size, descriptor, 8);
-                                    builder.ins().stack_store(align, descriptor, 16);
-                                    builder.ins().stack_store(clone_addr, descriptor, 24);
-                                    builder.ins().stack_store(drop_addr, descriptor, 32);
-                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
                                 } else if let Some((size, align_log2)) =
                                     jit_values::map_inline_layout(&value)
                                 {
@@ -7625,7 +8261,30 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().stack_store(no_callback, descriptor, 32);
                                     builder.ins().stack_addr(ptr_ty, descriptor, 0)
                                 } else {
-                                    return Err("unsupported map value type".into());
+                                    let (clone_id, drop_id) =
+                                        jit_ownership::compile_map_value_callbacks(
+                                            module, rt_funcs, meta, &value, ptr_ty,
+                                        )?;
+                                    let clone_ref =
+                                        module.declare_func_in_func(clone_id, builder.func);
+                                    let drop_ref =
+                                        module.declare_func_in_func(drop_id, builder.func);
+                                    let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
+                                    let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                    );
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, 8);
+                                    let align = builder.ins().iconst(types::I64, 8);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(clone_addr, descriptor, 24);
+                                    builder.ins().stack_store(drop_addr, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
                                 };
                                 let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,
@@ -7682,9 +8341,7 @@ fn compile_native_cfg_body<M: Module>(
                                         float_to_word(&mut builder, word)
                                     };
                                     let (slot_size, slot_align) =
-                                        jit_values::map_inline_layout(&value)
-                                            .map(|(size, align)| (size, align))
-                                            .unwrap_or((8, 3));
+                                        jit_values::map_inline_layout(&value).unwrap_or((8, 3));
                                     let word_slot =
                                         builder.create_sized_stack_slot(StackSlotData::new(
                                             StackSlotKind::ExplicitSlot,
@@ -8029,12 +8686,37 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.trap, &[trap_id]);
                                         builder.ins().jump(inserted, &[]);
                                         builder.switch_to_block(inserted);
-                                    } else {
+                                    } else if jit_values::value_kind(value).is_some() {
                                         let val = float_to_word(&mut builder, val);
                                         builder.ins().call(
                                             core_refs["avocet_map_insert"],
                                             &[list, index, val],
                                         );
+                                    } else {
+                                        let val = float_to_word(&mut builder, val);
+                                        let slot = builder.create_sized_stack_slot(
+                                            StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                        );
+                                        builder.ins().stack_store(val, slot, 0);
+                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                        let new_map = builder.ins().call(
+                                            core_refs["avocet_map_insert_owned_v1"],
+                                            &[list, index, value_ptr],
+                                        );
+                                        let status = builder.inst_results(new_map)[0];
+                                        let succeeded =
+                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                        let inserted = builder.create_block();
+                                        let failed = builder.create_block();
+                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                        builder.switch_to_block(failed);
+                                        let trap_id = builder.ins().iconst(
+                                            types::I64,
+                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                        );
+                                        builder.ins().call(rt.trap, &[trap_id]);
+                                        builder.ins().jump(inserted, &[]);
+                                        builder.switch_to_block(inserted);
                                     }
                                     continue;
                                 }
@@ -8751,6 +9433,7 @@ fn integer_type_code(ty: &Ty) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_checked_shift(
     builder: &mut FunctionBuilder<'_>,
     record_context: FuncRef,
@@ -8797,6 +9480,7 @@ fn emit_checked_shift(
     builder.switch_to_block(pass);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_checked_clamp(
     builder: &mut FunctionBuilder<'_>,
     record_context: FuncRef,

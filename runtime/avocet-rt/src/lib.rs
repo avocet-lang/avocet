@@ -106,4 +106,6 @@ pub use task::{
     block_on, task_scope, task_scope_with_token, task_timeout,
 };
 mod values;
-pub use values::{CloneIntoV1, DropAtV1, ValueDescriptorV1, ValueKind};
+pub use values::{
+    AVOCET_MAP_ITER_STATE_BYTES, CloneIntoV1, DropAtV1, MapKeyKind, ValueDescriptorV1, ValueKind,
+};

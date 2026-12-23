@@ -143,6 +143,61 @@ impl ValueEqPlan {
         &self.nodes[id.0 as usize]
     }
 
+    /// Encodes a flat or nested List plan for the runtime equality helper. The low byte selects
+    /// scalar, Optional-scalar, Result-scalar, or Id equality; each higher byte counts one nested
+    /// List.
+    pub fn sequence_eq_kind(&self, id: ValueEqPlanId) -> Option<i64> {
+        let ValueEqKind::SequenceEq { element } = &self.node(id).kind else {
+            return None;
+        };
+        let mut element = *element;
+        let mut depth = 0i64;
+        while let ValueEqKind::SequenceEq { element: child } = &self.node(element).kind {
+            depth += 1;
+            element = *child;
+        }
+        let element_node = self.node(element);
+        let scalar_kind = |ty: &Ty| match ty {
+            Ty::Str => Some(1),
+            Ty::F64 => Some(2),
+            Ty::F32 => Some(3),
+            Ty::Error
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::Bool
+            | Ty::Unit => Some(0),
+            Ty::Named { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "std.time.Duration" | "std.time.Instant" | "ffi.Ptr"
+                ) =>
+            {
+                Some(0)
+            }
+            _ => None,
+        };
+        let leaf = match (&element_node.kind, &element_node.ty) {
+            (ValueEqKind::IdentityEq, Ty::Named { name, .. }) if name == "std.arena.Id" => Some(4),
+            (ValueEqKind::TupleEq { elements }, Ty::Tuple(_)) if elements.is_empty() => Some(5),
+            (ValueEqKind::VariantEq { .. }, Ty::Optional(inner)) => match inner.as_ref() {
+                Ty::Named { name, .. } if name == "std.arena.Id" || name == "ffi.Ptr" => Some(0),
+                _ => scalar_kind(inner).map(|kind| 16 + kind),
+            },
+            (ValueEqKind::VariantEq { .. }, Ty::Result { ok, err }) => {
+                Some(32 + scalar_kind(ok)? + (scalar_kind(err)? << 4))
+            }
+            (ValueEqKind::ScalarEq, ty) => scalar_kind(ty),
+            _ => None,
+        };
+        leaf.map(|leaf| (depth << 8) | leaf)
+    }
+
     /// Checks whether the legacy backend path can lower every node in this plan today.
     /// Structural plan forms remain representable before all backends implement them.
     pub fn validate_current_lowering(&self) -> Result<(), ValueEqPlanError> {
@@ -170,6 +225,18 @@ impl ValueEqPlan {
             )
         }
 
+        fn map_key_supported(ty: &Ty) -> bool {
+            matches!(ty, Ty::I64 | Ty::Bool | Ty::Str)
+        }
+
+        fn map_value_supported(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::I64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit
+            ) || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
+                || matches!(ty, Ty::List(inner) if matches!(inner.as_ref(), Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit))
+        }
+
         fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
             scalar_supported(&node.ty)
                 || matches!(
@@ -188,7 +255,51 @@ impl ValueEqPlan {
                         ValueEqKind::VariantEq { .. }
                     ) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
                         || matches!(inner.as_ref(), Ty::Named { name, .. } if name == "ffi.Ptr")
+                        || scalar_supported(inner)
                 )
+                || matches!(
+                    (&node.ty, &node.kind),
+                    (Ty::Result { ok, err }, ValueEqKind::VariantEq { .. })
+                        if scalar_supported(ok) && scalar_supported(err)
+                )
+        }
+
+        fn check_aggregate(
+            plan: &ValueEqPlan,
+            id: ValueEqPlanId,
+            path: &mut Vec<String>,
+            active: &mut std::collections::HashSet<ValueEqPlanId>,
+        ) -> Result<(), ValueEqPlanError> {
+            let node = plan.node(id);
+            let unsupported = || ValueEqPlanError {
+                ty: node.ty.clone(),
+                path: path.clone(),
+            };
+            if !active.insert(id) {
+                return Err(unsupported());
+            }
+            let result = match &node.kind {
+                ValueEqKind::ScalarEq if scalar_supported(&node.ty) => Ok(()),
+                ValueEqKind::RecordEq { fields } => {
+                    for (name, child) in fields {
+                        path.push(format!("field `{name}`"));
+                        check_aggregate(plan, *child, path, active)?;
+                        path.pop();
+                    }
+                    Ok(())
+                }
+                ValueEqKind::TupleEq { elements } => {
+                    for (index, child) in elements.iter().enumerate() {
+                        path.push(format!("tuple element {index}"));
+                        check_aggregate(plan, *child, path, active)?;
+                        path.pop();
+                    }
+                    Ok(())
+                }
+                _ => Err(unsupported()),
+            };
+            active.remove(&id);
+            result
         }
 
         fn check(
@@ -216,36 +327,109 @@ impl ValueEqPlan {
                 {
                     Ok(())
                 }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(plan.node(*element).kind, ValueEqKind::SequenceEq { .. }) =>
+                {
+                    path.push("nested list element".into());
+                    let result = check(plan, *element, path, visited, false);
+                    path.pop();
+                    result
+                }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(
+                        plan.node(*element).kind,
+                        ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+                    ) =>
+                {
+                    path.push("list aggregate element".into());
+                    let result = check_aggregate(
+                        plan,
+                        *element,
+                        path,
+                        &mut std::collections::HashSet::new(),
+                    );
+                    path.pop();
+                    result
+                }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(
+                        (&plan.node(*element).ty, &plan.node(*element).kind),
+                        (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+                    ) =>
+                {
+                    path.push("list enum element".into());
+                    let result = check(plan, *element, path, visited, false);
+                    path.pop();
+                    result
+                }
                 ValueEqKind::VariantEq { variants }
-                    if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                    if matches!(
+                        node.ty,
+                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+                    ) =>
                 {
                     for (variant, fields) in variants {
                         for (index, child) in fields.iter().enumerate() {
                             path.push(format!("{variant}[{index}]"));
-                            check(plan, *child, path, visited, false)?;
+                            match &plan.node(*child).kind {
+                                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. } => {
+                                    check_aggregate(
+                                        plan,
+                                        *child,
+                                        path,
+                                        &mut std::collections::HashSet::new(),
+                                    )?;
+                                }
+                                _ => check(plan, *child, path, visited, false)?,
+                            }
                             path.pop();
                         }
                     }
                     Ok(())
                 }
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
-                ValueEqKind::TupleEq { elements }
-                    if allow_aggregate_root
-                        && elements.iter().all(|child| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
-                {
-                    Ok(())
+                ValueEqKind::MapEq { key, value } => {
+                    let value_node = plan.node(*value);
+                    let optional_string = matches!(
+                        (&value_node.ty, &value_node.kind),
+                        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+                    );
+                    let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
+                        && plan.sequence_eq_kind(*value).is_some();
+                    let value_kind_supported = matches!(value_node.kind, ValueEqKind::ScalarEq)
+                        || optional_string
+                        || list_value;
+                    if !matches!(plan.node(*key).kind, ValueEqKind::ScalarEq)
+                        || !value_kind_supported
+                        || !map_key_supported(&plan.node(*key).ty)
+                        || !map_value_supported(&plan.node(*value).ty)
+                    {
+                        let is_key = !map_key_supported(&plan.node(*key).ty);
+                        path.push(if is_key { "Map key" } else { "Map value" }.into());
+                        let value_node = if is_key {
+                            plan.node(*key)
+                        } else {
+                            plan.node(*value)
+                        };
+                        let error = ValueEqPlanError {
+                            ty: value_node.ty.clone(),
+                            path: path.clone(),
+                        };
+                        path.pop();
+                        return Err(error);
+                    }
+                    path.push("Map key".into());
+                    check(plan, *key, path, visited, false)?;
+                    path.pop();
+                    path.push("Map value".into());
+                    let result = check(plan, *value, path, visited, false);
+                    path.pop();
+                    result
                 }
-                ValueEqKind::RecordEq { fields }
-                    if allow_aggregate_root
-                        && fields.iter().all(|(_, child)| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
+                ValueEqKind::TupleEq { .. } | ValueEqKind::RecordEq { .. }
+                    if allow_aggregate_root =>
                 {
-                    Ok(())
+                    check_aggregate(plan, id, path, &mut std::collections::HashSet::new())
                 }
                 _ => Err(unsupported()),
             }
@@ -334,7 +518,10 @@ impl PlanBuilder<'_> {
             }
             Ty::Map { key, value } => {
                 if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
-                    return Err(self.error(key));
+                    self.path.push("Map key".into());
+                    let error = self.error(key);
+                    self.path.pop();
+                    return Err(error);
                 }
                 let key = self.plan(key)?;
                 self.path.push("Map value".into());

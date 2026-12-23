@@ -6,7 +6,6 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- [제네릭 본문의 동등 비교가 거부되는 회귀](../hotfix/2026-12-23-generic-equality-instantiation.md)
 - [중첩 제네릭 타입의 `>>`를 거부하는 파서](../hotfix/2026-12-23-nested-generic-closing.md)
 - [왼쪽 `none`과 타입이 덜 정해진 `Result`의 비교](../hotfix/2026-12-23-equality-operand-typing.md)
 - [`Pool<Id<T>>`의 코드 생성 실패](../hotfix/2026-12-23-pool-of-id-native-codegen.md)
@@ -57,7 +56,7 @@
 
 ## 검증
 
-- 실패하는 테스트 4개 정리. `arena.avo` 검사는 [제네릭 비교 계획](../hotfix/2026-12-23-generic-equality-instantiation.md), 나머지 셋은 [테스트 기대값 계획](../hotfix/2026-12-23-equality-test-expectations.md)에 있다.
+- `AVOCET_TEST_REQUIRE_LLVM=1`에서 실패하는 `week97` 테스트 하나 정리. [테스트 기대값 계획](../hotfix/2026-12-23-equality-test-expectations.md)
 - CUDA 러너에서 PyTorch DLPack 왕복(GPU-5).
 - Linux와 ARM64에서 C·Rust 대비 CPU 성능 측정.
 - `Id<T>` 그래프의 최대 메모리 사용량.

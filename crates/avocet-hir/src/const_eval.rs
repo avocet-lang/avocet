@@ -144,6 +144,7 @@ fn const_integer_value(value: i64, ty: &Ty) -> i128 {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn checked_const_word(value: Option<i128>, expr: &HirExpr) -> Result<i64, ConstEvalError> {
     let ty = &expr.ty;
     let (min, max) = if *ty == Ty::U64 {
@@ -197,6 +198,7 @@ fn from_int_bits(bits: u64, ty: &Ty) -> i64 {
     }
 }
 
+#[allow(clippy::result_large_err)]
 pub fn eval_const_expr(
     expr: &HirExpr,
     resolve: &impl Fn(&str, ByteSpan) -> Option<ConstVal>,

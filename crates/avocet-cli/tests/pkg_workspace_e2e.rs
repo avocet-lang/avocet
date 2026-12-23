@@ -1307,6 +1307,7 @@ fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
         .join(&new_rev)
         .join("src/lib.avo");
     let mut permissions = fs::metadata(&snapshot_file).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     fs::set_permissions(&snapshot_file, permissions).unwrap();
     fs::write(&snapshot_file, "tampered snapshot\n").unwrap();

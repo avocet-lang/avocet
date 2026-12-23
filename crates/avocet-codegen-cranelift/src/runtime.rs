@@ -383,7 +383,7 @@ impl TrapTable {
             } => {
                 let count = avocet_rt::aot::take_shift_context()
                     .map(|(raw, _, code, _)| match code {
-                        5 | 6 | 7 | 8 => match code {
+                        5..=8 => match code {
                             5 => (raw as u8).to_string(),
                             6 => (raw as u16).to_string(),
                             7 => (raw as u32).to_string(),

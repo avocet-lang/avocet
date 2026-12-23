@@ -687,6 +687,7 @@ fn cfg_body_supported(
             // `p.pts[1].x`: the list may itself be a field path.
             MirPlace::Index { base, .. } => match cfg_place_ty(cfg, meta, base)? {
                 Ty::List(elem) => *elem,
+                Ty::Map { value, .. } => *value,
                 _ => return None,
             },
             _ => binding_ty(root)?,
@@ -1775,7 +1776,36 @@ fn cfg_body_supported(
                                                     plan.node(plan.root).kind,
                                                     avocet_hir::ValueEqKind::RecordEq { .. }
                                                         | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                        | avocet_hir::ValueEqKind::MapEq { .. }
                                                 )
+                                                || plan.node(plan.root).ty == lhs
+                                                    && matches!(
+                                                        (
+                                                            &plan.node(plan.root).ty,
+                                                            &plan.node(plan.root).kind,
+                                                        ),
+                                                        (
+                                                            Ty::Named { .. },
+                                                            avocet_hir::ValueEqKind::VariantEq { variants },
+                                                        ) if variants.iter().all(|(_, fields)| {
+                                                            fields.iter().all(|id| {
+                                                                let node = plan.node(*id);
+                                                                matches!(
+                                                                    node.kind,
+                                                                    avocet_hir::ValueEqKind::ScalarEq
+                                                                        | avocet_hir::ValueEqKind::SequenceEq { .. }
+                                                                        | avocet_hir::ValueEqKind::RecordEq { .. }
+                                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                                ) || matches!(
+                                                                    (&node.ty, &node.kind),
+                                                                    (
+                                                                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. },
+                                                                        avocet_hir::ValueEqKind::VariantEq { .. },
+                                                                    )
+                                                                )
+                                                            })
+                                                        })
+                                                    )
                                         }) =>
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
@@ -3634,16 +3664,16 @@ pub(super) fn compile_record_scanners<M: Module>(
     Ok((record, optional))
 }
 
-/// Builds clone/drop callbacks for the pointer representation of an optional native record.
-/// The callbacks are specialized to the record scanner and remain alive with the JIT module.
-pub(super) fn compile_optional_record_map_callbacks<M: Module>(
+/// Builds pointer-slot Map callbacks from the same typed release path used by owned captures.
+/// This covers records, tuples, tagged values, and lists without a per-type runtime adapter.
+pub(super) fn compile_map_value_callbacks<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     meta: &ProgramMeta<'_>,
-    def: &HirStruct,
+    ty: &Ty,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
-    let (_, optional_scan) = compile_record_scanners(module, rt, meta, def, ptr_ty)?;
+    let release = compile_value_release(module, rt, meta, ty, ptr_ty)?;
 
     let mut clone_sig = module.make_signature();
     clone_sig
@@ -3684,37 +3714,21 @@ pub(super) fn compile_optional_record_map_callbacks<M: Module>(
         .map_err(|e| e.to_string())?;
     let mut drop_ctx = module.make_context();
     drop_ctx.func.signature = drop_sig;
-    let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut drop_ctx.func);
-    let scan = module.declare_func_in_func(optional_scan, &mut drop_ctx.func);
+    let release = module.declare_func_in_func(release, &mut drop_ctx.func);
     let mut drop_builder_ctx = FunctionBuilderContext::new();
     let mut drop_builder = FunctionBuilder::new(&mut drop_ctx.func, &mut drop_builder_ctx);
     let drop_entry = drop_builder.create_block();
-    let drop_value = drop_builder.create_block();
-    let drop_done = drop_builder.create_block();
     drop_builder.append_block_params_for_function_params(drop_entry);
     drop_builder.switch_to_block(drop_entry);
     let slot = drop_builder.block_params(drop_entry)[0];
     let value = drop_builder.ins().load(ptr_ty, MemFlags::new(), slot, 0);
-    let is_some = drop_builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
-    drop_builder
-        .ins()
-        .brif(is_some, drop_value, &[], drop_done, &[]);
-    drop_builder.switch_to_block(drop_value);
-    let size = drop_builder.ins().iconst(types::I64, 16);
-    let align = drop_builder.ins().iconst(types::I64, 8);
-    let scan_addr = drop_builder.ins().func_addr(ptr_ty, scan);
-    drop_builder
-        .ins()
-        .call(drop_deferred, &[value, size, align, scan_addr]);
-    drop_builder.ins().jump(drop_done, &[]);
-    drop_builder.switch_to_block(drop_done);
+    drop_builder.ins().call(release, &[value]);
     drop_builder.ins().return_(&[]);
     drop_builder.seal_all_blocks();
     drop_builder.finalize();
     module
         .define_function(drop_id, &mut drop_ctx)
         .map_err(|e| e.to_string())?;
-
     Ok((clone_id, drop_id))
 }
 
@@ -3732,6 +3746,8 @@ pub(super) enum Payload {
     Enum(Ty),
     /// A list of values (`false`) or of strings (`true`).
     List(bool),
+    /// A List of scalar or string Lists, released by `avocet_list_drop_lists`.
+    ListLists(bool),
     /// A tuple using the native word layout.
     Tuple(Vec<Ty>),
     /// A list of leaf enum boxes of this type, such as the children of a tree node, released by
@@ -3760,7 +3776,8 @@ pub(super) fn boxed_payload(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
         || enum_field(meta, ty)
         // An optional or `Result` payload in its own box: `Ev.Key(i64?)`, `Job.Done(Result<..>)`.
         || tagged_box(meta, ty)
-        || matches!(ty, Ty::List(elem) if enum_field(meta, elem) || tuple_record(meta, elem).is_some())
+        || matches!(ty, Ty::List(elem) if list_field(elem).is_some()
+            || enum_field(meta, elem) || tuple_record(meta, elem).is_some())
 }
 
 thread_local! {
@@ -3947,6 +3964,7 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
             Some(Payload::Tagged(ty.clone()))
         }
         Ty::List(elem) => match elem.as_ref() {
+            elem if let Some(strings) = list_field(elem) => Some(Payload::ListLists(strings)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))
             }
@@ -4284,6 +4302,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
     let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
     let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
     let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+    let drop_list_lists = module.declare_func_in_func(rt.list_drop_lists, &mut ctx.func);
     let list_drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
     let enqueue = module.declare_func_in_func(rt.enqueue_deferred_child, &mut ctx.func);
     let mut scanner_refs = HashMap::new();
@@ -4379,6 +4398,12 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let drop = if *strings { drop_str_list } else { drop_list };
                     builder.ins().call(drop, &[child]);
+                    continue;
+                }
+                Payload::ListLists(strings) => {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let strings = builder.ins().iconst(types::I8, i64::from(*strings));
+                    builder.ins().call(drop_list_lists, &[child, strings]);
                     continue;
                 }
                 Payload::Tuple(elems) => {

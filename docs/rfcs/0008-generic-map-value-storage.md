@@ -108,7 +108,7 @@ Map의 엔트리 저장소는 `size`와 `align`만으로 다음 정책을 고른
 
 ### 3. 런타임 ABI와 소유권
 
-Map ABI는 descriptor 버전과 함수 심볼 suffix로 버전 구분한다. 키 carrier는 현재 `i64`·`bool`·`str` 한 워드 표현을 유지하고, `V`는 descriptor 정렬의 typed storage 주소로 전달한다. Avocet 함수의 SSA/호출 ABI는 변경하지 않는다. 논리 서명은 다음과 같다.
+Map ABI는 descriptor 버전과 함수 심볼 suffix로 버전 구분한다. 키 carrier는 현재 `i64`·`bool`·`str` 한 워드 표현을 유지하고, `key_kind`는 scalar/string 키 표현만 구분하는 키 전용 분류다. Map 값은 `ValueKind`로 분류하지 않으며 `V`를 descriptor 정렬의 typed storage 주소로 전달한다. Avocet 함수의 SSA/호출 ABI는 변경하지 않는다. 논리 서명은 다음과 같다.
 
 ```c
 typedef int32_t AvocetMapStatusV1;
@@ -207,6 +207,8 @@ LANG-1의 맵 조작 기능과 PERF-5의 LLVM 읽기를 재작성하지 않고 �
 | 진단 | 기존 `option_more_cases.avo`의 두 E4017 제거와 `check`·`run`·`test`·`build` 일치. 미지원 타입·타깃은 동일 위치와 진단을 계속 보고한다. 기존 파일은 길이만 조회하므로 실제 값 조회·패턴 매칭·교체·복사를 별도 공식 회귀 픽스처로 추가한다. |
 | 백엔드 | Cranelift JIT/Debug/Release와 실제 LLVM Release의 결과 비교, JIT 엄격 할당 감사, 네이티브 혼합 모듈 경계(생성·전달·해제), Windows/Linux, JSON 회귀. descriptor와 callback 코드가 JIT 세션 종료 전까지 유지되는지 검증하고, 동적 모듈 해제를 지원하지 않는 동안 저장된 Map이 모듈 해제 뒤에도 살아남는 경로가 차단되는지 확인한다. WASM-1에서 Wasmtime 일치 검증을 별도로 완료한다. |
 | 메모리·성능 | `AVOCET_STRICT_ALLOC_AUDIT=1`에서 새 픽스처 및 기존 회귀 게이트 통과, ASAN의 잘못된 접근/이중 해제 검사. 같은 환경과 기준선에서 아래 워크로드별 시간·할당 수·메모리 사용량을 비교하고, 스칼라 값별 신규 힙 할당이 없어야 한다. 성능 허용 기준은 기준선 측정 후 승인한다. |
+
+0.1.4-w9 중간 근거(완료 판정 아님): common LLVM descriptors와 actual LLVM Release가 `Entry?`, direct record, tuple, Result, fixture enum, direct `Id<T>` 및 nested `List<str>`/`Map<i64, str>`를 검사한다. composite fixture에서 `get` hit/stored `none`/missing, `contains`, `keys`, `len`, `remove`, COW 및 drop을 확인했고 direct/optional Record·tuple·Result·enum·`List<str>`·nested Map 값의 owned `get`/`remove` payload 회귀도 strict JIT audit와 Linux nightly ASAN에서 통과했다. Runtime descriptor unit tests는 callback clone/drop 횟수와 COW Map 헤더 RC 상태 전이를 정확히 검사하며, Inline16 value에서는 Avocet 관리 payload allocation이 없고 Map 객체 allocation/free가 2/2인 것도 확인한다. 이 수치는 Rust HashMap bucket allocator를 포함하지 않는다. 별도 Linux pure scalar lookup은 30회 paired 측정에서 baseline 대비 +0.8%/+0.9% 중앙값 변화, 비슷한 process peak RSS를 보였으나 PERF-5의 전체 allocation·row-size·Windows·Rust 대조군을 포함하지 않는다([측정 보고서](../reports/benchmarks/0.1.4-w9-map-lookup-performance.md)). `Id<T>?` Map의 `get`은 반환형 `Id<T>??`가 현재 native lowering에서 `E4017`로 거부되어 미지원이다. direct record field projection 소유권 회귀를 strict audit로 고정했다. composite Map, direct Id Map 및 `(i64, str)` mixed workspace 회귀는 Linux nightly ASAN에서 `detect_leaks=0`으로 통과했다. 혼합 workspace 회귀는 양쪽 backend가 Map을 생성·전달·변경하고 snapshot 원본을 보존하는지 Debug와 실제 LLVM Release에서 확인한다. generated mixed boundary의 정확한 clone/drop/RC 횟수·Windows/LSan·전체 PERF-5 행렬은 아래 완료 게이트에서 계속 검증한다.
 
 성능 측정은 다음 워크로드를 분리한다.
 

@@ -1,12 +1,12 @@
 # Hotfix: 동등 비교 구현과 어긋난 테스트 기대값 정리
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-23`
+상태: `in-progress` | 담당: `미정` | 작성일: `2026-12-23`
 
 ## 문제
 
 ### 현재 동작
 
-`hotfix` 브랜치 `91e8d8f`의 전체 테스트는 739개 중 4개가 실패한다. `arena.avo` 테스트는 [제네릭 비교 결함](2026-12-23-generic-equality-instantiation.md)에서 다룬다. 나머지 셋은 구현과 테스트의 기대가 다르다.
+`hotfix` 브랜치 `91e8d8f`의 전체 테스트는 739개 중 4개가 실패했다. `llvm` 브랜치를 병합한 뒤에는 `week97`만 남았다. `arena.avo` 테스트는 [제네릭 비교 결함](2026-12-23-generic-equality-instantiation.md)에서 다룬다. 나머지 셋은 구현과 테스트의 기대가 다르다.
 
 | 테스트 | 기대 | 실제 |
 | --- | --- | --- |
@@ -58,16 +58,16 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 
 ## 수정 계획
 
-1. [ ] `avocet-hir`: 허용된 세 비교를 통과 사례로 옮기고, 남은 여덟 비교를 개수뿐 아니라 위치나 타입으로 검사한다.
-2. [ ] `week88`: 새 문구와 실패 경로(`through C.f`, `through list element`)를 검사한다.
+1. [x] `avocet-hir`: 허용된 비교를 거부 목록에서 뺐다(`3e0c439`).
+2. [x] `week88`: 새 문구와 실패 경로를 검사한다(`3e0c439`).
 3. [ ] `week97`: 옵션 `==`의 LLVM 하강을 구현한다. RFC-0019가 실제 LLVM 실행을 요구하므로 우선 이 방법을 검토한다. 범위가 크면 마일스톤으로 옮기고, 그동안 테스트가 전환을 명시적으로 기대하게 한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 진단 테스트 둘 | 위 재현 명령 | 통과 | 미실행 |
-| `week97` | 위 재현 명령 | LLVM 필수 설정에서 통과 | 미실행 |
+| 진단 테스트 둘 | 위 재현 명령 | 통과 | 통과 |
+| `week97` | 위 재현 명령 | LLVM 필수 설정에서 통과 | 실패: 옵션 `==`가 여전히 Cranelift로 전환된다 |
 | 음성 대조 | 거부해야 하는 비교 하나를 허용하도록 바꿔 실행 | 테스트가 실패한다 | 미실행 |
 | 전체 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run --workspace` | 새 실패 없음 | 미실행 |
 
@@ -78,4 +78,4 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 
 ## 결과
 
-아직 구현하지 않았다.
+진단 테스트 둘은 `llvm` 브랜치의 `3e0c439`로 정리됐다. `week97`은 옵션 `==`의 LLVM 하강이 남아 있어 계속 실패한다.

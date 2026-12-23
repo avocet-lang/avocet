@@ -8,9 +8,19 @@ pub fn main() {
     let mut second_map = consumer.make()
     let second_snapshot = second_map
     let second = producer.read(second_map)
+    let mut first_composite = producer.make_composite()
+    let first_composite_snapshot = first_composite
+    let first_composite_read = consumer.read_composite(first_composite)
+    let saved_composite = first_composite_snapshot[1]
+    let mut second_composite = consumer.make_composite()
+    let second_composite_snapshot = second_composite
+    let second_composite_read = producer.read_composite(second_composite)
+    let saved_consumer_composite = second_composite_snapshot[1]
     assert first_snapshot["from-producer"] == 1
     assert second_snapshot["from-consumer"] == 7
-    println(first + second)
+    assert saved_composite.0 == 4
+    assert saved_consumer_composite.0 == 7
+    println(first + second + first_composite_read + second_composite_read)
 }
 
 test "Maps cross Cranelift and LLVM module boundaries with COW" {
@@ -23,4 +33,17 @@ test "Maps cross Cranelift and LLVM module boundaries with COW" {
     let second_snapshot = second_map
     assert producer.read(second_map) == 9
     assert second_snapshot["from-consumer"] == 7
+
+    let mut first_composite = producer.make_composite()
+    let first_composite_snapshot = first_composite
+    assert consumer.read_composite(first_composite) == 5
+    let saved_composite = first_composite_snapshot[1]
+    assert saved_composite.0 == 4
+
+    let mut second_composite = consumer.make_composite()
+    let second_composite_snapshot = second_composite
+    assert producer.read_composite(second_composite) == 8
+    let saved_consumer_composite = second_composite_snapshot[1]
+    assert saved_consumer_composite.0 == 7
+
 }

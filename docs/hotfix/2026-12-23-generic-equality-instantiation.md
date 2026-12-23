@@ -1,10 +1,10 @@
 # Hotfix: 제네릭 본문의 동등 비교가 구체 타입으로 검사되지 않는 결함 수정
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-23`
+상태: `complete` | 담당: 구현 완료 | 작성일: `2026-12-23`
 
 ## 문제
 
-증상은 둘이고 모두 `check`와 `run`에서 E4001로 거부된다. `hotfix` 브랜치 `91e8d8f`, x86_64 Linux에서 확인했다.
+증상은 둘이고 모두 `check`와 `run`에서 E4001로 거부됐다. 이 절은 수정 전 상태다. `hotfix` 브랜치 `91e8d8f`, x86_64 Linux에서 확인했다.
 
 ### 현재 동작
 
@@ -110,22 +110,22 @@ cargo nextest run -p avocet-mir -E 'test(checks_stdlib_arena_avo_and_cyclic_grap
 
 ## 수정 계획
 
-1. [ ] `none` 비교 규칙을 RFC-0019와 명세에서 확인하고, 빠져 있으면 문서를 고친다.
-2. [ ] `monomorph.rs`에서 제네릭 `impl`의 메서드 템플릿을 초기 순회에서 제외한다. 템플릿 본문의 호출을 고쳐 쓰는 데 이 순회가 필요한 곳이 있는지 함께 확인한다.
-3. [ ] 미룬 비교 요구에 `none` 비교임을 남기고, 단형화가 payload를 검사하지 않게 한다.
-4. [ ] 제네릭 함수와 메서드 각각에 `T == T`, `T? == none`, `T? != none`, 거부되어야 하는 구체 타입의 회귀 사례를 추가한다.
-5. [ ] JIT, Debug, Release에서 결과를 비교하고 strict allocation audit로 실행한다.
-6. [ ] `avocet check stdlib/std/arena.avo`에서 E4001이 사라진 뒤 다른 진단이 남는지 기록한다. `ff2645a`에서는 템플릿의 `Pool<T>` 매개변수가 E4017이었다.
+1. [x] `none` 비교 규칙을 [ValueEqPlan 설계](../design/mir/value-equality-plan.md#invariants)에 적었다.
+2. [x] `monomorph.rs`에서 제네릭 `impl`의 메서드 템플릿을 초기 순회에서 제외한다. 템플릿 본문의 호출을 고쳐 쓰는 데 이 순회가 필요한 곳이 있는지 함께 확인한다.
+3. [x] `none` 비교는 제네릭 본문에서도 비교 요구를 미루지 않으므로 단형화가 payload를 검사하지 않는다.
+4. [x] 제네릭 함수와 메서드 각각에 `T == T`, `T? == none`, `T? != none`, 거부되어야 하는 구체 타입의 회귀 사례를 추가한다.
+5. [x] JIT, Debug, Release에서 결과를 비교하고 strict allocation audit로 실행한다.
+6. [x] `avocet check stdlib/std/arena.avo`에 남는 진단이 없다. `ff2645a`에서는 템플릿의 `Pool<T>` 매개변수가 E4017이었다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 재현 A, B | `avocet run`, `avocet run --release` | A는 `false`, B는 `false` 두 줄 | 미실행 |
-| 구체 타입 진단 | 비교할 수 없는 타입으로 메서드 호출 | 메시지에 `T`가 아닌 구체 타입이 나온다 | 미실행 |
-| 표준 라이브러리 | `checks_stdlib_arena_avo_and_cyclic_graph_end_to_end` | 통과 | 미실행 |
-| 관련 회귀 | `cargo nextest run --workspace` | 새 실패 없음 | 미실행 |
-| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 미실행 |
+| 재현 A, B | `avocet run`, `avocet run --release` | A는 `false`, B는 `false` 두 줄 | 통과: Debug와 Release, strict allocation audit |
+| 구체 타입 진단 | 비교할 수 없는 타입으로 메서드 호출 | 메시지에 `T`가 아닌 구체 타입이 나온다 | 통과: `fn(i64) -> i64` |
+| 표준 라이브러리 | `checks_stdlib_arena_avo_and_cyclic_graph_end_to_end` | 통과 | 통과 |
+| 관련 회귀 | `cargo nextest run --workspace` | 새 실패 없음 | 통과: 752개 중 751개. 남은 하나는 [테스트 기대값 계획](2026-12-23-equality-test-expectations.md)의 `week97`이다. |
+| 포맷·문서 검사 | `cargo fmt --check`, `python tools/check-docs.py` | 통과 | 통과 |
 
 ## 위험과 복구
 
@@ -134,4 +134,8 @@ cargo nextest run -p avocet-mir -E 'test(checks_stdlib_arena_avo_and_cyclic_grap
 
 ## 결과
 
-아직 구현하지 않았다.
+`llvm` 브랜치의 `2fc0450`이 같은 결함을 고쳤고, `hotfix`에 병합한 뒤 이 계획의 사례로 확인했다.
+
+- [`monomorph.rs`](../../crates/avocet-mir/src/monomorph.rs): 제네릭 `impl`의 메서드를 템플릿으로 보고 초기 순회에서 제외한다.
+- [`lower.rs`](../../crates/avocet-hir/src/lower.rs): `none`과의 비교를 제네릭 비교 요구로 미루지 않는다.
+- 회귀: [`value_eq_mir_tests.rs`](../../crates/avocet-mir/tests/value_eq_mir_tests.rs)의 `generic_impl_equality_*`와 `generic_comparison_with_none_ignores_the_payload_type`, [`generic_equality.avo`](../../tests/ui/pass/generic_equality.avo).

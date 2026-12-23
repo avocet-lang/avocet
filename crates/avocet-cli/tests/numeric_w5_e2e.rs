@@ -72,7 +72,7 @@ fn numeric_w5_traps_and_normal_paths_match_across_backends() {
 
     let jit = avocet()
         .args(["test"])
-        .arg(&repo_numeric_fixture())
+        .arg(repo_numeric_fixture())
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));

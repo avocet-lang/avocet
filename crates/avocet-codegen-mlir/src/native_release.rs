@@ -623,6 +623,71 @@ fn collect_callees(ops: &[MlirOp], out: &mut Vec<String>) {
     }
 }
 
+fn variant_eq_payload_supported(
+    plan: &avocet_hir::ValueEqPlan,
+    id: avocet_hir::ValueEqPlanId,
+) -> bool {
+    let node = plan.node(id);
+    let scalar = |ty: &Ty| {
+        matches!(
+            ty,
+            Ty::Bool
+                | Ty::I8
+                | Ty::I16
+                | Ty::I32
+                | Ty::I64
+                | Ty::U8
+                | Ty::U16
+                | Ty::U32
+                | Ty::U64
+                | Ty::F32
+                | Ty::F64
+                | Ty::Str
+                | Ty::Unit
+        ) || matches!(
+            ty,
+            Ty::Named { name, .. }
+                if matches!(name.as_str(), "std.time.Duration" | "std.time.Instant" | "ffi.Ptr")
+        )
+    };
+    match &node.kind {
+        avocet_hir::ValueEqKind::ScalarEq => scalar(&node.ty),
+        avocet_hir::ValueEqKind::SequenceEq { .. } => plan.sequence_eq_kind(id).is_some(),
+        avocet_hir::ValueEqKind::RecordEq { fields } => fields
+            .iter()
+            .all(|(_, child)| variant_eq_payload_supported(plan, *child)),
+        avocet_hir::ValueEqKind::TupleEq { elements } => elements
+            .iter()
+            .all(|child| variant_eq_payload_supported(plan, *child)),
+        avocet_hir::ValueEqKind::VariantEq { variants } => {
+            matches!(
+                node.ty,
+                Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+            ) && variants.iter().all(|(_, fields)| {
+                fields
+                    .iter()
+                    .all(|child| variant_eq_payload_supported(plan, *child))
+            })
+        }
+        _ => false,
+    }
+}
+
+fn variant_eq_plan_supported(plan: &avocet_hir::ValueEqPlan) -> bool {
+    let node = plan.node(plan.root);
+    let avocet_hir::ValueEqKind::VariantEq { variants } = &node.kind else {
+        return false;
+    };
+    matches!(
+        node.ty,
+        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
+    ) && variants.iter().all(|(_, fields)| {
+        fields
+            .iter()
+            .all(|id| variant_eq_payload_supported(plan, *id))
+    })
+}
+
 fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
     for op in ops {
         let supported = match op {
@@ -891,9 +956,12 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
-                        && operands
-                            .iter()
-                            .all(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                        && operands.iter().all(|(_, ty)| {
+                            box_payload(ty)
+                                || matches!(ty, MlirType::MemRefDyn(_))
+                                || *ty == MlirType::I128
+                                || matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                        })
                 }
                 "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
                 // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`
@@ -911,6 +979,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                     | MlirType::AvocetStr
                                     | MlirType::AvocetObj
                                     | MlirType::AvocetList
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
                             )
                         });
                     let stride = attrs.iter().find_map(|(key, value)| match value {
@@ -941,7 +1011,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             .iter()
                             .any(|(key, value)| key == "plan" && matches!(value, MlirAttr::Str(_)))
                         && attrs.iter().any(|(key, value)| {
-                            key == "kind" && matches!(value, MlirAttr::Int(0..=3))
+                            key == "kind" && matches!(value, MlirAttr::Int(kind) if *kind >= 0)
                         })
                         && attrs.iter().any(|(key, value)| {
                             key == "negate" && matches!(value, MlirAttr::Bool(_))
@@ -954,28 +1024,122 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         }
                         _ => None,
                     });
-                    let offsets = attrs.iter().find_map(|(key, value)| match value {
-                        MlirAttr::Str(raw) if key == "offsets" => {
-                            serde_json::from_str::<Vec<usize>>(raw).ok()
+                    let layouts = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "layouts" => {
+                            serde_json::from_str::<Vec<Vec<usize>>>(raw).ok()
                         }
                         _ => None,
                     });
                     matches!(
-                        (operands.as_slice(), result, plan, offsets),
+                        (operands.as_slice(), result, plan, layouts),
                         (
                             [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
                             Some((_, MlirType::I1)),
                             Some(ref plan),
-                            Some(ref offsets),
+                            Some(ref layouts),
                         ) if matches!(
                             plan.node(plan.root).kind,
                             avocet_hir::ValueEqKind::RecordEq { .. }
                                 | avocet_hir::ValueEqKind::TupleEq { .. }
-                        ) && offsets.len() == match &plan.node(plan.root).kind {
-                            avocet_hir::ValueEqKind::RecordEq { fields } => fields.len(),
-                            avocet_hir::ValueEqKind::TupleEq { elements } => elements.len(),
-                            _ => 0,
-                        } && plan.validate_current_lowering().is_ok()
+                        ) && layouts.len() == plan.nodes.len()
+                            && layouts.iter().enumerate().all(|(index, offsets)| {
+                                let count = match &plan.node(avocet_hir::ValueEqPlanId(index as u32)).kind {
+                                    avocet_hir::ValueEqKind::RecordEq { fields } => fields.len(),
+                                    avocet_hir::ValueEqKind::TupleEq { elements } => elements.len(),
+                                    _ => 0,
+                                };
+                                offsets.len() == count
+                            }) && plan.validate_current_lowering().is_ok()
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
+                "avocet.value_eq_list_composite" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    let layouts = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "layouts" => {
+                            serde_json::from_str::<Vec<Vec<usize>>>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    let plan_supported = plan.as_ref().is_some_and(|plan| {
+                        let avocet_hir::ValueEqKind::SequenceEq { element } =
+                            &plan.node(plan.root).kind
+                        else {
+                            return false;
+                        };
+                        matches!(
+                            (&plan.node(*element).ty, &plan.node(*element).kind),
+                            (
+                                _,
+                                avocet_hir::ValueEqKind::RecordEq { .. }
+                                    | avocet_hir::ValueEqKind::TupleEq { .. }
+                            ) | (
+                                avocet_hir::Ty::Named { .. },
+                                avocet_hir::ValueEqKind::VariantEq { .. }
+                            )
+                        ) && plan.validate_current_lowering().is_ok()
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan, layouts),
+                        (
+                            [(_, MlirType::AvocetList), (_, MlirType::AvocetList)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                            Some(ref layouts),
+                        ) if plan_supported && layouts.len() == plan.nodes.len()
+                            && layouts.iter().enumerate().all(|(index, offsets)| {
+                                let count = match &plan.node(avocet_hir::ValueEqPlanId(index as u32)).kind {
+                                    avocet_hir::ValueEqKind::RecordEq { fields } => fields.len(),
+                                    avocet_hir::ValueEqKind::TupleEq { elements } => elements.len(),
+                                    _ => 0,
+                                };
+                                offsets.len() == count
+                            })
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
+                "avocet.value_eq_map" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan),
+                        (
+                            [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                        ) if matches!(
+                            plan.node(plan.root).kind,
+                            avocet_hir::ValueEqKind::MapEq { .. }
+                        ) && plan.validate_current_lowering().is_ok()
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
+                "avocet.value_eq_variant" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan),
+                        (
+                            [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                        ) if variant_eq_plan_supported(plan)
                     ) && attrs
                         .iter()
                         .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
@@ -1077,7 +1241,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
-                    ["key_kind", "value_kind"]
+                    ["key_kind", "value_size", "value_align", "value_release"]
                         .iter()
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
                         && operands
@@ -1091,9 +1255,26 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             (_, MlirType::AvocetObj),
                             (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
                         ]
-                    ) && result
-                        .as_ref()
-                        .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                    ) && result.as_ref().is_some_and(|(_, ty)| {
+                        box_payload(ty)
+                            || *ty == MlirType::I128
+                            || matches!(
+                                ty,
+                                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::F32
+                            )
+                    })
+                }
+                "avocet.map_try_get" => {
+                    matches!(
+                        operands.as_slice(),
+                        [
+                            (_, MlirType::AvocetObj),
+                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
+                        ]
+                    ) && string_attr(attrs, "value_llvm_ty").is_some()
+                        && result
+                            .as_ref()
+                            .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.map_remove" => {
                     matches!(
@@ -1140,7 +1321,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.map_insert" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetObj), (_, key), (_, value)]
-                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128)
+                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128
+                            || matches!(value, MlirType::I8 | MlirType::I16 | MlirType::I32))
                 ),
                 // An element of a list of heap values: replaced and released, or written back
                 // after `make_unique` (Week 97). Scalar lists store through memrefs.
@@ -1410,6 +1592,9 @@ fn box_payload(ty: &MlirType) -> bool {
             | MlirType::AvocetStr
             | MlirType::AvocetObj
             | MlirType::AvocetList
+            | MlirType::AvocetPtr
+            | MlirType::TensorDyn(_)
+            | MlirType::MemRefDyn(_)
     ) || is_word_list(ty)
 }
 
