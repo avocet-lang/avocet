@@ -1,9 +1,19 @@
 // The returned string must survive both replacement and destruction of the map.
+struct Item {
+    id: i64
+    name: str
+}
+
 fn retain(i: i64) -> str {
     let mut words = {i: "word {i}"}
     let saved = words[i]
     words[i] = "new"
     return saved
+}
+
+fn counted_map(calls: mut i64) -> {str: i64} {
+    calls += 1
+    return {"a": 1, "b": 2}
 }
 
 fn main() {
@@ -27,6 +37,50 @@ fn main() {
     println(labels[0])
     println(inner["x"])
     println(retain(5))
+    println({"present": 1}.contains("present"))
+    println({"present": 2}.get("absent") == none)
+    let mut removable = {"key": 3}
+    println(removable.remove("key") == Some(3))
+    println({"key": 3}.keys().len)
+
+    let mut records: {str: Option<Item>} = {
+        "item": Some(Item { id: 5, name: "before" })
+    }
+    let snapshot = records
+    let old_id = match records.get("item") {
+        Some(Some(item)) => item.id,
+        _ => 0,
+    }
+    records["item"] = Some(Item { id: 7, name: "after" })
+    let removed_id = match records.remove("item") {
+        Some(Some(item)) => item.id,
+        _ => 0,
+    }
+    let snapshot_id = match snapshot.get("item") {
+        Some(Some(item)) => item.id,
+        _ => 0,
+    }
+    println(old_id + removed_id + snapshot_id)
+
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { id: 41, name: "handle" })
+    let mut handles: {i64: Id<Item>} = {1: id}
+    let handle_snapshot = handles
+    println(handles[1] == id)
+    println(handles.get(1) == Some(id))
+    println(handles.remove(1) == Some(id))
+    println(handle_snapshot[1] == id)
+
+    let mut map_calls = 0
+    let mut map_total = 0
+    for (key, value) in counted_map(map_calls) {
+        map_total += value
+        if key == "a" {
+            map_total += 0
+        }
+    }
+    println(map_calls)
+    println(map_total)
 }
 
 test "map values remain owned after replacement" {
@@ -37,4 +91,131 @@ test "map values remain owned after replacement" {
     assert saved[0] == "before"
     let current = lists["key"]
     assert current[0] == "after"
+}
+
+test "map contains checks keys without reading values" {
+    let values = {"present": [1, 2]}
+    assert values.contains("present")
+    assert not values.contains("absent")
+    assert {1: true}.contains(1)
+    assert not {1: true}.contains(2)
+    assert {true: false}.contains(true)
+    let empty: {str: i64} = {:}
+    assert not empty.contains("absent")
+}
+
+test "map get returns owned Some or none without trapping" {
+    let values = {"present": "owned"}
+    assert values.get("present") == Some("owned")
+    assert values.get("absent") == none
+    let numbers = {7: 42}
+    assert numbers.get(7) == Some(42)
+    assert numbers.get(8) == none
+}
+
+test "map remove moves an entry and leaves absent entries alone" {
+    let mut values = {"present": "owned"}
+    let _ = values.remove("present")
+    assert not values.contains("present")
+    let _ = values.remove("absent")
+    assert values.len == 0
+
+    let mut changed = {"snapshot": "kept"}
+    let snapshot = changed
+    assert changed.remove("snapshot") == Some("kept")
+    assert changed.get("snapshot") == none
+    assert snapshot["snapshot"] == "kept"
+}
+
+test "map keys returns an owned unordered list of keys" {
+    let string_keys = {"b": 2, "a": 1}.keys()
+    assert string_keys.len == 2
+    assert string_keys.contains("a")
+    assert string_keys.contains("b")
+    let integer_keys = {4: "four", 9: "nine"}.keys()
+    assert integer_keys.contains(4)
+    assert integer_keys.contains(9)
+    let bool_keys = {true: 1}.keys()
+    assert bool_keys.contains(true)
+    let empty: {str: i64} = {:}
+    assert empty.keys().len == 0
+}
+
+test "map stores and returns optional strings" {
+    let mut values: {str: Option<str>} = {"present": Some("value")}
+    let empty: Option<str> = none
+    assert values.get("present") == Some(Some("value"))
+    values["empty"] = empty
+    assert values.get("empty") == Some(empty)
+    assert values.get("missing") == none
+    values["present"] = empty
+    assert values["present"] == none
+    values["present"] = Some("replacement")
+    assert values["present"] == Some("replacement")
+}
+
+test "map stores optional records with owned lookup and removal" {
+    let mut values: {str: Option<Item>} = {
+        "item": Some(Item { id: 5, name: "before" })
+    }
+    let snapshot = values
+    let before = values.get("item")
+    assert match before {
+        Some(Some(item)) => item.id == 5,
+        _ => false,
+    }
+    values["item"] = Some(Item { id: 7, name: "after" })
+    let removed = values.remove("item")
+    assert match removed {
+        Some(Some(item)) => item.id == 7,
+        _ => false,
+    }
+    assert match snapshot.get("item") {
+        Some(Some(item)) => item.id == 5,
+        _ => false,
+    }
+}
+
+test "map stores direct multiword arena ids inline" {
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { id: 13, name: "id" })
+    let mut handles: {i64: Id<Item>} = {1: id}
+    let snapshot = handles
+    assert handles[1] == id
+    assert handles.get(1) == Some(id)
+    handles[2] = id
+    assert handles.remove(1) == Some(id)
+    assert snapshot[1] == id
+    assert snapshot.get(2) == none
+}
+
+test "map iteration visits a retained snapshot once in unspecified order" {
+    let mut values = {"a": 1, "b": 2}
+    let snapshot = values
+    let mut total = 0
+    let mut count = 0
+    for (key, value) in values {
+        total += value
+        count += 1
+        values[key] = value + 10
+    }
+    assert total == 3
+    assert count == 2
+    assert snapshot["a"] == 1
+    assert snapshot["b"] == 2
+    assert values["a"] == 11
+    assert values["b"] == 12
+}
+
+test "map iteration evaluates its source once" {
+    let mut calls = 0
+    let mut total = 0
+    for (key, value) in counted_map(calls) {
+        total += value
+        if key == "a" {
+            total += 0
+        }
+    }
+    assert calls == 1
+    assert total == 3
 }

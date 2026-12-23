@@ -1,0 +1,50 @@
+// Native List mutation methods: normal, boundary, COW and ownership paths.
+// The E2E harness also runs this fixture with the strict JIT allocation audit.
+
+fn main() {
+    let mut numbers = [10, 20]
+    println(numbers.pop() == Some(20))
+    println(numbers.remove(0) == Some(10))
+    println(numbers.pop() == none)
+    println(numbers.remove(0) == none)
+
+    numbers.insert(0, 4)
+    numbers.insert(numbers.len, 6)
+    println(numbers.len)
+    println(numbers[0])
+    println(numbers[1])
+
+    let mut words = ["first", "last"]
+    let snapshot = words
+    words.insert(1, "middle")
+    let removed = words.remove(0)
+    words.clear()
+    println(removed == Some("first"))
+    println(snapshot.len)
+    println(snapshot[0])
+    println(snapshot[1])
+    println(words.len)
+}
+
+test "list mutation preserves boundary and COW semantics" {
+    let mut values = [1, 3]
+    values.insert(1, 2)
+    values.insert(values.len, 4)
+    assert values.len == 4
+    assert values.remove(2) == Some(3)
+    assert values.pop() == Some(4)
+    assert values.remove(9) == none
+    assert values.pop() == Some(2)
+    assert values.pop() == Some(1)
+    assert values.pop() == none
+
+    let mut words = ["before", "after"]
+    let snapshot = words
+    let saved = words.remove(0)
+    words.clear()
+    assert saved == Some("before")
+    assert words.len == 0
+    assert snapshot.len == 2
+    assert snapshot[0] == "before"
+    assert snapshot[1] == "after"
+}

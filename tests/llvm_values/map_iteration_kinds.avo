@@ -1,0 +1,62 @@
+// Map iteration over bool, i64 and str keys with scalar, str and list values: COW mutation
+// of the source in the body, early return, nesting and an empty Map (LLVM Release parity).
+fn find(m: {i64: str}, want: str) -> i64 {
+    for (k, v) in m {
+        if v == want { return k }
+    }
+    -1
+}
+
+fn sum_str(m: {str: str}) -> i64 {
+    let mut n = 0
+    for (k, v) in m {
+        n += k.len + v.len
+    }
+    n
+}
+
+fn main() {
+    let flags = {true: 10, false: 20}
+    let mut t = 0
+    for (k, v) in flags {
+        if k { t += v } else { t += v * 2 }
+    }
+    println(t)
+
+    let names = {"ab": "xyz", "c": "de"}
+    println(sum_str(names))
+
+    let mut m = {1: 5, 2: 6, 3: 7}
+    let mut seen = 0
+    for (k, v) in m {
+        m[k + 10] = v
+        seen += 1
+    }
+    println(seen)
+    println(m.len)
+
+    let lists = {"a": [1, 2, 3], "b": [4]}
+    let mut total = 0
+    for (k, xs) in lists {
+        total += xs.len + k.len
+    }
+    println(total)
+
+    let three = {7: "one", 8: "two", 9: "three"}
+    println(find(three, "two"))
+
+    let empty: {i64: i64} = {}
+    let mut c = 0
+    for (k, v) in empty { c += 1 }
+    println(c)
+
+    let mut nested = 0
+    let outer = {1: 1, 2: 2}
+    let inner = {"p": 10}
+    for (a, x) in outer {
+        for (b, y) in inner {
+            nested += x * y + a + b.len
+        }
+    }
+    println(nested)
+}

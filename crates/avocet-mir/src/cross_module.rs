@@ -543,8 +543,8 @@ fn walk_block(block: &mut MirBlock, visit: &mut dyn FnMut(&mut MirExpr)) {
                 walk_expr(condition, visit);
                 walk_block(body, visit);
             }
-            MirStmt::For { iterable, body, .. } => {
-                walk_expr(iterable, visit);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs_mut(|expr| walk_expr(expr, visit));
                 walk_block(body, visit);
             }
             MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}

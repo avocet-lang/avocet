@@ -13,9 +13,13 @@ use std::collections::HashMap;
 
 use crate::cross_module::{InstanceRoot, RootTemplate};
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
-use avocet_hir::{FnId, HirContract, HirExpr, HirExprKind, HirPattern, HirPatternKind, Ty};
+use avocet_hir::{
+    FnId, HirContract, HirEnum, HirExpr, HirExprKind, HirPattern, HirPatternKind, HirStruct, Ty,
+    ValueEqInstantiationError, ValueEqPlan,
+};
 
 /// Monomorphizes all reachable generic function instantiations in `program`, returning
 /// a self-contained [`MirProgram`] where every concrete call targets a concrete `FnId`.
@@ -28,15 +32,22 @@ pub fn monomorphize_program(program: &MirProgram) -> MirProgram {
 /// its name, for other modules to call (Week 85).
 pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoot]) -> MirProgram {
     let mut out = program.clone();
+    let mut equality_structs = program.structs.clone();
+    equality_structs.extend(program.imported_structs.iter().cloned());
+    let mut equality_enums = program.enums.clone();
+    equality_enums.extend(program.imported_enums.iter().cloned());
     let mut st = Mono {
         templates: &program.functions,
         method_templates: &program.impls,
+        equality_structs: &equality_structs,
+        equality_enums: &equality_enums,
         functions: std::mem::take(&mut out.functions),
         impls: std::mem::take(&mut out.impls),
         cache: HashMap::new(),
         method_cache: HashMap::new(),
         concrete_impls: HashMap::new(),
         worklist: Vec::new(),
+        value_eq_errors: Vec::new(),
     };
 
     for root in roots {
@@ -78,7 +89,11 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
             st.rewrite_function(idx);
         }
     }
+    // The methods of a generic impl are templates too: `method_instance` specializes them.
     for imp in 0..st.impls.len() {
+        if !st.impls[imp].generic_params.is_empty() {
+            continue;
+        }
         for meth in 0..st.impls[imp].methods.len() {
             if st.impls[imp].methods[meth].sig.generic_params.is_empty() {
                 st.rewrite_method(imp, meth);
@@ -99,6 +114,7 @@ pub(crate) fn monomorphize_with_roots(program: &MirProgram, roots: &[InstanceRoo
 
     out.functions = st.functions;
     out.impls = st.impls;
+    out.value_eq_errors = st.value_eq_errors;
     out
 }
 
@@ -113,6 +129,8 @@ enum Work {
 struct Mono<'a> {
     templates: &'a [MirFn],
     method_templates: &'a [crate::mir::MirImpl],
+    equality_structs: &'a [HirStruct],
+    equality_enums: &'a [HirEnum],
     functions: Vec<MirFn>,
     impls: Vec<crate::mir::MirImpl>,
     cache: HashMap<(FnId, Vec<Ty>), FnId>,
@@ -121,6 +139,7 @@ struct Mono<'a> {
     /// `(generic impl, its type arguments)` to the concrete impl holding its specializations.
     concrete_impls: HashMap<(usize, Vec<Ty>), usize>,
     worklist: Vec<Work>,
+    value_eq_errors: Vec<ValueEqInstantiationError>,
 }
 
 impl Mono<'_> {
@@ -260,8 +279,8 @@ fn rewrite_stmt(stmt: &mut MirStmt, st: &mut Mono<'_>) {
             rewrite_expr(condition, st);
             rewrite_block(body, st);
         }
-        MirStmt::For { iterable, body, .. } => {
-            rewrite_expr(iterable, st);
+        MirStmt::For { plan, body, .. } => {
+            plan.visit_exprs_mut(|expr| rewrite_expr(expr, st));
             rewrite_block(body, st);
         }
         MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}
@@ -368,9 +387,38 @@ fn rewrite_expr(expr: &mut MirExpr, st: &mut Mono<'_>) {
         | MirExprKind::Old { inner: body, .. } => {
             rewrite_expr(body, st);
         }
-        MirExprKind::Binary { left, right, .. } => {
+        MirExprKind::Binary {
+            left,
+            right,
+            value_eq_plan,
+            value_eq_requirement,
+            ..
+        } => {
             rewrite_expr(left, st);
             rewrite_expr(right, st);
+            if let Some(requirement) = value_eq_requirement
+                .as_mut()
+                .filter(|requirement| requirement.deferred)
+            {
+                requirement.deferred = false;
+                match ValueEqPlan::build(
+                    &requirement.operand_ty,
+                    st.equality_structs,
+                    st.equality_enums,
+                )
+                .and_then(|plan| {
+                    plan.validate_current_lowering()?;
+                    Ok(plan)
+                }) {
+                    Ok(plan) => *value_eq_plan = Some(plan),
+                    Err(error) => st.value_eq_errors.push(ValueEqInstantiationError {
+                        op: requirement.op,
+                        span: requirement.span,
+                        operand_ty: requirement.operand_ty.clone(),
+                        error,
+                    }),
+                }
+            }
         }
         MirExprKind::Field { base, .. } => {
             rewrite_expr(base, st);
@@ -507,7 +555,7 @@ fn unify_param_ty(
     }
 }
 
-fn mangle_ty(ty: &Ty) -> String {
+pub(crate) fn mangle_ty(ty: &Ty) -> String {
     match ty {
         Ty::I8 => "i8".to_string(),
         Ty::I16 => "i16".to_string(),
@@ -678,12 +726,16 @@ fn subst_stmt(stmt: &mut MirStmt, subst: &HashMap<String, Ty>) {
         }
         MirStmt::For {
             pattern,
-            iterable,
+            plan,
             body,
             ..
         } => {
             subst_pattern(pattern, subst);
-            subst_expr(iterable, subst);
+            plan.visit_exprs_mut(|expr| subst_expr(expr, subst));
+            plan.item_type = subst_ty(&plan.item_type, subst);
+            if let MirIterationSource::Range(range) = &mut plan.source {
+                range.ty = subst_ty(&range.ty, subst);
+            }
             subst_block(body, subst);
         }
         MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}
@@ -715,7 +767,9 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
     match &mut expr.kind {
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => subst_expr(receiver, subst),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => subst_expr(receiver, subst),
                 MirCallee::Dynamic(inner) => subst_expr(inner, subst),
                 MirCallee::BuiltinCast(t) => *t = subst_ty(t, subst),
                 _ => {}
@@ -751,9 +805,17 @@ fn subst_expr(expr: &mut MirExpr, subst: &HashMap<String, Ty>) {
         | MirExprKind::Unary { operand: body, .. }
         | MirExprKind::Try(body)
         | MirExprKind::Old { inner: body, .. } => subst_expr(body, subst),
-        MirExprKind::Binary { left, right, .. } => {
+        MirExprKind::Binary {
+            left,
+            right,
+            value_eq_requirement,
+            ..
+        } => {
             subst_expr(left, subst);
             subst_expr(right, subst);
+            if let Some(requirement) = value_eq_requirement {
+                requirement.operand_ty = subst_ty(&requirement.operand_ty, subst);
+            }
         }
         MirExprKind::Field { base, .. } => subst_expr(base, subst),
         MirExprKind::Index { base, index } => {

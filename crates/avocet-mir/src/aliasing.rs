@@ -402,7 +402,9 @@ fn scan_lambda_body_for_mut_params(
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => {
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     scan_lambda_body_for_mut_params(receiver, locals, shadowed, seen, out);
                 }
                 MirCallee::Dynamic(inner) => {
@@ -474,8 +476,10 @@ fn scan_block_for_mut_params(
                 scan_lambda_body_for_mut_params(condition, locals, shadowed, seen, out);
                 scan_block_for_mut_params(body, locals, shadowed, seen, out);
             }
-            MirStmt::For { iterable, body, .. } => {
-                scan_lambda_body_for_mut_params(iterable, locals, shadowed, seen, out);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| {
+                    scan_lambda_body_for_mut_params(expr, locals, shadowed, seen, out)
+                });
                 scan_block_for_mut_params(body, locals, shadowed, seen, out);
             }
             MirStmt::Const(_) | MirStmt::Return { value: None, .. } => {}

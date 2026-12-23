@@ -20,3 +20,11 @@
 | [0014](0014-list-index-write-bounds.md) | 리스트 읽기와 쓰기에 같은 범위 실패 계약을 적용한다 |
 | [0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 모듈별 네이티브 선택 요약을 재사용한다 (검토 중) |
 | [0016](0016-mcp-project-index-cache.md) | MCP 프로젝트 인덱스 의존성 입력을 서버 수명 안에서 재사용한다 |
+| [0017](0017-defer-lang-2-until-iteration-rfc-review.md) | RFC-0017 검토까지 LANG-2를 보류한다 (검토 중) |
+| [0018](0018-generic-map-value-storage.md) | Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다 |
+| [0019](0019-common-iteration-semantics.md) | IterationPlan으로 반복 의미와 소유권을 통일한다 |
+| [0020](0020-language-attributes.md) | 선언 Attribute는 닫힌 built-in 집합과 공통 검증으로 도입한다 |
+| [0021](0021-structural-value-equality.md) | 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다 |
+| [0022](0022-build-and-run-diagnostic-reports.md) | `build`와 `run`도 경고를 보고하고 `run`은 진단을 표준 오류로 낸다 |
+| [0023](0023-persistent-object-cache.md) | Cranelift 객체를 함수 단위로 CLIF를 키로 하여 디스크에 보관한다 |
+| [0024](0024-structural-equality-functions.md) | 구조적 동등 비교는 concrete 타입별 MIR 비교 함수로 구현한다 |

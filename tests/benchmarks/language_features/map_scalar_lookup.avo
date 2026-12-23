@@ -1,0 +1,45 @@
+use std.time
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_map(size: i64) -> {i64: i64} {
+    let mut values: {i64: i64} = {}
+    let mut index = 0
+    while index < size {
+        values[index * 7919 % 1000003] = index
+        index += 1
+    }
+    return values
+}
+
+fn lookup(map: {i64: i64}, size: i64, rounds: i64) -> i64 {
+    let mut checksum = 0
+    let mut round = 0
+    while round < rounds {
+        let mut index = 0
+        while index < size {
+            checksum += map[index * 7919 % 1000003]
+            index += 1
+        }
+        round += 1
+    }
+    return checksum
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let values = prepare_map(SIZE)
+    let prep_ns = timer_elapsed(prep_start)
+    let lookup_start = timer_start()
+    let checksum = lookup(values, SIZE, ROUNDS)
+    let lookup_ns = timer_elapsed(lookup_start)
+    println(prep_ns)
+    println(lookup_ns)
+    println(checksum)
+}

@@ -6,7 +6,7 @@ use avocet_diag::{
 };
 use avocet_hir::{
     BindingOrigin, FnSig, HirBlock, HirCallee, HirEnumVariantKind, HirExpr, HirExprKind,
-    HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
+    HirIterationSource, HirProgram, HirStmt, HirStringPart, HirStruct, LocalInfo,
 };
 
 use crate::aliasing::{
@@ -15,12 +15,15 @@ use crate::aliasing::{
 };
 use crate::cfg_builder::CfgLoweringContext;
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirMapEntry,
-    MirMatchArm, MirProgram, MirStmt, MirStringPart, MirStructLitField, MirTest, RootPlace,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirImpl, MirIterationPlan,
+    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
+    MirStructLitField, MirTest, RootPlace,
 };
 
 pub(crate) struct MirBuilder<'a> {
     source: &'a SourceFile,
+    value_eq_plans: &'a std::collections::HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
+    value_eq_requirements: &'a std::collections::HashMap<ByteSpan, avocet_hir::ValueEqRequirement>,
     fn_sigs: Vec<FnSig>,
     structs: &'a [HirStruct],
     const_indices: HashMap<String, String>,
@@ -34,6 +37,8 @@ impl<'a> MirBuilder<'a> {
         let const_indices = collect_const_index_values(&hir.consts);
         Self {
             source,
+            value_eq_plans: &hir.value_eq_plans,
+            value_eq_requirements: &hir.value_eq_requirements,
             fn_sigs,
             structs: &hir.structs,
             const_indices,
@@ -133,6 +138,7 @@ impl<'a> MirBuilder<'a> {
             imported_structs: hir.imported_structs.clone(),
             imported_enums: hir.imported_enums.clone(),
             owned_imports: Default::default(),
+            value_eq_errors: Vec::new(),
         }
     }
 
@@ -220,15 +226,40 @@ impl<'a> MirBuilder<'a> {
             },
             HirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 span,
-            } => MirStmt::For {
-                pattern: pattern.clone(),
-                iterable: self.lower_expr(iterable, locals),
-                body: self.lower_block(body, locals),
-                span: *span,
-            },
+            } => {
+                let mut mir_plan = MirIterationPlan {
+                    source: match &plan.source {
+                        HirIterationSource::Expression(expr) => {
+                            MirIterationSource::Expression(self.lower_expr(expr, locals))
+                        }
+                        HirIterationSource::Range(range) => MirIterationSource::Range(MirRange {
+                            start: self.lower_expr(&range.start, locals),
+                            end: self.lower_expr(&range.end, locals),
+                            step: range
+                                .step
+                                .as_ref()
+                                .map(|step| self.lower_expr(step, locals)),
+                            ty: range.ty.clone(),
+                            span: range.span,
+                        }),
+                    },
+                    item_type: plan.item_type.clone(),
+                    order: plan.order,
+                    access: plan.access,
+                    effects: plan.effects.clone(),
+                    adapters: plan.adapters.clone(),
+                };
+                mir_plan.apply_adapter_optimizations();
+                MirStmt::For {
+                    pattern: pattern.clone(),
+                    plan: mir_plan,
+                    body: self.lower_block(body, locals),
+                    span: *span,
+                }
+            }
             HirStmt::Defer { body, span } => MirStmt::Defer {
                 body: self.lower_expr(body, locals),
                 span: *span,
@@ -332,6 +363,8 @@ impl<'a> MirBuilder<'a> {
                 op: *op,
                 left: Box::new(self.lower_expr(left, locals)),
                 right: Box::new(self.lower_expr(right, locals)),
+                value_eq_plan: self.value_eq_plans.get(&expr.span).cloned(),
+                value_eq_requirement: self.value_eq_requirements.get(&expr.span).cloned(),
             },
             HirExprKind::Call { callee, args } => {
                 return self.lower_call(callee, args, &expr.ty, expr.span, locals);
@@ -468,6 +501,25 @@ impl<'a> MirBuilder<'a> {
                 )
             }
             HirCallee::BuiltinCast(t) => (MirCallee::BuiltinCast(t.clone()), None),
+            HirCallee::BuiltinFloatAbs(receiver) => (
+                MirCallee::BuiltinFloatAbs(Box::new(self.lower_expr(receiver, locals))),
+                None,
+            ),
+            HirCallee::BuiltinFloatMinMax { receiver, is_max } => (
+                MirCallee::BuiltinFloatMinMax {
+                    receiver: Box::new(self.lower_expr(receiver, locals)),
+                    is_max: *is_max,
+                },
+                None,
+            ),
+            HirCallee::BuiltinClamp(receiver) => (
+                MirCallee::Method {
+                    receiver: Box::new(self.lower_expr(receiver, locals)),
+                    method: "$numeric_clamp".into(),
+                    is_mut_self: false,
+                },
+                None,
+            ),
             HirCallee::BuiltinPrint { newline } => {
                 (MirCallee::BuiltinPrint { newline: *newline }, None)
             }

@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{ByteSpan, Diagnostic, Severity, SourceFile, SpanRole};
 use avocet_hir::{
-    HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind, SymbolQueryMatch, Ty,
+    ApiStatus, HirFn, HirProgram, LocalInfo, ModuleIndex, ProjectSymbolIndex, SymbolKind,
+    SymbolQueryMatch, Ty,
 };
 use avocet_parser::{Item, Program, TypeKind};
 use serde_json::{Value, json};
@@ -60,6 +61,51 @@ const AVOCET_PRIMITIVES: &[&str] = &[
     "Result",
 ];
 
+/// Another file that a diagnostic span or patch edit points into.
+pub struct RelatedFile {
+    pub uri: String,
+    /// The file's text when the server has it; columns are converted against it.
+    pub source: Option<SourceFile>,
+}
+
+/// URI and range of the 1-based span `start..end` (`(line, column)` pairs) in `file`.
+/// Columns count characters, so they are converted to UTF-16 against the file that contains
+/// them: the open document, another file the server has, or (without its text) as BMP text.
+fn file_range<F>(
+    uri: &str,
+    source: &SourceFile,
+    file: &str,
+    start: (usize, usize),
+    end: (usize, usize),
+    resolve_file: &F,
+) -> (String, LspRange)
+where
+    F: Fn(&str) -> RelatedFile,
+{
+    let range_in = |text: &SourceFile| LspRange {
+        start: one_based_to_lsp_pos(text, start.0, start.1),
+        end: one_based_to_lsp_pos(text, end.0, end.1),
+    };
+    if file == source.name() || file.is_empty() {
+        return (uri.to_string(), range_in(source));
+    }
+    let related = resolve_file(file);
+    let range = related.source.as_ref().map_or_else(
+        || {
+            let pos = |(line, col): (usize, usize)| LspPosition {
+                line: line.saturating_sub(1) as u32,
+                character: col.saturating_sub(1) as u32,
+            };
+            LspRange {
+                start: pos(start),
+                end: pos(end),
+            }
+        },
+        range_in,
+    );
+    (related.uri, range)
+}
+
 /// Converts Avocet AI-JSON [`Diagnostic`]s into LSP `Diagnostic` JSON objects.
 pub fn to_lsp_diagnostics<F>(
     uri: &str,
@@ -68,7 +114,7 @@ pub fn to_lsp_diagnostics<F>(
     resolve_file_uri: F,
 ) -> Vec<Value>
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     diags
         .iter()
@@ -83,7 +129,7 @@ fn single_lsp_diagnostic<F>(
     resolve_file_uri: &F,
 ) -> Value
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     let primary = diag
         .spans
@@ -108,15 +154,14 @@ where
         .iter()
         .filter(|s| s.role != SpanRole::Primary)
         .map(|s| {
-            let rel_uri = if s.file == source.name() || s.file.is_empty() {
-                uri.to_string()
-            } else {
-                resolve_file_uri(&s.file)
-            };
-            let rel_range = LspRange {
-                start: one_based_to_lsp_pos(source, s.line, s.col_start),
-                end: one_based_to_lsp_pos(source, s.line, s.col_end.max(s.col_start)),
-            };
+            let (rel_uri, rel_range) = file_range(
+                uri,
+                source,
+                &s.file,
+                (s.line, s.col_start),
+                (s.line, s.col_end.max(s.col_start)),
+                resolve_file_uri,
+            );
             json!({
                 "location": {
                     "uri": rel_uri,
@@ -144,6 +189,12 @@ where
     {
         map.insert("relatedInformation".to_string(), Value::Array(related));
     }
+    if diag.code == "W4025"
+        && let Some(map) = obj.as_object_mut()
+    {
+        // DiagnosticTag.Deprecated: editors strike the use through.
+        map.insert("tags".to_string(), json!([2]));
+    }
 
     obj
 }
@@ -158,7 +209,7 @@ pub fn build_code_actions<F>(
     resolve_file_uri: F,
 ) -> Vec<Value>
 where
-    F: Fn(&str) -> String,
+    F: Fn(&str) -> RelatedFile,
 {
     let mut actions = Vec::new();
 
@@ -186,15 +237,14 @@ where
             }
             let mut changes: HashMap<String, Vec<Value>> = HashMap::new();
             for edit in &patch.edits {
-                let target_uri = if edit.file == source.name() || edit.file.is_empty() {
-                    uri.to_string()
-                } else {
-                    resolve_file_uri(&edit.file)
-                };
-                let edit_range = LspRange {
-                    start: one_based_to_lsp_pos(source, edit.line_start, edit.col_start),
-                    end: one_based_to_lsp_pos(source, edit.line_end, edit.col_end),
-                };
+                let (target_uri, edit_range) = file_range(
+                    uri,
+                    source,
+                    &edit.file,
+                    (edit.line_start, edit.col_start),
+                    (edit.line_end, edit.col_end),
+                    &resolve_file_uri,
+                );
                 changes.entry(target_uri).or_default().push(json!({
                     "range": edit_range,
                     "newText": edit.replacement
@@ -356,7 +406,487 @@ pub fn build_hover(
         ));
     }
 
+    // Compiler intrinsics have no source declaration to put in the project index. Keep their
+    // signatures here so the same hover path can explain them alongside indexed functions.
+    let builtin_name = prefix_chain
+        .as_ref()
+        .map(|prefix| format!("{prefix}.{word}"))
+        .unwrap_or_else(|| word.clone());
+    if let Some((signature, description)) = builtin_function_hover(&builtin_name) {
+        return Some(hover_value(
+            builtin_hover_markdown(&signature, description),
+            hover_range,
+        ));
+    }
+
+    if let Some(prefix) = &prefix_chain
+        && let Some(local) = find_enclosing_local(hir, offset, prefix)
+        && let Some((signature, description)) = builtin_method_hover(&local.ty, &word)
+    {
+        return Some(hover_value(
+            builtin_hover_markdown(&signature, description),
+            hover_range,
+        ));
+    }
+
     None
+}
+
+fn builtin_hover_markdown(signature: &str, description: &str) -> String {
+    format!("```avocet\n{signature}\n```\n\n{description}")
+}
+
+fn builtin_function_hover(name: &str) -> Option<(String, &'static str)> {
+    Some(match name {
+        "print" => (
+            "fn print(value: T)".into(),
+            "Writes a formatted value to standard output.",
+        ),
+        "println" => (
+            "fn println(value: T)".into(),
+            "Writes a formatted value to standard output followed by LF.",
+        ),
+        "Some" => (
+            "fn Some<T>(value: T) -> T?".into(),
+            "Wraps a value in an optional value.",
+        ),
+        "Ok" => (
+            "fn Ok<T, E>(value: T) -> Result<T, E>".into(),
+            "Constructs the success case of a result.",
+        ),
+        "Err" => (
+            "fn Err<T, E>(error: E) -> Result<T, E>".into(),
+            "Constructs the error case of a result.",
+        ),
+        "i8" => (
+            "fn i8(value: T) -> i8".into(),
+            "Converts a numeric value to `i8`; out-of-range values trap.",
+        ),
+        "i16" => (
+            "fn i16(value: T) -> i16".into(),
+            "Converts a numeric value to `i16`; out-of-range values trap.",
+        ),
+        "i32" => (
+            "fn i32(value: T) -> i32".into(),
+            "Converts a numeric value to `i32`; out-of-range values trap.",
+        ),
+        "i64" => (
+            "fn i64(value: T) -> i64".into(),
+            "Converts a numeric value to `i64`; out-of-range values trap.",
+        ),
+        "u8" => (
+            "fn u8(value: T) -> u8".into(),
+            "Converts a numeric value to `u8`; out-of-range values trap.",
+        ),
+        "u16" => (
+            "fn u16(value: T) -> u16".into(),
+            "Converts a numeric value to `u16`; out-of-range values trap.",
+        ),
+        "u32" => (
+            "fn u32(value: T) -> u32".into(),
+            "Converts a numeric value to `u32`; out-of-range values trap.",
+        ),
+        "u64" => (
+            "fn u64(value: T) -> u64".into(),
+            "Converts a numeric value to `u64`; out-of-range values trap.",
+        ),
+        "f32" => (
+            "fn f32(value: T) -> f32".into(),
+            "Converts a numeric value to `f32`.",
+        ),
+        "f64" => (
+            "fn f64(value: T) -> f64".into(),
+            "Converts a numeric value to `f64`.",
+        ),
+        "py.as_buffer" => (
+            "fn py.as_buffer<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Creates a read-only, zero-copy Python buffer view.",
+        ),
+        "py.as_writable_buffer" => (
+            "fn py.as_writable_buffer<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Creates a writable Python buffer snapshot.",
+        ),
+        "py.to_dlpack" => (
+            "fn py.to_dlpack<T>(values: [T]) -> Result<py.Object, PyError>".into(),
+            "Copies a numeric list into an owned CPU DLPack object.",
+        ),
+        "py.from_dlpack" => (
+            "fn py.from_dlpack(value: py.Object) -> Result<py.Object, PyError>".into(),
+            "Imports a one-use DLPack provider while preserving its storage when possible.",
+        ),
+        "py.dlpack_to_list" => (
+            "fn py.dlpack_to_list<T>(value: py.Object) -> Result<[T], PyError>".into(),
+            "Copies a supported one-dimensional DLPack tensor into a host list.",
+        ),
+        "py.eval" => (
+            "fn py.eval(src: str) -> Result<py.Object, PyError>".into(),
+            "Evaluates a Python expression; the result type can be selected by context.",
+        ),
+        "py.available" => (
+            "fn py.available() -> bool".into(),
+            "Reports whether CPython can be loaded at runtime.",
+        ),
+        "py.free_threaded" => (
+            "fn py.free_threaded() -> bool".into(),
+            "Reports whether the loaded CPython build is free-threaded.",
+        ),
+        "py.version" => (
+            "fn py.version() -> str".into(),
+            "Returns the loaded CPython version.",
+        ),
+        "ffi.poll_callbacks" => (
+            "fn ffi.poll_callbacks() -> i64".into(),
+            "Runs queued callbacks on the thread that created them and returns the number run.",
+        ),
+        "ffi.is_null" => (
+            "fn ffi.is_null<T>(ptr: ffi.Ptr<T>?) -> bool".into(),
+            "Checks whether an FFI pointer is null.",
+        ),
+        "ffi.addr_of" => (
+            "fn ffi.addr_of<T>(mut value: T) -> ffi.Ptr<T>".into(),
+            "Returns a pointer to a mutable local for a C out-parameter.",
+        ),
+        "ffi.c_str_view" => (
+            "fn ffi.c_str_view(ptr: ffi.Ptr<i8>?) -> ffi.View<str>".into(),
+            "Creates a borrowed string view over a NUL-terminated C string.",
+        ),
+        "ffi.pin" => (
+            "fn ffi.pin<T>(value: T) -> ffi.PinGuard<T>".into(),
+            "Pins a value so an external caller can keep using its storage; release the guard when finished.",
+        ),
+        "ffi.callback" => (
+            "fn ffi.callback<F>(f: F) -> ffi.Callback<F>".into(),
+            "Creates a callback handle for a C API that stores the callback.",
+        ),
+        _ => return None,
+    })
+}
+
+fn builtin_method_hover(receiver: &Ty, name: &str) -> Option<(String, &'static str)> {
+    use std::borrow::Cow;
+    let string_list = matches!(receiver, Ty::List(inner) if **inner == Ty::Str);
+    let receiver = match receiver {
+        Ty::Str => "str",
+        Ty::List(_) => "[T]",
+        Ty::Map { .. } => "{K: V}",
+        Ty::Bool => "bool",
+        Ty::Named { name, .. } if name == "py.Object" => "py.Object",
+        Ty::Named { name, .. } if name.ends_with("PyError") => "PyError",
+        Ty::Named { name, .. } if name == "ffi.View" => "ffi.View<T>",
+        Ty::Named { name, .. } if name == "ffi.PinGuard" || name == "ffi.Callback" => "ffi.Guard",
+        Ty::Named { name, .. } if name == "std.time.Duration" => "Duration",
+        Ty::Named { name, .. } if name == "std.time.Instant" => "Instant",
+        Ty::Named { name, .. } if name == "std.tensor.Tensor" => "Tensor<T>",
+        Ty::Named { name, .. } if name == "std.db.Pool" => "Pool",
+        Ty::Named { name, .. } if name == "std.db.Connection" => "Connection",
+        Ty::Named { name, .. } if name == "std.db.Transaction" => "Transaction",
+        _ => return None,
+    };
+    let (sig, desc): (Cow<'static, str>, &'static str) = match (receiver, name) {
+        ("str", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of UTF-8 bytes in the string.",
+        ),
+        ("str", "is_empty") => (
+            "fn is_empty(self) -> bool".into(),
+            "Reports whether the string is empty.",
+        ),
+        ("str", "contains" | "starts_with" | "ends_with") => (
+            format!("fn {name}(self, value: str) -> bool").into(),
+            "Checks whether the string contains or has the given prefix or suffix.",
+        ),
+        ("str", "find") => (
+            "fn find(self, value: str) -> i64?".into(),
+            "Returns the byte offset of the first match, or `none`.",
+        ),
+        ("str", "trim" | "trim_start" | "trim_end" | "to_upper" | "to_lower" | "clone") => (
+            format!("fn {name}(self) -> str").into(),
+            "Returns a string result without changing the receiver.",
+        ),
+        ("str", "replace") => (
+            "fn replace(self, from: str, to: str) -> str".into(),
+            "Replaces every matching substring.",
+        ),
+        ("str", "repeat") => (
+            "fn repeat(self, count: i64) -> str".into(),
+            "Repeats the string `count` times.",
+        ),
+        ("str", "split") => (
+            "fn split(self, separator: str) -> [str]".into(),
+            "Splits the string at each separator.",
+        ),
+        ("str", "lines" | "chars") => (
+            format!("fn {name}(self) -> [str]").into(),
+            "Returns the string's lines or Unicode scalar values as strings.",
+        ),
+        ("str", "slice") => (
+            "fn slice(self, start: i64, end: i64) -> str".into(),
+            "Returns the substring at the requested byte range.",
+        ),
+        ("str", "compare") => (
+            "fn compare(self, other: str) -> i64".into(),
+            "Compares two strings and returns a negative, zero, or positive value.",
+        ),
+        ("str", "parse_int") => (
+            "fn parse_int(self) -> i64?".into(),
+            "Parses an integer, returning `none` when parsing fails.",
+        ),
+        ("str", "parse_float") => (
+            "fn parse_float(self) -> f64?".into(),
+            "Parses a floating-point number, returning `none` when parsing fails.",
+        ),
+        ("str", "pad_left" | "pad_right") => (
+            format!("fn {name}(self, width: i64, fill: str) -> str").into(),
+            "Pads the string to the requested width.",
+        ),
+        ("[T]", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of elements.",
+        ),
+        ("[T]", "is_empty") => (
+            "fn is_empty(self) -> bool".into(),
+            "Reports whether the list is empty.",
+        ),
+        ("[T]", "push") => (
+            "fn push(mut self, value: T)".into(),
+            "Appends a value using copy-on-write.",
+        ),
+        ("[T]", "pop") => (
+            "fn pop(mut self) -> T?".into(),
+            "Removes and returns the last element, or `none` for an empty list.",
+        ),
+        ("[T]", "insert") => (
+            "fn insert(mut self, index: i64, value: T)".into(),
+            "Inserts at an index from zero through the list length; an invalid index traps.",
+        ),
+        ("[T]", "remove") => (
+            "fn remove(mut self, index: i64) -> T?".into(),
+            "Removes an element, or returns `none` when the index is out of range.",
+        ),
+        ("[T]", "clear") => (
+            "fn clear(mut self)".into(),
+            "Removes all elements using copy-on-write.",
+        ),
+        ("[T]", "clone" | "reversed" | "sorted") => (
+            format!("fn {name}(self) -> [T]").into(),
+            "Returns a new list derived from the receiver.",
+        ),
+        ("[T]", "slice") => (
+            "fn slice(self, start: i64, end: i64) -> [T]".into(),
+            "Returns a list containing the requested range.",
+        ),
+        ("[T]", "concat") => (
+            "fn concat(self, other: [T]) -> [T]".into(),
+            "Returns the concatenation of two lists.",
+        ),
+        ("[T]", "join") if string_list => (
+            "fn join(self, separator: str) -> str".into(),
+            "Joins strings with a separator.",
+        ),
+        ("[T]", "first" | "last") => (
+            format!("fn {name}(self) -> T?").into(),
+            "Returns an element when present, otherwise `none`.",
+        ),
+        ("[T]", "get") => (
+            "fn get(self, index: i64) -> T?".into(),
+            "Returns an element when present, otherwise `none`.",
+        ),
+        ("[T]", "contains" | "index_of") => (
+            format!("fn {name}(self, value: T) -> bool").into(),
+            "Searches the list for a matching value.",
+        ),
+        ("[T]", "map" | "filter" | "any" | "all" | "count" | "find") => (
+            format!("fn {name}(self, f: fn(T) -> U)").into(),
+            "Applies the closure to list elements.",
+        ),
+        ("[T]", "fold") => (
+            "fn fold<U>(self, init: U, f: fn(U, T) -> U) -> U".into(),
+            "Reduces the list to one value.",
+        ),
+        ("[T]", "sum" | "min" | "max") => (
+            format!("fn {name}(self) -> T?").into(),
+            "Returns an aggregate value, or `none` when the list is empty.",
+        ),
+        ("[T]", "enumerate") => (
+            "fn enumerate(self) -> [(i64, T)]".into(),
+            "Returns index and element pairs starting at index zero.",
+        ),
+        ("{K: V}", "enumerate") => (
+            "fn enumerate(self) -> [(i64, (K, V))]".into(),
+            "Returns index and key-value pairs in the map's iteration order.",
+        ),
+        ("[T]", "sort_by") => (
+            "fn sort_by(mut self, compare: fn(T, T) -> bool)".into(),
+            "Sorts the list using the comparison closure.",
+        ),
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "to_str") => {
+            (
+                "fn to_str(self) -> str".into(),
+                "Formats the number as a string.",
+            )
+        }
+        ("bool", "to_str") => (
+            "fn to_str(self) -> str".into(),
+            "Formats the boolean as `true` or `false`.",
+        ),
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "abs") => {
+            ("fn abs(self) -> T".into(), "Returns the absolute value.")
+        }
+        (
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
+            "min" | "max",
+        ) => (
+            format!("fn {name}(self, other: T) -> T").into(),
+            "Returns the smaller or larger of two values.",
+        ),
+        ("i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64", "clamp") => (
+            "fn clamp(self, min: T, max: T) -> T".into(),
+            "Limits the value to the inclusive range from `min` to `max`.",
+        ),
+        (
+            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64",
+            "to_fixed",
+        ) => (
+            "fn to_fixed(self, digits: i64) -> str".into(),
+            "Formats the number with a fixed number of fractional digits.",
+        ),
+        ("py.Object", "attr") => (
+            "fn attr(self, name: str) -> Result<py.Object, PyError>".into(),
+            "Reads a Python attribute.",
+        ),
+        ("py.Object", "to_f64" | "to_f32" | "to_i64" | "to_bool" | "to_str") => (
+            format!(
+                "fn {name}(self) -> Result<{}, PyError>",
+                match name {
+                    "to_f64" => "f64",
+                    "to_f32" => "f32",
+                    "to_i64" => "i64",
+                    "to_bool" => "bool",
+                    _ => "str",
+                }
+            )
+            .into(),
+            "Converts a Python object to the requested Avocet value.",
+        ),
+        ("py.Object", "to_f64_list" | "to_i64_list") => (
+            format!(
+                "fn {name}(self) -> Result<[{}], PyError>",
+                if name == "to_f64_list" { "f64" } else { "i64" }
+            )
+            .into(),
+            "Converts a Python sequence to a list.",
+        ),
+        ("py.Object", "len") => (
+            "fn len(self) -> Result<i64, PyError>".into(),
+            "Returns the length of a Python object.",
+        ),
+        ("PyError", "type_name" | "message") => (
+            format!("fn {name}(self) -> str").into(),
+            "Returns information about the Python exception.",
+        ),
+        ("ffi.View<T>", "to_owned") => (
+            "fn to_owned(self) -> [T]".into(),
+            "Copies the borrowed C view into an owned Avocet list.",
+        ),
+        ("ffi.View<T>", "len") => (
+            "fn len(self) -> i64".into(),
+            "Returns the number of elements in the C view.",
+        ),
+        ("ffi.Guard", "release") => (
+            "fn release(self)".into(),
+            "Releases the pinned value or stored callback handle.",
+        ),
+        ("str", "as_c_str") => (
+            "fn as_c_str(self) -> ffi.CStr".into(),
+            "Returns a NUL-terminated C string view without copying.",
+        ),
+        ("Duration", "as_nanos" | "as_micros" | "as_millis" | "as_secs") => (
+            format!("fn {name}(self) -> i64").into(),
+            "Returns the duration in the requested whole unit.",
+        ),
+        ("Duration", "as_secs_f64") => (
+            "fn as_secs_f64(self) -> f64".into(),
+            "Returns the duration in seconds as a floating-point value.",
+        ),
+        ("Duration", "mul" | "div") => (
+            format!("fn {name}(self, scalar: i64) -> Duration").into(),
+            "Scales the duration by an integer.",
+        ),
+        ("Duration", "abs") => (
+            "fn abs(self) -> Duration".into(),
+            "Returns the absolute duration.",
+        ),
+        ("Duration", "to_str") => (
+            "fn to_str(self) -> str".into(),
+            "Formats the duration as a string.",
+        ),
+        ("Instant", "elapsed") => (
+            "fn elapsed(self) -> Duration".into(),
+            "Returns the duration elapsed since this instant.",
+        ),
+        ("Instant", "since") => (
+            "fn since(self, earlier: Instant) -> Duration".into(),
+            "Returns the duration between two instants.",
+        ),
+        ("Instant", "plus") => (
+            "fn plus(self, duration: Duration) -> Instant".into(),
+            "Returns an instant advanced by a duration.",
+        ),
+        ("Pool", "acquire") => (
+            "fn acquire(self) -> Result<Connection, str>".into(),
+            "Acquires a database connection from the pool.",
+        ),
+        ("Connection", "release") => (
+            "fn release(self)".into(),
+            "Returns the connection to its pool.",
+        ),
+        ("Connection", "begin") => (
+            "fn begin(self) -> Result<Transaction, str>".into(),
+            "Begins a database transaction.",
+        ),
+        ("Connection" | "Transaction", "query") => (
+            "fn query(self, sql: str, params: [str?]) -> Result<[[str?]], str>".into(),
+            "Executes a query and returns rows of nullable string values.",
+        ),
+        ("Transaction", "insert") => (
+            "fn insert(self, table: str, row: {str: str?}) -> Result<i64, str>".into(),
+            "Inserts a row and returns the affected row count.",
+        ),
+        ("Transaction", "commit" | "rollback") => (
+            format!("fn {name}(self) -> Result<(), str>").into(),
+            "Finishes the database transaction.",
+        ),
+        ("Tensor<T>", "shape") => (
+            "fn shape(self) -> [i64]".into(),
+            "Returns the tensor dimensions.",
+        ),
+        ("Tensor<T>", "device_type" | "device_id") => (
+            format!("fn {name}(self) -> i64").into(),
+            "Returns the tensor's device type or device identifier.",
+        ),
+        ("Tensor<T>", "to_list") => (
+            "fn to_list(self) -> Result<[T], str>".into(),
+            "Copies tensor values into a host list.",
+        ),
+        ("Tensor<T>", "to_cpu") => (
+            "fn to_cpu(self) -> Result<Tensor<T>, str>".into(),
+            "Moves or copies the tensor to CPU storage.",
+        ),
+        ("Tensor<T>", "to_cuda") => (
+            "fn to_cuda(self, ordinal: i64) -> Result<Tensor<T>, str>".into(),
+            "Moves or copies the tensor to the selected CUDA device.",
+        ),
+        ("Tensor<T>", "to_dlpack") => (
+            "fn to_dlpack(self) -> Result<py.Object, PyError>".into(),
+            "Exports the tensor as a DLPack object.",
+        ),
+        ("Tensor<T>", "add" | "matmul") => (
+            format!("fn {name}(self, rhs: Tensor<T>) -> Result<Tensor<T>, str>").into(),
+            "Performs an elementwise or matrix operation on compatible tensors.",
+        ),
+        _ => return None,
+    };
+    Some((sig.into_owned(), desc))
 }
 
 fn declared_member_at(
@@ -542,11 +1072,10 @@ pub fn build_completion(
                     &m.contracts,
                     &m.invariants,
                 );
-                items.push(completion_item(
-                    short,
-                    lsp_completion_kind(m.kind),
-                    &m.signature,
-                    &doc,
+                let doc = join_docs(api_status_markdown(m.api_status.as_ref()), doc);
+                items.push(tag_deprecated(
+                    completion_item(short, lsp_completion_kind(m.kind), &m.signature, &doc),
+                    m.api_status.as_ref(),
                 ));
             }
         }
@@ -587,11 +1116,15 @@ pub fn build_completion(
                 &sym.contracts,
                 &sym.invariants,
             );
-            items.push(completion_item(
-                &sym.name,
-                lsp_completion_kind(sym.kind),
-                &sym.signature,
-                &doc,
+            let doc = join_docs(api_status_markdown(sym.api_status.as_ref()), doc);
+            items.push(tag_deprecated(
+                completion_item(
+                    &sym.name,
+                    lsp_completion_kind(sym.kind),
+                    &sym.signature,
+                    &doc,
+                ),
+                sym.api_status.as_ref(),
             ));
         }
     }
@@ -709,8 +1242,45 @@ pub(crate) fn location_json(uri: &str, range: LspRange) -> Value {
     })
 }
 
+/// `**Deprecated** ...` / `**Experimental** ...` lines of an RFC-0020 API status.
+fn api_status_markdown(status: Option<&ApiStatus>) -> String {
+    let Some(status) = status else {
+        return String::new();
+    };
+    [
+        ("Deprecated", &status.deprecated),
+        ("Experimental", &status.experimental),
+    ]
+    .into_iter()
+    .filter_map(|(label, state)| {
+        let summary = state.as_ref()?.summary();
+        Some(if summary.is_empty() {
+            format!("**{label}**")
+        } else {
+            format!("**{label}** {summary}")
+        })
+    })
+    .collect::<Vec<_>>()
+    .join("\n\n")
+}
+
+/// Marks a completion item for a deprecated declaration with `CompletionItemTag.Deprecated`.
+fn tag_deprecated(mut item: Value, status: Option<&ApiStatus>) -> Value {
+    if status.is_some_and(|s| s.deprecated.is_some())
+        && let Some(map) = item.as_object_mut()
+    {
+        map.insert("tags".to_string(), json!([1]));
+    }
+    item
+}
+
 fn format_symbol_markdown(sym: &SymbolQueryMatch, project_index: &ProjectSymbolIndex) -> String {
     let mut md = format!("```avocet\n{}\n```", sym.signature);
+    let status = api_status_markdown(sym.api_status.as_ref());
+    if !status.is_empty() {
+        md.push_str("\n\n");
+        md.push_str(&status);
+    }
     if let Some(documentation) = project_index.documentation(&sym.qualified_name) {
         md.push_str("\n\n");
         md.push_str(documentation);
@@ -761,6 +1331,14 @@ fn completion_documentation(
         parts.push(format!("**Invariant**\n```avocet\n{invariant}\n```"));
     }
     parts.join("\n\n")
+}
+
+fn join_docs(status: String, docs: String) -> String {
+    match (status.is_empty(), docs.is_empty()) {
+        (true, _) => docs,
+        (false, true) => status,
+        (false, false) => format!("{status}\n\n{docs}"),
+    }
 }
 
 fn completion_item(label: &str, kind: u32, detail: &str, docs: &str) -> Value {

@@ -22,9 +22,10 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use avocet_diag::ByteSpan;
 use avocet_diag::{Diagnostic, SourceFile};
 use avocet_parser::{
-    EnumVariantKind, GenericBound, Ident, Item, Path, Program, TypeExpr, TypeKind,
+    Attribute, EnumVariantKind, GenericBound, Ident, Item, Path, Program, TypeExpr, TypeKind,
 };
 
 use crate::hir::HirProgram;
@@ -132,6 +133,8 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
     INTERFACE_RUNS.with(|c| c.set(c.get() + 1));
     let parsed = parse_module(db, file);
     let module_name = file.module_name(db).clone();
+    let source = SourceFile::new(file.path(db).clone(), file.text(db).clone());
+    let attrs = |attrs: &[Attribute], name: ByteSpan| format_attributes(&source, attrs, name);
     let mut imports = Vec::new();
     let mut item_signatures = Vec::new();
 
@@ -159,7 +162,8 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     .as_ref()
                     .map_or_else(|| "()".to_string(), format_type_expr);
                 item_signatures.push(format!(
-                    "{vis}{async_kw}fn {}{generics}({params})->{ret}",
+                    "{}{vis}{async_kw}fn {}{generics}({params})->{ret}",
+                    attrs(&f.attrs, f.name.span),
                     f.name.name
                 ));
             }
@@ -184,7 +188,8 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     .as_ref()
                     .map_or_else(|| "()".to_string(), format_type_expr);
                 item_signatures.push(format!(
-                    "{vis}extern {async_kw}fn {}{generics}({params})->{ret}",
+                    "{}{vis}extern {async_kw}fn {}{generics}({params})->{ret}",
+                    attrs(&f.signature.attrs, f.signature.name.span),
                     f.signature.name.name
                 ));
             }
@@ -201,7 +206,11 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                item_signatures.push(format!("{vis}struct {}{generics}{{{fields}}}", s.name.name));
+                item_signatures.push(format!(
+                    "{}{vis}struct {}{generics}{{{fields}}}",
+                    attrs(&s.attrs, s.name.span),
+                    s.name.name
+                ));
             }
             Item::Enum(e) => {
                 let vis = if e.is_pub { "pub " } else { "" };
@@ -233,7 +242,11 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                     })
                     .collect::<Vec<_>>()
                     .join(",");
-                item_signatures.push(format!("{vis}enum {}{generics}{{{vars}}}", e.name.name));
+                item_signatures.push(format!(
+                    "{}{vis}enum {}{generics}{{{vars}}}",
+                    attrs(&e.attrs, e.name.span),
+                    e.name.name
+                ));
             }
             Item::Trait(t) => {
                 let vis = if t.is_pub { "pub " } else { "" };
@@ -241,10 +254,14 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                 let methods = t
                     .methods
                     .iter()
-                    .map(|m| m.name.name.clone())
+                    .map(|m| format!("{}{}", attrs(&m.attrs, m.name.span), m.name.name))
                     .collect::<Vec<_>>()
                     .join(",");
-                item_signatures.push(format!("{vis}trait {}{generics}{{{methods}}}", t.name.name));
+                item_signatures.push(format!(
+                    "{}{vis}trait {}{generics}{{{methods}}}",
+                    attrs(&t.attrs, t.name.span),
+                    t.name.name
+                ));
             }
             Item::Impl(imp) => {
                 let tr = imp.trait_path.as_ref().map(format_path).unwrap_or_default();
@@ -252,7 +269,7 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
                 let methods = imp
                     .methods
                     .iter()
-                    .map(|m| m.name.name.clone())
+                    .map(|m| format!("{}{}", attrs(&m.attrs, m.name.span), m.name.name))
                     .collect::<Vec<_>>()
                     .join(",");
                 item_signatures.push(format!("impl {tr} for {tgt}{{{methods}}}"));
@@ -260,7 +277,11 @@ pub fn module_interface(db: &dyn salsa::Database, file: SourceModule) -> ModuleI
             Item::Const(c) => {
                 let vis = if c.is_pub { "pub " } else { "" };
                 let ty = format_type_expr(&c.ty);
-                item_signatures.push(format!("{vis}const {}:{ty}", c.name.name));
+                item_signatures.push(format!(
+                    "{}{vis}const {}:{ty}",
+                    attrs(&c.attrs, c.name.span),
+                    c.name.name
+                ));
             }
             Item::Test(_) => {}
         }
@@ -335,6 +356,42 @@ pub fn check_module_hir(
         diagnostics: res.diagnostics,
         interface_hash: iface.interface_hash,
     }
+}
+
+/// Canonical form of a declaration's attributes for the interface hash (DESIGN-FE-002):
+/// sorted by name, each with its arguments as written, followed by the line and column of
+/// the declaration name that W4025/W4026 point importers at. Empty when there are none, so
+/// modules without attributes keep their previous interface.
+fn format_attributes(source: &SourceFile, attrs: &[Attribute], name: ByteSpan) -> String {
+    if attrs.is_empty() {
+        return String::new();
+    }
+    let mut rendered: Vec<String> = attrs
+        .iter()
+        .map(|attr| {
+            let args = attr
+                .args
+                .iter()
+                .map(|arg| {
+                    let value = source
+                        .content()
+                        .get(arg.value_span.start..arg.value_span.end)
+                        .unwrap_or_default();
+                    format!("{}:{value}", arg.key.name)
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let parens = if attr.has_parens {
+                format!("({args})")
+            } else {
+                String::new()
+            };
+            format!("@{}{parens}", attr.name.name)
+        })
+        .collect();
+    rendered.sort();
+    let origin = source.line_col(name.start);
+    format!("{}#{}:{} ", rendered.concat(), origin.line, origin.col)
 }
 
 fn format_path(path: &Path) -> String {

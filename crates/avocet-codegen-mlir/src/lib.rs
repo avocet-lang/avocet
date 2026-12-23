@@ -58,8 +58,9 @@ pub use linalg_vector_lower::{
 };
 pub use llvm_lower::{
     LlvmEmitReport, LlvmToolStatus, compile_llvm_ir_to_object, compile_llvm_ir_with,
-    emit_llvm_dialect_mlir, emit_llvm_ir, emit_llvm_ir_for_target, find_llvm_o3_compiler,
-    lower_to_llvm_ir, lower_to_llvm_ir_for_target, mlir_ty_to_llvm_ir, verify_llvm_ir,
+    compile_llvm_irs_with, emit_llvm_dialect_mlir, emit_llvm_ir, emit_llvm_ir_for_target,
+    find_llvm_o3_compiler, lower_to_llvm_ir, lower_to_llvm_ir_for_target, mlir_ty_to_llvm_ir,
+    verify_llvm_ir,
 };
 pub use lower::{MlirLowerOptions, lower_mir_to_mlir, ty_to_mlir};
 pub use native_release::{
@@ -476,7 +477,11 @@ fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
                     let callee = callee
                         .split_once('$')
                         .map_or(callee.as_str(), |(name, _)| name);
-                    return Some(format!("'{callee}' (in '{}')", f.sig.name));
+                    return Some(format!(
+                        "'{}' (in '{}')",
+                        avocet_mir::source_callee(callee),
+                        f.sig.name
+                    ));
                 }
             }
         }

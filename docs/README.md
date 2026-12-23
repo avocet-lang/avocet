@@ -11,7 +11,8 @@
 | [`design/`](design/README.md) | 각 기능은 내부에서 어떻게 구현되는가? | [설계 목록](design/README.md) |
 | [`rfcs/`](rfcs/README.md) | 무엇을 바꾸자고 제안했는가? | [RFC 목록](rfcs/README.md) |
 | [`adr/`](adr/README.md) | 왜 그렇게 결정했는가? | [결정 목록](adr/README.md) |
-| [`roadmap/`](roadmap/README.md) | 무엇을 언제 개발하는가? | [현재 마일스톤](roadmap/milestone.md) |
+| [`roadmap/`](roadmap/README.md) | 무엇을 언제 개발하는가? | [버전별 로드맵](roadmap/roadmap-1.md) |
+| [`hotfix/`](hotfix/README.md) | 긴급 수정의 범위와 완료 조건은 무엇인가? | [Hotfix 계획 안내와 템플릿](hotfix/README.md) |
 | [`guides/`](guides/README.md) | 어떻게 사용하고 기여하는가? | [설치](guides/installation.md), [튜토리얼](guides/tutorials/README.md) |
 | [`reference/`](reference/README.md) | 명령, 진단, 타깃의 정확한 정보는? | [CLI](reference/cli.md), [진단 코드](reference/diagnostics.md) |
 | [`quality/`](quality/README.md) | 무엇을 만족해야 완성인가? | [릴리스 기준](quality/release-criteria.md) |
@@ -30,4 +31,4 @@
 | 컴파일러를 수정한다 | [개발 환경](guides/contributing/development-setup.md) → [컴파일러 구조](architecture/compiler.md) → 해당 [설계 문서](design/README.md) → [테스트 전략](quality/testing-strategy.md) |
 | 메모리 동작을 이해한다 | [메모리 관리 구조](architecture/memory-management.md) → [Perceus](design/memory/perceus.md) → [객체 배치](design/memory/object-layout.md) |
 | 백엔드에 타입이나 연산을 추가한다 | [Value Layout](design/memory/value-layout.md) → [값 표현](design/codegen/value-representation.md) → [ABI 하강](design/codegen/abi-lowering.md) → [백엔드 일치 기준](quality/backend-parity.md) |
-| 남은 작업을 고른다 | [마일스톤](roadmap/milestone.md) → [백로그](roadmap/backlog.md) → [기술 부채](roadmap/technical-debt.md) |
+| 남은 작업을 고른다 | [로드맵](roadmap/roadmap-1.md) → [minor별 마일스톤](roadmap/milestone-0.1.md) → [백로그](roadmap/backlog.md) → [기술 부채](roadmap/technical-debt.md) |

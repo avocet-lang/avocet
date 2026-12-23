@@ -1,0 +1,293 @@
+---
+source: crates/avocet-hir/tests/ui_hir_tests.rs
+expression: report
+---
+{
+  "schema_version": "1.0",
+  "status": "error",
+  "summary": {
+    "errors": 9,
+    "warnings": 3,
+    "auto_fixable": 1
+  },
+  "diagnostics": [
+    {
+      "id": "diag_01",
+      "code": "E4020",
+      "severity": "error",
+      "category": "unknown_attribute",
+      "message": "Unknown attribute '@Inline'. Attribute names are case-sensitive; did you mean '@inline'?",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 3,
+          "col_start": 2,
+          "col_end": 8,
+          "snippet": "@Inline",
+          "label": "unknown attribute"
+        }
+      ],
+      "patches": [
+        {
+          "patch_id": "p1",
+          "title": "Rename to '@inline'",
+          "strategy": "replace_token",
+          "confidence": 0.9,
+          "safe_auto_apply": true,
+          "edits": [
+            {
+              "file": "tests/ui/fail_hir/err_attributes.avo",
+              "line_start": 3,
+              "col_start": 2,
+              "line_end": 3,
+              "col_end": 8,
+              "replacement": "inline"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "diag_02",
+      "code": "E4020",
+      "severity": "error",
+      "category": "unknown_attribute",
+      "message": "Unknown attribute '@cfg'. Avocet has no conditional compilation; keep platform differences in the standard library, HAL, or packages.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 8,
+          "col_start": 2,
+          "col_end": 5,
+          "snippet": "@cfg(target: \"linux\")",
+          "label": "unknown attribute"
+        }
+      ]
+    },
+    {
+      "id": "diag_03",
+      "code": "E4022",
+      "severity": "error",
+      "category": "unsupported_attribute_target",
+      "message": "Attribute '@inline' cannot be applied to a struct.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 13,
+          "col_start": 1,
+          "col_end": 8,
+          "snippet": "@inline",
+          "label": "not allowed on a struct"
+        }
+      ]
+    },
+    {
+      "id": "diag_04",
+      "code": "E4023",
+      "severity": "error",
+      "category": "duplicate_attribute",
+      "message": "Attribute '@inline' is repeated on 'duplicated'.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 19,
+          "col_start": 1,
+          "col_end": 8,
+          "snippet": "@inline",
+          "label": "duplicate attribute"
+        },
+        {
+          "role": "secondary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 18,
+          "col_start": 1,
+          "col_end": 8,
+          "label": "first written here"
+        }
+      ]
+    },
+    {
+      "id": "diag_05",
+      "code": "E4021",
+      "severity": "error",
+      "category": "invalid_attribute_argument",
+      "message": "Attribute '@inline' takes no arguments; write '@inline'.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 24,
+          "col_start": 1,
+          "col_end": 10,
+          "snippet": "@inline()",
+          "label": "remove the parentheses"
+        }
+      ]
+    },
+    {
+      "id": "diag_06",
+      "code": "E4024",
+      "severity": "error",
+      "category": "duplicate_attribute_argument",
+      "message": "Argument 'since' is repeated in '@deprecated'.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 29,
+          "col_start": 29,
+          "col_end": 43,
+          "snippet": "@deprecated(since: \"0.1.0\", since: \"0.2.0\")",
+          "label": "duplicate argument"
+        },
+        {
+          "role": "secondary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 29,
+          "col_start": 13,
+          "col_end": 27,
+          "label": "first written here"
+        }
+      ]
+    },
+    {
+      "id": "diag_07",
+      "code": "E4021",
+      "severity": "error",
+      "category": "invalid_attribute_argument",
+      "message": "Argument 'since' of '@deprecated' must be a package version such as \"1.2.0\"; found \"0.1 beta\".",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 34,
+          "col_start": 20,
+          "col_end": 30,
+          "snippet": "@deprecated(since: \"0.1 beta\", replacement: \"\", reason: \"x\")",
+          "label": "invalid value"
+        }
+      ]
+    },
+    {
+      "id": "diag_08",
+      "code": "E4021",
+      "severity": "error",
+      "category": "invalid_attribute_argument",
+      "message": "Argument 'replacement' of '@deprecated' must not be empty.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 34,
+          "col_start": 45,
+          "col_end": 47,
+          "snippet": "@deprecated(since: \"0.1 beta\", replacement: \"\", reason: \"x\")",
+          "label": "invalid value"
+        }
+      ]
+    },
+    {
+      "id": "diag_09",
+      "code": "E4021",
+      "severity": "error",
+      "category": "invalid_attribute_argument",
+      "message": "Unknown argument 'reason' for '@deprecated'; expected since, replacement, note.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 34,
+          "col_start": 49,
+          "col_end": 55,
+          "snippet": "@deprecated(since: \"0.1 beta\", replacement: \"\", reason: \"x\")",
+          "label": "unknown argument"
+        }
+      ]
+    },
+    {
+      "id": "diag_10",
+      "code": "W4025",
+      "severity": "warning",
+      "category": "deprecated_use",
+      "message": "'old_area' is deprecated since 0.1.0. Units changed. Use 'new_area' instead.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 54,
+          "col_start": 13,
+          "col_end": 21,
+          "snippet": "let a = old_area(2, 3)",
+          "label": "deprecated API used here"
+        },
+        {
+          "role": "secondary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 40,
+          "col_start": 4,
+          "col_end": 12,
+          "snippet": "fn old_area(w: i64, h: i64) -> i64 {",
+          "label": "'old_area' is marked '@deprecated' here"
+        }
+      ]
+    },
+    {
+      "id": "diag_11",
+      "code": "W4025",
+      "severity": "warning",
+      "category": "deprecated_use",
+      "message": "'old_area' is deprecated since 0.1.0. Units changed. Use 'new_area' instead.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 55,
+          "col_start": 13,
+          "col_end": 21,
+          "snippet": "let b = old_area(4, 5)",
+          "label": "deprecated API used here"
+        },
+        {
+          "role": "secondary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 40,
+          "col_start": 4,
+          "col_end": 12,
+          "snippet": "fn old_area(w: i64, h: i64) -> i64 {",
+          "label": "'old_area' is marked '@deprecated' here"
+        }
+      ]
+    },
+    {
+      "id": "diag_12",
+      "code": "W4026",
+      "severity": "warning",
+      "category": "experimental_use",
+      "message": "'Draft' is experimental. The layout may change.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 56,
+          "col_start": 13,
+          "col_end": 18,
+          "snippet": "let d = Draft { x: a + b }",
+          "label": "experimental API used here"
+        },
+        {
+          "role": "secondary",
+          "file": "tests/ui/fail_hir/err_attributes.avo",
+          "line": 45,
+          "col_start": 8,
+          "col_end": 13,
+          "snippet": "struct Draft {",
+          "label": "'Draft' is marked '@experimental' here"
+        }
+      ]
+    }
+  ]
+}

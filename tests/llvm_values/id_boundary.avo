@@ -1,6 +1,6 @@
 use std.arena
 
-// `Id<T>` and `Id<T>?` across the Cranelift/LLVM boundary. Functions that call `str.split`
+// `Id<T>` and `Id<T>?` across the Cranelift/LLVM boundary. Functions that call `str.lines`
 // stay on Cranelift; the rest compile with LLVM, so handles cross in registers, on the
 // stack, as results and through function values.
 
@@ -20,7 +20,7 @@ fn llvm_index(x: i64, id: Id<Item>) -> i64 {
 }
 
 fn clif_mix(pool: mut Pool<Item>, a: Id<Item>, n: i64, b: Id<Item>) -> Id<Item> {
-    let parts = "x,y".split(",")
+    let parts = "x\ny".lines()
     let picked = llvm_pick(n, a, 0, 0, 0, parts.len() - 2, b) ?? a
     let w = pool.get(picked) ?? Item { w: -1 }
     println("clif {w.w} {llvm_index(n, picked)}")
@@ -28,7 +28,7 @@ fn clif_mix(pool: mut Pool<Item>, a: Id<Item>, n: i64, b: Id<Item>) -> Id<Item> 
 }
 
 fn clif_echo(x: i64, id: Id<Item>, a: i64, b: i64, c: i64, d: i64, last: Id<Item>?) -> Id<Item>? {
-    let parts = "x,y".split(",")
+    let parts = "x\ny".lines()
     if x + a + b + c + d + parts.len() > 2 {
         return last
     }
@@ -40,13 +40,13 @@ fn llvm_next(id: Id<Item>) -> Id<Item> {
 }
 
 fn clif_apply(f: fn(Id<Item>) -> Id<Item>, id: Id<Item>) -> i64 {
-    let parts = "a,b".split(",")
+    let parts = "a\nb".lines()
     let out = f(id)
     return i64(out.index) + parts.len()
 }
 
 fn clif_pick(x: i64, a: Id<Item>, b: Id<Item>) -> Id<Item> {
-    let parts = "a,b".split(",")
+    let parts = "a\nb".lines()
     if x + parts.len() > 2 {
         return b
     }

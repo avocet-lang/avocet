@@ -7,7 +7,8 @@ use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
     EnumId, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId, Ty,
+    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,9 @@ pub struct MirProgram {
     /// Imported calls whose owned parameters have been accounted for by Perceus.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub owned_imports: BTreeSet<String>,
+    /// Concrete generic equality requirements rejected during monomorphization.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub value_eq_errors: Vec<avocet_hir::ValueEqInstantiationError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +122,7 @@ pub struct MirBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum MirStmt {
     Let {
         local_id: LocalId,
@@ -147,7 +152,7 @@ pub enum MirStmt {
     },
     For {
         pattern: HirPattern,
-        iterable: MirExpr,
+        plan: MirIterationPlan,
         body: MirBlock,
         span: ByteSpan,
     },
@@ -156,6 +161,196 @@ pub enum MirStmt {
         span: ByteSpan,
     },
     Expr(MirExpr),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirRange {
+    pub start: MirExpr,
+    pub end: MirExpr,
+    pub step: Option<MirExpr>,
+    pub ty: Ty,
+    pub span: ByteSpan,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirIterationPlan {
+    pub source: MirIterationSource,
+    pub item_type: Ty,
+    pub order: IterationOrder,
+    pub access: IterationAccess,
+    pub effects: IterationEffectSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapters: Option<IterationAdapterGraph>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
+pub enum MirIterationSource {
+    Expression(MirExpr),
+    Range(MirRange),
+}
+
+impl MirIterationPlan {
+    /// Applies conservative adapter rewrites before CFG ownership analysis consumes the plan.
+    pub fn apply_adapter_optimizations(&mut self) {
+        let MirIterationSource::Expression(expr) = &mut self.source else {
+            return;
+        };
+        let Some(graph) = &mut self.adapters else {
+            return;
+        };
+        *expr = optimize_adapter_expression(expr, graph);
+    }
+
+    /// Returns the normalized source consumed by CFG lowering after the MIR adapter pass.
+    pub fn optimized_source(&self) -> MirIterationSource {
+        self.source.clone()
+    }
+
+    pub fn visit_exprs(&self, mut visit: impl FnMut(&MirExpr)) {
+        match &self.source {
+            MirIterationSource::Expression(expr) => visit(expr),
+            MirIterationSource::Range(range) => range.expressions().for_each(visit),
+        }
+    }
+
+    pub fn visit_exprs_mut(&mut self, mut visit: impl FnMut(&mut MirExpr)) {
+        match &mut self.source {
+            MirIterationSource::Expression(expr) => visit(expr),
+            MirIterationSource::Range(range) => range.expressions_mut().for_each(visit),
+        }
+    }
+}
+
+fn optimize_adapter_expression(expr: &MirExpr, graph: &mut IterationAdapterGraph) -> MirExpr {
+    if let MirExprKind::Block(block) = &expr.kind {
+        if !graph.permits_pure_fusion() {
+            return expr.clone();
+        }
+        let candidate = graph.nodes.iter().position(|node| {
+            node.span == expr.span
+                && node.kind == IterationAdapterKind::Map
+                && matches!(&node.input_type, Ty::List(_))
+                && node.input_type == node.output_type
+                && node.closure.as_ref().is_some_and(|closure| {
+                    closure.identity_parameter == Some(0)
+                        && closure.effects.permits_pure_fusion_with(&closure.effects)
+                })
+        });
+        if let Some(index) = candidate
+            && let Some(MirStmt::For { plan, .. }) = block
+                .stmts
+                .iter()
+                .find(|stmt| matches!(stmt, MirStmt::For { .. }))
+        {
+            graph.nodes[index].elided = true;
+            if let MirIterationSource::Expression(source) = &plan.source {
+                let optimized = optimize_adapter_expression(source, graph);
+                let identity_map_chain = graph.nodes.iter().all(|node| {
+                    node.kind == IterationAdapterKind::Map
+                        && node.input_type == node.output_type
+                        && node.closure.as_ref().is_some_and(|closure| {
+                            closure.identity_parameter == Some(0)
+                                && closure.effects.permits_pure_fusion_with(&closure.effects)
+                        })
+                });
+                if identity_map_chain
+                    && optimized.ty == graph.source_type
+                    && graph.permits_pure_fusion()
+                {
+                    for node in &mut graph.nodes {
+                        node.elided = true;
+                    }
+                }
+                return optimized;
+            }
+        }
+        let mut rewritten = block.clone();
+        for stmt in &mut rewritten.stmts {
+            if let MirStmt::For { plan, .. } = stmt
+                && let MirIterationSource::Expression(source) = &mut plan.source
+            {
+                *source = optimize_adapter_expression(source, graph);
+            }
+        }
+        return MirExpr {
+            kind: MirExprKind::Block(rewritten),
+            ty: expr.ty.clone(),
+            span: expr.span,
+        };
+    }
+
+    let MirExprKind::Call {
+        callee:
+            MirCallee::Method {
+                receiver,
+                method,
+                is_mut_self,
+            },
+        args,
+    } = &expr.kind
+    else {
+        return expr.clone();
+    };
+
+    let receiver = optimize_adapter_expression(receiver, graph);
+    let graph_allows_fusion = graph.permits_pure_fusion();
+    let Some(node) = graph.nodes.iter_mut().find(|node| node.span == expr.span) else {
+        return MirExpr {
+            kind: MirExprKind::Call {
+                callee: MirCallee::Method {
+                    receiver: Box::new(receiver),
+                    method: method.clone(),
+                    is_mut_self: *is_mut_self,
+                },
+                args: args.clone(),
+            },
+            ty: expr.ty.clone(),
+            span: expr.span,
+        };
+    };
+    let can_elide_identity_map = method == "map"
+        && node.kind == IterationAdapterKind::Map
+        && matches!(&node.input_type, Ty::List(_))
+        && node.input_type == node.output_type
+        && graph_allows_fusion
+        && node.closure.as_ref().is_some_and(|closure| {
+            closure.identity_parameter == Some(0)
+                && closure.effects.permits_pure_fusion_with(&closure.effects)
+        });
+    if can_elide_identity_map {
+        node.elided = true;
+        return receiver;
+    }
+    node.elided = false;
+
+    MirExpr {
+        kind: MirExprKind::Call {
+            callee: MirCallee::Method {
+                receiver: Box::new(receiver),
+                method: method.clone(),
+                is_mut_self: *is_mut_self,
+            },
+            args: args.clone(),
+        },
+        ty: expr.ty.clone(),
+        span: expr.span,
+    }
+}
+
+impl MirRange {
+    /// Range expressions in source evaluation order: start, end, then the optional step.
+    pub fn expressions(&self) -> impl Iterator<Item = &MirExpr> {
+        std::iter::once(&self.start)
+            .chain(std::iter::once(&self.end))
+            .chain(self.step.iter())
+    }
+
+    pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut MirExpr> {
+        std::iter::once(&mut self.start)
+            .chain(std::iter::once(&mut self.end))
+            .chain(self.step.iter_mut())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +373,11 @@ pub enum MirCallee {
         is_mut_self: bool,
     },
     BuiltinCast(Ty),
+    BuiltinFloatAbs(Box<MirExpr>),
+    BuiltinFloatMinMax {
+        receiver: Box<MirExpr>,
+        is_max: bool,
+    },
     BuiltinPrint {
         newline: bool,
     },
@@ -269,6 +469,12 @@ pub enum MirExprKind {
         op: BinaryOp,
         left: Box<MirExpr>,
         right: Box<MirExpr>,
+        /// Concrete equality plan retained from HIR for `==` and `!=`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_eq_plan: Option<avocet_hir::ValueEqPlan>,
+        /// Typed equality request retained for generic monomorphization.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_eq_requirement: Option<avocet_hir::ValueEqRequirement>,
     },
     Call {
         callee: MirCallee,

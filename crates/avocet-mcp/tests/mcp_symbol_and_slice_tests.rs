@@ -502,3 +502,29 @@ pub fn root(x: f64) -> Result<f64, PyError> {
         "{miss}"
     );
 }
+
+/// RFC-0020: `avocet_check` reports a use of a deprecated declaration as a warning, and
+/// `avocet_query_symbol` returns the declaration's API status.
+#[test]
+fn check_and_query_symbol_report_api_status() {
+    let mut s = McpServer::new();
+    let math_src = "@deprecated(since: \"1.0.0\", replacement: \"halve\")\npub fn half(x: i64) -> i64 {\n    return x / 2\n}\n";
+    let app_src =
+        "use math\npub fn quarter(x: i64) -> i64 {\n    return math.half(math.half(x))\n}\n";
+    let checked = s
+        .tool_check(json!({
+            "files": [
+                { "path": "src/math.avo", "content": math_src },
+                { "path": "src/app.avo", "content": app_src }
+            ]
+        }))
+        .unwrap();
+    assert_eq!(checked["summary"]["errors"], 0, "{checked:#}");
+    assert_eq!(checked["summary"]["warnings"], 2, "{checked:#}");
+    let query = s
+        .tool_query_symbol(json!({ "query": "math.half", "depth": 0 }))
+        .unwrap();
+    let status = &query["matches"][0]["api_status"]["deprecated"];
+    assert_eq!(status["since"], "1.0.0", "{query:#}");
+    assert_eq!(status["replacement"], "halve", "{query:#}");
+}

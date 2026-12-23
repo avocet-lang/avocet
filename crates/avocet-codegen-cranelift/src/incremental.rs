@@ -56,8 +56,11 @@ pub struct IncrementalBuildReport {
 }
 
 impl IncrementalBuildReport {
+    /// Whether some module did not compile. Warnings (`W4025` and the like) do not count.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == avocet_diag::Severity::Error)
     }
 }
 
@@ -66,6 +69,10 @@ pub struct IncrementalProject {
     db: salsa::DatabaseImpl,
     modules: Vec<ModuleEntry>,
     by_name: HashMap<String, usize>,
+    /// Compiled object bytes are cached only in this project instance and are never serialized.
+    /// A process therefore cannot load an object built against another runtime ABI version. If
+    /// this cache becomes persistent, its schema/key must include the runtime ABI version before
+    /// cached objects can be reused across compiler or runtime upgrades.
     fn_cache: HashMap<(String, String), CachedFnUnit>,
 }
 
@@ -173,8 +180,13 @@ impl IncrementalProject {
             let checked = lower_module_mir(&self.db, src, deps);
             frontend_ms += t_fe.elapsed().as_secs_f64() * 1000.0;
 
-            if !checked.diagnostics.is_empty() {
-                diagnostics.extend(checked.diagnostics);
+            // Warnings are reported and the module still compiles.
+            let failed = checked
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == avocet_diag::Severity::Error);
+            diagnostics.extend(checked.diagnostics.iter().cloned());
+            if failed {
                 self.modules[idx].last_mir_ptr = None;
                 continue;
             }

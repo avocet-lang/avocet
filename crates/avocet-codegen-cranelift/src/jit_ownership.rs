@@ -6,7 +6,7 @@ use super::{
 use avocet_diag::ByteSpan;
 use avocet_mir::{ContractCheckKind, InvariantPhase, ParamOwnership};
 use cranelift_codegen::ir::condcodes::IntCC;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Selects the functions emitted from ownership-annotated CFG MIR.
 ///
@@ -130,6 +130,7 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
                     && match op {
                         avocet_parser::UnaryOp::Neg => number(&operand.ty),
                         avocet_parser::UnaryOp::Not => operand.ty == Ty::Bool,
+                        avocet_parser::UnaryOp::BitNot => operand.ty.is_int(),
                         avocet_parser::UnaryOp::Await => false,
                     }
             }
@@ -145,6 +146,7 @@ pub(super) fn native_invariants(def: &HirStruct) -> bool {
                             comparable(&left.ty) || matches!(left.ty, Ty::Bool | Ty::Str)
                         }
                         B::Lt | B::Le | B::Gt | B::Ge => comparable(&left.ty),
+                        B::BitAnd | B::BitXor | B::BitOr | B::Shl | B::Shr => left.ty.is_int(),
                         B::Div | B::Mod | B::Coalesce => false,
                     }
             }
@@ -323,7 +325,17 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
                         },
                     span,
                 }
-                | MirInst::CompoundAssign { place, span, .. } => (place, *span),
+                | MirInst::CompoundAssign {
+                    place,
+                    op:
+                        AssignOp::AddAssign
+                        | AssignOp::SubAssign
+                        | AssignOp::MulAssign
+                        | AssignOp::DivAssign
+                        | AssignOp::ModAssign,
+                    span,
+                    ..
+                } => (place, *span),
                 _ => continue,
             };
             if let Some(ty) = declared_ty(cfg, place)
@@ -376,12 +388,16 @@ pub(super) fn for_each_operand_mut(
         match rv {
             MirRvalue::Use(op)
             | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::FloatAbs { operand: op }
             | MirRvalue::UnwrapTry(op)
             | MirRvalue::PropagateTry(op)
             | MirRvalue::VariantTag(op)
             | MirRvalue::VariantField { operand: op, .. }
             | MirRvalue::IterNext(op) => f(op),
-            MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+            MirRvalue::Binary { left, right, .. }
+            | MirRvalue::FloatMinMax { left, right, .. }
+            | MirRvalue::Shift { left, right, .. }
+            | MirRvalue::StrAppendOwned { left, right } => {
                 f(left);
                 f(right);
             }
@@ -671,6 +687,7 @@ fn cfg_body_supported(
             // `p.pts[1].x`: the list may itself be a field path.
             MirPlace::Index { base, .. } => match cfg_place_ty(cfg, meta, base)? {
                 Ty::List(elem) => *elem,
+                Ty::Map { value, .. } => *value,
                 _ => return None,
             },
             _ => binding_ty(root)?,
@@ -740,11 +757,22 @@ fn cfg_body_supported(
                     .struct_def(ty)
                     .is_some_and(|s| native_record(meta, s, 0))
     };
-    // Values a native `Pool<T>` stores and releases (see `pool_release`).
-    let storable = |ty: &Ty| value(ty) || *ty == Ty::Str || boxed_elem(ty);
+    // Values a native `Pool<T>` stores and releases (see `pool_release`). Arena slots are
+    // one word wide; Id and its niche Optional representation are two words and must not reach
+    // `avocet_arena_insert` until the layout-aware storage work is implemented.
+    let storable = |ty: &Ty| {
+        !arena_id(ty)
+            && !matches!(ty, Ty::Optional(inner) if arena_id(inner))
+            && (value(ty) || *ty == Ty::Str || boxed_elem(ty))
+    };
     let supported_ty = |ty: &Ty| {
+        if !map_optional_described(meta, ty) {
+            return false;
+        }
         pool_elem(ty).is_some_and(|elem| storable(&elem))
             || super::jit_values::drop_symbol(ty).is_some()
+            || matches!(ty, Ty::Map { key, value } if super::jit_values::map_key(key)
+                && super::jit_values::map_value_supported(value))
             || value(ty)
             || *ty == Ty::Str
             || matches!(ty, Ty::List(elem) if value(elem) || narrow_int(elem) || **elem == Ty::Str || boxed_elem(elem)
@@ -955,6 +983,15 @@ fn cfg_body_supported(
         }
     };
     let call_supported = |callee: &str, args: &[avocet_mir::MirCfgArg], discarded: bool| {
+        if let Some(ty) = callee
+            .strip_prefix("$numeric_clamp:")
+            .and_then(Ty::from_primitive_name)
+        {
+            return !discarded
+                && matches!(args, [x, lo, hi]
+                    if [x, lo, hi].iter().all(|arg| op_supported(&arg.operand)
+                        && operand_ty(&arg.operand).is_some_and(|actual| actual == ty || actual == widened(&ty))));
+        }
         let ffi_args: Vec<Option<Ty>> = args
             .iter()
             .map(|a| {
@@ -1162,7 +1199,29 @@ fn cfg_body_supported(
                     }
                     _ => false,
                 },
+                NativeMethod::ListInsert => match &receiver.operand {
+                    MirOperand::Place(place @ MirPlace::Local { .. }) => {
+                        !stack_lists.contains(&format!("{place:?}"))
+                    }
+                    MirOperand::Place(
+                        place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
+                    ) => {
+                        let root = cow_root(place);
+                        place_supported(place)
+                            && matches!(root, MirPlace::Local { .. })
+                            && (matches!(place, MirPlace::Field { .. }) && place_root_local(place)
+                                || !stack_records.contains(&format!("{root:?}"))
+                                    && !stack_lists.contains(&format!("{root:?}")))
+                    }
+                    _ => false,
+                },
+                NativeMethod::ListPop | NativeMethod::ListRemove | NativeMethod::ListClear => {
+                    op_supported(&receiver.operand)
+                }
                 NativeMethod::Arena(_) => {
+                    matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
+                }
+                NativeMethod::MapRemove => {
                     matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
                 }
                 _ => !receiver.pass_by_mut && op_supported(&receiver.operand),
@@ -1186,6 +1245,10 @@ fn cfg_body_supported(
                     let expected = match param {
                         MethodArg::Str => Some(Ty::Str),
                         MethodArg::Int => Some(Ty::I64),
+                        MethodArg::MapKey => match &recv_ty {
+                            Ty::Map { key, .. } => Some(key.as_ref().clone()),
+                            _ => None,
+                        },
                         MethodArg::Element => elem.clone(),
                         MethodArg::Same => Some(recv_ty.clone()),
                         MethodArg::Duration => Some(time_ty(DURATION)),
@@ -1471,11 +1534,15 @@ fn cfg_body_supported(
                 place, op, operand, ..
             } => {
                 matches!(place, MirPlace::Local { .. })
-                    && matches!(binding_ty(place), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
-                    && operand_ty(operand) == binding_ty(place)
+                    && binding_ty(place).is_some_and(|ty| ty.is_numeric())
+                    && (matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                        && operand_ty(operand).is_some_and(|ty| ty.is_int())
+                        || operand_ty(operand) == binding_ty(place))
                     && matches!(
                         op,
                         AssignOp::AddAssign | AssignOp::SubAssign | AssignOp::MulAssign | AssignOp::DivAssign
+                            | AssignOp::ModAssign | AssignOp::BitAndAssign | AssignOp::BitXorAssign
+                            | AssignOp::BitOrAssign | AssignOp::ShlAssign | AssignOp::ShrAssign
                     )
                     && op_supported(operand)
             }
@@ -1674,8 +1741,21 @@ fn cfg_body_supported(
                                 avocet_parser::UnaryOp::Not => {
                                     operand_ty(operand) == Some(Ty::Bool)
                                 }
+                                avocet_parser::UnaryOp::BitNot => {
+                                    operand_ty(operand).is_some_and(|ty| ty.is_int())
+                                }
                                 avocet_parser::UnaryOp::Await => is_async,
                             }
+                    }
+                    MirRvalue::FloatAbs { operand } => {
+                        op_supported(operand)
+                            && matches!(operand_ty(operand), Some(Ty::F32 | Ty::F64))
+                    }
+                    MirRvalue::FloatMinMax { left, right, .. } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && operand_ty(left) == operand_ty(right)
+                            && matches!(operand_ty(left), Some(Ty::F32 | Ty::F64))
                     }
                     MirRvalue::Binary { op, left, right } => {
                         op_supported(left)
@@ -1687,12 +1767,16 @@ fn cfg_body_supported(
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
-                                // Optionals, results and lists compare by variant, payload and
-                                // element, as in the tree translator.
-                                (Some(lhs), Some(rhs))
-                                    if lhs == rhs && super::needs_structural_eq(&lhs) =>
-                                {
+                                // DESIGN-FE-003: other structural comparisons are calls to
+                                // generated equality functions; only the Map primitive inside
+                                // a Map's own function stays a `Binary`.
+                                (Some(lhs @ Ty::Map { .. }), Some(rhs)) if lhs == rhs => {
+                                    let Ty::Map { value, .. } = &lhs else { unreachable!() };
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                        && (avocet_hir::has_primitive_equality(value)
+                                            || callees.contains_key(
+                                                &avocet_mir::value_eq_glue::eq_function_name(value),
+                                            ))
                                 }
                                 (Some(Ty::Str), Some(Ty::Str)) => {
                                     matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::Ne)
@@ -1722,6 +1806,11 @@ fn cfg_body_supported(
                                             | BinaryOp::Mul
                                             | BinaryOp::Div
                                             | BinaryOp::Mod
+                                            | BinaryOp::BitAnd
+                                            | BinaryOp::BitXor
+                                            | BinaryOp::BitOr
+                                            | BinaryOp::Shl
+                                            | BinaryOp::Shr
                                             | BinaryOp::Eq
                                             | BinaryOp::Ne
                                             | BinaryOp::Lt
@@ -1732,6 +1821,12 @@ fn cfg_body_supported(
                                 }
                                 _ => false,
                             }
+                    }
+                    MirRvalue::Shift { left, right, left_ty, right_ty, .. } => {
+                        op_supported(left)
+                            && op_supported(right)
+                            && left_ty.is_int()
+                            && right_ty.is_int()
                     }
                     MirRvalue::StrAppendOwned { left, right } => {
                         op_supported(left)
@@ -1895,7 +1990,10 @@ fn unsupported_binding(
     if t.ty == Ty::Error
         && let Some((MirRvalue::Call { callee, .. }, span)) = assigned
     {
-        return Some((format!("the call '{callee}'"), Some(span)));
+        return Some((
+            format!("the call '{}'", avocet_mir::source_callee(callee)),
+            Some(span),
+        ));
     }
     Some((
         format!("a value of type '{}'", t.ty),
@@ -1925,7 +2023,7 @@ fn describe_inst(
         MirRvalue::Call { callee, .. } => match super::jit_values::closure_target(callee) {
             Some(target) if target.starts_with('$') => "this lambda".to_string(),
             Some(target) => format!("the function value '{target}'"),
-            None => format!("the call '{callee}'"),
+            None => format!("the call '{}'", avocet_mir::source_callee(callee)),
         },
         _ => match place.and_then(|p| cfg_place_ty(cfg, meta, p)) {
             Some(ty) => format!("this operation producing '{ty}'"),
@@ -1940,8 +2038,8 @@ fn describe_inst(
 /// A resolved method call reaches CFG MIR as callee `.method` with the receiver first.
 /// A builtin method on a `str` or list binding is a dynamic callee instead: the receiver is
 /// spelled inside the callee (`"s.trim"`) and the arguments omit it. The receiver is then
-/// recovered only when the spelling names exactly one binding of this body and no module
-/// function of the same path exists.
+/// recovered only when the spelling names a binding of this body and no module function of the
+/// same path exists.
 pub(super) fn method_call<'a>(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
@@ -1963,36 +2061,29 @@ pub(super) fn method_call<'a>(
     {
         return None;
     }
-    // A binding by its unique name, or a temp by its `_tN` spelling.
-    let binding = |name: &str| unique_binding(cfg, name);
-    receiver_path(callee, args, &binding)
+    receiver_path(cfg, callee, args)
 }
 
-/// A local by its name when no other local shares it (see `resolve_shadowed_receivers`), or
-/// a temp by its `_tN` spelling.
-fn unique_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
-    let mut named = cfg.locals.iter().filter(|l| l.name == name);
-    match (named.next(), named.next()) {
-        (Some(local), None) => Some(MirPlace::Local {
+/// A local by its CFG name, which identifies one binding, or a temp by its `_tN` spelling.
+fn named_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
+    if let Some(local) = cfg.locals.iter().find(|l| l.name == name) {
+        return Some(MirPlace::Local {
             id: local.id,
             name: local.name.clone(),
-        }),
-        (None, None) => {
-            let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-            cfg.temps.get(id)?;
-            let place = MirPlace::Temp(avocet_mir::TempId(id));
-            (place.to_string() == name).then_some(place)
-        }
-        _ => None,
+        });
     }
+    let id: usize = name.strip_prefix("_t")?.parse().ok()?;
+    cfg.temps.get(id)?;
+    let place = MirPlace::Temp(avocet_mir::TempId(id));
+    (place.to_string() == name).then_some(place)
 }
 
 /// The method and receiver of a builtin method callee that names its receiver, such as
-/// `s.label.len` or `rows[i].name.len`, with `binding` resolving the names it spells.
+/// `s.label.len` or `rows[i].name.len`.
 fn receiver_path<'a>(
+    cfg: &avocet_mir::MirCfgBody,
     callee: &'a str,
     args: &'a [avocet_mir::MirCfgArg],
-    binding: &dyn Fn(&str) -> Option<MirPlace>,
 ) -> Option<(&'a str, avocet_mir::MirCfgArg, &'a [avocet_mir::MirCfgArg])> {
     let (root, rest) = callee.split_once('.')?;
     if root.is_empty() || rest.contains('[') {
@@ -2010,15 +2101,15 @@ fn receiver_path<'a>(
             let index = if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
                 MirOperand::ConstInt(index.to_string())
             } else {
-                MirOperand::Place(binding(index)?)
+                MirOperand::Place(named_binding(cfg, index)?)
             };
             MirPlace::Index {
                 site: (0, 0),
-                base: Box::new(binding(list)?),
+                base: Box::new(named_binding(cfg, list)?),
                 index: Box::new(index),
             }
         }
-        None => binding(root)?,
+        None => named_binding(cfg, root)?,
     };
     let place = fields
         .into_iter()
@@ -2031,112 +2122,6 @@ fn receiver_path<'a>(
         pass_by_mut: false,
     };
     Some((method, receiver, args))
-}
-
-/// Rewrites a builtin method callee that spells a receiver by a name several locals share
-/// (`v.items.len` where two `match` arms bind `v`) as `.len(v.items)`, naming the local whose
-/// storage is live at the call. The tree translator reads the structured body, so only CFG
-/// consumers see the change; a call whose receiver stays ambiguous is left as it is.
-pub(super) fn resolve_shadowed_receivers(cfg: &mut avocet_mir::MirCfgBody) {
-    use avocet_hir::LocalId;
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for local in &cfg.locals {
-        *counts.entry(local.name.as_str()).or_default() += 1;
-    }
-    let shadowed: HashSet<String> = counts
-        .into_iter()
-        .filter(|&(_, n)| n > 1)
-        .map(|(name, _)| name.to_string())
-        .collect();
-    if shadowed.is_empty() {
-        return;
-    }
-    let step = |live: &mut HashSet<LocalId>, inst: &MirInst| match inst {
-        MirInst::StorageLive { local, .. } => {
-            live.insert(*local);
-        }
-        MirInst::StorageDead { local, .. } => {
-            live.remove(local);
-        }
-        _ => {}
-    };
-    // Locals whose storage may be live on entry to each block.
-    let mut entry: Vec<HashSet<LocalId>> = vec![HashSet::new(); cfg.blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (idx, bb) in cfg.blocks.iter().enumerate() {
-            let mut live = entry[idx].clone();
-            for inst in &bb.insts {
-                step(&mut live, inst);
-            }
-            for succ in bb.terminator.successors() {
-                let Some(target) = entry.get_mut(succ.0) else {
-                    continue;
-                };
-                let before = target.len();
-                target.extend(live.iter().copied());
-                changed |= target.len() != before;
-            }
-        }
-    }
-    let locals = cfg.locals.clone();
-    let temps = cfg.temps.len();
-    for (idx, bb) in cfg.blocks.iter_mut().enumerate() {
-        let mut live = entry[idx].clone();
-        for inst in &mut bb.insts {
-            step(&mut live, inst);
-            let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
-                continue;
-            };
-            let MirRvalue::Call { callee, args } = rvalue else {
-                continue;
-            };
-            let names_shadowed = callee
-                .split(['.', '[', ']'])
-                .any(|part| shadowed.contains(part));
-            if callee.starts_with('.')
-                || callee.contains("::")
-                || builtin_callee(&locals, callee)
-                || !names_shadowed
-            {
-                continue;
-            }
-            let binding = |name: &str| {
-                let mut named = locals.iter().filter(|l| l.name == name);
-                let first = named.next();
-                if first.is_some() && named.next().is_some() {
-                    return locals
-                        .iter()
-                        .filter(|l| l.name == name && live.contains(&l.id))
-                        .max_by_key(|l| l.id.0)
-                        .map(|l| MirPlace::Local {
-                            id: l.id,
-                            name: l.name.clone(),
-                        });
-                }
-                match first {
-                    Some(l) => Some(MirPlace::Local {
-                        id: l.id,
-                        name: l.name.clone(),
-                    }),
-                    None => {
-                        let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-                        (id < temps).then_some(())?;
-                        let place = MirPlace::Temp(avocet_mir::TempId(id));
-                        (place.to_string() == name).then_some(place)
-                    }
-                }
-            };
-            if let Some((method, receiver, rest)) = receiver_path(callee, args, &binding) {
-                let new_args: Vec<_> = std::iter::once(receiver)
-                    .chain(rest.iter().cloned())
-                    .collect();
-                *callee = format!(".{method}");
-                *args = new_args;
-            }
-        }
-    }
 }
 
 /// Whether `callee` names a call the compiler emits itself (`value.__invoke`,
@@ -2268,6 +2253,10 @@ pub(super) enum NativeMethod {
     StrStartsWith,
     ListLen,
     ListPush,
+    ListInsert,
+    ListPop,
+    ListRemove,
+    ListClear,
     /// A `std.core` runtime function (see `avocet_rt::CORE_FNS`).
     Core(&'static str),
     /// A `std.collections` runtime function returning a new list that holds the receiver's
@@ -2277,6 +2266,9 @@ pub(super) enum NativeMethod {
     Sys(SysOp),
     /// A `std.arena.Pool` method on a pool that owns its values.
     Arena(ArenaOp),
+    MapGet,
+    MapRemove,
+    MapKeys(usize),
 }
 
 /// `std.arena.Pool<T>` methods on the native path. The pool owns one reference to each value:
@@ -2398,6 +2390,9 @@ impl NativeMethod {
             NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => Some(symbol),
             NativeMethod::Sys(op) => op.symbol(),
             NativeMethod::Arena(op) => Some(op.symbol()),
+            NativeMethod::MapGet => Some("avocet_map_get_owned_v1"),
+            NativeMethod::MapRemove => Some("avocet_map_remove_owned_v1"),
+            NativeMethod::MapKeys(_) => Some("avocet_map_keys_v1"),
             _ => None,
         }
     }
@@ -2519,6 +2514,10 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
         Ty::List(Box::new(Ty::U64)),
         Ty::List(Box::new(Ty::F64)),
         Ty::List(Box::new(Ty::Str)),
+        Ty::Map {
+            key: Box::new(Ty::I64),
+            value: Box::new(Ty::I64),
+        },
         time_ty(DURATION),
         time_ty(INSTANT),
         Ty::Named {
@@ -2533,6 +2532,7 @@ pub(super) static CORE_RECEIVERS: std::sync::LazyLock<Vec<Ty>> = std::sync::Lazy
 pub(super) enum MethodArg {
     Str,
     Int,
+    MapKey,
     Element,
     /// A `std.time.Duration`.
     Duration,
@@ -2550,7 +2550,37 @@ pub(super) fn native_method(
     recv: &Ty,
     method: &str,
 ) -> Option<(NativeMethod, &'static [MethodArg], Ty)> {
-    use MethodArg::{Duration, Element, Id, Int, Same, Str};
+    use MethodArg::{Duration, Element, Id, Int, MapKey, Same, Str};
+    if let Ty::Map { key, value } = recv {
+        return match method {
+            "contains" if super::jit_values::map_key(key) => Some((
+                NativeMethod::Core("avocet_map_contains_v1"),
+                &[MapKey],
+                Ty::Bool,
+            )),
+            "get"
+                if super::jit_values::map_key(key)
+                    && super::jit_values::map_value_supported(value) =>
+            {
+                Some((NativeMethod::MapGet, &[MapKey], Ty::Optional(value.clone())))
+            }
+            "remove"
+                if super::jit_values::map_key(key)
+                    && super::jit_values::map_value_supported(value) =>
+            {
+                Some((
+                    NativeMethod::MapRemove,
+                    &[MapKey],
+                    Ty::Optional(value.clone()),
+                ))
+            }
+            "keys" if super::jit_values::map_key(key) => {
+                let stride = if **key == Ty::Bool { 1 } else { 8 };
+                Some((NativeMethod::MapKeys(stride), &[], Ty::List(key.clone())))
+            }
+            _ => None,
+        };
+    }
     if let Some(elem) = pool_elem(recv) {
         let id = Ty::Named {
             name: super::jit_core::ARENA_ID.to_string(),
@@ -2570,7 +2600,8 @@ pub(super) fn native_method(
         });
     }
     use NativeMethod::{
-        Core, CoreShared, ListLen, ListPush, StrContains, StrLen, StrStartsWith, Sys,
+        Core, CoreShared, ListClear, ListInsert, ListLen, ListPop, ListPush, ListRemove,
+        StrContains, StrLen, StrStartsWith, Sys,
     };
     if time_value(recv) {
         let duration = || time_ty(DURATION);
@@ -2646,6 +2677,10 @@ pub(super) fn native_method(
         // `f64` elements travel through the list runtime as their bit pattern; a heap element
         // is duplicated, so the list holds its own reference.
         (Ty::List(_), "push") => (ListPush, &[Element], Ty::Unit),
+        (Ty::List(_), "insert") => (ListInsert, &[Int, Element], Ty::Unit),
+        (Ty::List(elem), "__pop") => (ListPop, &[], Ty::Optional(elem.clone())),
+        (Ty::List(elem), "__remove") => (ListRemove, &[Int], Ty::Optional(elem.clone())),
+        (Ty::List(_), "clear") => (ListClear, &[], Ty::Unit),
         _ => return None,
     })
 }
@@ -2834,6 +2869,21 @@ fn on_cycle(cfg: &avocet_mir::MirCfgBody, start: usize) -> bool {
     false
 }
 
+/// Whether a map holding `T?` of a named type has a value descriptor: only optional native
+/// records do (`compile_optional_record_map_callbacks`). `jit_values::map_value_supported` has
+/// no type definitions, so it also admits an optional enum or `Duration?`.
+fn map_optional_described(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
+    match ty {
+        Ty::Map { value, .. } => match value.as_ref() {
+            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()) => {
+                optional_record(meta, value).is_some()
+            }
+            value => map_optional_described(meta, value),
+        },
+        _ => true,
+    }
+}
+
 pub(super) fn optional_inner(ty: &Ty) -> &Ty {
     match ty {
         Ty::Optional(inner) => inner,
@@ -3002,7 +3052,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
         None
     };
     // Enum elements (`(Node<Msg>, i64)`): the tagged scanner and variant layout of each.
-    let mut enum_elems: HashMap<usize, EnumRelease> = HashMap::new();
+    let mut enum_elems: BTreeMap<usize, EnumRelease> = BTreeMap::new();
     for (index, elem) in elems.iter().enumerate() {
         if enum_field(meta, elem) {
             let variants = tagged_variants(meta, elem)
@@ -3012,7 +3062,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
         }
     }
     // Fixed-size record, nested tuple and tagged box elements, with their own child scanners.
-    let mut boxed_elems: HashMap<usize, (i64, Option<FuncId>)> = HashMap::new();
+    let mut boxed_elems: BTreeMap<usize, (i64, Option<FuncId>)> = BTreeMap::new();
     for (index, elem) in elems.iter().enumerate() {
         if tagged_box(meta, elem) {
             let scanner = compile_tagged_scanner(module, rt, meta, elem, ptr_ty)?;
@@ -3226,8 +3276,10 @@ pub(super) fn compile_record_scanners<M: Module>(
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
     // Nested records release their own children: their scanners are compiled first.
-    let mut nested: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
-    let mut optional_nested: HashMap<String, FuncId> = HashMap::new();
+    // Ordered maps: the function references below are declared in key order, so the
+    // scanner's CLIF does not depend on hash order (DESIGN-CG-007).
+    let mut nested: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
+    let mut optional_nested: BTreeMap<String, FuncId> = BTreeMap::new();
     for field in &def.fields {
         if let Some(child) = nested_record(meta, &field.ty, &def.name)
             && !nested.contains_key(&child.name)
@@ -3281,7 +3333,7 @@ pub(super) fn compile_record_scanners<M: Module>(
     let field_tys: Vec<&Ty> = def.fields.iter().map(|f| &f.ty).collect();
     // Tuple fields (`p: (i64, str)`), held as the widened tuple their binding built: the box
     // size and scanner of each.
-    let mut tuple_fields: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
+    let mut tuple_fields: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
     for field in &def.fields {
         let ty = widened(&field.ty);
         if let Ty::Tuple(elems) = &ty
@@ -3300,7 +3352,7 @@ pub(super) fn compile_record_scanners<M: Module>(
         }
     }
     // Tagged box fields (`v: u8?`, `r: Result<i64, str>`): the tagged scanner of each type.
-    let mut box_scanners: HashMap<String, Option<FuncId>> = HashMap::new();
+    let mut box_scanners: BTreeMap<String, Option<FuncId>> = BTreeMap::new();
     for field in &def.fields {
         if !is_recursive_field(&field.ty, &def.name)
             && optional_nested_record(meta, &field.ty, &def.name).is_none()
@@ -3312,7 +3364,7 @@ pub(super) fn compile_record_scanners<M: Module>(
         }
     }
     // Enum fields: the tagged scanner and variant layout of each enum type.
-    let mut enum_scanners: HashMap<String, EnumRelease> = HashMap::new();
+    let mut enum_scanners: BTreeMap<String, EnumRelease> = BTreeMap::new();
     for field in &def.fields {
         if enum_field(meta, &field.ty) && !enum_scanners.contains_key(&field.ty.to_string()) {
             let variants = tagged_variants(meta, &field.ty)
@@ -3323,8 +3375,8 @@ pub(super) fn compile_record_scanners<M: Module>(
     }
     // Lists of enum boxes (`[Node<Msg>]`): the sizer and scanner of each element type; lists
     // of records (`[Item]`): the record size and scanner.
-    let mut enum_lists: HashMap<String, (FuncId, Option<FuncId>)> = HashMap::new();
-    let mut record_lists: HashMap<String, (i64, Option<FuncId>)> = HashMap::new();
+    let mut enum_lists: BTreeMap<String, (FuncId, Option<FuncId>)> = BTreeMap::new();
+    let mut record_lists: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
     for field in &def.fields {
         let Ty::List(elem) = &field.ty else {
             continue;
@@ -3580,6 +3632,74 @@ pub(super) fn compile_record_scanners<M: Module>(
     Ok((record, optional))
 }
 
+/// Builds pointer-slot Map callbacks from the same typed release path used by owned captures.
+/// This covers records, tuples, tagged values, and lists without a per-type runtime adapter.
+pub(super) fn compile_map_value_callbacks<M: Module>(
+    module: &mut M,
+    rt: &RtFuncs,
+    meta: &ProgramMeta<'_>,
+    ty: &Ty,
+    ptr_ty: Type,
+) -> Result<(FuncId, FuncId), String> {
+    let release = compile_value_release(module, rt, meta, ty, ptr_ty)?;
+
+    let mut clone_sig = module.make_signature();
+    clone_sig
+        .params
+        .extend([AbiParam::new(ptr_ty), AbiParam::new(ptr_ty)]);
+    clone_sig.returns.push(AbiParam::new(types::I32));
+    let clone_id = module
+        .declare_anonymous_function(&clone_sig)
+        .map_err(|e| e.to_string())?;
+    let mut clone_ctx = module.make_context();
+    clone_ctx.func.signature = clone_sig;
+    let dup = module.declare_func_in_func(rt.dup, &mut clone_ctx.func);
+    let mut clone_builder_ctx = FunctionBuilderContext::new();
+    let mut clone_builder = FunctionBuilder::new(&mut clone_ctx.func, &mut clone_builder_ctx);
+    let clone_entry = clone_builder.create_block();
+    clone_builder.append_block_params_for_function_params(clone_entry);
+    clone_builder.switch_to_block(clone_entry);
+    let params = clone_builder.block_params(clone_entry).to_vec();
+    let value = clone_builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), params[1], 0);
+    clone_builder.ins().call(dup, &[value]);
+    clone_builder
+        .ins()
+        .store(MemFlags::new(), value, params[0], 0);
+    let ok = clone_builder.ins().iconst(types::I32, 0);
+    clone_builder.ins().return_(&[ok]);
+    clone_builder.seal_all_blocks();
+    clone_builder.finalize();
+    module
+        .define_function(clone_id, &mut clone_ctx)
+        .map_err(|e| e.to_string())?;
+
+    let mut drop_sig = module.make_signature();
+    drop_sig.params.push(AbiParam::new(ptr_ty));
+    let drop_id = module
+        .declare_anonymous_function(&drop_sig)
+        .map_err(|e| e.to_string())?;
+    let mut drop_ctx = module.make_context();
+    drop_ctx.func.signature = drop_sig;
+    let release = module.declare_func_in_func(release, &mut drop_ctx.func);
+    let mut drop_builder_ctx = FunctionBuilderContext::new();
+    let mut drop_builder = FunctionBuilder::new(&mut drop_ctx.func, &mut drop_builder_ctx);
+    let drop_entry = drop_builder.create_block();
+    drop_builder.append_block_params_for_function_params(drop_entry);
+    drop_builder.switch_to_block(drop_entry);
+    let slot = drop_builder.block_params(drop_entry)[0];
+    let value = drop_builder.ins().load(ptr_ty, MemFlags::new(), slot, 0);
+    drop_builder.ins().call(release, &[value]);
+    drop_builder.ins().return_(&[]);
+    drop_builder.seal_all_blocks();
+    drop_builder.finalize();
+    module
+        .define_function(drop_id, &mut drop_ctx)
+        .map_err(|e| e.to_string())?;
+    Ok((clone_id, drop_id))
+}
+
 /// What a tagged box stores in one payload slot, as far as releasing it is concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Payload {
@@ -3594,6 +3714,8 @@ pub(super) enum Payload {
     Enum(Ty),
     /// A list of values (`false`) or of strings (`true`).
     List(bool),
+    /// A List of scalar or string Lists, released by `avocet_list_drop_lists`.
+    ListLists(bool),
     /// A tuple using the native word layout.
     Tuple(Vec<Ty>),
     /// A list of leaf enum boxes of this type, such as the children of a tree node, released by
@@ -3622,7 +3744,8 @@ pub(super) fn boxed_payload(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
         || enum_field(meta, ty)
         // An optional or `Result` payload in its own box: `Ev.Key(i64?)`, `Job.Done(Result<..>)`.
         || tagged_box(meta, ty)
-        || matches!(ty, Ty::List(elem) if enum_field(meta, elem) || tuple_record(meta, elem).is_some())
+        || matches!(ty, Ty::List(elem) if list_field(elem).is_some()
+            || enum_field(meta, elem) || tuple_record(meta, elem).is_some())
 }
 
 thread_local! {
@@ -3788,8 +3911,14 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
     if let Some(symbol) = super::jit_values::drop_symbol(ty) {
         return Some(Payload::Managed(symbol));
     }
+    if let Some(strings) = list_field(ty) {
+        return Some(Payload::List(strings));
+    }
     match ty {
         Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit => Some(Payload::Scalar),
+        // One word Perceus does not count. The other `plain_word`s stay out: an `Id<T>` takes two
+        // words, and FFI and task handles are capabilities a box would let escape their scope.
+        ty if time_value(ty) => Some(Payload::Scalar),
         other if narrow_int(other) => Some(Payload::Scalar),
         Ty::Str => Some(Payload::Str),
         Ty::Optional(inner) if **inner == Ty::Str => {
@@ -3803,9 +3932,7 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
             Some(Payload::Tagged(ty.clone()))
         }
         Ty::List(elem) => match elem.as_ref() {
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
-            other if narrow_int(other) => Some(Payload::List(false)),
-            Ty::Str => Some(Payload::List(true)),
+            elem if let Some(strings) = list_field(elem) => Some(Payload::ListLists(strings)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))
             }
@@ -4071,14 +4198,15 @@ pub(super) fn compile_tagged_scanner<M: Module>(
         return Ok(None);
     }
     // Scanners for record and enum payloads are compiled first, so this one can refer to them.
-    let mut child_scanners: HashMap<String, Option<FuncId>> = HashMap::new();
+    // Their references are declared in key order (DESIGN-CG-007).
+    let mut child_scanners: BTreeMap<String, Option<FuncId>> = BTreeMap::new();
     let mut tuple_scanners: HashMap<Vec<Ty>, Option<FuncId>> = HashMap::new();
     enum EnumListScan {
         This,
         Child(FuncId),
         None,
     }
-    let mut enum_lists: HashMap<String, (FuncId, EnumListScan)> = HashMap::new();
+    let mut enum_lists: BTreeMap<String, (FuncId, EnumListScan)> = BTreeMap::new();
     for payload in variants.iter().flat_map(|(_, p)| p) {
         match payload {
             Payload::Record(name) | Payload::RecordList(name)
@@ -4094,7 +4222,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             }
             Payload::OptionalRecord(name) => {
                 let key = format!("{name}?");
-                if let std::collections::hash_map::Entry::Vacant(entry) = child_scanners.entry(key)
+                if let std::collections::btree_map::Entry::Vacant(entry) = child_scanners.entry(key)
                 {
                     let def = &meta.structs[meta.struct_by_name[name]];
                     let scanner = Some(compile_record_scanners(module, rt, meta, def, ptr_ty)?.1);
@@ -4142,6 +4270,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
     let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
     let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
     let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+    let drop_list_lists = module.declare_func_in_func(rt.list_drop_lists, &mut ctx.func);
     let list_drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
     let enqueue = module.declare_func_in_func(rt.enqueue_deferred_child, &mut ctx.func);
     let mut scanner_refs = HashMap::new();
@@ -4191,6 +4320,8 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             )
         })
         .collect();
+    let mut tuple_scanners: Vec<_> = tuple_scanners.into_iter().collect();
+    tuple_scanners.sort_by_cached_key(|(elems, _)| format!("{elems:?}"));
     let tuple_refs: HashMap<_, _> = tuple_scanners
         .into_iter()
         .map(|(elems, scanner)| {
@@ -4235,6 +4366,12 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let drop = if *strings { drop_str_list } else { drop_list };
                     builder.ins().call(drop, &[child]);
+                    continue;
+                }
+                Payload::ListLists(strings) => {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let strings = builder.ins().iconst(types::I8, i64::from(*strings));
+                    builder.ins().call(drop_list_lists, &[child, strings]);
                     continue;
                 }
                 Payload::Tuple(elems) => {

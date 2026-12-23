@@ -1,11 +1,19 @@
 # 백로그
 
-버전을 정하지 않은 작업이다. 먼저 진행할 항목은 [0.1.1 이후 개선 계획](improvement-plan-after-v0.1.1.md)에 있다. 시작할 때 [마일스톤](milestone.md)으로 옮기고, 필요한 명세나 설계를 먼저 쓴다.
+버전을 정하지 않은 작업이다. 먼저 진행할 항목은 [0.1.1 이후 개선 계획](milestone-0.1.md)에 있다. 시작할 때 [마일스톤](milestone-0.1.md)으로 옮기고, 필요한 명세나 설계를 먼저 쓴다.
+
+## 결함
+
+위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
+
+- [왼쪽 `none`과 타입이 덜 정해진 `Result`의 비교](../hotfix/2026-12-23-equality-operand-typing.md)
+- [`Pool<Id<T>>`의 코드 생성 실패](../hotfix/2026-12-23-pool-of-id-native-codegen.md)
 
 ## 언어
 
 - `type` 별칭.
 - `where` 절. 필요성이 확인될 때까지 보류한다.
+- `TaskHandle<T>?`를 태스크 스코프 안에서 쓰는 규칙. 명세는 스코프 탈출(`E2044`)만 금지한다. [RFC-0025의 미해결 질문](../rfcs/0025-unified-value-storage-and-release.md#unresolved-questions)
 - 메서드 참조, 트레이트 객체, 트레이트 기본 메서드, 가변 캡처 클로저.
 
 ## 컴파일러와 백엔드
@@ -14,6 +22,17 @@
 - Release의 Cranelift 자동 전환 제거. LLVM이 없을 때의 설치 안내와 오류 동작을 먼저 정한다. [초기 제안](../archive/historical-plans/llvm-lowering-completion-plan.md#l8-release-자동-fallback-제거-및-정책-전환-p0-최종-단계)
 - WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값과 `Id<T>` 캡처. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)
+- 네이티브 값의 저장과 해제 분류 단일화. [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)의 검토와 승인이 먼저다. 다음 `E4017`이 여기에 속한다.
+  - 튜플 원소와 enum payload의 `Duration`·`Instant`
+  - enum payload와 풀의 `i32?`·`u8?` 등 좁은 정수 옵션과 `Result`
+  - 레코드 필드와 enum payload의 제네릭 레코드 옵션과 `Result`
+  - `Result<Id<T>, E>`, 튜플·enum payload·클로저 캡처의 `Id<T>?`
+  - `Pool<T>?`, `Result<Pool<T>, E>`
+  - 백엔드만 거부하는 `ffi.View<T>?`·`ffi.PinGuard<T>?` 매개변수의 프런트엔드 진단
+- 네이티브 맵 값의 `Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`. 승인된 [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위이며 LANG-7에서 다루지 않은 형태가 남으면 여기서 진행한다.
+- 태스크 스코프를 넘는 옵션 캡처. payload와 관계없이 `E4017`이다.
+- WASM의 `Duration` 구조적 `==`.
+- WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드에서 거부한다.
 - `check`에 타깃을 지정하는 방법. 지금은 WASI 미지원을 빌드할 때만 알 수 있다.
 
 ## 표준 라이브러리
@@ -35,6 +54,7 @@
 
 ## 검증
 
+- `AVOCET_TEST_REQUIRE_LLVM=1`에서 실패하는 `week97` 테스트 하나 정리. [테스트 기대값 계획](../hotfix/2026-12-23-equality-test-expectations.md)
 - CUDA 러너에서 PyTorch DLPack 왕복(GPU-5).
 - Linux와 ARM64에서 C·Rust 대비 CPU 성능 측정.
 - `Id<T>` 그래프의 최대 메모리 사용량.

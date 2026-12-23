@@ -247,6 +247,9 @@ pub enum ArithIntBinOp {
     AndI,
     OrI,
     XorI,
+    ShlI,
+    ShRSI,
+    ShRUI,
 }
 
 impl fmt::Display for ArithIntBinOp {
@@ -260,6 +263,9 @@ impl fmt::Display for ArithIntBinOp {
             ArithIntBinOp::AndI => write!(f, "arith.andi"),
             ArithIntBinOp::OrI => write!(f, "arith.ori"),
             ArithIntBinOp::XorI => write!(f, "arith.xori"),
+            ArithIntBinOp::ShlI => write!(f, "arith.shli"),
+            ArithIntBinOp::ShRSI => write!(f, "arith.shrsi"),
+            ArithIntBinOp::ShRUI => write!(f, "arith.shrui"),
         }
     }
 }

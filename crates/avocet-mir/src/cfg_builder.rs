@@ -17,7 +17,10 @@ use crate::cfg::{
     MirCfgParam, MirInst, MirOperand, MirPlace, MirRvalue, MirTempInfo, MirTerminator,
     ParamOwnership, TempId,
 };
-use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirStmt, MirStringPart};
+use crate::mir::{
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirIterationPlan, MirIterationSource, MirRange,
+    MirStmt, MirStringPart,
+};
 
 mod json;
 mod string_for;
@@ -159,12 +162,40 @@ impl<'a> CfgLoweringContext<'a> {
 
 type PatternPayload<'a> = Vec<(usize, &'a HirPattern, Ty)>;
 
+/// Names the locals of one body so that a name identifies one binding. CFG MIR spells the
+/// receiver of a builtin method, and an index inside it, by name (`b.items.push`, `t[i].push`),
+/// so two bindings of one source name would be indistinguishable there.
+///
+/// Parameters keep their source names, which contract text refers to. A later binding of a name
+/// already in use, or one spelled like a temporary (`_t0`), becomes `name#id`; `#` cannot occur
+/// in a source identifier.
+fn unique_local_names(params: &[MirCfgParam], locals: &[LocalInfo]) -> Vec<String> {
+    let mut used: HashSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    let is_temp_spelling = |name: &str| {
+        name.strip_prefix("_t")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    locals
+        .iter()
+        .map(|l| {
+            let is_param = params.iter().any(|p| p.local == l.id);
+            if is_param || (!is_temp_spelling(&l.name) && used.insert(&l.name)) {
+                l.name.clone()
+            } else {
+                format!("{}#{}", l.name, l.id.0)
+            }
+        })
+        .collect()
+}
+
 struct CfgFnBuilder<'a> {
     ctx: &'a CfgLoweringContext<'a>,
     name: String,
     params: Vec<MirCfgParam>,
     return_type: Ty,
     locals: &'a [LocalInfo],
+    /// The CFG name of each local (see [`unique_local_names`]).
+    local_names: Vec<String>,
     contracts: &'a [HirContract],
     temps: Vec<MirTempInfo>,
     blocks: Vec<BasicBlock>,
@@ -197,12 +228,14 @@ impl<'a> CfgFnBuilder<'a> {
             insts: Vec::new(),
             terminator: MirTerminator::Unreachable,
         };
+        let local_names = unique_local_names(&params, locals);
         Self {
             ctx,
             name,
             params,
             return_type,
             locals,
+            local_names,
             contracts,
             temps: Vec::new(),
             blocks: vec![entry],
@@ -224,9 +257,10 @@ impl<'a> CfgFnBuilder<'a> {
         let cfg_locals = self
             .locals
             .iter()
-            .map(|l| MirCfgLocal {
+            .zip(self.local_names)
+            .map(|(l, name)| MirCfgLocal {
                 id: l.id,
-                name: l.name.clone(),
+                name,
                 ty: l.ty.clone(),
                 is_mut: l.is_mut,
                 is_param: param_ids.contains(&l.id),
@@ -612,7 +646,14 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return;
                 }
-                if borrowed {
+                // A mutable borrowed binding is the cursor of a generated equality function
+                // (DESIGN-FE-003): every value it is bound to is kept alive by a parameter, so
+                // binding or rebinding it takes no reference.
+                let cursor = self
+                    .locals
+                    .get(local_id.0)
+                    .is_some_and(|l| l.borrowed && l.is_mut);
+                if borrowed || cursor {
                     self.borrowed_locals.insert(*local_id);
                 }
                 self.push_inst(MirInst::StorageLive {
@@ -650,11 +691,28 @@ impl<'a> CfgFnBuilder<'a> {
                         span: *span,
                     });
                 } else {
+                    let compound_span = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                        let spelling = if *op == AssignOp::ShlAssign {
+                            "<<="
+                        } else {
+                            ">>="
+                        };
+                        self.ctx
+                            .source
+                            .content()
+                            .get(target.span.end..value.span.start)
+                            .and_then(|gap| gap.find(spelling).map(|at| target.span.end + at))
+                            .map_or(*span, |start| ByteSpan::new(start, start + 3))
+                    } else {
+                        *span
+                    };
                     self.push_inst(MirInst::CompoundAssign {
                         place: place.clone(),
                         op: *op,
                         operand: val_op,
-                        span: *span,
+                        place_ty: target.ty.clone(),
+                        operand_ty: value.ty.clone(),
+                        span: compound_span,
                     });
                 }
 
@@ -767,60 +825,10 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 span,
-            } if matches!(&iterable.ty, Ty::List(elem)
-                    if simple_for_pattern(pattern) || self.pattern_lowerable(pattern, elem))
-                || iterable.ty == Ty::Str
-                    && matches!(
-                        pattern.kind,
-                        HirPatternKind::Binding(_) | HirPatternKind::Wildcard
-                    ) =>
-            {
-                if let Some(source) = string_for::source(iterable) {
-                    self.lower_string_for(pattern, source, body, *span);
-                } else {
-                    self.lower_list_for(pattern, iterable, body, *span);
-                }
-            }
-            MirStmt::For {
-                iterable,
-                body,
-                span,
-                ..
-            } => {
-                let iter_op = self.lower_expr(iterable);
-                if self.terminated {
-                    return;
-                }
-                let header_bb = self.new_block("for.header");
-                let body_bb = self.new_block("for.body");
-                let exit_bb = self.new_block("for.exit");
-
-                self.set_terminator(MirTerminator::Goto { target: header_bb });
-
-                self.switch_to(header_bb);
-                let next_tmp = self.new_temp(Ty::Bool);
-                self.push_inst(MirInst::Assign {
-                    place: MirPlace::Temp(next_tmp),
-                    rvalue: MirRvalue::IterNext(iter_op),
-                    span: *span,
-                });
-                self.set_terminator(MirTerminator::SwitchBool {
-                    cond: MirOperand::Place(MirPlace::Temp(next_tmp)),
-                    then_bb: body_bb,
-                    else_bb: exit_bb,
-                });
-
-                self.switch_to(body_bb);
-                let _ = self.lower_scoped_block(body);
-                if !self.terminated {
-                    self.set_terminator(MirTerminator::Goto { target: header_bb });
-                }
-
-                self.switch_to(exit_bb);
-            }
+            } => self.lower_for(pattern, plan, body, *span),
             MirStmt::Defer { body, span } => {
                 let summary = self
                     .ctx
@@ -848,6 +856,255 @@ impl<'a> CfgFnBuilder<'a> {
                 let _ = self.lower_expr(expr);
             }
         }
+    }
+
+    fn lower_for(
+        &mut self,
+        pattern: &HirPattern,
+        plan: &MirIterationPlan,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        match plan.optimized_source() {
+            MirIterationSource::Range(range) => self.lower_range_for(pattern, &range, body, span),
+            MirIterationSource::Expression(iterable)
+                if matches!(&iterable.ty, Ty::List(elem)
+                    if simple_for_pattern(pattern) || self.pattern_lowerable(pattern, elem))
+                    || iterable.ty == Ty::Str
+                        && matches!(
+                            pattern.kind,
+                            HirPatternKind::Binding(_) | HirPatternKind::Wildcard
+                        ) =>
+            {
+                if let Some(source) = string_for::source(&iterable) {
+                    self.lower_string_for(pattern, source, body, span);
+                } else {
+                    self.lower_list_for(pattern, &iterable, body, span);
+                }
+            }
+            MirIterationSource::Expression(iterable) if matches!(iterable.ty, Ty::Map { .. }) => {
+                self.lower_map_for(pattern, &iterable, body, span);
+            }
+            MirIterationSource::Expression(iterable) => {
+                let iter_op = self.lower_expr(&iterable);
+                if self.terminated {
+                    return;
+                }
+                let header_bb = self.new_block("for.header");
+                let body_bb = self.new_block("for.body");
+                let exit_bb = self.new_block("for.exit");
+
+                self.set_terminator(MirTerminator::Goto { target: header_bb });
+
+                self.switch_to(header_bb);
+                let next_tmp = self.new_temp(Ty::Bool);
+                self.push_inst(MirInst::Assign {
+                    place: MirPlace::Temp(next_tmp),
+                    rvalue: MirRvalue::IterNext(iter_op),
+                    span,
+                });
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: MirOperand::Place(MirPlace::Temp(next_tmp)),
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                });
+
+                self.switch_to(body_bb);
+                let _ = self.lower_scoped_block(body);
+                if !self.terminated {
+                    self.set_terminator(MirTerminator::Goto { target: header_bb });
+                }
+
+                self.switch_to(exit_bb);
+            }
+        }
+    }
+
+    fn lower_range_for(
+        &mut self,
+        pattern: &HirPattern,
+        range: &MirRange,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        let start = self.lower_expr(&range.start);
+        let end = self.lower_expr(&range.end);
+        let step = range
+            .step
+            .as_ref()
+            .map(|step| self.lower_expr(step))
+            .unwrap_or_else(|| MirOperand::ConstInt("1".into()));
+        if self.terminated {
+            return;
+        }
+        let cursor = self.new_temp(range.ty.clone());
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(cursor),
+            rvalue: MirRvalue::Use(start),
+            span,
+        });
+        if range.step.is_some() {
+            let nonzero = self.assign_temp(
+                Ty::Bool,
+                MirRvalue::Binary {
+                    op: BinaryOp::Ne,
+                    left: step.clone(),
+                    right: MirOperand::ConstInt("0".into()),
+                },
+                range.span,
+            );
+            self.push_inst(MirInst::ContractCheck {
+                kind: ContractCheckKind::Assert,
+                condition: "range step != 0".into(),
+                target: None,
+                operand: Some(nonzero),
+                message: Some("range step cannot be zero".into()),
+                site: None,
+                span: range.span,
+            });
+        }
+        let header = self.new_block("range.header");
+        let ascending_check = self.new_block("range.ascending");
+        let descending_check = self.new_block("range.descending");
+        let item = self.new_block("range.body");
+        let exit = self.new_block("range.exit");
+        self.set_terminator(MirTerminator::Goto { target: header });
+        self.switch_to(header);
+        let current = MirOperand::Place(MirPlace::Temp(cursor));
+        let positive = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Gt,
+                left: step.clone(),
+                right: MirOperand::ConstInt("0".into()),
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: positive.clone(),
+            then_bb: ascending_check,
+            else_bb: descending_check,
+        });
+        self.switch_to(ascending_check);
+        let ascending = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: current.clone(),
+                right: end.clone(),
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: ascending,
+            then_bb: item,
+            else_bb: exit,
+        });
+        self.switch_to(descending_check);
+        let descending = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Gt,
+                left: current.clone(),
+                right: end,
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: descending,
+            then_bb: item,
+            else_bb: exit,
+        });
+        self.switch_to(item);
+        self.lower_pattern_bindings(pattern, &current, &range.ty, span);
+        let _ = self.lower_scoped_block(body);
+        if !self.terminated {
+            let (min, max) = range.ty.int_range().expect("Range type is integer");
+            let boundary = |value: i128| {
+                if range.ty == Ty::U64 {
+                    MirOperand::ConstU64(value.to_string())
+                } else {
+                    MirOperand::ConstInt(value.to_string())
+                }
+            };
+            let ascending_advance = self.new_block("range.advance.ascending");
+            let descending_check = self.new_block("range.advance.descending_check");
+            let advance = self.new_block("range.advance");
+            let unsigned = matches!(range.ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+            if unsigned {
+                self.set_terminator(MirTerminator::Goto {
+                    target: ascending_advance,
+                });
+            } else {
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: positive,
+                    then_bb: ascending_advance,
+                    else_bb: descending_check,
+                });
+            }
+            self.switch_to(ascending_advance);
+            let ascending_limit = self.assign_temp(
+                range.ty.clone(),
+                MirRvalue::Binary {
+                    op: BinaryOp::Sub,
+                    left: boundary(max),
+                    right: step.clone(),
+                },
+                span,
+            );
+            let ascending_safe = self.assign_temp(
+                Ty::Bool,
+                MirRvalue::Binary {
+                    op: BinaryOp::Le,
+                    left: current.clone(),
+                    right: ascending_limit,
+                },
+                span,
+            );
+            self.set_terminator(MirTerminator::SwitchBool {
+                cond: ascending_safe,
+                then_bb: advance,
+                else_bb: exit,
+            });
+            if !unsigned {
+                self.switch_to(descending_check);
+                let descending_limit = self.assign_temp(
+                    range.ty.clone(),
+                    MirRvalue::Binary {
+                        op: BinaryOp::Sub,
+                        left: boundary(min),
+                        right: step.clone(),
+                    },
+                    span,
+                );
+                let descending_safe = self.assign_temp(
+                    Ty::Bool,
+                    MirRvalue::Binary {
+                        op: BinaryOp::Ge,
+                        left: current.clone(),
+                        right: descending_limit,
+                    },
+                    span,
+                );
+                self.set_terminator(MirTerminator::SwitchBool {
+                    cond: descending_safe,
+                    then_bb: advance,
+                    else_bb: exit,
+                });
+            }
+            self.switch_to(advance);
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Temp(cursor),
+                rvalue: MirRvalue::Binary {
+                    op: BinaryOp::Add,
+                    left: current,
+                    right: step,
+                },
+                span,
+            });
+            self.set_terminator(MirTerminator::Goto { target: header });
+        }
+        self.switch_to(exit);
     }
 
     /// `for x in xs` over a list, as the tree translator runs it: the list and its length are
@@ -967,6 +1224,134 @@ impl<'a> CfgFnBuilder<'a> {
             },
             span,
         });
+        let _ = self.lower_scoped_block(body);
+        if !self.terminated {
+            self.set_terminator(MirTerminator::Goto { target: header_bb });
+        }
+        self.switch_to(exit_bb);
+    }
+
+    /// `for (key, value) in map` holds one retained Map snapshot and iterates its owned key
+    /// snapshot. Each value is read from the retained Map; mutations in the body therefore COW
+    /// the source binding while the loop keeps visiting the original entry set.
+    fn lower_map_for(
+        &mut self,
+        pattern: &HirPattern,
+        iterable: &MirExpr,
+        body: &MirBlock,
+        span: ByteSpan,
+    ) {
+        let Ty::Map { key, value } = &iterable.ty else {
+            unreachable!("map loop guard checked the source type")
+        };
+        let map_ty = iterable.ty.clone();
+        let key_ty = key.as_ref().clone();
+        let value_ty = value.as_ref().clone();
+        let item_ty = Ty::Tuple(vec![key_ty.clone(), value_ty.clone()]);
+
+        let source = self.lower_expr(iterable);
+        if self.terminated {
+            return;
+        }
+        let map = self.new_temp(map_ty.clone());
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(map),
+            rvalue: MirRvalue::Use(source),
+            span,
+        });
+        let keys = self.assign_temp(
+            Ty::List(Box::new(key_ty.clone())),
+            MirRvalue::Call {
+                callee: ".keys".to_string(),
+                args: vec![MirCfgArg {
+                    operand: MirOperand::Place(MirPlace::Temp(map)),
+                    pass_by_mut: false,
+                }],
+            },
+            span,
+        );
+        let keys = match keys {
+            MirOperand::Place(MirPlace::Temp(id)) => id,
+            _ => unreachable!("Map.keys returns a temporary list"),
+        };
+        let len = self.assign_temp(
+            Ty::I64,
+            MirRvalue::Use(MirOperand::Place(MirPlace::Field {
+                base: Box::new(MirPlace::Temp(keys)),
+                field: "len".to_string(),
+            })),
+            span,
+        );
+        let idx = self.new_temp(Ty::I64);
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(idx),
+            rvalue: MirRvalue::Use(MirOperand::ConstInt("0".to_string())),
+            span,
+        });
+        let header_bb = self.new_block("map.for.header");
+        let body_bb = self.new_block("map.for.body");
+        let exit_bb = self.new_block("map.for.exit");
+        self.set_terminator(MirTerminator::Goto { target: header_bb });
+
+        self.switch_to(header_bb);
+        let more = self.assign_temp(
+            Ty::Bool,
+            MirRvalue::Binary {
+                op: BinaryOp::Lt,
+                left: MirOperand::Place(MirPlace::Temp(idx)),
+                right: len,
+            },
+            span,
+        );
+        self.set_terminator(MirTerminator::SwitchBool {
+            cond: more,
+            then_bb: body_bb,
+            else_bb: exit_bb,
+        });
+
+        self.switch_to(body_bb);
+        let key_op = MirOperand::Place(MirPlace::Index {
+            site: (0, 0),
+            base: Box::new(MirPlace::Temp(keys)),
+            index: Box::new(MirOperand::Place(MirPlace::Temp(idx))),
+        });
+        // Every snapshot key is in the retained Map, so the lookup is the `map[key]` read
+        // that every native backend lowers; it cannot miss.
+        let value_op = self.assign_temp(
+            value_ty.clone(),
+            MirRvalue::Call {
+                callee: "value.__map_get".to_string(),
+                args: vec![
+                    MirCfgArg {
+                        operand: MirOperand::Place(MirPlace::Temp(map)),
+                        pass_by_mut: false,
+                    },
+                    MirCfgArg {
+                        operand: key_op.clone(),
+                        pass_by_mut: false,
+                    },
+                ],
+            },
+            span,
+        );
+        let item = self.assign_temp(
+            item_ty.clone(),
+            MirRvalue::TupleInit(vec![key_op, value_op]),
+            span,
+        );
+        self.push_inst(MirInst::Assign {
+            place: MirPlace::Temp(idx),
+            rvalue: MirRvalue::Binary {
+                op: BinaryOp::Add,
+                left: MirOperand::Place(MirPlace::Temp(idx)),
+                right: MirOperand::ConstInt("1".to_string()),
+            },
+            span,
+        });
+        if pattern_binds(pattern) {
+            self.lower_pattern_test(pattern, &item, &item_ty, header_bb, span);
+            self.lower_pattern_bindings(pattern, &item, &item_ty, span);
+        }
         let _ = self.lower_scoped_block(body);
         if !self.terminated {
             self.set_terminator(MirTerminator::Goto { target: header_bb });
@@ -1234,6 +1619,7 @@ impl<'a> CfgFnBuilder<'a> {
                 op: BinaryOp::Coalesce,
                 left,
                 right,
+                ..
             } => {
                 let scrutinee = self.lower_expr(left);
                 if self.terminated {
@@ -1276,6 +1662,7 @@ impl<'a> CfgFnBuilder<'a> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
                 right,
+                ..
             } => {
                 let lhs = self.lower_expr(left);
                 if self.terminated {
@@ -1317,7 +1704,13 @@ impl<'a> CfgFnBuilder<'a> {
                 self.switch_to(merge_bb);
                 MirOperand::Place(MirPlace::Temp(result))
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op,
+                left,
+                right,
+                value_eq_plan,
+                ..
+            } => {
                 if let Some((id, ascii)) = string_for::ascii_comparison(expr)
                     && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
                 {
@@ -1331,22 +1724,77 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
+                // A structural comparison calls the generated equality function of its type
+                // (DESIGN-FE-003); `!=` negates the result of the same call. The Map function's
+                // own body is the one place that keeps the Map comparison.
+                if let Some(plan) = value_eq_plan
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && crate::value_eq_glue::eq_lowering(plan, plan.root)
+                        == crate::value_eq_glue::EqLowering::Function
+                {
+                    let ty = &plan.node(plan.root).ty;
+                    let callee = crate::value_eq_glue::eq_function_name(ty);
+                    let is_map = matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::MapEq { .. }
+                    );
+                    if !(is_map && callee == self.name) {
+                        let lhs = self.lower_expr(left);
+                        let rhs = self.lower_expr(right);
+                        let args = [lhs, rhs]
+                            .into_iter()
+                            .map(|operand| MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            })
+                            .collect();
+                        let equal =
+                            self.assign_temp(Ty::Bool, MirRvalue::Call { callee, args }, expr.span);
+                        return if *op == BinaryOp::Ne {
+                            self.assign_temp(
+                                Ty::Bool,
+                                MirRvalue::Unary {
+                                    op: avocet_parser::UnaryOp::Not,
+                                    operand: equal,
+                                },
+                                expr.span,
+                            )
+                        } else {
+                            equal
+                        };
+                    }
+                }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
                 let span = if matches!(op, BinaryOp::Div | BinaryOp::Mod) {
                     right.span
+                } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    let spelling = if *op == BinaryOp::Shl { "<<" } else { ">>" };
+                    self.ctx
+                        .source
+                        .content()
+                        .get(left.span.end..right.span.start)
+                        .and_then(|gap| gap.find(spelling).map(|at| left.span.end + at))
+                        .map_or(expr.span, |start| ByteSpan::new(start, start + 2))
                 } else {
                     expr.span
                 };
-                self.assign_temp(
-                    expr.ty.clone(),
+                let rvalue = if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    MirRvalue::Shift {
+                        op: *op,
+                        left: lhs,
+                        right: rhs,
+                        left_ty: left.ty.clone(),
+                        right_ty: right.ty.clone(),
+                    }
+                } else {
                     MirRvalue::Binary {
                         op: *op,
                         left: lhs,
                         right: rhs,
-                    },
-                    span,
-                )
+                    }
+                };
+                self.assign_temp(expr.ty.clone(), rvalue, span)
             }
             MirExprKind::Call { callee, args } => {
                 let (callee_name, mut lowered_args) = match callee {
@@ -1384,9 +1832,13 @@ impl<'a> CfgFnBuilder<'a> {
                             self.ctx.imported_structs.iter().any(|s| s.name == *name)
                                 || self.ctx.imported_enums.iter().any(|e| e.name == *name)
                         });
-                        let callee = match imported_type {
-                            Some(name) => format!("{name}::{method}"),
-                            None => format!(".{method}"),
+                        let callee = if method == "$numeric_clamp" {
+                            format!("$numeric_clamp:{}", receiver.ty)
+                        } else {
+                            match imported_type {
+                                Some(name) => format!("{name}::{method}"),
+                                None => format!(".{method}"),
+                            }
                         };
                         if receiver.ty.named_type_name() == Some("TaskScope") && method == "cancel"
                         {
@@ -1396,6 +1848,28 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
+                    MirCallee::BuiltinFloatAbs(receiver) => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_abs:{ty}"),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
+                    MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
+                        let ty = receiver.ty.to_string();
+                        let operand = self.lower_expr(receiver);
+                        (
+                            format!("$numeric_{}:{ty}", if *is_max { "max" } else { "min" }),
+                            vec![MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            }],
+                        )
+                    }
                     MirCallee::BuiltinPrint { newline } => (
                         if *newline { "$println" } else { "$print" }.into(),
                         Vec::with_capacity(args.len()),
@@ -1537,16 +2011,36 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = MirRvalue::Call {
-                    callee: if let Some(ty) = json_ty {
-                        format!(
-                            "{callee_name}${}",
-                            serde_json::to_string(ty).expect("serializable MIR type")
-                        )
-                    } else {
-                        callee_name.clone()
-                    },
-                    args: lowered_args,
+                let rvalue = if callee_name.starts_with("$numeric_abs:") {
+                    let [operand] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatAbs {
+                        operand: operand.operand.clone(),
+                    }
+                } else if callee_name.starts_with("$numeric_min:")
+                    || callee_name.starts_with("$numeric_max:")
+                {
+                    let [left, right] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::FloatMinMax {
+                        is_max: callee_name.starts_with("$numeric_max:"),
+                        left: left.operand.clone(),
+                        right: right.operand.clone(),
+                    }
+                } else {
+                    MirRvalue::Call {
+                        callee: if let Some(ty) = json_ty {
+                            format!(
+                                "{callee_name}${}",
+                                serde_json::to_string(ty).expect("serializable MIR type")
+                            )
+                        } else {
+                            callee_name.clone()
+                        },
+                        args: lowered_args,
+                    }
                 };
                 let result = if expr.ty == Ty::Unit {
                     self.push_inst(MirInst::Eval {
@@ -1605,25 +2099,43 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
-                // A local or literal column has no effects. Keep the row borrowed
-                // through this load; otherwise finish the row read before the column.
-                let base_place = if matches!(base.kind, MirExprKind::Index { .. })
-                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_))
-                {
+                // Evaluate and keep the list receiver before a nontrivial index expression.
+                // This preserves receiver-before-index order even when the index calls a
+                // function that can mutate an alias of the list. The temp is an owned handle;
+                // it does not make the list unique or copy its elements.
+                let complex_list_index = matches!(base.ty, Ty::List(_))
+                    && !matches!(index.kind, MirExprKind::Local(_) | MirExprKind::IntLit(_));
+                let base_place = if complex_list_index {
                     let operand = self.lower_expr(base);
                     if self.terminated {
                         return MirOperand::ConstUnit;
                     }
+                    let operand = match operand {
+                        MirOperand::Place(MirPlace::Temp(_)) => operand,
+                        other => {
+                            self.assign_temp(base.ty.clone(), MirRvalue::Use(other), base.span)
+                        }
+                    };
                     let MirOperand::Place(place) = operand else {
-                        unreachable!("a list read produces a place")
+                        unreachable!("a list expression is stored in a CFG place")
                     };
                     place
                 } else {
                     self.lower_place(base)
                 };
-                let idx_op = self.lower_expr(index);
+                let mut idx_op = self.lower_expr(index);
                 if self.terminated {
                     return MirOperand::ConstUnit;
+                }
+                // CFG list-index emitters consume a scalar local or temp. Materialize field
+                // paths once so both the Perceus Dup and the read use the same index value.
+                if matches!(base.ty, Ty::List(_))
+                    && matches!(
+                        idx_op,
+                        MirOperand::Place(MirPlace::Field { .. } | MirPlace::Index { .. })
+                    )
+                {
+                    idx_op = self.assign_temp(index.ty.clone(), MirRvalue::Use(idx_op), index.span);
                 }
                 let read = MirOperand::Place(MirPlace::Index {
                     base: Box::new(base_place),
@@ -2251,6 +2763,15 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn bind_pattern_local(&mut self, id: LocalId, rvalue: MirRvalue, span: ByteSpan) {
         let name = self.local_name(id);
+        // A borrowed payload binding (a generated equality function's, DESIGN-FE-003) reads
+        // a part of a parameter that outlives it, so it owns no reference.
+        if self
+            .locals
+            .get(id.0)
+            .is_some_and(|l| l.borrowed && !l.is_mut)
+        {
+            self.borrowed_locals.insert(id);
+        }
         self.push_inst(MirInst::StorageLive {
             local: id,
             name: name.clone(),
@@ -2276,9 +2797,10 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     fn local_name(&self, id: LocalId) -> String {
-        self.locals
+        self.local_names
             .get(id.0)
-            .map_or_else(|| format!("_local{}", id.0), |l| l.name.clone())
+            .cloned()
+            .unwrap_or_else(|| format!("_local{}", id.0))
     }
 
     fn place_ty(&self, place: &MirPlace) -> Option<Ty> {

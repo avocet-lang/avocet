@@ -9,7 +9,13 @@ Avocet의 문법은 **AI의 코드 생성·수정 정확도(AST 안정성)**와 
 ```ebnf
 (* 1. 프로그램 및 최상위 선언 *)
 Program        = { TopLevelDecl } ;
-TopLevelDecl   = UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ;
+TopLevelDecl   = Attributes ( UseDecl | FnDecl | ExternFnDecl | StructDecl | EnumDecl | TraitDecl | ImplDecl | ConstDecl | TestDecl ) ;
+
+(* 선언 Attribute (RFC-0020). 문법은 모든 선언 앞에 Attribute를 받고,
+   허용 대상과 인자는 명세의 "선언 Attribute" 표가 정한다. 그 밖의 대상은 E4022다. *)
+Attributes     = { Attribute } ;
+Attribute      = "@" IDENT [ "(" [ AttrArg { "," AttrArg } [ "," ] ] ")" ] ;
+AttrArg        = IDENT ":" STRING_LIT ;   (* 보간 없는 문자열만 *)
 
 UseDecl        = "use" Path [ "as" IDENT ]
  | "use" ( "c" | "py" ) STRING [ "as" IDENT ] ;  (* 외부 헤더/모듈 임포트 (RFC-0004) *)
@@ -31,20 +37,20 @@ ContractClause = ( "requires" | "ensures" ) Expr ;
 
 (* 3. 데이터 타입 및 인터페이스 *)
 StructDecl     = [ "pub" ] "struct" IDENT [ GenericParams ]
-                 "{" { StructField | InvariantClause } "}" ;
+                 "{" { Attributes StructField | InvariantClause } "}" ;
 StructField    = [ "pub" ] IDENT ":" Type [ "=" Expr ] ;
 InvariantClause= "invariant" Expr ;
 
 EnumDecl       = [ "pub" ] "enum" IDENT [ GenericParams ]
-                 "{" { EnumVariant } "}" ;
+                 "{" { Attributes EnumVariant } "}" ;
 EnumVariant    = IDENT [ "(" TypeList ")" | "{" { StructField } "}" ] ;
 
 TraitDecl      = [ "pub" ] "trait" IDENT [ GenericParams ]
-                 "{" { FnSignature } "}" ;
+                 "{" { Attributes FnSignature } "}" ;
 FnSignature    = [ "async" ] "fn" IDENT "(" [ ParamList ] ")" [ "->" Type ] { ContractClause } ;
 
 ImplDecl       = "impl" [ GenericParams ] [ Path "for" ] Type
-                 "{" { FnDecl } "}" ;
+                 "{" { Attributes FnDecl } "}" ;
 
 (* 4. 타입 시스템 *)
 Type           = Path [ GenericArgs ]
@@ -70,7 +76,7 @@ WhileStmt      = "while" Expr Block ;
 ForStmt        = "for" Pattern "in" Expr Block ;
 DeferStmt      = "defer" ( Block | Expr ) ;
 ExprStmt       = Expr [ AssignOp Expr ] ;
-AssignOp       = "=" | "+=" | "-=" | "*=" | "/=" ;
+AssignOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "^=" | "|=" | "<<=" | ">>=" ;
 
 (* 6. 표현식 (Expressions - 우선순위 낮은 순) *)
 Expr           = IfExpr | MatchExpr | CoalesceExpr ;
@@ -80,13 +86,18 @@ MatchArm       = Pattern [ "if" Expr ] "=>" ( Expr | Block ) ;
 
 CoalesceExpr   = LogicOrExpr { "??" LogicOrExpr } ;     (* Option/Result 기본값 연산자 *)
 LogicOrExpr    = LogicAndExpr { "or" LogicAndExpr } ;
-LogicAndExpr   = EqualityExpr { "and" EqualityExpr } ;
+LogicAndExpr   = BitOrExpr { "and" BitOrExpr } ;
+BitOrExpr      = BitXorExpr { "|" BitXorExpr } ;
+BitXorExpr     = BitAndExpr { "^" BitAndExpr } ;
+BitAndExpr     = EqualityExpr { "&" EqualityExpr } ;
 EqualityExpr   = CompareExpr { ( "==" | "!=" ) CompareExpr } ;
-CompareExpr    = AddExpr { ( "<" | "<=" | ">" | ">=" ) AddExpr } ;
+CompareExpr    = ShiftExpr { ( "<" | "<=" | ">" | ">=" ) ShiftExpr } ;
+ShiftExpr      = RangeExpr { ( "<<" | ">>" ) RangeExpr } ;
+RangeExpr      = AddExpr [ ".." AddExpr [ "by" AddExpr ] ] ; (* half-open integer range *)
 AddExpr        = MulExpr { ( "+" | "-" ) MulExpr } ;
 MulExpr        = UnaryExpr { ( "*" | "/" | "%" ) UnaryExpr } ;
 
-UnaryExpr      = ( "not" | "-" | "await" ) UnaryExpr | TryExpr ;
+UnaryExpr      = ( "not" | "-" | "~" | "await" ) UnaryExpr | TryExpr ;
 TryExpr        = PostfixExpr [ "?" ] ;                  (* 에러/None 즉시 전파 *)
 PostfixExpr    = PrimaryExpr { CallSuffix | InstSuffix | IndexSuffix | FieldSuffix } ;
 CallSuffix     = [ GenericArgs ] "(" [ ArgList ] ")" ;   (* `text<Msg>("x")` *)
@@ -116,6 +127,8 @@ LITERAL        = INT_LIT | FLOAT_LIT | STRING_LIT | "true" | "false" | "none" ;
 STRING_LIT     = SINGLE_LINE_STRING | MULTILINE_STRING ;
 MULTILINE_STRING = '"""' { MultilineStringItem } '"""' ;
 ```
+
+렉서는 이어 쓴 `>`를 `>>`, `>=`, `>>=` 토큰으로 묶는다. `GenericArgs`를 닫는 자리에서는 첫 `>`만 닫는 괄호로 읽고 나머지를 다음 토큰으로 읽으므로 `Gen<Gen<i64>>`에 공백이 필요 없다. 식에서는 `<`가 이름에 붙어 있을 때만 `>>`가 타입 인자를 닫을 수 있다. `f(a < b, c < d >> (e))`의 `>>`는 시프트다.
 
 `MultilineStringItem`은 리터럴 문자, 기존 문자열 이스케이프, 보간을 포함한다. 보간 바깥의 첫 이스케이프되지 않은 삼중 큰따옴표가 리터럴을 닫는다. 구분자 사이의 들여쓰기와 LF·CRLF는 값에 포함한다. [문자열과 표준 출력](avocet-spec.ko.md#문자열과-표준-출력)
 

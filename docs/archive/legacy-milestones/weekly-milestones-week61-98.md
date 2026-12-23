@@ -1,6 +1,6 @@
 # Avocet 주간 개발 마일스톤
 
-> **보관 문서.** 작성 당시의 기록이며 더 이상 고치지 않는다. 현행 문서: [현재 마일스톤](../../roadmap/milestone.md)
+> **보관 문서.** 작성 당시의 기록이며 더 이상 고치지 않는다. 현행 문서: [현재 마일스톤](../../roadmap/milestone-0.1.md)
 
 이 문서는 진행 중이거나 앞으로 계획한 작업만 관리한다. 완료된 주차의 범위와 검증은 [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](weekly-changelog-week01-98.md), 실제 배포 내용은 저장소 루트 [`CHANGELOG.md`](../../../CHANGELOG.md)와 릴리스 보고서에 기록한다.
 

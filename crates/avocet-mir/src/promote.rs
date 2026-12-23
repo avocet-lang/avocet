@@ -629,6 +629,12 @@ fn process_body(
                 && let Some(promotes) = cfg_promotions_by_span.remove(&span)
             {
                 for (id, name, ty, promote_fn) in promotes {
+                    // The CFG name of a shadowed binding differs from its source name.
+                    let name = cfg
+                        .locals
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map_or(name, |l| l.name.clone());
                     new_insts.push(MirInst::PromoteAtomic {
                         place: MirPlace::Local { id, name },
                         ty,
@@ -695,11 +701,11 @@ impl BoundaryFinder<'_> {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
-                self.walk_expr(iterable);
+                plan.visit_exprs(|expr| self.walk_expr(expr));
                 if self.active_scope_span.is_some() {
                     collect_pattern_locals(pattern, &mut self.scope_locals);
                 }
@@ -786,7 +792,9 @@ impl BoundaryFinder<'_> {
                 }
 
                 match callee {
-                    MirCallee::Method { receiver, .. } => self.walk_expr(receiver),
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.walk_expr(receiver),
                     MirCallee::Dynamic(inner) => self.walk_expr(inner),
                     _ => {}
                 }
@@ -976,11 +984,11 @@ pub(crate) fn collect_block_local_uses(
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
-                collect_expr_local_uses(iterable, defined_inside, referenced);
+                plan.visit_exprs(|expr| collect_expr_local_uses(expr, defined_inside, referenced));
                 collect_pattern_locals(pattern, defined_inside);
                 collect_block_local_uses(body, defined_inside, referenced);
             }
@@ -1016,7 +1024,9 @@ pub(crate) fn collect_expr_local_uses(
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => {
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_expr_local_uses(receiver, defined_inside, referenced);
                 }
                 MirCallee::Dynamic(inner) => {

@@ -16,7 +16,8 @@ use avocet_parser::UnaryOp;
 
 use crate::kernel_safety::kernel_arg_index;
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
 
 /// Reports every construct in `program` that code generation does not support yet.
@@ -149,27 +150,8 @@ impl Visitor<'_, '_> {
                 self.expr(condition);
                 self.block(body);
             }
-            MirStmt::For {
-                iterable,
-                body,
-                span,
-                ..
-            } => {
-                if matches!(iterable.ty, Ty::Map { .. }) && self.reported.insert(*span) {
-                    self.out.push(
-                        Diagnostic::builder(
-                            ErrorCode::E4017,
-                            "Map iteration is unavailable in native code.",
-                        )
-                        .with_span(self.source.diagnostic_span(*span, SpanRole::Primary, None, true))
-                        .with_patch(Patch::review_unsupported_operation(
-                            "Review iteration over explicit keys",
-                            "If the caller can supply a list of keys in the required order, iterate over that list and use map lookups inside the loop. Preserve the intended key set and order.",
-                        ))
-                        .build(),
-                    );
-                }
-                self.expr(iterable);
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs(|expr| self.expr(expr));
                 self.block(body);
             }
             MirStmt::Defer { body, .. } => {
@@ -225,7 +207,9 @@ impl Visitor<'_, '_> {
                     _ => None,
                 };
                 match callee {
-                    MirCallee::Method { receiver, .. } => self.expr(receiver),
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.expr(receiver),
                     MirCallee::Dynamic(inner) => match &inner.kind {
                         // `s.contains(x)`, `xs.push(v)`: built-in and user methods.
                         MirExprKind::Field { base, .. } => self.expr(base),
@@ -351,6 +335,282 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .chain(program.tests.iter().map(|t| &t.cfg));
     let mut reported = HashSet::new();
     let mut out = Vec::new();
+    fn map_expr(
+        expr: &MirExpr,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        match &expr.kind {
+            MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
+                for item in items {
+                    map_expr(item, source, reported, out);
+                }
+            }
+            MirExprKind::MapLit(items) => {
+                for item in items {
+                    map_expr(&item.key, source, reported, out);
+                    map_expr(&item.value, source, reported, out);
+                }
+            }
+            MirExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    map_expr(&field.value, source, reported, out);
+                }
+            }
+            MirExprKind::StringInterp(parts) => {
+                for part in parts {
+                    if let MirStringPart::Expr { expr, .. } = part {
+                        map_expr(expr, source, reported, out);
+                    }
+                }
+            }
+            MirExprKind::Lambda { body, .. }
+            | MirExprKind::Unary { operand: body, .. }
+            | MirExprKind::Try(body)
+            | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
+            MirExprKind::Binary {
+                op,
+                left,
+                right,
+                value_eq_plan,
+                ..
+            } => {
+                if matches!(
+                    op,
+                    avocet_parser::BinaryOp::Eq | avocet_parser::BinaryOp::Ne
+                ) && let Some(record) = value_eq_plan
+                    .as_ref()
+                    .and_then(crate::value_eq_glue::work_stack_record)
+                {
+                    recursive_equality(record, expr.span, source, reported, out);
+                }
+                map_expr(left, source, reported, out);
+                map_expr(right, source, reported, out);
+            }
+            MirExprKind::Call { callee, args } => {
+                // A List method is `Dynamic(receiver.method)` after HIR lowering; `Method`
+                // covers a call written against a user method of the same name.
+                let list_method = match callee {
+                    MirCallee::Method {
+                        receiver, method, ..
+                    } => Some((receiver.as_ref(), method.as_str())),
+                    MirCallee::Dynamic(inner) => match &inner.kind {
+                        MirExprKind::Field { base, field } => Some((base.as_ref(), field.as_str())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((receiver, method)) = list_method
+                    && matches!(receiver.ty, Ty::List(_))
+                    && matches!(
+                        method,
+                        "pop" | "__pop" | "insert" | "remove" | "__remove" | "clear"
+                    )
+                    && reported.insert(expr.span)
+                {
+                    let public_method = match method {
+                        "__pop" => "pop",
+                        "__remove" => "remove",
+                        other => other,
+                    };
+                    out.push(
+                        Diagnostic::builder(
+                            ErrorCode::E4017,
+                            format!("Target 'wasm32-wasip2' does not support List.{public_method} yet."),
+                        )
+                        .with_span(source.diagnostic_span(
+                            expr.span,
+                            SpanRole::Primary,
+                            Some("List mutation requires a native target".into()),
+                            true,
+                        ))
+                        .with_patch(Patch::review_unsupported_operation(
+                            "Use a native target for List mutation",
+                            "List mutation methods are not available on wasm32-wasip2 in 0.1.4. Use a native target or rewrite the operation with supported list construction and iteration.",
+                        ))
+                        .build(),
+                    );
+                }
+                match callee {
+                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
+                        map_expr(receiver, source, reported, out);
+                    }
+                    _ => {}
+                }
+                for arg in args {
+                    map_expr(&arg.expr, source, reported, out);
+                }
+            }
+            MirExprKind::Field { base, .. } => map_expr(base, source, reported, out),
+            MirExprKind::Index { base, index } => {
+                map_expr(base, source, reported, out);
+                map_expr(index, source, reported, out);
+            }
+            MirExprKind::Match { scrutinee, arms } => {
+                map_expr(scrutinee, source, reported, out);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        map_expr(guard, source, reported, out);
+                    }
+                    map_expr(&arm.body, source, reported, out);
+                }
+            }
+            MirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                map_expr(condition, source, reported, out);
+                map_loops(then_branch, source, reported, out);
+                if let Some(other) = else_branch {
+                    map_expr(other, source, reported, out);
+                }
+            }
+            MirExprKind::Block(block) | MirExprKind::AsyncBlock(block) => {
+                map_loops(block, source, reported, out);
+            }
+            _ => {}
+        }
+    }
+    fn map_loops(
+        block: &MirBlock,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        for stmt in &block.stmts {
+            match stmt {
+                MirStmt::For { plan, body, .. } => {
+                    if let MirIterationSource::Expression(iterable) = &plan.source
+                        && matches!(iterable.ty, Ty::Map { .. })
+                        && reported.insert(iterable.span)
+                    {
+                        out.push(
+                            Diagnostic::builder(
+                                ErrorCode::E4017,
+                                "Target 'wasm32-wasip2' does not support Map iteration yet.",
+                            )
+                            .with_span(source.diagnostic_span(
+                                iterable.span,
+                                SpanRole::Primary,
+                                Some("Map iteration requires a native target".to_string()),
+                                true,
+                            ))
+                            .with_patch(Patch::review_unsupported_operation(
+                                "Use a native target for Map iteration",
+                                "Map iteration is not available on wasm32-wasip2 yet. Preserve the desired key and order semantics if you replace it with explicit list iteration.",
+                            ))
+                            .build(),
+                        );
+                    }
+                    map_loops(body, source, reported, out);
+                    if let MirIterationSource::Expression(iterable) = &plan.source {
+                        map_expr(iterable, source, reported, out);
+                    }
+                }
+                MirStmt::While {
+                    condition, body, ..
+                } => {
+                    map_expr(condition, source, reported, out);
+                    map_loops(body, source, reported, out);
+                }
+                MirStmt::Let { value, .. } | MirStmt::Expr(value) => {
+                    map_expr(value, source, reported, out)
+                }
+                MirStmt::Assign { target, value, .. } => {
+                    map_expr(target, source, reported, out);
+                    map_expr(value, source, reported, out);
+                }
+                MirStmt::Return { value, .. } => {
+                    if let Some(value) = value {
+                        map_expr(value, source, reported, out);
+                    }
+                }
+                MirStmt::Assert {
+                    condition, message, ..
+                } => {
+                    map_expr(condition, source, reported, out);
+                    if let Some(message) = message {
+                        map_expr(message, source, reported, out);
+                    }
+                }
+                MirStmt::Defer { body, .. } => map_expr(body, source, reported, out),
+                MirStmt::Const(_) => {}
+            }
+        }
+        if let Some(tail) = &block.tail_expr {
+            map_expr(tail, source, reported, out);
+        }
+    }
+    /// Equality of a Record with several recursive fields uses a List work stack, which needs
+    /// List mutation (DESIGN-FE-003).
+    fn recursive_equality(
+        record: &Ty,
+        span: ByteSpan,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if !reported.insert(span) {
+            return;
+        }
+        out.push(
+            Diagnostic::builder(
+                ErrorCode::E4017,
+                format!(
+                    "Target 'wasm32-wasip2' does not support equality of '{record}', a Record with several recursive fields, yet."
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                span,
+                SpanRole::Primary,
+                Some("its comparison keeps a List work stack, which needs List mutation".into()),
+                true,
+            ))
+            .with_patch(Patch::review_unsupported_operation(
+                "Use a native target for this comparison",
+                "Comparing values of a Record with more than one field of its own type keeps an explicit List work stack, and List mutation is not available on wasm32-wasip2 in 0.1.4. Use a native target or compare the fields explicitly.",
+            ))
+            .build(),
+        );
+    }
+    // Generated equality functions are diagnosed at the comparisons that call them.
+    for f in program
+        .functions
+        .iter()
+        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+        .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
+    {
+        map_loops(&f.body, source, &mut reported, &mut out);
+        for contract in &f.contracts {
+            crate::value_eq_glue::visit_contract_equalities(
+                &contract.condition,
+                &mut |ty, span| {
+                    let structs: Vec<_> = program
+                        .structs
+                        .iter()
+                        .chain(&program.imported_structs)
+                        .cloned()
+                        .collect();
+                    let enums: Vec<_> = program
+                        .enums
+                        .iter()
+                        .chain(&program.imported_enums)
+                        .cloned()
+                        .collect();
+                    if let Ok(plan) = avocet_hir::ValueEqPlan::build(ty, &structs, &enums)
+                        && let Some(record) = crate::value_eq_glue::work_stack_record(&plan)
+                    {
+                        recursive_equality(record, span, source, &mut reported, &mut out);
+                    }
+                },
+            );
+        }
+    }
+    for test in &program.tests {
+        map_loops(&test.body, source, &mut reported, &mut out);
+    }
     for cfg in bodies {
         let fn_ty = |place: &MirPlace| {
             match place {

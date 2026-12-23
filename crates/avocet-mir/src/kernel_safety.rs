@@ -139,13 +139,10 @@ impl OuterWalker<'_, '_> {
                     self.walk_block(body);
                 }
                 MirStmt::For {
-                    iterable,
-                    body,
-                    span,
-                    ..
+                    plan, body, span, ..
                 } => {
                     self.stmt_start = span.start;
-                    self.walk_expr(iterable);
+                    plan.visit_exprs(|expr| self.walk_expr(expr));
                     self.walk_block(body);
                 }
                 MirStmt::Defer { body, span } => {
@@ -341,7 +338,10 @@ impl<'a> KernelCx<'a> {
             match &cur.kind {
                 MirExprKind::Field { base, .. } => cur = base,
                 MirExprKind::Call {
-                    callee: MirCallee::Method { receiver, .. },
+                    callee:
+                        MirCallee::Method { receiver, .. }
+                        | MirCallee::BuiltinFloatAbs(receiver)
+                        | MirCallee::BuiltinFloatMinMax { receiver, .. },
                     args,
                 } if args.is_empty() => cur = receiver,
                 MirExprKind::Local(id) => {
@@ -382,8 +382,8 @@ impl<'a> KernelCx<'a> {
                     self.visit(condition);
                     self.visit_block(body);
                 }
-                MirStmt::For { iterable, body, .. } => {
-                    self.visit(iterable);
+                MirStmt::For { plan, body, .. } => {
+                    plan.visit_exprs(|expr| self.visit(expr));
                     self.visit_block(body);
                 }
                 MirStmt::Expr(e) => self.visit(e),
@@ -595,6 +595,8 @@ impl<'a> KernelCx<'a> {
                 }
             }
             MirCallee::BuiltinCast(_) => {}
+            MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.visit(receiver),
         }
         if !is_device_scalar(ty) {
             let fix = if matches!(ty, Ty::Str) {
@@ -612,7 +614,10 @@ impl<'a> KernelCx<'a> {
             );
             return;
         }
-        if let MirCallee::Method { receiver, .. } = callee {
+        if let MirCallee::Method { receiver, .. }
+        | MirCallee::BuiltinFloatAbs(receiver)
+        | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+        {
             self.visit(receiver);
         }
         for a in args {
@@ -707,7 +712,9 @@ fn children(expr: &MirExpr) -> Vec<Child<'_>> {
         MirExprKind::Binary { left, right, .. } => vec![E(left), E(right)],
         MirExprKind::Call { callee, args } => {
             let mut out = match callee {
-                MirCallee::Method { receiver, .. } => vec![E(receiver.as_ref())],
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => vec![E(receiver.as_ref())],
                 MirCallee::Dynamic(inner) => vec![E(inner.as_ref())],
                 _ => Vec::new(),
             };

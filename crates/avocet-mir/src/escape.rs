@@ -220,11 +220,11 @@ fn promote_non_escaping_in_body(
                         mark_rvalue_vars(rvalue, &mut leaving);
                     }
                     check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
-                    mark_mutated_receiver(rvalue, body, &mut leaving);
+                    mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 MirInst::Eval { rvalue, .. } => {
                     check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
-                    mark_mutated_receiver(rvalue, body, &mut leaving);
+                    mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 _ => {}
             }
@@ -272,11 +272,11 @@ fn promote_non_escaping_in_body(
                     }
                     // Check rvalue escapes (calls, owning constructors, FBIP drop_reuse, maps/tuples)
                     check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
-                    mark_mutated_receiver(rvalue, body, &mut escaped);
+                    mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 MirInst::Eval { rvalue, .. } => {
                     check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
-                    mark_mutated_receiver(rvalue, body, &mut escaped);
+                    mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 // Objects crossing a `task.scope` / `s.spawn` thread boundary MUST stay on the
                 // heap with their 8-byte Perceus `ObjHeader` so `00 -> 01` atomic RC promotion
@@ -473,11 +473,6 @@ fn promote_non_escaping_in_body(
     }
 }
 
-/// A builtin list method that changes the list in place (`xs.push(v)`) reaches CFG MIR as a
-/// dynamic callee spelling its receiver (`"xs.push"`), not as an argument. Growing the list
-/// reallocates its element buffer, which a fixed-size stack object cannot provide, so the
-/// receiver stays on the heap. Same-named locals in different scopes are all kept on the
-/// heap, which only forgoes a promotion.
 /// MVS on the stack. A stack object counts no references, so code generation cannot tell when
 /// an in-place update (`a.x = 1`, `xs[i] = v`) writes into an object that another binding also
 /// sees; it leaves stack bindings out of copy-on-write (`uniqueness.rs`). So a value that is
@@ -687,12 +682,15 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
             match rvalue {
                 MirRvalue::Use(op)
                 | MirRvalue::Unary { operand: op, .. }
+                | MirRvalue::FloatAbs { operand: op }
                 | MirRvalue::UnwrapTry(op)
                 | MirRvalue::PropagateTry(op)
                 | MirRvalue::IterNext(op)
                 | MirRvalue::VariantTag(op)
                 | MirRvalue::VariantField { operand: op, .. } => ops.push(op),
                 MirRvalue::Binary { left, right, .. }
+                | MirRvalue::FloatMinMax { left, right, .. }
+                | MirRvalue::Shift { left, right, .. }
                 | MirRvalue::StrAppendOwned { left, right } => ops.extend([left, right]),
                 MirRvalue::StructInit { fields, .. }
                 | MirRvalue::StackStructInit { fields, .. }
@@ -862,17 +860,40 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
     out
 }
 
-fn mark_mutated_receiver(rvalue: &MirRvalue, body: &MirCfgBody, escaped: &mut HashSet<VarKey>) {
-    const MUTATING: [&str; 5] = ["push", "insert", "remove", "clear", "set"];
-    let MirRvalue::Call { callee, .. } = rvalue else {
+/// Marks the binding whose list or pool a builtin method changes, directly (`xs.push(v)`) or
+/// through a field or element (`b.items.push(v)`). It stays on the heap: code generation makes
+/// the receiver unique first, and a stack object never is, so the update would replace it with
+/// a heap copy that no stack object releases.
+///
+/// CFG MIR spells the receiver in the callee (`b.items.push`, without an argument for it) or
+/// passes it first (`.push`).
+fn mark_mutated_receiver(
+    rvalue: &MirRvalue,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+    escaped: &mut HashSet<VarKey>,
+) {
+    const MUTATING: [&str; 7] = [
+        "push", "insert", "__pop", "__remove", "remove", "clear", "set",
+    ];
+    let MirRvalue::Call { callee, args } = rvalue else {
         return;
     };
-    let Some((root, method)) = callee.split_once('.') else {
+    let Some((receiver, method)) = callee.rsplit_once('.') else {
         return;
     };
-    if root.is_empty() || !MUTATING.contains(&method) {
+    if !MUTATING.contains(&method) {
         return;
     }
+    if receiver.is_empty() {
+        if let Some(MirOperand::Place(place)) = args.first().map(|arg| &arg.operand)
+            && matches!(place_ty(body, structs, place), Some(Ty::List(_)))
+        {
+            escaped.extend(root_key(place));
+        }
+        return;
+    }
+    let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
     for l in body.locals.iter().filter(|l| l.name == root) {
         escaped.insert(VarKey::Local(l.id.0));
     }
@@ -1022,6 +1043,7 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
@@ -1029,7 +1051,10 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
         | MirRvalue::VariantField { operand: op, .. } => {
             mark_operand_var(op, set);
         }
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
             mark_operand_var(left, set);
             mark_operand_var(right, set);
         }

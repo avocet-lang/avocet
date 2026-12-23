@@ -293,7 +293,7 @@ fn benchmark_context() -> &'static BenchmarkContext {
             .expect("build noop avo");
         assert!(nb.status.success());
         let (_, avo_startup_ms) = measure_median_ms(&noop_avo_bin, 5);
-        let has_llvm = String::from_utf8_lossy(&nb.stdout).contains("[LLVM -O3:");
+        let has_llvm = String::from_utf8_lossy(&nb.stdout).contains("LLVM -O3:");
         let cranelift_startup_ms = if has_llvm {
             let nb = Command::new(avocet_bin())
                 .args(["build", "--release"])
@@ -307,7 +307,7 @@ fn benchmark_context() -> &'static BenchmarkContext {
                 .output()
                 .unwrap();
             assert!(nb.status.success(), "{nb:?}");
-            assert!(String::from_utf8_lossy(&nb.stdout).contains("[Cranelift fallback]"));
+            assert!(String::from_utf8_lossy(&nb.stdout).contains("Cranelift fallback"));
             measure_median_ms(&noop_avo_bin, 5).1
         } else {
             avo_startup_ms
@@ -411,7 +411,7 @@ fn benchmark_parity_and_timing(name: &str, expected: &str) {
     let (avo_out, avo_ms) = measure_median_ms(&avo_bin, 5);
     assert_eq!(avo_out, expected, "unexpected Avocet checksum for {name}");
     let build_stdout = String::from_utf8_lossy(&build.stdout);
-    let llvm = build_stdout.contains("[LLVM -O3:");
+    let llvm = build_stdout.contains("LLVM -O3:");
     let backend = if llvm { "LLVM" } else { "Cranelift" };
     if !llvm {
         println!("{name}: {}", String::from_utf8_lossy(&build.stderr).trim());

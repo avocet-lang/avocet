@@ -18,6 +18,8 @@ Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였�
 
 [`language_features/compare_releases.py`](language_features/compare_releases.py)는 직전 릴리스와 후보의 동일한 언어 기능 입력을 교대로 측정한다. 출력과 체크섬이 같아야 비교를 완료하며, 원시 시간 분포, 시작 비용 보정 결과와 LLVM 함수 수를 JSON으로 남긴다. [릴리스 절차](../../docs/guides/contributing/release-process.md#2-게이트를-기록한다)에서 사용한다.
 
+[`language_features/iteration.avo`](language_features/iteration.avo)는 10만 원소의 직접 Range, eager Range/List/Map `enumerate()` workload다. 초기 실제 LLVM Release 측정과 출력 checksum은 [0.1.4-w6 반복 기준선](../../docs/reports/benchmarks/0.1.4-w6-iteration-baseline.md)에 기록했다. 이 절대 기준선은 paired 성능 회귀 게이트를 대체하지 않는다.
+
 ## 실제 LLM 자가 치유 (Week 68)
 
 [100개 과제 하네스와 재생 방법](self_healing/README.md) · [측정 보고서](../../docs/reports/benchmarks/week68-llm-self-healing-100-tasks.md)

@@ -15,7 +15,8 @@ use avocet_hir::{
 };
 
 use crate::mir::{
-    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirProgram, MirStmt, MirStringPart,
+    MirBlock, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationSource, MirProgram, MirStmt,
+    MirStringPart,
 };
 
 thread_local! {
@@ -90,7 +91,13 @@ pub fn lower_module_mir(
         };
     };
 
-    if !diagnostics.is_empty() {
+    // Warnings (`W4025`, `W4026`, ...) are reported and the module still lowers.
+    let has_errors = |diags: &[avocet_diag::Diagnostic]| {
+        diags
+            .iter()
+            .any(|d| d.severity == avocet_diag::Severity::Error)
+    };
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,
@@ -103,7 +110,7 @@ pub fn lower_module_mir(
     let mir = crate::lower_and_check(&source, &hir_prog);
     diagnostics.extend(mir.diagnostics);
 
-    if !diagnostics.is_empty() {
+    if has_errors(&diagnostics) {
         return CheckedMirModule {
             program: None,
             diagnostics,
@@ -157,7 +164,14 @@ pub fn compute_program_fingerprints(mir: &MirProgram) -> Vec<FnMirFingerprint> {
 pub fn hash_mir_fn(f: &MirFn) -> u64 {
     let mut h = fnv1a_init();
     fnv1a_str(&mut h, &f.sig.name);
-    fnv1a_bytes(&mut h, &[u8::from(f.sig.is_pub), u8::from(f.sig.is_async)]);
+    fnv1a_bytes(
+        &mut h,
+        &[
+            u8::from(f.sig.is_pub),
+            u8::from(f.sig.is_async),
+            u8::from(f.sig.inline_hint),
+        ],
+    );
     for p in &f.sig.params {
         fnv1a_str(&mut h, &p.name);
         fnv1a_bytes(&mut h, &[u8::from(p.is_mut), u8::from(p.is_self)]);
@@ -223,13 +237,35 @@ fn hash_mir_block(block: &MirBlock, h: &mut u64) {
             }
             MirStmt::For {
                 pattern,
-                iterable,
+                plan,
                 body,
                 ..
             } => {
                 fnv1a_bytes(h, b"FOR");
                 hash_hir_pattern(pattern, h);
-                hash_mir_expr(iterable, h);
+                fnv1a_str(h, &plan.item_type.to_string());
+                fnv1a_bytes(h, &[plan.order as u8, plan.access as u8]);
+                match &plan.source {
+                    MirIterationSource::Expression(expr) => {
+                        fnv1a_bytes(h, b"ITER");
+                        hash_mir_expr(expr, h);
+                    }
+                    MirIterationSource::Range(range) => {
+                        fnv1a_bytes(h, b"RNG");
+                        fnv1a_str(h, &range.ty.to_string());
+                        for expr in range.expressions() {
+                            hash_mir_expr(expr, h);
+                        }
+                        fnv1a_bytes(
+                            h,
+                            if range.step.is_some() {
+                                b"STEP"
+                            } else {
+                                b"DEF"
+                            },
+                        );
+                    }
+                }
                 hash_mir_block(body, h);
             }
             MirStmt::Defer { body, .. } => {
@@ -304,10 +340,22 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
             fnv1a_bytes(h, &[b'U', *op as u8]);
             hash_mir_expr(operand, h);
         }
-        MirExprKind::Binary { op, left, right } => {
+        MirExprKind::Binary {
+            op,
+            left,
+            right,
+            value_eq_plan,
+            value_eq_requirement,
+        } => {
             fnv1a_bytes(h, &[b'X', *op as u8]);
             hash_mir_expr(left, h);
             hash_mir_expr(right, h);
+            if let Some(plan) = value_eq_plan {
+                fnv1a_bytes(h, format!("{plan:?}").as_bytes());
+            }
+            if let Some(requirement) = value_eq_requirement {
+                fnv1a_bytes(h, format!("{requirement:?}").as_bytes());
+            }
         }
         MirExprKind::Call { callee, args } => {
             fnv1a_bytes(h, b"CALL");
@@ -327,6 +375,14 @@ fn hash_mir_expr(expr: &MirExpr, h: &mut u64) {
                     fnv1a_bytes(h, &[u8::from(*is_mut_self)]);
                 }
                 MirCallee::BuiltinCast(ty) => fnv1a_str(h, &ty.to_string()),
+                MirCallee::BuiltinFloatAbs(receiver) => {
+                    fnv1a_bytes(h, b"FLOAT_ABS");
+                    hash_mir_expr(receiver, h);
+                }
+                MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
+                    fnv1a_bytes(h, &[b'F', u8::from(*is_max)]);
+                    hash_mir_expr(receiver, h);
+                }
                 MirCallee::BuiltinPrint { newline } => {
                     fnv1a_bytes(h, if *newline { b"PRTLN" } else { b"PRT" })
                 }

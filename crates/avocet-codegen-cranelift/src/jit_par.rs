@@ -63,8 +63,15 @@ fn walk_block<'a>(
                 walk_expr(condition, out);
                 walk_block(body, out);
             }
-            MirStmt::For { iterable, body, .. } => {
-                walk_expr(iterable, out);
+            MirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    avocet_mir::MirIterationSource::Expression(expr) => walk_expr(expr, out),
+                    avocet_mir::MirIterationSource::Range(range) => {
+                        for expr in range.expressions() {
+                            walk_expr(expr, out);
+                        }
+                    }
+                }
                 walk_block(body, out);
             }
             MirStmt::Defer { body, .. } => walk_expr(body, out),
@@ -87,7 +94,9 @@ fn walk_expr<'a>(
         }
         MirExprKind::Call { callee, args } => {
             match callee {
-                MirCallee::Method { receiver, .. } => walk_expr(receiver, out),
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. } => walk_expr(receiver, out),
                 MirCallee::Dynamic(inner) => walk_expr(inner, out),
                 _ => {}
             }
@@ -363,6 +372,7 @@ impl KernelEnv<'_> {
                         let c = builder.ins().icmp_imm(IntCC::Equal, v, 0);
                         Ok(builder.ins().uextend(types::I64, c))
                     }
+                    UnaryOp::BitNot => Ok(builder.ins().bnot(v)),
                     UnaryOp::Await => Err("'await' is not allowed inside std.par kernels".into()),
                 }
             }
@@ -370,6 +380,7 @@ impl KernelEnv<'_> {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 left,
                 right,
+                ..
             } => {
                 let lhs = self.eval(builder, left)?;
                 let rhs_bb = builder.create_block();
@@ -394,7 +405,9 @@ impl KernelEnv<'_> {
                 builder.switch_to_block(merge_bb);
                 Ok(builder.block_params(merge_bb)[0])
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 let lv = self.eval(builder, left)?;
                 let rv = self.eval(builder, right)?;
                 if left.ty.is_float() {

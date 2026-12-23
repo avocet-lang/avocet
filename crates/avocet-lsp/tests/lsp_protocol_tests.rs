@@ -241,6 +241,48 @@ pub fn make_warm(c: f64) -> Temperature
     );
 }
 
+#[test]
+fn builtin_list_method_hover_handles_string_lists_at_nested_loop_bindings() {
+    let mut server = LspServer::new();
+    let uri = "file:///workspace/src/nested_enumeration.avo";
+    let source = r#"test "nested enumeration" {
+    let rows = [["Ada", "Grace"], ["Linus"]]
+    for (row_index, row) in rows.enumerate() {
+        for (column_index, _) in row.enumerate() {
+            assert row_index + column_index >= 0
+        }
+    }
+}
+"#;
+    let _ = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {"textDocument": {
+            "uri": uri, "languageId": "avocet", "version": 1, "text": source
+        }}
+    }));
+
+    for (id, line) in [(1, 2usize), (2, 3usize)] {
+        let character = source.lines().nth(line).unwrap().find("enumerate").unwrap() + 2;
+        let response = server.handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        let markdown = response[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            markdown.contains("fn enumerate(self) -> [(i64, T)]"),
+            "line={line}, hover={markdown}"
+        );
+    }
+}
+
 /// GEN-3: a generic call without type arguments shows the type the expected type inferred,
 /// the same one `check` and the MIR use.
 #[test]
@@ -572,4 +614,68 @@ fn native_rejection_points_to_the_unsupported_binding() {
     let diag = &opened[0]["params"]["diagnostics"][0];
     assert_eq!(diag["code"], "E4017", "{opened:?}");
     assert_eq!(diag["range"]["start"], json!({"line":1, "character":4}));
+}
+
+/// RFC-0020: a use of a deprecated declaration is tagged, completion marks the declaration,
+/// hover shows its status, and the declaration in another file is located in that file's
+/// UTF-16 columns.
+#[test]
+fn deprecated_api_is_tagged_in_diagnostics_completion_and_hover() {
+    let mut server = LspServer::new();
+    let domain_uri = "file:///workspace/src/domain.avo";
+    let bank_uri = "file:///workspace/src/bank.avo";
+    // The emoji is two UTF-16 units: the name starts at character 16, not 15.
+    let domain_src = "@deprecated(note: \"Use fee.\")\n/* \u{1F600} */ pub fn old_fee(amount: i64) -> i64 {\n    return amount / 100\n}\n";
+    let bank_src =
+        "use domain\n\nfn charge(amt: i64) -> i64 {\n    return domain.old_fee(amt)\n}\n";
+    let _ = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": { "textDocument": { "uri": domain_uri, "languageId": "avocet", "version": 1, "text": domain_src } }
+    }));
+    let opened = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": { "textDocument": { "uri": bank_uri, "languageId": "avocet", "version": 1, "text": bank_src } }
+    }));
+    let diagnostics = opened[0]["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    let warning = &diagnostics[0];
+    assert_eq!(warning["code"], "W4025");
+    assert_eq!(warning["severity"], 2);
+    assert_eq!(warning["tags"], json!([2]));
+    let declaration = &warning["relatedInformation"][0]["location"];
+    assert_eq!(declaration["uri"], domain_uri);
+    assert_eq!(
+        declaration["range"],
+        json!({ "start": { "line": 1, "character": 16 }, "end": { "line": 1, "character": 23 } })
+    );
+
+    let completion = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "textDocument/completion",
+        "params": {
+            "textDocument": { "uri": bank_uri },
+            "position": { "line": 3, "character": 18 }
+        }
+    }));
+    let items = completion[0]["result"]["items"].as_array().unwrap();
+    let old_fee = items
+        .iter()
+        .find(|item| item["label"] == "old_fee")
+        .unwrap_or_else(|| panic!("{items:?}"));
+    assert_eq!(old_fee["tags"], json!([1]));
+
+    let hover = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": bank_uri },
+            "position": { "line": 3, "character": 21 }
+        }
+    }));
+    let markdown = hover[0]["result"]["contents"]["value"].as_str().unwrap();
+    assert!(markdown.contains("**Deprecated** Use fee."), "{markdown}");
 }

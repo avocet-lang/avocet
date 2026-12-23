@@ -1,0 +1,93 @@
+struct Revision {
+    number: i64
+    title: str
+    tags: [str]
+}
+
+struct Document {
+    current: Revision
+    history: [Revision]
+    selected: i64
+}
+
+fn restore(document: mut Document) {
+    document.current = document.history[document.selected]
+}
+
+fn counted_index(calls: mut i64, selected: i64) -> i64 {
+    calls += 1
+    return selected
+}
+
+fn restore_counted(document: mut Document, calls: mut i64) {
+    document.current = document.history[counted_index(calls, document.selected)]
+}
+
+fn make_revision(number: i64, title: str, tags: [str]) -> Revision {
+    return Revision { number: number, title: title, tags: tags }
+}
+
+test "indexed record assignment preserves aliases and repeated replacements" {
+    let shared_tags = ["shared"]
+    let initial = make_revision(1, "initial", shared_tags)
+    let selected = make_revision(2, "selected", shared_tags)
+    let mut document = Document {
+        current: selected,
+        history: [initial, selected],
+        selected: 1,
+    }
+    let before_restore = document
+
+    restore(document)
+    assert document.current.number == 2
+    assert document.current.title == "selected"
+    assert document.current.tags[0] == "shared"
+    assert before_restore.current.number == 2
+    assert before_restore.history[0].title == "initial"
+
+    document.current.tags.push("current only")
+    assert document.current.tags.len == 2
+    assert document.history[1].tags.len == 1
+    assert document.history[1].tags[0] == "shared"
+    assert before_restore.history[1].tags.len == 1
+
+    document.selected = 0
+    restore(document)
+    assert document.current.number == 1
+    assert document.current.title == "initial"
+    assert document.history[0].tags.len == 1
+}
+
+test "complex index expression runs once" {
+    let revision = make_revision(7, "counted", ["one"])
+    let mut document = Document {
+        current: revision,
+        history: [revision],
+        selected: 0,
+    }
+    let mut calls = 0
+    restore_counted(document, calls)
+    assert calls == 1
+    assert document.current.title == "counted"
+}
+
+test "complex index keeps a local list read-only" {
+    let values = [41, 42]
+    let mut calls = 0
+    let selected = values[counted_index(calls, 1)]
+    assert selected == 42
+    assert calls == 1
+    assert values[0] == 41
+    assert values[1] == 42
+}
+
+pub fn main() {
+    let revision = make_revision(9, "native", ["safe"])
+    let mut document = Document {
+        current: revision,
+        history: [revision],
+        selected: 0,
+    }
+    restore(document)
+    println("{document.current.number}:{document.current.title}:{document.current.tags[0]}")
+}

@@ -3,8 +3,13 @@
 //!
 //! - `tests/ui/pass/remediation_r2_arena.avo` builds every function with LLVM.
 //! - `tests/llvm_values/id_boundary.avo` passes `Id<T>` and `Id<T>?` between LLVM and the
-//!   functions Cranelift keeps (`str.split`), so each host checks Cranelift's `i128` ABI.
+//!   functions Cranelift keeps (`str.lines`), so each host checks Cranelift's `i128` ABI.
 //! - `tests/llvm_values/maps_nested.avo` builds every function with LLVM.
+//! - `tests/llvm_values/map_iteration.avo` and `map_iteration_kinds.avo` iterate Maps with
+//!   LLVM through `Map.keys` and keyed reads.
+//! - `tests/llvm_values/str_split_join.avo` calls `str.chars`, `str.split` and `[str].join`
+//!   with LLVM.
+//! - `tests/llvm_values/len_interpolation.avo` interpolates `str`, list and Map `.len` fields.
 //! - `tests/llvm_values/fbip_receiver_reuse.avo` keeps a removed pool value alive past FBIP.
 //! - W6 sort_by coverage checks LLVM list slicing, stable duplicate ordering, empty and sorted
 //!   inputs, and that sorting leaves its source list unchanged.
@@ -57,7 +62,8 @@ fn build(source: &Path, release: bool, dest: &Path) -> Output {
     let mut cmd = avocet();
     cmd.arg("build");
     if release {
-        cmd.arg("--release");
+        // `--verbose` lists each function left to Cranelift as `'f' (reason)`.
+        cmd.args(["--release", "--verbose"]);
     }
     let out = cmd.arg("-o").arg(dest).arg(source).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
@@ -66,7 +72,7 @@ fn build(source: &Path, release: bool, dest: &Path) -> Output {
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
 fn used_llvm(out: &Output) -> bool {
-    if stdout(out).contains("[LLVM -O3:") {
+    if stdout(out).contains("LLVM -O3:") {
         return true;
     }
     assert!(
@@ -83,7 +89,7 @@ fn count(out: &Output, key: &str) -> (usize, usize) {
     let counts = summary
         .split(&format!("{key}="))
         .nth(1)
-        .and_then(|rest| rest.split([']', ',']).next())
+        .and_then(|rest| rest.split([']', ',', '\n']).next())
         .unwrap_or_else(|| panic!("{}", text(out)));
     let (k, n) = counts.split_once('/').unwrap();
     (k.parse().unwrap(), n.parse().unwrap())
@@ -152,6 +158,198 @@ fn maps_and_nested_lists_compile_with_llvm_and_match_debug() {
 }
 
 #[test]
+fn optional_string_map_values_use_the_v1_descriptor_in_llvm() {
+    let source = repo().join("tests/llvm_values/map_optional_str.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_optional_str", &source, 2, 2, &[], Some("13\n"));
+
+    let dir = scratch("map_optional_str_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    for call in [
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
+        "ptr @avocet.map.clone.0",
+        "ptr @avocet.map.drop.0",
+        "call i32 @avocet_map_new_v1(",
+        "call i32 @avocet_map_insert_owned_v1(",
+        "call i32 @avocet_map_get_owned_v1(",
+        "call i32 @avocet_map_remove_owned_v1(",
+        "call i64 @avocet_map_contains_v1(",
+        "call void @avocet_map_drop_v1(",
+    ] {
+        assert!(ir.contains(call), "missing LLVM IR call {call}\n{ir}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn maps_cross_cranelift_and_llvm_function_boundaries_both_ways() {
+    let source = repo().join("tests/llvm_values/map_mixed.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_mixed",
+        &source,
+        5,
+        3,
+        &["clif_make", "clif_use"],
+        Some("9\n"),
+    );
+}
+
+#[test]
+fn llvm_map_remove_preserves_scalar_payload_bits() {
+    let source = repo().join("tests/llvm_values/map_remove_scalars.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_remove_scalars", &source, 2, 2, &[], Some("16\n"));
+}
+
+#[test]
+fn llvm_maps_store_and_remove_two_word_ids_with_cow() {
+    let source = repo().join("tests/llvm_values/map_id_values.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_id_values", &source, 3, 3, &[], Some("84\n"));
+
+    let dir = scratch("map_id_values_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    for call in [
+        "@avocet.map.descriptor.0 = internal constant { i32, i32, i64, i64, ptr, ptr }",
+        "call i32 @avocet_map_new_v1(",
+        "call i32 @avocet_map_insert_owned_v1(",
+        "call i32 @avocet_map_get_owned_v1(",
+        "call i32 @avocet_map_remove_owned_v1(",
+    ] {
+        assert!(ir.contains(call), "missing LLVM IR call {call}\n{ir}");
+    }
+    assert!(ir.contains("store i128 "), "{ir}");
+    assert!(ir.contains("load i128, ptr "), "{ir}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn llvm_maps_use_generated_descriptors_for_composite_values() {
+    let source = repo().join("tests/llvm_values/map_composites.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release("map_composites", &source, 8, 8, &[], Some("147\n"));
+
+    let dir = scratch("map_composites_ir");
+    let ir = dir.join("map.ll");
+    let release = exe(&dir, "release");
+    let out = avocet()
+        .arg("build")
+        .arg("--release")
+        .arg(&source)
+        .arg("--emit-llvm-ir")
+        .arg(&ir)
+        .arg("-o")
+        .arg(&release)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(count(&out, "llvm-fns"), (8, 8), "{}", text(&out));
+    let ir = std::fs::read_to_string(ir).unwrap();
+    assert!(ir.contains("@avocet.map.descriptor."), "{ir}");
+    assert!(ir.contains("@avocet.map.clone."), "{ir}");
+    assert!(ir.contains("@avocet.map.drop."), "{ir}");
+    assert!(ir.contains("@avocet.scan."), "{ir}");
+    assert!(ir.contains("@avocet_map_get_owned_v1("), "{ir}");
+    assert!(ir.contains("@avocet_tagged_new1("), "{ir}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn nested_optional_id_map_get_reports_the_current_native_limit() {
+    let dir = scratch("nested_optional_id_get");
+    let source = dir.join("nested_optional_id_get.avo");
+    fs::write(
+        &source,
+        "struct Item { value: i64 }\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 42 })\n    let values: {i64: Id<Item>?} = {1: Some(id)}\n    let fetched = values.get(1)\n    println(fetched == Some(Some(id)))\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("check")
+        .arg("--error-format")
+        .arg("ai-json")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E4017", "{report}");
+    assert!(diagnostic.to_string().contains("Id<Item>??"), "{report}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cranelift_drops_owned_record_lookup_after_field_projection() {
+    let source = repo().join("tests/llvm_values/map_record_projection.avo");
+    let output = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+}
+
+#[test]
 fn map_lookup_preserves_owned_values_and_scalar_bits() {
     let source = repo().join("tests/llvm_values/map_reads.avo");
     let jit = avocet()
@@ -161,14 +359,322 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
+    // `i64?`, `str?` and `str??` compare through their generated equality functions
+    // (DESIGN-FE-003), and `x == none` is a native null test, so every function stays in LLVM.
     debug_and_release(
         "map_reads",
+        &source,
+        6,
+        6,
+        &[],
+        Some(
+            "0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\ntrue\ntrue\n1\n17\ntrue\ntrue\ntrue\ntrue\n1\n3\n",
+        ),
+    );
+}
+
+#[test]
+fn map_iteration_compiles_with_llvm_and_matches_debug() {
+    let source = repo().join("tests/llvm_values/map_iteration.avo");
+    debug_and_release("map_iteration", &source, 1, 1, &[], Some("2\n3\n"));
+}
+
+#[test]
+fn range_iteration_compiles_with_llvm_and_matches_debug() {
+    let source = repo().join("tests/llvm_values/range_iteration.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "range_iteration",
+        &source,
+        22,
+        22,
+        &[],
+        Some(
+            "15\n9\n9223372036854775806\n-9223372036854775807\n6\n9\n9\nM8\nSEP9\n6\n0\n0\n9\n27\n0\n",
+        ),
+    );
+}
+
+#[test]
+fn identity_map_iteration_uses_the_source_plan_across_backends() {
+    let source = repo().join("tests/llvm_values/iteration_identity_adapter.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "iteration_identity_adapter",
         &source,
         2,
         2,
         &[],
-        Some("0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\n"),
+        Some("10\n"),
     );
+}
+
+#[test]
+fn dynamic_zero_range_step_traps_in_debug_and_release() {
+    let dir = scratch("range_zero_step");
+    let source = dir.join("main.avo");
+    for (case, body) in [
+        ("for", "for i in 0..3 by step { print(i) }"),
+        ("enumerate", "let values = (0..3 by step).enumerate()"),
+    ] {
+        fs::write(
+            &source,
+            format!("fn run(step: i64) {{ {body} }}\nfn main() {{ run(0) }}\n"),
+        )
+        .unwrap();
+        for (profile, release) in [("debug", false), ("release", true)] {
+            let executable = exe(&dir, &format!("{case}_{profile}"));
+            let mut command = avocet();
+            command.arg("build");
+            if release {
+                command.args(["--release", "--verbose"]);
+            }
+            let build = command
+                .arg("-o")
+                .arg(&executable)
+                .arg(&source)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{}", text(&build));
+            let run = Command::new(&executable).output().unwrap();
+            assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains("contract or assertion failed"),
+                "{}",
+                text(&run)
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enumerate_index_advance_uses_checked_i64_arithmetic() {
+    let dir = scratch("enumerate_index_checked");
+    let source = dir.join("main.avo");
+    fs::write(
+        &source,
+        "fn sum_indices(values: [i64]) -> i64 {\n    let mut sum = 0\n    for (index, _) in values.enumerate() { sum += index }\n    sum\n}\nfn main() { println(sum_indices([7, 8, 9])) }\n",
+    )
+    .unwrap();
+    let executable = exe(&dir, "release");
+    let ir_path = dir.join("main.ll");
+    let build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    if used_llvm(&build) {
+        assert_eq!(count(&build, "llvm-fns"), (2, 2), "{}", text(&build));
+        let ir = fs::read_to_string(ir_path).unwrap();
+        assert!(
+            ir.contains("@llvm.sadd.with.overflow.i64"),
+            "enumerate's i64 index advance must use checked arithmetic"
+        );
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "3\n", "{}", text(&run));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invalid_range_steps_are_compile_time_diagnostics() {
+    let dir = scratch("range_invalid_step");
+    let source = dir.join("main.avo");
+    for body in [
+        "for i in 0..4 by 0 { print(i) }",
+        "let items = (0..4 by 0).enumerate()",
+        "let step: u8 = 1\n    for i in 0..4 by -step { print(i) }",
+    ] {
+        fs::write(&source, format!("fn main() {{ {body} }}\n")).unwrap();
+        let out = avocet()
+            .args(["check", "--error-format=ai-json"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["diagnostics"][0]["code"], "E4001", "{report}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn range_endpoints_remain_live_across_async_suspension() {
+    let source = repo().join("tests/llvm_values/range_async_liveness.avo");
+    let out = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn map_iteration_key_and_value_kinds_compile_with_llvm() {
+    let source = repo().join("tests/llvm_values/map_iteration_kinds.avo");
+    debug_and_release(
+        "map_iteration_kinds",
+        &source,
+        3,
+        3,
+        &[],
+        Some("50\n8\n3\n6\n6\n8\n0\n35\n"),
+    );
+}
+
+#[test]
+fn list_mutation_matches_debug_and_preserves_cow_ownership() {
+    let source = repo().join("tests/llvm_values/list_mutation.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    // `i64?` and `str?` compare through their generated equality functions (DESIGN-FE-003).
+    debug_and_release(
+        "list_mutation",
+        &source,
+        3,
+        3,
+        &[],
+        Some("true\ntrue\ntrue\ntrue\n2\n4\n6\ntrue\n2\nfirst\nlast\n0\n"),
+    );
+}
+
+/// 0.1.4-w10: LANG-1 Map API and iteration, LANG-3 List mutation, LANG-4 shifts and
+/// `clamp`, LANG-5 Range and `enumerate` and LANG-6 attributes in one program. The
+/// attributed functions warn but compile, and every function stays in LLVM.
+#[test]
+fn lang_features_compose_across_jit_debug_and_llvm() {
+    let source = repo().join("tests/llvm_values/lang_integration.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    let warnings = stdout(&jit);
+    assert!(
+        warnings.contains("W4025") && warnings.contains("W4026"),
+        "{}",
+        text(&jit)
+    );
+    let expected = "1945810880\n10\n21\n6\n6\n2\n22\n6\ntrue\n16\n4\n2\n16\n15\n0\n255\n0\n42\n0\n";
+    let run = avocet().arg("run").arg(&source).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), expected, "{}", text(&run));
+    debug_and_release("lang_integration", &source, 7, 7, &[], Some(expected));
+}
+
+#[test]
+fn list_insert_out_of_bounds_traps_in_debug_and_release() {
+    let dir = scratch("list_insert_bounds");
+    let source = dir.join("list_insert_bounds.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let mut values = [1]\n    values.insert(2, 3)\n}\n",
+    )
+    .unwrap();
+
+    for (name, release) in [("debug", false), ("release", true)] {
+        let executable = exe(&dir, name);
+        let build_out = build(&source, release, &executable);
+        if release {
+            let _ = used_llvm(&build_out);
+        }
+        let run = Command::new(&executable).output().unwrap();
+        assert!(!run.status.success(), "{}", text(&run));
+        let diagnostic = format!("{}{}", stdout(&run), String::from_utf8_lossy(&run.stderr));
+        assert!(
+            diagnostic.contains("E3023 index_out_of_bounds"),
+            "{diagnostic}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn str_chars_split_and_join_compile_with_llvm_and_match_debug() {
+    let source = repo().join("tests/llvm_values/str_split_join.avo");
+    let expected = "6\n0\n3\nccc-bb-a\n\nü\n\nx,y,z\n[]\n3\n4\na,,b,\n15\n";
+    debug_and_release("str_split_join", &source, 6, 6, &[], Some(expected));
+}
+
+#[test]
+fn len_fields_interpolate_with_llvm_and_match_debug() {
+    let source = repo().join("tests/llvm_values/len_interpolation.avo");
+    let expected = "héllo: 6 bytes, 3 items, 2 keys\n: 0 bytes, 0 items, 0 keys\nkim (2) 3\n";
+    debug_and_release("len_interpolation", &source, 3, 3, &[], Some(expected));
+}
+
+#[test]
+fn wasm_map_iteration_reports_the_iterable_expression() {
+    let dir = scratch("wasm_map_iteration");
+    let source = dir.join("map_iteration.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let values = {\"key\": 1}\n    for (key, value) in values { println(key + value.to_str()) }\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("build")
+        .arg("--target=wasm32-wasip2")
+        .arg("-o")
+        .arg(dir.join("map_iteration.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert!(diagnostic.contains("E4017"), "{diagnostic}");
+    assert!(diagnostic.contains("values"), "{diagnostic}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wasm_map_enumerate_reports_the_map_source() {
+    let dir = scratch("wasm_map_enumerate");
+    let source = dir.join("map_enumerate.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let values = {\"key\": 1}\n    println(values.enumerate().len)\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("build")
+        .arg("--target=wasm32-wasip2")
+        .arg("-o")
+        .arg(dir.join("map_enumerate.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+    assert!(diagnostic.contains("E4017"), "{diagnostic}");
+    assert!(diagnostic.contains("values"), "{diagnostic}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -403,10 +909,10 @@ test "borrowed comparator parameters" {
     let release_exe = exe(&dir, "release");
     let release_build = build(&source, true, &release_exe);
     if used_llvm(&release_build) {
-        // `names` joins strings, which LLVM leaves to Cranelift; every comparator is LLVM.
+        // Every function, including `names`, which joins strings, compiles with LLVM.
         assert_eq!(
             count(&release_build, "llvm-fns"),
-            (6, 7),
+            (7, 7),
             "{}",
             text(&release_build)
         );
@@ -497,7 +1003,7 @@ fn map_benchmarks_run_the_lookup_loop_in_llvm() {
         if used_llvm(&out) {
             assert_eq!(count(&out, "llvm-fns"), (2, 2), "{}", text(&out));
             let ir = fs::read_to_string(ir).unwrap();
-            assert!(ir.contains("call i64 @avocet_map_get("), "{name}");
+            assert!(ir.contains("call i32 @avocet_map_get_owned_v1("), "{name}");
         }
         let run = Command::new(dest).output().unwrap();
         assert!(run.status.success(), "{}", text(&run));
@@ -535,10 +1041,12 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     ("remediation_r2_checked", 6, 6, &[]),
     (
         "remediation_r2_collections",
-        5,
-        3,
+        // One more function: the generated equality function of a compared type
+        // (DESIGN-FE-003), which LLVM compiles.
+        6,
+        4,
         &[
-            "'summary' (operation 'line.split')",
+            "'summary' (operation 'words.__sorted_str')",
             "'parsed' (operation 'text.lines')",
         ],
     ),
@@ -586,13 +1094,59 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     (
         "std_fs_no_replace",
         3,
-        1,
-        &[
-            "'status' (operation 'e.split')",
-            "'run' (operation 'std.fs.temp_dir')",
-        ],
+        2,
+        &["'run' (operation 'std.fs.temp_dir')"],
     ),
 ];
+
+/// Without `--verbose`, functions left to Cranelift are grouped by cause: a method whatever its
+/// receiver, with a count, at most three functions and a pointer to `--verbose`.
+#[test]
+fn fallback_warning_groups_functions_by_cause() {
+    let dir = scratch("fallback_groups");
+    let source = dir.join("groups.avo");
+    fs::write(
+        &source,
+        "fn rows(table: str) -> i64 {\n    table.lines().len\n}\n\nfn paragraphs(text: str) -> i64 {\n    text.lines().len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "groups"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(
+            stderr.contains(
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  method '.lines': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+            ),
+            "{}",
+            text(&out)
+        );
+        assert!(!stderr.contains("(operation "), "{}", text(&out));
+    }
+
+    let threads = repo().join("tests/ui/pass/remediation_r4_threads.avo");
+    let out = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "threads"))
+        .arg(&threads)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("  4  async function: share, $spawn$4, $spawn$5, +1 more"),
+            "{}",
+            text(&out)
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn remaining_ui_pass_fallbacks_are_pinned_with_their_reasons() {

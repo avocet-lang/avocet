@@ -52,6 +52,12 @@ OUTPUTS = {
     "function-values": "42",
     "map-lookup": "9",
     "task-scope": "42",
+    "list": "0: Ada\n1: Grace\n2: Linus",
+    "range": "0 -> 3\n1 -> 6\n2 -> 9\nchecksum=21",
+    "map": "entries=3 total=13 index_sum=3",
+    "strings": "0: H\n1: i\n2:  \n3: 🐦",
+    "nested": "(0, 0) Ada\n(0, 1) Grace\n(1, 0) Linus",
+    "cow": "snapshot 0: before\nsnapshot 1: kept\ncurrent: after",
 }
 
 
@@ -80,7 +86,7 @@ def build(avocet, source, output, profile, *flags, require_llvm=False):
     if profile == "debug":
         assert "Built [debug]" in result.stdout, result.stdout
         return "Cranelift"
-    if "[LLVM -O3:" in result.stdout:
+    if "LLVM -O3:" in result.stdout:
         return "LLVM -O3"
     assert not require_llvm, f"{source}: {result.stdout}{result.stderr}"
     assert "Cranelift" in result.stdout + result.stderr, result
@@ -107,7 +113,7 @@ def vectors(lines, count, length):
 
 def public_examples(avocet, work):
     observed = set()
-    for directory in ("tutorials", "recipes"):
+    for directory in ("tutorials", "recipes", "enumeration"):
         for source in sorted((EXAMPLES / directory).glob("*.avo")):
             if source == SERVER:
                 continue  # The external client drives this executable below.
@@ -150,7 +156,10 @@ def public_examples(avocet, work):
     hello = run(sys.executable, "-B", ROOT / "tests/wasm/host_component.py", "command",
                 wasm.with_suffix(".component.wasm"))
     assert hello.stdout.strip() == OUTPUTS["hello"], hello.stdout
-    print(f"Public examples passed: {len(observed)} tutorial/recipe sources and checkout/pricing", flush=True)
+    print(
+        f"Public examples passed: {len(observed)} tutorial/recipe/enumeration sources and checkout/pricing",
+        flush=True,
+    )
 
 
 def http_demo(avocet, work):

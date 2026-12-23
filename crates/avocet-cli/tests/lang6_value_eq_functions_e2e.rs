@@ -1,0 +1,327 @@
+//! RFC-0019 structural equality through generated MIR equality functions (DESIGN-FE-003) on
+//! the Cranelift JIT, Cranelift Debug/AOT, the actual LLVM Release backend and WASM.
+//!
+//! The values compared here hold their payloads in boxes, which an address comparison
+//! reported as different; recursive Records compare deeper than the native stack.
+//! `AVOCET_REQUIRE_WASMTIME` turns a missing Wasmtime into a failure.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "avocet_lang6_eq_functions_{name}_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn avocet() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_avocet"))
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn exe(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Runs the inline tests with the strict JIT allocation audit, which fails on a leaked or
+/// doubly released value.
+fn jit_tests_pass(source: &Path) {
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    assert!(
+        String::from_utf8_lossy(&jit.stdout).contains(" 0 failed"),
+        "{}",
+        text(&jit)
+    );
+}
+
+/// Builds and runs `source` with Cranelift Debug/AOT and returns its standard output.
+fn debug_stdout(source: &Path, dir: &Path) -> Vec<u8> {
+    let binary = exe(dir, "debug");
+    let build = avocet()
+        .args(["build", "-o"])
+        .arg(&binary)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    let run = Command::new(&binary).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    run.stdout
+}
+
+/// Builds `source` for Release, asserts that LLVM compiled every function but those of
+/// `fallbacks` (`(function, operation)` pairs left to Cranelift for reasons unrelated to
+/// equality), including every generated equality function as an internal definition that
+/// LLVM may inline, and returns the program's standard output.
+fn llvm_release_stdout(source: &Path, dir: &Path, fallbacks: &[(&str, &str)]) -> Vec<u8> {
+    let binary = exe(dir, "release");
+    let ir = dir.join("release.ll");
+    let build = avocet()
+        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .arg(&ir)
+        .arg("-o")
+        .arg(&binary)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    let summary = String::from_utf8_lossy(&build.stdout);
+    let (llvm, total) = summary
+        .split("llvm-fns=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|counts| counts.split_once('/'))
+        .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&build)));
+    let (llvm, total): (usize, usize) = (llvm.parse().unwrap(), total.parse().unwrap());
+    assert_eq!(llvm + fallbacks.len(), total, "{}", text(&build));
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    for (function, operation) in fallbacks {
+        assert!(
+            stderr.contains(&format!("'{function}' (operation '{operation}")),
+            "{}",
+            text(&build)
+        );
+    }
+    assert!(!stderr.contains("'__eq$"), "{}", text(&build));
+    let ir = fs::read_to_string(&ir).unwrap();
+    // Every LLVM function also has an exported word-ABI bridge for Cranelift callers; the
+    // native definition itself is internal and an inlining candidate.
+    let definitions: Vec<&str> = ir
+        .lines()
+        .filter(|line| line.starts_with("define ") && line.contains("@avocet_native___eq$"))
+        .collect();
+    assert!(!definitions.is_empty(), "{ir}");
+    assert!(
+        definitions
+            .iter()
+            .all(|line| line.starts_with("define internal ")
+                && (line.contains("inlinehint") || line.contains("alwaysinline"))),
+        "{definitions:#?}"
+    );
+    let run = Command::new(&binary).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    run.stdout
+}
+
+fn wasmtime_available() -> bool {
+    let available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required for the WASM structural equality gate"
+    );
+    available
+}
+
+/// Builds `source` for `wasm32-wasip2` and runs its component under Wasmtime.
+fn wasm_run(source: &Path, dir: &Path) -> Option<Output> {
+    let wasm = dir.join("program.wasm");
+    let build = avocet()
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&wasm)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    if !wasmtime_available() {
+        return None;
+    }
+    Some(
+        Command::new("wasmtime")
+            .args([
+                "run",
+                "-C",
+                "cache=n",
+                "--invoke",
+                "wasi:cli/run.run@0.2.3()",
+            ])
+            .arg(wasm.with_file_name("program.component.wasm"))
+            .output()
+            .unwrap(),
+    )
+}
+
+const EXPECTED: &str = "true\nfalse\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\n";
+
+#[test]
+fn boxed_payloads_compare_by_value_on_every_backend() {
+    let source = repo().join("tests/llvm_values/value_eq_functions.avo");
+    let dir = scratch("boxed");
+    jit_tests_pass(&source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
+        EXPECTED
+    );
+    // Constructing `Holder.Maybe(Some(..))` has no LLVM lowering yet, which keeps `main`, but
+    // no comparison, in Cranelift.
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(
+            &source,
+            &dir,
+            &[("main", "Holder.Maybe")]
+        ))
+        .unwrap(),
+        EXPECTED
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        // The command's `run` export reports its result after the program's output.
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap(),
+            format!("{EXPECTED}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recursive_records_compare_deeper_than_the_native_stack() {
+    let source = repo().join("tests/llvm_values/value_eq_recursive.avo");
+    let dir = scratch("recursive");
+    jit_tests_pass(&source);
+    let expected = "true\nfalse\ntrue\nfalse\ntrue\n";
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
+        expected
+    );
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
+        expected
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_structural_requires_traps_on_every_backend() {
+    let dir = scratch("contract");
+    let source = dir.join("contract.avo");
+    fs::write(
+        &source,
+        r#"
+struct Flat { id: i64, label: str }
+fn mk(id: i64) -> Flat { return Flat { id: id, label: "x" } }
+fn differ(a: [Flat?], b: [Flat?]) -> bool
+    requires a != b
+{
+    return true
+}
+fn same(a: Flat?, b: Flat?) -> bool
+    requires a == b
+{
+    return true
+}
+pub fn main() {
+    println(differ([Some(mk(1))], [Some(mk(2))]))
+    println(same(Some(mk(1)), Some(mk(2))))
+}
+"#,
+    )
+    .unwrap();
+    for release in [false, true] {
+        let binary = exe(&dir, if release { "release" } else { "debug" });
+        let mut build = avocet();
+        build.arg("build");
+        if release {
+            build.arg("--release");
+        }
+        let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
+        assert!(build.status.success(), "{}", text(&build));
+        if release {
+            let summary = String::from_utf8_lossy(&build.stdout);
+            assert!(!summary.contains("llvm-fns=0/"), "{}", text(&build));
+            assert!(
+                !String::from_utf8_lossy(&build.stderr).contains("(operation "),
+                "{}",
+                text(&build)
+            );
+        }
+        let run = Command::new(&binary).output().unwrap();
+        assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "true\n",
+            "{}",
+            text(&run)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("contract or assertion failed"),
+            "{}",
+            text(&run)
+        );
+    }
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(!run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "true\n",
+            "{}",
+            text(&run)
+        );
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("contract_unmet"),
+            "{}",
+            text(&run)
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn wasm_reports_records_with_several_recursive_fields_at_the_comparison() {
+    let dir = scratch("wasm_tree");
+    let source = dir.join("tree.avo");
+    fs::write(
+        &source,
+        r#"struct Tree { v: i64, l: Tree?, r: Tree? }
+fn leaf(v: i64) -> Tree { return Tree { v: v, l: none, r: none } }
+pub fn main() {
+    let a = leaf(1)
+    println(a == leaf(1))
+}
+"#,
+    )
+    .unwrap();
+    let build = avocet()
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(dir.join("tree.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!build.status.success(), "{}", text(&build));
+    let report = text(&build);
+    assert!(
+        report.contains(
+            "error[E4017]: Target 'wasm32-wasip2' does not support equality of 'Tree', a Record with several recursive fields, yet."
+        ),
+        "{report}"
+    );
+    assert!(report.contains("tree.avo:5:13"), "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}

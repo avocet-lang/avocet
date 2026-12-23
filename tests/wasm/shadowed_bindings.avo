@@ -1,0 +1,118 @@
+// A binding that shadows another of the same name is a separate value. Each function encodes
+// its results as one number. The names repeat on purpose: CFG MIR spells the receiver of a
+// builtin method, and an index inside it, by name.
+
+struct Bag {
+    items: [i64]
+}
+
+pub fn record_field() -> i64 {
+    let mut b = Bag { items: [1, 2] }
+    let kept = b
+    let mut inner = 0
+    if kept.items.len > 1 {
+        let mut b = Bag { items: [7] }
+        b.items.push(1)
+        inner = b.items.len
+    }
+    b.items.push(5)
+    return kept.items.len * 100 + b.items.len * 10 + inner
+}
+
+pub fn same_block() -> i64 {
+    let mut xs = [1]
+    let kept = xs
+    xs.push(2)
+    let mut xs = [xs.len, 9, 9]
+    xs.push(3)
+    return kept.len * 100 + xs[0] * 10 + xs.len
+}
+
+pub fn nested_loops() -> i64 {
+    let mut total = 0
+    let mut b = Bag { items: [] }
+    for i in 0..3 {
+        let mut b = Bag { items: [i] }
+        for j in 0..i {
+            let mut b = Bag { items: [j, j] }
+            b.items.push(j)
+            total += b.items.len
+        }
+        b.items.push(i)
+        total += b.items.len
+    }
+    b.items.push(5)
+    return total * 10 + b.items.len
+}
+
+fn leave_early(k: i64) -> i64 {
+    let mut b = Bag { items: [k] }
+    let kept = b
+    if k > 1 {
+        let mut b = Bag { items: [k, k] }
+        b.items.push(k)
+        if k > 2 {
+            return b.items.len * 10
+        }
+        b.items.push(k)
+    }
+    b.items.push(1)
+    return b.items.len + kept.items.len
+}
+
+pub fn early_return() -> i64 {
+    return leave_early(1) + leave_early(2) + leave_early(3)
+}
+
+pub fn index_name() -> i64 {
+    let mut rows = [[1], [2, 2], [3, 3, 3]]
+    let i = 2
+    let kept = rows
+    if kept.len > 0 {
+        let i = 0
+        rows[i].push(8)
+    }
+    rows[i].push(9)
+    return kept[0].len * 1000 + rows[0].len * 100 + rows[1].len * 10 + rows[2].len
+}
+
+pub fn another_type() -> i64 {
+    let mut b = Bag { items: [1] }
+    let kept = b
+    let mut inner = 0
+    if kept.items.len > 0 {
+        let b = "text"
+        inner = b.len
+    }
+    b.items.push(5)
+    return kept.items.len * 100 + b.items.len * 10 + inner
+}
+
+// `x` in the postcondition is the parameter, not the binding of the body.
+fn above(x: i64) -> i64
+    requires x > 0
+    ensures result > x
+{
+    let y = x + 1
+    let x = 100
+    return y + x - 100
+}
+
+pub fn contract_parameter() -> i64 {
+    return above(3)
+}
+
+test "a shadowed binding keeps its own value" {
+    assert record_field() == 232
+    assert same_block() == 124
+    assert nested_loops() == 151
+    assert early_return() == 36
+    assert index_name() == 1224
+    assert another_type() == 124
+    assert contract_parameter() == 4
+}
+
+fn main() {
+    println("{record_field()} {same_block()} {nested_loops()} {early_return()}")
+    println("{index_name()} {another_type()} {contract_parameter()}")
+}

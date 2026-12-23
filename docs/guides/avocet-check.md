@@ -109,6 +109,7 @@ summary: 1 error(s), 0 warning(s), 1 auto-fixable
 ```
 
 - `status`는 오류가 있으면 `error`, 없으면 `ok`입니다. 경고만 있으면 `ok`입니다.
+- `build`, `run`, `test`도 같은 보고서를 씁니다. `run`이 프로그램을 실행할 때만 보고서가 표준 오류로 갑니다. [CLI 레퍼런스](../reference/cli.md#진단-출력)
 - `patches[].edits`는 줄과 열(1부터 시작)로 바꿀 범위와 새 텍스트를 지정합니다.
 - 도구가 자동으로 고칠 때는 `safe_auto_apply`가 `true`인 패치만 적용하고 다시 `check`를 실행합니다. `false`인 패치와 패치가 없는 진단은 사람이나 에이전트가 의도를 확인한 뒤 고칩니다.
 

@@ -1,0 +1,58 @@
+// RFC-0020 language attributes: validation errors and API status uses.
+
+@Inline
+fn unknown_case(x: i64) -> i64 {
+    return x
+}
+
+@cfg(target: "linux")
+fn unknown_cfg() -> i64 {
+    return 1
+}
+
+@inline
+struct InlineStruct {
+    x: i64
+}
+
+@inline
+@inline
+fn duplicated(x: i64) -> i64 {
+    return x
+}
+
+@inline()
+fn empty_parens(x: i64) -> i64 {
+    return x
+}
+
+@deprecated(since: "0.1.0", since: "0.2.0")
+fn duplicate_key() -> i64 {
+    return 0
+}
+
+@deprecated(since: "0.1 beta", replacement: "", reason: "x")
+fn bad_values() -> i64 {
+    return 0
+}
+
+@deprecated(since: "0.1.0", replacement: "new_area", note: "Units changed.")
+fn old_area(w: i64, h: i64) -> i64 {
+    return w * h
+}
+
+@experimental(note: "The layout may change.")
+struct Draft {
+    x: i64
+}
+
+fn new_area(w: i64, h: i64) -> i64 {
+    return w * h
+}
+
+fn main() {
+    let a = old_area(2, 3)
+    let b = old_area(4, 5)
+    let d = Draft { x: a + b }
+    print("{d.x}")
+}

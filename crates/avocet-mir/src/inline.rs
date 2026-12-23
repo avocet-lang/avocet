@@ -18,9 +18,11 @@ use avocet_hir::{BindingOrigin, FnId, FnSig, LocalId, LocalInfo, Ty};
 use serde::{Deserialize, Serialize};
 
 use crate::cfg_builder::CfgLoweringContext;
+use crate::ffi_safety::visit_block_stmts;
 use crate::mir::{
-    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirMapEntry, MirMatchArm,
-    MirProgram, MirStmt, MirStringPart, MirStructLitField,
+    MirBlock, MirCallArg, MirCallee, MirExpr, MirExprKind, MirFn, MirIterationPlan,
+    MirIterationSource, MirMapEntry, MirMatchArm, MirProgram, MirRange, MirStmt, MirStringPart,
+    MirStructLitField,
 };
 
 /// Maximum number of statements in a callee eligible for automatic hot-loop inlining.
@@ -34,6 +36,28 @@ pub struct InliningStats {
     pub eligible_callees: usize,
     pub inlined_call_sites: usize,
     pub loop_inlined_sites: usize,
+    /// Eligible callees declared with `@inline` (RFC-0020).
+    #[serde(default)]
+    pub hinted_callees: usize,
+    /// Inlined call sites whose callee is declared with `@inline`.
+    #[serde(default)]
+    pub hinted_inlined_sites: usize,
+}
+
+/// Call sites inlined into one caller body.
+#[derive(Default)]
+struct SiteCounts {
+    sites: usize,
+    loop_sites: usize,
+    hinted_sites: usize,
+}
+
+impl InliningStats {
+    fn add(&mut self, counts: &SiteCounts) {
+        self.inlined_call_sites += counts.sites;
+        self.loop_inlined_sites += counts.loop_sites;
+        self.hinted_inlined_sites += counts.hinted_sites;
+    }
 }
 
 #[derive(Clone)]
@@ -42,6 +66,8 @@ struct InlineTemplate {
     extra_locals: Vec<LocalInfo>,
     prefix_stmts: Vec<MirStmt>,
     result_expr: MirExpr,
+    /// The callee is declared with `@inline`: its call sites outside loops are inlined too.
+    hinted: bool,
 }
 
 /// Runs hot-loop inlining across all functions, impl methods, and inline tests in `program`.
@@ -63,8 +89,8 @@ pub fn run_hot_inlining_pass(
 
     let mut stats = InliningStats {
         eligible_callees: templates.len(),
-        inlined_call_sites: 0,
-        loop_inlined_sites: 0,
+        hinted_callees: templates.values().filter(|tpl| tpl.hinted).count(),
+        ..InliningStats::default()
     };
     if templates.is_empty() {
         program.inlining_stats = stats.clone();
@@ -84,8 +110,7 @@ pub fn run_hot_inlining_pass(
     for fn_idx in 0..program.functions.len() {
         let mut caller_locals = program.functions[fn_idx].locals.clone();
         let mut body = program.functions[fn_idx].body.clone();
-        let mut site_count = 0usize;
-        let mut loop_count = 0usize;
+        let mut counts = SiteCounts::default();
 
         inline_in_block(
             &mut body,
@@ -94,18 +119,16 @@ pub fn run_hot_inlining_pass(
             Some(fn_idx),
             0,
             loop_only,
-            &mut site_count,
-            &mut loop_count,
+            &mut counts,
         );
 
-        if site_count > 0 {
+        if counts.sites > 0 {
             let f = &mut program.functions[fn_idx];
             f.locals = caller_locals;
             f.body = body;
             f.cfg =
                 cfg_ctx.build_fn_cfg(f.sig.name.clone(), &f.sig, &f.locals, &f.contracts, &f.body);
-            stats.inlined_call_sites += site_count;
-            stats.loop_inlined_sites += loop_count;
+            stats.add(&counts);
         }
     }
 
@@ -114,8 +137,7 @@ pub fn run_hot_inlining_pass(
         for m in &mut imp.methods {
             let mut caller_locals = m.locals.clone();
             let mut body = m.body.clone();
-            let mut site_count = 0usize;
-            let mut loop_count = 0usize;
+            let mut counts = SiteCounts::default();
 
             inline_in_block(
                 &mut body,
@@ -124,11 +146,10 @@ pub fn run_hot_inlining_pass(
                 None,
                 0,
                 loop_only,
-                &mut site_count,
-                &mut loop_count,
+                &mut counts,
             );
 
-            if site_count > 0 {
+            if counts.sites > 0 {
                 m.locals = caller_locals;
                 m.body = body;
                 m.cfg = cfg_ctx.build_fn_cfg(
@@ -138,8 +159,7 @@ pub fn run_hot_inlining_pass(
                     &m.contracts,
                     &m.body,
                 );
-                stats.inlined_call_sites += site_count;
-                stats.loop_inlined_sites += loop_count;
+                stats.add(&counts);
             }
         }
     }
@@ -148,8 +168,7 @@ pub fn run_hot_inlining_pass(
     for t in &mut program.tests {
         let mut caller_locals = t.locals.clone();
         let mut body = t.body.clone();
-        let mut site_count = 0usize;
-        let mut loop_count = 0usize;
+        let mut counts = SiteCounts::default();
 
         inline_in_block(
             &mut body,
@@ -158,16 +177,14 @@ pub fn run_hot_inlining_pass(
             None,
             0,
             true,
-            &mut site_count,
-            &mut loop_count,
+            &mut counts,
         );
 
-        if site_count > 0 {
+        if counts.sites > 0 {
             t.locals = caller_locals;
             t.body = body;
             t.cfg = cfg_ctx.build_test_cfg(&t.name, &t.locals, &t.body);
-            stats.inlined_call_sites += site_count;
-            stats.loop_inlined_sites += loop_count;
+            stats.add(&counts);
         }
     }
 
@@ -212,7 +229,13 @@ fn build_inline_template(fn_id: FnId, f: &MirFn) -> Option<InlineTemplate> {
         if f.body.stmts.iter().any(stmt_contains_return) {
             return None;
         }
-        (f.body.stmts.clone(), (**tail).clone())
+        // A tail `if` whose branches `return` is the same shape as the statement form below.
+        let result = if expr_contains_return(tail) {
+            normalize_returning_if_expr(tail)?
+        } else {
+            (**tail).clone()
+        };
+        (f.body.stmts.clone(), result)
     } else if let Some((last, prefix)) = f.body.stmts.split_last() {
         if prefix.iter().any(stmt_contains_return) {
             return None;
@@ -230,6 +253,12 @@ fn build_inline_template(fn_id: FnId, f: &MirFn) -> Option<InlineTemplate> {
         return None;
     };
 
+    // Every `return` must have become the template's result: one left in the inlined code
+    // would return from the caller.
+    if prefix_stmts.iter().any(stmt_contains_return) || expr_contains_return(&result_expr) {
+        return None;
+    }
+
     let param_count = f.sig.params.len();
     if f.locals.len() < param_count {
         return None;
@@ -242,6 +271,7 @@ fn build_inline_template(fn_id: FnId, f: &MirFn) -> Option<InlineTemplate> {
         extra_locals,
         prefix_stmts,
         result_expr,
+        hinted: f.sig.inline_hint,
     })
 }
 
@@ -283,10 +313,15 @@ fn normalize_returning_branch(block: &MirBlock) -> Option<MirBlock> {
         if block.stmts.iter().any(stmt_contains_return) {
             return None;
         }
+        let tail = if expr_contains_return(tail) {
+            Box::new(normalize_returning_if_expr(tail)?)
+        } else {
+            tail.clone()
+        };
         return Some(MirBlock {
             stmts: block.stmts.clone(),
-            tail_expr: Some(tail.clone()),
             ty: tail.ty.clone(),
+            tail_expr: Some(tail),
             span: block.span,
         });
     }
@@ -306,32 +341,34 @@ fn normalize_returning_branch(block: &MirBlock) -> Option<MirBlock> {
     }
 }
 
+/// Whether `stmt` is or contains a `return`, at any depth (block tails, branches, nested
+/// expressions). An inlined `return` would leave the caller, so a template must have none.
 fn stmt_contains_return(stmt: &MirStmt) -> bool {
-    match stmt {
-        MirStmt::Return { .. } => true,
-        MirStmt::While { body, .. } | MirStmt::For { body, .. } => {
-            body.stmts.iter().any(stmt_contains_return)
-        }
-        MirStmt::Expr(e) => expr_contains_return(e),
-        _ => false,
-    }
+    let block = MirBlock {
+        stmts: vec![stmt.clone()],
+        tail_expr: None,
+        ty: Ty::Unit,
+        span: avocet_diag::ByteSpan::default(),
+    };
+    block_contains_return(&block)
 }
 
 fn expr_contains_return(expr: &MirExpr) -> bool {
-    match &expr.kind {
-        MirExprKind::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            then_branch.stmts.iter().any(stmt_contains_return)
-                || else_branch.as_deref().is_some_and(expr_contains_return)
-        }
-        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
-            b.stmts.iter().any(stmt_contains_return)
-        }
-        _ => false,
-    }
+    let block = MirBlock {
+        stmts: Vec::new(),
+        tail_expr: Some(Box::new(expr.clone())),
+        ty: expr.ty.clone(),
+        span: expr.span,
+    };
+    block_contains_return(&block)
+}
+
+fn block_contains_return(block: &MirBlock) -> bool {
+    let mut found = false;
+    visit_block_stmts(block, &mut |stmt| {
+        found |= matches!(stmt, MirStmt::Return { .. });
+    });
+    found
 }
 
 fn block_is_inlinable(block: &MirBlock, self_id: FnId, nodes: &mut usize) -> bool {
@@ -452,8 +489,7 @@ fn inline_in_block(
     self_fn_idx: Option<usize>,
     loop_depth: usize,
     loop_only: bool,
-    site_count: &mut usize,
-    loop_count: &mut usize,
+    counts: &mut SiteCounts,
 ) {
     for stmt in &mut block.stmts {
         match stmt {
@@ -465,8 +501,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             MirStmt::Assign { target, value, .. } => {
@@ -477,8 +512,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
                 inline_in_expr(
                     value,
@@ -487,8 +521,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             MirStmt::Return { value: Some(v), .. } | MirStmt::Expr(v) => {
@@ -499,8 +532,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             MirStmt::Assert {
@@ -513,8 +545,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
                 if let Some(m) = message {
                     inline_in_expr(
@@ -524,8 +555,7 @@ fn inline_in_block(
                         self_fn_idx,
                         loop_depth,
                         loop_only,
-                        site_count,
-                        loop_count,
+                        counts,
                     );
                 }
             }
@@ -539,8 +569,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth + 1,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
                 inline_in_block(
                     body,
@@ -549,21 +578,21 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth + 1,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
-            MirStmt::For { iterable, body, .. } => {
-                inline_in_expr(
-                    iterable,
-                    caller_locals,
-                    templates,
-                    self_fn_idx,
-                    loop_depth,
-                    loop_only,
-                    site_count,
-                    loop_count,
-                );
+            MirStmt::For { plan, body, .. } => {
+                plan.visit_exprs_mut(|expr| {
+                    inline_in_expr(
+                        expr,
+                        caller_locals,
+                        templates,
+                        self_fn_idx,
+                        loop_depth,
+                        loop_only,
+                        counts,
+                    )
+                });
                 inline_in_block(
                     body,
                     caller_locals,
@@ -571,8 +600,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth + 1,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             MirStmt::Defer { body, .. } => {
@@ -583,8 +611,7 @@ fn inline_in_block(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             MirStmt::Return { value: None, .. } | MirStmt::Const(_) => {}
@@ -598,8 +625,7 @@ fn inline_in_block(
             self_fn_idx,
             loop_depth,
             loop_only,
-            site_count,
-            loop_count,
+            counts,
         );
     }
 }
@@ -612,8 +638,7 @@ fn inline_in_expr(
     self_fn_idx: Option<usize>,
     loop_depth: usize,
     loop_only: bool,
-    site_count: &mut usize,
-    loop_count: &mut usize,
+    counts: &mut SiteCounts,
 ) {
     // First recursively inline arguments / nested sub-expressions bottom-up.
     match &mut expr.kind {
@@ -625,8 +650,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
         }
         MirExprKind::Binary { left, right, .. } => {
@@ -637,8 +661,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
             inline_in_expr(
                 right,
@@ -647,8 +670,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
         }
         MirExprKind::If {
@@ -663,8 +685,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
             inline_in_block(
                 then_branch,
@@ -673,8 +694,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
             if let Some(eb) = else_branch {
                 inline_in_expr(
@@ -684,8 +704,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -697,8 +716,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
         }
         MirExprKind::StructLit { fields, .. } => {
@@ -710,8 +728,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -723,8 +740,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
         }
         MirExprKind::ListLit(es) | MirExprKind::TupleLit(es) => {
@@ -736,8 +752,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -750,8 +765,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
                 inline_in_expr(
                     &mut e.value,
@@ -760,8 +774,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -773,8 +786,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
             inline_in_expr(
                 index,
@@ -783,8 +795,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
         }
         MirExprKind::Match { scrutinee, arms } => {
@@ -795,8 +806,7 @@ fn inline_in_expr(
                 self_fn_idx,
                 loop_depth,
                 loop_only,
-                site_count,
-                loop_count,
+                counts,
             );
             for arm in arms {
                 if let Some(g) = &mut arm.guard {
@@ -807,8 +817,7 @@ fn inline_in_expr(
                         self_fn_idx,
                         loop_depth,
                         loop_only,
-                        site_count,
-                        loop_count,
+                        counts,
                     );
                 }
                 inline_in_expr(
@@ -818,8 +827,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -833,14 +841,16 @@ fn inline_in_expr(
                         self_fn_idx,
                         loop_depth,
                         loop_only,
-                        site_count,
-                        loop_count,
+                        counts,
                     );
                 }
             }
         }
         MirExprKind::Call { callee, args } => {
-            if let MirCallee::Method { receiver, .. } = callee {
+            if let MirCallee::Method { receiver, .. }
+            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+            {
                 inline_in_expr(
                     receiver,
                     caller_locals,
@@ -848,8 +858,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             } else if let MirCallee::Dynamic(inner) = callee {
                 inline_in_expr(
@@ -859,8 +868,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
             for a in args {
@@ -871,8 +879,7 @@ fn inline_in_expr(
                     self_fn_idx,
                     loop_depth,
                     loop_only,
-                    site_count,
-                    loop_count,
+                    counts,
                 );
             }
         }
@@ -880,11 +887,6 @@ fn inline_in_expr(
     }
 
     // Now check if this node itself is an inlinable call!
-    let should_inline = !loop_only || loop_depth > 0;
-    if !should_inline {
-        return;
-    }
-
     let callee_idx = match &expr.kind {
         MirExprKind::Call {
             callee: MirCallee::Function(FnId(idx)),
@@ -899,6 +901,11 @@ fn inline_in_expr(
     let Some(tpl) = templates.get(&idx) else {
         return;
     };
+    // `@inline` widens the candidate call sites only; eligibility is still decided by
+    // `build_inline_template`.
+    if loop_only && loop_depth == 0 && !tpl.hinted {
+        return;
+    }
 
     let MirExprKind::Call { args, .. } = &expr.kind else {
         return;
@@ -965,9 +972,12 @@ fn inline_in_expr(
         ty: block_ty,
         span: expr.span,
     });
-    *site_count += 1;
+    counts.sites += 1;
     if loop_depth > 0 {
-        *loop_count += 1;
+        counts.loop_sites += 1;
+    }
+    if tpl.hinted {
+        counts.hinted_sites += 1;
     }
 }
 
@@ -980,6 +990,32 @@ fn remap_block(block: &MirBlock, map: &HashMap<usize, LocalId>) -> MirBlock {
             .map(|e| Box::new(remap_expr(e, map))),
         ty: block.ty.clone(),
         span: block.span,
+    }
+}
+
+fn remap_iteration_plan(
+    plan: &MirIterationPlan,
+    map: &HashMap<usize, LocalId>,
+) -> MirIterationPlan {
+    let source = match &plan.source {
+        MirIterationSource::Expression(expr) => {
+            MirIterationSource::Expression(remap_expr(expr, map))
+        }
+        MirIterationSource::Range(range) => MirIterationSource::Range(MirRange {
+            start: remap_expr(&range.start, map),
+            end: remap_expr(&range.end, map),
+            step: range.step.as_ref().map(|step| remap_expr(step, map)),
+            ty: range.ty.clone(),
+            span: range.span,
+        }),
+    };
+    MirIterationPlan {
+        source,
+        item_type: plan.item_type.clone(),
+        order: plan.order,
+        access: plan.access,
+        effects: plan.effects.clone(),
+        adapters: plan.adapters.clone(),
     }
 }
 
@@ -1030,12 +1066,12 @@ fn remap_stmt(stmt: &MirStmt, map: &HashMap<usize, LocalId>) -> MirStmt {
         },
         MirStmt::For {
             pattern,
-            iterable,
+            plan,
             body,
             span,
         } => MirStmt::For {
             pattern: pattern.clone(),
-            iterable: remap_expr(iterable, map),
+            plan: remap_iteration_plan(plan, map),
             body: remap_block(body, map),
             span: *span,
         },
@@ -1054,10 +1090,18 @@ fn remap_expr(expr: &MirExpr, map: &HashMap<usize, LocalId>) -> MirExpr {
             op: *op,
             operand: Box::new(remap_expr(operand, map)),
         },
-        MirExprKind::Binary { op, left, right } => MirExprKind::Binary {
+        MirExprKind::Binary {
+            op,
+            left,
+            right,
+            value_eq_plan,
+            value_eq_requirement,
+        } => MirExprKind::Binary {
             op: *op,
             left: Box::new(remap_expr(left, map)),
             right: Box::new(remap_expr(right, map)),
+            value_eq_plan: value_eq_plan.clone(),
+            value_eq_requirement: value_eq_requirement.clone(),
         },
         MirExprKind::If {
             condition,

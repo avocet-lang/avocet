@@ -385,8 +385,23 @@ impl<'a> Lexer<'a> {
             '[' => self.push_token(TokenKind::LBracket, ByteSpan::new(start, self.pos)),
             ']' => self.push_token(TokenKind::RBracket, ByteSpan::new(start, self.pos)),
             ',' => self.push_token(TokenKind::Comma, ByteSpan::new(start, self.pos)),
-            '.' => self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos)),
-            '%' => self.push_token(TokenKind::Percent, ByteSpan::new(start, self.pos)),
+            '.' => {
+                if self.peek() == Some('.') {
+                    self.bump();
+                    self.push_token(TokenKind::DotDot, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Dot, ByteSpan::new(start, self.pos));
+                }
+            }
+            '%' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::PercentEq, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Percent, ByteSpan::new(start, self.pos));
+                }
+            }
+            '@' => self.push_token(TokenKind::At, ByteSpan::new(start, self.pos)),
 
             ':' => {
                 if self.peek() == Some(':') {
@@ -461,6 +476,9 @@ impl<'a> Lexer<'a> {
                 if self.peek() == Some('|') {
                     self.bump();
                     self.push_token(TokenKind::PipePipe, ByteSpan::new(start, self.pos));
+                } else if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::PipeEq, ByteSpan::new(start, self.pos));
                 } else {
                     self.push_token(TokenKind::Pipe, ByteSpan::new(start, self.pos));
                 }
@@ -493,6 +511,24 @@ impl<'a> Lexer<'a> {
                         .build(),
                     );
                     self.push_token(TokenKind::And, span);
+                } else if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::AmpEq, ByteSpan::new(start, self.pos));
+                } else if self.tokens.last().is_some_and(|prev| {
+                    matches!(
+                        prev.kind,
+                        TokenKind::Ident(_)
+                            | TokenKind::IntLit(_)
+                            | TokenKind::FloatLit(_)
+                            | TokenKind::StringLit(_)
+                            | TokenKind::RParen
+                            | TokenKind::RBracket
+                            | TokenKind::True
+                            | TokenKind::False
+                            | TokenKind::None
+                    )
+                }) {
+                    self.push_token(TokenKind::Amp, ByteSpan::new(start, self.pos));
                 } else {
                     let span = ByteSpan::new(start, self.pos);
                     self.diagnostics.push(
@@ -522,6 +558,17 @@ impl<'a> Lexer<'a> {
                     );
                 }
             }
+
+            '^' => {
+                if self.peek() == Some('=') {
+                    self.bump();
+                    self.push_token(TokenKind::CaretEq, ByteSpan::new(start, self.pos));
+                } else {
+                    self.push_token(TokenKind::Caret, ByteSpan::new(start, self.pos));
+                }
+            }
+
+            '~' => self.push_token(TokenKind::Tilde, ByteSpan::new(start, self.pos)),
 
             '\'' => {
                 if self.peek().is_some_and(|c| c.is_alphabetic() || c == '_') {
@@ -667,7 +714,15 @@ impl<'a> Lexer<'a> {
             }
 
             '<' => {
-                if self.peek() == Some('=') {
+                if self.peek() == Some('<') {
+                    self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        self.push_token(TokenKind::ShlEq, ByteSpan::new(start, self.pos));
+                    } else {
+                        self.push_token(TokenKind::Shl, ByteSpan::new(start, self.pos));
+                    }
+                } else if self.peek() == Some('=') {
                     self.bump();
                     self.push_token(TokenKind::LtEq, ByteSpan::new(start, self.pos));
                 } else {
@@ -676,7 +731,15 @@ impl<'a> Lexer<'a> {
             }
 
             '>' => {
-                if self.peek() == Some('=') {
+                if self.peek() == Some('>') {
+                    self.bump();
+                    if self.peek() == Some('=') {
+                        self.bump();
+                        self.push_token(TokenKind::ShrEq, ByteSpan::new(start, self.pos));
+                    } else {
+                        self.push_token(TokenKind::Shr, ByteSpan::new(start, self.pos));
+                    }
+                } else if self.peek() == Some('=') {
                     self.bump();
                     self.push_token(TokenKind::GtEq, ByteSpan::new(start, self.pos));
                 } else {
@@ -1093,6 +1156,28 @@ mod tests {
         assert_eq!(res.tokens[1].kind, TokenKind::Fn);
         assert_eq!(res.tokens[2].kind, TokenKind::Ident("withdraw".to_string()));
         assert_eq!(res.tokens.last().unwrap().kind, TokenKind::Eof);
+    }
+
+    #[test]
+    fn lexes_range_operator_separately_from_field_access() {
+        let src = SourceFile::new("range.avo", "start..end by step\nvalue.field");
+        let res = lex(&src);
+        assert!(res.diagnostics.is_empty(), "{:?}", res.diagnostics);
+        let kinds: Vec<_> = res.tokens.iter().map(|token| &token.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                &TokenKind::Ident("start".into()),
+                &TokenKind::DotDot,
+                &TokenKind::Ident("end".into()),
+                &TokenKind::Ident("by".into()),
+                &TokenKind::Ident("step".into()),
+                &TokenKind::Ident("value".into()),
+                &TokenKind::Dot,
+                &TokenKind::Ident("field".into()),
+                &TokenKind::Eof,
+            ]
+        );
     }
 
     #[test]

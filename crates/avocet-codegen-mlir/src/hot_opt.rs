@@ -20,6 +20,9 @@ pub const MLIR_INLINEHINT_MAX_OPS: usize = 64;
 /// from the nounwind threshold: bounds traps are preserved when LLVM inlines the helper.
 pub const MLIR_GUARDED_ALWAYSINLINE_MAX_OPS: usize = 160;
 
+/// Function attribute that `lower` puts on functions declared with `@inline` (RFC-0020).
+pub const INLINE_HINT_ATTR: &str = "avocet.inline_hint";
+
 /// Summary metrics produced by [`run_hot_loop_opt_pass`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct HotLoopOptStats {
@@ -63,6 +66,11 @@ pub fn run_hot_loop_opt_pass(module: &mut MlirModule) -> HotLoopOptStats {
             } else if !summary.has_traps && summary.op_count <= MLIR_INLINEHINT_MAX_OPS {
                 set_bool_attr(&mut func.attrs, "llvm.inlinehint", true);
                 set_bool_attr(&mut func.attrs, "llvm.nounwind", true);
+                stats.inlinehint_fns += 1;
+            } else if func_has_bool_attr(func, INLINE_HINT_ATTR) {
+                // A user hint only asks LLVM to weigh inlining; it never forces it and makes no
+                // `nounwind` claim the heuristics above did not prove.
+                set_bool_attr(&mut func.attrs, "llvm.inlinehint", true);
                 stats.inlinehint_fns += 1;
             }
 

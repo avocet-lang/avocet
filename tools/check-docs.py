@@ -20,7 +20,7 @@ DESIGN_SECTIONS = ("Invariants", "Implementation Status", "Related Documents")
 # Folders whose README lists each document, including those in subfolders without a README.
 INDEXED = (
     "architecture", "design", "rfcs", "adr", "roadmap", "guides", "reference", "quality",
-    "reports", "spec", "templates", "archive",
+    "reports", "spec", "templates", "archive", "hotfix",
 )
 
 LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*(<[^>]+>|[^\s)]+(?:\([^)]*\)[^\s)]*)?)(?:\s+\"[^\"]*\")?\s*\)")

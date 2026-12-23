@@ -1,0 +1,20 @@
+use style
+
+pub struct Cell {
+    pub symbol: str
+    pub style: style.Style
+}
+
+pub struct Grid {
+    pub cells: [Cell]
+}
+
+pub fn grid(n: i64, tag: str) -> Grid {
+    let mut cells: [Cell] = []
+    let mut i = 0
+    while i < n {
+        cells.push(Cell { symbol: "c{i}", style: style.Style { name: tag, bold: i % 2 == 0 } })
+        i += 1
+    }
+    return Grid { cells: cells }
+}

@@ -5,12 +5,18 @@
 /docs/**/*.pdf
 /PROMPTS.md
 /target/
+.avocet/
 __pycache__/
+/temp/
+/tmp/
 
 # Release archives produced by tools/package-release.py
 /dist/
 
 # Lockfiles `avocet` writes next to workspace test fixtures.
 tests/workspaces/**/Avocet.lock
+# Build outputs and caches of fixture workspaces built by the tests.
+tests/**/target/
+examples/**/target/
 tests/**/*.so
 /**/Avocet.lock

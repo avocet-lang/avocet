@@ -1,0 +1,122 @@
+# 마일스톤: 0.1.x
+
+0.1 계열 patch 릴리스의 범위와 완료 조건을 모은다. 주별 실행 내용은 각 patch의 일정 문서에, 실제 검증 결과는 릴리스 보고서에 둔다.
+
+## Patch별 작업
+
+### 0.1.0 — 첫 정식 버전
+
+- [x] 언어, 네이티브·WASM·GPU 실행, 표준 라이브러리와 AI 도구의 첫 정식 범위를 배포했다.
+- [x] Week 1–84 작업과 원래의 완료 기준·검증 기록을 [통합 주간 일정](schedule-0.1.0.md)에 보존했다.
+- **개발 단계:**
+
+  | 주차 | 범위 |
+  | --- | --- |
+  | 1–12 | 워크스페이스, 진단·프론트엔드, JIT·MCP 기반과 alpha 릴리스 |
+  | 13–30 | 타입·제네릭·MVS·Perceus, 네이티브 실행, MLIR/LLVM과 패키지 관리 |
+  | 31–48 | 성능, MCP/LSP, WASM, FFI, GPU/HAL과 beta 릴리스 |
+  | 49–70 | 표준 라이브러리, 언어·메모리·동시성 보완, 변환기와 품질 감사 |
+  | 71–79 | 외부 평가, 동결 준비, 풀 ID와 공통 Value Layout |
+  | 80–84 | 공통 레이아웃, 교차 백엔드 검증, Feature Freeze와 RC 준비 |
+
+  전체 기록은 [v0.1.0 통합 주간 일정](schedule-0.1.0.md)에 있다.
+
+- **릴리스 점검:** Week 6 `alpha.1`, Week 12 `alpha.2`, Week 22 `alpha.3`, Week 32 `beta.1`, Week 40 `beta.2`, Week 48 `beta.3`, Week 60 `beta.4`를 배포했다. Week 84의 `v0.1.0-rc.1`은 필수 게이트 미완료로 발행하지 않았고, 최종 `v0.1.0`은 2026-12-13에 배포했다.
+- **남은 검증 기록:** Week 80의 LLVM 오브젝트 실행과 Cranelift 비교, Week 82의 LLVM 교차 실행과 peak-memory, Week 83의 LLVM·데모·플랫폼·API 커버리지·AI 검증은 완료되지 않아 Feature Freeze와 RC 게이트를 통과 처리하지 않았다. 자세한 판정은 [Week 83 게이트](../reports/release-validation/v0.1.0-week83-rc-gate.md), [Week 84 배포 준비](../reports/release-validation/v0.1.0-week84-rc-release-readiness.md)와 각 주차 기록에 남아 있다.
+- 근거: [통합 일정](schedule-0.1.0.md), [릴리스 문서](releases/v0.1.0.md), [Week 83 게이트](../reports/release-validation/v0.1.0-week83-rc-gate.md), [Week 84 배포 준비](../reports/release-validation/v0.1.0-week84-rc-release-readiness.md).
+
+### 0.1.1 — 언어 기능과 LLVM Release
+
+- [x] 일급 함수, 제네릭 추론, 네이티브 의존성, C FFI와 LLVM Release를 통합하고 릴리스 게이트를 통과한다.
+- 근거: [복원한 주간 일정](schedule-0.1.1.md), [릴리스 문서](releases/v0.1.1.md), [릴리스 게이트](../reports/release-validation/v0.1.1-release-gate.md).
+
+### 0.1.2 — 정확성
+
+- [x] CLI 명령 간 진단을 일치시키고, WASM 계약 검사와 모든 정수 타입의 오버플로 동작을 지원 백엔드에서 검증한다.
+- [x] `u64`를 소유권 CFG 경로에 통합하고 트리 방출기를 제거한 뒤 엄격 할당 감사를 통과한다.
+- [ ] 릴리스 후보 게이트와 배포를 완료한다.
+- 근거: [주간 일정](schedule-0.1.2.md), [릴리스 문서](releases/v0.1.2.md), [릴리스 게이트](../reports/release-validation/v0.1.2-release-gate.md).
+
+### 0.1.3 — 실행 성능
+
+- [x] 문자열 연결·순회, 중첩 리스트 읽기, 맵 읽기와 정렬의 병목을 측정하고 개선한다. 릴리스 간 언어 기능 벤치마크 비교를 추가한다.
+- [x] Windows x86_64 패키지 스모크, 원격 CI 및 태그 검증 결과를 일정에 기록한다.
+- [ ] 비Windows 배포 타깃 패키지 스모크를 확인한다.
+- 근거: [주간 일정](schedule-0.1.3.md), [릴리스 문서](releases/v0.1.3.md), [W7 검증 보고서](../reports/release-validation/0.1.3-w7-release-candidate.md).
+
+### 0.1.4 — 기본 기능
+
+- [ ] LANG-1, LANG-3~6: 맵 조작과 순회, 리스트 조작, 수학 함수, 범위 반복과 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다. LANG-6 중 구조적 동등 비교는 0.1.7로 옮겼다.
+- [ ] LANG-7의 공통 값 계약, 런타임과 Cranelift 연결(w2~w3)을 마친다. 공통 Map 구현과 LLVM 통합은 0.1.5에서 진행한다.
+- [ ] 0.1.4는 v0.1.3 대비 Map 삽입·조회 성능이 저하된 상태(정수 키 +70~74%, 문자열 키 +24~42%)를 알려진 문제로 명시하고, 해소는 0.1.5에서 한다.
+- [ ] LANG-2 (`break`·`continue`)는 [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)에 따라 보류한다. 함수형 반복 연산 대안은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 범위와 버전을 정한다.
+- 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [ADR-0018](../adr/0018-generic-map-value-storage.md), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md).
+
+### 0.1.5 — 공통 Map 구현
+
+- [ ] LANG-7 범용 맵 저장을 공통 값·소유권·ABI 계약에 맞춰 구현하고 복합 값, 다중 워드 값, LLVM 혼합 실행, 메모리 안전성과 성능을 검증한다.
+- [ ] 0.1.4에서 v0.1.3 대비 느려진 Map 삽입·조회 성능을 회복한다.
+- 근거: [주간 일정](schedule-0.1.5.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [공통 Map 구현 설계](../design/memory/common-map-implementation.md), [LANG-7](#작업-정의-및-완료-조건).
+
+### 0.1.6 — 미정
+
+범위를 정하지 않았다. 이전의 빌드와 배포 도구 작업은 0.1.8로 옮겼다. [0.1.6 일정](schedule-0.1.6.md)
+
+### 0.1.7 — WASM과 LLVM 지원
+
+- [ ] LANG-6 구조적 동등 비교: [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 완성하고 소유권 계측, Pool/Id·COW 행렬과 성능 기준선을 검증한다. 0.1.4-w7에서 옮겼다.
+- [ ] WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵과 트레이트 메서드 지원을 검증한다.
+- [ ] `check`의 타깃 지정과 LLVM 하강 범위 및 자동 전환 정책을 정리한다.
+- 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md).
+
+### 0.1.8 — 빌드와 배포 도구
+
+- [ ] Windows 네이티브 빌드의 `rustc` 버전 의존성을 제거한다.
+- [ ] 사용하지 않는 런타임 링크 제외, 링크 시간 단축과 일반 CI 패키지 스모크를 검증한다.
+- [ ] [RFC-0024](../rfcs/0024-package-resolution-and-update.md)의 lock 기반 의존성 해석 및 업데이트 정책을 구현한다. journal 복구, 프로세스 간 snapshot 수명, Git 보안, Windows lock/원자 교체를 먼저 검증하고 CLI 모드·선택 업데이트·LSP/MCP 제한 분석을 완성한다.
+- [ ] resolver, CLI, compiler, test runner, doc, LSP, MCP가 같은 잠금 그래프와 immutable source snapshot 계약을 사용하며 변경·실패 경계 회귀를 통과한다.
+- 근거: [TOOL-1~3·TOOL-5](#작업-정의-및-완료-조건).
+- 구현 계획과 검증 기준: [0.1.8 일정](schedule-0.1.8.md) 및 [패키지 관리자 설계](../design/tooling/package-manager.md).
+
+## 공통 완료 조건
+
+- 변경이 언어 의미론에 영향을 주면 영문·한국어 명세와 관련 설계를 함께 갱신한다.
+- 각 patch 작업의 완료 근거를 테스트 또는 측정 보고서에 연결한다. 성능 목표나 릴리스 게이트가 남으면 완료로 처리하지 않는다.
+- `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 통과한다.
+
+## 작업 정의 및 완료 조건
+
+다음 작업 정의는 이전 개선 계획에서 옮겼다. 성능 배율은 측정으로 판정하며 설계 단계에서 달성 가능성을 확인한다.
+
+| ID | Patch | 작업 및 완료 조건 |
+| --- | --- | --- |
+| COR-1~6 | 0.1.2 | WASM 계약, CLI 진단, 소유권 CFG와 정수 오버플로가 명세대로 동작하고 JIT·Debug·LLVM Release·WASM 검증에 근거가 있다. |
+| PERF-1 | 0.1.3 | 단독 소유 문자열 연결 시간이 입력 크기에 비례하고 Rust 대비 3배 이내다. |
+| PERF-3 | 0.1.3 | LLVM 중첩 리스트 안쪽 반복문에 런타임 호출이 없고 Rust 대비 2배 이내다. |
+| PERF-4 | 0.1.3 | 문자열 순회가 임시 리스트를 만들지 않고 Rust 대비 5배 이내다. |
+| PERF-5 | 0.1.3 | 맵 읽기 벤치마크의 모든 함수가 LLVM을 사용한다. |
+| PERF-6 | 0.1.3 | `sort_bench`가 C의 90% 이상, `record_sort`가 Rust의 2배 이내다. 미달은 기술 부채에 남긴다. |
+| PERF-7 | 0.1.3 | 릴리스 간 언어 기능 벤치마크를 같은 절차로 비교한다. |
+| LANG-1 | 0.1.4 | 맵 포함 확인·안전 조회·삭제·키 목록·순회를 추가한다. 순서, 순회 중 변경, 없는 키의 결과를 정한다. |
+| LANG-2 | 보류 | `break`·`continue` 도입을 보류한다. 대안은 RFC-0017 검토 후 결정한다. |
+| LANG-3 | 0.1.4 | 리스트 `pop`, `insert`, `remove`, `clear`를 추가하고 빈 리스트와 범위 초과 결과를 정한다. |
+| LANG-4 | 0.1.4 | 수학 연산자와 메서드를 추가하고 우선순위, 결합 방향, 지원 타입과 시프트 범위를 정한다. |
+| LANG-5 | 0.1.4 | 정수 범위 반복과 `enumerate`의 범위 및 동작을 정한다. |
+| LANG-6 | 0.1.4, 0.1.7 | 선언 Attribute(`@inline`, `@deprecated`, `@experimental`)는 0.1.4, 구조적 동등 비교는 0.1.7에 추가한다. Attribute의 적용 대상·인자·진단은 [RFC-0020](../rfcs/0020-language-attributes.md)이 정하며 조건부 컴파일은 제외한다. 구조적 동등 비교는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 Verification, 실제 LLVM 선택과 WASM 지원 범위를 검증한다. |
+| LANG-7 | 0.1.5 | 범용 맵 저장을 구현한다. RFC-0008 검증 행렬, 실제 LLVM 혼합 실행과 엄격 할당 감사를 통과한다. |
+| TOOL-1 | 0.1.8 | `println`만 사용하는 실행 파일이 1 MB 이하가 되도록 미사용 런타임을 제외한다. |
+| TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
+| TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |
+| TOOL-5 | 0.1.8 | Rust가 없거나 다른 `rustc` 버전이어도 Windows 패키지로 네이티브 빌드가 된다. |
+| PKG-1 | 0.1.8 | RFC-0024의 lock v2·공통 resolver·일반 CLI lock 조정 계약을 구현한다. 유효한 잠금 SHA를 빌드 중 최신화하지 않고 `--locked`, `--offline`, `--frozen`의 조합과 실패를 회귀 검증한다. |
+| PKG-2 | 0.1.8 | Git source digest와 실제 immutable snapshot을 각각 검증한다. 프로세스 간 workspace lock, journal 영속성, 원자 교체 및 강제 종료 복구가 기존 또는 새 lock pair를 보존하고, 사용 중 snapshot은 변경·삭제되지 않는다. |
+| PKG-3 | 0.1.8 | 전체·선택 업데이트가 최소 변경 규칙, 동일 저장소/ref 후보 SHA 고정, dry-run 불변 및 명확한 업데이트 결과 보고를 만족한다. `pkg add/remove/tree`의 정상 오류와 중단 복구를 검증한다. |
+| PKG-4 | 0.1.8 | LSP/MCP는 lock/cache만 읽으며 lock 누락·오래됨·cache miss에서 미확정 외부 의존성을 선택하지 않고 제한 분석 및 진단을 제공한다. |
+| PKG-5 | 0.1.8 | Git transport/config/helper/filter/hook/submodule/LFS/symlink/credential 정책과 Windows lock·원자 파일 교체를 정상·경계·실패 회귀로 검증한다. |
+| WASM-1 | 0.1.7 | 외부 시스템을 사용하지 않는 지원 픽스처가 WASM에서도 네이티브와 같은 결과를 낸다. |
+| TOOL-4 | 0.1.7 | `check`가 WASI 미지원 기능을 빌드 전에 진단한다. |
+| LLVM-1 | 0.1.7 | 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 정책을 검증한다. |
+
+## 상태
+
+0.1.1은 2026-12-16에 배포했다. 0.1.2는 릴리스 후보 검증, 0.1.3은 일정 문서 기준 태그와 원격 CI 검증을 마쳤으며 비Windows 패키지 스모크가 남아 있다. 0.1.4 이후 항목은 계획이며 각 patch 착수 전에 범위와 완료 조건을 다시 확인한다.

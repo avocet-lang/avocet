@@ -47,4 +47,4 @@ Windows 디버그 CLI에서 `avocet check examples/elm/counter`를 11회 실행�
 
 ## Related Documents
 
-[Cranelift 설계](../design/codegen/cranelift.md) · [기술 부채](../roadmap/technical-debt.md) · [0.1.2 주간 작업 계획](../roadmap/weekly-schedule-0.1.2.md) · [진단 코드](../reference/diagnostics.md)
+[Cranelift 설계](../design/codegen/cranelift.md) · [기술 부채](../roadmap/technical-debt.md) · [0.1.2 주간 작업 계획](../roadmap/schedule-0.1.2.md) · [진단 코드](../reference/diagnostics.md)

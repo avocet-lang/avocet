@@ -54,7 +54,7 @@ default-member = "counter"
 | 키 | 타입 | 의미 |
 | :--- | :--- | :--- |
 | `path` | 문자열 | 선언한 매니페스트 디렉터리 기준의 패키지 디렉터리. |
-| `git` | 문자열 | Git 저장소 URL. 작업 공간 루트의 `.avocet/deps/<name>`에 체크아웃한다. |
+| `git` | 문자열 | Git 저장소 URL. resolver가 작업 공간 내부의 관리 캐시에서 commit별 source snapshot을 확보한다. 캐시 경로는 공개 매니페스트 인터페이스가 아니다. |
 | `branch`, `tag`, `rev` | 문자열 | Git 참조. `rev`가 `tag`보다, `tag`가 `branch`보다 우선한다. |
 | `version` | 문자열 | 버전 요구. 버전만 있는 의존성은 중앙 레지스트리용으로 예약되어 있으며, 레지스트리를 사용할 수 있게 될 때까지 거부한다. |
 

@@ -17,11 +17,13 @@ pub mod mir;
 pub mod monomorph;
 mod mvs;
 pub mod perceus;
+pub mod project_types;
 pub mod promote;
 mod task_outline;
 pub mod uniqueness;
+pub mod value_eq_glue;
 
-use avocet_diag::{AiJsonReport, Diagnostic, Severity, SourceFile};
+use avocet_diag::{AiJsonReport, Diagnostic, ErrorCode, Severity, SourceFile, SpanRole};
 use avocet_hir::HirProgram;
 
 pub use aliasing::*;
@@ -110,6 +112,32 @@ fn lower_with_imports(
     kernel_safety::run_kernel_safety_pass(source, &program, &mut builder.diagnostics);
     let roots = cross_module::instance_roots(&program, generics);
     monomorphize_with_cfgs(source, &mut program, &roots);
+    for failure in &program.value_eq_errors {
+        let op = if failure.op == avocet_parser::BinaryOp::Eq {
+            "=="
+        } else {
+            "!="
+        };
+        builder.diagnostics.push(
+            Diagnostic::builder(
+                ErrorCode::E4001,
+                format!(
+                    "Equality operator '{op}' is not supported for concrete type '{}': {}.",
+                    failure.operand_ty, failure.error
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                failure.span,
+                SpanRole::Primary,
+                Some(failure.error.to_string()),
+                true,
+            ))
+            .build(),
+        );
+    }
+    // Every plan is concrete now: generate the equality function of each compared type before
+    // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
+    value_eq_glue::run_value_eq_glue_pass(source, &mut program);
     let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
     if !requests.is_empty() && !for_codegen {
         rebuild_cfgs(source, &mut program, false);
@@ -257,5 +285,40 @@ test "aliasing" {
         assert_eq!(diag.patches.len(), 2);
         assert_eq!(diag.patches[1].strategy, "clone_value");
         assert_eq!(diag.patches[1].edits[0].replacement, "acc.clone()");
+    }
+
+    #[test]
+    fn a_cfg_name_identifies_one_binding() {
+        let src = SourceFile::new(
+            "shadow.avo",
+            r#"pub fn f(x: i64) -> i64 {
+    let mut xs = [x]
+    let _t0 = xs.len
+    if _t0 > 0 {
+        let x = 1
+        let mut xs = [x, x]
+        xs.push(x)
+    }
+    xs.push(2)
+    return xs.len
+}
+"#,
+        );
+        let parsed = avocet_parser::parse(&src);
+        let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+        assert!(hir.diagnostics.is_empty());
+        let mir = lower_and_check(&src, &hir.program);
+        let cfg = &mir.program.functions[0].cfg;
+        let names: Vec<&str> = cfg.locals.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["x", "xs", "_t0#2", "x#3", "xs#4"]);
+        let insts = cfg.blocks.iter().flat_map(|bb| &bb.insts);
+        let text: String = insts.map(|inst| format!("{inst}\n")).collect();
+        assert!(text.contains("xs#4.push("), "{text}");
+        assert!(text.contains(" xs.push("), "{text}");
+        assert_eq!(
+            source_callee("rows#4[i#12].items.push"),
+            "rows[i].items.push"
+        );
+        assert_eq!(source_callee("xs.push"), "xs.push");
     }
 }

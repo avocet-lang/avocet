@@ -4,12 +4,12 @@ use avocet_diag::{ByteSpan, Diagnostic, SourceFile};
 use avocet_lexer::TokenKind;
 
 use crate::ast::{
-    AssertStmt, AssignOp, AssignStmt, BinaryOp, Block, ConstDecl, ContractClause, ContractKind,
-    DeferStmt, ElseBranch, EnumDecl, EnumVariant, EnumVariantKind, Expr, ExprKind, ExternFnDecl,
-    FieldPattern, FnDecl, FnSignature, ForStmt, GenericBound, Ident, ImplDecl, Item, LambdaParam,
-    LetStmt, MapEntry, MatchArm, Param, Path, Pattern, PatternKind, Program, ReturnStmt, Stmt,
-    StringPart, StructDecl, StructField, TestDecl, TraitDecl, TypeExpr, TypeKind, UnaryOp, UseDecl,
-    WhileStmt,
+    AssertStmt, AssignOp, AssignStmt, AttrArg, AttrValue, Attribute, BinaryOp, Block, ConstDecl,
+    ContractClause, ContractKind, DeferStmt, ElseBranch, EnumDecl, EnumVariant, EnumVariantKind,
+    Expr, ExprKind, ExternFnDecl, FieldPattern, FnDecl, FnSignature, ForStmt, GenericBound, Ident,
+    ImplDecl, Item, LambdaParam, LetStmt, MapEntry, MatchArm, Param, Path, Pattern, PatternKind,
+    Program, ReturnStmt, Stmt, StringPart, StructDecl, StructField, TestDecl, TraitDecl, TypeExpr,
+    TypeKind, UnaryOp, UseDecl, WhileStmt,
 };
 
 /// Parses and formats an Avocet source file into canonical form.
@@ -210,6 +210,8 @@ impl Formatter<'_> {
     }
 
     fn fmt_item(&mut self, item: &Item) {
+        let (attrs, decl_start) = item_attributes(item);
+        self.fmt_attributes(attrs, decl_start);
         match item {
             Item::Use(u) => self.fmt_use(u),
             Item::Const(c) => self.fmt_const(c),
@@ -221,6 +223,148 @@ impl Formatter<'_> {
             Item::ExternFn(f) => self.fmt_extern_fn(f),
             Item::Test(t) => self.fmt_test(t),
         }
+    }
+
+    /// Writes declaration attributes one per line, sorted by name, with arguments in their
+    /// canonical order (RFC-0020). Comments between and inside the attributes move with the
+    /// attribute or argument they belong to; duplicates are kept for HIR to report.
+    fn fmt_attributes(&mut self, attrs: &[Attribute], decl_start: usize) {
+        if attrs.is_empty() {
+            return;
+        }
+        let region_end = decl_start;
+        let mut region = Vec::new();
+        while let Some(comment) = self.comments.get(self.next_comment) {
+            if comment.start >= region_end {
+                break;
+            }
+            region.push(self.next_comment);
+            self.next_comment += 1;
+        }
+        let comments: Vec<&FmtComment> = region.iter().map(|&i| &self.comments[i]).collect();
+        let (outer, inner): (Vec<_>, Vec<_>) = comments.into_iter().partition(|comment| {
+            !attrs
+                .iter()
+                .any(|attr| attr.span.start <= comment.start && comment.start < attr.span.end)
+        });
+        let spans: Vec<_> = attrs
+            .iter()
+            .map(|attr| (attr.span.start, attr.span.end))
+            .collect();
+        let (attached, tail) = attach_comments(&spans, outer);
+        let rendered: Vec<Vec<String>> = attrs
+            .iter()
+            .map(|attr| {
+                let inside = inner
+                    .iter()
+                    .copied()
+                    .filter(|c| attr.span.start <= c.start && c.start < attr.span.end)
+                    .collect();
+                self.render_attribute(attr, inside)
+            })
+            .collect();
+
+        let mut order: Vec<usize> = (0..attrs.len()).collect();
+        order.sort_by(|&a, &b| attrs[a].name.name.cmp(&attrs[b].name.name));
+        for i in order {
+            for text in &attached[i].leading {
+                self.write_comment_line(text);
+            }
+            for (line_no, line) in rendered[i].iter().enumerate() {
+                if line_no > 0 {
+                    self.newline();
+                }
+                self.write_indent();
+                self.push(line);
+            }
+            if let Some(text) = &attached[i].trailing {
+                self.push_char(' ');
+                self.push(text);
+                self.last_comment_end = self.out.len();
+            }
+            self.newline();
+        }
+        for text in &tail {
+            self.write_comment_line(text);
+        }
+    }
+
+    fn write_comment_line(&mut self, text: &str) {
+        self.write_indent();
+        self.push(text);
+        self.last_comment_end = self.out.len();
+        self.newline();
+    }
+
+    /// Renders one attribute as lines without indentation. Arguments with comments, or a line
+    /// longer than [`MAX_ATTRIBUTE_LINE`], use one argument per line with a trailing comma.
+    fn render_attribute(&self, attr: &Attribute, comments: Vec<&FmtComment>) -> Vec<String> {
+        let head = format!("@{}", attr.name.name);
+        if !attr.has_parens {
+            return vec![head];
+        }
+        let mut args: Vec<&AttrArg> = attr.args.iter().collect();
+        args.sort_by_key(|arg| crate::attributes::argument_rank(&attr.name.name, &arg.key.name));
+        let one_line = format!(
+            "{head}({})",
+            args.iter()
+                .map(|arg| self.render_attribute_arg(arg))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if comments.is_empty() && self.indent * 4 + one_line.len() <= MAX_ATTRIBUTE_LINE {
+            return vec![one_line];
+        }
+
+        let spans: Vec<_> = args
+            .iter()
+            .map(|arg| (arg.span.start, arg.span.end))
+            .collect();
+        // `attach_comments` expects spans in source order; map back to the sorted order after.
+        let mut by_source: Vec<usize> = (0..args.len()).collect();
+        by_source.sort_by_key(|&i| spans[i].0);
+        let source_spans: Vec<_> = by_source.iter().map(|&i| spans[i]).collect();
+        let (attached_by_source, tail) = attach_comments(&source_spans, comments);
+        let mut attached: Vec<AttachedComments> = args.iter().map(|_| Default::default()).collect();
+        for (pos, comments) in attached_by_source.into_iter().enumerate() {
+            attached[by_source[pos]] = comments;
+        }
+
+        let mut lines = vec![format!("{head}(")];
+        for (arg, comments) in args.iter().zip(attached) {
+            lines.extend(
+                comments
+                    .leading
+                    .into_iter()
+                    .map(|text| format!("    {text}")),
+            );
+            let mut line = format!("    {},", self.render_attribute_arg(arg));
+            if let Some(text) = comments.trailing {
+                line.push(' ');
+                line.push_str(&text);
+            }
+            lines.push(line);
+        }
+        lines.extend(tail.into_iter().map(|text| format!("    {text}")));
+        lines.push(")".to_string());
+        lines
+    }
+
+    fn render_attribute_arg(&self, arg: &AttrArg) -> String {
+        let spelled = self
+            .source_text
+            .get(arg.value_span.start..arg.value_span.end)
+            .filter(|text| !text.is_empty());
+        let value = match (spelled, &arg.value) {
+            (Some(text), _) => text.to_string(),
+            (None, AttrValue::Str(text)) => {
+                let mut f = Formatter::new();
+                f.fmt_escaped_string(text);
+                f.out
+            }
+            (None, AttrValue::Interpolated | AttrValue::Invalid) => "\"\"".to_string(),
+        };
+        format!("{}: {value}", arg.key.name)
     }
 
     fn fmt_extern_fn(&mut self, f: &ExternFnDecl) {
@@ -313,10 +457,12 @@ impl Formatter<'_> {
         self.indent += 1;
         let mut previous_end = None;
         for f in &s.fields {
+            let start = attributes_start(&f.attrs, f.span.start);
             if let Some(previous_end) = previous_end {
-                self.preserve_blank_line_between(previous_end, f.span.start);
+                self.preserve_blank_line_between(previous_end, start);
             }
-            self.flush_comments_before(f.span.start);
+            self.flush_comments_before(start);
+            self.fmt_attributes(&f.attrs, f.span.start);
             self.write_indent();
             self.fmt_struct_field(f);
             self.newline();
@@ -368,10 +514,12 @@ impl Formatter<'_> {
         self.indent += 1;
         let mut previous_end = None;
         for v in &e.variants {
+            let start = attributes_start(&v.attrs, v.span.start);
             if let Some(previous_end) = previous_end {
-                self.preserve_blank_line_between(previous_end, v.span.start);
+                self.preserve_blank_line_between(previous_end, start);
             }
-            self.flush_comments_before(v.span.start);
+            self.flush_comments_before(start);
+            self.fmt_attributes(&v.attrs, v.span.start);
             self.write_indent();
             self.fmt_enum_variant(v);
             self.newline();
@@ -430,10 +578,12 @@ impl Formatter<'_> {
         self.indent += 1;
         let mut previous_end = None;
         for m in &t.methods {
+            let start = attributes_start(&m.attrs, m.span.start);
             if let Some(previous_end) = previous_end {
-                self.preserve_blank_line_between(previous_end, m.span.start);
+                self.preserve_blank_line_between(previous_end, start);
             }
-            self.flush_comments_before(m.span.start);
+            self.flush_comments_before(start);
+            self.fmt_attributes(&m.attrs, m.span.start);
             self.fmt_fn_signature(m);
             self.newline();
             previous_end = Some(m.span.end);
@@ -490,7 +640,8 @@ impl Formatter<'_> {
             if i > 0 {
                 self.newline();
             }
-            self.flush_comments_before(m.span.start);
+            self.flush_comments_before(attributes_start(&m.attrs, m.span.start));
+            self.fmt_attributes(&m.attrs, m.span.start);
             self.fmt_fn(m);
             self.newline();
         }
@@ -782,6 +933,12 @@ impl Formatter<'_> {
             AssignOp::SubAssign => self.push(" -= "),
             AssignOp::MulAssign => self.push(" *= "),
             AssignOp::DivAssign => self.push(" /= "),
+            AssignOp::ModAssign => self.push(" %= "),
+            AssignOp::BitAndAssign => self.push(" &= "),
+            AssignOp::BitXorAssign => self.push(" ^= "),
+            AssignOp::BitOrAssign => self.push(" |= "),
+            AssignOp::ShlAssign => self.push(" <<= "),
+            AssignOp::ShrAssign => self.push(" >>= "),
         }
         self.fmt_expr(&a.value);
     }
@@ -891,6 +1048,7 @@ impl Formatter<'_> {
                     UnaryOp::Not => self.push("not "),
                     UnaryOp::Neg => self.push_char('-'),
                     UnaryOp::Await => self.push("await "),
+                    UnaryOp::BitNot => self.push_char('~'),
                 }
                 let need_parens = expr_prec(operand) < 80;
                 if need_parens {
@@ -923,6 +1081,22 @@ impl Formatter<'_> {
                 self.fmt_expr(right);
                 if right_parens {
                     self.push_char(')');
+                }
+            }
+            ExprKind::Range { start, end, step } => {
+                let left_parens = expr_prec(start) < 56;
+                if left_parens {
+                    self.push_char('(');
+                }
+                self.fmt_expr(start);
+                if left_parens {
+                    self.push_char(')');
+                }
+                self.push(".. ");
+                self.fmt_expr(end);
+                if let Some(step) = step {
+                    self.push(" by ");
+                    self.fmt_expr(step);
                 }
             }
             ExprKind::Call {
@@ -1234,19 +1408,64 @@ impl Formatter<'_> {
     }
 }
 
-/// Source offset where `item` begins (its first token).
-const fn item_start(item: &Item) -> usize {
+/// Source offset where `item` begins: its first attribute, or its first token.
+fn item_start(item: &Item) -> usize {
+    let (attrs, decl_start) = item_attributes(item);
+    attributes_start(attrs, decl_start)
+}
+
+/// Attributes of `item` and the offset of the declaration's first token after them.
+fn item_attributes(item: &Item) -> (&[Attribute], usize) {
     match item {
-        Item::Use(u) => u.span.start,
-        Item::Const(c) => c.span.start,
-        Item::Struct(s) => s.span.start,
-        Item::Enum(e) => e.span.start,
-        Item::Trait(t) => t.span.start,
-        Item::Impl(i) => i.span.start,
-        Item::Fn(f) => f.span.start,
-        Item::ExternFn(f) => f.span.start,
-        Item::Test(t) => t.span.start,
+        Item::Use(u) => (&u.attrs, u.span.start),
+        Item::Const(c) => (&c.attrs, c.span.start),
+        Item::Struct(s) => (&s.attrs, s.span.start),
+        Item::Enum(e) => (&e.attrs, e.span.start),
+        Item::Trait(t) => (&t.attrs, t.span.start),
+        Item::Impl(i) => (&i.attrs, i.span.start),
+        Item::Fn(f) => (&f.attrs, f.span.start),
+        Item::ExternFn(f) => (&f.signature.attrs, f.span.start),
+        Item::Test(t) => (&t.attrs, t.span.start),
     }
+}
+
+/// Offset of the first attribute, or `decl_start` when there is none.
+fn attributes_start(attrs: &[Attribute], decl_start: usize) -> usize {
+    attrs
+        .first()
+        .map_or(decl_start, |attr| attr.span.start.min(decl_start))
+}
+
+/// Attribute lines longer than this are written with one argument per line.
+const MAX_ATTRIBUTE_LINE: usize = 100;
+
+/// Comments that move with one attribute or argument when `avocet fmt` sorts them.
+#[derive(Default)]
+struct AttachedComments {
+    leading: Vec<String>,
+    trailing: Option<String>,
+}
+
+/// Distributes `comments` over `spans` (sorted by source position): an own-line comment leads
+/// the next span, a comment after code trails the previous span, and the rest stay in `tail`.
+fn attach_comments(
+    spans: &[(usize, usize)],
+    comments: Vec<&FmtComment>,
+) -> (Vec<AttachedComments>, Vec<String>) {
+    let mut attached: Vec<AttachedComments> = spans.iter().map(|_| Default::default()).collect();
+    let mut tail = Vec::new();
+    for comment in comments {
+        let previous = spans.iter().rposition(|&(_, end)| end <= comment.start);
+        let next = spans.iter().position(|&(start, _)| start > comment.start);
+        match (comment.own_line, previous, next) {
+            (false, Some(i), _) if attached[i].trailing.is_none() => {
+                attached[i].trailing = Some(comment.text.clone());
+            }
+            (_, _, Some(i)) => attached[i].leading.push(comment.text.clone()),
+            _ => tail.push(comment.text.clone()),
+        }
+    }
+    (attached, tail)
 }
 
 /// Source offset where `item` ends (its last token).
@@ -1301,6 +1520,10 @@ const fn binary_prec(op: BinaryOp) -> u8 {
         BinaryOp::And => 30,
         BinaryOp::Eq | BinaryOp::Ne => 40,
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 50,
+        BinaryOp::BitOr => 52,
+        BinaryOp::BitXor => 53,
+        BinaryOp::BitAnd => 54,
+        BinaryOp::Shl | BinaryOp::Shr => 55,
         BinaryOp::Add | BinaryOp::Sub => 60,
         BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => 70,
     }
@@ -1322,12 +1545,18 @@ const fn binary_op_str(op: BinaryOp) -> &'static str {
         BinaryOp::Mul => "*",
         BinaryOp::Div => "/",
         BinaryOp::Mod => "%",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitOr => "|",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
     }
 }
 
 const fn expr_prec(expr: &Expr) -> u8 {
     match &expr.kind {
         ExprKind::Binary { op, .. } => binary_prec(*op),
+        ExprKind::Range { .. } => 56,
         ExprKind::Lambda { .. } => 5,
         ExprKind::Unary { .. } => 80,
         ExprKind::Call { .. }

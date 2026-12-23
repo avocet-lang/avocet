@@ -9,13 +9,16 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::ValueKind;
 use crate::alloc::{avocet_alloc, avocet_drop};
 use crate::collections::{
     avocet_list_drop, avocet_list_get, avocet_list_len, avocet_str_bytes, avocet_str_drop,
     avocet_str_new, avocet_tagged_field, avocet_tagged_new1,
 };
-use crate::values::{avocet_map_drop, avocet_map_insert, avocet_map_new, string_map_entries};
+use crate::values::{
+    avocet_map_drop_v1, avocet_map_insert_owned_v1, avocet_map_new_v1,
+    avocet_value_descriptor_v1_for_legacy_kind, string_map_entries,
+};
+use crate::{MapKeyKind, ValueKind};
 
 /// Serialized by the compiler into a static layout descriptor at each concrete call site.
 #[derive(Debug, Serialize, Deserialize)]
@@ -289,7 +292,7 @@ impl Drop for Owned<'_> {
                 JsonType::String => {
                     avocet_str_drop(ptr);
                 }
-                JsonType::Map(_) => avocet_map_drop(ptr),
+                JsonType::Map(_) => avocet_map_drop_v1(ptr),
                 JsonType::List(elem) => {
                     for i in 0..avocet_list_len(ptr) {
                         drop(Owned(Word(elem, avocet_list_get(ptr, i) as u64)));
@@ -469,7 +472,18 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 )
             }
             JsonType::Map(elem) => {
-                let map = avocet_map_new(ValueKind::String, elem.map_kind());
+                let descriptor = avocet_value_descriptor_v1_for_legacy_kind(elem.map_kind() as u64);
+                if descriptor.is_null() {
+                    return Err(de::Error::custom("unsupported JSON map value descriptor"));
+                }
+                let mut map = std::ptr::null_mut();
+                let status =
+                    unsafe { avocet_map_new_v1(MapKeyKind::String as u32, descriptor, &mut map) };
+                if status != 0 {
+                    return Err(de::Error::custom(format_args!(
+                        "JSON map allocation failed with status {status}"
+                    )));
+                }
                 let owner = Owned(Word(self.0, map as u64));
                 let mut seen = HashSet::new();
                 while let Some(key) = input.next_key::<String>()? {
@@ -477,7 +491,15 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                         return Err(de::Error::custom(format_args!("duplicate key `{key}`")));
                     }
                     let value = input.next_value_seed(Seed(elem))?;
-                    unsafe { avocet_map_insert(map, text(&key), value.take()) };
+                    let mut value = value.take();
+                    let status = unsafe {
+                        avocet_map_insert_owned_v1(map, text(&key), (&mut value as *mut u64).cast())
+                    };
+                    if status != 0 {
+                        return Err(de::Error::custom(format_args!(
+                            "JSON map insertion failed with status {status}"
+                        )));
+                    }
                 }
                 owner.take()
             }

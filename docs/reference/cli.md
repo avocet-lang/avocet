@@ -8,7 +8,7 @@
 | --- | --- |
 | `avocet check [FILE]` | 문법, 타입, 값 의미론을 검사한다. |
 | `avocet test [FILE]` | 인라인 `test` 블록을 JIT로 실행한다. |
-| `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. |
+| `avocet run [FILE] [-- ARGS]` | 네이티브 실행 파일을 만들어 바로 실행한다. 작업 공간이면 `build`와 같은 위치(`target/<프로필>/`)에 만들고 [빌드 캐시](../guides/avocet-build.md#작업-공간-빌드-캐시)를 함께 쓴다. |
 | `avocet build [FILE]` | 실행 파일, 오브젝트, WASM 컴포넌트를 만든다. |
 | `avocet fmt <PATHS>...` | 소스를 표준 형식으로 고친다. |
 | `avocet doc [FILE]` | API의 HTML과 `llms.txt`를 만든다. |
@@ -24,6 +24,9 @@
 
 | 옵션 | 동작 |
 | --- | --- |
+| `--locked` | `Avocet.lock`이 없거나 해석 결과가 달라지면 실패한다. lock을 쓰지 않는다. |
+| `--offline` | 네트워크를 사용하지 않는다. 필요한 잠금 SHA의 source snapshot이 cache에 없으면 실패한다. |
+| `--frozen` | `--locked --offline`과 같은 동작이다. |
 | `-I, --include-dir <DIR>` | `use c`의 헤더를 찾을 디렉터리. 반복할 수 있다. |
 | `-l, --link <LIB>` | 링크할 네이티브 라이브러리. 헤더 이름에서 추정한 라이브러리를 대체한다. |
 | `-L, --lib-dir <DIR>` | 네이티브 라이브러리를 찾을 디렉터리 |
@@ -33,11 +36,28 @@
 
 패키지가 쓰는 C 라이브러리는 `-I`, `-l`, `-L` 대신 매니페스트의 [`[native]`](../spec/package-manifest.ko.md)에 선언할 수 있다.
 
+이 옵션은 package-resolving `check`, `build`, `run`, `test`, `doc`, `pkg tree`, `pkg lock`에 적용한다. `pkg update`, `pkg add`, `pkg remove`와는 함께 사용할 수 없다. `--locked`만 사용하면 잠금된 SHA를 가져올 수 있지만 lock을 갱신하지 않는다. `--offline`만 사용하면 cache source로 선언 변경을 반영해 lock을 쓸 수 있다.
+
+## 진단 출력
+
+`check`, `build`, `run`, `test`는 단일 파일과 작업 공간, 처음 빌드와 [캐시 적중](../guides/avocet-build.md#작업-공간-빌드-캐시)에서 같은 진단을 보고한다. 경고만 있으면 성공이다. AI-JSON의 `status`는 `ok`이고 종료 코드는 0이다(`run`은 프로그램의 종료 코드). 결정의 이유는 [ADR-0022](../adr/0022-build-and-run-diagnostic-reports.md)에 있다.
+
+| 상황 | 사람용 | AI-JSON |
+| --- | --- | --- |
+| 컴파일 오류(모든 명령) | 표준 출력에 경고와 오류, 종료 코드 1 | 표준 출력에 보고서 하나, 종료 코드 1 |
+| `check` 성공 | 표준 출력에 경고와 요약 | 표준 출력에 보고서 하나 |
+| `build` 성공 | 표준 출력에 경고, 그 뒤 결과 줄 | 표준 출력에 경고를 담은 보고서 하나 |
+| `run` 성공 | 경고가 있으면 실행 전에 표준 오류로 | 실행 전에 표준 오류의 첫 줄에 한 줄짜리 보고서 하나(경고가 없어도) |
+| `test` | [`avocet test`](../guides/avocet-test.md) | [`avocet test`](../guides/avocet-test.md#ai-json-출력) |
+
+`run`의 표준 출력에는 프로그램 출력만 나온다. 종료 코드 2의 `error: ...` 메시지는 형식과 관계없이 표준 오류의 한 줄이다.
+
 ## build와 run
 
 | 옵션 | 명령 | 동작 |
 | --- | --- | --- |
 | `--release` | 둘 다 | LLVM `-O3`로 빌드한다. LLVM이 지원하지 않는 함수는 경고와 함께 Cranelift로 컴파일한다. |
+| `--verbose` | 둘 다 | Release에서 Cranelift로 남는 함수를 원인별 요약 대신 모두 나열하고, 빌드·실행 단계별 처리 시간을 표준 오류로 출력한다. [Release 빌드](../guides/avocet-build.md), [단계별 시간 측정](../guides/avocet-build.md#단계별-시간-측정) |
 | `--fat` | 둘 다 | GPU 커널을 포함하고, 쓸 수 없으면 CPU로 실행한다. |
 | `--strict-gpu` | 둘 다 | GPU 커널을 포함하고, 디스패치에 실패하면 오류로 알린다. |
 | `-o, --output <PATH>` | `build` | 출력 경로 |
@@ -63,9 +83,11 @@
 | --- | --- |
 | `pkg init [DIR] [--name <NAME>] [--lib]` | 새 패키지를 만든다. |
 | `pkg add <NAME> --path <PATH>` | 로컬 의존성을 추가한다. |
+| `pkg remove <NAME>` | 직접 의존성을 제거한다. |
+| `pkg update [NAME...] [--dry-run]` | 모든 가변 Git 의존성 또는 지정 패키지를 갱신한다. |
 | `pkg add <NAME> --git <URL> [--branch\|--tag\|--rev <값>]` | Git 의존성을 추가한다. |
 | `pkg add <NAME> --registry <DIR> --version <버전>` | [로컬 레지스트리](local-package-registry.md)의 의존성을 추가한다. |
-| `pkg lock [--check]` | `Avocet.lock`을 만든다. `--check`는 고치지 않고 최신인지만 검사한다. |
+| `pkg lock [--check] [--verify-sources]` | `Avocet.lock`을 만들거나 검사한다. `--check`는 네트워크 없이 검사하고 `--verify-sources`는 cache snapshot을 검증한다. |
 | `pkg tree` | 의존성 트리를 출력한다. |
 | `pkg publish --registry <DIR>` | 로컬 레지스트리에 패키지를 등록한다. |
 

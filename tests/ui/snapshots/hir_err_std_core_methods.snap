@@ -91,7 +91,7 @@ expression: report
           "strategy": "rename_builtin_method",
           "confidence": 0.9,
           "safe_auto_apply": true,
-          "hint": "available methods: len, is_empty, push, get, first, last, contains, index_of, reversed, slice, concat, sorted, sort_by, sum, min, max, join, map, filter, any, all, count, find, fold, clone",
+          "hint": "available methods: len, is_empty, push, pop, insert, remove, clear, get, first, last, contains, index_of, reversed, slice, concat, sorted, sort_by, sum, min, max, join, enumerate, map, filter, any, all, count, find, fold, clone",
           "edits": [
             {
               "file": "tests/ui/fail_hir/err_std_core_methods.avo",

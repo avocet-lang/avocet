@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use avocet_mcp::McpServer;
 use serde_json::json;
@@ -10,6 +11,35 @@ use serde_json::json;
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
+}
+
+fn init_git_dependency(repo: &Path) {
+    write(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 42 }\n",
+    );
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["config", "user.email", "ci@avocet.dev"][..],
+        &["config", "user.name", "Avocet CI"][..],
+        &["add", "."][..],
+        &["commit", "--quiet", "-m", "initial"][..],
+    ] {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
@@ -107,6 +137,136 @@ fn package_import_cache_notices_module_file_added_to_disk() {
     );
 
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unresolved_git_dependencies_remain_limited_and_read_only() {
+    for (case, manifest_branch, lock_branch) in [
+        ("missing", "main", None),
+        ("stale", "renamed", Some("main")),
+        ("cache_miss", "main", Some("main")),
+    ] {
+        let dir =
+            std::env::temp_dir().join(format!("avocet_mcp_pkg_{case}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let app = dir.join("app");
+        let repo = dir.join("shared-repo");
+        init_git_dependency(&repo);
+        let git_url = repo.to_string_lossy().replace('\\', "/");
+        write(
+            &app.join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{git_url}\", branch = \"{manifest_branch}\" }}\n"
+            ),
+        );
+        let source = "use shared\nfn main() { println(shared.value()) }\n";
+        let main = app.join("src/main.avo");
+        write(&main, source);
+        if let Some(branch) = lock_branch {
+            write(
+                &app.join("Avocet.lock"),
+                &format!(
+                    "lockfile_version = 2\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:root\"\ndeclaration_fingerprint = \"sha256:root\"\ndependencies = [\"shared\"]\n\n[[package]]\nname = \"shared\"\nversion = \"0.1.0\"\nsource = \"git:{git_url}#{branch}\"\nrev = \"{}\"\nchecksum = \"sha256:shared\"\ndeclaration_fingerprint = \"sha256:shared\"\ndependencies = []\n",
+                    "0".repeat(40)
+                ),
+            );
+        }
+        let manifest_before = fs::read(app.join("Avocet.toml")).unwrap();
+        let lock_before = fs::read(app.join("Avocet.lock")).ok();
+
+        let mut server = McpServer::new();
+        server.load_workspace_dir(&app).unwrap();
+        let check = server
+            .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+            .unwrap();
+        assert_eq!(check["status"], "error", "{case}: {check}");
+        assert!(
+            check["diagnostics"]
+                .as_array()
+                .is_some_and(|diagnostics| !diagnostics.is_empty()),
+            "{case}: limited analysis must explain the unresolved import: {check}"
+        );
+        assert!(
+            check.to_string().contains("shared"),
+            "{case}: diagnostic must name unresolved package: {check}"
+        );
+        assert_eq!(fs::read(app.join("Avocet.toml")).unwrap(), manifest_before);
+        assert_eq!(fs::read(app.join("Avocet.lock")).ok(), lock_before);
+        assert!(
+            !app.join(".avocet").exists(),
+            "{case}: MCP must not create package cache or choose an external source"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn mcp_refreshes_git_snapshot_on_the_next_request_after_lock_update() {
+    let dir =
+        std::env::temp_dir().join(format!("avocet_mcp_snapshot_update_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let app = dir.join("app");
+    let repo = dir.join("shared-repo");
+    init_git_dependency(&repo);
+    let manifest_path = app.join("Avocet.toml");
+    write(
+        &manifest_path,
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nshared = {{ git = \"{}\", branch = \"main\" }}\n",
+            repo.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    let source = "use shared\nfn main() { println(shared.value()) }\n";
+    write(&app.join("src/main.avo"), source);
+    let initial = avocet_pkg::resolve_workspace(&manifest_path).unwrap();
+    let old_entry = initial
+        .package_by_name("shared")
+        .unwrap()
+        .entry_file
+        .clone();
+
+    let mut server = McpServer::new();
+    server.load_workspace_dir(&app).unwrap();
+    let first_check = server
+        .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+        .unwrap();
+    assert_eq!(first_check["status"], "ok", "{first_check}");
+
+    write(
+        &repo.join("src/lib.avo"),
+        "pub fn replacement() -> i64 { return 99 }\n",
+    );
+    let output = Command::new("git")
+        .args(["add", "."])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let output = Command::new("git")
+        .args(["commit", "--quiet", "-m", "update API"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    avocet_pkg::update_dependencies(&manifest_path, &["shared".to_owned()], false).unwrap();
+    let lock_after_update = fs::read(app.join("Avocet.lock")).unwrap();
+
+    let next_check = server
+        .tool_check(json!({"files": [{"path": "src/main.avo", "content": source}]}))
+        .unwrap();
+    assert_eq!(next_check["status"], "error", "{next_check}");
+    assert!(
+        next_check.to_string().contains("value"),
+        "the next request must analyze the updated source: {next_check}"
+    );
+    assert_eq!(
+        fs::read(app.join("Avocet.lock")).unwrap(),
+        lock_after_update
+    );
+    assert!(
+        old_entry.is_file(),
+        "the old snapshot was removed while cached"
+    );
 }
 
 #[test]

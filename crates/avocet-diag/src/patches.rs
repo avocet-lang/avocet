@@ -882,6 +882,53 @@ pub fn build_integer_overflow(source: &SourceFile, op_span: ByteSpan, ty: &str) 
     .build()
 }
 
+/// Builds an `E3024` diagnostic for a shift count outside `[0, bit_width)`.
+pub fn build_invalid_shift_count(
+    source: &SourceFile,
+    op_span: ByteSpan,
+    value_ty: &str,
+    bit_width: u32,
+    count_ty: &str,
+    count: &str,
+) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3024,
+        format!(
+            "Invalid shift count {count} ({count_ty}) for {value_ty} ({bit_width}-bit integer)."
+        ),
+    )
+    .with_span(source.diagnostic_span(
+        op_span,
+        SpanRole::Primary,
+        Some("shift count must be within the left operand's bit width".to_string()),
+        true,
+    ))
+    .build()
+}
+
+/// Builds an `E3025` diagnostic for a NaN or reversed floating-point clamp bound.
+pub fn build_invalid_clamp_bounds(
+    source: &SourceFile,
+    call_span: ByteSpan,
+    ty: &str,
+    lo_ty: &str,
+    lo: &str,
+    hi_ty: &str,
+    hi: &str,
+) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3025,
+        format!("Invalid clamp bounds for {ty}: lo={lo} ({lo_ty}), hi={hi} ({hi_ty}); expected non-NaN lo <= hi."),
+    )
+    .with_span(source.diagnostic_span(
+        call_span,
+        SpanRole::Primary,
+        Some("clamp bounds violate the precondition".to_string()),
+        true,
+    ))
+    .build()
+}
+
 /// Builds an `E3022` (`callback_released`) diagnostic: C called an `ffi.Callback` after
 /// `release()`. `span` covers the `ffi.callback(...)` that registered it (FFI-8).
 pub fn build_callback_released(source: &SourceFile, span: ByteSpan) -> Diagnostic {

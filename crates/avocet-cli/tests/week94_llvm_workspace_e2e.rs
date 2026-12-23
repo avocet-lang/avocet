@@ -8,6 +8,8 @@
 //!   and record lists, and a binding a second `match` shadows compile to LLVM: the
 //!   `tests/llvm_values/records_enums.avo` fixture builds with no function left to Cranelift and
 //!   prints what the Debug build prints.
+//! - A module's records may hold records of modules it does not import
+//!   (`tests/workspaces/llvm_transitive_records`).
 
 use std::{
     fs,
@@ -65,7 +67,7 @@ fn build(args: &[&std::ffi::OsStr], release: bool, dest: &Path) -> Output {
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
 fn used_llvm(out: &Output) -> bool {
-    if stdout(out).contains("[LLVM -O3:") {
+    if stdout(out).contains("LLVM -O3:") {
         return true;
     }
     assert!(
@@ -88,7 +90,7 @@ fn llvm_fns(out: &Output) -> (usize, usize) {
     let counts = summary
         .split("llvm-fns=")
         .nth(1)
-        .and_then(|rest| rest.split(']').next())
+        .and_then(|rest| rest.split([']', '\n']).next())
         .unwrap_or_else(|| panic!("{}", text(out)));
     let (k, n) = counts.split_once('/').unwrap();
     (k.parse().unwrap(), n.parse().unwrap())
@@ -120,6 +122,129 @@ fn workspace_release_compiles_every_module_with_llvm_and_matches_debug() {
         assert!(ir.contains("avocet_mod_67656f_fn_label"), "{ir}");
         assert_eq!(stdout(&run(&release_exe)), expected);
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `app` imports `cell` but not `style`, whose record `cell.Cell` holds: each module sees every
+/// other module's records, as Cranelift's workspace build does, so `app.Session` lays out and
+/// every function compiles with LLVM.
+#[test]
+fn records_of_modules_a_module_does_not_import_compile_with_llvm() {
+    let dir = scratch("transitive");
+    let manifest = repo().join("tests/workspaces/llvm_transitive_records/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let debug_exe = exe(&dir, "tr_debug");
+    build(&args, false, &debug_exe);
+    let expected = stdout(&run(&debug_exe));
+    assert_eq!(expected, "3\ndemo** 2 3 c0 demo\ndemo 0 3 c0 demo\n");
+
+    let release_exe = exe(&dir, "tr_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("leaves"), "{}", text(&out));
+        assert_eq!(llvm_fns(&out), (6, 6), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
+    let dir = scratch("map_mixed");
+    let manifest = repo().join("tests/workspaces/map_mixed/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    let debug_exe = exe(&dir, "map_debug");
+    build(&args, false, &debug_exe);
+    let expected = stdout(&run(&debug_exe));
+    assert_eq!(expected, "42\n");
+
+    let release_exe = exe(&dir, "map_release");
+    let out = build(&args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("producer.make") && stderr.contains("producer.read"),
+            "{}",
+            text(&out)
+        );
+        assert_eq!(llvm_fns(&out), (11, 13), "{}", text(&out));
+        assert!(stdout(&out).contains("llvm-modules=2/3"), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `(k, m)` of the `llvm-cache=k/m` build summary: LLVM objects reused from the cache.
+fn llvm_cache(out: &Output) -> (usize, usize) {
+    let summary = stdout(out);
+    let counts = summary
+        .split("llvm-cache=")
+        .nth(1)
+        .and_then(|rest| rest.split([',', '\n']).next())
+        .unwrap_or_else(|| panic!("{}", text(out)));
+    let (k, m) = counts.split_once('/').unwrap();
+    (k.parse().unwrap(), m.parse().unwrap())
+}
+
+/// A workspace Release build keeps each module's LLVM object in `target/release/llvm-objects`
+/// and reuses the objects of modules whose LLVM IR did not change.
+#[test]
+fn workspace_release_reuses_llvm_objects_of_unchanged_modules() {
+    let dir = scratch("llvm_cache");
+    let fixture = repo().join("tests/workspaces/llvm_transitive_records");
+    let ws = dir.join("ws");
+    fs::create_dir_all(ws.join("src")).unwrap();
+    fs::copy(fixture.join("Avocet.toml"), ws.join("Avocet.toml")).unwrap();
+    for entry in fs::read_dir(fixture.join("src")).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, ws.join("src").join(path.file_name().unwrap())).unwrap();
+    }
+    let manifest = ws.join("Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+
+    let first = build(&args, true, &exe(&dir, "first"));
+    if !used_llvm(&first) {
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    let (reused, modules) = llvm_cache(&first);
+    assert_eq!(reused, 0, "{}", text(&first));
+    assert!(ws.join("target/release/llvm-objects").is_dir());
+
+    // Another output misses the build cache, but every LLVM object is reused.
+    let second_exe = exe(&dir, "second");
+    let second = build(&args, true, &second_exe);
+    assert_eq!(llvm_cache(&second), (modules, modules), "{}", text(&second));
+    assert_eq!(
+        stdout(&run(&second_exe)),
+        "3\ndemo** 2 3 c0 demo\ndemo 0 3 c0 demo\n"
+    );
+
+    // Only the changed module is compiled again, and the program has the change.
+    let main = ws.join("src/main.avo");
+    let source = fs::read_to_string(&main).unwrap().replace(
+        "println(app.width(session))",
+        "println(app.width(session) + 1)",
+    );
+    fs::write(&main, source).unwrap();
+    let third_exe = exe(&dir, "third");
+    let third = build(&args, true, &third_exe);
+    assert_eq!(
+        llvm_cache(&third),
+        (modules - 1, modules),
+        "{}",
+        text(&third)
+    );
+    assert!(stdout(&run(&third_exe)).starts_with("4\n"));
     let _ = fs::remove_dir_all(&dir);
 }
 

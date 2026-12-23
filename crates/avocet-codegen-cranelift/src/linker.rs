@@ -18,7 +18,7 @@ use crate::jit::jit_ffi::FfiLinkOptions;
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// The callees of every call in `mir`'s bodies.
-fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
+pub(crate) fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
     mir.functions
         .iter()
         .chain(mir.impls.iter().flat_map(|imp| imp.methods.iter()))
@@ -50,6 +50,13 @@ pub struct BuildOptions {
     pub target_triple: Option<String>,
     /// Native libraries / search paths for `use c` imports (RFC-0004, Week 42).
     pub ffi: FfiLinkOptions,
+    /// The native exports of a project's native check ([`crate::native_codegen_selection`]):
+    /// the exports its modules' objects converge to. With them, every module of a project
+    /// compiles once and in parallel; without them, in dependency order until they converge.
+    pub native_exports: Option<HashMap<String, crate::jit::NativeExport>>,
+    /// The directory of the persistent Cranelift function cache of a project build
+    /// (DESIGN-CG-007), or `None` to compile every function. Single-file builds ignore it.
+    pub object_cache: Option<PathBuf>,
 }
 
 /// Resolved `-l` libraries and `-L` directories handed to the system linker.
@@ -112,6 +119,9 @@ pub struct BuildReport {
     pub link_ms: f64,
     pub total_ms: f64,
     pub linker_used: String,
+    /// How the persistent function cache served a project build's Cranelift functions;
+    /// `None` without a cache.
+    pub cranelift_cache: Option<crate::object_cache::CacheUse>,
 }
 
 /// Discovered `avocet-rt` library artifacts on disk.
@@ -151,6 +161,7 @@ pub(crate) fn build_native(
                 emit_c_main,
                 target_triple: opts.target_triple.clone(),
                 llvm_symbols: HashSet::new(),
+                function_cache: None,
             },
             fat,
         )?;
@@ -181,6 +192,7 @@ pub fn build_mixed_host(
                 emit_c_main,
                 target_triple: None,
                 llvm_symbols,
+                function_cache: None,
             },
             None,
         )?;
@@ -230,6 +242,7 @@ fn build_host_objects(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: format!("none (--emit-obj, target={target_label})"),
+            cranelift_cache: None,
         });
     }
 
@@ -263,7 +276,6 @@ fn build_host_objects(
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&obj_paths, staticlib, &native, &opts.output_path)
-            .map(|()| "cc (staticlib)".to_string())
     } else if let Some(rlib) = &rt.rlib {
         link_with_rustc(&obj_paths, rlib, &rt.dep_dirs, &native, &opts.output_path)
             .map(|()| "rustc (native linker + avocet-rt)".to_string())
@@ -286,6 +298,7 @@ fn build_host_objects(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        cranelift_cache: None,
     })
 }
 
@@ -309,20 +322,6 @@ pub struct LlvmModules {
     pub symbols: HashMap<String, HashSet<String>>,
     pub objects: Vec<Vec<u8>>,
     pub compile_ms: f64,
-}
-
-/// The functions each module's Cranelift object offers to native bodies of other modules
-/// (`module.fn` spelling), as a Cranelift-only workspace build computes them.
-pub fn project_native_exports(
-    modules: &[(String, &MirProgram)],
-    entry_module: &str,
-    opts: &BuildOptions,
-) -> Result<HashMap<String, crate::jit::NativeExport>, String> {
-    let objects = compile_project_objects(modules, entry_module, opts, None, None, false)?;
-    Ok(objects
-        .into_iter()
-        .flat_map(|obj| obj.native_exports)
-        .collect())
 }
 
 /// Compiles every module of a project to a Cranelift object, importing the functions named in
@@ -359,6 +358,13 @@ fn compile_project_objects(
                     .and_then(|symbols| symbols.get(mod_name))
                     .cloned()
                     .unwrap_or_default(),
+                function_cache: opts.object_cache.as_deref().map(|dir| {
+                    crate::object_cache::cranelift_pack_path(
+                        dir,
+                        mod_name,
+                        opts.target_triple.as_deref(),
+                    )
+                }),
             },
             fat,
             native_exports,
@@ -405,6 +411,16 @@ fn compile_project_objects(
             }
         }
     }
+    if let Some(known) = &opts.native_exports {
+        native_exports.extend(
+            known
+                .iter()
+                .map(|(name, export)| (name.clone(), export.clone())),
+        );
+        return compile_parallel(modules, |(mod_name, mir)| {
+            compile(mod_name, mir, &native_exports)
+        });
+    }
     let mut objects = Vec::with_capacity(modules.len());
     let mut seen = Vec::with_capacity(modules.len());
     for (mod_name, mir) in modules {
@@ -437,6 +453,47 @@ fn compile_project_objects(
         }
     }
     Ok(objects)
+}
+
+/// Runs `compile` for every module, one thread per available CPU at most, and returns the
+/// results in module order; the first error in that order is returned.
+fn compile_parallel<T: Send>(
+    modules: &[(String, &MirProgram)],
+    compile: impl Fn(&(String, &MirProgram)) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(modules.len());
+    if workers <= 1 {
+        return modules.iter().map(compile).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut results: Vec<Option<Result<T, String>>> = modules.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(module) = modules.get(index) else {
+                            break done;
+                        };
+                        done.push((index, compile(module)));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            for (index, result) in handle.join().expect("module compile worker panicked") {
+                results[index] = Some(result);
+            }
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("every module is compiled"))
+        .collect()
 }
 
 /// Compiles a multi-module/multi-package project into per-module relocatable `.o`/`.obj` files
@@ -486,10 +543,17 @@ pub(crate) fn build_project_native(
         llvm.as_ref().map(|l| &l.symbols),
         prefer_direct_cc,
     )?;
+    let mut cranelift_cache = opts
+        .object_cache
+        .as_ref()
+        .map(|_| crate::object_cache::CacheUse::default());
     for ((mod_name, _), obj) in modules.iter().zip(objects) {
         let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
         total_compile_ms += obj.compile_ms;
+        if let (Some(total), Some(used)) = (&mut cranelift_cache, obj.cache_use) {
+            *total += used;
+        }
 
         if opts.emit_object_only {
             if is_entry {
@@ -546,6 +610,7 @@ pub(crate) fn build_project_native(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: "none (--emit-obj)".to_string(),
+            cranelift_cache,
         });
     }
 
@@ -553,7 +618,6 @@ pub(crate) fn build_project_native(
     let link_result = if prefer_direct_cc {
         let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
         link_with_cc(&tmp_objs, staticlib, &native, &opts.output_path)
-            .map(|()| "cc (staticlib)".to_string())
     } else if let Some(rlib) = &rt.rlib {
         link_with_rustc(&tmp_objs, rlib, &rt.dep_dirs, &native, &opts.output_path)
             .map(|()| "rustc (native linker + avocet-rt)".to_string())
@@ -568,6 +632,15 @@ pub(crate) fn build_project_native(
     }
     let linker_used = link_result?;
     let link_ms = link_start.elapsed().as_secs_f64() * 1000.0;
+    // The packs of modules this project no longer has (DESIGN-CG-007 capacity policy).
+    if let Some(dir) = &opts.object_cache {
+        let names: Vec<&str> = modules.iter().map(|(name, _)| name.as_str()).collect();
+        crate::object_cache::remove_stale_cranelift_packs(
+            dir,
+            &names,
+            opts.target_triple.as_deref(),
+        );
+    }
 
     Ok(BuildReport {
         output_path: opts.output_path.clone(),
@@ -576,6 +649,7 @@ pub(crate) fn build_project_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used,
+        cranelift_cache,
     })
 }
 
@@ -590,14 +664,30 @@ fn has_cc_linker() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
+/// Whether the default Linux link uses LLVM `lld`: it links the large `avocet-rt` staticlib
+/// several times faster than GNU ld. `AVOCET_CC` selects a linker explicitly and turns this off.
+fn use_lld() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("AVOCET_CC").is_none()
+        && Command::new("ld.lld")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
+/// Links with the host C compiler and returns the linker description for the build summary.
 fn link_with_cc(
     obj_paths: &[PathBuf],
     staticlib: &Path,
     native: &NativeLibs,
     output_path: &Path,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let cc = host_cc();
+    let lld = use_lld();
     let mut cmd = Command::new(&cc);
+    if lld {
+        cmd.arg("-fuse-ld=lld");
+    }
     for obj in obj_paths {
         cmd.arg(obj);
     }
@@ -621,7 +711,11 @@ fn link_with_cc(
             cc.to_string_lossy()
         ));
     }
-    Ok(())
+    Ok(if lld {
+        "cc + lld (staticlib)".to_string()
+    } else {
+        "cc (staticlib)".to_string()
+    })
 }
 
 fn link_with_rustc(
@@ -889,6 +983,7 @@ fn build_cross_native(
             emit_c_main: true,
             target_triple: Some(triple.to_string()),
             llvm_symbols: HashSet::new(),
+            function_cache: None,
         },
         fat,
     )?;
@@ -951,6 +1046,7 @@ fn build_cross_native(
         link_ms,
         total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
         linker_used: format!("{cc_bin} (cross staticlib, target={triple})"),
+        cranelift_cache: None,
     })
 }
 

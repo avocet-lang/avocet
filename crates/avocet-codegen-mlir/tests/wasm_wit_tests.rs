@@ -448,6 +448,105 @@ fn wit_generator_rejects_types_without_a_component_representation() {
 }
 
 #[test]
+fn wasm_equality_lowering_carries_the_typed_plan() {
+    let mir = compile_mir(
+        "wasm_value_eq_plan.avo",
+        r#"
+pub fn main() {
+    let left: [i64] = []
+    let right: [i64] = []
+    assert left == right
+}
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_value_eq_plan".to_string(),
+        include_tests: false,
+    };
+    let report =
+        emit_wasm_component(&mir, &opts).expect("plan-carrying WASM equality should lower");
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    // The comparison calls the generated equality function of `[i64]`, which the module
+    // defines and the WASM emitter compiles like any other function (DESIGN-FE-003).
+    let list_eq = avocet_mir::value_eq_glue::eq_function_name(&avocet_hir::Ty::List(Box::new(
+        avocet_hir::Ty::I64,
+    )));
+    assert!(text.contains(&format!("func.call @{list_eq}(")), "{text}");
+    assert!(text.contains(&format!("func.func @{list_eq}(")), "{text}");
+    assert!(!report.binary.core_wasm.is_empty());
+}
+
+#[test]
+fn wasm_nested_aggregate_equality_consumes_record_and_tuple_plans() {
+    let mir = compile_mir(
+        "wasm_value_eq_aggregate.avo",
+        r#"
+pub struct Pair { pub left: i64, pub right: f64 }
+pub struct Inner { pub value: i64, pub label: str }
+pub struct Nested { pub inner: Inner, pub ready: bool }
+pub fn record_eq(a: Pair, b: Pair) -> bool { return a == b }
+pub fn tuple_eq(a: (i64, str), b: (i64, str)) -> bool { return a == b }
+pub fn tuple_ne(a: (i64, str), b: (i64, str)) -> bool { return a != b }
+pub fn nested_eq(a: Nested, b: Nested) -> bool { return a == b }
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_value_eq_aggregate".to_string(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &opts)
+        .expect("flat Record/Tuple ValueEqPlans should lower to WASM");
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    // Each compared type has one generated function in the module. A nested Record of
+    // primitive fields alone (`Inner`) is compared inline in its parent's function.
+    let named = |name: &str| avocet_hir::Ty::Named {
+        name: name.into(),
+        args: Vec::new(),
+    };
+    for ty in [
+        named("Pair"),
+        named("Nested"),
+        avocet_hir::Ty::Tuple(vec![avocet_hir::Ty::I64, avocet_hir::Ty::Str]),
+    ] {
+        let name = avocet_mir::value_eq_glue::eq_function_name(&ty);
+        assert!(
+            text.contains(&format!("func.func @{name}(")),
+            "{ty}: {text}"
+        );
+    }
+    let inner = avocet_mir::value_eq_glue::eq_function_name(&named("Inner"));
+    assert!(!text.contains(&format!("@{inner}")), "{text}");
+    assert!(!report.binary.core_wasm.is_empty());
+}
+
+#[test]
+fn wasm_map_equality_reports_a_target_specific_error() {
+    let mir = compile_mir(
+        "wasm_map_eq.avo",
+        r#"
+pub fn main() {
+    let left = {1: 2}
+    let right = {1: 2}
+    assert left == right
+}
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_map_eq".to_string(),
+        include_tests: false,
+    };
+    let error = emit_wasm_component(&mir, &opts).unwrap_err();
+    assert!(
+        error.contains("Map equality is not supported by the WASM target"),
+        "{error}"
+    );
+}
+
+#[test]
 fn wasm_lowers_id_values_as_two_i64_function_lanes() {
     let src = r#"
 struct Node {

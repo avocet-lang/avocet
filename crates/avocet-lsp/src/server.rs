@@ -18,7 +18,7 @@ use salsa::Setter;
 use serde_json::{Value, json};
 
 use crate::features::{
-    build_code_actions, build_code_lenses, build_completion, build_document_symbols,
+    RelatedFile, build_code_actions, build_code_lenses, build_completion, build_document_symbols,
     build_formatting_edits, build_hover, location_json, lsp_symbol_kind, to_lsp_diagnostics,
 };
 use crate::protocol::{
@@ -150,6 +150,11 @@ impl LspServer {
             .unwrap_or_default();
 
         let mut stamps = vec![(manifest.to_path_buf(), modified(manifest))];
+        let lockfile = manifest
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(avocet_pkg::LOCKFILE_NAME);
+        stamps.push((lockfile.clone(), modified(&lockfile)));
         let mut entries = Vec::new();
         let workspace = match avocet_pkg::resolve_workspace_offline(manifest) {
             Ok(workspace) => {
@@ -658,6 +663,18 @@ impl LspServer {
             .unwrap_or_else(|| path_to_uri(Path::new(file_key)))
     }
 
+    /// URI and, when loaded, text of a file that a diagnostic of another file points into.
+    fn related_file(&self, file_key: &str) -> RelatedFile {
+        let key = path_to_key(Path::new(file_key));
+        RelatedFile {
+            uri: self.resolve_uri_for_key(file_key),
+            source: self
+                .files
+                .get(&key)
+                .map(|vfile| SourceFile::new(file_key, vfile.text(&self.db).clone())),
+        }
+    }
+
     fn publish_diagnostics_for_uri(&mut self, uri: &str) -> Value {
         let Some((key, vfile)) = self.ensure_uri_loaded(uri) else {
             return json_rpc_notification(
@@ -668,9 +685,8 @@ impl LspServer {
         let vdeps = self.deps_for(&key, vfile);
         let checked = self.check_native_file(vfile, vdeps);
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
-        let lsp_diags = to_lsp_diagnostics(uri, &source, &checked.diagnostics, |f| {
-            self.resolve_uri_for_key(f)
-        });
+        let lsp_diags =
+            to_lsp_diagnostics(uri, &source, &checked.diagnostics, |f| self.related_file(f));
         self.last_diagnostics.insert(key, checked.diagnostics);
 
         json_rpc_notification(
@@ -816,7 +832,7 @@ impl LspServer {
         };
         let source = SourceFile::new(&key, vfile.text(&self.db).clone());
 
-        build_code_actions(uri, &source, &diags, range, |f| self.resolve_uri_for_key(f))
+        build_code_actions(uri, &source, &diags, range, |f| self.related_file(f))
     }
 
     fn handle_code_lens(&mut self, params: &Value) -> Vec<Value> {

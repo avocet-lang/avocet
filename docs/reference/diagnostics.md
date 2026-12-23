@@ -49,6 +49,9 @@
 | `E3020` | 실행 또는 `const` 평가 중 정수를 0으로 나누거나 나머지를 구함 |
 | `E3021` | 실행 또는 `const` 평가 중 정수 산술·변환의 범위 초과 ([산술 규칙](../adr/0007-checked-integer-arithmetic.md), [COR-6 검증 현황](../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)) |
 | `E3023` | [리스트 읽기 범위 위반](../adr/0009-list-index-out-of-bounds.md) (`index_out_of_bounds`, 정적 오류 또는 동적 트랩) |
+| `E3024` | 잘못된 정수 시프트 횟수 (`invalid_shift_count`; 왼쪽 타입·폭, 횟수 타입·값 포함, 시프트 연산자 위치) |
+| `E3025` | 유효하지 않은 `clamp` 경계 (`invalid_clamp_bounds`; NaN 또는 `lo > hi`) |
+| `E3026` | Pool identity 고갈 (`pool_identity_exhausted`) 또는 재사용 가능한 slot·새 slot index 고갈 (`pool_slot_identity_exhausted`). 메모리 부족·target 주소 공간 고갈과는 다른 원인이다. `kind`, `operation` field를 포함하고 실패한 `Pool.new`, `Pool.with_capacity`, `Pool.insert` call expression을 가리킨다. |
 | `E3022` | 해제된 콜백 호출 |
 | `E3099` | `assert` 실패 또는 네이티브 맵에서 없는 키 읽기(`map key not found`) |
 
@@ -75,6 +78,13 @@
 | `E4017` | 대상 백엔드가 값이나 연산을 컴파일할 수 없음 |
 | `E4018` | 비동기 함수 밖의 `.await` |
 | `W4019` | 사용하지 않음. 네이티브 본문 거부는 [ADR-0008](../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고 |
+| `E4020` | 알 수 없는 [선언 Attribute](../spec/avocet-spec.ko.md#선언-attribute) |
+| `E4021` | 잘못된 Attribute 인자: 알 수 없는 키, 문자열이 아니거나 보간된 값, 빈 `replacement`, 잘못된 `since` 버전, 인자 없는 Attribute의 `()` |
+| `E4022` | Attribute를 붙일 수 없는 대상 |
+| `E4023` | 한 선언에 같은 Attribute를 반복 |
+| `E4024` | 한 Attribute에 같은 인자를 반복 |
+| `W4025` | `@deprecated` 선언 사용 |
+| `W4026` | `@experimental` 선언 사용 |
 
 ## E50xx 이후
 

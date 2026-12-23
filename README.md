@@ -73,7 +73,7 @@ avocet/
 | 명령과 진단 찾기 | [CLI](docs/reference/cli.md), [진단 코드](docs/reference/diagnostics.md), [타깃 지원표](docs/reference/target-support.md) |
 | 내부 구조 이해 | [비전](docs/vision.md), [아키텍처](docs/architecture/README.md), [설계](docs/design/README.md), [결정 기록](docs/adr/README.md), [RFC](docs/rfcs/README.md) |
 | 개발 참여 | [개발 환경](docs/guides/contributing/development-setup.md), [테스트 전략](docs/quality/testing-strategy.md), [문서 관리 정책](docs/documentation-policy.md), [AGENTS.md](AGENTS.md) |
-| 진행 상황 | [로드맵](docs/roadmap/roadmap.md), [마일스톤](docs/roadmap/milestone.md), [CHANGELOG](CHANGELOG.md) |
+| 진행 상황 | [로드맵](docs/roadmap/roadmap-1.md), [마일스톤](docs/roadmap/milestone-0.1.md), [CHANGELOG](CHANGELOG.md) |
 | 검증 결과 | [보고서 목록](docs/reports/README.md), [0.1.1 게이트](docs/reports/release-validation/v0.1.1-release-gate.md), [beta.3](docs/reports/release-validation/v0.1.0-beta.3-release-validation.md), [beta.4](docs/reports/release-validation/v0.1.0-beta.4-release-validation.md) |
 | 변환 도구 | [Python / Rust 변환기](tools/transpile/README.md) |
 

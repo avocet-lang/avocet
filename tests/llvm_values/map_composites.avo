@@ -1,0 +1,214 @@
+struct Entry {
+    name: str
+    value: i64
+}
+
+enum Change {
+    Inserted(Entry)
+    Removed(i64)
+    Idle
+}
+
+fn composite_map_values() -> i64 {
+    let mut values: {i64: Entry?} = {
+        1: Some(Entry { name: "before", value: 7 }),
+        2: none
+    }
+    let snapshot = values
+    values[1] = Some(Entry { name: "after", value: 11 })
+    let present = values.contains(1)
+    let lookup = values.get(1)
+    let key_count = values.keys().len()
+    assert present and key_count == 2 and values.len == 2
+    assert match lookup {
+        Some(Some(entry)) => entry.value == 11,
+        Some(none) => false,
+        none => false
+    }
+    assert match values.get(2) {
+        Some(none) => true,
+        Some(Some(_)) => false,
+        none => false
+    }
+    assert match values.get(3) {
+        none => true,
+        Some(_) => false
+    }
+    let current = match values[1] {
+        Some(entry) => entry.value,
+        none => 0
+    }
+    let removed = values.remove(1)
+    assert match removed {
+        Some(Some(entry)) => entry.value == 11,
+        _ => false
+    }
+    assert not values.contains(1) and values.len == 1
+    assert match snapshot[1] {
+        Some(entry) => entry.value == 7,
+        none => false
+    }
+
+    return current
+}
+
+fn tuple_map_value() -> i64 {
+    let mut values: {i64: (i64, str)} = {1: (3, "tuple")}
+    let snapshot = values
+    values[1] = (5, "updated")
+    let previous = snapshot[1]
+    let current = values[1]
+    let fetched = values.get(1)
+    let removed = values.remove(1)
+    assert match fetched {
+        Some(value) => value.0 == 5 and value.1 == "updated",
+        none => false
+    }
+    assert match removed {
+        Some(value) => value.0 == 5 and value.1 == "updated",
+        none => false
+    }
+    return previous.0 + current.0
+}
+
+fn result_map_value() -> i64 {
+    let mut values: {i64: Result<i64, str>} = {1: Ok(13), 2: Err("failure")}
+    let snapshot = values
+    values[1] = Err("replaced")
+    let fetched = values.get(2)
+    let missing = values.get(3)
+    let previous = snapshot[1]
+    let current = values[1]
+    let value = match previous {
+        Ok(number) => number,
+        Err(_) => 0
+    }
+    let replaced = match current {
+        Ok(_) => 0,
+        Err(message) => message.len()
+    }
+    let fetched_length = match fetched {
+        Some(Err(message)) => message.len(),
+        Some(Ok(_)) => 0,
+        none => 0
+    }
+    let removed = values.remove(2)
+    assert match removed {
+        Some(Err(message)) => message == "failure",
+        Some(Ok(_)) => false,
+        none => false
+    }
+    assert match missing {
+        none => true,
+        Some(_) => false
+    }
+    return value + replaced + fetched_length
+}
+
+fn enum_map_value() -> i64 {
+    let mut values: {i64: Change} = {
+        1: Change.Inserted(Entry { name: "event", value: 17 }),
+        2: Change.Removed(19),
+        3: Change.Idle
+    }
+    let snapshot = values
+    let fetched = snapshot.get(1)
+    values[1] = Change.Idle
+    assert match fetched {
+        Some(Change.Inserted(entry)) => entry.value == 17,
+        Some(_) => false,
+        none => false
+    }
+    let previous = match snapshot[1] {
+        Change.Inserted(entry) => entry.value,
+        _ => 0
+    }
+    let removed = match values[2] {
+        Change.Removed(value) => value,
+        _ => 0
+    }
+    let removed_entry = values.remove(2)
+    assert match removed_entry {
+        Some(Change.Removed(value)) => value == 19,
+        Some(_) => false,
+        none => false
+    }
+    return previous + removed
+}
+
+fn direct_record_map_value() -> i64 {
+    let mut values: {i64: Entry} = {1: Entry { name: "before", value: 23 }}
+    let snapshot = values
+    values[1] = Entry { name: "after", value: 29 }
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(entry) => entry.value == 29,
+        none => false
+    }
+    let current_entry = values[1]
+    let previous_entry = snapshot[1]
+    let current = current_entry.value
+    let previous = previous_entry.value
+    let removed = values.remove(1)
+    assert match removed {
+        Some(entry) => entry.value == 29 and entry.name == "after",
+        none => false
+    }
+    return current + previous
+}
+
+fn list_map_value() -> i64 {
+    let mut values: {i64: [str]} = {1: ["a", "bb"]}
+    let snapshot = values
+    values[1] = ["ccc"]
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(items) => items.len() == 1 and items[0] == "ccc",
+        none => false
+    }
+    let saved = snapshot[1]
+    let removed = values.remove(1)
+    assert match removed {
+        Some(items) => items.len() == 1 and items[0] == "ccc",
+        none => false
+    }
+    return saved.len()
+}
+
+fn nested_map_value() -> i64 {
+    let mut values: {i64: {i64: str}} = {1: {2: "saved"}}
+    let snapshot = values
+    values[1] = {2: "new", 3: "more"}
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(inner) => inner[2] == "new" and inner.len == 2,
+        none => false
+    }
+    let saved = snapshot[1]
+    let previous = saved[2]
+    let current = values[1]
+    let changed = current[3]
+    let removed = values.remove(1)
+    assert match removed {
+        Some(inner) => inner[2] == "new" and inner[3] == "more" and inner.len == 2,
+        none => false
+    }
+    let found = snapshot.contains(1)
+    let nested_size = saved.len
+    assert found
+    return previous.len() + changed.len() + nested_size
+}
+
+pub fn main() {
+    println(composite_map_values() + tuple_map_value() + result_map_value() + enum_map_value() + direct_record_map_value() + list_map_value() + nested_map_value())
+}
+
+test "LLVM Maps use generated descriptors for optional record values" {
+    assert composite_map_values() == 11
+    assert tuple_map_value() == 8
+    assert result_map_value() == 28
+    assert enum_map_value() == 36
+    assert direct_record_map_value() == 52
+    assert list_map_value() == 2
+    assert nested_map_value() == 10
+}

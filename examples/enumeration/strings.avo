@@ -1,0 +1,15 @@
+pub fn main() {
+    let text = "Hi 🐦"
+    for (index, scalar) in text.chars().enumerate() {
+        println("{index}: {scalar}")
+    }
+}
+
+test "string characters are indexed by Unicode scalar position" {
+    let indexed = "Hi 🐦".chars().enumerate()
+    assert indexed.len == 4
+    assert indexed[0].0 == 0
+    assert indexed[0].1 == "H"
+    assert indexed[3].0 == 3
+    assert indexed[3].1 == "🐦"
+}

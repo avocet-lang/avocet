@@ -1,7 +1,7 @@
 //! Runtime layout selection and callable adapters for native values.
 
 use avocet_hir::Ty;
-use avocet_rt::ValueKind;
+use avocet_rt::{MapKeyKind, ValueKind};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
@@ -13,7 +13,7 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Str => Some(ValueKind::String),
         Ty::List(elem) if **elem == Ty::Str => Some(ValueKind::StringList),
         Ty::List(elem) if !avocet_mir::needs_rc(elem) => Some(ValueKind::List),
-        Ty::Map { key, value } if map_key(key) && value_kind(value).is_some() => {
+        Ty::Map { key, value } if map_key(key) && map_value_supported(value) => {
             Some(ValueKind::Map)
         }
         Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
@@ -23,6 +23,38 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
         Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
         _ => None,
+    }
+}
+
+pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
+    match ty {
+        Ty::I64 | Ty::U64 | Ty::Bool => Some(MapKeyKind::Scalar),
+        Ty::Str => Some(MapKeyKind::String),
+        _ => None,
+    }
+}
+
+/// Map descriptors currently available without a compiler-generated release scanner.
+pub(super) fn map_value_supported(ty: &Ty) -> bool {
+    value_kind(ty).is_some()
+        || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
+        || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
+        || map_inline_layout(ty).is_some()
+        || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
+        // Composite boxed values use compiler-generated ValueDescriptorV1 callbacks. The JIT
+        // ownership pass validates concrete record/enum layouts before code generation.
+        || matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. })
+        || matches!(ty, Ty::List(elem) if map_value_supported(elem))
+}
+
+/// Direct multiword values kept inline in a Map slot. `Id<T>` and its niche optional use the
+/// same two-word representation, so their descriptor is trivial and does not need callbacks.
+pub(super) fn map_inline_layout(ty: &Ty) -> Option<(u32, u8)> {
+    let is_id = |ty: &Ty| matches!(ty, Ty::Named { name, .. } if name == super::jit_core::ARENA_ID);
+    if is_id(ty) || matches!(ty, Ty::Optional(inner) if is_id(inner)) {
+        Some((16, 3))
+    } else {
+        None
     }
 }
 
@@ -54,6 +86,9 @@ pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
 }
 
 pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
+    if matches!(ty, Ty::Optional(inner) if **inner == Ty::Str) {
+        return Some("avocet_optional_str_drop");
+    }
     if is_str_pair_list(ty) {
         return Some("avocet_list_drop_str_pairs");
     }
@@ -82,8 +117,11 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
     {
         return Some("avocet_net_drop");
     }
+    if matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value)) {
+        return Some("avocet_map_drop_v1");
+    }
     match value_kind(ty)? {
-        ValueKind::Map => Some("avocet_map_drop"),
+        ValueKind::Map => Some("avocet_map_drop_v1"),
         ValueKind::Closure => Some("avocet_closure_drop"),
         ValueKind::PythonObject => Some("avocet_py_object_drop"),
         ValueKind::PythonError => Some("avocet_py_error_drop"),

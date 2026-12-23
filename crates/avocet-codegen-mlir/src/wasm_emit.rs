@@ -40,6 +40,11 @@ const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
 
 pub(super) const FN_ALLOC: u32 = 1;
+/// The header of a stack-promoted record or list, which linear memory holds like any other.
+/// MIR counts no references to it, so it never says it is unique and an update that needs a
+/// unique object copies it. A negative count stays negative through `__avocet_rc_inc`, and
+/// `__avocet_rc_dec` leaves it alone.
+const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const FN_RC_INC: u32 = 2;
 pub(super) const FN_RC_DEC: u32 = 3;
 pub(super) const FN_LIST_NEW: u32 = 4;
@@ -50,7 +55,9 @@ const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
 const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
 const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
 const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
-const FN_BOUNDS_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_SHIFT_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_CLAMP_TRAP: u32 = FN_SHIFT_TRAP + 1;
+const FN_BOUNDS_TRAP: u32 = FN_CLAMP_TRAP + 1;
 const FN_WRITE_STDOUT: u32 = FN_BOUNDS_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
@@ -261,7 +268,13 @@ pub(crate) fn emit_wasm_module(
         params: vec![],
         results: vec![],
     });
-    for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
+    for _ in [
+        FN_CONTRACT_TRAP,
+        FN_OVERFLOW_TRAP,
+        FN_DIV_ZERO_TRAP,
+        FN_SHIFT_TRAP,
+        FN_CLAMP_TRAP,
+    ] {
         func_type_indices.push(trap_sig);
         // A host may reuse an instance after a bounds trap.
         code_bodies.push(vec![0, 0x41, 0, 0x24, 6, 0x00, 0x0B]); // clear bounds code; unreachable
@@ -303,9 +316,12 @@ pub(crate) fn emit_wasm_module(
         fn_index_map.insert(f.name.clone(), (user_function_start + i as u32, sig));
     }
 
-    // Compile each user `MlirFunc` to valid Core WASM bytecode.
+    // Compile each user `MlirFunc` to valid Core WASM bytecode. Every function's unsupported
+    // operations are reported, so an operation inside a generated equality function (such as
+    // Map equality) reaches the diagnostic even when its caller fails too.
+    let mut errors = Vec::new();
     for f in &module.functions {
-        let body = compile_mlir_func_to_wasm(
+        match compile_mlir_func_to_wasm(
             f,
             &fn_index_map,
             &field_offsets,
@@ -313,8 +329,13 @@ pub(crate) fn emit_wasm_module(
             imports,
             sys_index,
             &mut data,
-        )?;
-        code_bodies.push(body);
+        ) {
+            Ok(body) => code_bodies.push(body),
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
 
     let (resolve, world) = parse_component_wit(&wit.wit_text, false)?;
@@ -473,11 +494,13 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     let mut names = Vec::new();
-    write_u32_leb(&mut names, 4);
+    write_u32_leb(&mut names, 6);
     for (index, name) in [
         (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
         (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
         (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+        (FN_SHIFT_TRAP, "E3024: invalid_shift_count"),
+        (FN_CLAMP_TRAP, "E3025: invalid_clamp_bounds"),
         (FN_BOUNDS_TRAP, "E3023: index_out_of_bounds"),
     ] {
         write_u32_leb(&mut names, imports + index);
@@ -1137,6 +1160,9 @@ struct WasmFnCompiler<'a> {
     code: Vec<u8>,
     /// Operations this backend cannot compile; any entry fails the build (WASM-2).
     unsupported: Vec<String>,
+    /// Scalar `memref.alloca` slots kept in WASM locals, with their element types
+    /// (see [`register_scalar_slots`]).
+    register_slots: HashMap<String, MlirType>,
 }
 
 impl<'a> WasmFnCompiler<'a> {
@@ -1174,6 +1200,7 @@ impl<'a> WasmFnCompiler<'a> {
             param_count,
             code: Vec::with_capacity(256),
             unsupported: Vec::new(),
+            register_slots: register_scalar_slots(func),
         }
     }
 
@@ -1401,6 +1428,11 @@ impl<'a> WasmFnCompiler<'a> {
                 MlirOp::IndexCast { result, to_ty, .. } => {
                     self.alloc_typed_local(&result.0, to_ty);
                 }
+                MlirOp::MemRefAlloca { result, elem_ty }
+                    if self.register_slots.contains_key(&result.0) =>
+                {
+                    self.alloc_typed_local(&result.0, elem_ty);
+                }
                 MlirOp::MemRefAlloca { result, .. }
                 | MlirOp::MemRefAlloc { result, .. }
                 | MlirOp::AvocetDropReuse { result, .. }
@@ -1461,6 +1493,80 @@ impl<'a> WasmFnCompiler<'a> {
     fn emit_i64_const(&mut self, value: i64) {
         self.code.push(0x42);
         write_i64_leb(&mut self.code, value);
+    }
+
+    /// RFC-0022 shift on 64-bit words that MLIR widened with their signedness. Any count
+    /// outside `0..width` is `E3024`: read as unsigned, a negative count is also too large,
+    /// and the check comes before the shift so WASM's count masking never applies. A left
+    /// shift keeps the low `width` bits, re-extended for a signed type.
+    fn emit_checked_shift(
+        &mut self,
+        result: &MlirValue,
+        lhs: &MlirValue,
+        rhs: &MlirValue,
+        width: i64,
+        signed: bool,
+        shl: bool,
+    ) {
+        const WORD: WasmValType = WasmValType::I64;
+        self.emit_get(rhs, WORD);
+        self.emit_i64_const(width);
+        self.code.push(0x5A); // i64.ge_u
+        self.emit_integer_trap_if(FN_SHIFT_TRAP);
+        self.emit_get(lhs, WORD);
+        self.emit_get(rhs, WORD);
+        self.code.push(match (shl, signed) {
+            (true, _) => 0x86,      // i64.shl
+            (false, true) => 0x87,  // i64.shr_s
+            (false, false) => 0x88, // i64.shr_u
+        });
+        if shl && width < 64 {
+            self.emit_i64_const((1_i64 << width) - 1);
+            self.code.push(0x83); // i64.and
+            if signed {
+                self.emit_i64_const(64 - width);
+                self.code.push(0x86);
+                self.emit_i64_const(64 - width);
+                self.code.push(0x87);
+            }
+        }
+        self.emit_set(result, WORD);
+    }
+
+    /// RFC-0022 `clamp(lo, hi)`: `E3025` unless `lo <= hi` (a NaN bound fails the float
+    /// comparison), then `x < lo ? lo : (x > hi ? hi : x)`, so a NaN receiver stays NaN.
+    /// Integers are 64-bit words that MLIR widened with their signedness.
+    fn emit_checked_clamp(
+        &mut self,
+        result: &MlirValue,
+        ty: &MlirType,
+        [value, lo, hi]: [&MlirValue; 3],
+        unsigned: bool,
+        bounds_proven_valid: bool,
+    ) {
+        let wt = mlir_ty_to_wasm(ty);
+        let (lt, gt, le) = match wt {
+            WasmValType::F32 => (0x5D, 0x5E, 0x5F),
+            WasmValType::F64 => (0x63, 0x64, 0x65),
+            _ if unsigned => (0x54, 0x56, 0x58),
+            _ => (0x53, 0x55, 0x57),
+        };
+        if !bounds_proven_valid {
+            self.emit_get(lo, wt);
+            self.emit_get(hi, wt);
+            self.code.extend([le, 0x45]); // le; i32.eqz
+            self.emit_integer_trap_if(FN_CLAMP_TRAP);
+        }
+        self.emit_get(lo, wt);
+        self.emit_get(hi, wt);
+        self.emit_get(value, wt);
+        self.emit_get(value, wt);
+        self.emit_get(hi, wt);
+        self.code.extend([gt, 0x1B]); // x > hi; select
+        self.emit_get(value, wt);
+        self.emit_get(lo, wt);
+        self.code.extend([lt, 0x1B]); // x < lo; select
+        self.emit_set(result, wt);
     }
 
     /// WASM has no overflow flags. For multiplication, verify the quotient of
@@ -1529,24 +1635,48 @@ impl<'a> WasmFnCompiler<'a> {
                 self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
             }
             ("mul", _) => {
-                self.emit_get(rhs, WORD);
-                self.code.extend([0x50, 0x45, 0x04, 0x40]); // if rhs != 0
+                // The overflow flag is computed in the current block and one `if` traps, so
+                // every use of the operands is in one block. Checks nested under `if rhs != 0`
+                // made Wasmtime compute an operand defined by earlier code (an inlined
+                // callee's result) once inside the check and again after it.
+                //
+                // overflow = special | (rhs != 0 & result / divisor != lhs), where `special`
+                // is the signed `MIN * -1` case and `divisor` is 1 whenever dividing by `rhs`
+                // would trap.
+                let divisor = self.alloc_anon_local(WORD);
+                let special = self.alloc_anon_local(WasmValType::I32);
                 if signed {
                     self.emit_get(result, WORD);
                     self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51);
+                    self.code.push(0x51); // i64.eq
                     self.emit_get(rhs, WORD);
                     self.emit_i64_const(-1);
-                    self.code.extend([0x51, 0x71]);
-                    self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
+                    self.code.extend([0x51, 0x71]); // i64.eq; i32.and
+                } else {
+                    self.code.extend([0x41, 0x00]); // i32.const 0
                 }
-                self.emit_get(result, WORD);
+                self.code.push(0x21); // local.set special
+                write_u32_leb(&mut self.code, special);
+                self.emit_i64_const(1);
                 self.emit_get(rhs, WORD);
-                self.code.push(if signed { 0x7F } else { 0x80 });
+                self.emit_get(rhs, WORD);
+                self.code.push(0x50); // i64.eqz
+                self.code.push(0x20); // local.get special
+                write_u32_leb(&mut self.code, special);
+                self.code.extend([0x72, 0x1B]); // i32.or; select
+                self.code.push(0x21); // local.set divisor
+                write_u32_leb(&mut self.code, divisor);
+                self.code.push(0x20); // local.get special
+                write_u32_leb(&mut self.code, special);
+                self.emit_get(rhs, WORD);
+                self.code.extend([0x50, 0x45]); // i64.eqz; i32.eqz
+                self.emit_get(result, WORD);
+                self.code.push(0x20); // local.get divisor
+                write_u32_leb(&mut self.code, divisor);
+                self.code.push(if signed { 0x7F } else { 0x80 }); // i64.div_s / div_u
                 self.emit_get(lhs, WORD);
-                self.code.push(0x52); // i64.ne
+                self.code.extend([0x52, 0x71, 0x72]); // i64.ne; i32.and; i32.or
                 self.emit_integer_trap_if(FN_OVERFLOW_TRAP);
-                self.code.push(0x0B);
             }
             _ => unreachable!(),
         }
@@ -1650,6 +1780,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (WasmValType::I32, ArithIntBinOp::AndI) => 0x71,
                     (WasmValType::I32, ArithIntBinOp::OrI) => 0x72,
                     (WasmValType::I32, ArithIntBinOp::XorI) => 0x73,
+                    (WasmValType::I32, ArithIntBinOp::ShlI) => 0x74,
+                    (WasmValType::I32, ArithIntBinOp::ShRSI) => 0x75,
+                    (WasmValType::I32, ArithIntBinOp::ShRUI) => 0x76,
                     (_, ArithIntBinOp::AddI) => 0x7C,
                     (_, ArithIntBinOp::SubI) => 0x7D,
                     (_, ArithIntBinOp::MulI) => 0x7E,
@@ -1658,6 +1791,9 @@ impl<'a> WasmFnCompiler<'a> {
                     (_, ArithIntBinOp::AndI) => 0x83,
                     (_, ArithIntBinOp::OrI) => 0x84,
                     (_, ArithIntBinOp::XorI) => 0x85,
+                    (_, ArithIntBinOp::ShlI) => 0x86,
+                    (_, ArithIntBinOp::ShRSI) => 0x87,
+                    (_, ArithIntBinOp::ShRUI) => 0x88,
                 };
                 self.code.push(opcode);
                 self.emit_set(result, wt);
@@ -1739,6 +1875,8 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(opcode);
                 self.emit_set(result, WasmValType::I32);
             }
+            // A register slot is its predeclared local: it needs no storage of its own.
+            MlirOp::MemRefAlloca { result, .. } if self.register_slots.contains_key(&result.0) => {}
             MlirOp::MemRefAlloca { result, elem_ty } => {
                 // Mutable scalar slots use the same memory width as the shared layout.
                 self.code.push(0x41);
@@ -1767,6 +1905,15 @@ impl<'a> WasmFnCompiler<'a> {
             MlirOp::MemRefLoad {
                 result,
                 memref,
+                elem_ty,
+                ..
+            } if self.register_slots.contains_key(&memref.0) => {
+                self.emit_get_typed(memref, elem_ty);
+                self.emit_set_typed(result, elem_ty);
+            }
+            MlirOp::MemRefLoad {
+                result,
+                memref,
                 indices,
                 elem_ty,
                 ..
@@ -1787,6 +1934,28 @@ impl<'a> WasmFnCompiler<'a> {
                     self.emit_wasm_load_typed(elem_ty, 0);
                     self.emit_set(result, wt);
                 }
+            }
+            MlirOp::MemRefStore {
+                value,
+                memref,
+                elem_ty,
+                ..
+            } if self.register_slots.contains_key(&memref.0) => {
+                self.emit_get_typed(value, elem_ty);
+                // Keep the truncation a narrow memory store would apply, so a later load
+                // reads the same zero-extended value.
+                match elem_ty {
+                    MlirType::I1 | MlirType::I8 => {
+                        wasm_i32(&mut self.code, 0xFF);
+                        self.code.push(0x71); // i32.and
+                    }
+                    MlirType::I16 => {
+                        wasm_i32(&mut self.code, 0xFFFF);
+                        self.code.push(0x71);
+                    }
+                    _ => {}
+                }
+                self.emit_set_typed(memref, elem_ty);
             }
             MlirOp::MemRefStore {
                 value,
@@ -1974,6 +2143,47 @@ impl<'a> WasmFnCompiler<'a> {
                 operands,
                 attrs,
             } => match op_name.as_str() {
+                "avocet.float_neg" | "avocet.float_abs" | "avocet.float_minmax" => {
+                    if let Some((res, result_ty)) = result {
+                        let wasm_ty = mlir_ty_to_wasm(result_ty);
+                        for (value, _) in operands {
+                            self.emit_get(value, wasm_ty);
+                        }
+                        let opcode = match (op_name.as_str(), result_ty, operands.len()) {
+                            ("avocet.float_abs", MlirType::F32, 1) => 0x8B,
+                            ("avocet.float_abs", MlirType::F64, 1) => 0x99,
+                            ("avocet.float_neg", MlirType::F32, 1) => 0x8C,
+                            ("avocet.float_neg", MlirType::F64, 1) => 0x9A,
+                            ("avocet.float_minmax", MlirType::F32, 2) => {
+                                if attrs
+                                    .iter()
+                                    .any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true))
+                                {
+                                    0x97
+                                } else {
+                                    0x96
+                                }
+                            }
+                            ("avocet.float_minmax", MlirType::F64, 2) => {
+                                if attrs
+                                    .iter()
+                                    .any(|(k, v)| k == "is_max" && *v == MlirAttr::Bool(true))
+                                {
+                                    0xA5
+                                } else {
+                                    0xA4
+                                }
+                            }
+                            _ => {
+                                self.unsupported
+                                    .push("invalid float numeric operation".into());
+                                return;
+                            }
+                        };
+                        self.code.push(opcode);
+                        self.emit_set(res, wasm_ty);
+                    }
+                }
                 "avocet.checked_int" => {
                     if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
                         let op = attr_str(attrs, "operation").expect("checked integer operation");
@@ -1984,6 +2194,33 @@ impl<'a> WasmFnCompiler<'a> {
                     } else {
                         self.unsupported
                             .push("invalid checked integer operation".into());
+                    }
+                }
+                "avocet.checked_shift" => {
+                    if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
+                        let width = attr_int(attrs, "width").unwrap_or(64);
+                        let signed =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('i'));
+                        let shl = attr_str(attrs, "operation") == Some("shl");
+                        self.emit_checked_shift(res, lhs, rhs, width, signed, shl);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked shift operation".into());
+                    }
+                }
+                "avocet.checked_clamp" => {
+                    if let (Some((res, _)), [(value, ty), (lo, _), (hi, _)]) =
+                        (result, operands.as_slice())
+                    {
+                        let unsigned =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('u'));
+                        let proven = attrs.iter().any(|(key, value)| {
+                            key == "bounds_proven_valid" && *value == MlirAttr::Bool(true)
+                        });
+                        self.emit_checked_clamp(res, ty, [value, lo, hi], unsigned, proven);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked clamp operation".into());
                     }
                 }
                 "avocet.wasm_rc_inc" => {
@@ -2070,6 +2307,9 @@ impl<'a> WasmFnCompiler<'a> {
                         );
                         self.call_runtime(FN_LIST_NEW);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_list" {
+                            self.emit_static_header(res);
+                        }
                         for (index, (value, ty)) in operands.iter().enumerate() {
                             let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
                             let elem_addr = self.alloc_anon_local(WasmValType::I32);
@@ -2197,6 +2437,9 @@ impl<'a> WasmFnCompiler<'a> {
                         write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_struct" {
+                            self.emit_static_header(res);
+                        }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
                             let offset = attr_int(attrs, &format!("field_offset_{fi}"))
                                 .unwrap_or((fi * 8) as i64)
@@ -2394,46 +2637,33 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, wt);
                     }
                 }
-                "avocet.wasm_eq" => {
-                    if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
-                        (result, operands.as_slice())
-                        && let Some(ty) =
-                            attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
-                    {
-                        if is_two_word_id(&ty) {
-                            match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
-                                (true, true) => self.emit_pair_eq(left, right),
-                                (true, false) => self.emit_pair_is_zero(left),
-                                (false, true) => self.emit_pair_is_zero(right),
-                                (false, false) => {
-                                    self.unsupported.push(format!(
-                                        "Id equality without a two-word operand ({left_ty:?}, {right_ty:?}; {ty:?})"
-                                    ));
-                                    return;
-                                }
+                "avocet.none_eq" => {
+                    if let (Some((res, _)), [(value, value_ty)]) = (result, operands.as_slice()) {
+                        if attrs.iter().any(|(key, value)| {
+                            key == "two_word" && matches!(value, MlirAttr::Bool(true))
+                        }) {
+                            if *value_ty != MlirType::I128 {
+                                self.unsupported.push(format!(
+                                    "Id? none test without a two-word operand ({value_ty:?})"
+                                ));
+                                return;
                             }
-                            if attrs.iter().any(|(key, value)| {
-                                key == "negate" && matches!(value, MlirAttr::Bool(true))
-                            }) {
-                                self.code.push(0x45); // i32.eqz
-                            }
-                            self.emit_set(res, WasmValType::I32);
-                            return;
+                            self.emit_pair_is_zero(value);
+                        } else {
+                            self.emit_get(value, WasmValType::I32);
+                            self.code.push(0x45); // i32.eqz
                         }
-                        let a = self.alloc_anon_local(WasmValType::I32);
-                        let b = self.alloc_anon_local(WasmValType::I32);
-                        self.emit_get(left, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, a);
-                        self.emit_get(right, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, b);
-                        self.emit_value_eq(&ty, a, b);
                         if attrs.iter().any(|(key, value)| {
                             key == "negate" && matches!(value, MlirAttr::Bool(true))
                         }) {
-                            self.code.push(0x45);
+                            self.code.push(0x45); // i32.eqz
                         }
                         self.emit_set(res, WasmValType::I32);
                     }
+                }
+                "avocet.map_eq" => {
+                    self.unsupported
+                        .push("Map equality is not supported by the WASM target".into());
                 }
                 "avocet.cmp_eq" if operands.iter().all(|(_, ty)| *ty == MlirType::AvocetStr) => {
                     if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
@@ -2675,7 +2905,10 @@ impl<'a> WasmFnCompiler<'a> {
                     {
                         self.emit_enum(res, tag, operands);
                     } else {
-                        self.unsupported.push(format!("builtin call to {callee}"));
+                        self.unsupported.push(format!(
+                            "builtin call to {}",
+                            avocet_mir::source_callee(callee)
+                        ));
                     }
                 }
                 _ => self.unsupported.push(op_name.clone()),
@@ -2687,114 +2920,6 @@ impl<'a> WasmFnCompiler<'a> {
 
     fn call_runtime(&mut self, index: u32) {
         wasm_indexed(&mut self.code, 0x10, self.imports + index);
-    }
-
-    fn emit_value_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        use avocet_hir::Ty;
-        match ty {
-            Ty::Unit => wasm_i32(&mut self.code, 1),
-            Ty::Str => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.call_runtime(FN_STR_EQ);
-            }
-            Ty::Optional(inner) => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.code.extend([0x45, 0x45]);
-                }
-                self.code.extend([0x71, 0x04, 0x7F]);
-                self.emit_payload_eq(inner, a, b);
-                self.code.push(0x05);
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code.extend([0x46, 0x0B]);
-            }
-            Ty::Result { ok, err } => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I64, 0);
-                }
-                self.code.extend([0x51, 0x04, 0x7F]);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I64, 0);
-                self.code.extend([0x50, 0x04, 0x7F]);
-                self.emit_payload_eq(ok, a, b);
-                self.code.push(0x05);
-                self.emit_payload_eq(err, a, b);
-                self.code.extend([0x0B, 0x05]);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::List(item) => {
-                let size = self.alloc_anon_local(WasmValType::I32);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                wasm_indexed(&mut self.code, 0x22, size);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                self.code.extend([0x46, 0x04, 0x7F]);
-                let equal = self.alloc_anon_local(WasmValType::I32);
-                wasm_i32(&mut self.code, 1);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x02, 0x40, 0x03, 0x40]);
-                // Exit if the list is exhausted or the prior elements differ.
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x45);
-                wasm_indexed(&mut self.code, 0x20, size);
-                self.code.extend([0x45, 0x72, 0x0D, 1]);
-                wasm_indexed(&mut self.code, 0x20, size);
-                wasm_i32(&mut self.code, 1);
-                self.code.push(0x6B);
-                wasm_indexed(&mut self.code, 0x21, size);
-                let item_ty = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(item));
-                let locals = [a, b].map(|value| {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
-                    wasm_indexed(&mut self.code, 0x20, size);
-                    wasm_i32(&mut self.code, 3);
-                    self.code.extend([0x74, 0x6A]);
-                    self.emit_wasm_load(item_ty, 0);
-                    let local = self.alloc_anon_local(item_ty);
-                    wasm_indexed(&mut self.code, 0x21, local);
-                    local
-                });
-                self.emit_value_eq(item, locals[0], locals[1]);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x0C, 0, 0x0B, 0x0B]);
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x05);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::Tuple(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } | Ty::Error => {
-                self.unsupported
-                    .push(format!("structural equality of {ty}"));
-            }
-            other => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code
-                    .push(match mlir_ty_to_wasm(&crate::lower::ty_to_mlir(other)) {
-                        WasmValType::I32 => 0x46,
-                        WasmValType::I64 => 0x51,
-                        WasmValType::F32 => 0x5B,
-                        WasmValType::F64 => 0x61,
-                    });
-            }
-        }
-    }
-
-    fn emit_payload_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        let word = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(ty));
-        let locals = [a, b].map(|value| {
-            wasm_indexed(&mut self.code, 0x20, value);
-            self.emit_wasm_load(word, 8);
-            let local = self.alloc_anon_local(word);
-            wasm_indexed(&mut self.code, 0x21, local);
-            local
-        });
-        self.emit_value_eq(ty, locals[0], locals[1]);
     }
 
     fn emit_system_call(
@@ -3432,6 +3557,16 @@ impl<'a> WasmFnCompiler<'a> {
         }
     }
 
+    /// Marks the object `res` as stack promoted (see [`STATIC_HEADER`]).
+    fn emit_static_header(&mut self, res: &MlirValue) {
+        self.emit_get(res, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6B); // i32.sub
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, STATIC_HEADER);
+        self.emit_wasm_store(WasmValType::I64, 0);
+    }
+
     fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {
         // Optional IDs use the shared zero-pair niche representation, so Some(id) is the
         // ID's two lanes directly rather than an allocated tagged object.
@@ -3589,16 +3724,6 @@ fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> 
     })
 }
 
-fn is_two_word_id(ty: &avocet_hir::Ty) -> bool {
-    use avocet_hir::Ty;
-    matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-        || matches!(
-            ty,
-            Ty::Optional(inner)
-                if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-        )
-}
-
 fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
     attrs.iter().find_map(|(key, value)| match value {
         MlirAttr::Int(n) if key == name => Some(*n),
@@ -3646,6 +3771,117 @@ fn mlir_op_kind(op: &MlirOp) -> String {
         .next()
         .unwrap_or("operation")
         .to_string()
+}
+
+/// The rank-0 `memref.alloca` slots of `func` whose address never leaves a scalar
+/// `memref.load`/`memref.store`, mapped to their element types.
+///
+/// `scf_memref_lower` turns each non-escaping mutable local into such a slot. Their addresses
+/// are never observed, so the emitter keeps them in WASM locals instead of allocating linear
+/// memory per slot and loading and storing through it on every access. Any other use of the
+/// slot value (a call argument, a branch or yield value, a capture) keeps it in memory.
+fn register_scalar_slots(func: &MlirFunc) -> HashMap<String, MlirType> {
+    fn collect(ops: &[MlirOp], slots: &mut HashMap<String, MlirType>) {
+        for op in ops {
+            if let MlirOp::MemRefAlloca { result, elem_ty } = op {
+                slots.insert(result.0.clone(), elem_ty.clone());
+            }
+            for_each_region(op, |inner| collect(inner, slots));
+        }
+    }
+    fn escape(ops: &[MlirOp], slots: &HashMap<String, MlirType>, escaped: &mut BTreeSet<String>) {
+        for op in ops {
+            let operands = crate::verifier::op_operands(op);
+            let slot_access = match op {
+                MlirOp::MemRefLoad {
+                    memref, indices, ..
+                } if indices.is_empty() => Some(memref),
+                MlirOp::MemRefStore {
+                    memref, indices, ..
+                } if indices.is_empty() => Some(memref),
+                _ => None,
+            };
+            let mut uses: Vec<&MlirValue> = operands.into_iter().map(|(value, _)| value).collect();
+            match op {
+                MlirOp::ScfFor { yield_vals, .. } | MlirOp::AffineFor { yield_vals, .. } => {
+                    uses.extend(yield_vals.iter().map(|(value, _)| value));
+                }
+                MlirOp::LinalgGeneric { yield_val, .. } => uses.push(&yield_val.0),
+                MlirOp::AvocetParMap {
+                    kernel_body: Some(kernel),
+                    ..
+                }
+                | MlirOp::AvocetParReduce {
+                    kernel_body: Some(kernel),
+                    ..
+                } => {
+                    uses.extend(kernel.captures.iter().map(|(value, _)| value));
+                    uses.extend(kernel.yield_val.iter().map(|(value, _)| value));
+                }
+                _ => {}
+            }
+            let mut skipped_access = false;
+            for value in uses {
+                // The slot operand of a scalar load or store is the one permitted use; the
+                // stored value is still a use of its own.
+                if !skipped_access && slot_access.is_some_and(|slot| std::ptr::eq(slot, value)) {
+                    skipped_access = true;
+                    continue;
+                }
+                if slots.contains_key(&value.0) {
+                    escaped.insert(value.0.clone());
+                }
+            }
+            for_each_region(op, |inner| escape(inner, slots, escaped));
+        }
+    }
+    let mut slots = HashMap::new();
+    for bb in &func.blocks {
+        collect(&bb.ops, &mut slots);
+    }
+    if slots.is_empty() {
+        return slots;
+    }
+    let mut escaped = BTreeSet::new();
+    for bb in &func.blocks {
+        escape(&bb.ops, &slots, &mut escaped);
+        let used = match &bb.terminator {
+            MlirTerminator::Br { .. } => None,
+            MlirTerminator::CondBr { cond, .. } => Some(cond),
+            MlirTerminator::Return { value } => value.as_ref().map(|(value, _)| value),
+        };
+        if let Some(value) = used
+            && slots.contains_key(&value.0)
+        {
+            escaped.insert(value.0.clone());
+        }
+    }
+    slots.retain(|name, _| !escaped.contains(name));
+    slots
+}
+
+/// Calls `visit` with each nested operation region of `op`.
+fn for_each_region(op: &MlirOp, mut visit: impl FnMut(&[MlirOp])) {
+    match op {
+        MlirOp::ScfIf {
+            then_ops, else_ops, ..
+        } => {
+            visit(then_ops);
+            visit(else_ops);
+        }
+        MlirOp::ScfFor { body_ops, .. }
+        | MlirOp::AffineFor { body_ops, .. }
+        | MlirOp::LinalgGeneric { body_ops, .. } => visit(body_ops),
+        MlirOp::AvocetParMap {
+            kernel_body: Some(kernel),
+            ..
+        }
+        | MlirOp::AvocetParReduce {
+            kernel_body: Some(kernel),
+            ..
+        } => visit(&kernel.body_ops),
+        _ => {}
+    }
 }
 
 fn compile_mlir_func_to_wasm(
@@ -3882,5 +4118,89 @@ fn write_i64_leb(out: &mut Vec<u8>, mut v: i64) {
         if done {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(name: &str) -> MlirValue {
+        MlirValue(name.to_string())
+    }
+
+    fn slot(name: &str) -> MlirOp {
+        MlirOp::MemRefAlloca {
+            result: value(name),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    fn load(result: &str, slot: &str) -> MlirOp {
+        MlirOp::MemRefLoad {
+            result: value(result),
+            memref: value(slot),
+            indices: Vec::new(),
+            memref_ty: MlirType::MemRef0D(Box::new(MlirType::I64)),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    fn store(stored: &str, slot: &str) -> MlirOp {
+        MlirOp::MemRefStore {
+            value: value(stored),
+            memref: value(slot),
+            indices: Vec::new(),
+            memref_ty: MlirType::MemRef0D(Box::new(MlirType::I64)),
+            elem_ty: MlirType::I64,
+        }
+    }
+
+    #[test]
+    fn only_slots_used_by_scalar_loads_and_stores_become_locals() {
+        let ops = vec![
+            slot("%local"),
+            slot("%nested"),
+            slot("%called"),
+            slot("%stored"),
+            slot("%returned"),
+            store("%x", "%local"),
+            load("%y", "%local"),
+            MlirOp::ScfIf {
+                cond: value("%c"),
+                then_ops: vec![store("%y", "%nested"), load("%z", "%nested")],
+                else_ops: Vec::new(),
+            },
+            MlirOp::FuncCall {
+                result: None,
+                callee: "f".to_string(),
+                args: vec![(
+                    value("%called"),
+                    MlirType::MemRef0D(Box::new(MlirType::I64)),
+                )],
+            },
+            // The address itself is stored, so it escapes even though a store uses it.
+            store("%stored", "%local"),
+        ];
+        let func = MlirFunc {
+            name: "f".to_string(),
+            is_private: false,
+            params: Vec::new(),
+            return_ty: Some(MlirType::MemRef0D(Box::new(MlirType::I64))),
+            attrs: Vec::new(),
+            blocks: vec![crate::dialect::MlirBlock {
+                label: "bb0".to_string(),
+                ops,
+                terminator: MlirTerminator::Return {
+                    value: Some((
+                        value("%returned"),
+                        MlirType::MemRef0D(Box::new(MlirType::I64)),
+                    )),
+                },
+            }],
+        };
+        let mut promoted: Vec<_> = register_scalar_slots(&func).into_keys().collect();
+        promoted.sort();
+        assert_eq!(promoted, ["%local", "%nested"]);
     }
 }

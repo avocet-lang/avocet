@@ -21,67 +21,11 @@ use avocet_parser as ast;
 
 use super::BodyChecker;
 use crate::hir::{
-    BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirMatchArm, HirPattern,
-    HirPatternKind, HirStmt, HirStringPart, LocalId,
+    BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan, HirMatchArm,
+    HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart, IterationAdapterGraph,
+    IterationAdapterKind, IterationClosureSummary, LocalId,
 };
 use crate::ty::Ty;
-
-fn sort_elem_needs_rc(ty: &Ty) -> bool {
-    match ty {
-        Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Unit
-        | Ty::Error => false,
-        Ty::Named { name, .. }
-            if name == "std.arena.Id"
-                || name == "TaskScope"
-                || name == "TaskHandle"
-                || name == "std.time.Duration"
-                || name == "std.time.Instant"
-                || name.starts_with("ffi.")
-                || avocet_ffi::is_foreign_module(name)
-                    && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
-        {
-            false
-        }
-        Ty::Optional(inner) => sort_elem_needs_rc(inner) || is_sort_inline_scalar(inner),
-        Ty::Result { ok, err } => {
-            sort_elem_needs_rc(ok)
-                || sort_elem_needs_rc(err)
-                || (is_sort_inline_scalar(ok) && is_sort_inline_scalar(err))
-        }
-        Ty::Tuple(items) => !items.is_empty(),
-        _ => true,
-    }
-}
-
-fn is_sort_inline_scalar(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::F32
-            | Ty::F64
-            | Ty::Bool
-            | Ty::Unit
-            | Ty::Error
-    )
-}
 
 fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
     fn block(body: &HirBlock) -> bool {
@@ -94,7 +38,7 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
             HirStmt::While {
                 condition, body, ..
             } => expr(condition) || block(body),
-            HirStmt::For { iterable, body, .. } => expr(iterable) || block(body),
+            HirStmt::For { plan, body, .. } => plan.any_expr(expr) || block(body),
             HirStmt::Defer { body, .. } => expr(body),
             HirStmt::Assign { target, value, .. } => expr(target) || expr(value),
             HirStmt::Const(_) => false,
@@ -116,6 +60,9 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || matches!(callee, HirCallee::ImportedFunction { module, name, .. } if module == "task" && name == "sleep_ms")
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
+                        HirCallee::BuiltinClamp(receiver) => expr(receiver),
+                        HirCallee::BuiltinFloatAbs(receiver) => expr(receiver),
+                        HirCallee::BuiltinFloatMinMax { receiver, .. } => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
                     }
@@ -181,9 +128,36 @@ const STR_METHODS: &[&str] = &[
 ];
 
 const LIST_METHODS: &[&str] = &[
-    "len", "is_empty", "push", "get", "first", "last", "contains", "index_of", "reversed", "slice",
-    "concat", "sorted", "sort_by", "sum", "min", "max", "join", "map", "filter", "any", "all",
-    "count", "find", "fold", "clone",
+    "len",
+    "is_empty",
+    "push",
+    "pop",
+    "insert",
+    "remove",
+    "clear",
+    "get",
+    "first",
+    "last",
+    "contains",
+    "index_of",
+    "reversed",
+    "slice",
+    "concat",
+    "sorted",
+    "sort_by",
+    "sum",
+    "min",
+    "max",
+    "join",
+    "enumerate",
+    "map",
+    "filter",
+    "any",
+    "all",
+    "count",
+    "find",
+    "fold",
+    "clone",
 ];
 
 const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed"];
@@ -462,7 +436,7 @@ impl B {
                 ty: elem.clone(),
                 span: self.span,
             },
-            iterable,
+            plan: HirIterationPlan::expression(iterable, elem.clone()),
             body: self.block(body, None),
             span: self.span,
         }
@@ -512,7 +486,7 @@ fn escapes_closure(e: &HirExpr) -> bool {
             HirStmt::While {
                 condition, body, ..
             } => escapes_closure(condition) || block(body),
-            HirStmt::For { iterable, body, .. } => escapes_closure(iterable) || block(body),
+            HirStmt::For { plan, body, .. } => plan.any_expr(escapes_closure) || block(body),
             HirStmt::Defer { body, .. } => escapes_closure(body),
             HirStmt::Assign { target, value, .. } => {
                 escapes_closure(target) || escapes_closure(value)
@@ -544,6 +518,9 @@ fn escapes_closure(e: &HirExpr) -> bool {
         HirExprKind::Call { callee, args } => {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
+                HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatAbs(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
             };
@@ -569,8 +546,42 @@ fn escapes_closure(e: &HirExpr) -> bool {
 }
 
 impl BodyChecker<'_, '_> {
-    /// Type-checks and lowers `recv.method(args)` when `recv` is a `str`, a list, a number, or a
-    /// `bool`. Other receivers come back unchanged as `Err(recv)` for the general method path.
+    pub(super) fn check_range_enumerate(&mut self, range: HirRange, span: ByteSpan) -> HirExpr {
+        let b = B { span };
+        let item_ty = range.ty.clone();
+        let pair_ty = Ty::Tuple(vec![Ty::I64, item_ty.clone()]);
+        let out_ty = list(pair_ty.clone());
+        let out = self.tmp("enumerate_range_out", &out_ty, true, span);
+        let index = self.tmp("enumerate_range_index", &Ty::I64, true, span);
+        let item = self.tmp("enumerate_range_item", &item_ty, false, span);
+        let pair = b.e(
+            HirExprKind::TupleLit(vec![b.local(index, &Ty::I64), b.local(item, &item_ty)]),
+            pair_ty,
+        );
+        let push = b.method(b.local(out, &out_ty), "push", vec![pair], Ty::Unit);
+        let body = b.block(vec![b.expr(push), b.incr(index)], None);
+        let range_loop = HirStmt::For {
+            pattern: HirPattern {
+                kind: HirPatternKind::Binding(item),
+                ty: item_ty,
+                span,
+            },
+            plan: HirIterationPlan::range(range),
+            body,
+            span,
+        };
+        b.block_expr(
+            vec![
+                b.let_(out, b.e(HirExprKind::ListLit(Vec::new()), out_ty.clone())),
+                b.let_(index, b.int(0)),
+                range_loop,
+            ],
+            b.local(out, &out_ty),
+        )
+    }
+
+    /// Type-checks and lowers built-in methods on strings, lists, Maps, numbers and `bool`.
+    /// Other receivers come back unchanged as `Err(recv)` for the general method path.
     // `Err` hands the receiver back unchanged; it is not an error value.
     #[allow(clippy::result_large_err)]
     pub(super) fn check_core_method(
@@ -588,6 +599,9 @@ impl BodyChecker<'_, '_> {
             Ty::List(elem) => {
                 let elem = elem.as_ref().clone();
                 self.list_method(b, recv, &elem, method, args)
+            }
+            Ty::Map { key, value } if name == "enumerate" => {
+                self.map_enumerate(b, recv, key.as_ref(), value.as_ref(), method, args)
             }
             t if t.is_numeric() || *t == Ty::Bool => {
                 let available: &[&str] = if *t == Ty::Bool {
@@ -613,6 +627,43 @@ impl BodyChecker<'_, '_> {
             }
             _ => Err(recv),
         }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn map_enumerate(
+        &mut self,
+        b: B,
+        recv: HirExpr,
+        key: &Ty,
+        value: &Ty,
+        method: &ast::Ident,
+        args: &[ast::Expr],
+    ) -> Result<HirExpr, HirExpr> {
+        self.check_args(method, args, &[]);
+        let item_ty = Ty::Tuple(vec![key.clone(), value.clone()]);
+        let pair_ty = Ty::Tuple(vec![Ty::I64, item_ty.clone()]);
+        let out_ty = list(pair_ty.clone());
+        let map_ty = recv.ty.clone();
+        let src = self.tmp("enumerate_map_source", &map_ty, false, b.span);
+        let out = self.tmp("enumerate_map_out", &out_ty, true, b.span);
+        let index = self.tmp("enumerate_map_index", &Ty::I64, true, b.span);
+        let item = self.tmp("enumerate_map_item", &item_ty, false, b.span);
+        let pair = b.e(
+            HirExprKind::TupleLit(vec![b.local(index, &Ty::I64), b.local(item, &item_ty)]),
+            pair_ty,
+        );
+        let push = b.method(b.local(out, &out_ty), "push", vec![pair], Ty::Unit);
+        let loop_body = vec![b.expr(push), b.incr(index)];
+        let for_stmt = b.for_(item, &item_ty, b.local(src, &map_ty), loop_body);
+        Ok(b.block_expr(
+            vec![
+                b.let_(src, recv),
+                b.let_(out, b.e(HirExprKind::ListLit(Vec::new()), out_ty.clone())),
+                b.let_(index, b.int(0)),
+                for_stmt,
+            ],
+            b.local(out, &out_ty),
+        ))
     }
 
     /// `E4008` for an unknown built-in method, with a rename patch when one is likely.
@@ -833,6 +884,17 @@ impl BodyChecker<'_, '_> {
             }
             "abs" => {
                 self.check_args(method, args, &[]);
+                if t.is_float() {
+                    let span = recv.span;
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatAbs(Box::new(recv)),
+                            args: Vec::new(),
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (stmts, x) = self.bind(b, "x", recv);
                 let neg = b.e(
                     HirExprKind::Unary {
@@ -842,11 +904,33 @@ impl BodyChecker<'_, '_> {
                     t.clone(),
                 );
                 let cond = b.bin(BinaryOp::Lt, x.clone(), b.zero_of(&t), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(cond, neg, x))
+                let value = if t.is_float() {
+                    // IEEE comparison does not distinguish signed zero. Return a literal +0.0
+                    // for either zero while preserving NaN through the ordinary branches.
+                    let is_zero = b.bin(BinaryOp::Eq, x.clone(), b.zero_of(&t), Ty::Bool);
+                    b.if_expr(is_zero, b.zero_of(&t), b.if_expr(cond, neg, x))
+                } else {
+                    b.if_expr(cond, neg, x)
+                };
+                b.block_expr(stmts, value)
             }
             "min" | "max" => {
                 let lowered = self.check_args(method, args, std::slice::from_ref(&t));
                 let other = lowered.into_iter().next().unwrap_or_else(|| b.zero_of(&t));
+                if t.is_float() {
+                    let span = recv.span.merge(other.span);
+                    return HirExpr {
+                        kind: HirExprKind::Call {
+                            callee: HirCallee::BuiltinFloatMinMax {
+                                receiver: Box::new(recv),
+                                is_max: method.name == "max",
+                            },
+                            args: vec![other],
+                        },
+                        ty: t,
+                        span,
+                    };
+                }
                 let (mut stmts, x) = self.bind(b, "x", recv);
                 let (mut s2, y) = self.bind(b, "y", other);
                 stmts.append(&mut s2);
@@ -856,21 +940,53 @@ impl BodyChecker<'_, '_> {
                     BinaryOp::Ge
                 };
                 let cond = b.bin(op, x.clone(), y.clone(), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(cond, x, y))
+                let mut selected = b.if_expr(cond, x.clone(), y.clone());
+                if t.is_float() {
+                    let x_nan = b.bin(BinaryOp::Ne, x.clone(), x.clone(), Ty::Bool);
+                    let y_nan = b.bin(BinaryOp::Ne, y.clone(), y.clone(), Ty::Bool);
+                    let zero = b.zero_of(&t);
+                    let both_zero = b.bin(
+                        BinaryOp::And,
+                        b.bin(BinaryOp::Eq, x.clone(), zero.clone(), Ty::Bool),
+                        b.bin(BinaryOp::Eq, y.clone(), zero.clone(), Ty::Bool),
+                        Ty::Bool,
+                    );
+                    let zero_result = if method.name == "min" {
+                        b.e(
+                            HirExprKind::Unary {
+                                op: UnaryOp::Neg,
+                                operand: Box::new(zero),
+                            },
+                            t.clone(),
+                        )
+                    } else {
+                        zero
+                    };
+                    selected = b.if_expr(
+                        x_nan,
+                        x.clone(),
+                        b.if_expr(
+                            y_nan,
+                            y.clone(),
+                            b.if_expr(both_zero, zero_result, selected),
+                        ),
+                    );
+                }
+                b.block_expr(stmts, selected)
             }
             "clamp" => {
                 let lowered = self.check_args(method, args, &[t.clone(), t.clone()]);
-                let mut it = lowered.into_iter();
-                let lo = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let hi = it.next().unwrap_or_else(|| b.zero_of(&t));
-                let (mut stmts, x) = self.bind(b, "x", recv);
-                let (mut s2, lo) = self.bind(b, "lo", lo);
-                let (mut s3, hi) = self.bind(b, "hi", hi);
-                stmts.append(&mut s2);
-                stmts.append(&mut s3);
-                let below = b.bin(BinaryOp::Lt, x.clone(), lo.clone(), Ty::Bool);
-                let above = b.bin(BinaryOp::Gt, x.clone(), hi.clone(), Ty::Bool);
-                b.block_expr(stmts, b.if_expr(below, lo, b.if_expr(above, hi, x)))
+                let span = recv
+                    .span
+                    .merge(lowered.last().map_or(recv.span, |arg| arg.span));
+                HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: HirCallee::BuiltinClamp(Box::new(recv)),
+                        args: lowered,
+                    },
+                    ty: t,
+                    span,
+                }
             }
             _ => unreachable!("filtered by check_core_method"),
         }
@@ -1097,6 +1213,43 @@ impl BodyChecker<'_, '_> {
             }
         };
         let out = match name {
+            "enumerate" => {
+                self.check_args(method, args, &[]);
+                let pair_ty = Ty::Tuple(vec![Ty::I64, elem.clone()]);
+                let out_ty = list(pair_ty.clone());
+                let src = self.tmp("enumerate_source", &list_ty, false, b.span);
+                let out = self.tmp("enumerate_out", &out_ty, true, b.span);
+                let index = self.tmp("enumerate_index", &Ty::I64, true, b.span);
+                let item = self.tmp("enumerate_item", elem, false, b.span);
+                let pair = b.e(
+                    HirExprKind::TupleLit(vec![b.local(index, &Ty::I64), b.local(item, elem)]),
+                    pair_ty,
+                );
+                let push = b.method(b.local(out, &out_ty), "push", vec![pair], Ty::Unit);
+                let more = b.bin(
+                    BinaryOp::Lt,
+                    b.local(index, &Ty::I64),
+                    b.len(b.local(src, &list_ty)),
+                    Ty::Bool,
+                );
+                let body = vec![
+                    b.let_(
+                        item,
+                        b.index(b.local(src, &list_ty), b.local(index, &Ty::I64), elem),
+                    ),
+                    b.expr(push),
+                    b.incr(index),
+                ];
+                b.block_expr(
+                    vec![
+                        b.let_(src, recv),
+                        b.let_(out, b.e(HirExprKind::ListLit(Vec::new()), out_ty.clone())),
+                        b.let_(index, b.int(0)),
+                        b.while_(more, body),
+                    ],
+                    b.local(out, &out_ty),
+                )
+            }
             "len" | "clone" | "reversed" => {
                 self.check_args(method, args, &[]);
                 let ret = if name == "len" {
@@ -1114,6 +1267,22 @@ impl BodyChecker<'_, '_> {
             "push" => {
                 let lowered = self.check_args(method, args, std::slice::from_ref(elem));
                 b.method(recv, "push", lowered, Ty::Unit)
+            }
+            "pop" => {
+                self.check_args(method, args, &[]);
+                b.method(recv, "__pop", Vec::new(), opt(elem.clone()))
+            }
+            "remove" => {
+                let lowered = self.check_args(method, args, &[Ty::I64]);
+                b.method(recv, "__remove", lowered, opt(elem.clone()))
+            }
+            "insert" => {
+                let lowered = self.check_args(method, args, &[Ty::I64, elem.clone()]);
+                b.method(recv, "insert", lowered, Ty::Unit)
+            }
+            "clear" => {
+                self.check_args(method, args, &[]);
+                b.method(recv, "clear", Vec::new(), Ty::Unit)
             }
             "is_empty" => {
                 self.check_args(method, args, &[]);
@@ -1210,7 +1379,7 @@ impl BodyChecker<'_, '_> {
                     b.for_(
                         x,
                         elem,
-                        recv,
+                        recv.clone(),
                         vec![b.set(acc, elem, AssignOp::AddAssign, b.local(x, elem))],
                     ),
                 ];
@@ -1298,16 +1467,35 @@ impl BodyChecker<'_, '_> {
                     vec![b.local(acc, &acc_ty), b.local(x, elem)],
                     &acc_ty,
                 );
+                let input_ty = recv.ty.clone();
                 let stmts = vec![
                     b.let_(acc, init),
                     b.for_(
                         x,
                         elem,
-                        recv,
+                        recv.clone(),
                         vec![b.set(acc, &acc_ty, AssignOp::Assign, step)],
                     ),
                 ];
-                b.block_expr(stmts, b.local(acc, &acc_ty))
+                let mut graph = IterationAdapterGraph::from_expression(&recv)
+                    .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
+                graph.append(
+                    IterationAdapterKind::Fold,
+                    input_ty,
+                    acc_ty.clone(),
+                    Some(IterationClosureSummary::from_expression(&f)),
+                    b.span,
+                );
+                let mut output = b.block_expr(stmts, b.local(acc, &acc_ty));
+                if let HirExprKind::Block(block) = &mut output.kind
+                    && let Some(HirStmt::For { plan, .. }) = block
+                        .stmts
+                        .iter_mut()
+                        .find(|stmt| matches!(stmt, HirStmt::For { .. }))
+                {
+                    plan.adapters = Some(graph);
+                }
+                output
             }
             "sort_by" => {
                 let Some(arg) = args.first() else {
@@ -1457,8 +1645,33 @@ impl BodyChecker<'_, '_> {
                     }
                 };
                 let init_ty = init.ty.clone();
+                let input_ty = recv.ty.clone();
+                let output_ty = init_ty.clone();
+                let mut graph = IterationAdapterGraph::from_expression(&recv)
+                    .unwrap_or_else(|| IterationAdapterGraph::empty(input_ty.clone()));
+                let kind = match name {
+                    "map" => IterationAdapterKind::Map,
+                    "filter" => IterationAdapterKind::Filter,
+                    _ => IterationAdapterKind::Count,
+                };
+                graph.append(
+                    kind,
+                    input_ty,
+                    output_ty,
+                    Some(IterationClosureSummary::from_expression(f)),
+                    b.span,
+                );
                 let stmts = vec![b.let_(acc_ty, init), b.for_(x, elem, recv, body)];
-                b.block_expr(stmts, b.local(acc_ty, &init_ty))
+                let mut output = b.block_expr(stmts, b.local(acc_ty, &init_ty));
+                if let HirExprKind::Block(block) = &mut output.kind
+                    && let Some(HirStmt::For { plan, .. }) = block
+                        .stmts
+                        .iter_mut()
+                        .find(|stmt| matches!(stmt, HirStmt::For { .. }))
+                {
+                    plan.adapters = Some(graph);
+                }
+                output
             }
             "any" | "all" | "find" => {
                 let negate = name == "all";
@@ -1505,7 +1718,7 @@ impl BodyChecker<'_, '_> {
         let min_n = |x: HirExpr| b.if_expr(b.bin(BinaryOp::Lt, x.clone(), v(n), Ty::Bool), x, v(n));
         let add = |x: HirExpr, y: HirExpr| b.bin(BinaryOp::Add, x, y, i64t.clone());
         let two_w = b.bin(BinaryOp::Mul, b.int(2), v(w), i64t.clone());
-        let move_elements = sort_elem_needs_rc(elem) && !sort_comparator_may_suspend(f);
+        let move_elements = crate::needs_rc(elem) && !sort_comparator_may_suspend(f);
         let write_elem = |dst_index: HirExpr, src_index: HirExpr| {
             if move_elements {
                 HirStmt::Expr(b.method(

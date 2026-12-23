@@ -1,0 +1,46 @@
+struct Entry {
+    name: str
+    value: i64
+}
+
+struct Holder {
+    entry: Entry
+    items: [i64]
+}
+
+fn record_field_projection() -> i64 {
+    let values: {i64: Entry} = {1: Entry { name: "abc", value: 23 }}
+    return values[1].name.len() + values[1].value
+}
+
+test "Map record field projection releases its owned lookup" {
+    assert record_field_projection() == 26
+}
+
+// Every projection of an owned `map[key]` lookup releases it, and a heap value read
+// through it is not retained again (0.1.4-w10).
+test "Map lookup projections release heap values exactly once" {
+    let mut names: {i64: str} = {}
+    names[1] = "ab" + "c"
+    assert names[1].len == 3
+    let mut lists: {i64: [i64]} = {}
+    lists[1] = [1, 2, 3]
+    assert lists[1].len == 3
+    let snapshot = lists
+    assert lists.remove(1) == Some([1, 2, 3])
+    assert snapshot[1].len == 3
+    let mut maps: {i64: {i64: i64}} = {}
+    maps[1] = {2: 3}
+    assert maps[1].len == 1
+    let mut pairs: {i64: (str, i64)} = {}
+    pairs[1] = ("a" + "b", 4)
+    assert pairs[1].1 == 4
+    assert pairs[1].0.len() == 2
+    let mut holders: {i64: Holder} = {}
+    holders[1] = Holder { entry: Entry { name: "x" + "yz", value: 7 }, items: [5, 6] }
+    assert holders[1].entry.name.len() == 3
+    assert holders[1].entry.value == 7
+    assert holders[1].items.len == 2
+    let name = holders[1].entry.name
+    assert name == "xyz"
+}

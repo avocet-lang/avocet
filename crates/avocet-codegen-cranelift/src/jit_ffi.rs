@@ -107,14 +107,17 @@ pub(crate) type ForeignFnTable = HashMap<(String, String), ForeignFn>;
 /// [`ForeignFn::callbacks`]) imported into one function body.
 pub(crate) type ForeignRef = (FuncRef, ForeignFn, Vec<(FuncRef, FuncRef)>);
 
-/// Imports every called C function and its trampolines into `func`.
+/// Imports every called C function and its trampolines into `func`, in name order so the
+/// function's CLIF does not depend on hash order (DESIGN-CG-007).
 pub(crate) fn foreign_refs<M: Module>(
     module: &mut M,
     func: &mut Function,
     table: &ForeignFnTable,
 ) -> HashMap<(String, String), ForeignRef> {
-    table
-        .iter()
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+        .into_iter()
         .map(|(k, foreign)| {
             let callbacks = foreign
                 .callbacks
@@ -936,12 +939,7 @@ fn load_library(path: &std::path::Path) -> Option<libloading::Library> {
     unsafe { libloading::Library::new(path) }.ok()
 }
 
-/// `ffi.Ptr<T>?` is represented by the raw pointer (null-pointer niche, `0` = `none`), and
-/// `std.arena.Id<T>?` by the packed id (generations start at 1, so a live id is never 0).
-pub(crate) fn is_niche_optional(ty: &Ty) -> bool {
-    matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. }
-        if name == FFI_PTR || name == super::jit_core::ARENA_ID))
-}
+pub(crate) use avocet_hir::is_niche_optional;
 
 fn named_is(ty: &Ty, name: &str) -> bool {
     matches!(ty, Ty::Named { name: n, .. } if n == name)

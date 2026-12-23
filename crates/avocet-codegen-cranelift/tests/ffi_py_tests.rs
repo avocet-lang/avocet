@@ -156,6 +156,8 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
             emit_object_only: false,
             target_triple: None,
             ffi: FfiLinkOptions::default(),
+            native_exports: None,
+            object_cache: None,
         },
     )
     .expect("numpy example must build without linking Python");

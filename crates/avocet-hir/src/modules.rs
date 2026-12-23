@@ -26,6 +26,9 @@ pub struct ModuleExport {
     pub traits: HashMap<String, (bool, HirTrait)>,
     pub methods_by_type: HashMap<String, Vec<ExportedMethod>>,
     pub trait_impls: HashSet<(String, String)>,
+    /// `@deprecated` / `@experimental` status keyed by [`crate::ApiKey::as_key`] (RFC-0020).
+    /// The declaration locations survive [`Self::strip_spans`] so importers can report them.
+    pub api_status: crate::attributes::ApiStatusTable,
 }
 
 impl ModuleExport {
@@ -44,6 +47,7 @@ impl ModuleExport {
 
         let mut export = Self {
             module_path: module_path.clone(),
+            api_status: hir.api_status.clone(),
             ..Self::default()
         };
 

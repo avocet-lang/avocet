@@ -259,7 +259,17 @@ fn call_preserves_param(
     param: Binding,
     infos: &HashMap<String, FunctionInfo>,
 ) -> bool {
-    if callee.ends_with(".push") {
+    if [
+        ".push",
+        ".insert",
+        ".remove",
+        ".clear",
+        ".__pop",
+        ".__remove",
+    ]
+    .iter()
+    .any(|suffix| callee.ends_with(suffix))
+    {
         return args.first().is_some_and(|arg| {
             arg.pass_by_mut
                 && matches!(&arg.operand, MirOperand::Place(place) if binding(place) == Some(param))
@@ -546,7 +556,8 @@ fn update_list_uniqueness(
     false
 }
 
-/// A list `push` performs COW on its receiver and stores the resulting unique list back to it.
+/// A built-in list mutation performs COW on its receiver and stores the resulting unique list
+/// back to it.
 /// Direct user calls keep uniqueness only for mutable parameters whose bodies preserve it.
 fn update_call_uniqueness(
     callee: &str,
@@ -554,7 +565,16 @@ fn update_call_uniqueness(
     unique: &mut HashSet<Binding>,
     infos: &HashMap<String, FunctionInfo>,
 ) -> bool {
-    if callee.ends_with(".push")
+    if [
+        ".push",
+        ".insert",
+        ".remove",
+        ".clear",
+        ".__pop",
+        ".__remove",
+    ]
+    .iter()
+    .any(|suffix| callee.ends_with(suffix))
         && let Some(arg) = args.first()
         && arg.pass_by_mut
         && let MirOperand::Place(receiver) = &arg.operand

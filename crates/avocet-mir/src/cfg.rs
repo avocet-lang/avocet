@@ -96,6 +96,47 @@ pub enum MirOperand {
     EnumVariant { enum_id: EnumId, name: String },
 }
 
+/// Returns true only when literal clamp bounds prove the runtime precondition.
+/// Unknown operands deliberately keep the dynamic check in every backend.
+pub fn clamp_bounds_are_proven_valid(ty: &Ty, lo: &MirOperand, hi: &MirOperand) -> bool {
+    match ty {
+        Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 => {
+            let (MirOperand::ConstInt(lo), MirOperand::ConstInt(hi)) = (lo, hi) else {
+                return false;
+            };
+            matches!((lo.parse::<i64>(), hi.parse::<i64>()), (Ok(lo), Ok(hi)) if lo <= hi)
+        }
+        Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw) => {
+                    raw.replace('_', "").parse::<u64>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if lo <= hi)
+        }
+        Ty::F32 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstFloat(raw) | MirOperand::ConstFloat32(raw) => {
+                    raw.parse::<f32>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if !lo.is_nan() && !hi.is_nan() && lo <= hi)
+        }
+        Ty::F64 => {
+            let parse = |value: &MirOperand| match value {
+                MirOperand::ConstFloat(raw) | MirOperand::ConstFloat32(raw) => {
+                    raw.parse::<f64>().ok()
+                }
+                _ => None,
+            };
+            matches!((parse(lo), parse(hi)), (Some(lo), Some(hi)) if !lo.is_nan() && !hi.is_nan() && lo <= hi)
+        }
+        _ => false,
+    }
+}
+
 impl fmt::Display for MirOperand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -144,6 +185,21 @@ pub enum MirRvalue {
     },
     Binary {
         op: BinaryOp,
+        left: MirOperand,
+        right: MirOperand,
+    },
+    Shift {
+        op: BinaryOp,
+        left: MirOperand,
+        right: MirOperand,
+        left_ty: Ty,
+        right_ty: Ty,
+    },
+    FloatAbs {
+        operand: MirOperand,
+    },
+    FloatMinMax {
+        is_max: bool,
         left: MirOperand,
         right: MirOperand,
     },
@@ -218,6 +274,21 @@ impl fmt::Display for MirRvalue {
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
+            MirRvalue::Shift {
+                op, left, right, ..
+            } => {
+                write!(f, "{} {} {}", left, fmt_binop(*op), right)
+            }
+            MirRvalue::FloatAbs { operand } => write!(f, "float_abs({operand})"),
+            MirRvalue::FloatMinMax {
+                is_max,
+                left,
+                right,
+            } => write!(
+                f,
+                "float_{}({left}, {right})",
+                if *is_max { "max" } else { "min" }
+            ),
             MirRvalue::StrAppendOwned { left, right } => {
                 write!(f, "str_append_owned({left}, {right})")
             }
@@ -403,6 +474,8 @@ pub enum MirInst {
         place: MirPlace,
         op: AssignOp,
         operand: MirOperand,
+        place_ty: Ty,
+        operand_ty: Ty,
         span: ByteSpan,
     },
     /// Moves one element word between the compiler-owned merge-sort work lists without
@@ -702,10 +775,22 @@ impl RcStats {
     }
 }
 
+/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`.
+pub fn source_callee(callee: &str) -> String {
+    let mut parts = callee.split('#');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 /// Local variable metadata carried on a [`MirCfgBody`] for liveness and Perceus analysis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirCfgLocal {
     pub id: LocalId,
+    /// Identifies one binding of the body: the source name, or `name#id` for a binding whose
+    /// source name is taken (see [`source_callee`] for the way back).
     pub name: String,
     pub ty: Ty,
     pub is_mut: bool,
@@ -904,6 +989,11 @@ fn fmt_binop(op: BinaryOp) -> &'static str {
         BinaryOp::Mul => "*",
         BinaryOp::Div => "/",
         BinaryOp::Mod => "%",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitOr => "|",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
         BinaryOp::Eq => "==",
         BinaryOp::Ne => "!=",
         BinaryOp::Lt => "<",
@@ -923,5 +1013,11 @@ fn fmt_assignop(op: AssignOp) -> &'static str {
         AssignOp::SubAssign => "-=",
         AssignOp::MulAssign => "*=",
         AssignOp::DivAssign => "/=",
+        AssignOp::ModAssign => "%=",
+        AssignOp::BitAndAssign => "&=",
+        AssignOp::BitXorAssign => "^=",
+        AssignOp::BitOrAssign => "|=",
+        AssignOp::ShlAssign => "<<=",
+        AssignOp::ShrAssign => ">>=",
     }
 }

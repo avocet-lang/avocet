@@ -1,0 +1,61 @@
+// Async functions that never await, whatever their exits look like: a `match` whose arms are
+// exhaustive, branches that all return, and bodies that return no value.
+
+enum Shape {
+    Dot
+    Line(i64)
+    Box(i64, i64)
+}
+
+async fn area(shape: Shape) -> i64 {
+    return match shape {
+        Shape.Dot => 0
+        Shape.Line(n) => n
+        Shape.Box(a, b) => a * b
+    }
+}
+
+async fn label(name: str?) -> str {
+    match name {
+        Some(text) => { return "got {text}" }
+        none => { return "nothing" }
+    }
+}
+
+async fn sign(n: i64) -> i64 {
+    if n < 0 { return -1 } else { return 1 }
+}
+
+async fn report(n: i64?) {
+    match n {
+        Some(v) => println("value {v}")
+        none => println("no value")
+    }
+}
+
+async fn plain() {
+    println("plain")
+}
+
+// Cancelled while it sleeps, so it runs its `defer` and never reaches `report`.
+async fn slow() -> i64 {
+    defer { println("cleaned") }
+    await task.sleep_ms(5000)
+    await report(Some(9))
+    return 1
+}
+
+async fn main() {
+    println(await area(Shape.Dot) + await area(Shape.Line(4)) + await area(Shape.Box(3, 5)))
+    println(await label(Some("a{await sign(-3)}")))
+    println(await label(none))
+    await report(Some(1))
+    await report(none)
+    await plain()
+    let late: Result<i64, str> = await task.timeout(20, || slow())
+    match late {
+        Ok(v) => println("finished {v}")
+        Err(_) => println("timed out")
+    }
+    await report(Some(2))
+}

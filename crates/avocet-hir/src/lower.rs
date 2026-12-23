@@ -5,17 +5,19 @@ use avocet_parser as ast;
 
 use crate::exhaustiveness::{EnumShape, VariantPatternShape, check_match_exhaustiveness};
 
+use crate::attributes::{self, ApiKey, ApiStatusTable, ApiUse, ApiUseKind};
 use crate::const_eval::{ConstVal, eval_const_expr};
 use crate::hir::{
     BindingOrigin, EnumId, FnId, FnSig, HirBlock, HirCallee, HirConst, HirContract, HirEnum,
     HirEnumVariant, HirEnumVariantKind, HirExpr, HirExprKind, HirFn, HirImpl, HirInvariant,
-    HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern, HirPatternKind, HirProgram,
-    HirStmt, HirStringPart, HirStruct, HirStructField, HirStructLitField, HirTest, HirTrait,
-    HirUse, LocalId, LocalInfo, StructId, TraitId,
+    HirIterationPlan, HirLambdaParam, HirMapEntry, HirMatchArm, HirParam, HirPattern,
+    HirPatternKind, HirProgram, HirRange, HirStmt, HirStringPart, HirStruct, HirStructField,
+    HirStructLitField, HirTest, HirTrait, HirUse, LocalId, LocalInfo, StructId, TraitId,
 };
 use crate::infer::{classify_type_mismatch_fix, unify_branch_types};
 use crate::modules::ModuleRegistry;
 use crate::ty::Ty;
+use avocet_parser::attributes::AttrTarget;
 
 mod core_methods;
 mod ffi;
@@ -106,6 +108,8 @@ struct TraitMeta {
 struct MethodMeta {
     is_pub: bool,
     module: Option<String>,
+    /// Canonical name of the implemented trait, if this is a trait impl method.
+    trait_name: Option<String>,
     impl_generic_params: Vec<String>,
     target_type: Ty,
     sig: FnSig,
@@ -158,6 +162,16 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) definitions: Option<Vec<crate::Definition>>,
     type_definitions: HashMap<String, ByteSpan>,
     generic_scopes: Vec<(ByteSpan, Vec<ast::Ident>)>,
+    /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
+    api_status: ApiStatusTable,
+    /// Spans of function and method declarations with a valid `@inline`.
+    inline_decls: HashSet<ByteSpan>,
+    /// References to declarations with a status, merged into diagnostics at the end.
+    api_uses: Vec<ApiUse>,
+    /// Concrete equality plans produced while checking equality expressions.
+    value_eq_plans: HashMap<ByteSpan, crate::value_eq::ValueEqPlan>,
+    /// Typed equality requirements, including generic sites deferred to monomorphization.
+    value_eq_requirements: HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -197,25 +211,34 @@ impl<'a> Lowerer<'a> {
             definitions: None,
             type_definitions: HashMap::new(),
             generic_scopes: Vec::new(),
+            api_status: ApiStatusTable::new(),
+            inline_decls: HashSet::new(),
+            api_uses: Vec::new(),
+            value_eq_plans: HashMap::new(),
+            value_eq_requirements: HashMap::new(),
         }
     }
 
     pub(crate) fn enable_definitions(&mut self, program: &ast::Program) {
         self.definitions = Some(Vec::new());
         for item in &program.items {
+            if let ast::Item::Struct(ast::StructDecl { name, .. })
+            | ast::Item::Enum(ast::EnumDecl { name, .. }) = item
+            {
+                self.type_definitions
+                    .entry(name.name.clone())
+                    .or_insert(name.span);
+            }
+        }
+    }
+
+    /// Records where each generic parameter is in scope, so a type name that is a generic
+    /// parameter is not taken for a declaration of the same name.
+    fn collect_generic_scopes(&mut self, program: &ast::Program) {
+        for item in &program.items {
             let (span, params) = match item {
-                ast::Item::Struct(item) => {
-                    self.type_definitions
-                        .entry(item.name.name.clone())
-                        .or_insert(item.name.span);
-                    (item.span, &item.generic_params)
-                }
-                ast::Item::Enum(item) => {
-                    self.type_definitions
-                        .entry(item.name.name.clone())
-                        .or_insert(item.name.span);
-                    (item.span, &item.generic_params)
-                }
+                ast::Item::Struct(item) => (item.span, &item.generic_params),
+                ast::Item::Enum(item) => (item.span, &item.generic_params),
                 ast::Item::Trait(item) => {
                     for method in &item.methods {
                         self.add_generic_scope(method.span, &method.generic_params);
@@ -242,6 +265,16 @@ impl<'a> Lowerer<'a> {
     }
 
     fn record_named_type(&mut self, ident: &ast::Ident) {
+        let is_generic_param = self.generic_scopes.iter().any(|(scope, params)| {
+            (scope.start..scope.end).contains(&ident.span.start)
+                && params.iter().any(|param| param.name == ident.name)
+        });
+        if !is_generic_param {
+            // Statuses are collected before any type is resolved, so a type declared later in
+            // the file is found too.
+            self.record_api_use(ident.span, None, &ApiKey::Type(ident.name.clone()));
+            self.record_api_use(ident.span, None, &ApiKey::Trait(ident.name.clone()));
+        }
         let generic = self.generic_scopes.iter().find_map(|(scope, params)| {
             if (scope.start..scope.end).contains(&ident.span.start) {
                 params
@@ -254,6 +287,261 @@ impl<'a> Lowerer<'a> {
         });
         if let Some(span) = generic.or_else(|| self.type_definitions.get(&ident.name).copied()) {
             self.record_definition(ident.span, None, span);
+        }
+    }
+
+    /// Validates every declaration attribute once (RFC-0020) and records the resulting inline
+    /// hints and API status before any body refers to a declaration.
+    fn collect_attributes(&mut self, program: &ast::Program) {
+        for item in &program.items {
+            match item {
+                ast::Item::Fn(f) => {
+                    self.apply_attributes(&f.attrs, AttrTarget::Function, &f.name, f.span, |n| {
+                        ApiKey::Fn(n.to_string())
+                    });
+                }
+                ast::Item::ExternFn(f) => {
+                    let sig = &f.signature;
+                    self.apply_attributes(
+                        &sig.attrs,
+                        AttrTarget::ExternFn,
+                        &sig.name,
+                        f.span,
+                        |n| ApiKey::ExternFn(n.to_string()),
+                    );
+                }
+                ast::Item::Struct(st) => {
+                    self.apply_attributes(&st.attrs, AttrTarget::Struct, &st.name, st.span, |n| {
+                        ApiKey::Type(n.to_string())
+                    });
+                    for field in &st.fields {
+                        self.reject_attributes(&field.attrs, AttrTarget::StructField, &field.name);
+                    }
+                }
+                ast::Item::Enum(e) => {
+                    self.apply_attributes(&e.attrs, AttrTarget::Enum, &e.name, e.span, |n| {
+                        ApiKey::Type(n.to_string())
+                    });
+                    for variant in &e.variants {
+                        self.reject_attributes(
+                            &variant.attrs,
+                            AttrTarget::EnumVariant,
+                            &variant.name,
+                        );
+                        if let ast::EnumVariantKind::Struct(fields) = &variant.kind {
+                            for field in fields {
+                                self.reject_attributes(
+                                    &field.attrs,
+                                    AttrTarget::StructField,
+                                    &field.name,
+                                );
+                            }
+                        }
+                    }
+                }
+                ast::Item::Trait(t) => {
+                    self.apply_attributes(&t.attrs, AttrTarget::Trait, &t.name, t.span, |n| {
+                        ApiKey::Trait(n.to_string())
+                    });
+                    for m in &t.methods {
+                        let display = ast::Ident {
+                            name: format!("{}.{}", t.name.name, m.name.name),
+                            span: m.name.span,
+                        };
+                        let (tr, name) = (t.name.name.clone(), m.name.name.clone());
+                        self.apply_attributes(
+                            &m.attrs,
+                            AttrTarget::TraitMethod,
+                            &display,
+                            m.span,
+                            |_| ApiKey::TraitMethod { tr, name },
+                        );
+                    }
+                }
+                ast::Item::Impl(imp) => {
+                    self.reject_attributes(
+                        &imp.attrs,
+                        AttrTarget::Impl,
+                        &ast::Ident {
+                            name: "impl".to_string(),
+                            span: imp.span,
+                        },
+                    );
+                    let ty_name = match &imp.target_type.kind {
+                        ast::TypeKind::Named { path, .. } => path
+                            .segments
+                            .last()
+                            .map_or_else(String::new, |s| s.name.clone()),
+                        _ => String::new(),
+                    };
+                    let target = if imp.trait_path.is_some() {
+                        AttrTarget::TraitImplMethod
+                    } else {
+                        AttrTarget::InherentMethod
+                    };
+                    for m in &imp.methods {
+                        let display = ast::Ident {
+                            name: format!("{ty_name}.{}", m.name.name),
+                            span: m.name.span,
+                        };
+                        let (ty, name) = (ty_name.clone(), m.name.name.clone());
+                        self.apply_attributes(&m.attrs, target, &display, m.span, |_| {
+                            ApiKey::Method { ty, name }
+                        });
+                    }
+                }
+                ast::Item::Const(c) => {
+                    self.apply_attributes(&c.attrs, AttrTarget::Const, &c.name, c.span, |n| {
+                        ApiKey::Const(n.to_string())
+                    });
+                }
+                ast::Item::Use(u) => {
+                    let name = u.alias.clone().unwrap_or_else(|| ast::Ident {
+                        name: "use".to_string(),
+                        span: u.span,
+                    });
+                    self.reject_attributes(&u.attrs, AttrTarget::Use, &name);
+                }
+                ast::Item::Test(t) => {
+                    self.reject_attributes(
+                        &t.attrs,
+                        AttrTarget::Test,
+                        &ast::Ident {
+                            name: t.name.clone(),
+                            span: t.name_span,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn apply_attributes(
+        &mut self,
+        attrs: &[ast::Attribute],
+        target: AttrTarget,
+        name: &ast::Ident,
+        decl_span: ByteSpan,
+        key: impl FnOnce(&str) -> ApiKey,
+    ) {
+        if attrs.is_empty() {
+            return;
+        }
+        let validated = attributes::validate_attributes(
+            self.source,
+            attrs,
+            target,
+            &name.name,
+            name.span,
+            &mut self.diagnostics,
+        );
+        if validated.inline {
+            self.inline_decls.insert(decl_span);
+        }
+        if !validated.status.is_empty() {
+            // A duplicate declaration keeps the first status, as name resolution keeps the first.
+            self.api_status
+                .entry(key(&name.name).as_key())
+                .or_insert(validated.status);
+        }
+    }
+
+    /// Validates attributes on a declaration kind that accepts none, reporting each one.
+    fn reject_attributes(
+        &mut self,
+        attrs: &[ast::Attribute],
+        target: AttrTarget,
+        name: &ast::Ident,
+    ) {
+        if !attrs.is_empty() {
+            attributes::validate_attributes(
+                self.source,
+                attrs,
+                target,
+                &name.name,
+                name.span,
+                &mut self.diagnostics,
+            );
+        }
+    }
+
+    /// Resolves the type an `impl` block implements. Naming it there belongs to declaring the
+    /// type's methods, so it is not a use of a deprecated or experimental type.
+    fn resolve_impl_target(&mut self, ty: &ast::TypeExpr) -> Ty {
+        let uses = self.api_uses.len();
+        let resolved = self.resolve_type(ty);
+        // Only the implemented type itself; its generic arguments are ordinary uses.
+        let ast::TypeKind::Named { path, .. } = &ty.kind else {
+            return resolved;
+        };
+        let target = path.span;
+        let mut i = uses;
+        while i < self.api_uses.len() {
+            let span = self.api_uses[i].span;
+            if target.start <= span.start && span.end <= target.end {
+                self.api_uses.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        resolved
+    }
+
+    /// Records a reference at `reference` to the declaration `key` of `module` (`None` for this
+    /// module) when it is `@deprecated` or `@experimental` (RFC-0020).
+    fn record_api_use(&mut self, reference: ByteSpan, module: Option<&str>, key: &ApiKey) {
+        let key = key.as_key();
+        let status = match module {
+            None => self.api_status.get(&key),
+            Some(module) => self
+                .registry
+                .and_then(|reg| reg.get(module))
+                .and_then(|export| export.api_status.get(&key)),
+        };
+        let Some(status) = status else {
+            return;
+        };
+        for (kind, state) in [
+            (ApiUseKind::Deprecated, &status.deprecated),
+            (ApiUseKind::Experimental, &status.experimental),
+        ] {
+            if let Some(state) = state {
+                self.api_uses.push(ApiUse {
+                    kind,
+                    span: reference,
+                    state: state.clone(),
+                });
+            }
+        }
+    }
+
+    /// Records a call of `method` for the API status checks. A trait impl method has the
+    /// status of the trait method it implements; an inherent method has its own.
+    fn record_method_api_use(&mut self, reference: ByteSpan, method: &MethodMeta) {
+        let name = method.sig.name.clone();
+        match &method.trait_name {
+            Some(trait_name) => {
+                let (module, tr) = match trait_name.rsplit_once('.') {
+                    Some((module, tr)) => (Some(module.to_string()), tr),
+                    None => (method.module.clone(), trait_name.as_str()),
+                };
+                let key = ApiKey::TraitMethod {
+                    tr: tr.to_string(),
+                    name,
+                };
+                self.record_api_use(reference, module.as_deref(), &key);
+            }
+            None => {
+                let Some(ty) = method.target_type.named_type_name() else {
+                    return;
+                };
+                let ty = ty.rsplit_once('.').map_or(ty, |(_, t)| t).to_string();
+                self.record_api_use(
+                    reference,
+                    method.module.as_deref(),
+                    &ApiKey::Method { ty, name },
+                );
+            }
         }
     }
 
@@ -273,6 +561,8 @@ impl<'a> Lowerer<'a> {
     }
 
     pub(crate) fn lower_program(&mut self, program: &ast::Program) -> HirProgram {
+        self.collect_generic_scopes(program);
+        self.collect_attributes(program);
         // Pass 0: process `use` imports first so qualified types resolve in Pass 1.
         for item in &program.items {
             if let ast::Item::Use(u) = item {
@@ -334,6 +624,7 @@ impl<'a> Lowerer<'a> {
                                 entry.push(MethodMeta {
                                     is_pub: m.is_pub,
                                     module: Some(export.module_path.clone()),
+                                    trait_name: m.trait_name.clone(),
                                     impl_generic_params: m.impl_generic_params.clone(),
                                     target_type: m.target_type.clone(),
                                     sig: m.sig.clone(),
@@ -553,7 +844,7 @@ impl<'a> Lowerer<'a> {
         // Pass 1b: collect impl method signatures and trait impl relationships.
         for item in &program.items {
             if let ast::Item::Impl(imp) = item {
-                let target_type = self.resolve_type(&imp.target_type);
+                let target_type = self.resolve_impl_target(&imp.target_type);
                 self.current_self_ty = Some(target_type.clone());
                 let impl_generics: Vec<String> =
                     imp.generic_params.iter().map(|g| g.name.clone()).collect();
@@ -565,8 +856,13 @@ impl<'a> Lowerer<'a> {
                         .iter()
                         .map(|m| (m.name.name.clone(), m.name.span))
                         .collect();
-                    if let Some(tpath) = &imp.trait_path {
-                        let canonical_trait = self.canonicalize_trait_path_name(tpath);
+                    let impl_trait = imp
+                        .trait_path
+                        .as_ref()
+                        .map(|tpath| self.canonicalize_trait_path_name(tpath));
+                    if let (Some(tpath), Some(canonical_trait)) =
+                        (&imp.trait_path, impl_trait.clone())
+                    {
                         for tm in self
                             .lookup_trait_methods(&canonical_trait)
                             .unwrap_or_default()
@@ -588,6 +884,7 @@ impl<'a> Lowerer<'a> {
                             .push(MethodMeta {
                                 is_pub,
                                 module: None,
+                                trait_name: impl_trait.clone(),
                                 impl_generic_params: impl_generics.clone(),
                                 target_type: target_type.clone(),
                                 sig,
@@ -695,7 +992,11 @@ impl<'a> Lowerer<'a> {
         self.diagnostics.retain(|d| {
             reported.insert((d.code.clone(), d.message.clone(), format!("{:?}", d.spans)))
         });
+        let api_uses = std::mem::take(&mut self.api_uses);
+        self.diagnostics
+            .extend(attributes::api_use_diagnostics(self.source, api_uses));
         HirProgram {
+            api_status: self.api_status.clone(),
             imports: self.imports.clone(),
             consts,
             structs,
@@ -706,6 +1007,8 @@ impl<'a> Lowerer<'a> {
             tests,
             imported_structs,
             imported_enums,
+            value_eq_plans: std::mem::take(&mut self.value_eq_plans),
+            value_eq_requirements: std::mem::take(&mut self.value_eq_requirements),
         }
     }
 
@@ -778,6 +1081,7 @@ impl<'a> Lowerer<'a> {
         let contract_texts = f.contracts.iter().map(|c| c.raw_text.clone()).collect();
         let generic_bounds = self.collect_generic_bounds(&f.generic_bounds);
         FnSig {
+            inline_hint: self.inline_decls.contains(&f.span),
             id,
             is_pub: f.is_pub,
             is_async: f.is_async,
@@ -931,6 +1235,7 @@ impl<'a> Lowerer<'a> {
         let contract_texts = m.contracts.iter().map(|c| c.raw_text.clone()).collect();
         let generic_bounds = self.collect_generic_bounds(&m.generic_bounds);
         FnSig {
+            inline_hint: false,
             id,
             is_pub: true,
             is_async: m.is_async,
@@ -958,6 +1263,7 @@ impl<'a> Lowerer<'a> {
                     let tmeta = &self.traits[tid.0];
                     let result = (Some(tid), tmeta.name.clone(), tmeta.methods.clone());
                     self.record_definition(single.span, None, tmeta.span);
+                    self.record_api_use(single.span, None, &ApiKey::Trait(single.name.clone()));
                     Some(result)
                 } else {
                     self.emit_error(
@@ -1003,6 +1309,11 @@ impl<'a> Lowerer<'a> {
                             );
                         } else {
                             self.record_definition(trait_seg.span, Some(&mod_path), t.span);
+                            self.record_api_use(
+                                path.span,
+                                Some(&mod_path),
+                                &ApiKey::Trait(trait_seg.name.clone()),
+                            );
                         }
                         Some((None, format!("{mod_path}.{}", t.name), t.methods.clone()))
                     }
@@ -1033,7 +1344,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn lower_impl(&mut self, imp: &ast::ImplDecl) -> HirImpl {
-        let target_type = self.resolve_type(&imp.target_type);
+        let target_type = self.resolve_impl_target(&imp.target_type);
         self.current_self_ty = Some(target_type.clone());
 
         let mut trait_id = None;
@@ -1480,6 +1791,7 @@ impl<'a> Lowerer<'a> {
             .filter(|(g, _)| generic_params.contains(g))
             .collect();
         let sig = FnSig {
+            inline_hint: false,
             id: FnId(self.fn_sigs.len()),
             is_pub: false,
             is_async: false,
@@ -1590,6 +1902,11 @@ impl<'a> Lowerer<'a> {
                                     Some(&mod_path),
                                     declaration.span,
                                 );
+                                self.record_api_use(
+                                    path.span,
+                                    Some(&mod_path),
+                                    &ApiKey::Type(sym_name.clone()),
+                                );
                             }
                             return Ty::Named {
                                 name: format!("{mod_path}.{sym_name}"),
@@ -1611,6 +1928,11 @@ impl<'a> Lowerer<'a> {
                                     path.segments[1].span,
                                     Some(&mod_path),
                                     declaration.span,
+                                );
+                                self.record_api_use(
+                                    path.span,
+                                    Some(&mod_path),
+                                    &ApiKey::Type(sym_name.clone()),
                                 );
                             }
                             return Ty::Named {
@@ -1729,6 +2051,98 @@ impl<'a> Lowerer<'a> {
             },
             ast::TypeKind::Error => Ty::Error,
         }
+    }
+
+    fn equality_type_definitions(&self) -> (Vec<HirStruct>, Vec<HirEnum>) {
+        let mut structs: Vec<_> = self
+            .structs
+            .iter()
+            .map(|def| HirStruct {
+                id: def.id,
+                is_pub: false,
+                name: def.name.clone(),
+                generic_params: def.generic_params.clone(),
+                fields: def
+                    .fields
+                    .iter()
+                    .map(|field| HirStructField {
+                        is_pub: false,
+                        name: field.name.clone(),
+                        ty: field.ty.clone(),
+                        default: None,
+                        span: field.span,
+                    })
+                    .collect(),
+                invariants: Vec::new(),
+                span: def.span,
+            })
+            .collect();
+        let mut enums: Vec<_> = self
+            .enums
+            .iter()
+            .map(|def| HirEnum {
+                id: def.id,
+                is_pub: false,
+                name: def.name.clone(),
+                generic_params: def.generic_params.clone(),
+                variants: def
+                    .variants
+                    .iter()
+                    .map(|variant| HirEnumVariant {
+                        name: variant.name.clone(),
+                        kind: match &variant.kind {
+                            EnumVariantMetaKind::Unit => HirEnumVariantKind::Unit,
+                            EnumVariantMetaKind::Tuple(types) => {
+                                HirEnumVariantKind::Tuple(types.clone())
+                            }
+                            EnumVariantMetaKind::Struct(fields) => HirEnumVariantKind::Struct(
+                                fields
+                                    .iter()
+                                    .map(|field| HirStructField {
+                                        is_pub: false,
+                                        name: field.name.clone(),
+                                        ty: field.ty.clone(),
+                                        default: None,
+                                        span: field.span,
+                                    })
+                                    .collect(),
+                            ),
+                        },
+                        span: variant.span,
+                    })
+                    .collect(),
+                span: def.span,
+            })
+            .collect();
+        let (imported_structs, imported_enums) = self.imported_types();
+        structs.extend(imported_structs);
+        enums.extend(imported_enums);
+        (structs, enums)
+    }
+
+    fn has_generic_type_param(&self, ty: &Ty, span: ByteSpan) -> bool {
+        let names: HashSet<&str> = self
+            .generic_scopes
+            .iter()
+            .filter(|(scope, _)| scope.start <= span.start && span.end <= scope.end)
+            .flat_map(|(_, params)| params.iter().map(|param| param.name.as_str()))
+            .collect();
+        fn contains(ty: &Ty, names: &HashSet<&str>) -> bool {
+            match ty {
+                Ty::Named { name, args } => {
+                    names.contains(name.as_str()) || args.iter().any(|arg| contains(arg, names))
+                }
+                Ty::List(item) | Ty::Optional(item) => contains(item, names),
+                Ty::Map { key, value } => contains(key, names) || contains(value, names),
+                Ty::Tuple(items) => items.iter().any(|item| contains(item, names)),
+                Ty::Result { ok, err } => contains(ok, names) || contains(err, names),
+                Ty::Fn { params, ret } => {
+                    params.iter().any(|param| contains(param, names)) || contains(ret, names)
+                }
+                _ => false,
+            }
+        }
+        contains(ty, &names)
     }
 
     fn lookup_struct_info(
@@ -1988,6 +2402,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     self.validate_const_expr(a);
                 }
             }
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinClamp(receiver),
+                args,
+            } => {
+                self.validate_const_expr(receiver);
+                for arg in args {
+                    self.validate_const_expr(arg);
+                }
+            }
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinFloatAbs(receiver),
+                args,
+            } if args.is_empty() => self.validate_const_expr(receiver),
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinFloatMinMax { receiver, .. },
+                args,
+            } if args.len() == 1 => {
+                self.validate_const_expr(receiver);
+                self.validate_const_expr(&args[0]);
+            }
             _ => {
                 self.lowerer.emit_error(
                     ErrorCode::E4007,
@@ -2021,6 +2455,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             scope.insert(name, id);
         }
         id
+    }
+
+    fn check_range(
+        &mut self,
+        start: &ast::Expr,
+        end: &ast::Expr,
+        step: Option<&ast::Expr>,
+        span: ByteSpan,
+    ) -> HirRange {
+        let start = self.check_expr(start, None);
+        let end = self.check_expr(end, Some(&start.ty));
+        self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
+        let step = step.map(|step| {
+            let checked = self.check_expr(step, Some(&start.ty));
+            self.expect_assignable(&start.ty, &checked.ty, checked.span, "range step");
+            if self.known_integer(&checked) == Some(0) {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    "Range step cannot be zero.",
+                    checked.span,
+                    "use a nonzero step",
+                );
+            }
+            checked
+        });
+        if !start.ty.is_int() {
+            self.lowerer.emit_error(
+                ErrorCode::E4001,
+                format!(
+                    "Range endpoints must have an integer type, found '{}'.",
+                    start.ty
+                ),
+                start.span,
+                "use an integer range",
+            );
+        }
+        let ty = start.ty.clone();
+        HirRange {
+            start,
+            end,
+            step,
+            ty,
+            span,
+        }
     }
 
     fn lookup_local(&self, name: &str) -> Option<&LocalInfo> {
@@ -2426,25 +2904,80 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::Stmt::For(f) => {
-                let iterable = self.check_expr(&f.iterable, None);
-                let elem_ty = match &iterable.ty {
-                    Ty::List(inner) => inner.as_ref().clone(),
-                    Ty::Map { key, value } => {
-                        Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
-                    }
-                    Ty::Str => Ty::Str,
-                    Ty::Error => Ty::Error,
-                    other => {
+                let (plan, elem_ty) = if let ast::ExprKind::Range { start, end, step } =
+                    &f.iterable.kind
+                {
+                    let start = self.check_expr(start, None);
+                    let end = self.check_expr(end, Some(&start.ty));
+                    self.expect_assignable(&start.ty, &end.ty, end.span, "range endpoint");
+                    let step = step.as_ref().map(|step| {
+                        let checked = self.check_expr(step, Some(&start.ty));
+                        self.expect_assignable(&start.ty, &checked.ty, checked.span, "range step");
+                        if !start.ty.is_int() {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Range endpoints must have an integer type, found '{}'.",
+                                    start.ty
+                                ),
+                                start.span,
+                                "use an integer range",
+                            );
+                        }
+                        if self.known_integer(&checked) == Some(0) {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                "Range step cannot be zero.",
+                                checked.span,
+                                "use a nonzero step",
+                            );
+                        }
+                        checked
+                    });
+                    if !start.ty.is_int() {
                         self.lowerer.emit_error(
                             ErrorCode::E4001,
                             format!(
-                                "Cannot iterate over non-iterable type '{other}' in 'for' loop."
+                                "Range endpoints must have an integer type, found '{}'.",
+                                start.ty
                             ),
-                            iterable.span,
-                            format!("expected list, map, or string, found '{other}'"),
+                            start.span,
+                            "use an integer range",
                         );
-                        Ty::Error
                     }
+                    let range = HirRange {
+                        start: start.clone(),
+                        end: end.clone(),
+                        step,
+                        ty: start.ty.clone(),
+                        span: f.iterable.span,
+                    };
+                    (HirIterationPlan::range(range), start.ty)
+                } else {
+                    let iterable = self.check_expr(&f.iterable, None);
+                    let elem_ty = match &iterable.ty {
+                        Ty::List(inner) => inner.as_ref().clone(),
+                        Ty::Map { key, value } => {
+                            Ty::Tuple(vec![key.as_ref().clone(), value.as_ref().clone()])
+                        }
+                        Ty::Str => Ty::Str,
+                        Ty::Error => Ty::Error,
+                        other => {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4001,
+                                format!(
+                                    "Cannot iterate over non-iterable type '{other}' in 'for' loop."
+                                ),
+                                iterable.span,
+                                format!("expected list, map, or string, found '{other}'"),
+                            );
+                            Ty::Error
+                        }
+                    };
+                    (
+                        HirIterationPlan::expression(iterable, elem_ty.clone()),
+                        elem_ty,
+                    )
                 };
                 self.push_scope();
                 let pattern = self.check_pattern(&f.pattern, &elem_ty);
@@ -2452,7 +2985,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 self.pop_scope();
                 HirStmt::For {
                     pattern,
-                    iterable,
+                    plan,
                     body,
                     span: f.span,
                 }
@@ -2481,24 +3014,66 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     ast::AssignOp::AddAssign
                     | ast::AssignOp::SubAssign
                     | ast::AssignOp::MulAssign
-                    | ast::AssignOp::DivAssign => {
-                        if !target.ty.is_error() && !target.ty.is_numeric() {
+                    | ast::AssignOp::DivAssign
+                    | ast::AssignOp::ModAssign
+                    | ast::AssignOp::BitAndAssign
+                    | ast::AssignOp::BitXorAssign
+                    | ast::AssignOp::BitOrAssign
+                    | ast::AssignOp::ShlAssign
+                    | ast::AssignOp::ShrAssign => {
+                        let shift =
+                            matches!(a.op, ast::AssignOp::ShlAssign | ast::AssignOp::ShrAssign);
+                        let integer_op = matches!(
+                            a.op,
+                            ast::AssignOp::ModAssign
+                                | ast::AssignOp::BitAndAssign
+                                | ast::AssignOp::BitXorAssign
+                                | ast::AssignOp::BitOrAssign
+                                | ast::AssignOp::ShlAssign
+                                | ast::AssignOp::ShrAssign
+                        );
+                        if !target.ty.is_error()
+                            && if integer_op {
+                                !target.ty.is_int()
+                            } else {
+                                !target.ty.is_numeric()
+                            }
+                        {
                             self.lowerer.emit_error(
                                 ErrorCode::E4001,
                                 format!(
-                                    "Compound arithmetic assignment requires a numeric target, found '{}'.",
+                                    "Compound assignment requires an {} target, found '{}'.",
+                                    if integer_op { "integer" } else { "numeric" },
                                     target.ty
                                 ),
                                 target.span,
-                                "expected numeric type",
+                                if integer_op {
+                                    "expected integer type"
+                                } else {
+                                    "expected numeric type"
+                                },
                             );
                         }
-                        self.expect_assignable(
-                            &target.ty,
-                            &value.ty,
-                            value.span,
-                            "compound assignment",
-                        );
+                        if shift {
+                            if !value.ty.is_error() && !value.ty.is_int() {
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4001,
+                                    format!(
+                                        "Shift count requires an integer, found '{}'.",
+                                        value.ty
+                                    ),
+                                    value.span,
+                                    "expected integer shift count",
+                                );
+                            }
+                        } else {
+                            self.expect_assignable(
+                                &target.ty,
+                                &value.ty,
+                                value.span,
+                                "compound assignment",
+                            );
+                        }
                     }
                 }
                 HirStmt::Assign {
@@ -2813,6 +3388,50 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         span: expr.span,
                     }
                 }
+                ast::UnaryOp::BitNot => {
+                    let inner = self.check_expr(operand, None);
+                    if !inner.ty.is_error() && !inner.ty.is_int() {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4001,
+                            format!("Unary bitwise complement '~' requires an integer operand, found '{}'.", inner.ty),
+                            inner.span,
+                            "expected integer type",
+                        );
+                    }
+                    let ty = inner.ty.clone();
+                    let complement = HirExpr {
+                        kind: HirExprKind::Unary {
+                            op: *op,
+                            operand: Box::new(inner),
+                        },
+                        ty: ty.clone(),
+                        span: expr.span,
+                    };
+                    let width = match &ty {
+                        Ty::U8 => Some(8),
+                        Ty::U16 => Some(16),
+                        Ty::U32 => Some(32),
+                        _ => None,
+                    };
+                    if let Some(width) = width {
+                        let mask = (1_i64 << width) - 1;
+                        HirExpr {
+                            kind: HirExprKind::Binary {
+                                op: ast::BinaryOp::BitAnd,
+                                left: Box::new(complement),
+                                right: Box::new(HirExpr {
+                                    kind: HirExprKind::IntLit(mask.to_string()),
+                                    ty: ty.clone(),
+                                    span: expr.span,
+                                }),
+                            },
+                            ty,
+                            span: expr.span,
+                        }
+                    } else {
+                        complement
+                    }
+                }
                 ast::UnaryOp::Await => {
                     if self.async_depth == 0 {
                         self.lowerer.emit_error(
@@ -3090,6 +3709,19 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::ExprKind::Return(value) => {
                 self.check_return_expr(value.as_deref(), expr.span, expect_ty)
             }
+            ast::ExprKind::Range { .. } => {
+                self.lowerer.emit_error(
+                    ErrorCode::E4001,
+                    "A Range can only be used directly as a 'for' loop source.",
+                    expr.span,
+                    "use 'for item in start..end { ... }'",
+                );
+                HirExpr {
+                    kind: HirExprKind::Error,
+                    ty: Ty::Error,
+                    span: expr.span,
+                }
+            }
             ast::ExprKind::Error => HirExpr {
                 kind: HirExprKind::Error,
                 ty: Ty::Error,
@@ -3128,6 +3760,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
         if let Some(c) = self.lowerer.const_map.get(&id.name).cloned() {
             self.lowerer.record_definition(id.span, None, c.decl_span);
+            self.lowerer
+                .record_api_use(id.span, None, &ApiKey::Const(id.name.clone()));
             return HirExpr {
                 kind: HirExprKind::ConstRef {
                     name: id.name.clone(),
@@ -3145,6 +3779,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             };
             let decl_span = sig.span;
             self.lowerer.record_definition(id.span, None, decl_span);
+            self.lowerer
+                .record_api_use(id.span, None, &ApiKey::Fn(id.name.clone()));
             return HirExpr {
                 kind: HirExprKind::FnRef(fn_id),
                 ty: fn_ty,
@@ -3200,6 +3836,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     self.lowerer
                         .record_definition(enum_ident.span, Some(&mod_path), he.span);
+                    self.lowerer.record_api_use(
+                        mod_alias.span.merge(enum_ident.span),
+                        Some(&mod_path),
+                        &ApiKey::Type(enum_ident.name.clone()),
+                    );
                 }
                 let Some(variant) = he.variants.iter().find(|v| v.name == field.name) else {
                     self.lowerer.emit_error(
@@ -3283,6 +3924,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else {
                         self.lowerer
                             .record_definition(field.span, Some(&mod_path), decl_span);
+                        self.lowerer.record_api_use(
+                            base_id.span.merge(field.span),
+                            Some(&mod_path),
+                            &ApiKey::Const(field.name.clone()),
+                        );
                     }
                     return HirExpr {
                         kind: HirExprKind::ConstRef {
@@ -3307,6 +3953,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else {
                         self.lowerer
                             .record_definition(field.span, Some(&mod_path), sig.span);
+                        self.lowerer.record_api_use(
+                            base_id.span.merge(field.span),
+                            Some(&mod_path),
+                            &ApiKey::Fn(field.name.clone()),
+                        );
                     }
                     let fn_ty = Ty::Fn {
                         params: sig.params.iter().map(|p| p.ty.clone()).collect(),
@@ -3349,6 +4000,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             let emeta = self.lowerer.enums[enum_id.0].clone();
             self.lowerer
                 .record_definition(base_id.span, None, emeta.span);
+            self.lowerer
+                .record_api_use(base_id.span, None, &ApiKey::Type(base_id.name.clone()));
             let Some(variant) = emeta.variants.iter().find(|v| v.name == field.name) else {
                 self.lowerer.emit_error(
                     ErrorCode::E4008,
@@ -3622,6 +4275,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     let smeta = self.lowerer.structs[sid.0].clone();
                     self.lowerer
                         .record_definition(single.span, None, smeta.span);
+                    self.lowerer.record_api_use(
+                        single.span,
+                        None,
+                        &ApiKey::Type(single.name.clone()),
+                    );
                     (
                         Some(sid),
                         None,
@@ -3705,6 +4363,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     Some(&mod_path),
                                     hs.span,
                                 );
+                                self.lowerer.record_api_use(
+                                    first_seg.span.merge(second_seg.span),
+                                    Some(&mod_path),
+                                    &ApiKey::Type(second_seg.name.clone()),
+                                );
                             }
                             let fmetas: Vec<StructFieldMeta> = hs
                                 .fields
@@ -3756,6 +4419,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     let emeta = self.lowerer.enums[eid.0].clone();
                     self.lowerer
                         .record_definition(first_seg.span, None, emeta.span);
+                    self.lowerer.record_api_use(
+                        first_seg.span,
+                        None,
+                        &ApiKey::Type(first_seg.name.clone()),
+                    );
                     let Some(vmeta) = emeta.variants.iter().find(|v| v.name == second_seg.name)
                     else {
                         self.lowerer.emit_error(
@@ -3870,6 +4538,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     self.lowerer
                         .record_definition(enum_seg.span, Some(&mod_path), he.span);
+                    self.lowerer.record_api_use(
+                        mod_seg.span.merge(enum_seg.span),
+                        Some(&mod_path),
+                        &ApiKey::Type(enum_seg.name.clone()),
+                    );
                 }
                 let Some(vmeta) = he.variants.iter().find(|v| v.name == var_seg.name) else {
                     self.lowerer.emit_error(
@@ -4249,26 +4922,80 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let l = self.check_expr(left, None);
                 let r = self.check_expr(right, Some(&l.ty));
-                let against_none = matches!(l.kind, HirExprKind::NoneLit)
-                    || matches!(r.kind, HirExprKind::NoneLit);
-                if !against_none && l.ty.is_assignable_from(&r.ty) {
-                    let unsupported = if !supports_value_eq(&l.ty) {
-                        Some((&l.ty, l.span))
-                    } else if !supports_value_eq(&r.ty) {
-                        Some((&r.ty, r.span))
+                if l.ty.is_assignable_from(&r.ty) {
+                    let compares_none = matches!(&l.kind, HirExprKind::NoneLit)
+                        || matches!(&r.kind, HirExprKind::NoneLit);
+                    let compares_inferred_ok_values = matches!(
+                        (&l.kind, &r.kind),
+                        (
+                            HirExprKind::Call {
+                                callee: HirCallee::BuiltinOk,
+                                ..
+                            },
+                            HirExprKind::Call {
+                                callee: HirCallee::BuiltinOk,
+                                ..
+                            }
+                        )
+                    ) && matches!(&l.ty, Ty::Result { err, .. } if err.is_error());
+                    let (compared_ty, err_span) = if matches!(l.kind, HirExprKind::NoneLit) {
+                        (&r.ty, r.span)
                     } else {
-                        None
+                        (&l.ty, l.span)
                     };
-                    if let Some((ty, err_span)) = unsupported {
-                        let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                        self.lowerer.emit_error(
-                            ErrorCode::E4001,
-                            format!(
-                                "Equality operator '{op_str}' is not supported on type '{ty}'; compare fields or use 'match' instead."
-                            ),
-                            err_span,
-                            format!("'{ty}' does not support value equality"),
+                    // `Ok(a) == Ok(b)` with an uninferred error type never reaches an `Err`
+                    // payload, so it compares as `Result<T, ()>` (DESIGN-FE-003).
+                    let inferred_ok_ty;
+                    let compared_ty = match compared_ty {
+                        Ty::Result { ok, .. } if compares_inferred_ok_values => {
+                            inferred_ok_ty = Ty::Result {
+                                ok: ok.clone(),
+                                err: Box::new(Ty::Unit),
+                            };
+                            &inferred_ok_ty
+                        }
+                        other => other,
+                    };
+                    if !compared_ty.is_error() {
+                        // A comparison with `none` reads only the tag, so a generic one asks
+                        // nothing of its payload type, like the concrete case below.
+                        let deferred = !compares_none
+                            && self.lowerer.has_generic_type_param(compared_ty, span);
+                        self.lowerer.value_eq_requirements.insert(
+                            span,
+                            crate::value_eq::ValueEqRequirement {
+                                op,
+                                operand_ty: compared_ty.clone(),
+                                span,
+                                deferred,
+                            },
                         );
+                    }
+                    if !compared_ty.is_error()
+                        && !self.lowerer.has_generic_type_param(compared_ty, span)
+                        && !compares_none
+                    {
+                        let (structs, enums) = self.lowerer.equality_type_definitions();
+                        match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
+                            .and_then(|plan| {
+                                plan.validate_current_lowering()?;
+                                Ok(plan)
+                            }) {
+                            Ok(plan) => {
+                                self.lowerer.value_eq_plans.insert(span, plan);
+                            }
+                            Err(error) => {
+                                let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4001,
+                                    format!(
+                                        "Equality operator '{op_str}' is not supported: {error}."
+                                    ),
+                                    err_span,
+                                    error.to_string(),
+                                );
+                            }
+                        }
                     }
                 }
                 self.expect_assignable(&l.ty, &r.ty, r.span, "equality comparison");
@@ -4309,6 +5036,53 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         right: Box::new(r),
                     },
                     ty: Ty::Bool,
+                    span,
+                }
+            }
+            ast::BinaryOp::BitAnd
+            | ast::BinaryOp::BitXor
+            | ast::BinaryOp::BitOr
+            | ast::BinaryOp::Shl
+            | ast::BinaryOp::Shr => {
+                let l = self.check_expr(left, None);
+                let rhs_hint = if matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
+                    None
+                } else {
+                    Some(&l.ty)
+                };
+                let r = self.check_expr(right, rhs_hint);
+                if !l.ty.is_error() && !l.ty.is_int() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "Bitwise operator requires integer operands, found '{}'.",
+                            l.ty
+                        ),
+                        l.span,
+                        "expected integer type",
+                    );
+                }
+                if !r.ty.is_error() && !r.ty.is_int() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "Bitwise operator requires integer operands, found '{}'.",
+                            r.ty
+                        ),
+                        r.span,
+                        "expected integer type",
+                    );
+                }
+                if !matches!(op, ast::BinaryOp::Shl | ast::BinaryOp::Shr) {
+                    self.expect_assignable(&l.ty, &r.ty, r.span, "bitwise operation");
+                }
+                HirExpr {
+                    kind: HirExprKind::Binary {
+                        op,
+                        left: Box::new(l.clone()),
+                        right: Box::new(r),
+                    },
+                    ty: l.ty,
                     span,
                 }
             }
@@ -4493,6 +5267,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         } else {
                             self.lowerer
                                 .record_definition(field.span, Some(&mod_path), sig.span);
+                            self.lowerer.record_api_use(
+                                mod_alias.span.merge(field.span),
+                                Some(&mod_path),
+                                &ApiKey::Fn(field.name.clone()),
+                            );
                         }
                         let (lowered_args, ret_ty, param_muts) = self.check_sig_call_args(
                             &sig,
@@ -4923,6 +5702,26 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             };
 
             if !is_local_enum && !is_imported_enum {
+                if field.name == "enumerate"
+                    && let ast::ExprKind::Range { start, end, step } = &base.kind
+                {
+                    let range = self.check_range(start, end, step.as_deref(), base.span);
+                    if !args.is_empty() {
+                        self.lowerer.emit_error(
+                            ErrorCode::E4003,
+                            format!(
+                                "Method 'Range.enumerate' expects 0 arguments, found {}.",
+                                args.len()
+                            ),
+                            span,
+                            "expected no arguments",
+                        );
+                    }
+                    for arg in args {
+                        let _ = self.check_expr(arg, None);
+                    }
+                    return self.check_range_enumerate(range, span);
+                }
                 let checked_base = self.check_expr(base, None);
                 if let Some(sig) = Self::ffi_method_sig(&checked_base.ty, &field.name) {
                     return self.finish_ffi_method_call(checked_base, field, sig, args, span);
@@ -4934,6 +5733,75 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 };
                 // Built-in combinator methods on `Result<T, E>`, `Option<T>` (`T?`), and `TaskScope`
                 match &checked_base.ty {
+                    Ty::Map { key, value }
+                        if matches!(field.name.as_str(), "contains" | "get" | "remove") =>
+                    {
+                        if args.len() != 1 {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4003,
+                                format!(
+                                    "Method 'Map.{}' expects 1 argument, found {}.",
+                                    field.name,
+                                    args.len()
+                                ),
+                                span,
+                                "expected one key",
+                            );
+                        }
+                        let mut lowered_args = Vec::with_capacity(args.len());
+                        for arg in args {
+                            let checked = self.check_expr(arg, Some(key));
+                            self.expect_assignable(key, &checked.ty, checked.span, "map key");
+                            lowered_args.push(checked);
+                        }
+                        let return_ty = if field.name == "contains" {
+                            Ty::Bool
+                        } else {
+                            Ty::Optional(value.clone())
+                        };
+                        return HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: HirCallee::Method {
+                                    receiver: Box::new(checked_base),
+                                    method: field.name.clone(),
+                                    is_mut_self: field.name == "remove",
+                                    param_muts: vec![false],
+                                },
+                                args: lowered_args,
+                            },
+                            ty: return_ty,
+                            span,
+                        };
+                    }
+                    Ty::Map { key, .. } if field.name == "keys" => {
+                        if !args.is_empty() {
+                            self.lowerer.emit_error(
+                                ErrorCode::E4003,
+                                format!(
+                                    "Method 'Map.keys' expects 0 arguments, found {}.",
+                                    args.len()
+                                ),
+                                span,
+                                "expected no arguments",
+                            );
+                        }
+                        let lowered_args =
+                            args.iter().map(|arg| self.check_expr(arg, None)).collect();
+                        let return_ty = Ty::List(key.clone());
+                        return HirExpr {
+                            kind: HirExprKind::Call {
+                                callee: HirCallee::Method {
+                                    receiver: Box::new(checked_base),
+                                    method: "keys".into(),
+                                    is_mut_self: false,
+                                    param_muts: Vec::new(),
+                                },
+                                args: lowered_args,
+                            },
+                            ty: return_ty,
+                            span,
+                        };
+                    }
                     Ty::Named {
                         name,
                         args: pool_args,
@@ -5386,6 +6254,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                 mmeta.module.as_deref(),
                                 mmeta.sig.span,
                             );
+                            self.lowerer.record_method_api_use(field.span, mmeta);
                         }
 
                         // Bind impl generic parameters from receiver type (e.g. `Box<T>` vs `Box<i64>`)
@@ -5458,6 +6327,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             let module = trait_name.rsplit_once('.').map(|(module, _)| module);
                             self.lowerer
                                 .record_definition(field.span, module, tmethod.span);
+                            let (module, tr) = trait_name
+                                .rsplit_once('.')
+                                .map_or((None, trait_name.as_str()), |(m, t)| (Some(m), t));
+                            self.lowerer.record_api_use(
+                                field.span,
+                                module,
+                                &ApiKey::TraitMethod {
+                                    tr: tr.to_string(),
+                                    name: field.name.clone(),
+                                },
+                            );
                             let mut call_sig = tmethod.clone();
                             let is_mut_self = call_sig
                                 .params
@@ -5684,6 +6564,8 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             {
                 let sig = self.lowerer.fn_sigs[fn_id.0].clone();
                 self.lowerer.record_definition(id.span, None, sig.span);
+                self.lowerer
+                    .record_api_use(id.span, None, &ApiKey::Fn(id.name.clone()));
                 let (lowered_args, ret_ty, _) = self.check_sig_call_args(
                     &sig,
                     &resolved_generic_args,
@@ -6903,6 +7785,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 let emeta = self.lowerer.enums[eid.0].clone();
                 self.lowerer
                     .record_definition(enum_seg.span, None, emeta.span);
+                self.lowerer.record_api_use(
+                    enum_seg.span,
+                    None,
+                    &ApiKey::Type(enum_seg.name.clone()),
+                );
                 let Some(vmeta) = emeta.variants.iter().find(|v| v.name == var_seg.name) else {
                     self.lowerer.emit_error(
                         ErrorCode::E4008,
@@ -6968,6 +7855,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     self.lowerer
                         .record_definition(enum_seg.span, Some(&mod_path), he.span);
+                    self.lowerer.record_api_use(
+                        mod_seg.span.merge(enum_seg.span),
+                        Some(&mod_path),
+                        &ApiKey::Type(enum_seg.name.clone()),
+                    );
                 }
                 let Some(vmeta) = he.variants.iter().find(|v| v.name == var_seg.name) else {
                     self.lowerer.emit_error(
@@ -7084,69 +7976,6 @@ fn collect_let_bindings(
         _ => {
             refutable.get_or_insert(pat.span);
         }
-    }
-}
-
-/// Whether `==` and `!=` compare values of `ty` rather than heap addresses.
-///
-/// Code generation supports value equality on scalars, `str`, flat lists of scalars/`str`,
-/// `Option<T>` and `Result<T, E>` (recursively). Structs, enums, non-empty tuples, maps,
-/// closures and nested containers do not have per-type equality helpers, so HIR rejects them
-/// (comparisons against `none` are handled separately in `check_binary`).
-fn supports_value_eq(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Optional(inner) => supports_value_eq(inner),
-        Ty::Result { ok, err } => supports_value_eq(ok) && supports_value_eq(err),
-        Ty::List(elem) => is_flat_eq_elem(elem),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        Ty::Map { .. } | Ty::Fn { .. } => false,
-    }
-}
-
-/// Element types that `avocet_list_eq` compares by value (8-byte scalars, `str`, `f64`, `f32`).
-fn is_flat_eq_elem(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        // Niche optionals (`ffi.Ptr<T>?`, `std.arena.Id<T>?`) are stored inline as one 8-byte word.
-        Ty::Optional(inner) => {
-            matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                || ffi::is_ffi_ptr(inner)
-        }
-        Ty::List(_) | Ty::Map { .. } | Ty::Result { .. } | Ty::Fn { .. } => false,
     }
 }
 

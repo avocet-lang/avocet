@@ -62,6 +62,11 @@ pub(crate) fn index_module(
             source_text: signature,
             span: declaration.span,
             is_builtin_std: false,
+            api_status: hir
+                .api_status
+                .get(&avocet_hir::ApiKey::ExternFn(name.clone()).as_key())
+                .cloned(),
+            member_api_status: BTreeMap::new(),
         });
     }
     index
@@ -273,6 +278,12 @@ fn render_module(
             escape_html(&symbol.qualified_name),
             escape_html(&symbol.signature)
         ));
+        for (label, detail) in api_status_lines(symbol.api_status.as_ref()) {
+            body.push_str(&format!(
+                "<p class=\"api-status\"><strong>{label}</strong>{}</p>",
+                escape_html(&detail)
+            ));
+        }
         if let Some(description) = documentation.get(&symbol.qualified_name) {
             body.push_str(&format!(
                 "<div class=\"description\">{}</div>",
@@ -307,6 +318,13 @@ fn render_module(
                     "<li><code>{}</code>",
                     escape_html(&member.signature)
                 ));
+                for (label, detail) in api_status_lines(symbol.member_api_status.get(&member.name))
+                {
+                    body.push_str(&format!(
+                        "<br><strong>{label}</strong>{}",
+                        escape_html(&detail)
+                    ));
+                }
                 let member_key = format!("{}.{}", symbol.qualified_name, member.name);
                 if let Some(description) = documentation.get(&member_key) {
                     body.push_str(&render_markdown(description));
@@ -357,6 +375,9 @@ fn render_llms_module(
             "\n### `{}`\n\n```avocet\n{}\n```\n",
             symbol.qualified_name, symbol.signature
         ));
+        for (label, detail) in api_status_lines(symbol.api_status.as_ref()) {
+            out.push_str(&format!("\n{label}{detail}\n"));
+        }
         if let Some(description) = documentation.get(&symbol.qualified_name) {
             out.push_str(&format!("\n{description}\n"));
         }
@@ -372,6 +393,9 @@ fn render_llms_module(
                 || (symbol.kind == avocet_hir::SymbolKind::Trait && member.kind == "method")
         }) {
             out.push_str(&format!("\n- `{}`\n", member.signature));
+            for (label, detail) in api_status_lines(symbol.member_api_status.get(&member.name)) {
+                out.push_str(&format!("  {label}{detail}\n"));
+            }
             let member_key = format!("{}.{}", symbol.qualified_name, member.name);
             if let Some(description) = documentation.get(&member_key) {
                 out.push_str(&format!("  {description}\n"));
@@ -391,6 +415,30 @@ fn render_llms_module(
             out.push_str(&format!("\nExample:\n\n```avocet\n{example}\n```\n"));
         }
     }
+}
+
+/// `(label, detail)` lines for a declaration's `@deprecated` / `@experimental` status, in
+/// the order of the RFC-0020 warning text: since, note, replacement. A non-empty detail
+/// starts with its separator from the label.
+fn api_status_lines(status: Option<&avocet_hir::ApiStatus>) -> Vec<(&'static str, String)> {
+    let Some(status) = status else {
+        return Vec::new();
+    };
+    [
+        ("Deprecated", &status.deprecated),
+        ("Experimental", &status.experimental),
+    ]
+    .into_iter()
+    .filter_map(|(label, state)| {
+        let summary = state.as_ref()?.summary();
+        let detail = if summary.is_empty() {
+            String::new()
+        } else {
+            format!(" {summary}")
+        };
+        Some((label, detail))
+    })
+    .collect()
 }
 
 fn render_markdown(markdown: &str) -> String {

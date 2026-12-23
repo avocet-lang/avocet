@@ -71,7 +71,7 @@ fn native_commands_report_the_same_unsupported_map_diagnostic() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.avo\"\n",
     )
     .unwrap();
-    fs::write(&source, "pub struct Item { pub n: i64 }\npub fn main() {\n    let m: {i64: Item} = {0: Item { n: 1 }}\n    println(m[0].n)\n}\n").unwrap();
+    fs::write(&source, "enum Color { Red }\npub fn main() {\n    let m: {i64: Color?} = {0: Some(Color.Red)}\n    println(m.len)\n}\n").unwrap();
     for args in [
         vec![source.as_os_str()],
         vec!["--manifest-path".as_ref(), manifest.as_os_str()],
@@ -111,7 +111,7 @@ fn unknown_methods_only_get_plausible_automatic_renames() {
     let dir = scratch("method_diagnostics");
     let source = dir.join("main.avo");
     for (method, replacement) in [
-        ("pop", None),
+        ("shuffle", None),
         ("length", Some("len")),
         ("psh", Some("push")),
     ] {

@@ -9,20 +9,21 @@ use avocet_hir::{
 };
 use avocet_mir::{
     MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
-    MirRvalue, MirStmt, MirTerminator, MirTest,
+    MirRvalue, MirStmt, MirTerminator, MirTest, clamp_bounds_are_proven_valid,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
     avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
-    avocet_list_get_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
-    avocet_list_push, avocet_list_push_bytes, avocet_list_set, avocet_list_set_bytes,
-    avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
-    avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
-    avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
-    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
-    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
-    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
-    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
+    avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
+    avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
+    avocet_list_set, avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout,
+    avocet_par_dot_f64, avocet_par_map_affine_f64, avocet_par_reduce_sum_f32,
+    avocet_par_reduce_sum_f64, avocet_par_reduce_sum_i64, avocet_par_scale_add_f32,
+    avocet_par_scale_add_f64, avocet_par_zip_binop_f64, avocet_promote_atomic,
+    avocet_str_append_owned, avocet_str_concat, avocet_str_contains, avocet_str_eq,
+    avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
+    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1,
+    avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -225,7 +226,6 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         collect_local_consts(source_body, &mut env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
-        jit_ownership::resolve_shadowed_receivers(cfg);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef(name) = op
                 && let Some(literal) = local_literals
@@ -261,6 +261,8 @@ pub(crate) struct RtFuncs {
     set_call_site: FuncId,
     trap: FuncId,
     has_trap: FuncId,
+    record_shift_context: FuncId,
+    record_clamp_context: FuncId,
     print_str: Option<FuncId>,
     print_i64: Option<FuncId>,
     print_f64: Option<FuncId>,
@@ -320,7 +322,7 @@ pub(crate) struct RtFuncs {
     // RFC-0004 C FFI runtime (Week 42)
     str_from_c: FuncId,
     c_strlen: FuncId,
-    // RFC-0004 §3 Python FFI (Week 43).
+    // RFC-0004 짠3 Python FFI (Week 43).
     py_arg: FuncId,
     py_call: FuncId,
     py_getattr: FuncId,
@@ -349,6 +351,8 @@ struct LocalRtRefs {
     set_cs: FuncRef,
     trap: FuncRef,
     has_trap: FuncRef,
+    record_shift_context: FuncRef,
+    record_clamp_context: FuncRef,
     print_str: Option<FuncRef>,
     print_i64: Option<FuncRef>,
     print_f64: Option<FuncRef>,
@@ -436,6 +440,8 @@ impl RtFuncs {
             set_cs: module.declare_func_in_func(self.set_call_site, func),
             trap: module.declare_func_in_func(self.trap, func),
             has_trap: module.declare_func_in_func(self.has_trap, func),
+            record_shift_context: module.declare_func_in_func(self.record_shift_context, func),
+            record_clamp_context: module.declare_func_in_func(self.record_clamp_context, func),
             print_str: self
                 .print_str
                 .map(|id| module.declare_func_in_func(id, func)),
@@ -567,7 +573,17 @@ pub(crate) enum StringSource<'b> {
 
 enum LocalStringSource<'b> {
     Jit(&'b mut StringPool),
-    Aot(HashMap<String, GlobalValue>),
+    Aot(AotStrings),
+}
+
+/// The `.rodata` strings an AOT function may use. Each one becomes a global value of the
+/// function at its first use, so the function's CLIF depends only on the strings it uses, in the
+/// order it uses them: deterministic, and unchanged when another function's strings change,
+/// which the persistent function cache relies on (DESIGN-CG-007).
+struct AotStrings {
+    /// Each string's data object, whether the linker resolves it in this object, and TLS.
+    symbols: HashMap<String, (DataId, bool, bool)>,
+    declared: HashMap<String, GlobalValue>,
 }
 
 impl<'b> StringSource<'b> {
@@ -586,12 +602,18 @@ impl<'b> StringSource<'b> {
         match self {
             StringSource::Jit(pool) => LocalStringSource::Jit(pool),
             StringSource::Aot(ids) => {
-                let mut gvs = HashMap::with_capacity(ids.len());
-                for (s, &data_id) in ids {
-                    let gv = module.declare_data_in_func(data_id, func);
-                    gvs.insert(s.clone(), gv);
-                }
-                LocalStringSource::Aot(gvs)
+                let _ = func;
+                let symbols = ids
+                    .iter()
+                    .map(|(s, &data_id)| {
+                        let decl = module.declarations().get_data_decl(data_id);
+                        (s.clone(), (data_id, decl.linkage.is_final(), decl.tls))
+                    })
+                    .collect();
+                LocalStringSource::Aot(AotStrings {
+                    symbols,
+                    declared: HashMap::new(),
+                })
             }
         }
     }
@@ -609,10 +631,33 @@ impl LocalStringSource<'_> {
                 let ptr = pool.intern(s);
                 builder.ins().iconst(ptr_ty, ptr as i64)
             }
-            LocalStringSource::Aot(gvs) => {
-                let &gv = gvs
-                    .get(s)
-                    .ok_or_else(|| format!("missing AOT .rodata entry for string literal {s:?}"))?;
+            LocalStringSource::Aot(strings) => {
+                let gv = match strings.declared.get(s) {
+                    Some(&gv) => gv,
+                    None => {
+                        let &(data_id, colocated, tls) =
+                            strings.symbols.get(s).ok_or_else(|| {
+                                format!("missing AOT .rodata entry for string literal {s:?}")
+                            })?;
+                        // As `Module::declare_data_in_func`.
+                        let name = builder.func.declare_imported_user_function(
+                            cranelift_codegen::ir::UserExternalName {
+                                namespace: 1,
+                                index: data_id.as_u32(),
+                            },
+                        );
+                        let gv = builder.func.create_global_value(
+                            cranelift_codegen::ir::GlobalValueData::Symbol {
+                                name: cranelift_codegen::ir::ExternalName::user(name),
+                                offset: cranelift_codegen::ir::immediates::Imm64::new(0),
+                                colocated,
+                                tls,
+                            },
+                        );
+                        strings.declared.insert(s.to_string(), gv);
+                        gv
+                    }
+                };
                 builder.ins().symbol_value(ptr_ty, gv)
             }
         };
@@ -908,8 +953,8 @@ impl<'a> ProgramMeta<'a> {
     }
 }
 
-/// Computes Granlund–Montgomery `(magic, shift, add_lhs)` for exact signed 64-bit
-/// division by any positive constant `d >= 2` (Hacker's Delight §10-3).
+/// Computes Granlund?밠ontgomery `(magic, shift, add_lhs)` for exact signed 64-bit
+/// division by any positive constant `d >= 2` (Hacker's Delight 짠10-3).
 #[cfg(test)]
 pub(crate) fn signed_magic_i64(d: i64) -> (i64, u32, bool) {
     debug_assert!(d >= 2);
@@ -1088,73 +1133,216 @@ fn store_elem_word(builder: &mut FunctionBuilder<'_>, word: Value, addr: Value, 
     };
 }
 
-/// Does `==` on `ty` need a structural comparison rather than comparing the 8-byte value?
-pub(crate) fn needs_structural_eq(ty: &Ty) -> bool {
-    match ty {
-        Ty::Optional(_) => !jit_ffi::is_niche_optional(ty),
-        Ty::Result { .. } | Ty::List(_) => true,
-        _ => false,
-    }
-}
-
-/// `1` when two values of type `ty`, in their boxed 8-byte form, are equal: strings by
-/// content, floats numerically, `T?` / `Result<T, E>` by variant and payload, lists element
-/// by element, and everything else by its 8-byte value. Shared by both translators.
-pub(crate) fn emit_boxed_eq(
+/// `1` when two values of a type with primitive equality (`avocet_hir::has_primitive_equality`)
+/// are equal: strings by content, floats numerically, `Unit` always, and integers, `bool`,
+/// `std.arena.Id`, `Duration`, `Instant` and `ffi.Ptr` by their native value.
+pub(crate) fn emit_primitive_eq(
     builder: &mut FunctionBuilder<'_>,
     str_eq: FuncRef,
-    list_eq: FuncRef,
     lhs: Value,
     rhs: Value,
     ty: &Ty,
 ) -> Value {
     match ty {
+        Ty::Unit => builder.ins().iconst(types::I64, 1),
         Ty::Str => {
-            let c = builder.ins().call(str_eq, &[lhs, rhs]);
-            builder.inst_results(c)[0]
+            let call = builder.ins().call(str_eq, &[lhs, rhs]);
+            builder.inst_results(call)[0]
         }
         t if t.is_float() => {
-            let unbox = |builder: &mut FunctionBuilder<'_>, v: Value| {
-                if *t == Ty::F32 {
-                    let b32 = builder.ins().ireduce(types::I32, v);
-                    builder.ins().bitcast(types::F32, MemFlags::new(), b32)
-                } else {
-                    builder.ins().bitcast(types::F64, MemFlags::new(), v)
-                }
-            };
-            let l = unbox(builder, lhs);
-            let r = unbox(builder, rhs);
-            let c = builder.ins().fcmp(FloatCC::Equal, l, r);
-            builder.ins().uextend(types::I64, c)
-        }
-        Ty::Optional(inner) if !jit_ffi::is_niche_optional(ty) => {
-            let inner = inner.as_ref().clone();
-            emit_tagged_eq(builder, str_eq, list_eq, lhs, rhs, true, &|_| inner.clone())
-        }
-        Ty::Result { ok, err } => {
-            let (ok, err) = (ok.as_ref().clone(), err.as_ref().clone());
-            emit_tagged_eq(builder, str_eq, list_eq, lhs, rhs, false, &move |tag| {
-                if tag == 0 { ok.clone() } else { err.clone() }
-            })
-        }
-        Ty::List(elem) => {
-            // 0: 8-byte values, 1: strings, 2: f64, 3: f32. Nested containers compare by
-            // their 8-byte value.
-            let kind = match elem.as_ref() {
-                Ty::Str => 1,
-                Ty::F64 => 2,
-                Ty::F32 => 3,
-                _ => 0,
-            };
-            let k = builder.ins().iconst(types::I64, kind);
-            let c = builder.ins().call(list_eq, &[lhs, rhs, k]);
-            builder.inst_results(c)[0]
+            let equal = builder.ins().fcmp(FloatCC::Equal, lhs, rhs);
+            builder.ins().uextend(types::I64, equal)
         }
         _ => {
-            let c = builder.ins().icmp(IntCC::Equal, lhs, rhs);
-            builder.ins().uextend(types::I64, c)
+            let equal = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+            builder.ins().uextend(types::I64, equal)
         }
     }
+}
+
+/// Runtime handles for borrowed Map iteration and lookup (RFC-0019 Map equality).
+#[derive(Clone, Copy)]
+pub(crate) struct MapEqRefs {
+    pub map_len: FuncRef,
+    pub iter_begin: FuncRef,
+    pub iter_next: FuncRef,
+    pub iter_end: FuncRef,
+    pub lookup: FuncRef,
+}
+
+/// Map equality (DESIGN-FE-003): equal lengths, then every left entry's key is looked up in
+/// the right Map without cloning and the two borrowed values are compared by `value_eq`,
+/// which receives the loaded values and returns `1` when they are equal. Value comparison is
+/// the generated MIR equality function or a primitive comparison; only iteration and lookup
+/// are Map-specific.
+pub(crate) fn emit_map_eq(
+    builder: &mut FunctionBuilder<'_>,
+    refs: MapEqRefs,
+    lhs: Value,
+    rhs: Value,
+    value_ty: &Ty,
+    value_eq: &mut dyn FnMut(&mut FunctionBuilder<'_>, Value, Value) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let MapEqRefs {
+        map_len,
+        iter_begin,
+        iter_next,
+        iter_end,
+        lookup,
+    } = refs;
+    let left_len_call = builder.ins().call(map_len, &[lhs]);
+    let right_len_call = builder.ins().call(map_len, &[rhs]);
+    let left_len = builder.inst_results(left_len_call)[0];
+    let right_len = builder.inst_results(right_len_call)[0];
+    let same_len = builder.ins().icmp(IntCC::Equal, left_len, right_len);
+    let zero = builder.ins().iconst(types::I64, 0);
+    let begin = builder.create_block();
+    let len_mismatch = builder.create_block();
+    let head = builder.create_block();
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let value_mismatch = builder.create_block();
+    let lookup_mismatch = builder.create_block();
+    let merge = builder.create_block();
+    builder.append_block_param(merge, types::I64);
+    builder.ins().brif(same_len, begin, &[], len_mismatch, &[]);
+
+    builder.switch_to_block(begin);
+    let iter_slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        avocet_rt::AVOCET_MAP_ITER_STATE_BYTES as u32,
+        3,
+    ));
+    let key_word_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_bytes_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_len_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let left_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let right_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let found_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
+    let ptr_ty = builder.func.dfg.value_type(lhs);
+    let iter_ptr = builder.ins().stack_addr(ptr_ty, iter_slot, 0);
+    let key_word_ptr = builder.ins().stack_addr(ptr_ty, key_word_slot, 0);
+    let key_bytes_ptr = builder.ins().stack_addr(ptr_ty, key_bytes_slot, 0);
+    let key_len_ptr = builder.ins().stack_addr(ptr_ty, key_len_slot, 0);
+    let left_value_ptr = builder.ins().stack_addr(ptr_ty, left_value_slot, 0);
+    let right_value_ptr = builder.ins().stack_addr(ptr_ty, right_value_slot, 0);
+    let found_ptr = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+    let _ = builder.ins().call(iter_begin, &[lhs, iter_ptr]);
+    builder.ins().jump(head, &[]);
+
+    builder.switch_to_block(head);
+    let zero_word = builder.ins().iconst(types::I64, 0);
+    let zero_byte = builder.ins().iconst(types::I8, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_word_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_bytes_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_len_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, left_value_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_byte, found_ptr, 0);
+    let next_status = builder.ins().call(
+        iter_next,
+        &[
+            iter_ptr,
+            key_word_ptr,
+            key_bytes_ptr,
+            key_len_ptr,
+            left_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(next_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let has_entry = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    builder.ins().brif(has_entry, body, &[], done, &[]);
+
+    builder.switch_to_block(body);
+    let key_word = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_word_ptr, 0);
+    let key_bytes = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_bytes_ptr, 0);
+    let key_len = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_len_ptr, 0);
+    let lookup_status = builder.ins().call(
+        lookup,
+        &[
+            rhs,
+            key_word,
+            key_bytes,
+            key_len,
+            right_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(lookup_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let found_key = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    let compare = builder.create_block();
+    builder
+        .ins()
+        .brif(found_key, compare, &[], lookup_mismatch, &[]);
+
+    builder.switch_to_block(compare);
+    let left_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), left_value_ptr, 0);
+    let right_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), right_value_ptr, 0);
+    let left = load_layout_value(builder, left_value, 0, value_ty);
+    let right = load_layout_value(builder, right_value, 0, value_ty);
+    let equal = value_eq(builder, left, right)?;
+    let equal = builder.ins().icmp_imm(IntCC::NotEqual, equal, 0);
+    builder.ins().brif(equal, head, &[], value_mismatch, &[]);
+
+    builder.switch_to_block(done);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder.ins().jump(merge, &[one]);
+
+    builder.switch_to_block(value_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(lookup_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(len_mismatch);
+    builder.ins().jump(merge, &[zero]);
+
+    for block in [
+        begin,
+        head,
+        body,
+        compare,
+        done,
+        value_mismatch,
+        lookup_mismatch,
+        len_mismatch,
+    ] {
+        builder.seal_block(block);
+    }
+    builder.switch_to_block(merge);
+    builder.seal_block(merge);
+    Ok(builder.block_params(merge)[0])
 }
 
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
@@ -1198,62 +1386,6 @@ fn reuse_released_fields(
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Equality of two tagged boxes `[tag][payload]`. With `nullable`, `0` is a payload-less
-/// variant (`none`). Payloads compare at `payload_ty(tag)` for tags 0 and 1.
-fn emit_tagged_eq(
-    builder: &mut FunctionBuilder<'_>,
-    str_eq: FuncRef,
-    list_eq: FuncRef,
-    lhs: Value,
-    rhs: Value,
-    nullable: bool,
-    payload_ty: &dyn Fn(i64) -> Ty,
-) -> Value {
-    let tags_bb = builder.create_block();
-    let tag0_bb = builder.create_block();
-    let tag1_bb = builder.create_block();
-    let merge_bb = builder.create_block();
-    builder.append_block_param(merge_bb, types::I64);
-    let same = builder.ins().icmp(IntCC::Equal, lhs, rhs);
-    let done = if nullable {
-        let lz = builder.ins().icmp_imm(IntCC::Equal, lhs, 0);
-        let rz = builder.ins().icmp_imm(IntCC::Equal, rhs, 0);
-        let any_null = builder.ins().bor(lz, rz);
-        builder.ins().bor(same, any_null)
-    } else {
-        same
-    };
-    let same64 = builder.ins().uextend(types::I64, same);
-    builder.ins().brif(done, merge_bb, &[same64], tags_bb, &[]);
-
-    builder.switch_to_block(tags_bb);
-    builder.seal_block(tags_bb);
-    let lt = builder.ins().load(types::I64, MemFlags::new(), lhs, 0);
-    let rt_tag = builder.ins().load(types::I64, MemFlags::new(), rhs, 0);
-    let tags_differ = builder.ins().icmp(IntCC::NotEqual, lt, rt_tag);
-    let zero = builder.ins().iconst(types::I64, 0);
-    let check_bb = builder.create_block();
-    builder
-        .ins()
-        .brif(tags_differ, merge_bb, &[zero], check_bb, &[]);
-    builder.switch_to_block(check_bb);
-    builder.seal_block(check_bb);
-    let is_tag0 = builder.ins().icmp_imm(IntCC::Equal, lt, 0);
-    builder.ins().brif(is_tag0, tag0_bb, &[], tag1_bb, &[]);
-
-    for (bb, tag) in [(tag0_bb, 0), (tag1_bb, 1)] {
-        builder.switch_to_block(bb);
-        builder.seal_block(bb);
-        let lp = builder.ins().load(types::I64, MemFlags::new(), lhs, 8);
-        let rp = builder.ins().load(types::I64, MemFlags::new(), rhs, 8);
-        let eq = emit_boxed_eq(builder, str_eq, list_eq, lp, rp, &payload_ty(tag));
-        builder.ins().jump(merge_bb, &[eq]);
-    }
-    builder.switch_to_block(merge_bb);
-    builder.seal_block(merge_bb);
-    builder.block_params(merge_bb)[0]
 }
 
 /// Positions of `names`, by name.
@@ -2039,8 +2171,16 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_rt_set_call_site",
         avocet_rt_set_call_site as *const u8,
     );
+    jit_builder.symbol(
+        "avocet_record_clamp_context",
+        avocet_rt::aot::avocet_record_clamp_context as *const u8,
+    );
     jit_builder.symbol("avocet_rt_trap", avocet_rt_trap as *const u8);
     jit_builder.symbol("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
+    jit_builder.symbol(
+        "avocet_record_shift_context",
+        avocet_rt::aot::avocet_record_shift_context as *const u8,
+    );
     // FFI-8: callback traps raised inside the runtime reach the running test.
     avocet_rt::callback::set_trap_hooks(avocet_rt_trap, avocet_rt_has_trap);
 
@@ -2124,6 +2264,14 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
     jit_builder.symbol(
         "avocet_list_push_bytes",
         avocet_list_push_bytes as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_list_insert_bytes",
+        avocet_list_insert_bytes as *const u8,
+    );
+    jit_builder.symbol(
+        "avocet_list_remove_bytes",
+        avocet_list_remove_bytes as *const u8,
     );
     jit_builder.symbol(
         "avocet_trap_list_bounds",
@@ -2299,6 +2447,18 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         set_call_site: declare_import(module, set_cs_name, &[i64t], None)?,
         trap: declare_import(module, trap_name, &[i64t], None)?,
         has_trap: declare_import(module, has_trap_name, &[], Some(i64t))?,
+        record_shift_context: declare_import(
+            module,
+            "avocet_record_shift_context",
+            &[i64t, i64t, i64t, i64t],
+            None,
+        )?,
+        record_clamp_context: declare_import(
+            module,
+            "avocet_record_clamp_context",
+            &[i64t, i64t, i64t],
+            None,
+        )?,
         print_str,
         print_i64,
         print_f64,
@@ -2530,6 +2690,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             .map(|f| {
                 let abi = |a: &avocet_rt::CoreAbi| match a {
                     avocet_rt::CoreAbi::I64 => i64t,
+                    avocet_rt::CoreAbi::I32 => types::I32,
                     avocet_rt::CoreAbi::F64 => f64t,
                 };
                 let params: Vec<Type> = f.params.iter().map(abi).collect();
@@ -2913,7 +3074,7 @@ pub(crate) fn compile_fbip_unique_leaf_fn<M: Module>(
 /// Whether [`compile_native_cfg_fn`] handles every instruction of `f`, and so whether `f` should
 /// take the native FBIP CFG path: it needs reuse sites, no contracts or struct invariant checks, and only the leaf
 /// constructs that path implements (scalar arithmetic, struct init/reuse, branches). Anything
-/// else — calls, list literals, comparisons — goes through the general tree-MIR translator,
+/// else ??calls, list literals, comparisons ??goes through the general tree-MIR translator,
 /// which allocates fresh instead of reusing in place but supports the whole language.
 /// The FBIP body of a function whose only contracts are `requires`: the function without its
 /// `requires` checks, when that takes the FBIP CFG path. A tree wrapper checks the clauses and
@@ -3173,10 +3334,13 @@ fn compile_native_cfg_body<M: Module>(
     ptr_ty: Type,
     polling: bool,
 ) -> Result<(), String> {
-    let mut spawn_adapters = HashMap::new();
-    let mut closure_adapters = HashMap::new();
+    // Ordered maps: their function references are declared in key order, so the function's
+    // CLIF does not depend on hash order (DESIGN-CG-007).
+    let mut spawn_adapters = std::collections::BTreeMap::new();
+    let mut closure_adapters = std::collections::BTreeMap::new();
     // Release functions of the captures the runtime does not classify (records, enums, ...).
-    let mut capture_releases: HashMap<String, FuncId> = HashMap::new();
+    let mut capture_releases: std::collections::BTreeMap<String, FuncId> =
+        std::collections::BTreeMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         if let MirInst::Assign {
             place,
@@ -3287,6 +3451,8 @@ fn compile_native_cfg_body<M: Module>(
     let mut narrow_checks: HashMap<*const MirInst, (i64, i64, i64)> = HashMap::new();
     let mut division_checks = HashMap::new();
     let mut arithmetic_checks = HashMap::new();
+    let mut shift_checks = HashMap::new();
+    let mut clamp_checks = HashMap::new();
     // A violated `invariant` names the struct literal that built the value, like the tree
     // translator's `construct` traps.
     let mut invariant_checks: HashMap<
@@ -3343,6 +3509,76 @@ fn compile_native_cfg_body<M: Module>(
         {
             let id = traps.register_division_by_zero(*span);
             division_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
+        if let MirInst::Assign {
+            rvalue: MirRvalue::Shift {
+                left_ty, right_ty, ..
+            },
+            span,
+            ..
+        } = inst
+        {
+            let width = integer_bit_width(left_ty);
+            let id = traps.register_invalid_shift_count(
+                *span,
+                left_ty.to_string(),
+                right_ty.to_string(),
+                width,
+            );
+            shift_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
+        if let MirInst::CompoundAssign {
+            op: AssignOp::ShlAssign | AssignOp::ShrAssign,
+            place_ty,
+            operand_ty,
+            span,
+            ..
+        } = inst
+        {
+            let id = traps.register_invalid_shift_count(
+                *span,
+                place_ty.to_string(),
+                operand_ty.to_string(),
+                integer_bit_width(place_ty),
+            );
+            shift_checks.insert(
+                inst as *const MirInst,
+                if is_aot_src {
+                    traps.aot_operand(id)
+                } else {
+                    i64::from(id)
+                },
+            );
+        }
+        if let MirInst::Assign {
+            rvalue: MirRvalue::Call { callee, .. },
+            span,
+            ..
+        }
+        | MirInst::Eval {
+            rvalue: MirRvalue::Call { callee, .. },
+            span,
+        } = inst
+            && let Some(ty) = callee
+                .strip_prefix("$numeric_clamp:")
+                .and_then(Ty::from_primitive_name)
+        {
+            let id = traps.register_invalid_clamp_bounds(*span, ty.to_string());
+            clamp_checks.insert(
                 inst as *const MirInst,
                 if is_aot_src {
                     traps.aot_operand(id)
@@ -3814,6 +4050,19 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_get",
         "avocet_map_len",
         "avocet_map_drop",
+        "avocet_map_new_v1",
+        "avocet_map_insert_owned_v1",
+        "avocet_map_get_owned_v1",
+        "avocet_map_iter_begin_v1",
+        "avocet_map_iter_end_v1",
+        "avocet_map_iter_next_v1",
+        "avocet_map_lookup_borrowed_v1",
+        "avocet_map_copy_v1",
+        "avocet_map_cow_owned_v1",
+        "avocet_map_drop_v1",
+        "avocet_value_descriptor_v1_for_legacy_kind",
+        "avocet_value_descriptor_v1_for_optional_str",
+        "avocet_optional_str_drop",
         "avocet_json_encode",
         "avocet_json_decode",
         "avocet_http_get_json",
@@ -3824,6 +4073,8 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_list_drop_str_pairs",
         "avocet_list_drop_sized",
         "avocet_list_drop_closures",
+        "avocet_list_insert_bytes",
+        "avocet_list_remove_bytes",
         "avocet_closure_new",
         "avocet_closure_set_release",
         "avocet_closure_entry",
@@ -3847,15 +4098,21 @@ fn compile_native_cfg_body<M: Module>(
             module.declare_func_in_func(rt_funcs.core[index], &mut ctx.func),
         );
     }
-    let list_eq = {
-        let idx = avocet_rt::core_fn_index("avocet_list_eq")
-            .ok_or("runtime symbol 'avocet_list_eq' is not in CORE_FNS")?;
-        module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func)
-    };
     let cow = jit_cow::CowRefs::from_core(|symbol| {
         let idx = avocet_rt::core_fn_index(symbol)?;
         Some(module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func))
     })?;
+    if polling {
+        // An exit without a value reports whether the task was cancelled, also in a body that
+        // has no `await` and so no cancellation checkpoint.
+        let symbol = "avocet_task_current_cancelled";
+        let idx = avocet_rt::core_fn_index(symbol)
+            .ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))?;
+        core_refs.insert(
+            symbol,
+            module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func),
+        );
+    }
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         let (MirInst::Assign {
             rvalue: MirRvalue::Call { callee, args },
@@ -3924,9 +4181,20 @@ fn compile_native_cfg_body<M: Module>(
         }
     }
 
+    for name in avocet_mir::value_eq_glue::map_equality_callees(cfg) {
+        if let Some(&(id, _)) = meta.cfg_callees.get(&name)
+            && !callee_refs.contains_key(&name)
+        {
+            let func_ref = module.declare_func_in_func(id, &mut ctx.func);
+            callee_refs.insert(name, func_ref);
+        }
+    }
+
     // A native pool records how it releases its values: `(kind, size, scanner)` per value type
-    // (see `avocet_arena_new_owned`).
+    // (see `avocet_arena_new_owned`), or the sizer and scanner of an enum, whose box size
+    // differs by variant (see `avocet_arena_new_sized`).
     let mut pool_layouts: HashMap<String, (i64, i64, Option<FuncRef>)> = HashMap::new();
+    let mut pool_enum_layouts: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
     let pool_types = cfg
         .locals
         .iter()
@@ -3939,7 +4207,24 @@ fn compile_native_cfg_body<M: Module>(
             continue;
         };
         uses_pools = true;
-        if pool_layouts.contains_key(&elem.to_string()) {
+        let key = elem.to_string();
+        if pool_layouts.contains_key(&key) || pool_enum_layouts.contains_key(&key) {
+            continue;
+        }
+        if matches!(elem, Ty::Named { .. })
+            && meta.struct_def(&elem).is_none()
+            && jit_ownership::tagged_variants(meta, &elem).is_some()
+        {
+            let sizer = jit_ownership::compile_tagged_sizer(module, meta, &elem, ptr_ty)?;
+            let scan =
+                jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
+            pool_enum_layouts.insert(
+                key,
+                (
+                    module.declare_func_in_func(sizer, &mut ctx.func),
+                    scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                ),
+            );
             continue;
         }
         let layout = if elem == Ty::Str {
@@ -3972,16 +4257,21 @@ fn compile_native_cfg_body<M: Module>(
                 None
             };
             (2, meta.struct_payload_size(&def.name) as i64, scan)
+        } else if avocet_mir::needs_rc(&elem) {
+            return Err(format!(
+                "no release layout for the values of 'Pool<{elem}>'"
+            ));
         } else {
             (0, 0, None)
         };
         let (kind, size, scan) = layout;
         let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        pool_layouts.insert(elem.to_string(), (kind, size, scan));
+        pool_layouts.insert(key, (kind, size, scan));
     }
     if uses_pools {
         for symbol in [
             "avocet_arena_new_owned",
+            "avocet_arena_new_sized",
             "avocet_arena_drop",
             "avocet_arena_set",
             "avocet_arena_contains",
@@ -4152,6 +4442,70 @@ fn compile_native_cfg_body<M: Module>(
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
+            if let Ty::Map { value, .. } = ty {
+                let index = match index {
+                    MirOperand::ConstInt(raw) => {
+                        builder.ins().iconst(types::I64, parse_int_literal(raw)?)
+                    }
+                    MirOperand::ConstStr(_) => {
+                        return Err("unsupported CFG map string index".to_string());
+                    }
+                    MirOperand::ConstBool(value) => {
+                        builder.ins().iconst(types::I64, i64::from(*value))
+                    }
+                    MirOperand::Place(MirPlace::Local { id, .. }) => {
+                        read_local(builder, id.0, local_vars)
+                    }
+                    MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
+                    other => return Err(format!("unsupported CFG map index {other}")),
+                };
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(value).unwrap_or((8, 3));
+                let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    slot_size,
+                    slot_align,
+                ));
+                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    1,
+                    0,
+                ));
+                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                let call = builder.ins().call(
+                    core_refs["avocet_map_get_owned_v1"],
+                    &[list, index, out, found_out],
+                );
+                let status = builder.inst_results(call)[0];
+                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                let ok = builder.create_block();
+                let failed = builder.create_block();
+                builder.ins().brif(succeeded, ok, &[], failed, &[]);
+                builder.switch_to_block(failed);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                builder.ins().jump(ok, &[]);
+                builder.switch_to_block(ok);
+                let found = builder.ins().stack_load(types::I8, found_slot, 0);
+                let present = builder.create_block();
+                let absent = builder.create_block();
+                builder.ins().brif(found, present, &[], absent, &[]);
+                builder.switch_to_block(absent);
+                let trap_id = builder.ins().iconst(
+                    types::I64,
+                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                );
+                builder.ins().call(rt.trap, &[trap_id]);
+                let zero = zero_value(builder, clif_val_ty(value));
+                builder.ins().return_(&[zero]);
+                builder.switch_to_block(present);
+                let result = builder.ins().stack_load(clif_val_ty(value), slot, 0);
+                return Ok((result, value.as_ref().clone()));
+            }
             let Ty::List(elem) = ty else {
                 return Err("unsupported CFG list index".to_string());
             };
@@ -4165,15 +4519,27 @@ fn compile_native_cfg_body<M: Module>(
                 MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                 other => return Err(format!("unsupported CFG list index {other}")),
             };
-            // Unsigned comparison rejects negative i64 indices as well.
-            let call = builder.ins().call(rt.list_len, &[list]);
-            let len = builder.inst_results(call)[0];
-            let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            // The header and buffer are read inline, as `avocet_list_len` and
+            // `avocet_list_get[_bytes]` would: a null list has no elements, and the
+            // unsigned comparison rejects negative i64 indices as well.
             let pass = builder.create_block();
+            let present = builder.create_block();
             let fail = builder.create_block();
+            builder.append_block_param(fail, types::I64);
             builder.set_cold_block(fail);
-            builder.ins().brif(valid, pass, &[], fail, &[]);
+            let no_elements = builder.ins().iconst(types::I64, 0);
+            builder.ins().brif(list, present, &[], fail, &[no_elements]);
+            builder.switch_to_block(present);
+            let len = builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                list,
+                avocet_rt::AVOCET_LIST_LEN_OFFSET as i32,
+            );
+            let valid = builder.ins().icmp(IntCC::UnsignedLessThan, index, len);
+            builder.ins().brif(valid, pass, &[], fail, &[len]);
             builder.switch_to_block(fail);
+            let len = builder.block_params(fail)[0];
             let line = builder.ins().iconst(types::I32, i64::from(site.0));
             let col = builder.ins().iconst(types::I32, i64::from(site.1));
             builder.ins().call(rt.list_bounds, &[index, len, line, col]);
@@ -4185,21 +4551,19 @@ fn compile_native_cfg_body<M: Module>(
             builder.ins().return_(&[zero]);
             builder.switch_to_block(pass);
             let stride = list_element_stride(elem, meta.structs);
+            let data = builder.ins().load(
+                ptr_ty,
+                MemFlags::trusted(),
+                list,
+                avocet_rt::AVOCET_LIST_DATA_OFFSET as i32,
+            );
+            let addr = list_elem_addr(builder, data, index, stride);
             let value = if stride > 8 {
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    stride as u32,
-                    3,
-                ));
-                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let size = builder.ins().iconst(types::I64, stride as i64);
                 builder
                     .ins()
-                    .call(rt.list_get_bytes, &[list, index, out, size]);
-                builder.ins().stack_load(clif_val_ty(elem), slot, 0)
+                    .load(clif_val_ty(elem), MemFlags::new(), addr, 0)
             } else {
-                let call = builder.ins().call(rt.list_get, &[list, index]);
-                let bits = builder.inst_results(call)[0];
+                let bits = load_elem_word(builder, addr, stride);
                 word_to_value(builder, bits, elem)
             };
             Ok((value, elem.as_ref().clone()))
@@ -4240,226 +4604,6 @@ fn compile_native_cfg_body<M: Module>(
             }
             index_list(builder, list, &list_ty, index, site, local_vars, temp_vars)
         };
-
-        // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
-        let eval_field = |builder: &mut FunctionBuilder<'_>,
-                          base: &MirPlace,
-                          field: &String,
-                          local_vars: &HashMap<usize, (Variable, Type, Ty)>,
-                          temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
-         -> Result<(Value, Ty), String> {
-            // `r.size.x`: load each record on the path from the root binding.
-            let mut path = Vec::new();
-            let mut root = base;
-            while let MirPlace::Field { base, field } = root {
-                path.push(field.as_str());
-                root = base.as_ref();
-            }
-            let (mut base_ptr, mut base_ty) = match root {
-                MirPlace::Local { id, .. } => (
-                    read_local(builder, id.0, local_vars),
-                    local_vars[&id.0].2.clone(),
-                ),
-                MirPlace::Temp(tid) => {
-                    let (v, _, ref ty) = temp_vars[&tid.0];
-                    (builder.use_var(v), ty.clone())
-                }
-                // `xs[i].name`: a field of a record element.
-                MirPlace::Index { base, index, site } => {
-                    eval_index(builder, base.as_ref(), index, *site, local_vars, temp_vars)?
-                }
-                other => {
-                    return Err(format!("unsupported CFG field base: {other}"));
-                }
-            };
-            for step in path.into_iter().rev() {
-                let sname = target_type_name(&base_ty);
-                let (field_offset, fty) = meta
-                    .record_slot(&base_ty, step)
-                    .ok_or_else(|| format!("unknown field '{sname}.{step}' in CFG"))?;
-                base_ptr = load_layout_value(&mut *builder, base_ptr, field_offset as i32, &fty);
-                base_ty = fty.clone();
-            }
-            let sname = target_type_name(&base_ty);
-            // The low half of `Id<T>` packs `(generation << 32) | index`.
-            if jit_ownership::arena_id(&base_ty) {
-                let val = match field.as_str() {
-                    "index" => {
-                        let raw = builder.ins().ireduce(types::I64, base_ptr);
-                        builder.ins().band_imm(raw, u32::MAX as i64)
-                    }
-                    "generation" => {
-                        let shifted = builder.ins().ushr_imm(base_ptr, 32);
-                        let raw = builder.ins().ireduce(types::I64, shifted);
-                        builder.ins().band_imm(raw, u32::MAX as i64)
-                    }
-                    other => return Err(format!("unknown arena handle field '{other}'")),
-                };
-                return Ok((val, Ty::I64));
-            }
-            if field == "len" {
-                let function = match base_ty {
-                    Ty::Str => Some(rt.str_len),
-                    Ty::List(_) => Some(rt.list_len),
-                    Ty::Map { .. } => Some(core_refs["avocet_map_len"]),
-                    _ => None,
-                };
-                if let Some(function) = function {
-                    let call = builder.ins().call(function, &[base_ptr]);
-                    return Ok((builder.inst_results(call)[0], Ty::I64));
-                }
-            }
-            if let Ty::Tuple(elems) = &base_ty
-                && let Some(ety) = field.parse::<usize>().ok().and_then(|i| {
-                    elems.get(i).and_then(|ety| {
-                        meta.record_slot(&base_ty, field)
-                            .map(|(offset, _)| (offset, ety))
-                    })
-                })
-            {
-                let (offset, ety) = ety;
-                let val = load_layout_value(builder, base_ptr, offset as i32, ety);
-                return Ok((val, ety.clone()));
-            }
-            let (field_offset, fty) = meta
-                .record_slot(&base_ty, field)
-                .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
-            let offset = field_offset as i32;
-            let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
-            // A narrow field is read into a word (see `cfg_body_supported`).
-            if jit_ownership::narrow_int(&fty) {
-                return Ok((val, Ty::I64));
-            }
-            Ok((val, fty.clone()))
-        };
-
-        let eval_place = |builder: &mut FunctionBuilder<'_>,
-                          place: &MirPlace,
-                          local_vars: &HashMap<usize, (Variable, Type, Ty)>,
-                          temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
-         -> Result<(Value, Ty), String> {
-            match place {
-                MirPlace::Local { id, .. } => Ok((
-                    read_local(builder, id.0, local_vars),
-                    local_vars[&id.0].2.clone(),
-                )),
-                MirPlace::Temp(tid) => {
-                    let (v, _, ref ty) = temp_vars[&tid.0];
-                    Ok((builder.use_var(v), ty.clone()))
-                }
-                MirPlace::ReturnSlot => Ok((builder.use_var(ret_var), cfg.return_type.clone())),
-                MirPlace::Field { base, field } => {
-                    eval_field(builder, base, field, local_vars, temp_vars)
-                }
-                // `r.items[i]`: an element of a list field.
-                MirPlace::Index { base, index, site } => match base.as_ref() {
-                    MirPlace::Field {
-                        base: record,
-                        field,
-                    } => {
-                        let (list, ty) = eval_field(builder, record, field, local_vars, temp_vars)?;
-                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
-                    }
-                    // `xss[i][j]`: an element of an inner list.
-                    MirPlace::Index {
-                        base: outer,
-                        index: outer_index,
-                        site: outer_site,
-                    } => {
-                        let (list, ty) = eval_index(
-                            builder,
-                            outer,
-                            outer_index,
-                            *outer_site,
-                            local_vars,
-                            temp_vars,
-                        )?;
-                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
-                    }
-                    _ => eval_index(builder, base, index, *site, local_vars, temp_vars),
-                },
-            }
-        };
-
-        let eval_op = |builder: &mut FunctionBuilder<'_>,
-                       op: &MirOperand,
-                       strings: &mut LocalStringSource<'_>,
-                       local_vars: &HashMap<usize, (Variable, Type, Ty)>,
-                       temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
-         -> Result<(Value, Ty), String> {
-            match op {
-                MirOperand::Place(p) => eval_place(builder, p, local_vars, temp_vars),
-                MirOperand::ConstInt(s) => Ok((
-                    builder.ins().iconst(types::I64, parse_int_literal(s)?),
-                    Ty::I64,
-                )),
-                MirOperand::ConstU64(s) => Ok((
-                    builder.ins().iconst(types::I64, parse_int_literal(s)?),
-                    Ty::U64,
-                )),
-                MirOperand::ConstFloat(s) => Ok((
-                    builder.ins().f64const(parse_float_literal::<f64>(s)?),
-                    Ty::F64,
-                )),
-                MirOperand::ConstFloat32(s) => Ok((
-                    builder.ins().f32const(parse_float_literal::<f32>(s)?),
-                    Ty::F32,
-                )),
-                MirOperand::ConstBool(b) => {
-                    Ok((builder.ins().iconst(types::I64, i64::from(*b)), Ty::Bool))
-                }
-                MirOperand::ConstNone | MirOperand::ConstUnit => {
-                    Ok((builder.ins().iconst(types::I64, 0), Ty::I64))
-                }
-                MirOperand::ConstStr(s) => {
-                    Ok((strings.emit_static_string(builder, ptr_ty, s)?, Ty::Str))
-                }
-                // Only reaches here as the owned argument of `Some`/`Ok`/`Err`.
-                MirOperand::EnumVariant { name, .. } => {
-                    let (enum_name, variant) = name
-                        .rsplit_once('.')
-                        .ok_or_else(|| format!("malformed enum variant '{name}'"))?;
-                    let (tag, _) = meta
-                        .enum_variant_tag(None, enum_name, variant)
-                        .ok_or_else(|| format!("unknown enum variant '{name}'"))?;
-                    let tag = builder.ins().iconst(types::I64, tag);
-                    let arity = builder.ins().iconst(types::I64, 0);
-                    let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
-                    let ty = Ty::Named {
-                        name: enum_name.to_string(),
-                        args: Vec::new(),
-                    };
-                    Ok((builder.inst_results(call)[0], ty))
-                }
-                other => Err(format!("unsupported operand in FBIP CFG: {other}")),
-            }
-        };
-
-        let emit_compound =
-            |builder: &mut FunctionBuilder<'_>, inst: &MirInst, op: AssignOp, lhs, rhs, ty: &Ty| {
-                let binary = match op {
-                    AssignOp::AddAssign => BinaryOp::Add,
-                    AssignOp::SubAssign => BinaryOp::Sub,
-                    AssignOp::MulAssign => BinaryOp::Mul,
-                    AssignOp::DivAssign => BinaryOp::Div,
-                    _ => return Err("unsupported CFG compound assignment operator".to_string()),
-                };
-                if ty.is_int() {
-                    return Ok(emit_checked_integer_binop(
-                        builder,
-                        rt.trap,
-                        rt.riscv64,
-                        ret_clif_ty,
-                        binary,
-                        lhs,
-                        rhs,
-                        *ty == Ty::U64,
-                        arithmetic_checks.get(&(inst as *const MirInst)).copied(),
-                        division_checks.get(&(inst as *const MirInst)).copied(),
-                    ));
-                }
-                emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
-            };
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
         let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
@@ -4570,6 +4714,259 @@ fn compile_native_cfg_body<M: Module>(
             } else {
                 builder.ins().call(rt.drop, &[val, sz_v, al_v]);
             }
+        };
+
+        // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
+        let eval_field = |builder: &mut FunctionBuilder<'_>,
+                          base: &MirPlace,
+                          field: &String,
+                          local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+                          temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Result<(Value, Ty), String> {
+            // `r.size.x`: load each record on the path from the root binding.
+            let mut path = Vec::new();
+            let mut root = base;
+            while let MirPlace::Field { base, field } = root {
+                path.push(field.as_str());
+                root = base.as_ref();
+            }
+            let owned_index_base = matches!(root, MirPlace::Index { base, .. }
+                if matches!(jit_ownership::cfg_place_ty(cfg, meta, base), Some(Ty::Map { .. })));
+            let (mut base_ptr, mut base_ty) = match root {
+                MirPlace::Local { id, .. } => (
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                ),
+                MirPlace::Temp(tid) => {
+                    let (v, _, ref ty) = temp_vars[&tid.0];
+                    (builder.use_var(v), ty.clone())
+                }
+                // `xs[i].name`: a field of a record element.
+                MirPlace::Index { base, index, site } => {
+                    eval_index(builder, base.as_ref(), index, *site, local_vars, temp_vars)?
+                }
+                other => {
+                    return Err(format!("unsupported CFG field base: {other}"));
+                }
+            };
+            // `map[key]` is an owned copy (`avocet_map_get_owned_v1`). The Map place still holds
+            // its value, so what the projection reads stays alive once the copy is released.
+            let owned_root = (owned_index_base && avocet_mir::needs_rc(&base_ty))
+                .then(|| (base_ptr, base_ty.clone()));
+            let release_root = |builder: &mut FunctionBuilder<'_>| {
+                if let Some((root, root_ty)) = &owned_root {
+                    emit_value_drop(builder, *root, root_ty);
+                }
+            };
+            for step in path.into_iter().rev() {
+                let sname = target_type_name(&base_ty);
+                let (field_offset, fty) = meta
+                    .record_slot(&base_ty, step)
+                    .ok_or_else(|| format!("unknown field '{sname}.{step}' in CFG"))?;
+                base_ptr = load_layout_value(&mut *builder, base_ptr, field_offset as i32, &fty);
+                base_ty = fty.clone();
+            }
+            let sname = target_type_name(&base_ty);
+            // The low half of `Id<T>` packs `(generation << 32) | index`.
+            if jit_ownership::arena_id(&base_ty) {
+                let val = match field.as_str() {
+                    "index" => {
+                        let raw = builder.ins().ireduce(types::I64, base_ptr);
+                        builder.ins().band_imm(raw, u32::MAX as i64)
+                    }
+                    "generation" => {
+                        let shifted = builder.ins().ushr_imm(base_ptr, 32);
+                        let raw = builder.ins().ireduce(types::I64, shifted);
+                        builder.ins().band_imm(raw, u32::MAX as i64)
+                    }
+                    other => return Err(format!("unknown arena handle field '{other}'")),
+                };
+                return Ok((val, Ty::I64));
+            }
+            if field == "len" {
+                let function = match base_ty {
+                    Ty::Str => Some(rt.str_len),
+                    Ty::List(_) => Some(rt.list_len),
+                    Ty::Map { .. } => Some(core_refs["avocet_map_len"]),
+                    _ => None,
+                };
+                if let Some(function) = function {
+                    let call = builder.ins().call(function, &[base_ptr]);
+                    let len = builder.inst_results(call)[0];
+                    release_root(builder);
+                    return Ok((len, Ty::I64));
+                }
+            }
+            if let Ty::Tuple(elems) = &base_ty
+                && let Some(ety) = field.parse::<usize>().ok().and_then(|i| {
+                    elems.get(i).and_then(|ety| {
+                        meta.record_slot(&base_ty, field)
+                            .map(|(offset, _)| (offset, ety))
+                    })
+                })
+            {
+                let (offset, ety) = ety;
+                let val = load_layout_value(builder, base_ptr, offset as i32, ety);
+                release_root(builder);
+                return Ok((val, ety.clone()));
+            }
+            let (field_offset, fty) = meta
+                .record_slot(&base_ty, field)
+                .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
+            let offset = field_offset as i32;
+            let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
+            release_root(builder);
+            // A narrow field is read into a word (see `cfg_body_supported`).
+            if jit_ownership::narrow_int(&fty) {
+                return Ok((val, Ty::I64));
+            }
+            Ok((val, fty.clone()))
+        };
+
+        let eval_place = |builder: &mut FunctionBuilder<'_>,
+                          place: &MirPlace,
+                          local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+                          temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Result<(Value, Ty), String> {
+            match place {
+                MirPlace::Local { id, .. } => Ok((
+                    read_local(builder, id.0, local_vars),
+                    local_vars[&id.0].2.clone(),
+                )),
+                MirPlace::Temp(tid) => {
+                    let (v, _, ref ty) = temp_vars[&tid.0];
+                    Ok((builder.use_var(v), ty.clone()))
+                }
+                MirPlace::ReturnSlot => Ok((builder.use_var(ret_var), cfg.return_type.clone())),
+                MirPlace::Field { base, field } => {
+                    eval_field(builder, base, field, local_vars, temp_vars)
+                }
+                // `r.items[i]`: an element of a list field.
+                MirPlace::Index { base, index, site } => match base.as_ref() {
+                    MirPlace::Field {
+                        base: record,
+                        field,
+                    } => {
+                        let (list, ty) = eval_field(builder, record, field, local_vars, temp_vars)?;
+                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
+                    }
+                    // `xss[i][j]`: an element of an inner list.
+                    MirPlace::Index {
+                        base: outer,
+                        index: outer_index,
+                        site: outer_site,
+                    } => {
+                        let (list, ty) = eval_index(
+                            builder,
+                            outer,
+                            outer_index,
+                            *outer_site,
+                            local_vars,
+                            temp_vars,
+                        )?;
+                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
+                    }
+                    _ => eval_index(builder, base, index, *site, local_vars, temp_vars),
+                },
+            }
+        };
+
+        let eval_op = |builder: &mut FunctionBuilder<'_>,
+                       op: &MirOperand,
+                       strings: &mut LocalStringSource<'_>,
+                       local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+                       temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Result<(Value, Ty), String> {
+            match op {
+                MirOperand::Place(p) => eval_place(builder, p, local_vars, temp_vars),
+                MirOperand::ConstInt(s) => Ok((
+                    builder.ins().iconst(types::I64, parse_int_literal(s)?),
+                    Ty::I64,
+                )),
+                MirOperand::ConstU64(s) => Ok((
+                    builder.ins().iconst(types::I64, parse_int_literal(s)?),
+                    Ty::U64,
+                )),
+                MirOperand::ConstFloat(s) => Ok((
+                    builder.ins().f64const(parse_float_literal::<f64>(s)?),
+                    Ty::F64,
+                )),
+                MirOperand::ConstFloat32(s) => Ok((
+                    builder.ins().f32const(parse_float_literal::<f32>(s)?),
+                    Ty::F32,
+                )),
+                MirOperand::ConstBool(b) => {
+                    Ok((builder.ins().iconst(types::I64, i64::from(*b)), Ty::Bool))
+                }
+                MirOperand::ConstNone | MirOperand::ConstUnit => {
+                    Ok((builder.ins().iconst(types::I64, 0), Ty::I64))
+                }
+                MirOperand::ConstStr(s) => {
+                    Ok((strings.emit_static_string(builder, ptr_ty, s)?, Ty::Str))
+                }
+                // Only reaches here as the owned argument of `Some`/`Ok`/`Err`.
+                MirOperand::EnumVariant { name, .. } => {
+                    let (enum_name, variant) = name
+                        .rsplit_once('.')
+                        .ok_or_else(|| format!("malformed enum variant '{name}'"))?;
+                    let (tag, _) = meta
+                        .enum_variant_tag(None, enum_name, variant)
+                        .ok_or_else(|| format!("unknown enum variant '{name}'"))?;
+                    let tag = builder.ins().iconst(types::I64, tag);
+                    let arity = builder.ins().iconst(types::I64, 0);
+                    let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
+                    let ty = Ty::Named {
+                        name: enum_name.to_string(),
+                        args: Vec::new(),
+                    };
+                    Ok((builder.inst_results(call)[0], ty))
+                }
+                other => Err(format!("unsupported operand in FBIP CFG: {other}")),
+            }
+        };
+
+        let emit_compound = |builder: &mut FunctionBuilder<'_>,
+                             inst: &MirInst,
+                             op: AssignOp,
+                             lhs,
+                             rhs,
+                             ty: &Ty| {
+            let binary = match op {
+                AssignOp::AddAssign => BinaryOp::Add,
+                AssignOp::SubAssign => BinaryOp::Sub,
+                AssignOp::MulAssign => BinaryOp::Mul,
+                AssignOp::DivAssign => BinaryOp::Div,
+                AssignOp::ModAssign => BinaryOp::Mod,
+                AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                AssignOp::BitXorAssign => BinaryOp::BitXor,
+                AssignOp::BitOrAssign => BinaryOp::BitOr,
+                AssignOp::ShlAssign => BinaryOp::Shl,
+                AssignOp::ShrAssign => BinaryOp::Shr,
+                _ => return Err("unsupported CFG compound assignment operator".to_string()),
+            };
+            if ty.is_int()
+                && matches!(
+                    binary,
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod
+                )
+            {
+                return Ok(emit_checked_integer_binop(
+                    builder,
+                    rt.trap,
+                    rt.riscv64,
+                    ret_clif_ty,
+                    binary,
+                    lhs,
+                    rhs,
+                    *ty == Ty::U64,
+                    arithmetic_checks.get(&(inst as *const MirInst)).copied(),
+                    division_checks.get(&(inst as *const MirInst)).copied(),
+                ));
+            }
+            if ty.is_int() {
+                return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
+            }
+            emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
         };
 
         // MVS copy-on-write: before an in-place update writes into the record, tuple, list or
@@ -4932,16 +5329,37 @@ fn compile_native_cfg_body<M: Module>(
                 let [(map, _), (key, _)] = args else {
                     return Err("invalid map lookup".into());
                 };
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(result_ty).unwrap_or((8, 3));
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
+                    slot_size,
+                    slot_align,
                 ));
                 let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let call = builder
-                    .ins()
-                    .call(core_refs["avocet_map_get"], &[*map, *key, out]);
-                let found = builder.inst_results(call)[0];
+                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    1,
+                    0,
+                ));
+                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                let call = builder.ins().call(
+                    core_refs["avocet_map_get_owned_v1"],
+                    &[*map, *key, out, found_out],
+                );
+                let status = builder.inst_results(call)[0];
+                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                let ok = builder.create_block();
+                let failed = builder.create_block();
+                builder.ins().brif(succeeded, ok, &[], failed, &[]);
+                builder.switch_to_block(failed);
+                let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+                let trap_id = builder.ins().iconst(types::I64, trap_id);
+                builder.ins().call(rt.trap, &[trap_id]);
+                let zero = zero_value(builder, ret_clif_ty);
+                builder.ins().return_(&[zero]);
+                builder.switch_to_block(ok);
+                let found = builder.ins().stack_load(types::I8, found_slot, 0);
                 let present = builder.create_block();
                 let absent = builder.create_block();
                 builder.ins().brif(found, present, &[], absent, &[]);
@@ -4960,8 +5378,13 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(present);
-                let word = builder.ins().stack_load(types::I64, slot, 0);
-                return Ok(jit_values::from_word(builder, word, result_ty));
+                let value_ty = if jit_values::map_inline_layout(result_ty).is_some() {
+                    types::I128
+                } else {
+                    types::I64
+                };
+                let value = builder.ins().stack_load(value_ty, slot, 0);
+                return Ok(jit_values::from_word(builder, value, result_ty));
             }
             if let Some((kind @ ("spawn" | "timeout"), target)) = jit_task::closure_call(callee) {
                 let (poll, cleanup) = spawn_refs[callee];
@@ -5352,16 +5775,242 @@ fn compile_native_cfg_body<M: Module>(
                         }
                     });
                 }
+                if let NativeMethod::MapKeys(stride) = kind {
+                    let [(map, Ty::Map { .. })] = args else {
+                        return Err("invalid Map.keys arguments".into());
+                    };
+                    let stride = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder
+                        .ins()
+                        .call(core_refs["avocet_map_keys_v1"], &[*map, stride]);
+                    return Ok(builder.inst_results(call)[0]);
+                }
+                if kind == NativeMethod::ListInsert {
+                    let [(list, Ty::List(elem_ty)), (index, _), (element, element_ty)] = args
+                    else {
+                        return Err("invalid List.insert arguments".into());
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    if avocet_mir::needs_rc(element_ty) {
+                        builder.ins().call(rt.dup, &[*element]);
+                    }
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    builder.ins().stack_store(*element, slot, 0);
+                    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder.ins().call(
+                        core_refs["avocet_list_insert_bytes"],
+                        &[*list, *index, value_ptr, size],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let ok = builder.ins().icmp_imm(IntCC::Equal, status, 1);
+                    let success = builder.create_block();
+                    let failed = builder.create_block();
+                    builder.set_cold_block(failed);
+                    builder.ins().brif(ok, success, &[], failed, &[]);
+                    builder.switch_to_block(failed);
+                    let len = builder.ins().call(rt.list_len, &[*list]);
+                    let len = builder.inst_results(len)[0];
+                    let line = builder.ins().iconst(types::I32, 0);
+                    let col = builder.ins().iconst(types::I32, 0);
+                    builder
+                        .ins()
+                        .call(rt.list_bounds, &[*index, len, line, col]);
+                    if let Some(id) = bounds_id {
+                        let id = builder.ins().iconst(types::I64, i64::from(id));
+                        builder.ins().call(rt.trap, &[id]);
+                    }
+                    let zero = zero_value(builder, ret_clif_ty);
+                    builder.ins().return_(&[zero]);
+                    builder.switch_to_block(success);
+                    return Ok(zero_value(builder, ret_clif_ty));
+                }
+                if matches!(kind, NativeMethod::ListPop | NativeMethod::ListRemove) {
+                    let (list, elem_ty, index) = match (kind, args) {
+                        (NativeMethod::ListPop, [(list, Ty::List(elem_ty))]) => {
+                            let len = builder.ins().call(rt.list_len, &[*list]);
+                            let len = builder.inst_results(len)[0];
+                            let index = builder.ins().iadd_imm(len, -1);
+                            (*list, elem_ty, index)
+                        }
+                        (NativeMethod::ListRemove, [(list, Ty::List(elem_ty)), (index, _)]) => {
+                            (*list, elem_ty, *index)
+                        }
+                        _ => return Err("invalid List removal arguments".into()),
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    let zero_slot = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(zero_slot, slot, 0);
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let call = builder.ins().call(
+                        core_refs["avocet_list_remove_bytes"],
+                        &[list, index, out, size],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let found = builder.ins().icmp_imm(IntCC::Equal, status, 1);
+                    let has_value = builder.create_block();
+                    let no_value = builder.create_block();
+                    let join = builder.create_block();
+                    builder.append_block_param(join, ret_clif_ty);
+                    builder.ins().brif(found, has_value, &[], no_value, &[]);
+                    builder.switch_to_block(has_value);
+                    let some = if jit_ffi::is_niche_optional(result_ty) {
+                        builder.ins().stack_load(ret_clif_ty, slot, 0)
+                    } else {
+                        let payload = builder.ins().stack_load(types::I64, slot, 0);
+                        let tag = builder.ins().iconst(types::I64, 1);
+                        let call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+                        builder.inst_results(call)[0]
+                    };
+                    builder.ins().jump(join, &[some]);
+                    builder.switch_to_block(no_value);
+                    let none = zero_value(builder, ret_clif_ty);
+                    builder.ins().jump(join, &[none]);
+                    builder.switch_to_block(join);
+                    return Ok(builder.block_params(join)[0]);
+                }
+                if kind == NativeMethod::ListClear {
+                    let [(list, Ty::List(elem_ty))] = args else {
+                        return Err("invalid List.clear arguments".into());
+                    };
+                    let stride = list_element_stride(elem_ty, meta.structs);
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        stride.max(8) as u32,
+                        3,
+                    ));
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let size = builder.ins().iconst(types::I64, stride as i64);
+                    let head = builder.create_block();
+                    let body = builder.create_block();
+                    let done = builder.create_block();
+                    builder.ins().jump(head, &[]);
+                    builder.switch_to_block(head);
+                    let len_call = builder.ins().call(rt.list_len, &[*list]);
+                    let len = builder.inst_results(len_call)[0];
+                    let more = builder.ins().icmp_imm(IntCC::SignedGreaterThan, len, 0);
+                    builder.ins().brif(more, body, &[], done, &[]);
+                    builder.switch_to_block(body);
+                    let index = builder.ins().iadd_imm(len, -1);
+                    let zero_slot = builder.ins().iconst(types::I64, 0);
+                    builder.ins().stack_store(zero_slot, slot, 0);
+                    let removed = builder.ins().call(
+                        core_refs["avocet_list_remove_bytes"],
+                        &[*list, index, out, size],
+                    );
+                    let removed_status = builder.inst_results(removed)[0];
+                    let removed = builder.ins().icmp_imm(IntCC::Equal, removed_status, 1);
+                    let drop_bb = builder.create_block();
+                    let continue_bb = builder.create_block();
+                    builder.ins().brif(removed, drop_bb, &[], continue_bb, &[]);
+                    builder.switch_to_block(drop_bb);
+                    if avocet_mir::needs_rc(elem_ty) {
+                        let value = builder.ins().stack_load(types::I64, slot, 0);
+                        emit_value_drop(builder, value, elem_ty);
+                    }
+                    builder.ins().jump(continue_bb, &[]);
+                    builder.switch_to_block(continue_bb);
+                    builder.ins().jump(head, &[]);
+                    builder.switch_to_block(done);
+                    return Ok(zero_value(builder, ret_clif_ty));
+                }
+                if matches!(kind, NativeMethod::MapGet | NativeMethod::MapRemove) {
+                    let [(map, Ty::Map { .. }), (key, _)] = args else {
+                        return Err("invalid Map.get arguments".into());
+                    };
+                    let Ty::Map { value, .. } = &args[0].1 else {
+                        unreachable!("receiver checked above")
+                    };
+                    let (slot_size, slot_align) =
+                        jit_values::map_inline_layout(value).unwrap_or((8, 3));
+                    let map_result_ty = clif_val_ty(result_ty);
+                    let map = if kind == NativeMethod::MapRemove {
+                        builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
+                    } else {
+                        *map
+                    };
+                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        slot_size,
+                        slot_align,
+                    ));
+                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        1,
+                        0,
+                    ));
+                    let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+                    let call = builder.ins().call(
+                        core_refs[if kind == NativeMethod::MapGet {
+                            "avocet_map_get_owned_v1"
+                        } else {
+                            "avocet_map_remove_owned_v1"
+                        }],
+                        &[map, *key, out, found_out],
+                    );
+                    let status = builder.inst_results(call)[0];
+                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                    let success = builder.create_block();
+                    let failed = builder.create_block();
+                    builder.ins().brif(succeeded, success, &[], failed, &[]);
+                    builder.switch_to_block(failed);
+                    let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+                    let trap_id = builder.ins().iconst(types::I64, trap_id);
+                    builder.ins().call(rt.trap, &[trap_id]);
+                    let zero = zero_value(builder, ret_clif_ty);
+                    builder.ins().return_(&[zero]);
+                    builder.switch_to_block(success);
+                    let found = builder.ins().stack_load(types::I8, found_slot, 0);
+                    let has_value = builder.create_block();
+                    let no_value = builder.create_block();
+                    let join = builder.create_block();
+                    builder.append_block_param(join, map_result_ty);
+                    builder.ins().brif(found, has_value, &[], no_value, &[]);
+                    builder.switch_to_block(has_value);
+                    let some = if jit_ffi::is_niche_optional(result_ty) {
+                        builder.ins().stack_load(map_result_ty, slot, 0)
+                    } else {
+                        let payload = builder.ins().stack_load(types::I64, slot, 0);
+                        let tag = builder.ins().iconst(types::I64, 1);
+                        let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+                        builder.inst_results(some_call)[0]
+                    };
+                    builder.ins().jump(join, &[some]);
+                    builder.switch_to_block(no_value);
+                    let none = zero_value(builder, map_result_ty);
+                    builder.ins().jump(join, &[none]);
+                    builder.switch_to_block(join);
+                    return Ok(builder.block_params(join)[0]);
+                }
                 let function = match kind {
                     NativeMethod::StrLen => rt.str_len,
                     NativeMethod::StrContains => rt.str_contains,
                     NativeMethod::StrStartsWith => rt.str_starts_with,
                     NativeMethod::ListLen => rt.list_len,
                     NativeMethod::ListPush => rt.list_push,
+                    NativeMethod::ListInsert
+                    | NativeMethod::ListPop
+                    | NativeMethod::ListRemove
+                    | NativeMethod::ListClear => unreachable!("handled above"),
                     NativeMethod::Core(symbol) | NativeMethod::CoreShared(symbol) => *core_refs
                         .get(symbol)
                         .ok_or_else(|| format!("runtime symbol '{symbol}' was not imported"))?,
-                    NativeMethod::Sys(_) | NativeMethod::Arena(_) => {
+                    NativeMethod::Sys(_)
+                    | NativeMethod::Arena(_)
+                    | NativeMethod::MapGet
+                    | NativeMethod::MapRemove
+                    | NativeMethod::MapKeys(_) => {
                         unreachable!("handled above")
                     }
                 };
@@ -5725,7 +6374,49 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let mut result = emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
+                            );
+                        }
+                        let mut result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                        {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, &fty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5760,7 +6451,48 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
+                            );
+                        }
+                        let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, &elem_ty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -5796,7 +6528,48 @@ fn compile_native_cfg_body<M: Module>(
                             &local_vars,
                             &temp_vars,
                         )?;
-                        let result = emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?;
+                        if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign {
+                                operand_ty,
+                                place_ty,
+                                ..
+                            } = inst
+                            else {
+                                unreachable!()
+                            };
+                            emit_checked_shift(
+                                &mut builder,
+                                rt.record_shift_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                rhs,
+                                place_ty,
+                                operand_ty,
+                                integer_bit_width(place_ty),
+                                shift_checks
+                                    .get(&(inst as *const MirInst))
+                                    .copied()
+                                    .unwrap_or(0),
+                            );
+                        }
+                        let result = if matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
+                            let MirInst::CompoundAssign { place_ty, .. } = inst else {
+                                unreachable!()
+                            };
+                            emit_cfg_bitop(
+                                &mut builder,
+                                if *op == AssignOp::ShlAssign {
+                                    BinaryOp::Shl
+                                } else {
+                                    BinaryOp::Shr
+                                },
+                                lhs,
+                                rhs,
+                                place_ty,
+                            )
+                        } else {
+                            emit_compound(&mut builder, inst, *op, lhs, rhs, dst_ty)?
+                        };
                         if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
                             emit_native_narrow_check(
                                 &mut builder,
@@ -6141,10 +6914,48 @@ fn compile_native_cfg_body<M: Module>(
                                         }
                                     }
                                     UnaryOp::Not => builder.ins().bxor_imm(value, 1),
+                                    UnaryOp::BitNot => {
+                                        emit_bit_not(&mut builder, value, &operand_ty)
+                                    }
                                     UnaryOp::Await if polling => value,
                                     UnaryOp::Await => {
                                         return Err("'await' in native CFG".to_string());
                                     }
+                                }
+                            }
+                            MirRvalue::FloatAbs { operand } => {
+                                let (value, _) = eval_op(
+                                    &mut builder,
+                                    operand,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                builder.ins().fabs(value)
+                            }
+                            MirRvalue::FloatMinMax {
+                                is_max,
+                                left,
+                                right,
+                            } => {
+                                let (lhs, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (rhs, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                if *is_max {
+                                    builder.ins().fmax(lhs, rhs)
+                                } else {
+                                    builder.ins().fmin(lhs, rhs)
                                 }
                             }
                             MirRvalue::Binary {
@@ -6230,7 +7041,6 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let elem = jit_ownership::pool_elem(&dest_ty)
                                     .ok_or("Pool constructor outside a Pool binding")?;
-                                let (kind, size, scan) = pool_layouts[&elem.to_string()];
                                 // A negative capacity request is treated as "no pre-allocation".
                                 let cap = match args.first() {
                                     Some(arg) => {
@@ -6248,16 +7058,32 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => builder.ins().iconst(types::I64, 0),
                                 };
-                                let kind = builder.ins().iconst(types::I64, kind);
-                                let size = builder.ins().iconst(types::I64, size);
-                                let scan = match scan {
-                                    Some(f) => builder.ins().func_addr(ptr_ty, f),
-                                    None => builder.ins().iconst(ptr_ty, 0),
+                                let key = elem.to_string();
+                                let scan_addr =
+                                    |builder: &mut FunctionBuilder<'_>, scan: Option<FuncRef>| {
+                                        match scan {
+                                            Some(f) => builder.ins().func_addr(ptr_ty, f),
+                                            None => builder.ins().iconst(ptr_ty, 0),
+                                        }
+                                    };
+                                let call = if let Some(&(sizer, scan)) = pool_enum_layouts.get(&key)
+                                {
+                                    let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_sized"],
+                                        &[cap, sizer, scan],
+                                    )
+                                } else {
+                                    let (kind, size, scan) = pool_layouts[&key];
+                                    let kind = builder.ins().iconst(types::I64, kind);
+                                    let size = builder.ins().iconst(types::I64, size);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_owned"],
+                                        &[cap, kind, size, scan],
+                                    )
                                 };
-                                let call = builder.ins().call(
-                                    core_refs["avocet_arena_new_owned"],
-                                    &[cap, kind, size, scan],
-                                );
                                 builder.inst_results(call)[0]
                             }
                             MirRvalue::Call { callee, args }
@@ -6473,15 +7299,45 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let result_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                     .unwrap_or(Ty::Unit);
-                                let result = emit_call(
-                                    &mut builder,
-                                    traps,
-                                    &mut local_strings,
-                                    &callee,
-                                    &values,
-                                    &result_ty,
-                                    *span,
-                                )?;
+                                let result = if let Some(ty) = callee
+                                    .strip_prefix("$numeric_clamp:")
+                                    .and_then(Ty::from_primitive_name)
+                                {
+                                    let [(x, _), (lo, _), (hi, _)] = values.as_slice() else {
+                                        return Err("numeric clamp requires three operands".into());
+                                    };
+                                    emit_checked_clamp(
+                                        &mut builder,
+                                        rt.record_clamp_context,
+                                        rt.trap,
+                                        ret_clif_ty,
+                                        *x,
+                                        *lo,
+                                        *hi,
+                                        &ty,
+                                        args.get(1).zip(args.get(2)).is_some_and(|(lo, hi)| {
+                                            clamp_bounds_are_proven_valid(
+                                                &ty,
+                                                &lo.operand,
+                                                &hi.operand,
+                                            )
+                                        }),
+                                        clamp_checks
+                                            .get(&(inst as *const MirInst))
+                                            .copied()
+                                            .unwrap_or(0),
+                                    )
+                                } else {
+                                    emit_call(
+                                        &mut builder,
+                                        traps,
+                                        &mut local_strings,
+                                        &callee,
+                                        &values,
+                                        &result_ty,
+                                        *span,
+                                    )?
+                                };
                                 reload_mut_args(&mut builder, &spills);
                                 result
                             }
@@ -6501,21 +7357,71 @@ fn compile_native_cfg_body<M: Module>(
                                     &temp_vars,
                                 )?;
                                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                                    && needs_structural_eq(&lty)
+                                    && let Ty::Map {
+                                        value: value_ty, ..
+                                    } = &lty
                                 {
-                                    let eq = emit_boxed_eq(
+                                    // DESIGN-FE-003: a structural `Binary` on Maps is left only in
+                                    // the Map's generated equality function; every other
+                                    // structural comparison is already a call.
+                                    let value_ty = value_ty.as_ref().clone();
+                                    let value_fn = (!avocet_hir::has_primitive_equality(&value_ty))
+                                        .then(|| {
+                                            avocet_mir::value_eq_glue::eq_function_name(&value_ty)
+                                        });
+                                    let refs = MapEqRefs {
+                                        map_len: core_refs["avocet_map_len"],
+                                        iter_begin: core_refs["avocet_map_iter_begin_v1"],
+                                        iter_next: core_refs["avocet_map_iter_next_v1"],
+                                        iter_end: core_refs["avocet_map_iter_end_v1"],
+                                        lookup: core_refs["avocet_map_lookup_borrowed_v1"],
+                                    };
+                                    let str_eq = rt.str_eq;
+                                    let mut value_eq = |builder: &mut FunctionBuilder<'_>,
+                                                        l: Value,
+                                                        r: Value|
+                                     -> Result<Value, String> {
+                                        match &value_fn {
+                                            None => Ok(emit_primitive_eq(
+                                                builder, str_eq, l, r, &value_ty,
+                                            )),
+                                            Some(name) => emit_call(
+                                                builder,
+                                                traps,
+                                                &mut local_strings,
+                                                name,
+                                                &[(l, value_ty.clone()), (r, value_ty.clone())],
+                                                &Ty::Bool,
+                                                *span,
+                                            ),
+                                        }
+                                    };
+                                    let eq = emit_map_eq(
                                         &mut builder,
-                                        rt.str_eq,
-                                        list_eq,
+                                        refs,
                                         lv,
                                         rv,
-                                        &lty,
-                                    );
+                                        &value_ty,
+                                        &mut value_eq,
+                                    )?;
                                     if *op == BinaryOp::Ne {
                                         builder.ins().bxor_imm(eq, 1)
                                     } else {
                                         eq
                                     }
+                                } else if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                    && !avocet_hir::has_primitive_equality(&lty)
+                                    && !matches!(
+                                        (left, right),
+                                        (MirOperand::ConstNone, _) | (_, MirOperand::ConstNone)
+                                    )
+                                {
+                                    // Comparing the words of two boxed values compares their
+                                    // addresses, not their contents (RFC-0019).
+                                    return Err(format!(
+                                        "structural equality of '{lty}' reached native code \
+                                         without its generated equality function"
+                                    ));
                                 } else if lty == Ty::Str {
                                     let function = match op {
                                         BinaryOp::Add => rt.str_concat,
@@ -6555,6 +7461,17 @@ fn compile_native_cfg_body<M: Module>(
                                         arithmetic_checks.get(&(inst as *const MirInst)).copied(),
                                         division_checks.get(&(inst as *const MirInst)).copied(),
                                     )
+                                } else if lty.is_int()
+                                    && matches!(
+                                        op,
+                                        BinaryOp::BitAnd
+                                            | BinaryOp::BitXor
+                                            | BinaryOp::BitOr
+                                            | BinaryOp::Shl
+                                            | BinaryOp::Shr
+                                    )
+                                {
+                                    emit_cfg_bitop(&mut builder, *op, lv, rv, &lty)
                                 } else if lty == Ty::U64
                                     && matches!(
                                         op,
@@ -6566,6 +7483,43 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     emit_cfg_binop(&mut builder, *op, lv, rv, lty.is_float())?
                                 }
+                            }
+                            MirRvalue::Shift {
+                                op,
+                                left,
+                                right,
+                                left_ty,
+                                right_ty,
+                            } => {
+                                let (lv, _) = eval_op(
+                                    &mut builder,
+                                    left,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                let (rv, _) = eval_op(
+                                    &mut builder,
+                                    right,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
+                                emit_checked_shift(
+                                    &mut builder,
+                                    rt.record_shift_context,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    rv,
+                                    left_ty,
+                                    right_ty,
+                                    integer_bit_width(left_ty),
+                                    shift_checks
+                                        .get(&(inst as *const MirInst))
+                                        .copied()
+                                        .unwrap_or(0),
+                                );
+                                emit_cfg_bitop(&mut builder, *op, lv, rv, left_ty)
                             }
                             MirRvalue::StrAppendOwned { left, right } => {
                                 let (left, _) = eval_op(
@@ -6594,7 +7548,7 @@ fn compile_native_cfg_body<M: Module>(
                                 let heap_fields =
                                     reuse_released_fields(cfg, meta, place, type_name);
                                 let token = if is_aot {
-                                    // Inline RFC-0001 §4.1 Perceus uniqueness check:
+                                    // Inline RFC-0001 짠4.1 Perceus uniqueness check:
                                     // `*(old_ptr - 8) == 0` iff `rc == 0 && kind == ThreadLocal && !pinned`.
                                     let fast_bb = builder.create_block();
                                     let slow_bb = builder.create_block();
@@ -6767,17 +7721,92 @@ fn compile_native_cfg_body<M: Module>(
                                 else {
                                     return Err("invalid map type".into());
                                 };
-                                let key = jit_values::value_kind(&key)
+                                let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
-                                let value_kind = jit_values::value_kind(&value)
-                                    .ok_or("unsupported map value type")?;
-                                let key = builder.ins().iconst(types::I64, key as i64);
-                                let value_kind =
-                                    builder.ins().iconst(types::I64, value_kind as i64);
-                                let call = builder
+                                let key_kind = builder.ins().iconst(types::I32, key as i64);
+                                let descriptor = if let Some(value_kind) =
+                                    jit_values::value_kind(&value)
+                                {
+                                    let value_kind =
+                                        builder.ins().iconst(types::I64, value_kind as i64);
+                                    let desc_call = builder.ins().call(
+                                        core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
+                                        &[value_kind],
+                                    );
+                                    builder.inst_results(desc_call)[0]
+                                } else if let Some((size, align_log2)) =
+                                    jit_values::map_inline_layout(&value)
+                                {
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                    );
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, i64::from(size));
+                                    let align =
+                                        builder.ins().iconst(types::I64, 1_i64 << align_log2);
+                                    let no_callback = builder.ins().iconst(ptr_ty, 0);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(no_callback, descriptor, 24);
+                                    builder.ins().stack_store(no_callback, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                } else {
+                                    let (clone_id, drop_id) =
+                                        jit_ownership::compile_map_value_callbacks(
+                                            module, rt_funcs, meta, &value, ptr_ty,
+                                        )?;
+                                    let clone_ref =
+                                        module.declare_func_in_func(clone_id, builder.func);
+                                    let drop_ref =
+                                        module.declare_func_in_func(drop_id, builder.func);
+                                    let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
+                                    let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
+                                    let descriptor = builder.create_sized_stack_slot(
+                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                    );
+                                    let abi = builder.ins().iconst(types::I32, 1);
+                                    let flags = builder.ins().iconst(types::I32, 0);
+                                    let size = builder.ins().iconst(types::I64, 8);
+                                    let align = builder.ins().iconst(types::I64, 8);
+                                    builder.ins().stack_store(abi, descriptor, 0);
+                                    builder.ins().stack_store(flags, descriptor, 4);
+                                    builder.ins().stack_store(size, descriptor, 8);
+                                    builder.ins().stack_store(align, descriptor, 16);
+                                    builder.ins().stack_store(clone_addr, descriptor, 24);
+                                    builder.ins().stack_store(drop_addr, descriptor, 32);
+                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                };
+                                let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                    StackSlotKind::ExplicitSlot,
+                                    8,
+                                    3,
+                                ));
+                                let map_out = builder.ins().stack_addr(ptr_ty, map_slot, 0);
+                                let null_map = builder.ins().iconst(ptr_ty, 0);
+                                builder.ins().stack_store(null_map, map_slot, 0);
+                                let new_call = builder.ins().call(
+                                    core_refs["avocet_map_new_v1"],
+                                    &[key_kind, descriptor, map_out],
+                                );
+                                let new_status = builder.inst_results(new_call)[0];
+                                let new_ok = builder.ins().icmp_imm(IntCC::Equal, new_status, 0);
+                                let map_created = builder.create_block();
+                                let new_failed = builder.create_block();
+                                builder
                                     .ins()
-                                    .call(core_refs["avocet_map_new"], &[key, value_kind]);
-                                let map = builder.inst_results(call)[0];
+                                    .brif(new_ok, map_created, &[], new_failed, &[]);
+                                builder.switch_to_block(new_failed);
+                                let trap_id = builder.ins().iconst(
+                                    types::I64,
+                                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                );
+                                builder.ins().call(rt.trap, &[trap_id]);
+                                builder.ins().jump(map_created, &[]);
+                                builder.switch_to_block(map_created);
+                                let map = builder.ins().stack_load(ptr_ty, map_slot, 0);
                                 for (key, entry) in entries {
                                     let (key, _) = eval_op(
                                         &mut builder,
@@ -6786,18 +7815,51 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let (word, _) = eval_op(
-                                        &mut builder,
-                                        entry,
-                                        &mut local_strings,
-                                        &local_vars,
-                                        &temp_vars,
-                                    )?;
+                                    let word = if matches!(entry, MirOperand::ConstNone) {
+                                        zero_value(&mut builder, clif_val_ty(&value))
+                                    } else {
+                                        eval_op(
+                                            &mut builder,
+                                            entry,
+                                            &mut local_strings,
+                                            &local_vars,
+                                            &temp_vars,
+                                        )?
+                                        .0
+                                    };
                                     let word = jit_values::coerce_float(&mut builder, word, &value);
-                                    let word = float_to_word(&mut builder, word);
-                                    builder
-                                        .ins()
-                                        .call(core_refs["avocet_map_insert"], &[map, key, word]);
+                                    let word = if jit_values::map_inline_layout(&value).is_some() {
+                                        word
+                                    } else {
+                                        float_to_word(&mut builder, word)
+                                    };
+                                    let (slot_size, slot_align) =
+                                        jit_values::map_inline_layout(&value).unwrap_or((8, 3));
+                                    let word_slot =
+                                        builder.create_sized_stack_slot(StackSlotData::new(
+                                            StackSlotKind::ExplicitSlot,
+                                            slot_size,
+                                            slot_align,
+                                        ));
+                                    builder.ins().stack_store(word, word_slot, 0);
+                                    let value_ptr = builder.ins().stack_addr(ptr_ty, word_slot, 0);
+                                    let insert = builder.ins().call(
+                                        core_refs["avocet_map_insert_owned_v1"],
+                                        &[map, key, value_ptr],
+                                    );
+                                    let status = builder.inst_results(insert)[0];
+                                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                    let inserted = builder.create_block();
+                                    let failed = builder.create_block();
+                                    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                    builder.switch_to_block(failed);
+                                    let trap_id = builder.ins().iconst(
+                                        types::I64,
+                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                    );
+                                    builder.ins().call(rt.trap, &[trap_id]);
+                                    builder.ins().jump(inserted, &[]);
+                                    builder.switch_to_block(inserted);
                                 }
                                 map
                             }
@@ -6940,7 +8002,7 @@ fn compile_native_cfg_body<M: Module>(
                                 let ptr = match token {
                                     Some(tok_op) if is_aot => {
                                         // On `fbip.fast` in AOT mode, `tok_op` is already verified
-                                        // non-null and unique — reuse memory in-place with 0 calls!
+                                        // non-null and unique ??reuse memory in-place with 0 calls!
                                         eval_op(
                                             &mut builder,
                                             tok_op,
@@ -7088,10 +8150,67 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.dup, &[index]);
                                     }
                                     let val = jit_values::coerce_float(&mut builder, val, value);
-                                    let val = float_to_word(&mut builder, val);
-                                    builder
-                                        .ins()
-                                        .call(core_refs["avocet_map_insert"], &[list, index, val]);
+                                    if let Some((slot_size, slot_align)) =
+                                        jit_values::map_inline_layout(value)
+                                    {
+                                        let slot =
+                                            builder.create_sized_stack_slot(StackSlotData::new(
+                                                StackSlotKind::ExplicitSlot,
+                                                slot_size,
+                                                slot_align,
+                                            ));
+                                        builder.ins().stack_store(val, slot, 0);
+                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                        let call = builder.ins().call(
+                                            core_refs["avocet_map_insert_owned_v1"],
+                                            &[list, index, value_ptr],
+                                        );
+                                        let status = builder.inst_results(call)[0];
+                                        let succeeded =
+                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                        let inserted = builder.create_block();
+                                        let failed = builder.create_block();
+                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                        builder.switch_to_block(failed);
+                                        let trap_id = builder.ins().iconst(
+                                            types::I64,
+                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                        );
+                                        builder.ins().call(rt.trap, &[trap_id]);
+                                        builder.ins().jump(inserted, &[]);
+                                        builder.switch_to_block(inserted);
+                                    } else if jit_values::value_kind(value).is_some() {
+                                        let val = float_to_word(&mut builder, val);
+                                        builder.ins().call(
+                                            core_refs["avocet_map_insert"],
+                                            &[list, index, val],
+                                        );
+                                    } else {
+                                        let val = float_to_word(&mut builder, val);
+                                        let slot = builder.create_sized_stack_slot(
+                                            StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                        );
+                                        builder.ins().stack_store(val, slot, 0);
+                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                        let new_map = builder.ins().call(
+                                            core_refs["avocet_map_insert_owned_v1"],
+                                            &[list, index, value_ptr],
+                                        );
+                                        let status = builder.inst_results(new_map)[0];
+                                        let succeeded =
+                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                        let inserted = builder.create_block();
+                                        let failed = builder.create_block();
+                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                        builder.switch_to_block(failed);
+                                        let trap_id = builder.ins().iconst(
+                                            types::I64,
+                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                        );
+                                        builder.ins().call(rt.trap, &[trap_id]);
+                                        builder.ins().jump(inserted, &[]);
+                                        builder.switch_to_block(inserted);
+                                    }
                                     continue;
                                 }
                                 // Reads and writes share the same unsigned bounds test; a
@@ -7377,6 +8496,7 @@ fn emit_invariant_condition(
                     )
                 }
                 UnaryOp::Not => builder.ins().bxor_imm(value, 1),
+                UnaryOp::BitNot => emit_bit_not(builder, value, &ty),
                 UnaryOp::Await => return Err("'await' in invariant".to_string()),
             };
             (value, ty)
@@ -7718,6 +8838,11 @@ fn emit_cfg_binop(
             BinaryOp::Mul => builder.ins().imul(lhs, rhs),
             BinaryOp::Div => builder.ins().sdiv(lhs, rhs),
             BinaryOp::Mod => builder.ins().srem(lhs, rhs),
+            BinaryOp::BitAnd => builder.ins().band(lhs, rhs),
+            BinaryOp::BitXor => builder.ins().bxor(lhs, rhs),
+            BinaryOp::BitOr => builder.ins().bor(lhs, rhs),
+            BinaryOp::Shl => builder.ins().ishl(lhs, rhs),
+            BinaryOp::Shr if op == BinaryOp::Shr => builder.ins().sshr(lhs, rhs),
             BinaryOp::Eq
             | BinaryOp::Ne
             | BinaryOp::Lt
@@ -7739,6 +8864,204 @@ fn emit_cfg_binop(
             _ => return Err(format!("unsupported int op in FBIP CFG: {op:?}")),
         })
     }
+}
+
+fn emit_cfg_bitop(
+    builder: &mut FunctionBuilder<'_>,
+    op: BinaryOp,
+    lhs: Value,
+    rhs: Value,
+    ty: &Ty,
+) -> Value {
+    let width = match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
+    };
+    let unsigned = matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+    let value = match op {
+        BinaryOp::BitAnd => builder.ins().band(lhs, rhs),
+        BinaryOp::BitXor => builder.ins().bxor(lhs, rhs),
+        BinaryOp::BitOr => builder.ins().bor(lhs, rhs),
+        BinaryOp::Shl => builder.ins().ishl(lhs, rhs),
+        BinaryOp::Shr if unsigned => builder.ins().ushr(lhs, rhs),
+        BinaryOp::Shr => builder.ins().sshr(lhs, rhs),
+        _ => unreachable!("not an integer bitwise operation"),
+    };
+    if width == 64 || !matches!(op, BinaryOp::Shl) {
+        return value;
+    }
+    let mask = builder.ins().iconst(types::I64, (1_i64 << width) - 1);
+    let bits = builder.ins().band(value, mask);
+    if unsigned {
+        bits
+    } else {
+        let sh = builder.ins().iconst(types::I64, 64 - width);
+        let shifted = builder.ins().ishl(bits, sh);
+        builder.ins().sshr(shifted, sh)
+    }
+}
+
+fn integer_bit_width(ty: &Ty) -> u32 {
+    match ty {
+        Ty::I8 | Ty::U8 => 8,
+        Ty::I16 | Ty::U16 => 16,
+        Ty::I32 | Ty::U32 => 32,
+        _ => 64,
+    }
+}
+
+fn integer_type_code(ty: &Ty) -> i64 {
+    match ty {
+        Ty::I8 => 1,
+        Ty::I16 => 2,
+        Ty::I32 => 3,
+        Ty::I64 => 4,
+        Ty::U8 => 5,
+        Ty::U16 => 6,
+        Ty::U32 => 7,
+        Ty::U64 => 8,
+        _ => 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_checked_shift(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    count: Value,
+    value_ty: &Ty,
+    count_ty: &Ty,
+    width: u32,
+    trap_operand: i64,
+) {
+    let width_value = builder.ins().iconst(types::I64, i64::from(width));
+    let below_width = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, count, width_value);
+    let valid = if matches!(count_ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64) {
+        below_width
+    } else {
+        let nonnegative = builder
+            .ins()
+            .icmp_imm(IntCC::SignedGreaterThanOrEqual, count, 0);
+        builder.ins().band(nonnegative, below_width)
+    };
+    let pass = builder.create_block();
+    let fail = builder.create_block();
+    builder.set_cold_block(fail);
+    builder.ins().brif(valid, pass, &[], fail, &[]);
+    builder.switch_to_block(fail);
+    let value_type_code = builder
+        .ins()
+        .iconst(types::I64, integer_type_code(value_ty));
+    let count_type_code = builder
+        .ins()
+        .iconst(types::I64, integer_type_code(count_ty));
+    let width_value = builder.ins().iconst(types::I64, i64::from(width));
+    builder.ins().call(
+        record_context,
+        &[count, value_type_code, count_type_code, width_value],
+    );
+    let trap_id = builder.ins().iconst(types::I64, trap_operand);
+    builder.ins().call(trap, &[trap_id]);
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
+    builder.switch_to_block(pass);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_checked_clamp(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    value: Value,
+    lo: Value,
+    hi: Value,
+    ty: &Ty,
+    bounds_proven_valid: bool,
+    trap_operand: i64,
+) -> Value {
+    let is_float = ty.is_float();
+    let unsigned = matches!(ty, Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64);
+    if !bounds_proven_valid {
+        let valid = if is_float {
+            builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi)
+        } else {
+            let cc = if unsigned {
+                IntCC::UnsignedLessThanOrEqual
+            } else {
+                IntCC::SignedLessThanOrEqual
+            };
+            builder.ins().icmp(cc, lo, hi)
+        };
+        let pass = builder.create_block();
+        let fail = builder.create_block();
+        builder.set_cold_block(fail);
+        builder.ins().brif(valid, pass, &[], fail, &[]);
+        builder.switch_to_block(fail);
+        let lo_bits = float_to_word(builder, lo);
+        let hi_bits = float_to_word(builder, hi);
+        let type_code = builder.ins().iconst(types::I64, numeric_type_code(ty));
+        builder
+            .ins()
+            .call(record_context, &[lo_bits, hi_bits, type_code]);
+        let trap_id = builder.ins().iconst(types::I64, trap_operand);
+        builder.ins().call(trap, &[trap_id]);
+        let zero = zero_value(builder, ret_ty);
+        builder.ins().return_(&[zero]);
+        builder.switch_to_block(pass);
+    }
+
+    let (below, above) = if is_float {
+        (
+            builder.ins().fcmp(FloatCC::LessThan, value, lo),
+            builder.ins().fcmp(FloatCC::GreaterThan, value, hi),
+        )
+    } else {
+        let (lt, gt) = if unsigned {
+            (IntCC::UnsignedLessThan, IntCC::UnsignedGreaterThan)
+        } else {
+            (IntCC::SignedLessThan, IntCC::SignedGreaterThan)
+        };
+        (
+            builder.ins().icmp(lt, value, lo),
+            builder.ins().icmp(gt, value, hi),
+        )
+    };
+    let upper = builder.ins().select(above, hi, value);
+    builder.ins().select(below, lo, upper)
+}
+
+fn numeric_type_code(ty: &Ty) -> i64 {
+    match ty {
+        Ty::I8 => 1,
+        Ty::I16 => 2,
+        Ty::I32 => 3,
+        Ty::I64 => 4,
+        Ty::U8 => 5,
+        Ty::U16 => 6,
+        Ty::U32 => 7,
+        Ty::U64 => 8,
+        Ty::F32 => 9,
+        Ty::F64 => 10,
+        _ => 0,
+    }
+}
+
+fn emit_bit_not(builder: &mut FunctionBuilder<'_>, value: Value, ty: &Ty) -> Value {
+    let result = builder.ins().bnot(value);
+    let width = match ty {
+        Ty::U8 => 8,
+        Ty::U16 => 16,
+        Ty::U32 => 32,
+        _ => return result,
+    };
+    builder.ins().band_imm(result, (1_i64 << width) - 1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8000,6 +9323,7 @@ fn match_scale_add_expr<'a>(
         op: BinaryOp::Add,
         left,
         right,
+        ..
     } = &body.kind
     else {
         return None;
@@ -8013,6 +9337,7 @@ fn match_scale_add_expr<'a>(
                 op: BinaryOp::Mul,
                 left: ml,
                 right: mr,
+                ..
             } = &mul_side.kind
             else {
                 return None;
@@ -8044,7 +9369,10 @@ fn match_scale_add_expr<'a>(
 /// Matches `x <op> y` returning `0:add, 1:sub, 2:mul, 3:div`.
 fn match_zip_binop_expr(body: &MirExpr, x_id: LocalId, y_id: LocalId) -> Option<i64> {
     let body = unwrap_tail_expr(body);
-    let MirExprKind::Binary { op, left, right } = &body.kind else {
+    let MirExprKind::Binary {
+        op, left, right, ..
+    } = &body.kind
+    else {
         return None;
     };
     let (MirExprKind::Local(l), MirExprKind::Local(r)) = (&left.kind, &right.kind) else {
@@ -8080,6 +9408,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Mul,
             left,
             right,
+            ..
         } => {
             if matches!(right.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(left, x_id)
@@ -8097,6 +9426,7 @@ fn match_map_affine_expr(
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } => {
             if matches!(left.kind, MirExprKind::Local(lid) if lid == x_id)
                 && !expr_uses_local(right, x_id)
@@ -8133,6 +9463,7 @@ fn match_reduce_add_expr(body: &MirExpr, acc_id: LocalId, x_id: LocalId) -> bool
             op: BinaryOp::Add,
             left,
             right,
+            ..
         } if matches!(
             (&left.kind, &right.kind),
             (MirExprKind::Local(l), MirExprKind::Local(r))

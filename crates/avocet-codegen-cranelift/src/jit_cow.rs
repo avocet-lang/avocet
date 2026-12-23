@@ -8,8 +8,8 @@
 //! takes the copy.
 
 use super::{
-    FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, Ty, Value,
-    clif_val_ty,
+    FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, StackSlotData,
+    StackSlotKind, Ty, Value, clif_val_ty,
 };
 use super::{jit_ownership, types};
 use cranelift_codegen::ir::Block;
@@ -28,7 +28,7 @@ impl CowRefs {
             core(symbol).ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))
         };
         Ok(Self {
-            map_copy: get("avocet_map_copy")?,
+            map_copy: get("avocet_map_copy_v1")?,
             list_copy: get("avocet_list_copy")?,
             arena_clone: get("avocet_arena_clone")?,
         })
@@ -48,8 +48,8 @@ pub(super) fn place_path(place: &super::MirPlace) -> Vec<&super::MirPlace> {
     out
 }
 
-/// The receiver a builtin method call updates in place: a list for `push`, a pool for
-/// `insert`, `set`, `remove` and `clear`. `None` for every other call.
+/// The receiver a builtin method call updates in place: a list for `push`, `insert`, `remove`,
+/// and `clear`, a pool for `insert`, `set`, `remove` and `clear`. `None` for other calls.
 pub(super) fn updated_receiver<'a>(
     callee: &str,
     receiver_ty: impl FnOnce(&super::MirPlace) -> Option<Ty>,
@@ -61,8 +61,13 @@ pub(super) fn updated_receiver<'a>(
     };
     let ty = receiver_ty(place)?;
     let updates = match method {
-        "push" => matches!(ty, Ty::List(_)),
-        "insert" | "set" | "remove" | "clear" => jit_ownership::pool_elem(&ty).is_some(),
+        "push" | "__pop" | "__remove" => matches!(ty, Ty::List(_)),
+        "insert" => matches!(ty, Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some(),
+        "clear" => matches!(ty, Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some(),
+        "set" => jit_ownership::pool_elem(&ty).is_some(),
+        "remove" => {
+            matches!(ty, Ty::Map { .. } | Ty::List(_)) || jit_ownership::pool_elem(&ty).is_some()
+        }
         _ => false,
     };
     updates.then_some(place)
@@ -102,8 +107,26 @@ pub(super) fn copy_value(
     ty: &Ty,
 ) -> Result<Value, String> {
     if matches!(ty, Ty::Map { .. }) {
-        let call = builder.ins().call(cow.map_copy, &[old]);
-        return Ok(builder.inst_results(call)[0]);
+        let slot =
+            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let out = builder.ins().stack_addr(types::I64, slot, 0);
+        let call = builder.ins().call(cow.map_copy, &[old, out]);
+        let status = builder.inst_results(call)[0];
+        let ok = builder
+            .ins()
+            .icmp_imm(cranelift_codegen::ir::condcodes::IntCC::Equal, status, 0);
+        let success = builder.create_block();
+        let failure = builder.create_block();
+        builder.ins().brif(ok, success, &[], failure, &[]);
+        builder.switch_to_block(failure);
+        let trap_id = builder.ins().iconst(
+            types::I64,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+        );
+        builder.ins().call(rt.trap, &[trap_id]);
+        builder.ins().jump(success, &[]);
+        builder.switch_to_block(success);
+        return Ok(builder.ins().stack_load(types::I64, slot, 0));
     }
     if let Ty::List(elem) = ty {
         let call = builder.ins().call(cow.list_copy, &[old]);

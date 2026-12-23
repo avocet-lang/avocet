@@ -1,0 +1,21 @@
+// `.len` of a `str`, a list and a Map as interpolated parts, through fields and locals.
+struct Inbox {
+    pub owner: str
+    pub items: [str]
+}
+
+fn report(name: str, xs: [i64], counts: {str: i64}) -> str {
+    return "{name}: {name.len} bytes, {xs.len} items, {counts.len} keys"
+}
+
+fn inbox_line(inbox: Inbox) -> str {
+    return "{inbox.owner} ({inbox.items.len}) {inbox.owner.len}"
+}
+
+fn main() {
+    println(report("héllo", [1, 2, 3], {"a": 1, "b": 2}))
+    let nothing: [i64] = []
+    let empty: {str: i64} = {}
+    println(report("", nothing, empty))
+    println(inbox_line(Inbox { owner: "kim", items: ["x", "y"] }))
+}

@@ -1,0 +1,190 @@
+// RFC-0022 numeric contract on wasm32-wasip2 (0.1.4-w10). The output must equal the
+// native JIT output. Floats and u64 are checked through comparisons because WASM does
+// not format them yet.
+
+fn shl8(x: i8, n: i64) -> i8 {
+    x << n
+}
+
+fn shr8(x: i8, n: u8) -> i8 {
+    x >> n
+}
+
+fn shl_u16(x: u16, n: i32) -> u16 {
+    x << n
+}
+
+fn shr_u32(x: u32, n: i64) -> u32 {
+    x >> n
+}
+
+fn shl64(x: i64, n: u64) -> i64 {
+    x << n
+}
+
+fn shr_u64(x: u64, n: i8) -> u64 {
+    x >> n
+}
+
+fn clamp_i16(x: i16, lo: i16, hi: i16) -> i16 {
+    x.clamp(lo, hi)
+}
+
+fn clamp_u32(x: u32, lo: u32, hi: u32) -> u32 {
+    x.clamp(lo, hi)
+}
+
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    x.clamp(lo, hi)
+}
+
+fn main() {
+    let umax: u64 = 18446744073709551615
+    // Bitwise operators and complements in every width.
+    println(~u8(0))
+    println(~u16(0))
+    println(~u32(0))
+    println(~u64(0) == umax)
+    println(~i8(0))
+    println(~i16(5))
+    println(~i32(-1))
+    println(~i64(7))
+    println(u8(0b1010) & u8(0b0110))
+    println(u8(0b1010) ^ u8(0b0110))
+    println(u8(0b1010) | u8(0b0101))
+    println(i32(-1) & i32(255))
+    println((u64(1) | (u64(1) << 63)) == umax ^ ~(u64(1) | (u64(1) << 63)))
+    // Shifts at count 0, width - 1 and with every count type.
+    println(shl8(i8(1), 0))
+    println(shl8(i8(1), 7))
+    println(shl8(i8(100), 1))
+    println(shr8(i8(-128), u8(7)))
+    println(shr8(i8(-8), u8(2)))
+    println(shl_u16(u16(1), i32(15)))
+    println(shl_u16(u16(65535), i32(8)))
+    println(shr_u32(u32(4294967295), 31))
+    println(shr_u32(u32(2147483648), 0))
+    println(shl64(1, u64(63)))
+    println(shl64(-1, u64(1)))
+    println(shr_u64(umax, i8(63)) == u64(1))
+    println(i32(-2147483648) >> 31)
+    println(u32(1) << 31)
+    println(i16(-32768) >> 15)
+    println(1 + 2 << 3 & 0xF0 ^ 1 | 2)
+    let mut bits: u8 = 0b0011
+    bits &= 0b0110
+    bits ^= 0b0001
+    bits |= 0b1000
+    bits <<= 1
+    bits >>= 2
+    println(bits)
+    let mut wrapped: u8 = 200
+    wrapped <<= 1
+    println(wrapped)
+    let mut signed_bits: i16 = -1
+    signed_bits >>= 4
+    signed_bits <<= 15
+    println(signed_bits)
+    // Width boundaries, division and remainder.
+    println(i8(127))
+    println(i8(-128))
+    println(u8(255))
+    println(i16(-32768))
+    println(u16(65535))
+    println(i32(-2147483648))
+    println(u32(4294967295))
+    println(-7 / 2)
+    println(-7 % 2)
+    println(7 % -2)
+    println(i8(-7) / i8(2))
+    println(i8(-7) % i8(2))
+    println(u8(250) / u8(7))
+    println(u8(250) % u8(7))
+    println(i8(-128) % i8(-1))
+    println(i64(-9223372036854775807 - 1) % -1)
+    println(umax / u64(3) == u64(6148914691236517205))
+    println(u32(4294967295) / u32(2))
+    // Integer methods.
+    println(i8(-5).abs())
+    println(u8(5).abs())
+    println(i32(-5).min(i32(3)))
+    println(u16(5).max(u16(9)))
+    println(u32(2147483648).max(u32(5)))
+    println(u32(2147483648).min(u32(5)))
+    println(u8(5).clamp(u8(1), u8(3)))
+    println(i64(-5).clamp(-3, 3))
+    println(clamp_i16(i16(-300), i16(-200), i16(100)))
+    println(clamp_i16(i16(7), i16(7), i16(7)))
+    println(clamp_u32(u32(4000000000), u32(1), u32(3000000000)))
+    println(clamp_u32(u32(0), u32(2), u32(4294967295)))
+    // IEEE values, compared because WASM does not format floats.
+    let nan: f64 = 0.0 / 0.0
+    let inf: f64 = 1.0 / 0.0
+    let nan32: f32 = f32(0.0) / f32(0.0)
+    let inf32: f32 = f32(1.0) / f32(0.0)
+    println(nan == nan)
+    println(nan != nan)
+    println(nan < 1.0)
+    println(nan >= 1.0)
+    println(0.0 == -0.0)
+    println(inf > 1.0e308)
+    println(-inf < -1.0e308)
+    println(0.1 + 0.2 == 0.30000000000000004)
+    println(f32(0.1) + f32(0.2) == f32(0.3))
+    println(nan.min(1.0) != nan.min(1.0))
+    println(1.0.max(nan) != 1.0.max(nan))
+    println(nan32.min(f32(1.0)) != nan32.min(f32(1.0)))
+    println(f32(1.0).max(nan32) != f32(1.0).max(nan32))
+    println(1.0 / (-0.0).abs() > 0.0)
+    println(1.0 / (-0.0).min(0.0) < 0.0)
+    println(1.0 / 0.0.min(-0.0) < 0.0)
+    println(1.0 / (-0.0).max(0.0) > 0.0)
+    println(1.0 / 0.0.max(-0.0) > 0.0)
+    println(f32(1.0) / f32(-0.0).min(f32(0.0)) < f32(0.0))
+    println(f32(1.0) / f32(0.0).max(f32(-0.0)) > f32(0.0))
+    println((-inf).abs() == inf)
+    println(inf.min(1.0) == 1.0)
+    println(inf32.max(f32(1.0)) == inf32)
+    println(5.0.clamp(1.0, 3.0) == 3.0)
+    println((-0.5).clamp(0.0, 1.0) == 0.0)
+    println(nan.clamp(0.0, 1.0) != nan.clamp(0.0, 1.0))
+    println(2.0.clamp(-inf, inf) == 2.0)
+    println(clamp_f32(f32(-1.0), f32(0.0), f32(1.0)) == f32(0.0))
+    println(clamp_f32(nan32, f32(0.0), f32(1.0)) != nan32)
+    let mut sub32: f32 = f32(1.0)
+    let mut i: i64 = 0
+    while i < 149 {
+        sub32 /= f32(2.0)
+        i += 1
+    }
+    let mut sub64: f64 = 1.0
+    i = 0
+    while i < 1074 {
+        sub64 /= 2.0
+        i += 1
+    }
+    println(sub32 > f32(0.0))
+    println(sub32 / f32(2.0) == f32(0.0))
+    println(sub64 > 0.0)
+    println(sub64 / 2.0 == 0.0)
+    println(sub64.abs() == sub64)
+    println(1.0 / (1.0 / -inf) < 0.0)
+    // Explicit conversions.
+    let m: i64 = -1
+    let big: f64 = 1.0e30
+    println(i64(big))
+    println(i64(nan))
+    println(i64(-3.9))
+    println(i64(f32(-2.75)))
+    println(i64(umax))
+    println(u64(m) == umax)
+    println(u64(-5.0) == umax - u64(4))
+    println(f64(u32(4294967295)) > 4.0e9)
+    println(f64(i8(-5)) < 0.0)
+    println(f64(f32(-2.75)) == -2.75)
+    println(f32(1.0e40) == inf32)
+    println(i64(i16(-300)))
+    println(i64(u16(65535)))
+    println(i32(300.7))
+    println(u8(f32(2.5)))
+}

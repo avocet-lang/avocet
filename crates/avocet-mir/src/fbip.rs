@@ -570,7 +570,10 @@ fn rvalue_is_safe_for_rc_elision(
     match rvalue {
         // Pure scalar/field reads are safe.
         MirRvalue::Unary { .. }
+        | MirRvalue::FloatAbs { .. }
         | MirRvalue::Binary { .. }
+        | MirRvalue::FloatMinMax { .. }
+        | MirRvalue::Shift { .. }
         | MirRvalue::StringInterp { .. }
         | MirRvalue::OldSnapshot(_)
         | MirRvalue::Lambda { .. }
@@ -672,14 +675,16 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     let rv_reads = |rv: &MirRvalue| match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)
         | MirRvalue::VariantTag(op)
         | MirRvalue::VariantField { operand: op, .. } => op_reads(op),
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
-            op_reads(left) || op_reads(right)
-        }
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => op_reads(left) || op_reads(right),
         // A builtin method spells its receiver in the callee (`c.name.len()`), not in `args`.
         MirRvalue::Call { callee, args } => {
             callee_names_place(callee, target) || args.iter().any(|a| op_reads(&a.operand))

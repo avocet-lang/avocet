@@ -2,18 +2,21 @@ use avocet_diag::{ByteSpan, Diagnostic, ErrorCode, Patch, SourceFile, SpanRole};
 use avocet_lexer::{Token, TokenKind};
 
 use crate::ast::{
-    AssertStmt, AssignOp, AssignStmt, BinaryOp, Block, ConstDecl, ContractClause, ContractKind,
-    DeferStmt, ElseBranch, EnumDecl, EnumVariant, EnumVariantKind, Expr, ExprKind, ExternFnDecl,
-    FieldPattern, FnDecl, FnSignature, ForStmt, ForeignLang, ForeignSource, GenericBound, Ident,
-    ImplDecl, InvariantClause, Item, LambdaParam, LetStmt, MapEntry, MatchArm, Param, Path,
-    Pattern, PatternKind, Program, ReturnStmt, Stmt, StringPart, StructDecl, StructField,
-    StructLitField, TestDecl, TraitDecl, TypeExpr, TypeKind, UnaryOp, UseDecl, WhileStmt,
+    AssertStmt, AssignOp, AssignStmt, AttrArg, AttrValue, Attribute, BinaryOp, Block, ConstDecl,
+    ContractClause, ContractKind, DeferStmt, ElseBranch, EnumDecl, EnumVariant, EnumVariantKind,
+    Expr, ExprKind, ExternFnDecl, FieldPattern, FnDecl, FnSignature, ForStmt, ForeignLang,
+    ForeignSource, GenericBound, Ident, ImplDecl, InvariantClause, Item, LambdaParam, LetStmt,
+    MapEntry, MatchArm, Param, Path, Pattern, PatternKind, Program, ReturnStmt, Stmt, StringPart,
+    StructDecl, StructField, StructLitField, TestDecl, TraitDecl, TypeExpr, TypeKind, UnaryOp,
+    UseDecl, WhileStmt,
 };
 
 pub(crate) struct Parser<'a> {
     source: &'a SourceFile,
     tokens: Vec<Token>,
     pos: usize,
+    /// The span consumed last, which can be a part of a token (see `expect_generic_close`).
+    prev_span: ByteSpan,
     allow_struct_lit: bool,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -28,6 +31,7 @@ impl<'a> Parser<'a> {
             source,
             tokens,
             pos: 0,
+            prev_span: ByteSpan::point(0),
             allow_struct_lit: true,
             diagnostics,
         }
@@ -60,16 +64,13 @@ impl<'a> Parser<'a> {
         let tok = self.current().clone();
         if !matches!(tok.kind, TokenKind::Eof) {
             self.pos += 1;
+            self.prev_span = tok.span;
         }
         tok
     }
 
     fn prev_span(&self) -> ByteSpan {
-        if self.pos > 0 {
-            self.tokens[self.pos - 1].span
-        } else {
-            ByteSpan::point(0)
-        }
+        self.prev_span
     }
 
     fn check(&self, kind: &TokenKind) -> bool {
@@ -97,6 +98,33 @@ impl<'a> Parser<'a> {
             );
             None
         }
+    }
+
+    /// Whether the current token closes a type argument list. The lexer joins the closing `>`
+    /// with what follows it (`Gen<Gen<i64>>`, `let x: Gen<i64>= v`).
+    fn at_generic_close(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Gt | TokenKind::GtEq | TokenKind::Shr | TokenKind::ShrEq
+        )
+    }
+
+    /// Consumes the `>` closing a type argument list. Only the first `>` of a joined token is
+    /// consumed: the rest of it stays as the current token.
+    fn expect_generic_close(&mut self, open_span: ByteSpan) -> ByteSpan {
+        let rest = match self.peek_kind() {
+            TokenKind::Shr => TokenKind::Gt,
+            TokenKind::ShrEq => TokenKind::GtEq,
+            TokenKind::GtEq => TokenKind::Eq,
+            _ => return self.expect_closing(&TokenKind::Gt, open_span, "'<'"),
+        };
+        let token = &mut self.tokens[self.pos];
+        let close = ByteSpan::new(token.span.start, token.span.start + 1);
+        token.kind = rest;
+        token.span.start = close.end;
+        token.leading_newline = false;
+        self.prev_span = close;
+        close
     }
 
     fn expect_closing(
@@ -159,6 +187,7 @@ impl<'a> Parser<'a> {
         matches!(
             kind,
             TokenKind::Pub
+                | TokenKind::At
                 | TokenKind::Async
                 | TokenKind::Fn
                 | TokenKind::Test
@@ -230,6 +259,146 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_item(&mut self) -> Option<Item> {
+        let attrs = self.parse_attributes();
+        let mut item = self.parse_item_without_attributes()?;
+        if !attrs.is_empty() {
+            match &mut item {
+                Item::Use(d) => d.attrs = attrs,
+                Item::Const(d) => d.attrs = attrs,
+                Item::Struct(d) => d.attrs = attrs,
+                Item::Enum(d) => d.attrs = attrs,
+                Item::Trait(d) => d.attrs = attrs,
+                Item::Impl(d) => d.attrs = attrs,
+                Item::Fn(d) => d.attrs = attrs,
+                Item::ExternFn(d) => d.signature.attrs = attrs,
+                Item::Test(d) => d.attrs = attrs,
+            }
+        }
+        Some(item)
+    }
+
+    /// Parses `{ "@" IDENT [ "(" [ key ":" value { "," key ":" value } [ "," ] ] ")" ] }`
+    /// before a declaration (RFC-0020). Names, targets, and argument values are validated in
+    /// HIR, so this keeps every attribute it can read.
+    fn parse_attributes(&mut self) -> Vec<Attribute> {
+        let mut attrs = Vec::new();
+        while self.check(&TokenKind::At) {
+            let at = self.bump();
+            let Some(name) = self.parse_ident("attribute name after '@'") else {
+                continue;
+            };
+            let mut args = Vec::new();
+            let mut has_parens = false;
+            let mut end = name.span;
+            if let Some(open) = self.eat(&TokenKind::LParen) {
+                has_parens = true;
+                while !self.is_eof() && !self.check(&TokenKind::RParen) {
+                    let before = self.pos;
+                    if let Some(arg) = self.parse_attribute_arg() {
+                        args.push(arg);
+                    } else {
+                        self.skip_attribute_arg();
+                    }
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        if !self.check(&TokenKind::RParen) && self.pos == before {
+                            self.bump();
+                        }
+                        if !self.check(&TokenKind::RParen) {
+                            break;
+                        }
+                    }
+                }
+                end = self.expect_closing(&TokenKind::RParen, open.span, "'('");
+            }
+            attrs.push(Attribute {
+                name,
+                args,
+                has_parens,
+                span: at.span.merge(end),
+            });
+        }
+        attrs
+    }
+
+    fn parse_attribute_arg(&mut self) -> Option<AttrArg> {
+        let key = self.parse_ident("attribute argument name")?;
+        self.expect(&TokenKind::Colon, ErrorCode::E1021)?;
+        let (value, end) = match self.peek_kind().clone() {
+            TokenKind::StringLit(text) => {
+                let tok = self.bump();
+                let value = match self.parse_string_or_interp(text, tok.span).kind {
+                    ExprKind::StringLit(decoded) => AttrValue::Str(decoded),
+                    _ => AttrValue::Interpolated,
+                };
+                (value, tok.span)
+            }
+            TokenKind::Comma | TokenKind::RParen => {
+                let found = self.current().clone();
+                self.emit_error(
+                    ErrorCode::E1023,
+                    format!("Expected a value for attribute argument '{}'.", key.name),
+                    found.span,
+                    "expected a string literal",
+                );
+                return None;
+            }
+            _ => {
+                let expr = self.parse_expr();
+                (AttrValue::Invalid, expr.span)
+            }
+        };
+        Some(AttrArg {
+            span: key.span.merge(end),
+            key,
+            value,
+            value_span: end,
+        })
+    }
+
+    /// True at `@ IDENT`, the start of an attribute outside a declaration list. A lone `@` there
+    /// is left to the expression parser, which reports it once.
+    fn starts_attribute(&self) -> bool {
+        self.check(&TokenKind::At) && matches!(self.peek_offset_kind(1), TokenKind::Ident(_))
+    }
+
+    /// Skips the rest of a malformed attribute argument up to its `,` or `)`, stopping before a
+    /// token that starts a declaration so recovery never swallows the next item.
+    fn skip_attribute_arg(&mut self) {
+        let mut depth = 0usize;
+        while !self.is_eof() {
+            match self.peek_kind() {
+                TokenKind::Comma | TokenKind::RParen if depth == 0 => break,
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => depth -= 1,
+                kind if Self::is_top_level_sync(kind) => break,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Reads attributes written where no declaration can take them (parameters, statements,
+    /// invariants) and reports them as unsupported targets (`E4022`).
+    fn reject_attributes(&mut self, target: &str) {
+        let attrs = self.parse_attributes();
+        self.report_unsupported_attributes(&attrs, target);
+    }
+
+    fn report_unsupported_attributes(&mut self, attrs: &[Attribute], target: &str) {
+        for attr in attrs {
+            self.emit_error(
+                ErrorCode::E4022,
+                format!(
+                    "Attribute '@{}' cannot be applied to {target}.",
+                    attr.name.name
+                ),
+                attr.span,
+                format!("not allowed on {target}"),
+            );
+        }
+    }
+
+    fn parse_item_without_attributes(&mut self) -> Option<Item> {
         let start = self.current().span;
         match self.peek_kind() {
             TokenKind::Use => self.parse_use_decl().map(Item::Use),
@@ -350,6 +519,7 @@ impl<'a> Parser<'a> {
             };
             let end = alias.as_ref().map_or(src_tok.span, |a| a.span);
             return Some(UseDecl {
+                attrs: Vec::new(),
                 path,
                 alias,
                 foreign: Some(ForeignSource {
@@ -369,6 +539,7 @@ impl<'a> Parser<'a> {
         };
         let end = alias.as_ref().map_or(path.span, |a| a.span);
         Some(UseDecl {
+            attrs: Vec::new(),
             path,
             alias,
             foreign: None,
@@ -385,6 +556,7 @@ impl<'a> Parser<'a> {
         let value = self.parse_expr();
         let span = start.merge(value.span);
         Some(ConstDecl {
+            attrs: Vec::new(),
             is_pub,
             name,
             ty,
@@ -404,6 +576,7 @@ impl<'a> Parser<'a> {
 
         let Some(open) = self.expect(&TokenKind::LBrace, ErrorCode::E1024) else {
             return Some(StructDecl {
+                attrs: Vec::new(),
                 is_pub,
                 span: start.merge(name.span),
                 name,
@@ -419,7 +592,9 @@ impl<'a> Parser<'a> {
 
         while !self.is_eof() && !self.check(&TokenKind::RBrace) {
             let before = self.pos;
+            let attrs = self.parse_attributes();
             if self.check(&TokenKind::Invariant) {
+                self.report_unsupported_attributes(&attrs, "an 'invariant' clause");
                 let inv_tok = self.bump();
                 if self.check(&TokenKind::RBrace) || self.is_eof() {
                     let span = self.current().span;
@@ -439,7 +614,8 @@ impl<'a> Parser<'a> {
                         span: clause_span,
                     });
                 }
-            } else if let Some(field) = self.parse_struct_field() {
+            } else if let Some(mut field) = self.parse_struct_field() {
+                field.attrs = attrs;
                 fields.push(field);
                 // Allow optional comma between fields
                 self.eat(&TokenKind::Comma);
@@ -462,6 +638,7 @@ impl<'a> Parser<'a> {
 
         let close = self.expect_closing(&TokenKind::RBrace, open.span, "'{'");
         Some(StructDecl {
+            attrs: Vec::new(),
             is_pub,
             name,
             generic_params,
@@ -488,6 +665,7 @@ impl<'a> Parser<'a> {
                 "expected ':' followed by field type",
             );
             return Some(StructField {
+                attrs: Vec::new(),
                 is_pub,
                 span: field_start.merge(name.span),
                 name,
@@ -506,6 +684,7 @@ impl<'a> Parser<'a> {
         };
         let end = default.as_ref().map_or(ty.span, |d| d.span);
         Some(StructField {
+            attrs: Vec::new(),
             is_pub,
             name,
             ty,
@@ -525,6 +704,7 @@ impl<'a> Parser<'a> {
 
         let Some(open) = self.expect(&TokenKind::LBrace, ErrorCode::E1024) else {
             return Some(EnumDecl {
+                attrs: Vec::new(),
                 is_pub,
                 span: start.merge(name.span),
                 name,
@@ -537,7 +717,9 @@ impl<'a> Parser<'a> {
         let mut variants = Vec::new();
         while !self.is_eof() && !self.check(&TokenKind::RBrace) {
             let before = self.pos;
-            if let Some(variant) = self.parse_enum_variant() {
+            let attrs = self.parse_attributes();
+            if let Some(mut variant) = self.parse_enum_variant() {
+                variant.attrs = attrs;
                 variants.push(variant);
                 self.eat(&TokenKind::Comma);
             }
@@ -558,6 +740,7 @@ impl<'a> Parser<'a> {
 
         let close = self.expect_closing(&TokenKind::RBrace, open.span, "'{'");
         Some(EnumDecl {
+            attrs: Vec::new(),
             is_pub,
             name,
             generic_params,
@@ -601,6 +784,7 @@ impl<'a> Parser<'a> {
         };
 
         Some(EnumVariant {
+            attrs: Vec::new(),
             span: name.span.merge(end),
             name,
             kind,
@@ -618,6 +802,7 @@ impl<'a> Parser<'a> {
 
         let Some(open) = self.expect(&TokenKind::LBrace, ErrorCode::E1024) else {
             return Some(TraitDecl {
+                attrs: Vec::new(),
                 is_pub,
                 span: start.merge(name.span),
                 name,
@@ -630,9 +815,11 @@ impl<'a> Parser<'a> {
         let mut methods = Vec::new();
         while !self.is_eof() && !self.check(&TokenKind::RBrace) {
             let before = self.pos;
+            let attrs = self.parse_attributes();
             match self.peek_kind() {
                 TokenKind::Fn | TokenKind::Async => {
-                    if let Some(sig) = self.parse_fn_signature() {
+                    if let Some(mut sig) = self.parse_fn_signature() {
+                        sig.attrs = attrs;
                         methods.push(sig);
                     }
                 }
@@ -657,6 +844,7 @@ impl<'a> Parser<'a> {
 
         let close = self.expect_closing(&TokenKind::RBrace, open.span, "'{'");
         Some(TraitDecl {
+            attrs: Vec::new(),
             is_pub,
             name,
             generic_params,
@@ -697,6 +885,7 @@ impl<'a> Parser<'a> {
         let end = self.prev_span();
 
         Some(FnSignature {
+            attrs: Vec::new(),
             is_async,
             name,
             generic_params,
@@ -738,6 +927,7 @@ impl<'a> Parser<'a> {
 
         let Some(open) = self.expect(&TokenKind::LBrace, ErrorCode::E1024) else {
             return Some(ImplDecl {
+                attrs: Vec::new(),
                 span: start.merge(target_type.span),
                 generic_params,
                 generic_bounds,
@@ -751,12 +941,14 @@ impl<'a> Parser<'a> {
         let mut methods = Vec::new();
         while !self.is_eof() && !self.check(&TokenKind::RBrace) {
             let before = self.pos;
+            let attrs = self.parse_attributes();
             let method_start = self.current().span;
             match self.peek_kind() {
                 TokenKind::Pub => {
                     self.bump();
                     if matches!(self.peek_kind(), TokenKind::Fn | TokenKind::Async) {
-                        if let Some(m) = self.parse_fn_decl(true, method_start) {
+                        if let Some(mut m) = self.parse_fn_decl(true, method_start) {
+                            m.attrs = attrs;
                             methods.push(m);
                         }
                     } else {
@@ -774,7 +966,8 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::Fn | TokenKind::Async => {
-                    if let Some(m) = self.parse_fn_decl(false, method_start) {
+                    if let Some(mut m) = self.parse_fn_decl(false, method_start) {
+                        m.attrs = attrs;
                         methods.push(m);
                     }
                 }
@@ -799,6 +992,7 @@ impl<'a> Parser<'a> {
 
         let close = self.expect_closing(&TokenKind::RBrace, open.span, "'{'");
         Some(ImplDecl {
+            attrs: Vec::new(),
             generic_params,
             generic_bounds,
             trait_path,
@@ -953,6 +1147,7 @@ impl<'a> Parser<'a> {
 
         let span = start.merge(body.span);
         Some(FnDecl {
+            attrs: Vec::new(),
             is_pub,
             is_async,
             name,
@@ -985,6 +1180,7 @@ impl<'a> Parser<'a> {
         let contracts = self.parse_contract_clauses();
         let end = self.prev_span();
         let signature = FnSignature {
+            attrs: Vec::new(),
             is_async,
             name,
             generic_params,
@@ -1046,6 +1242,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_param(&mut self) -> Option<Param> {
+        if self.starts_attribute() {
+            self.reject_attributes("a parameter");
+        }
         // Method receiver shorthand: `mut self` or `self`
         if self.check(&TokenKind::Mut)
             && matches!(self.peek_offset_kind(1), TokenKind::Ident(s) if s == "self")
@@ -1172,6 +1371,7 @@ impl<'a> Parser<'a> {
 
         let span = test_tok.span.merge(body.span);
         Some(TestDecl {
+            attrs: Vec::new(),
             name,
             name_span,
             body,
@@ -1314,13 +1514,13 @@ impl<'a> Parser<'a> {
                 let mut generic_args = Vec::new();
                 let mut end = path.span;
                 if let Some(open) = self.eat(&TokenKind::Lt) {
-                    while !self.is_eof() && !self.check(&TokenKind::Gt) {
+                    while !self.is_eof() && !self.at_generic_close() {
                         generic_args.push(self.parse_type());
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
                         }
                     }
-                    end = self.expect_closing(&TokenKind::Gt, open.span, "'<'");
+                    end = self.expect_generic_close(open.span);
                 }
                 if path.segments.len() == 1
                     && path.segments[0].name == "Self"
@@ -1377,6 +1577,10 @@ impl<'a> Parser<'a> {
         let mut tail_expr = None;
 
         while !self.is_eof() && !self.check(&TokenKind::RBrace) {
+            if self.starts_attribute() {
+                self.reject_attributes("a statement or local declaration");
+                continue;
+            }
             let before = self.pos;
             match self.peek_kind() {
                 TokenKind::Let => {
@@ -1474,6 +1678,12 @@ impl<'a> Parser<'a> {
             TokenKind::MinusEq => AssignOp::SubAssign,
             TokenKind::StarEq => AssignOp::MulAssign,
             TokenKind::SlashEq => AssignOp::DivAssign,
+            TokenKind::PercentEq => AssignOp::ModAssign,
+            TokenKind::AmpEq => AssignOp::BitAndAssign,
+            TokenKind::CaretEq => AssignOp::BitXorAssign,
+            TokenKind::PipeEq => AssignOp::BitOrAssign,
+            TokenKind::ShlEq => AssignOp::ShlAssign,
+            TokenKind::ShrEq => AssignOp::ShrAssign,
             _ => return None,
         };
         self.bump();
@@ -1697,6 +1907,31 @@ impl<'a> Parser<'a> {
                 continue;
             }
 
+            if self.check(&TokenKind::DotDot) {
+                const RANGE_BP: u8 = 56;
+                if RANGE_BP < min_bp {
+                    break;
+                }
+                self.bump();
+                let end = self.parse_expr_bp(RANGE_BP + 1);
+                let step = if matches!(self.peek_kind(), TokenKind::Ident(name) if name == "by") {
+                    self.bump();
+                    Some(Box::new(self.parse_expr_bp(RANGE_BP + 1)))
+                } else {
+                    None
+                };
+                let span = lhs.span.merge(step.as_deref().map_or(end.span, |s| s.span));
+                lhs = Expr {
+                    kind: ExprKind::Range {
+                        start: Box::new(lhs),
+                        end: Box::new(end),
+                        step,
+                    },
+                    span,
+                };
+                continue;
+            }
+
             // Infix binary operators
             let Some((op, l_bp, r_bp, forbidden_pipe_pipe_span)) = self.peek_infix_op() else {
                 break;
@@ -1759,6 +1994,11 @@ impl<'a> Parser<'a> {
             TokenKind::LtEq => (BinaryOp::Le, 50, 51, None),
             TokenKind::Gt => (BinaryOp::Gt, 50, 51, None),
             TokenKind::GtEq => (BinaryOp::Ge, 50, 51, None),
+            TokenKind::Pipe => (BinaryOp::BitOr, 52, 53, None),
+            TokenKind::Caret => (BinaryOp::BitXor, 53, 54, None),
+            TokenKind::Amp => (BinaryOp::BitAnd, 54, 55, None),
+            TokenKind::Shl => (BinaryOp::Shl, 55, 56, None),
+            TokenKind::Shr => (BinaryOp::Shr, 55, 56, None),
             TokenKind::Plus => (BinaryOp::Add, 60, 61, None),
             TokenKind::Minus => {
                 // Avoid eating a leading `-` on a brand new line as binary subtraction when it's not clearly continuing.
@@ -1832,7 +2072,7 @@ impl<'a> Parser<'a> {
             {
                 let lt_open = self.bump();
                 let mut generic_args = Vec::new();
-                while !self.is_eof() && !self.check(&TokenKind::Gt) {
+                while !self.is_eof() && !self.at_generic_close() {
                     let before = self.pos;
                     generic_args.push(self.parse_type());
                     if self.eat(&TokenKind::Comma).is_none() {
@@ -1842,7 +2082,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.expect_closing(&TokenKind::Gt, lt_open.span, "'<'");
+                self.expect_generic_close(lt_open.span);
                 // `Box<str> { value: "a" }`: a struct literal with explicit type arguments.
                 if self.check(&TokenKind::LBrace) {
                     let path = expr_to_path(&lhs)?;
@@ -1850,7 +2090,7 @@ impl<'a> Parser<'a> {
                 }
                 // `ident<i64>` without a call: the instantiated function as a value.
                 if !self.check(&TokenKind::LParen) || self.current().leading_newline {
-                    let span = lhs.span.merge(self.tokens[self.pos - 1].span);
+                    let span = lhs.span.merge(self.prev_span());
                     return Some(Expr {
                         kind: ExprKind::Instantiate {
                             base: Box::new(lhs),
@@ -1999,11 +2239,14 @@ impl<'a> Parser<'a> {
                 TokenKind::Lt => {
                     depth += 1;
                 }
-                TokenKind::Gt => {
-                    if depth == 0 {
+                // `>>` closes two lists. In `f(a < b, c < d >> (e))` it is a shift: only a `<`
+                // attached to its name opens type arguments that `>>` can close.
+                kind @ (TokenKind::Gt | TokenKind::Shr) => {
+                    let closes = if *kind == TokenKind::Shr { 2 } else { 1 };
+                    if depth < closes || (closes == 2 && !adjacent) {
                         return false;
                     }
-                    depth -= 1;
+                    depth -= closes;
                     if depth == 0 {
                         if offset <= 1 {
                             return false;
@@ -2065,6 +2308,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_prefix_expr(&mut self) -> Expr {
+        // Attributes before an expression (a lambda included) are an unsupported target, as
+        // on statements: report them and parse the expression they precede.
+        if self.starts_attribute() {
+            self.reject_attributes("an expression");
+        }
         match self.peek_kind().clone() {
             TokenKind::If => self.parse_if_expr(),
             TokenKind::Match => self.parse_match_expr(),
@@ -2148,6 +2396,18 @@ impl<'a> Parser<'a> {
                 Expr {
                     kind: ExprKind::Unary {
                         op: UnaryOp::Await,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Tilde => {
+                let op_tok = self.bump();
+                let operand = self.parse_expr_bp(80);
+                let span = op_tok.span.merge(operand.span);
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
                         operand: Box::new(operand),
                     },
                     span,
@@ -2324,7 +2584,7 @@ impl<'a> Parser<'a> {
                         | TokenKind::RBracket
                         | TokenKind::Comma
                         | TokenKind::Eof
-                ) && !self.is_stmt_or_item_boundary()
+                ) && (!self.is_stmt_or_item_boundary() || self.is_stray_at())
                 {
                     self.bump();
                 }
@@ -2729,6 +2989,11 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+    }
+
+    /// An `@` inside an expression that does not begin an attribute on a new line.
+    fn is_stray_at(&self) -> bool {
+        self.check(&TokenKind::At) && !(self.current().leading_newline && self.starts_attribute())
     }
 
     fn is_stmt_or_item_boundary(&self) -> bool {

@@ -1,0 +1,36 @@
+fn optional_string_map() -> i64 {
+    let empty: str? = none
+    let mut values: {str: str?} = {"present": Some("value"), "empty": empty}
+    let snapshot = values
+    let original = match values["present"] {
+        Some(text) => text.len,
+        none => 0,
+    }
+    let absent = match values["empty"] {
+        none => 1,
+        Some(_) => 0,
+    }
+    let contains_before = values.contains("empty")
+    values["present"] = empty
+    let removed = match values.remove("empty") {
+        none => 0,
+        Some(item) => match item {
+            none => 1,
+            Some(text) => text.len,
+        },
+    }
+    let retained = match snapshot["present"] {
+        Some(text) => text.len,
+        none => 0,
+    }
+    let contains_after = values.contains("empty")
+    return original + absent + removed + retained + (if contains_before { 1 } else { 0 }) + (if contains_after { 100 } else { 0 })
+}
+
+pub fn main() {
+    println(optional_string_map())
+}
+
+test "LLVM Map descriptor preserves optional string values" {
+    assert optional_string_map() == 13
+}

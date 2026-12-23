@@ -11,7 +11,7 @@
 | [RFC-0005](0005-avocet-hal-runtime.md) | 이기종 런타임과 Fat Binary | Accepted | [이기종 실행 구조](../architecture/heterogeneous-computing.md) |
 | [RFC-0006](0006-self-hosting-compiler.md) | 셀프 호스팅 컴파일러 | Draft | 없음 |
 | [RFC-0007](0007-checked-integer-arithmetic.md) | 모든 정수 타입의 산술 오버플로 검사 | Accepted | [정수 산술 ADR](../adr/0007-checked-integer-arithmetic.md) · [값 표현](../design/codegen/value-representation.md) |
-| [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Draft | 승인 후 반영 |
+| [RFC-0008](0008-generic-map-value-storage.md) | 범용 Map 값 저장과 복합 자료형의 소유권 관리 | Accepted | [ADR-0018](../adr/0018-generic-map-value-storage.md) · [설계](../design/memory/generic-map-value-storage.md) |
 | [RFC-0009](0009-list-index-out-of-bounds.md) | 리스트 읽기의 범위 검사와 공통 트랩 진단 | Accepted | [ADR-0009](../adr/0009-list-index-out-of-bounds.md) |
 | [RFC-0010](0010-document-comments.md) | 문서 주석과 API 문서 설명 | Accepted | [결정 기록](../adr/0010-document-comments.md) · [설계](../design/tooling/documentation-comments.md) |
 | [RFC-0011](0011-borrowed-sort-comparator-elements.md) | `sort_by` 클로저 매개변수의 읽기 전용 빌림 | Accepted | [ADR-0011](../adr/0011-borrowed-sort-comparator-elements.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
@@ -20,6 +20,15 @@
 | [RFC-0014](0014-list-index-write-bounds.md) | 리스트 인덱스 쓰기의 범위 검사 | Accepted | [ADR-0014](../adr/0014-list-index-write-bounds.md) · [MIR 최적화 파이프라인](../design/mir/optimization-pipeline.md) |
 | [RFC-0015](0015-incremental-mcp-native-selection.md) | 증분 MCP 검사에서 네이티브 선택 분석 재사용 | Proposed | [ADR-0015 검토안](../adr/0015-incremental-mcp-native-selection.md) |
 | [RFC-0016](0016-incremental-mcp-project-index.md) | 증분 MCP 프로젝트 인덱스 재구성 비용 줄이기 | Accepted | [ADR-0016](../adr/0016-mcp-project-index-cache.md) · [설계](../design/tooling/incremental-project-index.md) |
+| [RFC-0017](0017-functional-iteration-and-early-termination.md) | 함수형 반복 연산과 조기 종료 | Draft | [ADR-0017 검토안](../adr/0017-defer-lang-2-until-iteration-rfc-review.md) |
+| [RFC-0018](0018-common-iteration-design.md) | 반복 연산의 공통 설계 | Accepted | [ADR-0019](../adr/0019-common-iteration-semantics.md) · [IterationPlan 설계](../design/mir/iteration-plan.md) |
+| [RFC-0019](0019-structural-value-comparison.md) | 구조적 비교의 공통 설계 | Accepted | [ADR-0021](../adr/0021-structural-value-equality.md) · [설계](../design/mir/value-equality-plan.md) |
+| [RFC-0020](0020-language-attributes.md) | 언어 Attribute | Accepted | [ADR-0020](../adr/0020-language-attributes.md) · [설계](../design/frontend/language-attributes.md) |
+| [RFC-0021](0021-memory-exhaustion-optimization-policy.md) | 메모리 자원 고갈에 대한 공통 최적화 정책 | Draft | 없음 |
+| [RFC-0022](0022-unified-numeric-operations-and-arithmetic-semantics.md) | 통합 수치 연산과 산술 의미론 | Accepted | [수치 연산 명세](../spec/avocet-spec.ko.md#산술-비트-연산-및-수치-메서드) |
+| [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
+| [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | [패키지 관리자 설계](../design/tooling/package-manager.md) |
+| [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Proposed | 없음 |
 
 ## 작성
 

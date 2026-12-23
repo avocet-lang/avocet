@@ -5,6 +5,7 @@ mod aot;
 mod incremental;
 mod jit;
 mod linker;
+pub mod object_cache;
 mod runtime;
 
 pub use aot::{AotObjectArtifact, ObjectOptions};
@@ -20,12 +21,10 @@ pub fn prepare_native_mir(raw: &avocet_mir::MirProgram) -> avocet_mir::MirProgra
 pub use jit::jit_ffi::FfiLinkOptions;
 pub use jit::jit_project::native_codegen_diagnostics as memory_coverage_diagnostics;
 pub use jit::jit_project::{
-    native_codegen_diagnostics, native_codegen_diagnostics_prepared, native_module_selection,
+    NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
+    native_codegen_selection, native_module_selection,
 };
-pub use linker::{
-    BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
-    project_native_exports,
-};
+pub use linker::{BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host};
 
 use std::fmt::Write;
 

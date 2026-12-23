@@ -92,13 +92,12 @@ impl Outliner {
                 }
                 MirStmt::While {
                     condition, body, ..
-                }
-                | MirStmt::For {
-                    iterable: condition,
-                    body,
-                    ..
                 } => {
                     self.expr(condition, locals, cfg);
+                    self.block(body, locals, cfg);
+                }
+                MirStmt::For { plan, body, .. } => {
+                    plan.visit_exprs_mut(|expr| self.expr(expr, locals, cfg));
                     self.block(body, locals, cfg);
                 }
                 _ => {}
@@ -158,9 +157,10 @@ impl Outliner {
                     // A called variant constructor stays a constructor.
                     MirCallee::Dynamic(receiver)
                         if matches!(receiver.kind, MirExprKind::EnumVariant { .. }) => {}
-                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
-                        self.expr(receiver, locals, cfg)
-                    }
+                    MirCallee::Method { receiver, .. }
+                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatMinMax { receiver, .. }
+                    | MirCallee::Dynamic(receiver) => self.expr(receiver, locals, cfg),
                     _ => {}
                 }
                 let kernel = match callee {
@@ -383,6 +383,7 @@ impl Outliner {
                 params: function_params,
                 return_type: ret.as_ref().clone(),
                 contract_texts: Vec::new(),
+                inline_hint: false,
                 span,
             },
             locals: function_locals,
@@ -463,6 +464,7 @@ impl Outliner {
                 params: function_params,
                 return_type: expr.ty.clone(),
                 contract_texts: Vec::new(),
+                inline_hint: false,
                 span: expr.span,
             },
             locals: function_locals,

@@ -1,0 +1,45 @@
+// Shared W5 regression workload for signed/unsigned widths and float methods.
+pub fn numeric_types(n: i64) -> i64
+    requires n >= 0
+{
+    let mut i = 0
+    let mut sum: i64 = 0
+    while i < n {
+        sum += i64(i8(i % 101))
+        sum += i64(i16(i % 1009))
+        sum += i64(i32(i % 10007))
+        sum += i64(i % 100003)
+        sum += i64(u8(i % 251))
+        sum += i64(u16(i % 4093))
+        sum += i64(u32(i % 65521))
+        sum += i % 1000003
+        i += 1
+    }
+    return sum
+}
+
+pub fn numeric_floats(n: i64) -> i64
+    requires n >= 0
+{
+    let mut i = 0
+    let mut f32_sum: f32 = 0.0
+    let mut f64_sum: f64 = 0.0
+    while i < n {
+        let x32 = f32(i % 31) / 2.0
+        let x64 = f64(i % 37) / 3.0
+        f32_sum += x32.abs().min(12.0).max(1.0).clamp(1.0, 12.0)
+        f64_sum += x64.abs().min(12.0).max(1.0).clamp(1.0, 12.0)
+        i += 1
+    }
+    return i64(f64(f32_sum) * 100.0 + f64_sum * 100.0)
+}
+
+pub fn main() {
+    println(numeric_types(2000000))
+    println(numeric_floats(2000000))
+}
+
+test "numeric width and float workloads" {
+    assert numeric_types(2000000) == 1180430642758
+    assert numeric_floats(2000000) == 2637902200
+}
