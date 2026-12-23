@@ -1018,10 +1018,11 @@ mod map_descriptor_tests {
     #[test]
     fn borrowed_map_iteration_and_lookup_do_not_clone_values() {
         let _guard = DROP_TEST_LOCK.lock().unwrap();
+        DROPS.store(0, Ordering::SeqCst);
         CLONES_BEFORE_FAILURE.store(0, Ordering::SeqCst);
         let descriptor = ValueDescriptorV1 {
             clone_into: Some(clone_failing_after_one),
-            drop_at: None,
+            drop_at: Some(drop_word),
             ..ValueDescriptorV1::trivial(8, 8)
         };
         let mut map = std::ptr::null_mut();
@@ -1045,6 +1046,7 @@ mod map_descriptor_tests {
         );
         assert_eq!(found, 1);
         assert_eq!(unsafe { value.cast::<u64>().read() }, 37);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
 
         let mut state = [0u64; 8];
         assert_eq!(
@@ -1087,10 +1089,12 @@ mod map_descriptor_tests {
             MAP_OK
         );
         assert_eq!(found, 0);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
         unsafe {
             avocet_map_iter_end_v1(state.as_mut_ptr().cast());
             avocet_map_drop_v1(map);
         }
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
 
         let scalar_descriptor = ValueDescriptorV1::trivial(8, 8);
         let mut string_map = std::ptr::null_mut();

@@ -299,6 +299,18 @@ fn map_equality_uses_borrowed_lookup_and_ignores_iteration_order() {
     fs::write(
         &source,
         r#"
+fn same_optional_string_map(left: {i64: str?}, right: {i64: str?}) -> bool {
+    return left == right
+}
+
+fn same_integer_list_map(left: {i64: [i64]}, right: {i64: [i64]}) -> bool {
+    return left == right
+}
+
+fn same_string_list_map(left: {i64: [str]}, right: {i64: [str]}) -> bool {
+    return left == right
+}
+
 pub fn main() {
     println({1: 10, 2: 20} == {2: 20, 1: 10})
     println({1: 10, 2: 20} != {2: 20, 1: 10})
@@ -310,6 +322,14 @@ pub fn main() {
     let nan = 0.0 / 0.0
     println({1: nan} == {1: nan})
     println({1: nan} != {1: nan})
+    println(same_optional_string_map({1: Some("one"), 2: none}, {2: none, 1: Some("one")}))
+    println(same_optional_string_map({1: none}, {1: none}))
+    println(same_optional_string_map({1: none}, {}))
+    println(same_optional_string_map({1: Some("one")}, {1: Some("two")}))
+    println(same_integer_list_map({1: [2, 3]}, {1: [2, 3]}))
+    println(same_integer_list_map({1: [2, 3]}, {1: [2, 4]}))
+    println(same_string_list_map({1: ["a", "b"]}, {1: ["a", "b"]}))
+    println(same_string_list_map({1: ["a", "b"]}, {1: ["a", "c"]}))
 }
 "#,
     )
@@ -335,10 +355,15 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=1/1"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=4/4"), "{}", text(&build));
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(ir.contains("@avocet_map_iter_next_v1"), "{ir}");
     assert!(ir.contains("@avocet_map_lookup_borrowed_v1"), "{ir}");
+    assert!(
+        ir.contains("@avocet_value_descriptor_v1_for_optional_str"),
+        "{ir}"
+    );
+    assert!(ir.contains("@avocet_list_eq"), "{ir}");
     assert!(ir.contains("fcmp oeq double"), "{ir}");
 
     let run = Command::new(&executable).output().unwrap();
@@ -346,7 +371,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\n"
+        "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

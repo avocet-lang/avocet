@@ -446,6 +446,7 @@ fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
         {
             ValueKind::Map
         }
+        Ty::Optional(inner) if **inner == Ty::Str => ValueKind::Scalar,
         Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
         _ => return None,
     })
@@ -3043,10 +3044,19 @@ impl<'a> FnLowerer<'a> {
                 let res = self.fresh_val();
                 let attrs = kinds
                     .map(|((key, value), _)| {
-                        vec![
+                        let mut attrs = vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
                             ("value_kind".to_string(), MlirAttr::Int(value as i64)),
-                        ]
+                        ];
+                        let optional_str = matches!(
+                            expected_avo_ty,
+                            Some(Ty::Map { value, .. })
+                                if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str)
+                        );
+                        if optional_str {
+                            attrs.push(("optional_str_value".to_string(), MlirAttr::Bool(true)));
+                        }
+                        attrs
                     })
                     .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {

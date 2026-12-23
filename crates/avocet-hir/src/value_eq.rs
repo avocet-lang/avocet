@@ -233,7 +233,8 @@ impl ValueEqPlan {
             matches!(
                 ty,
                 Ty::I64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit
-            )
+            ) || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
+                || matches!(ty, Ty::List(inner) if matches!(inner.as_ref(), Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit))
         }
 
         fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
@@ -388,8 +389,18 @@ impl ValueEqPlan {
                 }
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
                 ValueEqKind::MapEq { key, value } => {
+                    let value_node = plan.node(*value);
+                    let optional_string = matches!(
+                        (&value_node.ty, &value_node.kind),
+                        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+                    );
+                    let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
+                        && plan.sequence_eq_kind(*value).is_some();
+                    let value_kind_supported = matches!(value_node.kind, ValueEqKind::ScalarEq)
+                        || optional_string
+                        || list_value;
                     if !matches!(plan.node(*key).kind, ValueEqKind::ScalarEq)
-                        || !matches!(plan.node(*value).kind, ValueEqKind::ScalarEq)
+                        || !value_kind_supported
                         || !map_key_supported(&plan.node(*key).ty)
                         || !map_value_supported(&plan.node(*value).ty)
                     {

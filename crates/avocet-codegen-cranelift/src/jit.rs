@@ -1402,6 +1402,7 @@ pub(crate) fn emit_scalar_map_eq(
     iter_end: FuncRef,
     lookup: FuncRef,
     str_eq: FuncRef,
+    list_eq: FuncRef,
     lhs: Value,
     rhs: Value,
     plan: &avocet_hir::ValueEqPlan,
@@ -1409,7 +1410,13 @@ pub(crate) fn emit_scalar_map_eq(
 ) -> Result<Value, String> {
     use avocet_hir::{Ty, ValueEqKind};
     let value_node = plan.node(value_id);
-    if !matches!(value_node.kind, ValueEqKind::ScalarEq) {
+    let optional_string = matches!(
+        (&value_node.ty, &value_node.kind),
+        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+    );
+    let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
+        && plan.sequence_eq_kind(value_id).is_some();
+    if !matches!(value_node.kind, ValueEqKind::ScalarEq) && !optional_string && !list_value {
         return Err(format!(
             "unsupported Map equality value '{}'",
             value_node.ty
@@ -1533,7 +1540,9 @@ pub(crate) fn emit_scalar_map_eq(
         .load(ptr_ty, MemFlags::new(), right_value_ptr, 0);
     let left = load_layout_value(builder, left_value, 0, &value_node.ty);
     let right = load_layout_value(builder, right_value, 0, &value_node.ty);
-    let equal = if value_node.ty == Ty::Str {
+    let equal = if optional_string || list_value {
+        emit_boxed_eq(builder, str_eq, list_eq, left, right, &value_node.ty)
+    } else if value_node.ty == Ty::Str {
         let call = builder.ins().call(str_eq, &[left, right]);
         builder.inst_results(call)[0]
     } else if value_node.ty.is_float() {
@@ -7683,6 +7692,7 @@ fn compile_native_cfg_body<M: Module>(
                                             core_refs["avocet_map_iter_end_v1"],
                                             core_refs["avocet_map_lookup_borrowed_v1"],
                                             rt.str_eq,
+                                            list_eq,
                                             lv,
                                             rv,
                                             plan,

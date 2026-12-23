@@ -79,6 +79,16 @@ fn main() {}
     )
     .unwrap();
     assert!(float_map.validate_current_lowering().is_ok());
+    let list_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::List(Box::new(avocet_hir::Ty::I64))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(list_map.validate_current_lowering().is_ok());
     let error = ValueEqPlan::build(
         &avocet_hir::Ty::Map {
             key: Box::new(avocet_hir::Ty::F64),
@@ -92,13 +102,39 @@ fn main() {}
     let optional_map = ValueEqPlan::build(
         &avocet_hir::Ty::Map {
             key: Box::new(avocet_hir::Ty::Str),
+            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::Str))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(optional_map.validate_current_lowering().is_ok());
+    let unsupported_optional_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::Str),
             value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::I64))),
         },
         &hir.structs,
         &hir.enums,
     )
     .unwrap();
-    let error = optional_map.validate_current_lowering().unwrap_err();
+    let error = unsupported_optional_map
+        .validate_current_lowering()
+        .unwrap_err();
+    assert!(error.to_string().contains("Map value"));
+    let result_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::Str),
+            value: Box::new(avocet_hir::Ty::Result {
+                ok: Box::new(avocet_hir::Ty::I64),
+                err: Box::new(avocet_hir::Ty::Str),
+            }),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    let error = result_map.validate_current_lowering().unwrap_err();
     assert!(error.to_string().contains("Map value"));
 
     let call_ty = avocet_hir::Ty::Named {
