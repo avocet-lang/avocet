@@ -88,10 +88,245 @@ fn async_functions_without_await_compile_and_finish() {
                 "value 1",
                 "no value",
                 "plain",
-                "cleaned",
-                "timed out",
                 "value 2"
             ],
+            "{profile}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Deterministic cancellation state-transition E2E regression:
+/// - Pre-poll cancellation: cancelling the scope before spawn guarantees the body never enters,
+///   `ready` is never created, and `defer` never runs.
+/// - Post-`defer` cancellation: the worker registers `defer`, creates `ready`, and parks in a
+///   non-completing `while not task.is_cancelled()` loop; the parent waits on `ready` with a
+///   bounded watchdog before cancelling, and verifies `defer` ran once before scope exit while
+///   code after the suspension point never resumed.
+#[test]
+fn cancelled_task_pre_poll_and_post_defer_state_transitions() {
+    let dir = scratch("async_cancel_defer");
+    let template = r#"
+use std.fs
+
+fn must_ok(res: Result<(), str>) {
+    match res {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+}
+
+// Parks indefinitely until cancelled so it cannot complete normally before cancellation.
+async fn park_until_cancelled(ready: str, log: str) -> i64 {
+    defer {
+        must_ok(fs.append_text(log, "cleaned,"))
+    }
+    must_ok(fs.write_text(ready, "1"))
+    while not task.is_cancelled() {
+        await task.sleep_ms(60000)
+    }
+    must_ok(fs.append_text(log, "resumed,"))
+    return 1
+}
+
+async fn check_pre_poll_cancel(ready: str, log: str) -> Result<str, str> {
+    if fs.exists(ready) {
+        fs.remove_file(ready)?
+    }
+    await fs.write_text_async(log, "")?
+    await task.scope(|s| async {
+        // Cancel the scope before spawning so the child is already cancelled before first poll.
+        s.cancel()
+        let _ = s.spawn(|| park_until_cancelled(ready, log))
+    })
+    assert not fs.exists(ready)
+    fs.append_text(log, "after_pre")?
+    return await fs.read_text_async(log)
+}
+
+async fn check_post_defer_cancel(ready: str, log: str) -> Result<str, str> {
+    if fs.exists(ready) {
+        fs.remove_file(ready)?
+    }
+    await fs.write_text_async(log, "")?
+    await task.scope(|s| async {
+        let _ = s.spawn(|| park_until_cancelled(ready, log))
+        // Explicit synchronization with a bounded watchdog so a regression fails fast.
+        let mut waits = 0
+        while not fs.exists(ready) and waits < 5000 {
+            await task.sleep_ms(1)
+            waits += 1
+        }
+        assert fs.exists(ready)
+        s.cancel()
+    })
+    fs.append_text(log, "after_post")?
+    return await fs.read_text_async(log)
+}
+
+async fn run_all() -> str {
+    let pre = await check_pre_poll_cancel("@PRE_READY@", "@PRE_LOG@") ?? "pre_err"
+    let post = await check_post_defer_cancel("@POST_READY@", "@POST_LOG@") ?? "post_err"
+    return "{pre}|{post}"
+}
+
+test "pre-poll and post-defer cancellation" {
+    assert run_all() == "after_pre|cleaned,after_post"
+}
+
+async fn main() {
+    println(await run_all())
+}
+"#;
+
+    let write_for = |profile: &str| -> PathBuf {
+        let sub = dir.join(profile);
+        fs::create_dir_all(&sub).unwrap();
+        let pre_ready = sub.join("pre_ready").to_string_lossy().replace('\\', "/");
+        let pre_log = sub.join("pre_log").to_string_lossy().replace('\\', "/");
+        let post_ready = sub.join("post_ready").to_string_lossy().replace('\\', "/");
+        let post_log = sub.join("post_log").to_string_lossy().replace('\\', "/");
+        let source = sub.join("cancel_defer.avo");
+        fs::write(
+            &source,
+            template
+                .replace("@PRE_READY@", &pre_ready)
+                .replace("@PRE_LOG@", &pre_log)
+                .replace("@POST_READY@", &post_ready)
+                .replace("@POST_LOG@", &post_log),
+        )
+        .unwrap();
+        source
+    };
+
+    // Isolated JIT execution with strict allocation audit.
+    let jit_source = write_for("jit");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&jit_source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "jit: {}", text(&jit));
+    assert!(!dir.join("jit/pre_ready").exists());
+
+    // Isolated Debug and Release AOT executions.
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let source = write_for(profile);
+        let exe = dir
+            .join(profile)
+            .join(if cfg!(windows) { "main.exe" } else { "main" });
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&exe)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{profile} build: {}", text(&build));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "after_pre|cleaned,after_post",
+            "{profile}"
+        );
+        assert!(!dir.join(profile).join("pre_ready").exists(), "{profile}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Real wall-clock `task.timeout()` API E2E verification (separate from deterministic
+/// cancellation state-transition tests): checks timeout expiry (`Err`) without resuming past
+/// the wait, and normal completion (`Ok`) for a fast task.
+#[test]
+fn task_timeout_api_real_time_expiry_and_fast_completion() {
+    let dir = scratch("task_timeout_api");
+    let template = r#"
+use std.fs
+
+fn must_ok(res: Result<(), str>) {
+    match res {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+}
+
+async fn wait_until_cancelled(log: str) -> i64 {
+    while not task.is_cancelled() {
+        await task.sleep_ms(60000)
+    }
+    must_ok(fs.append_text(log, "resumed"))
+    return 1
+}
+
+async fn fast_ok() -> i64 {
+    return 7
+}
+
+async fn run_timeout(log: str) -> Result<str, str> {
+    fs.write_text(log, "")?
+    let late: Result<i64, str> = await task.timeout(20, || wait_until_cancelled(log))
+    let late_label = match late {
+        Ok(v) => "finished {v}"
+        Err(msg) => if msg.len > 0 { "timed out" } else { "empty err" }
+    }
+    let quick: Result<i64, str> = await task.timeout(5000, || fast_ok())
+    let quick_label = match quick {
+        Ok(v) => "ok {v}"
+        Err(msg) => "err {msg}"
+    }
+    let body_log = await fs.read_text_async(log)?
+    return Ok("{late_label}|{quick_label}|{body_log}")
+}
+
+test "task.timeout API expiry and fast completion" {
+    assert (run_timeout("@LOG@") ?? "io_err") == "timed out|ok 7|"
+}
+
+async fn main() {
+    println(await run_timeout("@LOG@") ?? "io_err")
+}
+"#;
+
+    let write_for = |profile: &str| -> PathBuf {
+        let sub = dir.join(profile);
+        fs::create_dir_all(&sub).unwrap();
+        let log = sub.join("timeout_log").to_string_lossy().replace('\\', "/");
+        let source = sub.join("timeout_api.avo");
+        fs::write(&source, template.replace("@LOG@", &log)).unwrap();
+        source
+    };
+
+    let jit_source = write_for("jit");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&jit_source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "jit: {}", text(&jit));
+
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let source = write_for(profile);
+        let exe = dir
+            .join(profile)
+            .join(if cfg!(windows) { "main.exe" } else { "main" });
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&exe)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{profile} build: {}", text(&build));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "timed out|ok 7|",
             "{profile}"
         );
     }
