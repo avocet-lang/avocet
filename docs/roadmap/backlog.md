@@ -6,8 +6,10 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- `Pool<Id<T>>`는 `check`를 통과하지만 코드 생성이 Cranelift 검증 오류로 실패한다. [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 적용하기 전에는 `E4017`로 거부해야 한다.
-- `Option<Gen<i64>>`처럼 `>>`로 끝나는 타입 일부를 파서가 `E1025`로 거부한다. `> >`로 띄어 쓰면 통과한다. 식의 `Pool.new<Gen<i64>>()`도 같다.
+- [제네릭 본문의 동등 비교가 거부되는 회귀](../hotfix/2026-12-23-generic-equality-instantiation.md)
+- [중첩 제네릭 타입의 `>>`를 거부하는 파서](../hotfix/2026-12-23-nested-generic-closing.md)
+- [왼쪽 `none`과 타입이 덜 정해진 `Result`의 비교](../hotfix/2026-12-23-equality-operand-typing.md)
+- [`Pool<Id<T>>`의 코드 생성 실패](../hotfix/2026-12-23-pool-of-id-native-codegen.md)
 
 ## 언어
 
@@ -55,11 +57,7 @@
 
 ## 검증
 
-- `hotfix` 브랜치(2026-12-23)에서 실패하는 테스트 4개 정리. 시간 타입 [Hotfix](../hotfix/2026-12-22-native-builtin-optional-support.md#검증-및-완료-조건) 전에도 같은 원인으로 실패했다.
-  - `week88`의 `function_value_equality_and_printing_are_rejected`
-  - `week97`의 `list_mutation_matches_debug_and_preserves_cow_ownership`
-  - `avocet-hir`의 `rejects_equality_on_types_without_value_equality`
-  - `atomic_promotion_tests`의 `checks_stdlib_arena_avo_and_cyclic_graph_end_to_end`
+- 실패하는 테스트 4개 정리. `arena.avo` 검사는 [제네릭 비교 계획](../hotfix/2026-12-23-generic-equality-instantiation.md), 나머지 셋은 [테스트 기대값 계획](../hotfix/2026-12-23-equality-test-expectations.md)에 있다.
 - CUDA 러너에서 PyTorch DLPack 왕복(GPU-5).
 - Linux와 ARM64에서 C·Rust 대비 CPU 성능 측정.
 - `Id<T>` 그래프의 최대 메모리 사용량.
