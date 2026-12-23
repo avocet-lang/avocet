@@ -623,7 +623,7 @@ pub unsafe extern "C" fn avocet_map_remove_owned_v1(
     if out.is_null()
         || found.is_null()
         || (out as usize) % map.value_descriptor.align != 0
-        || (map.value_descriptor.size != 0 && out == std::ptr::null_mut())
+        || (map.value_descriptor.size != 0 && out.is_null())
     {
         return MAP_INVALID;
     }
@@ -1087,12 +1087,12 @@ mod map_descriptor_tests {
             flags: 1,
             ..ValueDescriptorV1::trivial(8, 8)
         };
-        let mut map = 1usize as *mut u8;
+        let mut map = std::ptr::dangling_mut::<u8>();
         assert_eq!(
             unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &invalid, &mut map) },
             MAP_INVALID
         );
-        assert_eq!(map, 1usize as *mut u8);
+        assert_eq!(map, std::ptr::dangling_mut::<u8>());
         let unsupported = ValueDescriptorV1 {
             abi_version: 2,
             ..ValueDescriptorV1::trivial(8, 8)
@@ -1101,7 +1101,7 @@ mod map_descriptor_tests {
             unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &unsupported, &mut map) },
             MAP_INVALID
         );
-        assert_eq!(map, 1usize as *mut u8);
+        assert_eq!(map, std::ptr::dangling_mut::<u8>());
     }
 
     #[test]
@@ -1228,9 +1228,9 @@ mod map_descriptor_tests {
         );
 
         CLONES_BEFORE_FAILURE.store(1, Ordering::SeqCst);
-        let mut copy = 1usize as *mut u8;
+        let mut copy = std::ptr::dangling_mut::<u8>();
         assert_eq!(unsafe { avocet_map_copy_v1(map, &mut copy) }, MAP_CLONE);
-        assert_eq!(copy, 1usize as *mut u8);
+        assert_eq!(copy, std::ptr::dangling_mut::<u8>());
         assert_eq!(DROPS.load(Ordering::SeqCst), 1);
         unsafe { avocet_map_drop_v1(map) };
         assert_eq!(DROPS.load(Ordering::SeqCst), 3);

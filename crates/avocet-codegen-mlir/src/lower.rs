@@ -2531,44 +2531,43 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::I1);
                 }
-                if self.native_release || self.wasm {
-                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                        && let Some(plan) = self.value_eq_plans.get(&span)
-                        && matches!(
-                            plan.node(plan.root).kind,
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                                | avocet_hir::ValueEqKind::TupleEq { .. }
-                        )
-                    {
-                        let layout = self
-                            .value_layouts
-                            .record_layout(&plan.node(plan.root).ty)
-                            .expect("validated aggregate equality has a value layout");
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.value_eq_aggregate".into(),
-                            result: Some((res.clone(), MlirType::I1)),
-                            operands: vec![(lv, lty), (rv, rty)],
-                            attrs: vec![
-                                (
-                                    "plan".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(plan)
-                                            .expect("ValueEqPlan is serializable"),
-                                    ),
+                if (self.native_release || self.wasm)
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. }
+                    )
+                {
+                    let layout = self
+                        .value_layouts
+                        .record_layout(&plan.node(plan.root).ty)
+                        .expect("validated aggregate equality has a value layout");
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_aggregate".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
                                 ),
-                                (
-                                    "offsets".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(&layout.field_offsets)
-                                            .expect("field offsets are serializable"),
-                                    ),
+                            ),
+                            (
+                                "offsets".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layout.field_offsets)
+                                        .expect("field offsets are serializable"),
                                 ),
-                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            ],
-                        });
-                        return (res, MlirType::I1);
-                    }
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
                 }
                 if self.native_release
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
@@ -3245,7 +3244,7 @@ impl<'a> FnLowerer<'a> {
                     && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
-                    let ty = ty_to_mlir(&value);
+                    let ty = ty_to_mlir(value);
                     let operands = vec![
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
@@ -5221,6 +5220,7 @@ fn mark_inline_hint(func: Option<&mut MlirFunc>, sig: &FnSig) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_cfg_body(
     cfg: &MirCfgBody,
     body: Option<&MirBlock>,

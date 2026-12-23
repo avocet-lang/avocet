@@ -2132,6 +2132,7 @@ fn resolve_workspace_with(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_dependency_source(
     workspace_root: &Path,
     declaring_pkg_dir: &Path,

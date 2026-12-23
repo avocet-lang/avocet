@@ -201,7 +201,7 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
 
 fn format_clamp_bounds(lo: i64, hi: i64, type_code: i64) -> (String, String) {
     match type_code {
-        1 | 2 | 3 | 4 => (lo.to_string(), hi.to_string()),
+        1..=4 => (lo.to_string(), hi.to_string()),
         5 => ((lo as u8).to_string(), (hi as u8).to_string()),
         6 => ((lo as u16).to_string(), (hi as u16).to_string()),
         7 => ((lo as u32).to_string(), (hi as u32).to_string()),

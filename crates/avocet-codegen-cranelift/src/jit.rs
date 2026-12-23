@@ -4387,9 +4387,8 @@ fn compile_native_cfg_body<M: Module>(
                     MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                     other => return Err(format!("unsupported CFG map index {other}")),
                 };
-                let (slot_size, slot_align) = jit_values::map_inline_layout(value)
-                    .map(|(size, align)| (size, align))
-                    .unwrap_or((8, 3));
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(value).unwrap_or((8, 3));
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
                     slot_size,
@@ -5253,9 +5252,8 @@ fn compile_native_cfg_body<M: Module>(
                 let [(map, _), (key, _)] = args else {
                     return Err("invalid map lookup".into());
                 };
-                let (slot_size, slot_align) = jit_values::map_inline_layout(result_ty)
-                    .map(|(size, align)| (size, align))
-                    .unwrap_or((8, 3));
+                let (slot_size, slot_align) =
+                    jit_values::map_inline_layout(result_ty).unwrap_or((8, 3));
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
                     slot_size,
@@ -5856,9 +5854,8 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let (slot_size, slot_align) = jit_values::map_inline_layout(value)
-                        .map(|(size, align)| (size, align))
-                        .unwrap_or((8, 3));
+                    let (slot_size, slot_align) =
+                        jit_values::map_inline_layout(value).unwrap_or((8, 3));
                     let map_result_ty = clif_val_ty(result_ty);
                     let map = if kind == NativeMethod::MapRemove {
                         builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
@@ -7671,9 +7668,9 @@ fn compile_native_cfg_body<M: Module>(
                                             module, rt_funcs, meta, &value, ptr_ty,
                                         )?;
                                     let clone_ref =
-                                        module.declare_func_in_func(clone_id, &mut builder.func);
+                                        module.declare_func_in_func(clone_id, builder.func);
                                     let drop_ref =
-                                        module.declare_func_in_func(drop_id, &mut builder.func);
+                                        module.declare_func_in_func(drop_id, builder.func);
                                     let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
                                     let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
                                     let descriptor = builder.create_sized_stack_slot(
@@ -7746,9 +7743,7 @@ fn compile_native_cfg_body<M: Module>(
                                         float_to_word(&mut builder, word)
                                     };
                                     let (slot_size, slot_align) =
-                                        jit_values::map_inline_layout(&value)
-                                            .map(|(size, align)| (size, align))
-                                            .unwrap_or((8, 3));
+                                        jit_values::map_inline_layout(&value).unwrap_or((8, 3));
                                     let word_slot =
                                         builder.create_sized_stack_slot(StackSlotData::new(
                                             StackSlotKind::ExplicitSlot,
@@ -8840,6 +8835,7 @@ fn integer_type_code(ty: &Ty) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_checked_shift(
     builder: &mut FunctionBuilder<'_>,
     record_context: FuncRef,
@@ -8886,6 +8882,7 @@ fn emit_checked_shift(
     builder.switch_to_block(pass);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_checked_clamp(
     builder: &mut FunctionBuilder<'_>,
     record_context: FuncRef,

@@ -2289,7 +2289,7 @@ impl LlvmIrEmitter {
                                 attrs
                                     .iter()
                                     .find_map(|(key, value)| {
-                                        (key == name).then(|| match value {
+                                        (key == name).then_some(match value {
                                             MlirAttr::Str(value) => value.as_str(),
                                             _ => "",
                                         })
@@ -5623,6 +5623,7 @@ entry:
         self.emit_trap_unless(out, &valid, INTEGER_OVERFLOW_TRAP, cur_label);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_checked_clamp(
         &mut self,
         out: &mut String,
@@ -5705,6 +5706,7 @@ entry:
         let _ = result_ty;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_checked_shift(
         &mut self,
         out: &mut String,

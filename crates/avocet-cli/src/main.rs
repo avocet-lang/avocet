@@ -2073,7 +2073,7 @@ fn run_build_dispatch(
         Ok(TargetInput::Workspace(mp)) => {
             let workspace = match &mp {
                 WorkspaceInput::Manifest(manifest_path) => {
-                    match resolve_workspace_cli(&manifest_path) {
+                    match resolve_workspace_cli(manifest_path) {
                         Ok(workspace) => workspace,
                         Err(error) => {
                             eprintln!("error: {error}");
@@ -3559,7 +3559,7 @@ fn describe_cranelift_fns(fns: &[(String, String)], verbose: bool) -> String {
         }
     }
     // Stable: causes with the same count keep the order their first function appeared in.
-    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    groups.sort_by_key(|group| std::cmp::Reverse(group.1.len()));
     let width = groups.first().map_or(1, |(_, m)| m.len().to_string().len());
     let mut out = String::new();
     for (cause, members) in &groups {

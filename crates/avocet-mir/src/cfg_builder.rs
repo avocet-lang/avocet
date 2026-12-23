@@ -898,13 +898,7 @@ impl<'a> CfgFnBuilder<'a> {
             .step
             .as_ref()
             .map(|step| self.lower_expr(step))
-            .unwrap_or_else(|| {
-                if range.ty.is_int() {
-                    MirOperand::ConstInt("1".into())
-                } else {
-                    MirOperand::ConstInt("1".into())
-                }
-            });
+            .unwrap_or_else(|| MirOperand::ConstInt("1".into()));
         if self.terminated {
             return;
         }
