@@ -4073,6 +4073,17 @@ fn compile_native_cfg_body<M: Module>(
         let idx = avocet_rt::core_fn_index(symbol)?;
         Some(module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func))
     })?;
+    if polling {
+        // An exit without a value reports whether the task was cancelled, also in a body that
+        // has no `await` and so no cancellation checkpoint.
+        let symbol = "avocet_task_current_cancelled";
+        let idx = avocet_rt::core_fn_index(symbol)
+            .ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))?;
+        core_refs.insert(
+            symbol,
+            module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func),
+        );
+    }
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         let (MirInst::Assign {
             rvalue: MirRvalue::Call { callee, args },
