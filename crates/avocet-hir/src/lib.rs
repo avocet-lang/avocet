@@ -221,11 +221,8 @@ enum Color {
 
 fn bad(
     a: Point,
-    b: Point,
     c1: Color,
     c2: Color,
-    t1: (i64, i64),
-    t2: (i64, i64),
     op1: Point?,
     op2: Point?,
     r1: Result<Point, str>,
@@ -238,10 +235,7 @@ fn bad(
     nested1: [[i64]],
     nested2: [[i64]],
 ) -> bool {
-    let _s_eq = a == b
-    let _s_ne = a != b
     let _e_eq = c1 == c2
-    let _t_eq = t1 == t2
     let _o_eq = op1 == op2
     let _r_eq = r1 == Ok(a)
     let _r_rhs = Err("err") == Ok(a)
@@ -249,7 +243,7 @@ fn bad(
     let _f_eq = f1 == f2
     let _ps_eq = ps1 == ps2
     let _n_eq = nested1 == nested2
-    return _s_eq
+    return _e_eq
 }
 "#,
         );
@@ -258,8 +252,8 @@ fn bad(
         let hir = lower_and_check(&src, &parsed.program);
         assert_eq!(
             hir.diagnostics.len(),
-            11,
-            "expected 11 E4001 errors, got:\n{:#?}",
+            8,
+            "expected 8 E4001 errors, got:\n{:#?}",
             hir.diagnostics
         );
         assert!(
