@@ -6,7 +6,7 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- WASM에서 리스트를 복사한 뒤 `push`하면 복사본도 바뀐다. 값 의미론에 어긋나며 진단 없이 틀린 결과를 낸다. `let mut xs = [1]`, `let ys = xs`, `xs.push(2)` 뒤에 `ys.len()`이 네이티브는 1, WASM은 2다. 인덱스 대입은 정상이다.
+- 네이티브에서 스택에 승격된 레코드의 리스트 필드에 `push`하면, 리스트가 공유되어 있을 때 새로 만든 복사본을 해제하지 않는다. 값은 맞지만 호출마다 객체 두 개가 남는다. [`list_push_cow.avo`](../../tests/wasm/list_push_cow.avo)의 `record_field`가 JIT strict allocation audit에서 `reclaimed_on_teardown=2`로 실패한다. 고치면 이 파일의 `test`에 두 함수를 추가한다.
 - 비동기 함수 본문에 `match`가 있으면 `check`는 통과하지만 `run`이 컴파일러 panic으로 끝난다(`jit.rs`의 `Return` 하강, "no entry found for key"). 같은 자리의 `if`는 정상이다.
 - `Pool<Id<T>>`는 `check`를 통과하지만 코드 생성이 Cranelift 검증 오류로 실패한다. [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 적용하기 전에는 `E4017`로 거부해야 한다.
 - `Option<Gen<i64>>`처럼 `>>`로 끝나는 타입 일부를 파서가 `E1025`로 거부한다. `> >`로 띄어 쓰면 통과한다. 식의 `Pool.new<Gen<i64>>()`도 같다.
@@ -35,6 +35,7 @@
 - 네이티브 맵 값의 `Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`. 승인된 [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범위이며 LANG-7에서 다루지 않은 형태가 남으면 여기서 진행한다.
 - 태스크 스코프를 넘는 옵션 캡처. payload와 관계없이 `E4017`이다.
 - WASM의 `Duration` 구조적 `==`.
+- WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드에서 거부한다.
 - `check`에 타깃을 지정하는 방법. 지금은 WASI 미지원을 빌드할 때만 알 수 있다.
 
 ## 표준 라이브러리

@@ -27,6 +27,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ### Fixed
 
+- On `wasm32-wasip2`, `push` changes only the list it names. It used to write into the shared list, so after `let ys = xs` a `xs.push(2)` also grew `ys`, whether the list was a binding, a record field, a tuple element or a parameter. A push into a list that another binding shares now copies it first, as native code does.
 - `std.time.Duration?`, `std.time.Instant?`, `Result` with either type, and optionals of lists of them compile natively again; since 0.1.2 they were `E4017`. Their boxes are now released: earlier versions leaked one for each `Some`, `Ok` or `Err`.
 - `avocet check` reports `E4017` for a Map whose values are an optional enum, `Duration?` or `Instant?`. It accepted them before, and `test` failed with an internal error.
 - Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.

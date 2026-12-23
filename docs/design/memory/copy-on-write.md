@@ -47,11 +47,11 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 ## Testing and Verification
 
-[`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release의 결과를 비교한다.
+[`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release와 WASM의 결과를 확인한다.
 
 ## Implementation Status
 
-[`uniqueness.rs`](../../../crates/avocet-mir/src/uniqueness.rs)가 명령을 넣고 [`jit_cow.rs`](../../../crates/avocet-codegen-cranelift/src/jit_cow.rs)와 LLVM 하강이 런타임의 `avocet_cow_*`를 호출한다.
+[`uniqueness.rs`](../../../crates/avocet-mir/src/uniqueness.rs)가 명령을 넣고 [`jit_cow.rs`](../../../crates/avocet-codegen-cranelift/src/jit_cow.rs)와 LLVM 하강이 런타임의 `avocet_cow_*`를 호출한다. WASM은 [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 모듈 안에 같은 규칙의 함수를 넣는다. `push`의 `make_unique`는 LLVM과 WASM이 [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)의 한 하강을 함께 쓴다.
 
 ## Related Documents
 

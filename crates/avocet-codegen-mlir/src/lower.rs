@@ -3463,11 +3463,10 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::AvocetObj);
                 }
-                // Keep the general list mutation lowering available to native LLVM too.
-                // The remaining method rewrites below are WASI-specific builtins.
-                if !self.wasm
-                    && let Some((receiver, method, method_args)) =
-                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                // `xs.push(v)` on every target. The other list mutations and the remaining method
+                // rewrites below are native-specific or WASI-specific.
+                if let Some((receiver, method, method_args)) =
+                    Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
                     && method == "push"
                     && let [arg] = method_args
@@ -3779,28 +3778,6 @@ impl<'a> FnLowerer<'a> {
                             attrs: vec![],
                         });
                         return (res, MlirType::I64);
-                    }
-                    if let Ty::List(elem) = &ty
-                        && method == "push"
-                        && let [arg] = method_args
-                    {
-                        let value = self.lower_operand(&arg.operand, ops);
-                        let list = self.lower_place_read(&receiver, ops);
-                        if avocet_mir::needs_rc(elem) {
-                            ops.push(MlirOp::AvocetDup {
-                                value: value.0.clone(),
-                                ty: value.1.clone(),
-                                avocet_ty: elem.to_string(),
-                            });
-                        }
-                        let attrs = self.list_push_attrs(elem);
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.list_push".into(),
-                            result: None,
-                            operands: vec![list, value],
-                            attrs,
-                        });
-                        return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
                     }
                     if let Ty::Named {
                         name,

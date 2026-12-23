@@ -1,0 +1,120 @@
+// `push` changes only the list it names. Each function returns `kept * 100 + changed`: the
+// length the other binding still has and the length after the push.
+
+pub struct Bag {
+    items: [i64]
+}
+
+pub struct Outer {
+    names: Names
+}
+
+pub struct Names {
+    items: [str]
+}
+
+pub fn scalar_list() -> i64 {
+    let mut xs: [i64] = [1]
+    let ys = xs
+    xs.push(2)
+    return ys.len * 100 + xs.len
+}
+
+// The shared list has spare capacity, so the push does not replace its buffer.
+pub fn spare_capacity() -> i64 {
+    let mut xs: [i64] = [1]
+    xs.push(2)
+    let ys = xs
+    xs.push(3)
+    return ys.len * 100 + xs.len
+}
+
+pub fn string_list() -> i64 {
+    let mut xs: [str] = ["a" + "b"]
+    let ys = xs
+    xs.push(ys[0])
+    xs.push("c" + "d")
+    return ys.len * 100 + xs.len
+}
+
+pub fn narrow_list() -> i64 {
+    let mut xs: [u8] = [1, 2, 3]
+    let ys = xs
+    xs.push(4)
+    return ys.len * 100 + xs.len
+}
+
+pub fn record_field() -> i64 {
+    let mut b = Bag { items: [1] }
+    let c = b
+    b.items.push(2)
+    return c.items.len * 100 + b.items.len
+}
+
+// A stack-promoted list held by a record is shared without a counted reference.
+pub fn list_moved_into_a_record() -> i64 {
+    let ys: [i64] = [1]
+    let mut b = Bag { items: ys }
+    b.items.push(2)
+    return ys.len * 100 + b.items.len
+}
+
+pub fn nested_record_field() -> i64 {
+    let mut b = Outer { names: Names { items: ["a" + "b"] } }
+    let c = b
+    b.names.items.push("c" + "d")
+    return c.names.items.len * 100 + b.names.items.len
+}
+
+pub fn tuple_element() -> i64 {
+    let mut t: ([i64], i64) = ([1], 5)
+    let u = t
+    t.0.push(2)
+    return u.0.len * 100 + t.0.len
+}
+
+fn append(xs: [i64]) -> i64 {
+    let mut own = xs
+    own.push(3)
+    return own.len
+}
+
+pub fn borrowed_parameter() -> i64 {
+    let xs: [i64] = [1]
+    let n = append(xs)
+    return xs.len * 100 + n
+}
+
+fn append_in_place(xs: mut [i64]) {
+    xs.push(3)
+}
+
+pub fn mutable_parameter() -> i64 {
+    let mut xs: [i64] = [1]
+    let ys = xs
+    append_in_place(xs)
+    return ys.len * 100 + xs.len
+}
+
+pub fn loop_growth() -> i64 {
+    let mut xs: [i64] = [0]
+    let ys = xs
+    while xs.len < 9 {
+        xs.push(1)
+    }
+    return ys.len * 100 + xs.len
+}
+
+// `record_field` and `list_moved_into_a_record` are not here: natively they return 102 too, but
+// leak the copied list, which the strict allocation audit rejects (docs/roadmap/backlog.md).
+test "push changes only the list it names" {
+    assert scalar_list() == 102
+    assert spare_capacity() == 203
+    assert string_list() == 103
+    assert narrow_list() == 304
+    assert nested_record_field() == 102
+    assert tuple_element() == 102
+    assert borrowed_parameter() == 102
+    assert mutable_parameter() == 102
+    assert loop_growth() == 109
+}

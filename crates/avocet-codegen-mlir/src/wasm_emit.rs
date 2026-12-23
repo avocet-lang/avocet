@@ -40,6 +40,11 @@ const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
 
 pub(super) const FN_ALLOC: u32 = 1;
+/// The header of a stack-promoted record or list, which linear memory holds like any other.
+/// MIR counts no references to it, so it never says it is unique and an update that needs a
+/// unique object copies it. A negative count stays negative through `__avocet_rc_inc`, and
+/// `__avocet_rc_dec` leaves it alone.
+const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const FN_RC_INC: u32 = 2;
 pub(super) const FN_RC_DEC: u32 = 3;
 pub(super) const FN_LIST_NEW: u32 = 4;
@@ -2183,6 +2188,9 @@ impl<'a> WasmFnCompiler<'a> {
                         );
                         self.call_runtime(FN_LIST_NEW);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_list" {
+                            self.emit_static_header(res);
+                        }
                         for (index, (value, ty)) in operands.iter().enumerate() {
                             let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
                             let elem_addr = self.alloc_anon_local(WasmValType::I32);
@@ -2310,6 +2318,9 @@ impl<'a> WasmFnCompiler<'a> {
                         write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_struct" {
+                            self.emit_static_header(res);
+                        }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
                             let offset = attr_int(attrs, &format!("field_offset_{fi}"))
                                 .unwrap_or((fi * 8) as i64)
@@ -3610,6 +3621,16 @@ impl<'a> WasmFnCompiler<'a> {
             WasmValType::I32 => self.code.push(0xAD),
             WasmValType::I64 => {}
         }
+    }
+
+    /// Marks the object `res` as stack promoted (see [`STATIC_HEADER`]).
+    fn emit_static_header(&mut self, res: &MlirValue) {
+        self.emit_get(res, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6B); // i32.sub
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, STATIC_HEADER);
+        self.emit_wasm_store(WasmValType::I64, 0);
     }
 
     fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {
