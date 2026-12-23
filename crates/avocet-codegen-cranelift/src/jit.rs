@@ -7529,7 +7529,7 @@ fn compile_native_cfg_body<M: Module>(
                                 else {
                                     return Err("invalid map type".into());
                                 };
-                                let key = jit_values::value_kind(&key)
+                                let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
                                 let descriptor = if let Some(value_kind) =

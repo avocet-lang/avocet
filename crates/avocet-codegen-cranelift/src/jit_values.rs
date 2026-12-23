@@ -1,7 +1,7 @@
 //! Runtime layout selection and callable adapters for native values.
 
 use avocet_hir::Ty;
-use avocet_rt::ValueKind;
+use avocet_rt::{MapKeyKind, ValueKind};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
@@ -22,6 +22,14 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
         Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
         Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
+        _ => None,
+    }
+}
+
+pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
+    match ty {
+        Ty::I64 | Ty::U64 | Ty::Bool => Some(MapKeyKind::Scalar),
+        Ty::Str => Some(MapKeyKind::String),
         _ => None,
     }
 }

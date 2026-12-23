@@ -27,6 +27,15 @@ pub enum ValueKind {
     Released = 8,
 }
 
+/// Key representation accepted by the Map ABI. This is separate from `ValueKind`, which
+/// describes legacy owned runtime payloads and is not part of the generic value descriptor ABI.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapKeyKind {
+    Scalar = 0,
+    String = 1,
+}
+
 pub type CloneIntoV1 = unsafe extern "C" fn(dst: *mut u8, src: *const u8) -> i32;
 pub type DropAtV1 = unsafe extern "C" fn(slot: *mut u8);
 
@@ -243,7 +252,7 @@ enum Key {
 
 struct NativeMap {
     entries: HashMap<Key, StoredValue>,
-    key_kind: ValueKind,
+    key_kind: MapKeyKind,
     value_descriptor: ValueDescriptorV1,
 }
 
@@ -260,7 +269,7 @@ pub(crate) unsafe fn string_map_entries<'a>(
 
 impl NativeMap {
     unsafe fn key(&self, word: u64) -> Key {
-        if self.key_kind == ValueKind::String {
+        if self.key_kind == MapKeyKind::String {
             Key::String(unsafe { avocet_str_bytes(word as *const u8) }.into())
         } else {
             Key::Scalar(word)
@@ -268,7 +277,7 @@ impl NativeMap {
     }
 
     unsafe fn owned_key(&self, word: u64) -> Result<Key, i32> {
-        if self.key_kind == ValueKind::String {
+        if self.key_kind == MapKeyKind::String {
             let bytes = unsafe { avocet_str_bytes(word as *const u8) };
             let mut owned = Vec::new();
             owned.try_reserve(bytes.len()).map_err(|_| MAP_ALLOC)?;
@@ -427,18 +436,19 @@ pub extern "C" fn avocet_value_descriptor_v1_for_legacy_kind(
     let Some(kind) = u32::try_from(kind).ok() else {
         return std::ptr::null();
     };
-    parse_key_kind(kind)
-        .or_else(|| match kind {
-            x if x == ValueKind::List as u32 => Some(ValueKind::List),
-            x if x == ValueKind::StringList as u32 => Some(ValueKind::StringList),
-            x if x == ValueKind::Map as u32 => Some(ValueKind::Map),
-            x if x == ValueKind::Closure as u32 => Some(ValueKind::Closure),
-            x if x == ValueKind::PythonObject as u32 => Some(ValueKind::PythonObject),
-            x if x == ValueKind::PythonError as u32 => Some(ValueKind::PythonError),
-            x if x == ValueKind::Released as u32 => Some(ValueKind::Released),
-            _ => None,
-        })
-        .map_or(std::ptr::null(), |kind| legacy_descriptor_ref(kind))
+    match kind {
+        x if x == ValueKind::Scalar as u32 => Some(ValueKind::Scalar),
+        x if x == ValueKind::String as u32 => Some(ValueKind::String),
+        x if x == ValueKind::List as u32 => Some(ValueKind::List),
+        x if x == ValueKind::StringList as u32 => Some(ValueKind::StringList),
+        x if x == ValueKind::Map as u32 => Some(ValueKind::Map),
+        x if x == ValueKind::Closure as u32 => Some(ValueKind::Closure),
+        x if x == ValueKind::PythonObject as u32 => Some(ValueKind::PythonObject),
+        x if x == ValueKind::PythonError as u32 => Some(ValueKind::PythonError),
+        x if x == ValueKind::Released as u32 => Some(ValueKind::Released),
+        _ => None,
+    }
+    .map_or(std::ptr::null(), |kind| legacy_descriptor_ref(kind))
 }
 
 /// Returns the process-lifetime descriptor for the native `str?` representation.
@@ -453,10 +463,10 @@ pub extern "C" fn avocet_value_descriptor_v1_for_id() -> *const ValueDescriptorV
     &DESC_ID
 }
 
-fn parse_key_kind(kind: u32) -> Option<ValueKind> {
+fn parse_key_kind(kind: u32) -> Option<MapKeyKind> {
     match kind {
-        x if x == ValueKind::Scalar as u32 => Some(ValueKind::Scalar),
-        x if x == ValueKind::String as u32 => Some(ValueKind::String),
+        x if x == MapKeyKind::Scalar as u32 => Some(MapKeyKind::Scalar),
+        x if x == MapKeyKind::String as u32 => Some(MapKeyKind::String),
         _ => None,
     }
 }
@@ -464,6 +474,11 @@ fn parse_key_kind(kind: u32) -> Option<ValueKind> {
 /// Legacy adapter used by JSON and existing native code until their call sites use `*_v1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_map_new(key_kind: ValueKind, value_kind: ValueKind) -> *mut u8 {
+    let key_kind = match key_kind {
+        ValueKind::Scalar => MapKeyKind::Scalar,
+        ValueKind::String => MapKeyKind::String,
+        _ => return std::ptr::null_mut(),
+    };
     unsafe { map_new(key_kind, legacy_descriptor(value_kind)) }
 }
 
@@ -486,7 +501,7 @@ pub unsafe extern "C" fn avocet_map_get(map: *const u8, key: u64, out: *mut u64)
     i64::from(status == MAP_OK && found != 0)
 }
 
-unsafe fn map_new(key_kind: ValueKind, descriptor: ValueDescriptorV1) -> *mut u8 {
+unsafe fn map_new(key_kind: MapKeyKind, descriptor: ValueDescriptorV1) -> *mut u8 {
     alloc_typed(NativeMap {
         entries: HashMap::new(),
         key_kind,
@@ -533,7 +548,10 @@ pub unsafe extern "C" fn avocet_map_insert_owned_v1(map: *mut u8, key: u64, valu
     }
     let owned_key = CaptureSlot {
         word: key,
-        kind: map.key_kind,
+        kind: match map.key_kind {
+            MapKeyKind::Scalar => ValueKind::Scalar,
+            MapKeyKind::String => ValueKind::String,
+        },
     };
     let incoming = match unsafe { StoredValue::move_from(map.value_descriptor, value) } {
         Ok(slot) => slot,
@@ -640,7 +658,7 @@ pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -
     let map = unsafe { &*map.cast::<NativeMap>() };
     assert!(matches!(key_stride, 1 | 8), "invalid Map key stride");
     assert!(
-        map.key_kind != ValueKind::String || key_stride == 8,
+        map.key_kind != MapKeyKind::String || key_stride == 8,
         "string Map keys require word-sized list elements"
     );
     let keys = avocet_list_new_layout(map.entries.len(), key_stride);
@@ -650,7 +668,7 @@ pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -
                 avocet_list_push_bytes(keys, (word as *const u64).cast(), key_stride)
             },
             Key::String(bytes) => {
-                debug_assert_eq!(map.key_kind, ValueKind::String);
+                debug_assert_eq!(map.key_kind, MapKeyKind::String);
                 let string = unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) };
                 unsafe { avocet_list_push_bytes(keys, (&string as *const *mut u8).cast(), 8) };
             }
@@ -909,6 +927,7 @@ mod map_descriptor_tests {
     #[test]
     fn v1_moves_clones_and_drops_a_two_word_value() {
         let _guard = DROP_TEST_LOCK.lock().unwrap();
+        crate::alloc::reset_alloc_stats();
         CLONES.store(0, Ordering::SeqCst);
         DROPS.store(0, Ordering::SeqCst);
         let descriptor = ValueDescriptorV1 {
@@ -918,14 +937,16 @@ mod map_descriptor_tests {
         };
         let mut map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &descriptor, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
             MAP_OK
         );
+        assert_eq!(crate::alloc::alloc_stats().alloc_count, 1);
         let mut source = Pair([11, 29]);
         assert_eq!(
             unsafe { avocet_map_insert_owned_v1(map, 4, (&mut source as *mut Pair).cast()) },
             MAP_OK
         );
+        assert_eq!(crate::alloc::alloc_stats().alloc_count, 1);
         assert_eq!(CLONES.load(Ordering::SeqCst), 0);
         assert_eq!(unsafe { avocet_map_contains_v1(map, 4) }, 1);
         assert_eq!(unsafe { avocet_map_contains_v1(map, 5) }, 0);
@@ -939,6 +960,7 @@ mod map_descriptor_tests {
         );
         assert_eq!(found, 1);
         assert_eq!(out, Pair([11, 29]));
+        assert_eq!(crate::alloc::alloc_stats().alloc_count, 1);
         assert_eq!(CLONES.load(Ordering::SeqCst), 1);
         let native = unsafe { &*map.cast::<NativeMap>() };
         assert!(matches!(
@@ -948,6 +970,7 @@ mod map_descriptor_tests {
 
         let mut copied = std::ptr::null_mut();
         assert_eq!(unsafe { avocet_map_copy_v1(map, &mut copied) }, MAP_OK);
+        assert_eq!(crate::alloc::alloc_stats().alloc_count, 2);
         assert_eq!(CLONES.load(Ordering::SeqCst), 2);
         let mut removed = Pair([0, 0]);
         let mut removed_found = 0;
@@ -964,6 +987,7 @@ mod map_descriptor_tests {
         );
         assert_eq!(removed_found, 1);
         assert_eq!(removed, Pair([11, 29]));
+        assert_eq!(crate::alloc::alloc_stats().alloc_count, 2);
         assert_eq!(CLONES.load(Ordering::SeqCst), 2);
         unsafe { drop_16((&mut out as *mut Pair).cast()) };
         unsafe { drop_16((&mut removed as *mut Pair).cast()) };
@@ -971,6 +995,9 @@ mod map_descriptor_tests {
         unsafe { avocet_map_drop_v1(copied) };
         assert_eq!(CLONES.load(Ordering::SeqCst), 2);
         assert_eq!(DROPS.load(Ordering::SeqCst), 3);
+        let stats = crate::alloc::alloc_stats();
+        assert_eq!((stats.alloc_count, stats.free_count), (2, 2));
+        assert_eq!((stats.live_objects, stats.live_bytes), (0, 0));
     }
 
     #[repr(align(16))]
@@ -982,7 +1009,7 @@ mod map_descriptor_tests {
         let scalar_desc = ValueDescriptorV1::trivial(8, 8);
         let mut scalar_map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &scalar_desc, &mut scalar_map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &scalar_desc, &mut scalar_map) },
             MAP_OK
         );
         let mut scalar = 44u64;
@@ -1000,7 +1027,7 @@ mod map_descriptor_tests {
         let large_desc = ValueDescriptorV1::trivial(32, 16);
         let mut map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &large_desc, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &large_desc, &mut map) },
             MAP_OK
         );
         let mut source = Large([0x5a; 32]);
@@ -1026,7 +1053,7 @@ mod map_descriptor_tests {
         let unit_desc = ValueDescriptorV1::trivial(0, 1);
         let mut unit_map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &unit_desc, &mut unit_map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &unit_desc, &mut unit_map) },
             MAP_OK
         );
         let mut unit = 0u8;
@@ -1062,7 +1089,7 @@ mod map_descriptor_tests {
         };
         let mut map = 1usize as *mut u8;
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &invalid, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &invalid, &mut map) },
             MAP_INVALID
         );
         assert_eq!(map, 1usize as *mut u8);
@@ -1071,7 +1098,7 @@ mod map_descriptor_tests {
             ..ValueDescriptorV1::trivial(8, 8)
         };
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &unsupported, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &unsupported, &mut map) },
             MAP_INVALID
         );
         assert_eq!(map, 1usize as *mut u8);
@@ -1082,7 +1109,7 @@ mod map_descriptor_tests {
         let descriptor = ValueDescriptorV1::trivial(8, 8);
         let mut map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::String as u32, &descriptor, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::String as u32, &descriptor, &mut map) },
             MAP_OK
         );
         let text = b"same-key";
@@ -1132,7 +1159,7 @@ mod map_descriptor_tests {
         let scalar = ValueDescriptorV1::trivial(8, 8);
         let mut inner = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &scalar, &mut inner) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &scalar, &mut inner) },
             MAP_OK
         );
         let mut word = 73u64;
@@ -1144,7 +1171,7 @@ mod map_descriptor_tests {
         let nested = legacy_descriptor(ValueKind::Map);
         let mut outer = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &nested, &mut outer) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &nested, &mut outer) },
             MAP_OK
         );
         let mut inner_word = inner;
@@ -1186,7 +1213,7 @@ mod map_descriptor_tests {
         };
         let mut map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &descriptor, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
             MAP_OK
         );
         let mut first = 1u64;
@@ -1220,7 +1247,7 @@ mod map_descriptor_tests {
         };
         let mut map = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &descriptor, &mut map) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
             MAP_OK
         );
         for key in 0..512u64 {
@@ -1248,7 +1275,7 @@ mod map_descriptor_tests {
         };
         let mut original = std::ptr::null_mut();
         assert_eq!(
-            unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &descriptor, &mut original) },
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut original) },
             MAP_OK
         );
         let mut value = [91u64, 17];

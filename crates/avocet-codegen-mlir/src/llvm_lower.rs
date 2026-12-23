@@ -2446,16 +2446,6 @@ impl LlvmIrEmitter {
                     // A map literal: the map takes the keys and values MIR moves into it.
                     "avocet.map" if self.executable => {
                         if let Some((res, _)) = result {
-                            self.decls.insert(
-                                "declare ptr @avocet_value_descriptor_v1_for_legacy_kind(i64)"
-                                    .into(),
-                            );
-                            if bool_attr(attrs, "optional_str") {
-                                self.decls.insert(
-                                    "declare ptr @avocet_value_descriptor_v1_for_optional_str()"
-                                        .into(),
-                                );
-                            }
                             self.decls
                                 .insert("declare i32 @avocet_map_new_v1(i32, ptr, ptr)".into());
                             self.decls.insert(

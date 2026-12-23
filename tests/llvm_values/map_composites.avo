@@ -149,6 +149,11 @@ fn direct_record_map_value() -> i64 {
     let previous_entry = snapshot[1]
     let current = current_entry.value
     let previous = previous_entry.value
+    let removed = values.remove(1)
+    assert match removed {
+        Some(entry) => entry.value == 29 and entry.name == "after",
+        none => false
+    }
     return current + previous
 }
 
@@ -174,10 +179,20 @@ fn nested_map_value() -> i64 {
     let mut values: {i64: {i64: str}} = {1: {2: "saved"}}
     let snapshot = values
     values[1] = {2: "new", 3: "more"}
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(inner) => inner[2] == "new" and inner.len == 2,
+        none => false
+    }
     let saved = snapshot[1]
     let previous = saved[2]
     let current = values[1]
     let changed = current[3]
+    let removed = values.remove(1)
+    assert match removed {
+        Some(inner) => inner[2] == "new" and inner[3] == "more" and inner.len == 2,
+        none => false
+    }
     let found = snapshot.contains(1)
     let nested_size = saved.len
     assert found

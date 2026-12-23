@@ -432,31 +432,12 @@ fn pool_elem(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// The runtime `ValueKind` a map slot of type `ty` drops itself with, as Cranelift's
-/// `value_kind` gives it; `None` for a value a native map literal does not hold.
-fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
-    use avocet_rt::ValueKind;
+/// The runtime Map key representation for `ty`. Map values use their concrete descriptor.
+fn map_key_kind(ty: &Ty) -> Option<avocet_rt::MapKeyKind> {
+    use avocet_rt::MapKeyKind;
     Some(match ty {
-        Ty::Str => ValueKind::String,
-        // LLVM has a dedicated stable descriptor for the nullable string niche. The legacy
-        // kind is only used to admit the one-word slot; map creation carries the descriptor
-        // choice separately so `none` is never treated as an owned string pointer.
-        Ty::Optional(inner) if **inner == Ty::Str => ValueKind::String,
-        Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
-        Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
-        Ty::Map { key, value }
-            if matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str)
-                && map_slot_kind(value).is_some() =>
-        {
-            ValueKind::Map
-        }
-        // `id_value` on MapInit selects the 16-byte trivial descriptor; this scalar kind only
-        // admits the typed Map path shared with the existing one-word slot validation.
-        Ty::Named { name, .. } if name == "std.arena.Id" => ValueKind::Scalar,
-        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
-            ValueKind::Scalar
-        }
-        Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
+        Ty::Str => MapKeyKind::String,
+        Ty::I64 | Ty::Bool => MapKeyKind::Scalar,
         _ => return None,
     })
 }
@@ -2804,10 +2785,9 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetObj)
             }
             MirRvalue::MapInit(entries) => {
-                // The runtime slot kinds of the keys and values, as Cranelift's map literal
-                // passes them to `avocet_map_new`; a native Release build needs both (Week 97).
+                // The runtime key representation and concrete descriptor for the moved values.
                 let kinds = match expected_avo_ty {
-                    Some(Ty::Map { key, value }) => map_slot_kind(key)
+                    Some(Ty::Map { key, value }) => map_key_kind(key)
                         .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
                         .zip(map_value_layout(self.value_layouts, self.enum_defs, value))
                         .map(|(key_kind, descriptor)| (key_kind, descriptor, ty_to_mlir(value))),

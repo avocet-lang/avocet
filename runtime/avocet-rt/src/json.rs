@@ -9,7 +9,6 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::ValueKind;
 use crate::alloc::{avocet_alloc, avocet_drop};
 use crate::collections::{
     avocet_list_drop, avocet_list_get, avocet_list_len, avocet_str_bytes, avocet_str_drop,
@@ -19,6 +18,7 @@ use crate::values::{
     avocet_map_drop_v1, avocet_map_insert_owned_v1, avocet_map_new_v1,
     avocet_value_descriptor_v1_for_legacy_kind, string_map_entries,
 };
+use crate::{MapKeyKind, ValueKind};
 
 /// Serialized by the compiler into a static layout descriptor at each concrete call site.
 #[derive(Debug, Serialize, Deserialize)]
@@ -478,7 +478,7 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 }
                 let mut map = std::ptr::null_mut();
                 let status =
-                    unsafe { avocet_map_new_v1(ValueKind::String as u32, descriptor, &mut map) };
+                    unsafe { avocet_map_new_v1(MapKeyKind::String as u32, descriptor, &mut map) };
                 if status != 0 {
                     return Err(de::Error::custom(format_args!(
                         "JSON map allocation failed with status {status}"
