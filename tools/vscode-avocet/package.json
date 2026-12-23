@@ -2,7 +2,7 @@
   "name": "avocet",
   "displayName": "Avocet",
   "description": "Official Avocet language support for VS Code and Cursor with syntax highlighting, built-in LSP, AI quick fixes, inline testing, code formatting, and seamless MCP integration.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "doosik71",
   "author": {
     "name": "Doosik Kim"

@@ -162,12 +162,40 @@ impl<'a> CfgLoweringContext<'a> {
 
 type PatternPayload<'a> = Vec<(usize, &'a HirPattern, Ty)>;
 
+/// Names the locals of one body so that a name identifies one binding. CFG MIR spells the
+/// receiver of a builtin method, and an index inside it, by name (`b.items.push`, `t[i].push`),
+/// so two bindings of one source name would be indistinguishable there.
+///
+/// Parameters keep their source names, which contract text refers to. A later binding of a name
+/// already in use, or one spelled like a temporary (`_t0`), becomes `name#id`; `#` cannot occur
+/// in a source identifier.
+fn unique_local_names(params: &[MirCfgParam], locals: &[LocalInfo]) -> Vec<String> {
+    let mut used: HashSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    let is_temp_spelling = |name: &str| {
+        name.strip_prefix("_t")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    locals
+        .iter()
+        .map(|l| {
+            let is_param = params.iter().any(|p| p.local == l.id);
+            if is_param || (!is_temp_spelling(&l.name) && used.insert(&l.name)) {
+                l.name.clone()
+            } else {
+                format!("{}#{}", l.name, l.id.0)
+            }
+        })
+        .collect()
+}
+
 struct CfgFnBuilder<'a> {
     ctx: &'a CfgLoweringContext<'a>,
     name: String,
     params: Vec<MirCfgParam>,
     return_type: Ty,
     locals: &'a [LocalInfo],
+    /// The CFG name of each local (see [`unique_local_names`]).
+    local_names: Vec<String>,
     contracts: &'a [HirContract],
     temps: Vec<MirTempInfo>,
     blocks: Vec<BasicBlock>,
@@ -183,7 +211,6 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
-    value_eq_plans: HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -201,12 +228,14 @@ impl<'a> CfgFnBuilder<'a> {
             insts: Vec::new(),
             terminator: MirTerminator::Unreachable,
         };
+        let local_names = unique_local_names(&params, locals);
         Self {
             ctx,
             name,
             params,
             return_type,
             locals,
+            local_names,
             contracts,
             temps: Vec::new(),
             blocks: vec![entry],
@@ -219,7 +248,6 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
-            value_eq_plans: HashMap::new(),
         }
     }
 
@@ -229,9 +257,10 @@ impl<'a> CfgFnBuilder<'a> {
         let cfg_locals = self
             .locals
             .iter()
-            .map(|l| MirCfgLocal {
+            .zip(self.local_names)
+            .map(|(l, name)| MirCfgLocal {
                 id: l.id,
-                name: l.name.clone(),
+                name,
                 ty: l.ty.clone(),
                 is_mut: l.is_mut,
                 is_param: param_ids.contains(&l.id),
@@ -246,7 +275,6 @@ impl<'a> CfgFnBuilder<'a> {
             return_type: self.return_type,
             temps: self.temps,
             blocks: self.blocks,
-            value_eq_plans: self.value_eq_plans,
             elided_rc_pairs: 0,
         }
     }
@@ -618,7 +646,14 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return;
                 }
-                if borrowed {
+                // A mutable borrowed binding is the cursor of a generated equality function
+                // (DESIGN-FE-003): every value it is bound to is kept alive by a parameter, so
+                // binding or rebinding it takes no reference.
+                let cursor = self
+                    .locals
+                    .get(local_id.0)
+                    .is_some_and(|l| l.borrowed && l.is_mut);
+                if borrowed || cursor {
                     self.borrowed_locals.insert(*local_id);
                 }
                 self.push_inst(MirInst::StorageLive {
@@ -898,13 +933,7 @@ impl<'a> CfgFnBuilder<'a> {
             .step
             .as_ref()
             .map(|step| self.lower_expr(step))
-            .unwrap_or_else(|| {
-                if range.ty.is_int() {
-                    MirOperand::ConstInt("1".into())
-                } else {
-                    MirOperand::ConstInt("1".into())
-                }
-            });
+            .unwrap_or_else(|| MirOperand::ConstInt("1".into()));
         if self.terminated {
             return;
         }
@@ -1682,9 +1711,6 @@ impl<'a> CfgFnBuilder<'a> {
                 value_eq_plan,
                 ..
             } => {
-                if let Some(plan) = value_eq_plan {
-                    self.value_eq_plans.insert(expr.span, plan.clone());
-                }
                 if let Some((id, ascii)) = string_for::ascii_comparison(expr)
                     && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
                 {
@@ -1697,6 +1723,46 @@ impl<'a> CfgFnBuilder<'a> {
                         },
                         expr.span,
                     );
+                }
+                // A structural comparison calls the generated equality function of its type
+                // (DESIGN-FE-003); `!=` negates the result of the same call. The Map function's
+                // own body is the one place that keeps the Map comparison.
+                if let Some(plan) = value_eq_plan
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && crate::value_eq_glue::eq_lowering(plan, plan.root)
+                        == crate::value_eq_glue::EqLowering::Function
+                {
+                    let ty = &plan.node(plan.root).ty;
+                    let callee = crate::value_eq_glue::eq_function_name(ty);
+                    let is_map = matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::MapEq { .. }
+                    );
+                    if !(is_map && callee == self.name) {
+                        let lhs = self.lower_expr(left);
+                        let rhs = self.lower_expr(right);
+                        let args = [lhs, rhs]
+                            .into_iter()
+                            .map(|operand| MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            })
+                            .collect();
+                        let equal =
+                            self.assign_temp(Ty::Bool, MirRvalue::Call { callee, args }, expr.span);
+                        return if *op == BinaryOp::Ne {
+                            self.assign_temp(
+                                Ty::Bool,
+                                MirRvalue::Unary {
+                                    op: avocet_parser::UnaryOp::Not,
+                                    operand: equal,
+                                },
+                                expr.span,
+                            )
+                        } else {
+                            equal
+                        };
+                    }
                 }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
@@ -2697,6 +2763,15 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn bind_pattern_local(&mut self, id: LocalId, rvalue: MirRvalue, span: ByteSpan) {
         let name = self.local_name(id);
+        // A borrowed payload binding (a generated equality function's, DESIGN-FE-003) reads
+        // a part of a parameter that outlives it, so it owns no reference.
+        if self
+            .locals
+            .get(id.0)
+            .is_some_and(|l| l.borrowed && !l.is_mut)
+        {
+            self.borrowed_locals.insert(id);
+        }
         self.push_inst(MirInst::StorageLive {
             local: id,
             name: name.clone(),
@@ -2722,9 +2797,10 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     fn local_name(&self, id: LocalId) -> String {
-        self.locals
+        self.local_names
             .get(id.0)
-            .map_or_else(|| format!("_local{}", id.0), |l| l.name.clone())
+            .cloned()
+            .unwrap_or_else(|| format!("_local{}", id.0))
     }
 
     fn place_ty(&self, place: &MirPlace) -> Option<Ty> {

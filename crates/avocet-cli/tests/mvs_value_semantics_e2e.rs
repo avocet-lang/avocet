@@ -130,15 +130,14 @@ fn release_llvm_ir_copies_shared_values_through_the_runtime() {
     assert!(ir.contains("call ptr @avocet_cow_list("), "{ir}");
 }
 
-#[test]
-fn webassembly_copies_a_shared_record_before_updating_it() {
-    let avocet = env!("CARGO_BIN_EXE_avocet");
-    let fixture = workspace_root().join("tests/wasm/mvs_cow.avo");
-    let wasm = temp_path("cow", ".wasm");
-    let build = Command::new(avocet)
+/// Builds `fixture` for WebAssembly and prints `expression` over its exports `e` with Node.js.
+/// `None` without Node.js, which CI must have.
+fn node_output(name: &str, fixture: &str, expression: &str) -> Option<Vec<String>> {
+    let wasm = temp_path(name, ".wasm");
+    let build = Command::new(env!("CARGO_BIN_EXE_avocet"))
         .args(["build", "--target=wasm32-wasip2", "-o"])
         .arg(&wasm)
-        .arg(&fixture)
+        .arg(workspace_root().join(fixture))
         .output()
         .unwrap();
     assert!(
@@ -155,23 +154,146 @@ fn webassembly_copies_a_shared_record_before_updating_it() {
         node_ok || std::env::var("CI").is_err(),
         "node.js runtime expected for WASM host verification"
     );
-    if node_ok {
+    let lines = node_ok.then(|| {
+        let script = format!(
+            "import fs from 'node:fs';
+             // Exports are called without `main`, so the WASI imports only have to exist.
+             const wasi_snapshot_preview1 = new Proxy({{}}, {{ get: () => () => 0 }});
+             const {{ instance }} = await WebAssembly.instantiate(
+                 fs.readFileSync(process.argv[1]), {{ wasi_snapshot_preview1 }});
+             const e = instance.exports;
+             console.log({expression});"
+        );
         let run = Command::new("node")
-            .args([
-                "--input-type=module",
-                "-e",
-                "import fs from 'node:fs';
-                 const { instance } = await WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {});
-                 const e = instance.exports;
-                 console.log(`${e.shared_update(7n)} ${e.unique_update(7n)}`);",
-            ])
+            .args(["--input-type=module", "-e", &script])
             .arg(&wasm)
             .output()
             .unwrap();
-        // `a` keeps x = 7 while its copy `b` takes x = 10; the unique record changes in place.
-        assert_eq!(output_lines(&run), ["710 82"]);
-    }
+        output_lines(&run)
+    });
     for ext in ["wasm", "wit", "component.wasm"] {
         let _ = fs::remove_file(wasm.with_extension(ext));
+    }
+    lines
+}
+
+#[test]
+fn webassembly_copies_a_shared_record_before_updating_it() {
+    let lines = node_output(
+        "cow",
+        "tests/wasm/mvs_cow.avo",
+        "`${e.shared_update(7n)} ${e.unique_update(7n)}`",
+    );
+    // `a` keeps x = 7 while its copy `b` takes x = 10; the unique record changes in place.
+    if let Some(lines) = lines {
+        assert_eq!(lines, ["710 82"]);
+    }
+}
+
+#[test]
+fn push_changes_only_the_list_it_names_natively_and_in_webassembly() {
+    let fixture = "tests/wasm/list_push_cow.avo";
+    let native = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(workspace_root().join(fixture))
+        .output()
+        .unwrap();
+    let report = output_lines(&native).join("\n");
+    assert!(report.contains("1 passed; 0 failed"), "{report}");
+
+    // The values the native test asserts.
+    let expected = [
+        ("scalar_list", 102),
+        ("spare_capacity", 203),
+        ("string_list", 103),
+        ("narrow_list", 304),
+        ("record_field", 102),
+        ("list_moved_into_a_record", 102),
+        ("nested_record_field", 102),
+        ("tuple_element", 102),
+        ("borrowed_parameter", 102),
+        ("mutable_parameter", 102),
+        ("loop_growth", 109),
+    ];
+    let calls: Vec<String> = expected
+        .iter()
+        .map(|(name, _)| format!("`{name} ${{e.{name}()}}`"))
+        .collect();
+    let lines = node_output(
+        "push",
+        fixture,
+        &format!("[{}].join('\\n')", calls.join(", ")),
+    );
+    if let Some(lines) = lines {
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|(name, value)| format!("{name} {value}"))
+            .collect();
+        assert_eq!(lines, expected);
+    }
+}
+
+#[test]
+fn copies_made_by_shared_container_updates_are_released() {
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let fixture = workspace_root().join("tests/ui/pass/shared_container_updates_release.avo");
+    let tests = Command::new(avocet)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    let report = output_lines(&tests).join("\n");
+    assert!(report.contains("5 passed; 0 failed"), "{report}");
+
+    for flags in [&["run"][..], &["run", "--release"][..]] {
+        let run = Command::new(avocet)
+            .args(flags)
+            .arg(&fixture)
+            .output()
+            .unwrap();
+        assert_eq!(output_lines(&run), ["112 2"], "{flags:?}");
+    }
+}
+
+#[test]
+fn a_shadowed_binding_is_updated_and_released_on_its_own() {
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let values = "tests/wasm/shadowed_bindings.avo";
+    let releases = "tests/ui/pass/shadowed_bindings_release.avo";
+    for fixture in [values, releases] {
+        let tests = Command::new(avocet)
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .arg("test")
+            .arg(workspace_root().join(fixture))
+            .output()
+            .unwrap();
+        let report = output_lines(&tests).join("\n");
+        assert!(report.contains("1 passed; 0 failed"), "{report}");
+    }
+    // Executables, because a receiver released twice crashed only there.
+    for flags in [&["run"][..], &["run", "--release"][..]] {
+        for (fixture, expected) in [
+            (values, &["232 124 151 36", "1224 124 4"][..]),
+            (releases, &["inner 3", "outer 2", "3", "213"][..]),
+        ] {
+            let run = Command::new(avocet)
+                .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+                .args(flags)
+                .arg(workspace_root().join(fixture))
+                .output()
+                .unwrap();
+            assert_eq!(output_lines(&run), expected, "{flags:?} {fixture}");
+        }
+    }
+    let lines = node_output(
+        "shadowed",
+        values,
+        "`${e.record_field()} ${e.same_block()} ${e.nested_loops()} ${e.early_return()} \
+          ${e.index_name()} ${e.another_type()} ${e.contract_parameter()}`",
+    );
+    if let Some(lines) = lines {
+        assert_eq!(lines, ["232 124 151 36 1224 124 4"]);
     }
 }

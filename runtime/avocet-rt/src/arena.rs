@@ -24,6 +24,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::alloc::{avocet_alloc, avocet_drop_with_dtor};
+use crate::collections::ElemSizeFn;
 
 /// Lightweight 128-bit generational value handle referencing a slot inside [`Pool<T>`].
 ///
@@ -369,12 +370,13 @@ struct AvocetArenaBox {
 }
 
 /// The release of one pool value: nothing for plain words (and for pools the tree translator
-/// creates, which never count references), the string drop, or a heap box of `size` bytes
-/// whose children `scan` releases on the deferred free-list.
+/// creates, which never count references), the string drop, or a heap box of `size` bytes, or
+/// of the size `sizer` measures, whose children `scan` releases on the deferred free-list.
 #[derive(Clone, Copy)]
 struct ElemRelease {
     kind: i64,
     size: usize,
+    sizer: Option<ElemSizeFn>,
     scan: Option<crate::deferred::ChildScanFn>,
 }
 
@@ -386,6 +388,7 @@ impl ElemRelease {
     const NONE: ElemRelease = ElemRelease {
         kind: RELEASE_NONE,
         size: 0,
+        sizer: None,
         scan: None,
     };
 
@@ -395,10 +398,11 @@ impl ElemRelease {
             RELEASE_STR => unsafe {
                 crate::collections::avocet_str_drop(value as *mut u8);
             },
-            RELEASE_BOX => unsafe {
+            RELEASE_BOX if value != 0 => unsafe {
+                let value = value as *mut u8;
                 crate::deferred::avocet_enqueue_deferred_child(
-                    value as *mut u8,
-                    self.size,
+                    value,
+                    self.sizer.map_or(self.size, |sizer| sizer(value)),
                     8,
                     self.scan,
                 );
@@ -468,7 +472,32 @@ pub extern "C" fn avocet_arena_new_owned(
 ) -> *mut u8 {
     let arena = avocet_arena_new(initial_cap);
     let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
-    a.release = ElemRelease { kind, size, scan };
+    a.release = ElemRelease {
+        kind,
+        size,
+        sizer: None,
+        scan,
+    };
+    arena
+}
+
+/// [`avocet_arena_new_owned`] for heap boxes of varying size, such as enum boxes of variants
+/// with different payload counts: `sizer` measures each value, as in
+/// [`avocet_list_drop_sized`](crate::collections::avocet_list_drop_sized).
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_arena_new_sized(
+    initial_cap: usize,
+    sizer: ElemSizeFn,
+    scan: Option<crate::deferred::ChildScanFn>,
+) -> *mut u8 {
+    let arena = avocet_arena_new(initial_cap);
+    let a = unsafe { &mut *(arena as *mut AvocetArenaBox) };
+    a.release = ElemRelease {
+        kind: RELEASE_BOX,
+        size: 0,
+        sizer: Some(sizer),
+        scan,
+    };
     arena
 }
 
@@ -721,5 +750,49 @@ mod identity_tests {
         assert_eq!(copy.get(id), Some(&10));
         assert_eq!(original.pool_id, copy.pool_id);
         assert_eq!(original.insert(20).pool_id(), copy.insert(30).pool_id());
+    }
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    use crate::alloc::{avocet_drop, avocet_dup};
+
+    /// The size of a test box: its first word counts the words after it.
+    unsafe extern "C" fn measure(value: *mut u8) -> usize {
+        8 + 8 * unsafe { *(value as *const usize) }
+    }
+
+    fn boxed(words: usize) -> *mut u8 {
+        let payload = avocet_alloc(8 + 8 * words, 8);
+        unsafe { *(payload as *mut usize) = words };
+        payload
+    }
+
+    #[test]
+    fn a_sized_pool_releases_boxes_of_different_sizes() {
+        let values = [boxed(0), boxed(1), boxed(3)];
+        let pool = avocet_arena_new_sized(0, measure, None);
+        unsafe {
+            for value in values {
+                avocet_dup(value);
+                avocet_arena_insert(pool, value as i64, ptr::null_mut());
+            }
+            assert_eq!(avocet_arena_owns(pool), 1);
+            let copy = avocet_arena_clone(pool);
+            avocet_arena_clear(pool);
+            assert!(avocet_arena_drop(pool));
+            for value in values {
+                assert!(
+                    !crate::avocet_is_unique(value),
+                    "the copy keeps its reference"
+                );
+            }
+            assert!(avocet_arena_drop(copy));
+            for (value, words) in values.into_iter().zip([0, 1, 3]) {
+                assert!(crate::avocet_is_unique(value));
+                assert!(avocet_drop(value, 8 + 8 * words, 8));
+            }
+        }
     }
 }

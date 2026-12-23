@@ -151,7 +151,6 @@ pub(super) fn compile_adapters<M: Module>(
             insts,
             terminator: MirTerminator::Return { value: None },
         }],
-        value_eq_plans: Default::default(),
         elided_rc_pairs: 0,
     };
     let mut ctx = module.make_context();

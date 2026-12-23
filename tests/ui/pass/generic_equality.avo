@@ -1,0 +1,66 @@
+// Equality inside generic code is checked per instance, and a comparison with `none` asks
+// nothing of the payload type.
+use std.arena
+
+// A record holding a function value has no equality.
+struct Handler {
+    run: fn(i64) -> i64
+}
+
+fn inc(x: i64) -> i64 {
+    return x + 1
+}
+
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+impl<T> Pair<T> {
+    fn same(self) -> bool {
+        return self.a == self.b
+    }
+}
+
+struct Holder<T> {
+    value: T?
+}
+
+impl<T> Holder<T> {
+    fn missing(self) -> bool {
+        return self.value == none
+    }
+}
+
+fn is_none<T>(value: T?) -> bool {
+    return value == none
+}
+
+test "a generic method compares its concrete fields" {
+    assert Pair { a: 1, b: 1 }.same()
+    assert Pair { a: "x", b: "y" }.same() == false
+}
+
+test "a generic comparison with none accepts a payload without equality" {
+    let present: Handler? = Some(Handler { run: inc })
+    let absent: Handler? = none
+    assert is_none(present) == false
+    assert is_none(absent)
+    let holder = Holder { value: Some(Handler { run: inc }) }
+    assert holder.missing() == false
+}
+
+test "a pool removes values without equality" {
+    let mut pool: Pool<Handler> = Pool.new()
+    let id = pool.insert(Handler { run: inc })
+    let first = pool.remove(id)
+    assert first != none
+    let second = pool.remove(id)
+    assert second == none
+}
+
+pub fn main() {
+    let present: Handler? = Some(Handler { run: inc })
+    println(is_none(present))
+    println(Pair { a: 2, b: 2 }.same())
+}

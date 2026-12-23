@@ -343,6 +343,7 @@ pub struct HirBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum HirStmt {
     Let {
         local_id: LocalId,
@@ -404,6 +405,7 @@ pub struct HirIterationPlan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum HirIterationSource {
     Expression(HirExpr),
     Range(HirRange),

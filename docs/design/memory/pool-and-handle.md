@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-23
 related: [ADR-0004, RFC-0023, DESIGN-MEM-006, DESIGN-MEM-004, ARCH-MEM-001]
 ---
 
@@ -48,6 +48,15 @@ ID는 두 개의 64비트 워드다.
 | `get`, `remove` | `none` |
 | `contains`, `set` | `false` |
 
+풀은 저장한 값마다 참조 하나를 소유하고 `clear`, 교체, 풀 해제에서 놓는다. 해제 방법은 풀을 만들 때 정한다.
+
+| 값 | 생성 함수 | 해제 |
+| --- | --- | --- |
+| 참조를 세지 않는 워드, `str`, 크기가 고정된 상자 | `avocet_arena_new_owned` | 종류와 고정 크기, 자식 스캐너 |
+| enum | `avocet_arena_new_sized` | variant마다 상자 크기가 다르므로 값마다 크기 함수를 부른다. 리스트의 `avocet_list_drop_sized`와 같은 함수를 쓴다. |
+
+참조를 세는 타입의 해제 방법을 정할 수 없으면 코드 생성을 오류로 끝낸다. 해제할 것이 없는 값으로 처리하지 않는다. LLVM은 enum 값의 풀을 다루는 함수를 Cranelift로 넘긴다. 이 방식을 descriptor로 바꾸는 제안은 [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)에 있다.
+
 ## Error Handling and Edge Cases
 
 풀을 복사하면 복사 전의 ID는 양쪽에서 유효하다. 복사본을 각각 고친 뒤 같은 인덱스와 세대로 발급한 ID는 서로 구별되지 않는다. 런타임은 이를 검출하지 않는다.
@@ -77,13 +86,15 @@ ID 저장 공간은 16바이트다. 조회에는 식별자 비교가 추가된�
 
 ## Testing and Verification
 
-[`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs), [`std_arena_graph.avo`](../../../tests/ui/pass/std_arena_graph.avo), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)와 런타임의 `arena` 테스트가 검사한다.
+[`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs), [`std_arena_graph.avo`](../../../tests/ui/pass/std_arena_graph.avo), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`pool_enum_release.avo`](../../../tests/ui/pass/pool_enum_release.avo)와 런타임의 `arena` 테스트가 검사한다.
 
 ## Implementation Status
 
 기존 128-bit Id ABI와 Pool operation은 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)) 및 backend에 구현되어 있다. RFC-0023의 retired sentinel, `E3026`, generation 경계 회귀와 backend parity는 아직 구현해야 한다.
 
 ## Known Limitations
+
+Cranelift arena slots currently pass one-word values through the Pool runtime ABI. `Pool<Id<T>>` and `Pool<Id<T>?>` are rejected with `E4017`; descriptor-sized slots are proposed in [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md). [The diagnostic regression](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs) checks local, field, parameter and return positions.
 
 클로저의 캡처 슬롯은 한 워드라서 `Id<T>`를 캡처할 수 없다. [함수 값](../codegen/function-values.md#known-limitations)
 

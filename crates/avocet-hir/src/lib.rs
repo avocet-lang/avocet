@@ -37,9 +37,11 @@ pub use ty::{Ty, int_literal_value};
 pub use value_eq::{
     EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
     ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,
-    ValueEqRequirement,
+    ValueEqRequirement, has_primitive_equality,
 };
-pub use value_layout::{AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation};
+pub use value_layout::{
+    AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation, is_niche_optional, needs_rc,
+};
 
 /// A resolved source reference and the declaration it denotes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,37 +209,34 @@ fn bad(x: i64, y: f64) -> f64 {
         let src = SourceFile::new(
             "eq_unsupported.avo",
             r#"
-struct Point {
-    x: i64
-    y: i64
+struct Handler {
+    run: fn(i64) -> i64
 }
 
-enum Color {
-    Red
-    Blue
+enum Msg {
+    Quit
+    Call(fn(i64) -> i64)
 }
 
 fn bad(
-    a: Point,
-    b: Point,
-    c1: Color,
-    c2: Color,
-    t1: (i64, i64),
-    t2: (i64, i64),
-    op1: Point?,
-    op2: Point?,
-    r1: Result<Point, str>,
-    m1: {str: i64},
-    m2: {str: i64},
+    a: Handler,
+    h: Handler,
+    c1: Msg,
+    c2: Msg,
+    t1: (i64, fn(i64) -> i64),
+    t2: (i64, fn(i64) -> i64),
+    op1: Handler?,
+    op2: Handler?,
+    r1: Result<Handler, str>,
+    m1: {str: u8},
+    m2: {str: u8},
     f1: fn(i64) -> i64,
     f2: fn(i64) -> i64,
-    ps1: [Point],
-    ps2: [Point],
-    nested1: [[i64]],
-    nested2: [[i64]],
+    ps1: [Handler],
+    ps2: [Handler],
 ) -> bool {
-    let _s_eq = a == b
-    let _s_ne = a != b
+    let _s_eq = a == h
+    let _s_ne = a != h
     let _e_eq = c1 == c2
     let _t_eq = t1 == t2
     let _o_eq = op1 == op2
@@ -246,7 +245,6 @@ fn bad(
     let _m_eq = m1 == m2
     let _f_eq = f1 == f2
     let _ps_eq = ps1 == ps2
-    let _n_eq = nested1 == nested2
     return _s_eq
 }
 "#,
@@ -254,15 +252,24 @@ fn bad(
         let parsed = avocet_parser::parse(&src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let hir = lower_and_check(&src, &parsed.program);
+        // `{str: u8}` has value equality (RFC-0019): its values compare through the common
+        // equality functions (DESIGN-FE-003), so only the other nine comparisons are rejected.
         assert_eq!(
             hir.diagnostics.len(),
-            11,
-            "expected 11 E4001 errors, got:\n{:#?}",
+            9,
+            "expected 9 E4001 errors, got:\n{:#?}",
             hir.diagnostics
         );
         assert!(
             hir.diagnostics.iter().all(|d| d.code.as_str() == "E4001"),
             "expected only E4001 diagnostics, got {:?}",
+            hir.diagnostics
+        );
+        assert!(
+            hir.diagnostics
+                .iter()
+                .all(|d| !d.message.contains("Map value")),
+            "Map equality over u8 values is accepted, got {:?}",
             hir.diagnostics
         );
     }

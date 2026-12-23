@@ -119,6 +119,42 @@ impl std::fmt::Display for ValueEqPlanError {
 
 impl std::error::Error for ValueEqPlanError {}
 
+/// Whether values of `ty` compare with a primitive comparison that every backend implements:
+/// a scalar (`ScalarEq`), an `Id<T>` identity (`IdentityEq`), or the niche optional `Id<T>?`
+/// or `ffi.Ptr?`, whose `none` is the zero word, so word equality is its variant and payload
+/// equality. Every other comparable type compares structurally, through its generated
+/// equality function (DESIGN-FE-003).
+pub fn has_primitive_equality(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::F32
+            | Ty::F64
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Unit
+    ) || matches!(
+        ty,
+        Ty::Named { name, .. } if matches!(
+            name.as_str(),
+            "std.arena.Id" | "std.time.Duration" | "std.time.Instant" | "ffi.Ptr"
+        )
+    ) || matches!(
+        ty,
+        Ty::Optional(inner) if matches!(
+            inner.as_ref(),
+            Ty::Named { name, .. } if matches!(name.as_str(), "std.arena.Id" | "ffi.Ptr")
+        )
+    )
+}
+
 impl ValueEqPlan {
     pub fn build(
         ty: &Ty,
@@ -143,120 +179,102 @@ impl ValueEqPlan {
         &self.nodes[id.0 as usize]
     }
 
-    /// Checks whether the legacy backend path can lower every node in this plan today.
-    /// Structural plan forms remain representable before all backends implement them.
+    /// The fields of the Record node `record` that recurse directly into it: fields of type
+    /// `T?` for the Record type `T` whose payload node is `record` itself, by field index.
+    pub fn self_recursive_fields(&self, record: ValueEqPlanId) -> Vec<usize> {
+        let ValueEqKind::RecordEq { fields } = &self.node(record).kind else {
+            return Vec::new();
+        };
+        fields
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, child))| self.is_self_edge(record, *child))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Whether `optional` is the `T?` node of a field of the Record node `record` of type `T`
+    /// whose payload is `record` itself.
+    fn is_self_edge(&self, record: ValueEqPlanId, optional: ValueEqPlanId) -> bool {
+        let node = self.node(optional);
+        matches!(self.node(record).kind, ValueEqKind::RecordEq { .. })
+            && matches!(&node.ty, Ty::Optional(inner) if **inner == self.node(record).ty)
+            && matches!(&node.kind, ValueEqKind::VariantEq { variants }
+                if variants.iter().all(|(_, payload)| payload.iter().all(|id| *id == record)))
+    }
+
+    /// Checks that code generation can compare values of this plan. Every finite plan is
+    /// compared by the generated equality functions (DESIGN-FE-003), whatever its nesting.
+    /// The only recursion is a Record's direct `T?` field of its own type, which the Record's
+    /// function follows with an explicit work stack, so the native stack does not grow with
+    /// the value depth (RFC-0019). Any other cycle is rejected.
     pub fn validate_current_lowering(&self) -> Result<(), ValueEqPlanError> {
-        fn scalar_supported(ty: &Ty) -> bool {
-            matches!(
-                ty,
-                Ty::Error
-                    | Ty::I8
-                    | Ty::I16
-                    | Ty::I32
-                    | Ty::I64
-                    | Ty::U8
-                    | Ty::U16
-                    | Ty::U32
-                    | Ty::U64
-                    | Ty::F32
-                    | Ty::F64
-                    | Ty::Bool
-                    | Ty::Str
-                    | Ty::Unit
-            ) || matches!(
-                ty,
-                Ty::Named { name, .. }
-                    if matches!(name.as_str(), "std.time.Duration" | "std.time.Instant" | "ffi.Ptr")
-            )
-        }
-
-        fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
-            scalar_supported(&node.ty)
-                || matches!(
-                    (&node.ty, &node.kind),
-                    (Ty::Named { name, .. }, ValueEqKind::IdentityEq) if name == "std.arena.Id"
-                )
-                || matches!(
-                    (&node.ty, &node.kind),
-                    (Ty::Tuple(elements), ValueEqKind::TupleEq { elements: plans })
-                        if elements.is_empty() && plans.is_empty()
-                )
-                || matches!(
-                    (&node.ty, &node.kind),
-                    (
-                        Ty::Optional(inner),
-                        ValueEqKind::VariantEq { .. }
-                    ) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                        || matches!(inner.as_ref(), Ty::Named { name, .. } if name == "ffi.Ptr")
-                )
-        }
-
-        fn check(
+        fn visit(
             plan: &ValueEqPlan,
             id: ValueEqPlanId,
             path: &mut Vec<String>,
-            visited: &mut std::collections::HashSet<ValueEqPlanId>,
-            allow_aggregate_root: bool,
+            active: &mut Vec<ValueEqPlanId>,
+            done: &mut std::collections::HashSet<ValueEqPlanId>,
         ) -> Result<(), ValueEqPlanError> {
-            if !visited.insert(id) {
+            if done.contains(&id) {
                 return Ok(());
             }
-            let node = plan.node(id);
-            let unsupported = || ValueEqPlanError {
-                ty: node.ty.clone(),
-                path: path.clone(),
-            };
-            match &node.kind {
-                ValueEqKind::ScalarEq if scalar_supported(&node.ty) => Ok(()),
-                ValueEqKind::IdentityEq if matches!(&node.ty, Ty::Named { name, .. } if name == "std.arena.Id") => {
-                    Ok(())
-                }
-                ValueEqKind::SequenceEq { element }
-                    if flat_element_supported(plan.node(*element)) =>
+            if active.contains(&id) {
+                // `record -> T? -> record` (entered at either node): a direct self-recursive
+                // Record field.
+                let start = active.iter().position(|active| *active == id).unwrap_or(0);
+                if let [first, second] = active[start..]
+                    && (plan.is_self_edge(first, second) || plan.is_self_edge(second, first))
                 {
-                    Ok(())
+                    return Ok(());
                 }
-                ValueEqKind::VariantEq { variants }
-                    if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
-                {
-                    for (variant, fields) in variants {
-                        for (index, child) in fields.iter().enumerate() {
-                            path.push(format!("{variant}[{index}]"));
-                            check(plan, *child, path, visited, false)?;
-                            path.pop();
-                        }
-                    }
-                    Ok(())
-                }
-                ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
-                ValueEqKind::TupleEq { elements }
-                    if allow_aggregate_root
-                        && elements.iter().all(|child| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
-                {
-                    Ok(())
-                }
-                ValueEqKind::RecordEq { fields }
-                    if allow_aggregate_root
-                        && fields.iter().all(|(_, child)| {
-                            matches!(plan.node(*child).kind, ValueEqKind::ScalarEq)
-                                && scalar_supported(&plan.node(*child).ty)
-                        }) =>
-                {
-                    Ok(())
-                }
-                _ => Err(unsupported()),
+                return Err(ValueEqPlanError {
+                    ty: plan.node(id).ty.clone(),
+                    path: path.clone(),
+                });
             }
+            active.push(id);
+            let node = plan.node(id);
+            let children: Vec<(String, ValueEqPlanId)> = match &node.kind {
+                ValueEqKind::ScalarEq | ValueEqKind::IdentityEq => Vec::new(),
+                ValueEqKind::SequenceEq { element } => vec![("list element".into(), *element)],
+                ValueEqKind::RecordEq { fields } => fields
+                    .iter()
+                    .map(|(name, child)| (format!("field `{name}`"), *child))
+                    .collect(),
+                ValueEqKind::TupleEq { elements } => elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, child)| (format!("tuple element {index}"), *child))
+                    .collect(),
+                ValueEqKind::VariantEq { variants } => variants
+                    .iter()
+                    .flat_map(|(variant, fields)| {
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(move |(index, child)| (format!("{variant}[{index}]"), *child))
+                    })
+                    .collect(),
+                ValueEqKind::MapEq { key, value } => {
+                    vec![("Map key".into(), *key), ("Map value".into(), *value)]
+                }
+            };
+            for (step, child) in children {
+                path.push(step);
+                visit(plan, child, path, active, done)?;
+                path.pop();
+            }
+            active.pop();
+            done.insert(id);
+            Ok(())
         }
-
-        check(
+        visit(
             self,
             self.root,
             &mut Vec::new(),
+            &mut Vec::new(),
             &mut std::collections::HashSet::new(),
-            true,
         )
     }
 }
@@ -334,7 +352,10 @@ impl PlanBuilder<'_> {
             }
             Ty::Map { key, value } => {
                 if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
-                    return Err(self.error(key));
+                    self.path.push("Map key".into());
+                    let error = self.error(key);
+                    self.path.pop();
+                    return Err(error);
                 }
                 let key = self.plan(key)?;
                 self.path.push("Map value".into());

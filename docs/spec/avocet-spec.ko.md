@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.17-ko
+spec_version: 0.4.18-ko
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -252,7 +252,7 @@ Pool identity 공간이 소진되면 `Pool.new` 또는 `Pool.with_capacity`는 `
 
 구조체 필드는 선언 순서대로 인코딩하고 맵 키는 바이트 순서대로 정렬한다. 역직렬화할 때는 기본값이 선언된 필드도 입력에 포함되어야 한다. 알 수 없는 필드, 중복 필드나 맵 키, 잘못된 JSON, 범위를 벗어난 숫자는 `Err(JsonError)`를 반환한다. `JsonError`의 `msg: str`, `line: i64`, `column: i64`는 파서의 메시지와 위치를 담는다. 유한하지 않은 부동소수점은 `null`로 인코딩한다. 디코딩으로 생성한 구조체에는 생성 불변식을 적용하며, 위반 시 기존 계약 오류 `E3014`를 발생시킨다.
 
-코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, 부호 있는 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀을 확장 가능한 선형 메모리에 저장한다. 일반 힙 회수, 부동소수점 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
+코어 WebAssembly의 `print`와 `println`은 WASI Preview 1 `fd_write`로 출력한다. WASI Preview 2 컴포넌트는 그 출력을 Preview 2 표준 출력 스트림에 연결하며, 공개 함수를 canonical ABI로 내보낸다. 두 함수는 WebAssembly에서 문자열, `u64`를 제외한 정수, 불리언을 지원한다. 게스트는 리스트·문자열·열거형 페이로드·풀을 확장 가능한 선형 메모리에 저장한다. 일반 힙 회수, 부동소수점과 `u64` 출력, 명시적 보간 포맷, WASM `std.par` 커널은 후속 작업이다.
 
 ```avocet
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)

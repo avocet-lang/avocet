@@ -40,6 +40,11 @@ const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
 
 pub(super) const FN_ALLOC: u32 = 1;
+/// The header of a stack-promoted record or list, which linear memory holds like any other.
+/// MIR counts no references to it, so it never says it is unique and an update that needs a
+/// unique object copies it. A negative count stays negative through `__avocet_rc_inc`, and
+/// `__avocet_rc_dec` leaves it alone.
+const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const FN_RC_INC: u32 = 2;
 pub(super) const FN_RC_DEC: u32 = 3;
 pub(super) const FN_LIST_NEW: u32 = 4;
@@ -50,7 +55,9 @@ const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
 const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
 const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
 const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
-const FN_BOUNDS_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_SHIFT_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_CLAMP_TRAP: u32 = FN_SHIFT_TRAP + 1;
+const FN_BOUNDS_TRAP: u32 = FN_CLAMP_TRAP + 1;
 const FN_WRITE_STDOUT: u32 = FN_BOUNDS_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
@@ -261,7 +268,13 @@ pub(crate) fn emit_wasm_module(
         params: vec![],
         results: vec![],
     });
-    for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
+    for _ in [
+        FN_CONTRACT_TRAP,
+        FN_OVERFLOW_TRAP,
+        FN_DIV_ZERO_TRAP,
+        FN_SHIFT_TRAP,
+        FN_CLAMP_TRAP,
+    ] {
         func_type_indices.push(trap_sig);
         // A host may reuse an instance after a bounds trap.
         code_bodies.push(vec![0, 0x41, 0, 0x24, 6, 0x00, 0x0B]); // clear bounds code; unreachable
@@ -303,9 +316,12 @@ pub(crate) fn emit_wasm_module(
         fn_index_map.insert(f.name.clone(), (user_function_start + i as u32, sig));
     }
 
-    // Compile each user `MlirFunc` to valid Core WASM bytecode.
+    // Compile each user `MlirFunc` to valid Core WASM bytecode. Every function's unsupported
+    // operations are reported, so an operation inside a generated equality function (such as
+    // Map equality) reaches the diagnostic even when its caller fails too.
+    let mut errors = Vec::new();
     for f in &module.functions {
-        let body = compile_mlir_func_to_wasm(
+        match compile_mlir_func_to_wasm(
             f,
             &fn_index_map,
             &field_offsets,
@@ -313,8 +329,13 @@ pub(crate) fn emit_wasm_module(
             imports,
             sys_index,
             &mut data,
-        )?;
-        code_bodies.push(body);
+        ) {
+            Ok(body) => code_bodies.push(body),
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
 
     let (resolve, world) = parse_component_wit(&wit.wit_text, false)?;
@@ -473,11 +494,13 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     let mut names = Vec::new();
-    write_u32_leb(&mut names, 4);
+    write_u32_leb(&mut names, 6);
     for (index, name) in [
         (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
         (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
         (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+        (FN_SHIFT_TRAP, "E3024: invalid_shift_count"),
+        (FN_CLAMP_TRAP, "E3025: invalid_clamp_bounds"),
         (FN_BOUNDS_TRAP, "E3023: index_out_of_bounds"),
     ] {
         write_u32_leb(&mut names, imports + index);
@@ -1472,6 +1495,80 @@ impl<'a> WasmFnCompiler<'a> {
         write_i64_leb(&mut self.code, value);
     }
 
+    /// RFC-0022 shift on 64-bit words that MLIR widened with their signedness. Any count
+    /// outside `0..width` is `E3024`: read as unsigned, a negative count is also too large,
+    /// and the check comes before the shift so WASM's count masking never applies. A left
+    /// shift keeps the low `width` bits, re-extended for a signed type.
+    fn emit_checked_shift(
+        &mut self,
+        result: &MlirValue,
+        lhs: &MlirValue,
+        rhs: &MlirValue,
+        width: i64,
+        signed: bool,
+        shl: bool,
+    ) {
+        const WORD: WasmValType = WasmValType::I64;
+        self.emit_get(rhs, WORD);
+        self.emit_i64_const(width);
+        self.code.push(0x5A); // i64.ge_u
+        self.emit_integer_trap_if(FN_SHIFT_TRAP);
+        self.emit_get(lhs, WORD);
+        self.emit_get(rhs, WORD);
+        self.code.push(match (shl, signed) {
+            (true, _) => 0x86,      // i64.shl
+            (false, true) => 0x87,  // i64.shr_s
+            (false, false) => 0x88, // i64.shr_u
+        });
+        if shl && width < 64 {
+            self.emit_i64_const((1_i64 << width) - 1);
+            self.code.push(0x83); // i64.and
+            if signed {
+                self.emit_i64_const(64 - width);
+                self.code.push(0x86);
+                self.emit_i64_const(64 - width);
+                self.code.push(0x87);
+            }
+        }
+        self.emit_set(result, WORD);
+    }
+
+    /// RFC-0022 `clamp(lo, hi)`: `E3025` unless `lo <= hi` (a NaN bound fails the float
+    /// comparison), then `x < lo ? lo : (x > hi ? hi : x)`, so a NaN receiver stays NaN.
+    /// Integers are 64-bit words that MLIR widened with their signedness.
+    fn emit_checked_clamp(
+        &mut self,
+        result: &MlirValue,
+        ty: &MlirType,
+        [value, lo, hi]: [&MlirValue; 3],
+        unsigned: bool,
+        bounds_proven_valid: bool,
+    ) {
+        let wt = mlir_ty_to_wasm(ty);
+        let (lt, gt, le) = match wt {
+            WasmValType::F32 => (0x5D, 0x5E, 0x5F),
+            WasmValType::F64 => (0x63, 0x64, 0x65),
+            _ if unsigned => (0x54, 0x56, 0x58),
+            _ => (0x53, 0x55, 0x57),
+        };
+        if !bounds_proven_valid {
+            self.emit_get(lo, wt);
+            self.emit_get(hi, wt);
+            self.code.extend([le, 0x45]); // le; i32.eqz
+            self.emit_integer_trap_if(FN_CLAMP_TRAP);
+        }
+        self.emit_get(lo, wt);
+        self.emit_get(hi, wt);
+        self.emit_get(value, wt);
+        self.emit_get(value, wt);
+        self.emit_get(hi, wt);
+        self.code.extend([gt, 0x1B]); // x > hi; select
+        self.emit_get(value, wt);
+        self.emit_get(lo, wt);
+        self.code.extend([lt, 0x1B]); // x < lo; select
+        self.emit_set(result, wt);
+    }
+
     /// WASM has no overflow flags. For multiplication, verify the quotient of
     /// the product, excluding zero and the signed exceptional division first.
     fn emit_checked_int(
@@ -2099,6 +2196,33 @@ impl<'a> WasmFnCompiler<'a> {
                             .push("invalid checked integer operation".into());
                     }
                 }
+                "avocet.checked_shift" => {
+                    if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
+                        let width = attr_int(attrs, "width").unwrap_or(64);
+                        let signed =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('i'));
+                        let shl = attr_str(attrs, "operation") == Some("shl");
+                        self.emit_checked_shift(res, lhs, rhs, width, signed, shl);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked shift operation".into());
+                    }
+                }
+                "avocet.checked_clamp" => {
+                    if let (Some((res, _)), [(value, ty), (lo, _), (hi, _)]) =
+                        (result, operands.as_slice())
+                    {
+                        let unsigned =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('u'));
+                        let proven = attrs.iter().any(|(key, value)| {
+                            key == "bounds_proven_valid" && *value == MlirAttr::Bool(true)
+                        });
+                        self.emit_checked_clamp(res, ty, [value, lo, hi], unsigned, proven);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked clamp operation".into());
+                    }
+                }
                 "avocet.wasm_rc_inc" => {
                     if let Some((v, _)) = operands.first() {
                         self.emit_get(v, WasmValType::I32);
@@ -2183,6 +2307,9 @@ impl<'a> WasmFnCompiler<'a> {
                         );
                         self.call_runtime(FN_LIST_NEW);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_list" {
+                            self.emit_static_header(res);
+                        }
                         for (index, (value, ty)) in operands.iter().enumerate() {
                             let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
                             let elem_addr = self.alloc_anon_local(WasmValType::I32);
@@ -2310,6 +2437,9 @@ impl<'a> WasmFnCompiler<'a> {
                         write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_struct" {
+                            self.emit_static_header(res);
+                        }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
                             let offset = attr_int(attrs, &format!("field_offset_{fi}"))
                                 .unwrap_or((fi * 8) as i64)
@@ -2507,108 +2637,33 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, wt);
                     }
                 }
-                "avocet.wasm_eq" => {
-                    if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
-                        (result, operands.as_slice())
-                        && let Some(ty) = attr_str(attrs, "plan")
-                            .and_then(|plan| {
-                                serde_json::from_str::<avocet_hir::ValueEqPlan>(plan).ok()
-                            })
-                            .map(|plan| plan.node(plan.root).ty.clone())
-                            .or_else(|| {
-                                attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
-                            })
-                    {
-                        if is_two_word_id(&ty) {
-                            match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
-                                (true, true) => self.emit_pair_eq(left, right),
-                                (true, false) => self.emit_pair_is_zero(left),
-                                (false, true) => self.emit_pair_is_zero(right),
-                                (false, false) => {
-                                    self.unsupported.push(format!(
-                                        "Id equality without a two-word operand ({left_ty:?}, {right_ty:?}; {ty:?})"
-                                    ));
-                                    return;
-                                }
+                "avocet.none_eq" => {
+                    if let (Some((res, _)), [(value, value_ty)]) = (result, operands.as_slice()) {
+                        if attrs.iter().any(|(key, value)| {
+                            key == "two_word" && matches!(value, MlirAttr::Bool(true))
+                        }) {
+                            if *value_ty != MlirType::I128 {
+                                self.unsupported.push(format!(
+                                    "Id? none test without a two-word operand ({value_ty:?})"
+                                ));
+                                return;
                             }
-                            if attrs.iter().any(|(key, value)| {
-                                key == "negate" && matches!(value, MlirAttr::Bool(true))
-                            }) {
-                                self.code.push(0x45); // i32.eqz
-                            }
-                            self.emit_set(res, WasmValType::I32);
-                            return;
+                            self.emit_pair_is_zero(value);
+                        } else {
+                            self.emit_get(value, WasmValType::I32);
+                            self.code.push(0x45); // i32.eqz
                         }
-                        let a = self.alloc_anon_local(WasmValType::I32);
-                        let b = self.alloc_anon_local(WasmValType::I32);
-                        self.emit_get(left, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, a);
-                        self.emit_get(right, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, b);
-                        self.emit_value_eq(&ty, a, b);
                         if attrs.iter().any(|(key, value)| {
                             key == "negate" && matches!(value, MlirAttr::Bool(true))
                         }) {
-                            self.code.push(0x45);
+                            self.code.push(0x45); // i32.eqz
                         }
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
-                "avocet.value_eq_aggregate" => {
-                    if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
-                    {
-                        let plan = attr_str(attrs, "plan").and_then(|raw| {
-                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
-                        });
-                        let offsets = attr_str(attrs, "offsets")
-                            .and_then(|raw| serde_json::from_str::<Vec<u32>>(raw).ok());
-                        if let (Some(plan), Some(offsets)) = (plan, offsets) {
-                            let children: Vec<_> = match &plan.node(plan.root).kind {
-                                avocet_hir::ValueEqKind::RecordEq { fields } => {
-                                    fields.iter().map(|(_, id)| *id).collect()
-                                }
-                                avocet_hir::ValueEqKind::TupleEq { elements } => elements.clone(),
-                                _ => {
-                                    self.unsupported
-                                        .push("aggregate equality has a non-aggregate plan".into());
-                                    return;
-                                }
-                            };
-                            let mut first = true;
-                            for (index, child) in children.into_iter().enumerate() {
-                                let ty = &plan.node(child).ty;
-                                if *ty == avocet_hir::Ty::Unit {
-                                    continue;
-                                }
-                                let field_mlir_ty = crate::lower::ty_to_mlir(ty);
-                                let field_ty = mlir_ty_to_wasm(&field_mlir_ty);
-                                let locals = [left, right].map(|value| {
-                                    self.emit_get(value, WasmValType::I32);
-                                    self.emit_wasm_load_typed(&field_mlir_ty, offsets[index]);
-                                    let local = self.alloc_anon_local(field_ty);
-                                    wasm_indexed(&mut self.code, 0x21, local);
-                                    local
-                                });
-                                self.emit_value_eq(ty, locals[0], locals[1]);
-                                if !first {
-                                    self.code.push(0x71); // i32.and
-                                }
-                                first = false;
-                            }
-                            if first {
-                                wasm_i32(&mut self.code, 1);
-                            }
-                            if attrs.iter().any(|(key, value)| {
-                                key == "negate" && matches!(value, MlirAttr::Bool(true))
-                            }) {
-                                self.code.push(0x45); // i32.eqz
-                            }
-                            self.emit_set(res, WasmValType::I32);
-                        } else {
-                            self.unsupported
-                                .push("aggregate equality has invalid plan or offsets".into());
-                        }
-                    }
+                "avocet.map_eq" => {
+                    self.unsupported
+                        .push("Map equality is not supported by the WASM target".into());
                 }
                 "avocet.cmp_eq" if operands.iter().all(|(_, ty)| *ty == MlirType::AvocetStr) => {
                     if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
@@ -2850,7 +2905,10 @@ impl<'a> WasmFnCompiler<'a> {
                     {
                         self.emit_enum(res, tag, operands);
                     } else {
-                        self.unsupported.push(format!("builtin call to {callee}"));
+                        self.unsupported.push(format!(
+                            "builtin call to {}",
+                            avocet_mir::source_callee(callee)
+                        ));
                     }
                 }
                 _ => self.unsupported.push(op_name.clone()),
@@ -2862,119 +2920,6 @@ impl<'a> WasmFnCompiler<'a> {
 
     fn call_runtime(&mut self, index: u32) {
         wasm_indexed(&mut self.code, 0x10, self.imports + index);
-    }
-
-    fn emit_value_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        use avocet_hir::Ty;
-        match ty {
-            Ty::Unit => wasm_i32(&mut self.code, 1),
-            Ty::Str => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.call_runtime(FN_STR_EQ);
-            }
-            Ty::Optional(inner) => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.code.extend([0x45, 0x45]);
-                }
-                self.code.extend([0x71, 0x04, 0x7F]);
-                self.emit_payload_eq(inner, a, b);
-                self.code.push(0x05);
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code.extend([0x46, 0x0B]);
-            }
-            Ty::Result { ok, err } => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I64, 0);
-                }
-                self.code.extend([0x51, 0x04, 0x7F]);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I64, 0);
-                self.code.extend([0x50, 0x04, 0x7F]);
-                self.emit_payload_eq(ok, a, b);
-                self.code.push(0x05);
-                self.emit_payload_eq(err, a, b);
-                self.code.extend([0x0B, 0x05]);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::List(item) => {
-                let size = self.alloc_anon_local(WasmValType::I32);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                wasm_indexed(&mut self.code, 0x22, size);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                self.code.extend([0x46, 0x04, 0x7F]);
-                let equal = self.alloc_anon_local(WasmValType::I32);
-                wasm_i32(&mut self.code, 1);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x02, 0x40, 0x03, 0x40]);
-                // Exit if the list is exhausted or the prior elements differ.
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x45);
-                wasm_indexed(&mut self.code, 0x20, size);
-                self.code.extend([0x45, 0x72, 0x0D, 1]);
-                wasm_indexed(&mut self.code, 0x20, size);
-                wasm_i32(&mut self.code, 1);
-                self.code.push(0x6B);
-                wasm_indexed(&mut self.code, 0x21, size);
-                let item_ty = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(item));
-                let locals = [a, b].map(|value| {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
-                    wasm_indexed(&mut self.code, 0x20, size);
-                    wasm_i32(&mut self.code, 3);
-                    self.code.extend([0x74, 0x6A]);
-                    self.emit_wasm_load(item_ty, 0);
-                    let local = self.alloc_anon_local(item_ty);
-                    wasm_indexed(&mut self.code, 0x21, local);
-                    local
-                });
-                self.emit_value_eq(item, locals[0], locals[1]);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x0C, 0, 0x0B, 0x0B]);
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x05);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::Named { name, .. } if name == "ffi.Ptr" => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code.push(0x46); // i32.eq
-            }
-            Ty::Tuple(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } | Ty::Error => {
-                self.unsupported
-                    .push(format!("structural equality of {ty}"));
-            }
-            other => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code
-                    .push(match mlir_ty_to_wasm(&crate::lower::ty_to_mlir(other)) {
-                        WasmValType::I32 => 0x46,
-                        WasmValType::I64 => 0x51,
-                        WasmValType::F32 => 0x5B,
-                        WasmValType::F64 => 0x61,
-                    });
-            }
-        }
-    }
-
-    fn emit_payload_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        let word = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(ty));
-        let locals = [a, b].map(|value| {
-            wasm_indexed(&mut self.code, 0x20, value);
-            self.emit_wasm_load(word, 8);
-            let local = self.alloc_anon_local(word);
-            wasm_indexed(&mut self.code, 0x21, local);
-            local
-        });
-        self.emit_value_eq(ty, locals[0], locals[1]);
     }
 
     fn emit_system_call(
@@ -3612,6 +3557,16 @@ impl<'a> WasmFnCompiler<'a> {
         }
     }
 
+    /// Marks the object `res` as stack promoted (see [`STATIC_HEADER`]).
+    fn emit_static_header(&mut self, res: &MlirValue) {
+        self.emit_get(res, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6B); // i32.sub
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, STATIC_HEADER);
+        self.emit_wasm_store(WasmValType::I64, 0);
+    }
+
     fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {
         // Optional IDs use the shared zero-pair niche representation, so Some(id) is the
         // ID's two lanes directly rather than an allocated tagged object.
@@ -3767,16 +3722,6 @@ fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> 
         MlirAttr::Str(s) if key == name => Some(s.as_str()),
         _ => None,
     })
-}
-
-fn is_two_word_id(ty: &avocet_hir::Ty) -> bool {
-    use avocet_hir::Ty;
-    matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-        || matches!(
-            ty,
-            Ty::Optional(inner)
-                if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-        )
 }
 
 fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {

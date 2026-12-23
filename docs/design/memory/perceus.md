@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-19
+last-reviewed: 2026-12-23
 related: [ARCH-MEM-001, DESIGN-MIR-001, DESIGN-MEM-001, DESIGN-MEM-003, ADR-0002, ADR-0011, RFC-0001, RFC-0011, DESIGN-MIR-002]
 ---
 
@@ -17,7 +17,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Invariants
 
-- 소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다. 실행되지 않는 분기의 값은 분기 입구에서 해제한다.
+- 소유한 값은 모든 경로에서 정확히 한 번 소비되거나 `drop`된다. 실행되지 않는 분기의 값은 분기 입구에서 해제한다. 범위 `for`의 출구처럼 들어오는 간선이 여럿이면 모든 간선에서 쓰이지 않게 된 값을 그 입구에서 해제한다.
 - 살아 있는 값에 `drop`을 넣지 않는다. 이후 경로에 읽기가 하나라도 있으면 살아 있다.
 - 빌린 값은 호출 대상이 해제하지 않는다.
 - 빌린 지역 변수는 참조를 소유하지 않는다. 빌린 원소를 담은 저장소는 그 변수의 범위 동안 살아 있고 바뀌지 않는다.
@@ -30,6 +30,8 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 | 대상 | 대상이 아님 |
 | --- | --- |
 | 문자열, 리스트, 맵, 레코드, 비어 있지 않은 튜플, 함수 값, 상자에 담은 옵션과 `Result`, payload가 있는 enum, 풀 | 숫자, `bool`, `()`, `Id<T>`와 `Id<T>?`, `Duration`, `Instant`, `ffi.Ptr`·`View`·`CStr`·`PinGuard`, 태스크 범위와 핸들 |
+
+옵션과 `Result`의 상자는 payload와 별개의 소유 대상이다. payload가 대상이 아니어도(`i64?`, `Duration?`) 상자는 센다. 상자가 없는 옵션은 0을 `none`으로 쓰는 `Id<T>?`와 `ffi.Ptr<T>?`뿐이며, 이 구분은 [`value_layout.rs`](../../../crates/avocet-hir/src/value_layout.rs)의 `is_niche_optional` 한 곳에서 정하고 Perceus와 백엔드가 함께 쓴다.
 
 `ffi.PinGuard`는 런타임이 `release()`까지 소유권을 따로 유지한다.
 
@@ -50,6 +52,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 | --- | --- |
 | 실행 프로그램의 회수와 최대 메모리 | [`remediation_r2_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r2_e2e.rs), CI의 ASAN·LSAN과 10 MiB 상한 |
 | 엄격 할당 감사 | [`remediation_r1_e2e.rs`](../../../crates/avocet-cli/tests/remediation_r1_e2e.rs)가 `tests/ui/pass` 전체에 적용 |
+| 상자와 payload의 소유권 구분 | [`atomic_promotion_tests.rs`](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs)의 `boxes_are_counted_apart_from_their_payload`, [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs) |
 | 원자적 승격 | CI의 TSAN 작업 |
 | 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
 

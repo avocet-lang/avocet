@@ -5,8 +5,19 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ## [0.1.4] - Unreleased
 
+Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its validation is in the [release gate](docs/reports/release-validation/v0.1.4-release-gate.md). The compact language specification is `v0.4.18`.
+
+### Known issues
+
+- **Map performance regressed.** Inserting into and looking up a native Map is slower than in 0.1.3: 70–74% with integer keys and 24–42% with string keys in the release gate benchmarks. The cause is the generic Map value storage ABI. Release 0.1.5 restores the performance with the common Map implementation.
+
 ### Added
 
+- **Map queries and iteration (LANG-1).** `m.contains(key)`, `m.get(key) -> V?`, `m.remove(key) -> V?` and `m.keys()` work on native targets. `for (key, value) in map` visits each entry of the Map as it was when the loop started exactly once, in no defined order; the body may change the Map.
+- **List mutation (LANG-3).** `pop()` and `remove(index)` return `Some(value)` or `none`, `insert(index, value)` accepts `0..=len` and traps outside it, and `clear()` empties the list. They copy a shared list first. A `wasm32-wasip2` build reports `E4017` at each call.
+- **Bitwise operators and checked numeric methods (LANG-4, [RFC-0022](docs/rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)).** `~`, `&`, `^`, `|`, `<<`, `>>` and their compound assignments work on every integer type. A shift count outside `0..width` traps with `E3024`, and `clamp` with a NaN bound or `lo > hi` traps with `E3025`. Float `abs` returns `+0.0` for both zeros, and float `min`/`max` propagate NaN and order signed zeros.
+- **Ranges and `enumerate` (LANG-5).** `for i in start..end by step` iterates a half-open range of any integer type without overflowing at the type's bounds; a zero step is a compile error or a run-time trap. `enumerate()` on a list, a range, `str.chars()` or a native Map yields `(i64, item)` pairs.
+- On `wasm32-wasip2`, shifts, `clamp` and the `i64`, `u64`, `f32` and `f64` conversions compile and give the native results and trap codes. Printing a `f32`, `f64` or `u64`, `to_fixed` and float `to_str` are still build errors there.
 - **Declaration attributes ([RFC-0020](docs/rfcs/0020-language-attributes.md)).** `@inline` asks the optimizer to inline a function outside loops as well, with the same safety checks as automatic inlining, and becomes LLVM `inlinehint` in Release builds. `@deprecated(since:, replacement:, note:)` and `@experimental(since:, note:)` make every use of a function, method, trait method, type, trait or constant warn (`W4025`, `W4026`) in the same module and across modules without failing the build. Unknown attributes, invalid arguments, unsupported targets and duplicates are `E4020`–`E4024`. `avocet fmt` sorts attributes, `avocet doc` shows the API status, and the language server tags deprecated uses and completions.
 
 ### Changed
@@ -27,6 +38,16 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ### Fixed
 
+- `println` of a `u32` on `wasm32-wasip2` prints the unsigned value; `4294967295` printed as `-1`. A compound `<<=` or `>>=` there discards the shifted-out bits and checks the count as `<<` does, instead of trapping with `E3021`.
+- Reading through a Map lookup, as in `m[k].len`, `m[k].items.len`, `m[k].0` or `m[k].name`, releases the copy the lookup makes in Cranelift builds. It leaked once per read, and a heap field read through a record lookup leaked as well.
+- A `wasm32-wasip2` build reports `E4017` at a List `pop`, `insert`, `remove` or `clear` call, as the specification says, instead of failing inside the WebAssembly encoder.
+- An async function that never awaits compiles natively when it returns no value, when every branch of an `if` returns, or when it contains a `match`. The compiler stopped with an internal error, also for an `async fn main` without `await`.
+- A binding that shadows another of the same name is a separate value in every backend. A native program could crash when an inner `b` and an outer `b` both called a mutating method such as `b.items.push(v)`, `wasm32-wasip2` rejected builtin methods on such names as unsupported, and an `ensures` clause in Release and WebAssembly read a local that shadowed the parameter it names, so a correct function could fail its contract.
+- Native programs release the copy a list mutation makes. `push`, `insert`, `pop`, `remove` and `clear` through a record field (`b.items.push(v)`), and `pop` and `remove` on a local list literal, leaked the copied list each time the record or list had started on the stack.
+- Native programs release a value that only the body of a `for` loop over a range updates. It leaked once per loop, whether the body changed a list, a field or a string.
+- On `wasm32-wasip2`, `push` changes only the list it names. It used to write into the shared list, so after `let ys = xs` a `xs.push(2)` also grew `ys`, whether the list was a binding, a record field, a tuple element or a parameter. A push into a list that another binding shares now copies it first, as native code does.
+- `std.time.Duration?`, `std.time.Instant?`, `Result` with either type, and optionals of lists of them compile natively again; since 0.1.2 they were `E4017`. Their boxes are now released: earlier versions leaked one for each `Some`, `Ok` or `Err`.
+- `avocet check` reports `E4017` for a Map whose values are an optional enum, `Duration?` or `Instant?`. It accepted them before, and `test` failed with an internal error.
 - Release builds generate `for (key, value) in map` loops and `Map.keys()` with LLVM instead of falling back to Cranelift for the whole function.
 - Inlining a helper that ends in `if ... { return a } else { return b }` no longer makes the caller return early. Native programs that called such a helper in a loop printed nothing after the call.
 - `avocet check` of a workspace prints each warning once instead of twice, and `avocet test --error-format ai-json` of a workspace includes warnings, as for a single file.

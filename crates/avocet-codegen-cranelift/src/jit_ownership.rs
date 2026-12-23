@@ -687,6 +687,7 @@ fn cfg_body_supported(
             // `p.pts[1].x`: the list may itself be a field path.
             MirPlace::Index { base, .. } => match cfg_place_ty(cfg, meta, base)? {
                 Ty::List(elem) => *elem,
+                Ty::Map { value, .. } => *value,
                 _ => return None,
             },
             _ => binding_ty(root)?,
@@ -756,9 +757,18 @@ fn cfg_body_supported(
                     .struct_def(ty)
                     .is_some_and(|s| native_record(meta, s, 0))
     };
-    // Values a native `Pool<T>` stores and releases (see `pool_release`).
-    let storable = |ty: &Ty| value(ty) || *ty == Ty::Str || boxed_elem(ty);
+    // Values a native `Pool<T>` stores and releases (see `pool_release`). Arena slots are
+    // one word wide; Id and its niche Optional representation are two words and must not reach
+    // `avocet_arena_insert` until the layout-aware storage work is implemented.
+    let storable = |ty: &Ty| {
+        !arena_id(ty)
+            && !matches!(ty, Ty::Optional(inner) if arena_id(inner))
+            && (value(ty) || *ty == Ty::Str || boxed_elem(ty))
+    };
     let supported_ty = |ty: &Ty| {
+        if !map_optional_described(meta, ty) {
+            return false;
+        }
         pool_elem(ty).is_some_and(|elem| storable(&elem))
             || super::jit_values::drop_symbol(ty).is_some()
             || matches!(ty, Ty::Map { key, value } if super::jit_values::map_key(key)
@@ -1757,25 +1767,16 @@ fn cfg_body_supported(
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
-                                // Optionals, results and lists compare by variant, payload and
-                                // element, as in the tree translator.
-                                (Some(lhs), Some(rhs))
-                                    if lhs == rhs && super::needs_structural_eq(&lhs) =>
-                                {
+                                // DESIGN-FE-003: other structural comparisons are calls to
+                                // generated equality functions; only the Map primitive inside
+                                // a Map's own function stays a `Binary`.
+                                (Some(lhs @ Ty::Map { .. }), Some(rhs)) if lhs == rhs => {
+                                    let Ty::Map { value, .. } = &lhs else { unreachable!() };
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                                }
-                                (Some(lhs), Some(rhs))
-                                    if lhs == rhs
-                                        && cfg.value_eq_plans.values().any(|plan| {
-                                            plan.node(plan.root).ty == lhs
-                                                && matches!(
-                                                    plan.node(plan.root).kind,
-                                                    avocet_hir::ValueEqKind::RecordEq { .. }
-                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
-                                                )
-                                        }) =>
-                                {
-                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                        && (avocet_hir::has_primitive_equality(value)
+                                            || callees.contains_key(
+                                                &avocet_mir::value_eq_glue::eq_function_name(value),
+                                            ))
                                 }
                                 (Some(Ty::Str), Some(Ty::Str)) => {
                                     matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::Ne)
@@ -1989,7 +1990,10 @@ fn unsupported_binding(
     if t.ty == Ty::Error
         && let Some((MirRvalue::Call { callee, .. }, span)) = assigned
     {
-        return Some((format!("the call '{callee}'"), Some(span)));
+        return Some((
+            format!("the call '{}'", avocet_mir::source_callee(callee)),
+            Some(span),
+        ));
     }
     Some((
         format!("a value of type '{}'", t.ty),
@@ -2019,7 +2023,7 @@ fn describe_inst(
         MirRvalue::Call { callee, .. } => match super::jit_values::closure_target(callee) {
             Some(target) if target.starts_with('$') => "this lambda".to_string(),
             Some(target) => format!("the function value '{target}'"),
-            None => format!("the call '{callee}'"),
+            None => format!("the call '{}'", avocet_mir::source_callee(callee)),
         },
         _ => match place.and_then(|p| cfg_place_ty(cfg, meta, p)) {
             Some(ty) => format!("this operation producing '{ty}'"),
@@ -2034,8 +2038,8 @@ fn describe_inst(
 /// A resolved method call reaches CFG MIR as callee `.method` with the receiver first.
 /// A builtin method on a `str` or list binding is a dynamic callee instead: the receiver is
 /// spelled inside the callee (`"s.trim"`) and the arguments omit it. The receiver is then
-/// recovered only when the spelling names exactly one binding of this body and no module
-/// function of the same path exists.
+/// recovered only when the spelling names a binding of this body and no module function of the
+/// same path exists.
 pub(super) fn method_call<'a>(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
@@ -2057,36 +2061,29 @@ pub(super) fn method_call<'a>(
     {
         return None;
     }
-    // A binding by its unique name, or a temp by its `_tN` spelling.
-    let binding = |name: &str| unique_binding(cfg, name);
-    receiver_path(callee, args, &binding)
+    receiver_path(cfg, callee, args)
 }
 
-/// A local by its name when no other local shares it (see `resolve_shadowed_receivers`), or
-/// a temp by its `_tN` spelling.
-fn unique_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
-    let mut named = cfg.locals.iter().filter(|l| l.name == name);
-    match (named.next(), named.next()) {
-        (Some(local), None) => Some(MirPlace::Local {
+/// A local by its CFG name, which identifies one binding, or a temp by its `_tN` spelling.
+fn named_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
+    if let Some(local) = cfg.locals.iter().find(|l| l.name == name) {
+        return Some(MirPlace::Local {
             id: local.id,
             name: local.name.clone(),
-        }),
-        (None, None) => {
-            let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-            cfg.temps.get(id)?;
-            let place = MirPlace::Temp(avocet_mir::TempId(id));
-            (place.to_string() == name).then_some(place)
-        }
-        _ => None,
+        });
     }
+    let id: usize = name.strip_prefix("_t")?.parse().ok()?;
+    cfg.temps.get(id)?;
+    let place = MirPlace::Temp(avocet_mir::TempId(id));
+    (place.to_string() == name).then_some(place)
 }
 
 /// The method and receiver of a builtin method callee that names its receiver, such as
-/// `s.label.len` or `rows[i].name.len`, with `binding` resolving the names it spells.
+/// `s.label.len` or `rows[i].name.len`.
 fn receiver_path<'a>(
+    cfg: &avocet_mir::MirCfgBody,
     callee: &'a str,
     args: &'a [avocet_mir::MirCfgArg],
-    binding: &dyn Fn(&str) -> Option<MirPlace>,
 ) -> Option<(&'a str, avocet_mir::MirCfgArg, &'a [avocet_mir::MirCfgArg])> {
     let (root, rest) = callee.split_once('.')?;
     if root.is_empty() || rest.contains('[') {
@@ -2104,15 +2101,15 @@ fn receiver_path<'a>(
             let index = if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
                 MirOperand::ConstInt(index.to_string())
             } else {
-                MirOperand::Place(binding(index)?)
+                MirOperand::Place(named_binding(cfg, index)?)
             };
             MirPlace::Index {
                 site: (0, 0),
-                base: Box::new(binding(list)?),
+                base: Box::new(named_binding(cfg, list)?),
                 index: Box::new(index),
             }
         }
-        None => binding(root)?,
+        None => named_binding(cfg, root)?,
     };
     let place = fields
         .into_iter()
@@ -2125,112 +2122,6 @@ fn receiver_path<'a>(
         pass_by_mut: false,
     };
     Some((method, receiver, args))
-}
-
-/// Rewrites a builtin method callee that spells a receiver by a name several locals share
-/// (`v.items.len` where two `match` arms bind `v`) as `.len(v.items)`, naming the local whose
-/// storage is live at the call. The tree translator reads the structured body, so only CFG
-/// consumers see the change; a call whose receiver stays ambiguous is left as it is.
-pub(super) fn resolve_shadowed_receivers(cfg: &mut avocet_mir::MirCfgBody) {
-    use avocet_hir::LocalId;
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for local in &cfg.locals {
-        *counts.entry(local.name.as_str()).or_default() += 1;
-    }
-    let shadowed: HashSet<String> = counts
-        .into_iter()
-        .filter(|&(_, n)| n > 1)
-        .map(|(name, _)| name.to_string())
-        .collect();
-    if shadowed.is_empty() {
-        return;
-    }
-    let step = |live: &mut HashSet<LocalId>, inst: &MirInst| match inst {
-        MirInst::StorageLive { local, .. } => {
-            live.insert(*local);
-        }
-        MirInst::StorageDead { local, .. } => {
-            live.remove(local);
-        }
-        _ => {}
-    };
-    // Locals whose storage may be live on entry to each block.
-    let mut entry: Vec<HashSet<LocalId>> = vec![HashSet::new(); cfg.blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (idx, bb) in cfg.blocks.iter().enumerate() {
-            let mut live = entry[idx].clone();
-            for inst in &bb.insts {
-                step(&mut live, inst);
-            }
-            for succ in bb.terminator.successors() {
-                let Some(target) = entry.get_mut(succ.0) else {
-                    continue;
-                };
-                let before = target.len();
-                target.extend(live.iter().copied());
-                changed |= target.len() != before;
-            }
-        }
-    }
-    let locals = cfg.locals.clone();
-    let temps = cfg.temps.len();
-    for (idx, bb) in cfg.blocks.iter_mut().enumerate() {
-        let mut live = entry[idx].clone();
-        for inst in &mut bb.insts {
-            step(&mut live, inst);
-            let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
-                continue;
-            };
-            let MirRvalue::Call { callee, args } = rvalue else {
-                continue;
-            };
-            let names_shadowed = callee
-                .split(['.', '[', ']'])
-                .any(|part| shadowed.contains(part));
-            if callee.starts_with('.')
-                || callee.contains("::")
-                || builtin_callee(&locals, callee)
-                || !names_shadowed
-            {
-                continue;
-            }
-            let binding = |name: &str| {
-                let mut named = locals.iter().filter(|l| l.name == name);
-                let first = named.next();
-                if first.is_some() && named.next().is_some() {
-                    return locals
-                        .iter()
-                        .filter(|l| l.name == name && live.contains(&l.id))
-                        .max_by_key(|l| l.id.0)
-                        .map(|l| MirPlace::Local {
-                            id: l.id,
-                            name: l.name.clone(),
-                        });
-                }
-                match first {
-                    Some(l) => Some(MirPlace::Local {
-                        id: l.id,
-                        name: l.name.clone(),
-                    }),
-                    None => {
-                        let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-                        (id < temps).then_some(())?;
-                        let place = MirPlace::Temp(avocet_mir::TempId(id));
-                        (place.to_string() == name).then_some(place)
-                    }
-                }
-            };
-            if let Some((method, receiver, rest)) = receiver_path(callee, args, &binding) {
-                let new_args: Vec<_> = std::iter::once(receiver)
-                    .chain(rest.iter().cloned())
-                    .collect();
-                *callee = format!(".{method}");
-                *args = new_args;
-            }
-        }
-    }
 }
 
 /// Whether `callee` names a call the compiler emits itself (`value.__invoke`,
@@ -2976,6 +2867,21 @@ fn on_cycle(cfg: &avocet_mir::MirCfgBody, start: usize) -> bool {
         stack.extend(cfg.blocks[bb].terminator.successors().iter().map(|b| b.0));
     }
     false
+}
+
+/// Whether a map holding `T?` of a named type has a value descriptor: only optional native
+/// records do (`compile_optional_record_map_callbacks`). `jit_values::map_value_supported` has
+/// no type definitions, so it also admits an optional enum or `Duration?`.
+fn map_optional_described(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
+    match ty {
+        Ty::Map { value, .. } => match value.as_ref() {
+            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()) => {
+                optional_record(meta, value).is_some()
+            }
+            value => map_optional_described(meta, value),
+        },
+        _ => true,
+    }
 }
 
 pub(super) fn optional_inner(ty: &Ty) -> &Ty {
@@ -3726,16 +3632,16 @@ pub(super) fn compile_record_scanners<M: Module>(
     Ok((record, optional))
 }
 
-/// Builds clone/drop callbacks for the pointer representation of an optional native record.
-/// The callbacks are specialized to the record scanner and remain alive with the JIT module.
-pub(super) fn compile_optional_record_map_callbacks<M: Module>(
+/// Builds pointer-slot Map callbacks from the same typed release path used by owned captures.
+/// This covers records, tuples, tagged values, and lists without a per-type runtime adapter.
+pub(super) fn compile_map_value_callbacks<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     meta: &ProgramMeta<'_>,
-    def: &HirStruct,
+    ty: &Ty,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
-    let (_, optional_scan) = compile_record_scanners(module, rt, meta, def, ptr_ty)?;
+    let release = compile_value_release(module, rt, meta, ty, ptr_ty)?;
 
     let mut clone_sig = module.make_signature();
     clone_sig
@@ -3776,37 +3682,21 @@ pub(super) fn compile_optional_record_map_callbacks<M: Module>(
         .map_err(|e| e.to_string())?;
     let mut drop_ctx = module.make_context();
     drop_ctx.func.signature = drop_sig;
-    let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut drop_ctx.func);
-    let scan = module.declare_func_in_func(optional_scan, &mut drop_ctx.func);
+    let release = module.declare_func_in_func(release, &mut drop_ctx.func);
     let mut drop_builder_ctx = FunctionBuilderContext::new();
     let mut drop_builder = FunctionBuilder::new(&mut drop_ctx.func, &mut drop_builder_ctx);
     let drop_entry = drop_builder.create_block();
-    let drop_value = drop_builder.create_block();
-    let drop_done = drop_builder.create_block();
     drop_builder.append_block_params_for_function_params(drop_entry);
     drop_builder.switch_to_block(drop_entry);
     let slot = drop_builder.block_params(drop_entry)[0];
     let value = drop_builder.ins().load(ptr_ty, MemFlags::new(), slot, 0);
-    let is_some = drop_builder.ins().icmp_imm(IntCC::NotEqual, value, 0);
-    drop_builder
-        .ins()
-        .brif(is_some, drop_value, &[], drop_done, &[]);
-    drop_builder.switch_to_block(drop_value);
-    let size = drop_builder.ins().iconst(types::I64, 16);
-    let align = drop_builder.ins().iconst(types::I64, 8);
-    let scan_addr = drop_builder.ins().func_addr(ptr_ty, scan);
-    drop_builder
-        .ins()
-        .call(drop_deferred, &[value, size, align, scan_addr]);
-    drop_builder.ins().jump(drop_done, &[]);
-    drop_builder.switch_to_block(drop_done);
+    drop_builder.ins().call(release, &[value]);
     drop_builder.ins().return_(&[]);
     drop_builder.seal_all_blocks();
     drop_builder.finalize();
     module
         .define_function(drop_id, &mut drop_ctx)
         .map_err(|e| e.to_string())?;
-
     Ok((clone_id, drop_id))
 }
 
@@ -3824,6 +3714,8 @@ pub(super) enum Payload {
     Enum(Ty),
     /// A list of values (`false`) or of strings (`true`).
     List(bool),
+    /// A List of scalar or string Lists, released by `avocet_list_drop_lists`.
+    ListLists(bool),
     /// A tuple using the native word layout.
     Tuple(Vec<Ty>),
     /// A list of leaf enum boxes of this type, such as the children of a tree node, released by
@@ -3852,7 +3744,8 @@ pub(super) fn boxed_payload(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
         || enum_field(meta, ty)
         // An optional or `Result` payload in its own box: `Ev.Key(i64?)`, `Job.Done(Result<..>)`.
         || tagged_box(meta, ty)
-        || matches!(ty, Ty::List(elem) if enum_field(meta, elem) || tuple_record(meta, elem).is_some())
+        || matches!(ty, Ty::List(elem) if list_field(elem).is_some()
+            || enum_field(meta, elem) || tuple_record(meta, elem).is_some())
 }
 
 thread_local! {
@@ -4018,8 +3911,14 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
     if let Some(symbol) = super::jit_values::drop_symbol(ty) {
         return Some(Payload::Managed(symbol));
     }
+    if let Some(strings) = list_field(ty) {
+        return Some(Payload::List(strings));
+    }
     match ty {
         Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit => Some(Payload::Scalar),
+        // One word Perceus does not count. The other `plain_word`s stay out: an `Id<T>` takes two
+        // words, and FFI and task handles are capabilities a box would let escape their scope.
+        ty if time_value(ty) => Some(Payload::Scalar),
         other if narrow_int(other) => Some(Payload::Scalar),
         Ty::Str => Some(Payload::Str),
         Ty::Optional(inner) if **inner == Ty::Str => {
@@ -4033,9 +3932,7 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
             Some(Payload::Tagged(ty.clone()))
         }
         Ty::List(elem) => match elem.as_ref() {
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
-            other if narrow_int(other) => Some(Payload::List(false)),
-            Ty::Str => Some(Payload::List(true)),
+            elem if let Some(strings) = list_field(elem) => Some(Payload::ListLists(strings)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))
             }
@@ -4373,6 +4270,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
     let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
     let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
     let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+    let drop_list_lists = module.declare_func_in_func(rt.list_drop_lists, &mut ctx.func);
     let list_drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
     let enqueue = module.declare_func_in_func(rt.enqueue_deferred_child, &mut ctx.func);
     let mut scanner_refs = HashMap::new();
@@ -4468,6 +4366,12 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let drop = if *strings { drop_str_list } else { drop_list };
                     builder.ins().call(drop, &[child]);
+                    continue;
+                }
+                Payload::ListLists(strings) => {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let strings = builder.ins().iconst(types::I8, i64::from(*strings));
+                    builder.ins().call(drop_list_lists, &[child, strings]);
                     continue;
                 }
                 Payload::Tuple(elems) => {

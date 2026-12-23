@@ -4943,8 +4943,24 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     } else {
                         (&l.ty, l.span)
                     };
+                    // `Ok(a) == Ok(b)` with an uninferred error type never reaches an `Err`
+                    // payload, so it compares as `Result<T, ()>` (DESIGN-FE-003).
+                    let inferred_ok_ty;
+                    let compared_ty = match compared_ty {
+                        Ty::Result { ok, .. } if compares_inferred_ok_values => {
+                            inferred_ok_ty = Ty::Result {
+                                ok: ok.clone(),
+                                err: Box::new(Ty::Unit),
+                            };
+                            &inferred_ok_ty
+                        }
+                        other => other,
+                    };
                     if !compared_ty.is_error() {
-                        let deferred = self.lowerer.has_generic_type_param(compared_ty, span);
+                        // A comparison with `none` reads only the tag, so a generic one asks
+                        // nothing of its payload type, like the concrete case below.
+                        let deferred = !compares_none
+                            && self.lowerer.has_generic_type_param(compared_ty, span);
                         self.lowerer.value_eq_requirements.insert(
                             span,
                             crate::value_eq::ValueEqRequirement {
@@ -4957,28 +4973,27 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     }
                     if !compared_ty.is_error()
                         && !self.lowerer.has_generic_type_param(compared_ty, span)
+                        && !compares_none
                     {
-                        if !compares_none && !compares_inferred_ok_values {
-                            let (structs, enums) = self.lowerer.equality_type_definitions();
-                            match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
-                                .and_then(|plan| {
-                                    plan.validate_current_lowering()?;
-                                    Ok(plan)
-                                }) {
-                                Ok(plan) => {
-                                    self.lowerer.value_eq_plans.insert(span, plan);
-                                }
-                                Err(error) => {
-                                    let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                                    self.lowerer.emit_error(
-                                        ErrorCode::E4001,
-                                        format!(
-                                            "Equality operator '{op_str}' is not supported: {error}."
-                                        ),
-                                        err_span,
-                                        error.to_string(),
-                                    );
-                                }
+                        let (structs, enums) = self.lowerer.equality_type_definitions();
+                        match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
+                            .and_then(|plan| {
+                                plan.validate_current_lowering()?;
+                                Ok(plan)
+                            }) {
+                            Ok(plan) => {
+                                self.lowerer.value_eq_plans.insert(span, plan);
+                            }
+                            Err(error) => {
+                                let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
+                                self.lowerer.emit_error(
+                                    ErrorCode::E4001,
+                                    format!(
+                                        "Equality operator '{op_str}' is not supported: {error}."
+                                    ),
+                                    err_span,
+                                    error.to_string(),
+                                );
                             }
                         }
                     }

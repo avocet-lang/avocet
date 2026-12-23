@@ -220,11 +220,11 @@ fn promote_non_escaping_in_body(
                         mark_rvalue_vars(rvalue, &mut leaving);
                     }
                     check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
-                    mark_mutated_receiver(rvalue, body, &mut leaving);
+                    mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 MirInst::Eval { rvalue, .. } => {
                     check_rvalue_leaves(rvalue, callee_ownership, body, structs, &mut leaving);
-                    mark_mutated_receiver(rvalue, body, &mut leaving);
+                    mark_mutated_receiver(rvalue, body, structs, &mut leaving);
                 }
                 _ => {}
             }
@@ -272,11 +272,11 @@ fn promote_non_escaping_in_body(
                     }
                     // Check rvalue escapes (calls, owning constructors, FBIP drop_reuse, maps/tuples)
                     check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
-                    mark_mutated_receiver(rvalue, body, &mut escaped);
+                    mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 MirInst::Eval { rvalue, .. } => {
                     check_rvalue_escapes(rvalue, callee_ownership, &mut escaped);
-                    mark_mutated_receiver(rvalue, body, &mut escaped);
+                    mark_mutated_receiver(rvalue, body, structs, &mut escaped);
                 }
                 // Objects crossing a `task.scope` / `s.spawn` thread boundary MUST stay on the
                 // heap with their 8-byte Perceus `ObjHeader` so `00 -> 01` atomic RC promotion
@@ -473,9 +473,6 @@ fn promote_non_escaping_in_body(
     }
 }
 
-/// Builtin list mutations reach CFG MIR as a dynamic callee spelling their receiver. `push` and
-/// `insert` can grow the element buffer, so their receiver stays on the heap. Other mutations
-/// can use a stack list when escape analysis proves it is not shared.
 /// MVS on the stack. A stack object counts no references, so code generation cannot tell when
 /// an in-place update (`a.x = 1`, `xs[i] = v`) writes into an object that another binding also
 /// sees; it leaves stack bindings out of copy-on-write (`uniqueness.rs`). So a value that is
@@ -530,33 +527,6 @@ fn keep_updated_shared_values_on_heap(
     }
     for bb in &body.blocks {
         for inst in &bb.insts {
-            if let MirInst::Assign {
-                rvalue: MirRvalue::Call { callee, args },
-                ..
-            }
-            | MirInst::Eval {
-                rvalue: MirRvalue::Call { callee, args },
-                ..
-            } = inst
-                && let Some((_, method)) = callee.rsplit_once('.')
-                && matches!(
-                    method,
-                    "push" | "insert" | "__pop" | "__remove" | "remove" | "clear"
-                )
-            {
-                if let Some(receiver) = args.first().and_then(|arg| match &arg.operand {
-                    MirOperand::Place(place) => Some(place),
-                    _ => None,
-                }) && matches!(place_ty(body, structs, receiver), Some(Ty::List(_)))
-                    && let Some(root) = root_key(receiver)
-                {
-                    let group = find(&mut parent, root);
-                    updated.insert(group);
-                    if matches!(method, "push" | "insert") {
-                        takes_heap.insert(group);
-                    }
-                }
-            }
             let (place, stored) = match inst {
                 MirInst::Assign { place, rvalue, .. } => (
                     place,
@@ -890,17 +860,40 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
     out
 }
 
-fn mark_mutated_receiver(rvalue: &MirRvalue, body: &MirCfgBody, escaped: &mut HashSet<VarKey>) {
-    const MUTATING: [&str; 5] = ["push", "insert", "remove", "clear", "set"];
-    let MirRvalue::Call { callee, .. } = rvalue else {
+/// Marks the binding whose list or pool a builtin method changes, directly (`xs.push(v)`) or
+/// through a field or element (`b.items.push(v)`). It stays on the heap: code generation makes
+/// the receiver unique first, and a stack object never is, so the update would replace it with
+/// a heap copy that no stack object releases.
+///
+/// CFG MIR spells the receiver in the callee (`b.items.push`, without an argument for it) or
+/// passes it first (`.push`).
+fn mark_mutated_receiver(
+    rvalue: &MirRvalue,
+    body: &MirCfgBody,
+    structs: &StructFields<'_>,
+    escaped: &mut HashSet<VarKey>,
+) {
+    const MUTATING: [&str; 7] = [
+        "push", "insert", "__pop", "__remove", "remove", "clear", "set",
+    ];
+    let MirRvalue::Call { callee, args } = rvalue else {
         return;
     };
-    let Some((root, method)) = callee.split_once('.') else {
+    let Some((receiver, method)) = callee.rsplit_once('.') else {
         return;
     };
-    if root.is_empty() || !MUTATING.contains(&method) {
+    if !MUTATING.contains(&method) {
         return;
     }
+    if receiver.is_empty() {
+        if let Some(MirOperand::Place(place)) = args.first().map(|arg| &arg.operand)
+            && matches!(place_ty(body, structs, place), Some(Ty::List(_)))
+        {
+            escaped.extend(root_key(place));
+        }
+        return;
+    }
+    let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
     for l in body.locals.iter().filter(|l| l.name == root) {
         escaped.insert(VarKey::Local(l.id.0));
     }

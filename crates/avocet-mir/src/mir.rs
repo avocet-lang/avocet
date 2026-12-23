@@ -122,6 +122,7 @@ pub struct MirBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum MirStmt {
     Let {
         local_id: LocalId,
@@ -183,6 +184,7 @@ pub struct MirIterationPlan {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum MirIterationSource {
     Expression(MirExpr),
     Range(MirRange),

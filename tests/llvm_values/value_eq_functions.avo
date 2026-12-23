@@ -1,0 +1,94 @@
+// RFC-0019 structural equality through generated MIR equality functions (DESIGN-FE-003):
+// boxed payloads compare by value, never by address, on every backend, in bodies and in
+// `requires` contracts. The E2E harness also runs the tests with the strict JIT allocation audit.
+
+struct Flat { id: i64, label: str }
+struct Tagged { name: str, items: [i64] }
+struct Cell { value: i64, next: Cell? }
+enum Holder {
+    Empty
+    Maybe(Flat?)
+}
+enum Tok {
+    Word(str)
+    Pair(str, [Flat])
+}
+
+fn mk(id: i64) -> Flat { return Flat { id: id, label: "x" } }
+
+fn chain(n: i64, last: i64) -> Cell {
+    let mut cell = Cell { value: last, next: none }
+    let mut i = 0
+    while i < n {
+        cell = Cell { value: i, next: Some(cell) }
+        i = i + 1
+    }
+    return cell
+}
+
+fn same_optional(a: Flat?, b: Flat?) -> bool
+    requires a == b
+{
+    return true
+}
+
+fn optional_records(a: Flat?, b: Flat?) -> bool { return a == b }
+fn result_records(a: Result<Flat, str>, b: Result<Flat, str>) -> bool { return a == b }
+fn holders(a: Holder, b: Holder) -> bool { return a == b }
+fn tokens(a: Tok, b: Tok) -> bool { return a != b }
+fn optional_lists(a: [Flat?], b: [Flat?]) -> bool { return a == b }
+fn tuples(a: (i64, [i64]), b: (i64, [i64])) -> bool { return a == b }
+fn tagged(a: Tagged, b: Tagged) -> bool { return a == b }
+fn nested_results(a: Result<Flat?, str>, b: Result<Flat?, str>) -> bool { return a == b }
+fn cells(a: Cell, b: Cell) -> bool { return a == b }
+
+pub fn main() {
+    let none_flat: Flat? = none
+    println(optional_records(Some(mk(1)), Some(mk(1))))
+    println(optional_records(Some(mk(1)), Some(mk(2))))
+    println(optional_records(none_flat, Some(mk(1))))
+    println(optional_records(none_flat, none))
+    let ok_one: Result<Flat, str> = Ok(mk(1))
+    let ok_same: Result<Flat, str> = Ok(mk(1))
+    let failed: Result<Flat, str> = Err("e")
+    println(result_records(ok_one, ok_same))
+    println(result_records(ok_one, failed))
+    println(holders(Holder.Maybe(Some(mk(1))), Holder.Maybe(Some(mk(1)))))
+    println(holders(Holder.Maybe(Some(mk(1))), Holder.Maybe(Some(mk(2)))))
+    println(holders(Holder.Maybe(none), Holder.Empty))
+    println(tokens(Tok.Pair("a", [mk(1), mk(2)]), Tok.Pair("a", [mk(1), mk(2)])))
+    println(tokens(Tok.Pair("a", [mk(1)]), Tok.Pair("a", [mk(1), mk(2)])))
+    println(tokens(Tok.Word("a"), Tok.Pair("a", [])))
+    println(optional_lists([Some(mk(1)), none], [Some(mk(1)), none]))
+    println(optional_lists([Some(mk(1)), none], [Some(mk(1)), Some(mk(1))]))
+    println(tuples((1, [2, 3]), (1, [2, 3])))
+    println(tuples((1, [2, 3]), (1, [2, 4])))
+    println(tagged(Tagged { name: "t", items: [1] }, Tagged { name: "t", items: [1] }))
+    println(tagged(Tagged { name: "t", items: [1] }, Tagged { name: "t", items: [] }))
+    let present: Result<Flat?, str> = Ok(Some(mk(3)))
+    let absent: Result<Flat?, str> = Ok(none)
+    println(nested_results(present, present))
+    println(nested_results(present, absent))
+    println(Ok(1) == Ok(1))
+    println(cells(chain(3, 9), chain(3, 9)))
+    println(cells(chain(3, 9), chain(3, 8)))
+    println(cells(chain(3, 9), chain(2, 9)))
+    println(same_optional(Some(mk(4)), Some(mk(4))))
+}
+
+test "boxed payloads compare by value" {
+    assert Some(mk(1)) == Some(mk(1))
+    assert Some(mk(1)) != Some(mk(2))
+    assert Holder.Maybe(Some(mk(1))) == Holder.Maybe(Some(mk(1)))
+    assert Tok.Pair("a", [mk(1)]) != Tok.Pair("a", [mk(2)])
+    let a: [Flat?] = [Some(mk(1)), none]
+    let b: [Flat?] = [Some(mk(1)), none]
+    assert a == b
+    assert Ok(1) == Ok(1)
+}
+
+test "recursive records and contracts" {
+    assert chain(100, 1) == chain(100, 1)
+    assert chain(100, 1) != chain(100, 2)
+    assert same_optional(Some(mk(4)), Some(mk(4)))
+}

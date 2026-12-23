@@ -1,0 +1,142 @@
+// `T?` and `Result<T, E>` boxes are owned apart from their payload: a `Duration` or `Instant`
+// needs no reference count, but the box around it must still be released exactly once.
+use std.arena
+use std.time
+
+struct Timing {
+    timeout: time.Duration? = none
+    started: time.Instant? = none
+}
+
+struct Job {
+    name: str
+    timing: Timing
+    history: [time.Duration?]
+    outcome: Result<time.Duration, i64>
+}
+
+enum Event {
+    Wait(time.Duration?)
+    Stop
+}
+
+fn replace(timing: mut Timing, timeout: time.Duration?, started: time.Instant?) {
+    timing.timeout = timeout
+    timing.started = started
+}
+
+fn echo_timeout(value: time.Duration?) -> time.Duration? {
+    return value
+}
+
+fn parse(ms: i64) -> Result<time.Duration, i64> {
+    if ms < 0 {
+        return Err(ms)
+    }
+    return Ok(time.ms(ms))
+}
+
+fn doubled(value: time.Duration?) -> time.Duration? {
+    let found = value?
+    return Some(found.mul(2))
+}
+
+fn millis(value: time.Duration?) -> i64 {
+    return match value {
+        Some(d) => d.as_millis()
+        none => 0 - 1
+    }
+}
+
+fn summary() -> i64 {
+    let mut timing = Timing {}
+    let before = timing
+    replace(timing, Some(time.ms(250)), Some(time.now()))
+    return millis(timing.timeout) + millis(before.timeout) + millis(doubled(timing.timeout))
+}
+
+test "optional time values store copy return and release" {
+    let mut timing = Timing {}
+    let before = timing
+    replace(timing, Some(time.ms(250)), Some(time.now()))
+    assert timing.timeout == Some(time.ms(250))
+    assert timing.started != none
+    assert before.timeout == none
+    assert before.started == none
+    assert echo_timeout(timing.timeout) == timing.timeout
+}
+
+test "a record releases its optional time fields and the values they replace" {
+    let mut timing = Timing { timeout: Some(time.ms(1)), started: Some(time.now()) }
+    let shared = timing
+    timing.timeout = Some(time.ms(2))
+    timing.timeout = Some(time.ms(3))
+    timing.started = none
+    assert millis(timing.timeout) == 3
+    assert millis(shared.timeout) == 1
+}
+
+test "comparison temporaries are released" {
+    let limit: time.Duration? = Some(time.ms(5))
+    assert limit == Some(time.ms(5))
+    assert limit != Some(time.ms(6))
+    assert limit != none
+    assert parse(5) == parse(5)
+    assert parse(0 - 1) != parse(5)
+}
+
+test "unwrapping an optional time value releases the box" {
+    assert millis(doubled(Some(time.ms(4)))) == 8
+    assert doubled(none) == none
+    let fallback = echo_timeout(none) ?? time.ms(9)
+    assert fallback.as_millis() == 9
+}
+
+test "containers release boxed time values" {
+    let mut waits: [time.Duration?] = [Some(time.ms(1)), none]
+    let copy = waits
+    waits.push(Some(time.ms(2)))
+    waits[0] = none
+    assert millis(waits[2]) == 2
+    assert millis(copy[0]) == 1
+
+    let outcomes = [parse(1), parse(0 - 2)]
+    assert outcomes[1] == Err(0 - 2)
+
+    let pair: (i64, time.Duration?) = (1, Some(time.ms(7)))
+    assert millis(pair.1) == 7
+
+    let event = Event.Wait(Some(time.ms(8)))
+    let waited = match event {
+        Event.Wait(d) => millis(d)
+        Event.Stop => 0
+    }
+    assert waited == 8
+
+    let mut pool: arena.Pool<time.Duration?> = arena.Pool.new()
+    let id = pool.insert(Some(time.ms(6)))
+    assert pool.contains(id)
+
+    let steps: [time.Duration]? = Some([time.ms(1), time.ms(2)])
+    assert match steps {
+        Some(xs) => xs.len
+        none => 0
+    } == 2
+
+    let job = Job { name: "job {waits.len}", timing: Timing { timeout: Some(time.ms(3)), started: none }, history: waits, outcome: parse(4) }
+    assert millis(job.timing.timeout) == 3
+    assert job.outcome == Ok(time.ms(4))
+}
+
+test "sorting moves boxed time values" {
+    let waits: [time.Duration?] = [Some(time.ms(3)), none, Some(time.ms(1)), Some(time.ms(2))]
+    let sorted = waits.sort_by(|a, b| millis(a) < millis(b))
+    assert sorted[0] == none
+    assert millis(sorted[1]) == 1
+    assert millis(sorted[3]) == 3
+    assert millis(waits[0]) == 3
+}
+
+pub fn main() {
+    println(summary())
+}

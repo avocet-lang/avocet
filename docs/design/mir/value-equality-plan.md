@@ -5,8 +5,8 @@ type: design
 status: active
 implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-22
-related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
+last-reviewed: 2026-12-23
+related: [RFC-0019, RFC-0023, ADR-0021, ADR-0024, DESIGN-FE-003, DESIGN-MEM-007]
 ---
 
 # ValueEqPlan 구조적 값 동등 비교
@@ -21,8 +21,11 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 - Record/Tuple은 선언 순서, List는 index 순서, Variant는 활성 payload만 비교한다. Map 순서는 지정하지 않는다.
 - 모든 variant payload가 비교 가능해야 Enum plan을 만들 수 있다. Function/Closure 또는 이를 포함하는 비교 불가능한 타입은 compile-time diagnostic이다.
 - Map plan은 size를 먼저 보고 한쪽을 순회해 다른 쪽을 borrowed lookup한다. key 부재와 Optional value의 `none`은 found 상태로 구분하며 clone, move, RC 변경 및 COW 분리를 하지 않는다.
+- `none` 리터럴과의 비교는 tag만 읽으므로 payload 타입의 plan을 요구하지 않는다. generic body에서도 같다.
+- generic 함수와 generic impl의 메서드는 template이다. 비교 요구는 타입 인자가 구체화된 instance에서만 검사한다.
 - Float scalar는 RFC-0022 IEEE equality를 따른다. padding, inactive payload, indirect address는 equality 근거가 아니다.
-- 재귀 타입 plan 생성은 concrete type identity의 in-progress/cache 표식으로 순환을 닫는다. runtime 재귀 값 비교는 native call stack에 비례해 깊어지지 않는다.
+- 재귀 타입 plan 생성은 concrete type identity의 in-progress/cache 표식으로 순환을 닫는다. 현재 lowering은 Record가 자신을 `T?` field로 직접 담는 순환만 받고, 그 값은 native call stack에 비례해 깊어지지 않게 비교한다. 다른 순환은 `E4001`이다.
+- plan은 tree MIR의 비교 node까지 전달된다. CFG에는 plan이 없다. primitive가 아닌 비교는 비교 함수 호출이 되고([DESIGN-FE-003](../frontend/structural-equality-lowering.md)), 그 밖의 비교는 `Binary`다. 문자열 순회 변수와 ASCII 한 글자의 비교는 바이트 정수 비교로 바뀌므로 비교 함수를 만들지 않는다([검사](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)).
 - `Id<T>`는 Pool/Slot/Generation identity plan을 쓴다. Pool COW 분기의 기존 shared identity와 post-copy collision 제한은 DESIGN-MEM-007 및 RFC-0023을 따른다.
 
 ## Plan Forms
@@ -43,7 +46,18 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 
 ## Implementation Status
 
-계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입, concrete 타입 plan builder와 typed equality requirement가 추가됐다. 재귀 generic Record·Enum·Map 생성, generic requirement의 operator/type/span 보존, unsupported payload 경로 진단, concrete generic plan 생성 및 CFG body까지의 전달을 테스트한다. Plan validation은 현재 backend가 지원하는 형태만 허용한다. Cranelift CFG는 `ScalarEq` root type을 scalar 비교 분기에 사용한다. Cranelift, LLVM Release 및 WASM은 직접 scalar 필드로만 구성된 Record/Tuple의 plan을 필드 layout 순서로 비교한다. 실제 LLVM 선택·실행, Debug parity와 WASM binary lowering을 회귀로 확인한다. flat List의 LLVM plan 호출도 CLI E2E로 검증한다. 중첩 Record/Tuple, 복합 필드와 Optional/Result 경로의 plan lowering, ownership 계측과 RFC 전체 회귀는 남아 있다.
+계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입, concrete 타입 plan builder와 typed equality requirement가 있다. 재귀 generic Record·Enum·Map 생성, generic requirement의 operator/type/span 보존, unsupported payload 경로 진단, 단형화의 concrete plan 생성을 테스트한다.
+
+plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)의 MIR 비교 함수다([ADR-0024](../../adr/0024-structural-equality-functions.md)). `validate_current_lowering`은 비교 불가 타입, Map key 제약과 직접 재귀 Record 밖의 순환만 거부한다. 다음을 Cranelift JIT, Debug, 실제 LLVM Release에서 확인한다. WASM은 Map 비교와 여러 재귀 field Record 비교를 `E4017`로 거부한다.
+
+- scalar leaf의 NaN·signed zero·문자열 내용.
+- Record/Tuple/Enum/Optional/Result/List의 임의 중첩과 generic `T` 단형화 인스턴스.
+- `Id<T>`의 두 identity word, 제거 후 재사용된 slot과 다른 Pool.
+- Map의 key 부재와 `none` value 구분, 모든 비교 가능 value.
+- 직접 재귀 Record의 200,000 깊이 값.
+- 구조 `requires`.
+
+별도 allocation/RC/COW 계측 테스트, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

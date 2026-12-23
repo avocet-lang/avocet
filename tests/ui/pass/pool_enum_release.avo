@@ -1,0 +1,96 @@
+// A pool releases the enum values it lets go of. Each variant has its own box size, and a
+// payload may own a string, a list or a record.
+use std.arena
+
+struct Point {
+    x: i64
+    label: str
+}
+
+enum Msg {
+    Quit
+    Move(i64, i64)
+    Say(str)
+    Tags([str])
+    At(Point)
+    Both { name: str, size: i64 }
+}
+
+fn text(msg: Msg) -> str {
+    return match msg {
+        Msg.Quit => "quit"
+        Msg.Move(x, y) => "move {x} {y}"
+        Msg.Say(s) => s
+        Msg.Tags(tags) => tags[0]
+        Msg.At(p) => p.label
+        Msg.Both { name, size } => "{name} {size}"
+    }
+}
+
+fn fill(n: i64) -> Pool<Msg> {
+    let mut pool: Pool<Msg> = Pool.new()
+    pool.insert(Msg.Quit)
+    pool.insert(Msg.Move(n, 2))
+    pool.insert(Msg.Say("say {n}"))
+    pool.insert(Msg.Tags(["tag {n}", "x"]))
+    pool.insert(Msg.At(Point { x: n, label: "at {n}" }))
+    pool.insert(Msg.Both { name: "both {n}", size: n })
+    return pool
+}
+
+test "dropping a pool releases every variant" {
+    let pool = fill(1)
+    assert pool.len() == 6
+}
+
+test "reading keeps the stored value" {
+    let mut pool: Pool<Msg> = Pool.new()
+    let id = pool.insert(Msg.Say("a" + "b"))
+    assert text(pool.get(id) ?? Msg.Quit) == "ab"
+    assert text(pool.get(id) ?? Msg.Quit) == "ab"
+}
+
+test "set releases the value it replaces" {
+    let mut pool: Pool<Msg> = Pool.new()
+    let id = pool.insert(Msg.Say("a" + "b"))
+    assert pool.set(id, Msg.Move(3, 4))
+    assert text(pool.get(id) ?? Msg.Quit) == "move 3 4"
+}
+
+test "remove hands the value over and its slot is reused" {
+    let mut pool: Pool<Msg> = Pool.new()
+    let id = pool.insert(Msg.Tags(["a" + "b"]))
+    let taken = pool.remove(id) ?? Msg.Quit
+    assert text(taken) == "ab"
+    assert pool.remove(id) == none
+    assert pool.set(id, Msg.Say("stale" + "!")) == false
+    let next = pool.insert(Msg.Say("c" + "d"))
+    assert text(pool.get(next) ?? Msg.Quit) == "cd"
+}
+
+test "clear releases every variant" {
+    let mut pool = fill(2)
+    pool.clear()
+    assert pool.len() == 0
+}
+
+test "copies of a pool share their values" {
+    let mut pool: Pool<Msg> = Pool.new()
+    let id = pool.insert(Msg.Say("a" + "b"))
+    let mut copy = pool
+    assert copy.set(id, Msg.Quit)
+    copy.insert(Msg.Say("c" + "d"))
+    assert text(pool.get(id) ?? Msg.Quit) == "ab"
+    assert text(copy.get(id) ?? Msg.Move(0, 0)) == "quit"
+}
+
+pub fn main() {
+    let mut total = 0
+    let mut i = 0
+    while i < 1000 {
+        let pool = fill(i)
+        total += pool.len()
+        i += 1
+    }
+    println(total)
+}

@@ -73,6 +73,32 @@ fn native_async_frames_resume_in_jit_debug_and_release() {
 }
 
 #[test]
+fn async_functions_without_await_compile_and_finish() {
+    let dir = scratch("async_without_await");
+    for (profile, run) in run_native(&fixture("async_without_await.avo"), &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "19",
+                "got a-1",
+                "nothing",
+                "value 1",
+                "no value",
+                "plain",
+                "cleaned",
+                "timed out",
+                "value 2"
+            ],
+            "{profile}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn check_reports_operations_unavailable_in_an_async_frame() {
     let dir = scratch("async_unsupported");
     let source = dir.join("unsupported.avo");

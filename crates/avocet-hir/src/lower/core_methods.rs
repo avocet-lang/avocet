@@ -27,63 +27,6 @@ use crate::hir::{
 };
 use crate::ty::Ty;
 
-fn sort_elem_needs_rc(ty: &Ty) -> bool {
-    match ty {
-        Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Unit
-        | Ty::Error => false,
-        Ty::Named { name, .. }
-            if name == "std.arena.Id"
-                || name == "TaskScope"
-                || name == "TaskHandle"
-                || name == "std.time.Duration"
-                || name == "std.time.Instant"
-                || name.starts_with("ffi.")
-                || avocet_ffi::is_foreign_module(name)
-                    && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
-        {
-            false
-        }
-        Ty::Optional(inner) => sort_elem_needs_rc(inner) || is_sort_inline_scalar(inner),
-        Ty::Result { ok, err } => {
-            sort_elem_needs_rc(ok)
-                || sort_elem_needs_rc(err)
-                || (is_sort_inline_scalar(ok) && is_sort_inline_scalar(err))
-        }
-        Ty::Tuple(items) => !items.is_empty(),
-        _ => true,
-    }
-}
-
-fn is_sort_inline_scalar(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::F32
-            | Ty::F64
-            | Ty::Bool
-            | Ty::Unit
-            | Ty::Error
-    )
-}
-
 fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
     fn block(body: &HirBlock) -> bool {
         body.stmts.iter().any(|stmt| match stmt {
@@ -686,6 +629,7 @@ impl BodyChecker<'_, '_> {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn map_enumerate(
         &mut self,
         b: B,
@@ -1774,7 +1718,7 @@ impl BodyChecker<'_, '_> {
         let min_n = |x: HirExpr| b.if_expr(b.bin(BinaryOp::Lt, x.clone(), v(n), Ty::Bool), x, v(n));
         let add = |x: HirExpr, y: HirExpr| b.bin(BinaryOp::Add, x, y, i64t.clone());
         let two_w = b.bin(BinaryOp::Mul, b.int(2), v(w), i64t.clone());
-        let move_elements = sort_elem_needs_rc(elem) && !sort_comparator_may_suspend(f);
+        let move_elements = crate::needs_rc(elem) && !sort_comparator_may_suspend(f);
         let write_elem = |dst_index: HirExpr, src_index: HirExpr| {
             if move_elements {
                 HirStmt::Expr(b.method(

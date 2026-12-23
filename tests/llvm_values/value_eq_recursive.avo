@@ -1,0 +1,48 @@
+// RFC-0019 runtime recursion: Records with fields of their own optional type compare with
+// an explicit work stack, so values far deeper than the native stack compare (DESIGN-FE-003).
+
+struct Cell { value: i64, next: Cell? }
+struct Tree { v: i64, l: Tree?, r: Tree? }
+
+fn chain(n: i64, last: i64) -> Cell {
+    let mut cell = Cell { value: last, next: none }
+    let mut i = 0
+    while i < n {
+        cell = Cell { value: i, next: Some(cell) }
+        i = i + 1
+    }
+    return cell
+}
+
+// Alternately deepens the left and the right subtree, so the work stack is used on every
+// other level.
+fn spine(n: i64, last: i64) -> Tree {
+    let mut tree = Tree { v: last, l: none, r: none }
+    let mut i = 0
+    while i < n {
+        if i % 2 == 0 {
+            tree = Tree { v: i, l: none, r: Some(tree) }
+        } else {
+            tree = Tree { v: i, l: Some(tree), r: Some(Tree { v: 0 - i, l: none, r: none }) }
+        }
+        i = i + 1
+    }
+    return tree
+}
+
+fn trees(a: Tree, b: Tree) -> bool { return a == b }
+
+pub fn main() {
+    let depth = 200000
+    println(chain(depth, 7) == chain(depth, 7))
+    println(chain(depth, 7) == chain(depth, 8))
+    println(trees(spine(depth, 1), spine(depth, 1)))
+    println(trees(spine(depth, 1), spine(depth, 2)))
+    println(spine(5, 1) != spine(4, 1))
+}
+
+test "trees compare by value" {
+    assert spine(50, 1) == spine(50, 1)
+    assert spine(50, 1) != spine(50, 2)
+    assert spine(50, 1) != spine(49, 1)
+}

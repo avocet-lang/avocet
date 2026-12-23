@@ -197,12 +197,7 @@ fn release_kind(
     let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
     let layout = match ty {
         // Niche optionals hold the handle itself: nothing to release.
-        Ty::Optional(inner)
-            if matches!(inner.as_ref(), Ty::Named { name, .. }
-                if name == "std.arena.Id" || name.starts_with("ffi.")) =>
-        {
-            Some("w".into())
-        }
+        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Some("w".into()),
         Ty::Optional(inner) => kind(inner).map(|k| format!("O#{id}({k})")),
         Ty::Result { ok, err } => (|| Some(format!("X#{id}({};{})", kind(ok)?, kind(err)?)))(),
         Ty::Tuple(_) | Ty::Named { .. } if layouts.record_layout(ty).is_ok() => (|| {
@@ -432,33 +427,28 @@ fn pool_elem(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// The runtime `ValueKind` a map slot of type `ty` drops itself with, as Cranelift's
-/// `value_kind` gives it; `None` for a value a native map literal does not hold.
-fn map_slot_kind(ty: &Ty) -> Option<avocet_rt::ValueKind> {
-    use avocet_rt::ValueKind;
+/// The runtime Map key representation for `ty`. Map values use their concrete descriptor.
+fn map_key_kind(ty: &Ty) -> Option<avocet_rt::MapKeyKind> {
+    use avocet_rt::MapKeyKind;
     Some(match ty {
-        Ty::Str => ValueKind::String,
-        // LLVM has a dedicated stable descriptor for the nullable string niche. The legacy
-        // kind is only used to admit the one-word slot; map creation carries the descriptor
-        // choice separately so `none` is never treated as an owned string pointer.
-        Ty::Optional(inner) if **inner == Ty::Str => ValueKind::String,
-        Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
-        Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
-        Ty::Map { key, value }
-            if matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str)
-                && map_slot_kind(value).is_some() =>
-        {
-            ValueKind::Map
-        }
-        // `id_value` on MapInit selects the 16-byte trivial descriptor; this scalar kind only
-        // admits the typed Map path shared with the existing one-word slot validation.
-        Ty::Named { name, .. } if name == "std.arena.Id" => ValueKind::Scalar,
-        Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id") => {
-            ValueKind::Scalar
-        }
-        Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
+        Ty::Str => MapKeyKind::String,
+        Ty::I64 | Ty::Bool => MapKeyKind::Scalar,
         _ => return None,
     })
+}
+
+fn map_value_layout(
+    layouts: &ValueLayouts<'_>,
+    enums: &EnumDefs,
+    ty: &Ty,
+) -> Option<(usize, usize, String)> {
+    let layout = layouts.memory_layout(ty).ok()?;
+    let release = release_layout(layouts, enums, ty)?;
+    let llvm_ty = crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(ty));
+    if layout.align == 0 || (!matches!(llvm_ty.as_ref(), "ptr") && release != "w") {
+        return None;
+    }
+    Some((layout.size, layout.align, release))
 }
 
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
@@ -520,7 +510,6 @@ struct FnLowerer<'a> {
     struct_fields: &'a StructFieldTys,
     value_layouts: &'a ValueLayouts<'a>,
     enum_defs: &'a EnumDefs,
-    value_eq_plans: &'a HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -586,15 +575,8 @@ impl<'a> FnLowerer<'a> {
         }
 
         // A spelling such as `xs.push` can survive CFG lowering without a receiver operand.
-        // Use it only for unambiguous local names. Explicit receiver operands carry a LocalId.
-        let mut wasm_named_receivers = HashMap::new();
-        let mut ambiguous = HashSet::new();
-        for l in &cfg.locals {
-            if wasm_named_receivers.insert(l.name.clone(), l.id).is_some() {
-                ambiguous.insert(l.name.as_str());
-            }
-        }
-        wasm_named_receivers.retain(|name, _| !ambiguous.contains(name.as_str()));
+        // A CFG name identifies one local. Explicit receiver operands carry a LocalId.
+        let wasm_named_receivers = cfg.locals.iter().map(|l| (l.name.clone(), l.id)).collect();
 
         // Determine which locals/temps/ReturnSlot need entry-block `alloca` slots:
         // Any variable written > 1 time, written in a non-entry block (`bb_idx > 0`),
@@ -774,7 +756,6 @@ impl<'a> FnLowerer<'a> {
             struct_fields,
             value_layouts,
             enum_defs,
-            value_eq_plans: &cfg.value_eq_plans,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -2467,24 +2448,14 @@ impl<'a> FnLowerer<'a> {
                 } = rvalue
                 {
                     let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.checked_shift".into(),
-                        result: Some((res.clone(), result_ty.clone())),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "operation".into(),
-                                MlirAttr::Str(
-                                    if *op == BinaryOp::Shl { "shl" } else { "shr" }.into(),
-                                ),
-                            ),
-                            ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
-                            ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
-                            ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
-                        ],
-                    });
-                    return (res, result_ty);
+                    return self.lower_checked_shift(
+                        *op == BinaryOp::Shl,
+                        (lv, lty),
+                        (rv, rty),
+                        (left_ty, right_ty),
+                        result_ty,
+                        ops,
+                    );
                 }
                 if self.wasm
                     && matches!(
@@ -2500,114 +2471,61 @@ impl<'a> FnLowerer<'a> {
                 {
                     return self.lower_wasm_narrow_binop(*op, (lv, lty), (rv, rty), target, ops);
                 }
-                if self.wasm
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(ty) = [left, right].into_iter().find_map(|operand| {
-                        if let MirOperand::Place(place) = operand {
-                            self.place_avo_ty(place).filter(|ty| {
-                                matches!(ty, Ty::List(_) | Ty::Optional(_) | Ty::Result { .. })
-                            })
-                        } else {
-                            None
-                        }
-                    })
+                let negate = ("negate".to_string(), MlirAttr::Bool(*op == BinaryOp::Ne));
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(Ty::Map { value, .. }) =
+                        [left, right].into_iter().find_map(|operand| match operand {
+                            MirOperand::Place(place) => self.place_avo_ty(place),
+                            _ => None,
+                        })
                 {
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.wasm_eq".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: {
-                            let mut attrs = vec![
-                                (
-                                    "type".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(&ty).expect("Ty is serializable"),
-                                    ),
-                                ),
-                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            ];
-                            if let Some(plan) = self.value_eq_plans.get(&span) {
-                                attrs.push((
-                                    "plan".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(plan)
-                                            .expect("ValueEqPlan is serializable"),
-                                    ),
-                                ));
-                            }
-                            attrs
-                        },
-                    });
-                    return (res, MlirType::I1);
-                }
-                if self.native_release || self.wasm {
-                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                        && let Some(plan) = self.value_eq_plans.get(&span)
-                        && matches!(
-                            plan.node(plan.root).kind,
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                                | avocet_hir::ValueEqKind::TupleEq { .. }
-                        )
-                    {
-                        let layout = self
-                            .value_layouts
-                            .record_layout(&plan.node(plan.root).ty)
-                            .expect("validated aggregate equality has a value layout");
-                        let res = self.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.value_eq_aggregate".into(),
-                            result: Some((res.clone(), MlirType::I1)),
-                            operands: vec![(lv, lty), (rv, rty)],
-                            attrs: vec![
-                                (
-                                    "plan".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(plan)
-                                            .expect("ValueEqPlan is serializable"),
-                                    ),
-                                ),
-                                (
-                                    "offsets".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(&layout.field_offsets)
-                                            .expect("field offsets are serializable"),
-                                    ),
-                                ),
-                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            ],
-                        });
-                        return (res, MlirType::I1);
-                    }
-                }
-                if self.native_release
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
-                        &plan.node(plan.root).kind
-                {
-                    let element_ty = &plan.node(*element).ty;
-                    let kind = match element_ty {
-                        Ty::Str => 1,
-                        Ty::F64 => 2,
-                        Ty::F32 => 3,
-                        _ => 0,
+                    // DESIGN-FE-003: only the Map primitive of a Map's generated equality
+                    // function stays a `Binary`. Values compare by a primitive comparison or by
+                    // the value type's generated function; no plan crosses into the backend.
+                    let value_attr = match map_value_kind(&value) {
+                        Some(kind) => ("value_kind".to_string(), MlirAttr::Str(kind.into())),
+                        None => (
+                            "value_fn".to_string(),
+                            MlirAttr::Str(avocet_mir::value_eq_glue::eq_function_name(&value)),
+                        ),
                     };
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_list".into(),
+                        op_name: "avocet.map_eq".into(),
                         result: Some((res.clone(), MlirType::I1)),
                         operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![value_attr, negate],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if (self.wasm || self.native_release)
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some((value, ty)) = match (left, right) {
+                        (MirOperand::Place(place), MirOperand::ConstNone) => {
+                            Some(((lv.clone(), lty.clone()), self.place_avo_ty(place)))
+                        }
+                        (MirOperand::ConstNone, MirOperand::Place(place)) => {
+                            Some(((rv.clone(), rty.clone()), self.place_avo_ty(place)))
+                        }
+                        _ => None,
+                    }
+                    .and_then(|(value, ty)| Some((value, ty?)))
+                    && matches!(ty, Ty::Optional(_))
+                    // Release compares the two-word `Id<T>?` as an `i128` in `lower_binop`.
+                    && (self.wasm || !avocet_hir::has_primitive_equality(&ty))
+                {
+                    // `x == none` reads only the tag: a null box or a zero `Id` handle.
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.none_eq".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![value],
                         attrs: vec![
-                            ("kind".into(), MlirAttr::Int(kind)),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
                             (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
+                                "two_word".into(),
+                                MlirAttr::Bool(is_two_word_id_optional(&ty)),
                             ),
+                            negate,
                         ],
                     });
                     return (res, MlirType::I1);
@@ -2875,13 +2793,12 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetObj)
             }
             MirRvalue::MapInit(entries) => {
-                // The runtime slot kinds of the keys and values, as Cranelift's map literal
-                // passes them to `avocet_map_new`; a native Release build needs both (Week 97).
+                // The runtime key representation and concrete descriptor for the moved values.
                 let kinds = match expected_avo_ty {
-                    Some(Ty::Map { key, value }) => map_slot_kind(key)
+                    Some(Ty::Map { key, value }) => map_key_kind(key)
                         .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
-                        .zip(map_slot_kind(value))
-                        .map(|kinds| (kinds, ty_to_mlir(value))),
+                        .zip(map_value_layout(self.value_layouts, self.enum_defs, value))
+                        .map(|(key_kind, descriptor)| (key_kind, descriptor, ty_to_mlir(value))),
                     _ => None,
                 };
                 let mut operands = Vec::with_capacity(entries.len() * 2);
@@ -2889,7 +2806,7 @@ impl<'a> FnLowerer<'a> {
                     operands.push(self.lower_operand(k, ops));
                     let (value, ty) = self.lower_operand(v, ops);
                     operands.push(match &kinds {
-                        Some((_, value_ty)) => (
+                        Some((_, _, value_ty)) => (
                             self.coerce_type(value, &ty, value_ty, ops),
                             value_ty.clone(),
                         ),
@@ -2897,27 +2814,14 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let res = self.fresh_val();
-                let optional_string = matches!(expected_avo_ty,
-                    Some(Ty::Map { value, .. }) if matches!(value.as_ref(), Ty::Optional(inner) if **inner == Ty::Str));
-                let id_value = matches!(expected_avo_ty,
-                Some(Ty::Map { value, .. }) if matches!(value.as_ref(),
-                    Ty::Named { name, .. } if name == "std.arena.Id"
-                ) || matches!(value.as_ref(),
-                    Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                ));
                 let attrs = kinds
-                    .map(|((key, value), _)| {
-                        let mut attrs = vec![
+                    .map(|(key, (size, align, release), _)| {
+                        vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
-                            ("value_kind".to_string(), MlirAttr::Int(value as i64)),
-                        ];
-                        if optional_string {
-                            attrs.push(("optional_str".to_string(), MlirAttr::Bool(true)));
-                        }
-                        if id_value {
-                            attrs.push(("id_value".to_string(), MlirAttr::Bool(true)));
-                        }
-                        attrs
+                            ("value_size".to_string(), MlirAttr::Int(size as i64)),
+                            ("value_align".to_string(), MlirAttr::Int(align as i64)),
+                            ("value_release".to_string(), MlirAttr::Str(release)),
+                        ]
                     })
                     .unwrap_or_default();
                 ops.push(MlirOp::AvocetGeneric {
@@ -3160,21 +3064,38 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirRvalue::Call { callee, args } => {
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
                     && let Some(ty) = Ty::from_primitive_name(type_name)
                     && let [x, lo, hi] = args.as_slice()
                 {
-                    let operands = vec![
+                    let mut operands = vec![
                         self.lower_operand(&x.operand, ops),
                         self.lower_operand(&lo.operand, ops),
                         self.lower_operand(&hi.operand, ops),
                     ];
                     let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
+                    // WASM compares integers as 64-bit words widened with their signedness.
+                    let mut clamp_ty = result_ty.clone();
+                    if self.wasm
+                        && matches!(result_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                    {
+                        for (value, value_ty) in &mut operands {
+                            *value = self.coerce_int(
+                                value.clone(),
+                                value_ty,
+                                &MlirType::I64,
+                                int_signed(&ty),
+                                ops,
+                            );
+                            *value_ty = MlirType::I64;
+                        }
+                        clamp_ty = MlirType::I64;
+                    }
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.checked_clamp".into(),
-                        result: Some((res.clone(), result_ty.clone())),
+                        result: Some((res.clone(), clamp_ty.clone())),
                         operands,
                         attrs: vec![
                             ("value_type".into(), MlirAttr::Str(ty.to_string())),
@@ -3188,6 +3109,10 @@ impl<'a> FnLowerer<'a> {
                             ),
                         ],
                     });
+                    if clamp_ty != result_ty {
+                        let narrow = self.coerce_type(res, &clamp_ty, &result_ty, ops);
+                        return (narrow, result_ty);
+                    }
                     return (res, result_ty);
                 }
                 if self.native_release
@@ -3232,15 +3157,44 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 if self.native_release
+                    && callee == ".get"
+                    && let [map, key] = args.as_slice()
+                    && let MirOperand::Place(place) = &map.operand
+                    && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                {
+                    let result = self.fresh_val();
+                    let result_ty = Ty::Optional(value.clone());
+                    let result_mlir_ty = ty_to_mlir(&result_ty);
+                    let operands = vec![
+                        self.lower_operand(&map.operand, ops),
+                        self.lower_operand(&key.operand, ops),
+                    ];
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_try_get".into(),
+                        result: Some((result.clone(), result_mlir_ty.clone())),
+                        operands,
+                        attrs: vec![(
+                            "value_llvm_ty".into(),
+                            MlirAttr::Str(
+                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
+                                    .into_owned(),
+                            ),
+                        )],
+                    });
+                    return (result, result_mlir_ty);
+                }
+                if self.native_release
                     && callee == "value.__map_get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { value, .. } = ty
+                    && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
-                    let ty = ty_to_mlir(&value);
+                    let ty = ty_to_mlir(value);
                     let operands = vec![
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
@@ -3258,8 +3212,8 @@ impl<'a> FnLowerer<'a> {
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
                     && let Ty::Map { value, .. } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let result_ty = expected_ty
@@ -3311,12 +3265,12 @@ impl<'a> FnLowerer<'a> {
                     && let [map] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
-                    && map_slot_kind(&ty).is_some()
-                    && let Ty::Map { key, .. } = ty
+                    && let Ty::Map { key, value } = &ty
+                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let list_ty = ty_to_mlir(&Ty::List(key.clone()));
-                    let stride = if *key == Ty::Bool { 1 } else { 8 };
+                    let stride = if **key == Ty::Bool { 1 } else { 8 };
                     let operands = vec![self.lower_operand(&map.operand, ops)];
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_keys".into(),
@@ -3345,6 +3299,35 @@ impl<'a> FnLowerer<'a> {
                         self.int_range_assert(&wide, 0, CmpIPred::Sge, &target, ops);
                     }
                     return self.check_wasm_narrow_result(wide, &target, ops);
+                }
+                // `i64`, `u64`, `f32` and `f64` conversions convert as Cranelift's
+                // `emit_numeric_conversion` does: a narrow integer widens with its signedness,
+                // a float saturates to `i64`, and a 64-bit word converts as `i64` without a
+                // range check (`u64` included).
+                if self.wasm
+                    && matches!(callee.as_str(), "i64" | "u64" | "f32" | "f64")
+                    && let [arg] = args.as_slice()
+                {
+                    let target = if callee.starts_with('f') {
+                        ty_to_mlir(&Ty::from_primitive_name(callee).expect("float type"))
+                    } else {
+                        MlirType::I64
+                    };
+                    let (mut value, mut ty) = self.lower_operand(&arg.operand, ops);
+                    if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
+                        let signed = self.operand_signed(&arg.operand);
+                        value = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
+                        ty = MlirType::I64;
+                    }
+                    let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
+                    let value = self.coerce_type(value, &ty, &target, ops);
+                    if float_source
+                        && target == MlirType::I64
+                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+                    {
+                        attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+                    }
+                    return (value, target);
                 }
                 // A function value (Week 95): `value.__closure$f(captures)` builds a runtime
                 // closure whose entry is an adapter of `f`; `value.__invoke(c, args)` calls
@@ -3468,11 +3451,10 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::AvocetObj);
                 }
-                // Keep the general list mutation lowering available to native LLVM too.
-                // The remaining method rewrites below are WASI-specific builtins.
-                if !self.wasm
-                    && let Some((receiver, method, method_args)) =
-                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                // `xs.push(v)` on every target. The other list mutations and the remaining method
+                // rewrites below are native-specific or WASI-specific.
+                if let Some((receiver, method, method_args)) =
+                    Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
                     && method == "push"
                     && let [arg] = method_args
@@ -3785,28 +3767,6 @@ impl<'a> FnLowerer<'a> {
                         });
                         return (res, MlirType::I64);
                     }
-                    if let Ty::List(elem) = &ty
-                        && method == "push"
-                        && let [arg] = method_args
-                    {
-                        let value = self.lower_operand(&arg.operand, ops);
-                        let list = self.lower_place_read(&receiver, ops);
-                        if avocet_mir::needs_rc(elem) {
-                            ops.push(MlirOp::AvocetDup {
-                                value: value.0.clone(),
-                                ty: value.1.clone(),
-                                avocet_ty: elem.to_string(),
-                            });
-                        }
-                        let attrs = self.list_push_attrs(elem);
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.list_push".into(),
-                            result: None,
-                            operands: vec![list, value],
-                            attrs,
-                        });
-                        return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
-                    }
                     if let Ty::Named {
                         name,
                         args: type_args,
@@ -3981,6 +3941,22 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
 
+                // WASM formats an integer from its 64-bit word, and an `i32` word does not say
+                // whether it holds a `u32`: widen narrow integers with their signedness first.
+                let mut lowered_args = lowered_args;
+                if self.wasm && matches!(callee.as_str(), "$print" | "$println") {
+                    for (arg, lowered) in args.iter().zip(lowered_args.iter_mut()) {
+                        let (value, ty) = lowered.clone();
+                        if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                            && let Some(signed) = self.operand_signed(&arg.operand)
+                        {
+                            let wide =
+                                self.coerce_int(value, &ty, &MlirType::I64, Some(signed), ops);
+                            *lowered = (wide, MlirType::I64);
+                        }
+                    }
+                }
+
                 // External / builtin call (`Ok`, `Err`, `Some`, `print`, `std.*`, casts)
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
@@ -4029,6 +4005,47 @@ impl<'a> FnLowerer<'a> {
     ) -> MlirValue {
         let wide = self.coerce_int(value, ty, &MlirType::I64, Some(true), ops);
         self.coerce_type(wide, &MlirType::I64, ty, ops)
+    }
+
+    /// RFC-0022 `<<`/`>>` with the `E3024` count check. WASM shifts 64-bit words: each
+    /// operand widens with its signedness, so the check sees the count's value, and the
+    /// result narrows back to `result_ty`.
+    fn lower_checked_shift(
+        &mut self,
+        shl: bool,
+        (lv, lty): (MlirValue, MlirType),
+        (rv, rty): (MlirValue, MlirType),
+        (left_ty, right_ty): (&Ty, &Ty),
+        result_ty: MlirType,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (lv, lty, rv, rty, shift_ty) = if self.wasm {
+            let lv = self.coerce_int(lv, &lty, &MlirType::I64, int_signed(left_ty), ops);
+            let rv = self.coerce_int(rv, &rty, &MlirType::I64, int_signed(right_ty), ops);
+            (lv, MlirType::I64, rv, MlirType::I64, MlirType::I64)
+        } else {
+            (lv, lty, rv, rty, result_ty.clone())
+        };
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.checked_shift".into(),
+            result: Some((res.clone(), shift_ty.clone())),
+            operands: vec![(lv, lty), (rv, rty)],
+            attrs: vec![
+                (
+                    "operation".into(),
+                    MlirAttr::Str(if shl { "shl" } else { "shr" }.into()),
+                ),
+                ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
+                ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
+                ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
+            ],
+        });
+        if shift_ty == result_ty {
+            return (res, result_ty);
+        }
+        let narrow = self.coerce_type(res, &shift_ty, &result_ty, ops);
+        (narrow, result_ty)
     }
 
     fn check_wasm_narrow_result(
@@ -4541,6 +4558,38 @@ impl<'a> FnLowerer<'a> {
             HirExprKind::Binary { op, left, right } => {
                 let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
                 let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && !avocet_hir::has_primitive_equality(&left.ty)
+                {
+                    // DESIGN-FE-003: the same generated equality function the body calls.
+                    let callee = avocet_mir::value_eq_glue::eq_function_name(&left.ty);
+                    if !matches!(self.fn_ret_tys.get(&callee), Some(Some(MlirType::I1))) {
+                        return None;
+                    }
+                    let equal = self.fresh_val();
+                    ops.push(MlirOp::FuncCall {
+                        result: Some((equal.clone(), MlirType::I1)),
+                        callee,
+                        args: vec![(lv, lty), (rv, rty)],
+                    });
+                    if *op == BinaryOp::Eq {
+                        return Some((equal, MlirType::I1));
+                    }
+                    let truth = self.fresh_val();
+                    ops.push(MlirOp::ConstBool {
+                        result: truth.clone(),
+                        value: true,
+                    });
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::ArithIntBin {
+                        result: res.clone(),
+                        op: ArithIntBinOp::XorI,
+                        lhs: equal,
+                        rhs: truth,
+                        ty: MlirType::I1,
+                    });
+                    return Some((res, MlirType::I1));
+                }
                 let scalar = |ty: &MlirType| {
                     matches!(
                         ty,
@@ -5239,6 +5288,7 @@ fn mark_inline_hint(func: Option<&mut MlirFunc>, sig: &FnSig) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_cfg_body(
     cfg: &MirCfgBody,
     body: Option<&MirBlock>,
@@ -5447,33 +5497,18 @@ fn lower_cfg_body(
                 } => {
                     let (cur_v, cur_ty) = lowerer.lower_place_read(place, &mut ops);
                     let (rhs_v, rhs_ty) = lowerer.lower_operand(operand, &mut ops);
-                    if native_release && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                        let result = lowerer.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.checked_shift".into(),
-                            result: Some((result.clone(), cur_ty.clone())),
-                            operands: vec![(cur_v, cur_ty.clone()), (rhs_v, rhs_ty)],
-                            attrs: vec![
-                                (
-                                    "operation".into(),
-                                    MlirAttr::Str(
-                                        if *op == AssignOp::ShlAssign {
-                                            "shl"
-                                        } else {
-                                            "shr"
-                                        }
-                                        .into(),
-                                    ),
-                                ),
-                                ("value_type".into(), MlirAttr::Str(place_ty.to_string())),
-                                ("count_type".into(), MlirAttr::Str(operand_ty.to_string())),
-                                (
-                                    "width".into(),
-                                    MlirAttr::Int(i64::from(int_width(place_ty))),
-                                ),
-                            ],
-                        });
-                        lowerer.write_place(place, result, cur_ty, &mut ops);
+                    if (native_release || lowerer.wasm)
+                        && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                    {
+                        let (result, result_ty) = lowerer.lower_checked_shift(
+                            *op == AssignOp::ShlAssign,
+                            (cur_v, cur_ty.clone()),
+                            (rhs_v, rhs_ty),
+                            (place_ty, operand_ty),
+                            cur_ty,
+                            &mut ops,
+                        );
+                        lowerer.write_place(place, result, result_ty, &mut ops);
                         continue;
                     }
                     let bin_op = match op {
@@ -6270,4 +6305,30 @@ fn kernel_expr_kind(kind: &MirExprKind) -> &'static str {
         MirExprKind::ConstRef { .. } => "constant reference",
         _ => "unsupported expression",
     }
+}
+
+/// The primitive comparison of a Map value type for `avocet.map_eq`, or `None` when its
+/// values compare through their generated equality function.
+fn map_value_kind(ty: &Ty) -> Option<&'static str> {
+    if !avocet_hir::has_primitive_equality(ty) {
+        return None;
+    }
+    Some(match ty {
+        Ty::Bool | Ty::I8 | Ty::U8 => "i8",
+        Ty::I16 | Ty::U16 => "i16",
+        Ty::I32 | Ty::U32 => "i32",
+        Ty::F32 => "f32",
+        Ty::F64 => "f64",
+        Ty::Str => "str",
+        Ty::Unit => "unit",
+        Ty::Named { name, .. } if name == "std.arena.Id" => "id",
+        ty if is_two_word_id_optional(ty) => "id",
+        _ => "i64",
+    })
+}
+
+/// Whether an `Optional` is the two-word `Id<T>?`, whose `none` is the zero handle.
+fn is_two_word_id_optional(ty: &Ty) -> bool {
+    matches!(ty, Ty::Optional(inner)
+        if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"))
 }

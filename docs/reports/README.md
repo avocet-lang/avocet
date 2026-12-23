@@ -6,6 +6,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [v0.1.4-release-gate.md](release-validation/v0.1.4-release-gate.md) | 0.1.4 LANG-1·3~6 통합 검증, RFC-0022 WASM 검증, v0.1.3 대비 성능과 Map 회귀 원인, 릴리스 보류 판정 |
 | [0.1.4-w8-language-attributes.md](release-validation/0.1.4-w8-language-attributes.md) | LANG-6 Attribute의 RFC-0020 검증 항목별 결과, 백엔드별 인라인 적용 범위, WASM 성능 원인과 수정, 경고 보고와 캐시 재출력 |
 | [rfc-0009-list-index-out-of-bounds.md](release-validation/rfc-0009-list-index-out-of-bounds.md) | 리스트 읽기의 정적 검사, 백엔드 진단과 PERF-3 재측정 |
 | [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |
@@ -37,6 +38,7 @@
 | [0.1.4-w5-numeric-performance.md](benchmarks/0.1.4-w5-numeric-performance.md) | RFC-0022 수치 workload의 JIT·Debug·LLVM 15회 paired 측정과 미통과 성능 게이트 |
 | [0.1.4-w6-iteration-baseline.md](benchmarks/0.1.4-w6-iteration-baseline.md) | Range와 eager enumerate workload의 LLVM Release 초기 기준선 및 남은 성능 게이트 |
 | [0.1.4-w9-map-scalar-performance.md](benchmarks/0.1.4-w9-map-scalar-performance.md) | 동일 Linux 호스트의 scalar Map insert/lookup 30회 비교와 미완료 PERF-5 범위 |
+| [0.1.4-w9-map-lookup-performance.md](benchmarks/0.1.4-w9-map-lookup-performance.md) | LLVM v1 경로가 확인된 순수 scalar Map lookup 30회 비교와 프로세스 peak RSS |
 | [rfc-0012-llvm-list-alias-metadata.md](benchmarks/rfc-0012-llvm-list-alias-metadata.md) | LLVM 리스트 TBAA 메타데이터의 `sort_bench` 개선과 언어 기능 회귀 비교 |
 | [rfc-0013-sort-list-move.md](benchmarks/rfc-0013-sort-list-move.md) | `sort_by` 원소 워드 이동의 네이티브 검증과 Rust 대비 성능 측정 |
 | [rfc-0011-borrowed-sort-comparator-elements.md](benchmarks/rfc-0011-borrowed-sort-comparator-elements.md) | `sort_by` 비교자 매개변수 빌림의 소유권 명령, 실행 일치와 정렬 성능 |

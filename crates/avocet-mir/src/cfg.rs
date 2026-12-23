@@ -775,10 +775,22 @@ impl RcStats {
     }
 }
 
+/// A callee as the source spells it, for messages: `b#2.items.push` is `b.items.push`.
+pub fn source_callee(callee: &str) -> String {
+    let mut parts = callee.split('#');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
+    }
+    out
+}
+
 /// Local variable metadata carried on a [`MirCfgBody`] for liveness and Perceus analysis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirCfgLocal {
     pub id: LocalId,
+    /// Identifies one binding of the body: the source name, or `name#id` for a binding whose
+    /// source name is taken (see [`source_callee`] for the way back).
     pub name: String,
     pub ty: Ty,
     pub is_mut: bool,
@@ -813,9 +825,6 @@ pub struct MirCfgBody {
     pub return_type: Ty,
     pub temps: Vec<MirTempInfo>,
     pub blocks: Vec<BasicBlock>,
-    /// Equality plans keyed by their operation span within this CFG body.
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub value_eq_plans: std::collections::HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     #[serde(default)]
     pub elided_rc_pairs: usize,
 }

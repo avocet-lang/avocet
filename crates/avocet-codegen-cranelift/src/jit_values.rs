@@ -1,7 +1,7 @@
 //! Runtime layout selection and callable adapters for native values.
 
 use avocet_hir::Ty;
-use avocet_rt::ValueKind;
+use avocet_rt::{MapKeyKind, ValueKind};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
@@ -26,6 +26,14 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
     }
 }
 
+pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
+    match ty {
+        Ty::I64 | Ty::U64 | Ty::Bool => Some(MapKeyKind::Scalar),
+        Ty::Str => Some(MapKeyKind::String),
+        _ => None,
+    }
+}
+
 /// Map descriptors currently available without a compiler-generated release scanner.
 pub(super) fn map_value_supported(ty: &Ty) -> bool {
     value_kind(ty).is_some()
@@ -33,6 +41,10 @@ pub(super) fn map_value_supported(ty: &Ty) -> bool {
         || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
         || map_inline_layout(ty).is_some()
         || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
+        // Composite boxed values use compiler-generated ValueDescriptorV1 callbacks. The JIT
+        // ownership pass validates concrete record/enum layouts before code generation.
+        || matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. })
+        || matches!(ty, Ty::List(elem) if map_value_supported(elem))
 }
 
 /// Direct multiword values kept inline in a Map slot. `Id<T>` and its niche optional use the

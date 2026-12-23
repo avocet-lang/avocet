@@ -6,6 +6,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | --- | --- | --- |
 | 프런트엔드 | [generics-and-type-inference.md](frontend/generics-and-type-inference.md) | 단형화, 모듈 간 인스턴스, 기대 타입 추론, 선언 기본값 |
 | 프런트엔드 | [language-attributes.md](frontend/language-attributes.md) | 선언 Attribute의 검증, API 상태 진단, 인라인 힌트 전달 (미구현) |
+| 프런트엔드 | [structural-equality-lowering.md](frontend/structural-equality-lowering.md) | 구조적 `==`/`!=`를 concrete 타입별 MIR 비교 함수로 생성하는 구현 (초안) |
 | MIR | [optimization-pipeline.md](mir/optimization-pipeline.md) | 검사와 변환 패스의 순서와 이유 |
 | MIR | [sort-merge-element-moves.md](mir/sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 (미구현) |
 | MIR | [iteration-plan.md](mir/iteration-plan.md) | 공통 반복 source, adapter, borrow 및 cleanup contract |
@@ -18,6 +19,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | 메모리 | [value-layout.md](memory/value-layout.md) | 크기, 정렬, 필드 오프셋, 원소 간격 |
 | 메모리 | [memory/README.md](memory/README.md) | 메모리 관리·저장 설계 문서 목록 |
 | 메모리 | [generic-map-value-storage.md](memory/generic-map-value-storage.md) | 공통 ValueDescriptor를 사용하는 Map 슬롯, 소유권 및 수명 계약 |
+| 메모리 | [common-map-implementation.md](memory/common-map-implementation.md) | Map의 계층별 구현 구조, 검증 행렬과 이관 순서(검토 대기) |
 | 메모리 | [pool-and-handle.md](memory/pool-and-handle.md) | `Pool<T>`와 `Id<T>` |
 | 메모리 | [deferred-drop.md](memory/deferred-drop.md) | 깊은 구조의 반복 해제 |
 | 코드 생성 | [value-representation.md](codegen/value-representation.md) | SSA 값이 차지하는 워드와 포인터 여부 |

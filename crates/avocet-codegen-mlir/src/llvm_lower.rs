@@ -851,22 +851,6 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         operands.join(", "),
                         tys.join(", ")
                     );
-                } else if op_name == "avocet.value_eq_list"
-                    && let Some((res, _)) = result
-                    && let [(left, _), (right, _)] = operands.as_slice()
-                {
-                    let id = *lbl_counter;
-                    *lbl_counter += 1;
-                    let kind = generic_int_attr(attrs, "kind");
-                    let pred = if bool_attr(attrs, "negate") {
-                        "eq"
-                    } else {
-                        "ne"
-                    };
-                    let _ = writeln!(
-                        out,
-                        "    %list_eq_kind_{id} = llvm.mlir.constant({kind} : i64) : i64\n    %list_eq_raw_{id} = llvm.call @avocet_list_eq({left}, {right}, %list_eq_kind_{id}) : (!llvm.ptr, !llvm.ptr, i64) -> i64\n    {res} = llvm.icmp \"{pred}\" %list_eq_raw_{id}, 0 : i64"
-                    );
                 } else if op_name == "avocet.bounds_trap" && operands.len() == 2 {
                     let id = *lbl_counter;
                     *lbl_counter += 1;
@@ -1210,6 +1194,7 @@ struct LlvmIrEmitter {
     globals: Vec<String>,
     /// Scanners and sizers of the release layouts (`lower::release_layout`) emitted so far.
     dtors: HashMap<String, String>,
+    map_descriptors: HashMap<String, String>,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
@@ -1247,6 +1232,7 @@ impl LlvmIrEmitter {
             decls: BTreeSet::new(),
             globals: Vec::new(),
             dtors: HashMap::new(),
+            map_descriptors: HashMap::new(),
             entry_allocas: String::new(),
             executable: false,
             c_abi: None,
@@ -1261,6 +1247,39 @@ impl LlvmIrEmitter {
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         format!("%{prefix}{id}")
+    }
+
+    /// Emit a module-lifetime descriptor for a concrete stored representation. Boxed values
+    /// retain their top-level owner when cloned and use the shared release-layout machinery
+    /// to release active nested payloads.
+    fn map_value_descriptor(&mut self, size: usize, align: usize, layout: &str) -> String {
+        let key = format!("{size}:{align}:{layout}");
+        if let Some(symbol) = self.map_descriptors.get(&key) {
+            return symbol.clone();
+        }
+        let index = self.map_descriptors.len();
+        let descriptor = format!("@avocet.map.descriptor.{index}");
+        let (clone_fn, drop_fn) = if layout == "w" {
+            ("null".to_string(), "null".to_string())
+        } else {
+            self.decls.insert("declare void @avocet_dup(ptr)".into());
+            let clone_fn = format!("@avocet.map.clone.{index}");
+            let drop_fn = format!("@avocet.map.drop.{index}");
+            self.globals.push(format!(
+                "define internal i32 {clone_fn}(ptr %dst, ptr %src) {{\nentry:\n  %value = load ptr, ptr %src, align 8\n  call void @avocet_dup(ptr %value)\n  store ptr %value, ptr %dst, align 8\n  ret i32 0\n}}"
+            ));
+            let mut drop_body = String::new();
+            self.emit_drop_value(&mut drop_body, "%value", layout);
+            self.globals.push(format!(
+                "define internal void {drop_fn}(ptr %slot) {{\nentry:\n  %value = load ptr, ptr %slot, align 8\n{drop_body}  ret void\n}}"
+            ));
+            (clone_fn, drop_fn)
+        };
+        self.globals.push(format!(
+            "{descriptor} = internal constant {{ i32, i32, i64, i64, ptr, ptr }} {{ i32 1, i32 0, i64 {size}, i64 {align}, ptr {clone_fn}, ptr {drop_fn} }}, align 8"
+        ));
+        self.map_descriptors.insert(key, descriptor.clone());
+        descriptor
     }
 
     fn emit_module(&mut self, module: &MlirModule) -> String {
@@ -1386,6 +1405,225 @@ impl LlvmIrEmitter {
             .get(&v.0)
             .cloned()
             .unwrap_or_else(|| format_llvm_val(v))
+    }
+
+    /// Map equality (DESIGN-FE-003): equal lengths, then every left entry's key is looked up
+    /// in the right Map without cloning, and the two borrowed values compare by the primitive
+    /// comparison `value_kind` or by a call to the generated equality function `value_fn`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_map_eq(
+        &mut self,
+        out: &mut String,
+        cur_label: &mut String,
+        value_kind: Option<&str>,
+        value_fn: Option<&str>,
+        left: &str,
+        right: &str,
+        negate: bool,
+    ) -> Option<String> {
+        let fn_sig = match (value_kind, value_fn) {
+            (Some(_), _) => None,
+            (None, Some(name)) => Some(self.fn_sigs.get(name)?.clone()),
+            (None, None) => return None,
+        };
+        self.decls.insert("declare i64 @avocet_map_len(ptr)".into());
+        self.decls
+            .insert("declare i32 @avocet_map_iter_begin_v1(ptr, ptr)".into());
+        self.decls
+            .insert("declare i32 @avocet_map_iter_next_v1(ptr, ptr, ptr, ptr, ptr, ptr)".into());
+        self.decls
+            .insert("declare void @avocet_map_iter_end_v1(ptr)".into());
+        self.decls.insert(
+            "declare i32 @avocet_map_lookup_borrowed_v1(ptr, i64, ptr, i64, ptr, ptr)".into(),
+        );
+        let left_len = self.fresh("map_eq_left_len");
+        let right_len = self.fresh("map_eq_right_len");
+        let same_len = self.fresh("map_eq_same_len");
+        let iter_state = self.fresh("map_eq_iter_state");
+        let key_word_slot = self.fresh("map_eq_key_word_slot");
+        let key_bytes_slot = self.fresh("map_eq_key_bytes_slot");
+        let key_len_slot = self.fresh("map_eq_key_len_slot");
+        let left_value_slot = self.fresh("map_eq_left_value_slot");
+        let right_value_slot = self.fresh("map_eq_right_value_slot");
+        let found_slot = self.fresh("map_eq_found_slot");
+        for (slot, ty) in [
+            (&iter_state, "[64 x i8]"),
+            (&key_word_slot, "i64"),
+            (&key_bytes_slot, "ptr"),
+            (&key_len_slot, "i64"),
+            (&left_value_slot, "ptr"),
+            (&right_value_slot, "ptr"),
+            (&found_slot, "i8"),
+        ] {
+            let _ = writeln!(self.entry_allocas, "  {slot} = alloca {ty}, align 8");
+        }
+        let start = self
+            .fresh("map_eq_start")
+            .trim_start_matches('%')
+            .to_string();
+        let head = self
+            .fresh("map_eq_head")
+            .trim_start_matches('%')
+            .to_string();
+        let lookup_label = self
+            .fresh("map_eq_lookup")
+            .trim_start_matches('%')
+            .to_string();
+        let compare_label = self
+            .fresh("map_eq_compare")
+            .trim_start_matches('%')
+            .to_string();
+        let done = self
+            .fresh("map_eq_done")
+            .trim_start_matches('%')
+            .to_string();
+        let mismatch = self
+            .fresh("map_eq_mismatch")
+            .trim_start_matches('%')
+            .to_string();
+        let len_mismatch = self
+            .fresh("map_eq_len_mismatch")
+            .trim_start_matches('%')
+            .to_string();
+        let merge = self
+            .fresh("map_eq_merge")
+            .trim_start_matches('%')
+            .to_string();
+        let iter_ptr = self.fresh("map_eq_iter_ptr");
+        let key_word_ptr = self.fresh("map_eq_key_word_ptr");
+        let key_bytes_ptr = self.fresh("map_eq_key_bytes_ptr");
+        let key_len_ptr = self.fresh("map_eq_key_len_ptr");
+        let left_value_ptr = self.fresh("map_eq_left_value_ptr");
+        let right_value_ptr = self.fresh("map_eq_right_value_ptr");
+        let found_ptr = self.fresh("map_eq_found_ptr");
+        let begin_status = self.fresh("map_eq_begin_status");
+        let next_status = self.fresh("map_eq_next_status");
+        let found_iter = self.fresh("map_eq_found_iter");
+        let has_entry = self.fresh("map_eq_has_entry");
+        let key_word = self.fresh("map_eq_key_word");
+        let key_bytes = self.fresh("map_eq_key_bytes");
+        let key_len = self.fresh("map_eq_key_len");
+        let lookup_status = self.fresh("map_eq_lookup_status");
+        let found_lookup = self.fresh("map_eq_found_lookup");
+        let found_key = self.fresh("map_eq_found_key");
+        let left_slot = self.fresh("map_eq_left_slot");
+        let right_slot = self.fresh("map_eq_right_slot");
+        let bool_equal = self.fresh("map_eq_value_bool");
+        let result = self.fresh("map_eq_result");
+        let _ = writeln!(
+            out,
+            "  {left_len} = call i64 @avocet_map_len(ptr {left})\n  {right_len} = call i64 @avocet_map_len(ptr {right})\n  {same_len} = icmp eq i64 {left_len}, {right_len}\n  br i1 {same_len}, label %{start}, label %{len_mismatch}\n{start}:\n  {iter_ptr} = getelementptr [64 x i8], ptr {iter_state}, i64 0, i64 0\n  {key_word_ptr} = getelementptr i64, ptr {key_word_slot}, i64 0\n  {key_bytes_ptr} = getelementptr ptr, ptr {key_bytes_slot}, i64 0\n  {key_len_ptr} = getelementptr i64, ptr {key_len_slot}, i64 0\n  {left_value_ptr} = getelementptr ptr, ptr {left_value_slot}, i64 0\n  {right_value_ptr} = getelementptr ptr, ptr {right_value_slot}, i64 0\n  {found_ptr} = getelementptr i8, ptr {found_slot}, i64 0\n  {begin_status} = call i32 @avocet_map_iter_begin_v1(ptr {left}, ptr {iter_ptr})\n  br label %{head}\n{head}:\n  {next_status} = call i32 @avocet_map_iter_next_v1(ptr {iter_ptr}, ptr {key_word_ptr}, ptr {key_bytes_ptr}, ptr {key_len_ptr}, ptr {left_value_ptr}, ptr {found_ptr})\n  {found_iter} = load i8, ptr {found_ptr}, align 1\n  {has_entry} = icmp ne i8 {found_iter}, 0\n  br i1 {has_entry}, label %{lookup_label}, label %{done}\n{lookup_label}:\n  {key_word} = load i64, ptr {key_word_ptr}, align 8\n  {key_bytes} = load ptr, ptr {key_bytes_ptr}, align 8\n  {key_len} = load i64, ptr {key_len_ptr}, align 8\n  {lookup_status} = call i32 @avocet_map_lookup_borrowed_v1(ptr {right}, i64 {key_word}, ptr {key_bytes}, i64 {key_len}, ptr {right_value_ptr}, ptr {found_ptr})\n  {found_lookup} = load i8, ptr {found_ptr}, align 1\n  {found_key} = icmp ne i8 {found_lookup}, 0\n  br i1 {found_key}, label %{compare_label}, label %{mismatch}\n{compare_label}:\n  {left_slot} = load ptr, ptr {left_value_ptr}, align 8\n  {right_slot} = load ptr, ptr {right_value_ptr}, align 8",
+        );
+        *cur_label = compare_label.clone();
+        let equal = self.fresh("map_eq_value_equal");
+        match (value_kind, value_fn, fn_sig) {
+            (Some("unit"), _, _) => {
+                let _ = writeln!(out, "  br label %{head}");
+            }
+            (Some("id"), _, _) => {
+                let words: Vec<String> = [
+                    "left_first",
+                    "right_first",
+                    "left_second_ptr",
+                    "right_second_ptr",
+                    "left_second",
+                    "right_second",
+                    "first_equal",
+                    "second_equal",
+                ]
+                .iter()
+                .map(|name| self.fresh(&format!("map_eq_identity_{name}")))
+                .collect();
+                let [lf, rf, lsp, rsp, ls, rs, fe, se] = words.as_slice() else {
+                    unreachable!()
+                };
+                let _ = writeln!(
+                    out,
+                    "  {lf} = load i64, ptr {left_slot}, align 8\n  {rf} = load i64, ptr {right_slot}, align 8\n  {lsp} = getelementptr i8, ptr {left_slot}, i64 8\n  {rsp} = getelementptr i8, ptr {right_slot}, i64 8\n  {ls} = load i64, ptr {lsp}, align 8\n  {rs} = load i64, ptr {rsp}, align 8\n  {fe} = icmp eq i64 {lf}, {rf}\n  {se} = icmp eq i64 {ls}, {rs}\n  {equal} = and i1 {fe}, {se}\n  br i1 {equal}, label %{head}, label %{mismatch}"
+                );
+            }
+            (Some(kind), _, _) => {
+                let scalar_ty = match kind {
+                    "i8" | "i16" | "i32" | "i64" => kind,
+                    "f32" => "float",
+                    "f64" => "double",
+                    "str" => "ptr",
+                    _ => return None,
+                };
+                let left_scalar = self.fresh("map_eq_left_scalar");
+                let right_scalar = self.fresh("map_eq_right_scalar");
+                let _ = writeln!(
+                    out,
+                    "  {left_scalar} = load {scalar_ty}, ptr {left_slot}, align 1\n  {right_scalar} = load {scalar_ty}, ptr {right_slot}, align 1"
+                );
+                if kind == "str" {
+                    self.decls
+                        .insert("declare i64 @avocet_str_eq(ptr, ptr)".into());
+                    let word = self.fresh("map_eq_str_word");
+                    let _ = writeln!(
+                        out,
+                        "  {word} = call i64 @avocet_str_eq(ptr {left_scalar}, ptr {right_scalar})\n  {equal} = icmp ne i64 {word}, 0"
+                    );
+                } else if matches!(kind, "f32" | "f64") {
+                    let _ = writeln!(
+                        out,
+                        "  {equal} = fcmp oeq {scalar_ty} {left_scalar}, {right_scalar}"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {equal} = icmp eq {scalar_ty} {left_scalar}, {right_scalar}"
+                    );
+                }
+                let _ = writeln!(out, "  br i1 {equal}, label %{head}, label %{mismatch}");
+            }
+            (None, Some(name), Some((params, ret))) => {
+                let mut args = Vec::with_capacity(2);
+                for (slot, param) in [&left_slot, &right_slot].into_iter().zip(&params) {
+                    let arg = self.fresh("map_eq_value");
+                    if param == "{ i64, i64 }" {
+                        let (lo, hi_ptr, hi, half) = (
+                            self.fresh("map_eq_pair_lo"),
+                            self.fresh("map_eq_pair_hi_ptr"),
+                            self.fresh("map_eq_pair_hi"),
+                            self.fresh("map_eq_pair_half"),
+                        );
+                        let _ = writeln!(
+                            out,
+                            "  {lo} = load i64, ptr {slot}, align 8\n  {hi_ptr} = getelementptr i8, ptr {slot}, i64 8\n  {hi} = load i64, ptr {hi_ptr}, align 8\n  {half} = insertvalue {{ i64, i64 }} undef, i64 {lo}, 0\n  {arg} = insertvalue {{ i64, i64 }} {half}, i64 {hi}, 1"
+                        );
+                    } else {
+                        let _ = writeln!(out, "  {arg} = load {param}, ptr {slot}, align 8");
+                    }
+                    args.push(format!("{param} {arg}"));
+                }
+                let symbol = if self.executable {
+                    native_user_symbol(name)
+                } else {
+                    format_llvm_sym(name)
+                };
+                let call = self.fresh("map_eq_value_call");
+                let _ = writeln!(out, "  {call} = call {ret} {symbol}({})", args.join(", "));
+                if ret == "i1" {
+                    let _ = writeln!(out, "  {equal} = or i1 {call}, false");
+                } else {
+                    let _ = writeln!(out, "  {equal} = icmp ne {ret} {call}, 0");
+                }
+                let _ = writeln!(out, "  br i1 {equal}, label %{head}, label %{mismatch}");
+            }
+            _ => return None,
+        }
+        let _ = writeln!(
+            out,
+            "{done}:\n  call void @avocet_map_iter_end_v1(ptr {iter_ptr})\n  br label %{merge}\n{mismatch}:\n  call void @avocet_map_iter_end_v1(ptr {iter_ptr})\n  br label %{merge}\n{len_mismatch}:\n  br label %{merge}\n{merge}:\n  {bool_equal} = phi i1 [ true, %{done} ], [ false, %{mismatch} ], [ false, %{len_mismatch} ]"
+        );
+        *cur_label = merge;
+        if negate {
+            let _ = writeln!(out, "  {result} = xor i1 {bool_equal}, true");
+        } else {
+            let _ = writeln!(out, "  {result} = or i1 {bool_equal}, false");
+        }
+        Some(result)
     }
 
     fn emit_ops(
@@ -2254,7 +2492,7 @@ impl LlvmIrEmitter {
                                 attrs
                                     .iter()
                                     .find_map(|(key, value)| {
-                                        (key == name).then(|| match value {
+                                        (key == name).then_some(match value {
                                             MlirAttr::Str(value) => value.as_str(),
                                             _ => "",
                                         })
@@ -2431,50 +2669,27 @@ impl LlvmIrEmitter {
                     // A map literal: the map takes the keys and values MIR moves into it.
                     "avocet.map" if self.executable => {
                         if let Some((res, _)) = result {
-                            self.decls.insert(
-                                "declare ptr @avocet_value_descriptor_v1_for_legacy_kind(i64)"
-                                    .into(),
-                            );
-                            if bool_attr(attrs, "optional_str") {
-                                self.decls.insert(
-                                    "declare ptr @avocet_value_descriptor_v1_for_optional_str()"
-                                        .into(),
-                                );
-                            }
                             self.decls
                                 .insert("declare i32 @avocet_map_new_v1(i32, ptr, ptr)".into());
                             self.decls.insert(
                                 "declare i32 @avocet_map_insert_owned_v1(ptr, i64, ptr)".into(),
                             );
                             let map = format_llvm_val(res);
-                            let (key_kind, value_kind) = (
-                                generic_int_attr(attrs, "key_kind"),
-                                generic_int_attr(attrs, "value_kind"),
-                            );
-                            let descriptor = self.fresh("map_descriptor");
+                            let key_kind = generic_int_attr(attrs, "key_kind");
+                            let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+                            let value_align =
+                                generic_int_attr(attrs, "value_align").max(1) as usize;
+                            let value_release = string_attr(attrs, "value_release").unwrap_or("w");
+                            let descriptor =
+                                self.map_value_descriptor(value_size, value_align, value_release);
                             let slot = self.fresh("map_out");
                             let status = self.fresh("map_new_status");
                             let key_kind_i32 = self.fresh("map_key_kind");
                             let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
-                            if bool_attr(attrs, "optional_str") {
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_optional_str()\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            } else if bool_attr(attrs, "id_value") {
-                                self.decls.insert(
-                                    "declare ptr @avocet_value_descriptor_v1_for_id()".into(),
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_id()\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    out,
-                                    "  {descriptor} = call ptr @avocet_value_descriptor_v1_for_legacy_kind(i64 {value_kind})\n  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
-                                );
-                            }
+                            let _ = writeln!(
+                                out,
+                                "  {key_kind_i32} = trunc i64 {key_kind} to i32\n  {status} = call i32 @avocet_map_new_v1(i32 {key_kind_i32}, ptr {descriptor}, ptr {slot})"
+                            );
                             let succeeded = self.fresh("map_new_ok");
                             let _ = writeln!(out, "  {succeeded} = icmp eq i32 {status}, 0");
                             self.emit_trap_unless(
@@ -2491,29 +2706,19 @@ impl LlvmIrEmitter {
                                 let key = self.resolve_val(key, remap);
                                 let value = self.resolve_val(value, remap);
                                 let key = self.emit_bits_word(out, &key, key_ty);
+                                let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+                                let value_align = llvm_align_for_ty(value_ty);
                                 let value_slot = self.fresh("map_value_slot");
                                 let insert_status = self.fresh("map_insert_status");
                                 let insert_ok = self.fresh("map_insert_ok");
-                                if *value_ty == MlirType::I128 {
-                                    let _ = writeln!(
-                                        self.entry_allocas,
-                                        "  {value_slot} = alloca i128, align 8"
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  store i128 {value}, ptr {value_slot}, align 8\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
-                                    );
-                                } else {
-                                    let value = self.emit_bits_word(out, &value, value_ty);
-                                    let _ = writeln!(
-                                        self.entry_allocas,
-                                        "  {value_slot} = alloca i64, align 8"
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  store i64 {value}, ptr {value_slot}, align 8\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
-                                    );
-                                }
+                                let _ = writeln!(
+                                    self.entry_allocas,
+                                    "  {value_slot} = alloca {value_ty_ir}, align {value_align}"
+                                );
+                                let _ = writeln!(
+                                    out,
+                                    "  store {value_ty_ir} {value}, ptr {value_slot}, align {value_align}\n  {insert_status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {value_slot})\n  {insert_ok} = icmp eq i32 {insert_status}, 0"
+                                );
                                 self.emit_trap_unless(
                                     out,
                                     &insert_ok,
@@ -2539,9 +2744,10 @@ impl LlvmIrEmitter {
                             );
                             let found_slot = self.fresh("map_found_slot");
                             let value_ty_ir = mlir_ty_to_llvm_ir(ty);
+                            let value_align = llvm_align_for_ty(ty);
                             let _ = writeln!(
                                 self.entry_allocas,
-                                "  {slot} = alloca {value_ty_ir}, align 8"
+                                "  {slot} = alloca {value_ty_ir}, align {value_align}"
                             );
                             let _ =
                                 writeln!(self.entry_allocas, "  {found_slot} = alloca i8, align 1");
@@ -2565,7 +2771,94 @@ impl LlvmIrEmitter {
                                 cur_label,
                             );
                             // The runtime has already duplicated the value for the caller.
-                            self.emit_word_load(out, res, ty, &slot, 0);
+                            let _ = writeln!(
+                                out,
+                                "  {} = load {value_ty_ir}, ptr {slot}, align {value_align}",
+                                format_llvm_val(res)
+                            );
+                        }
+                    }
+                    "avocet.map_try_get" if self.executable => {
+                        if let (Some((res, result_ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let key = self.emit_bits_word(out, &key, key_ty);
+                            let value_ty = string_attr(attrs, "value_llvm_ty").unwrap_or("ptr");
+                            let value_ty = match value_ty {
+                                "i1" | "i64" | "i128" | "float" | "double" => value_ty,
+                                _ => "ptr",
+                            };
+                            let value_align = match value_ty {
+                                "i128" => 16,
+                                "i64" | "double" => 8,
+                                "i1" => 1,
+                                "i32" | "float" => 4,
+                                _ => 8,
+                            };
+                            self.decls.insert(
+                                "declare i32 @avocet_map_get_owned_v1(ptr, i64, ptr, ptr)".into(),
+                            );
+                            let slot = self.fresh("map_get_slot");
+                            let found_slot = self.fresh("map_get_found_slot");
+                            let status = self.fresh("map_get_status");
+                            let succeeded = self.fresh("map_get_ok");
+                            let found = self.fresh("map_get_found");
+                            let found_bool = self.fresh("map_get_found_bool");
+                            let some = self.fresh("map_get_some");
+                            let none = self.fresh("map_get_none");
+                            let join = self.fresh("map_get_join");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {value_ty}, align {value_align}\n  {found_slot} = alloca i8, align 1"
+                            );
+                            let _ = writeln!(
+                                out,
+                                "  {status} = call i32 @avocet_map_get_owned_v1(ptr {map}, i64 {key}, ptr {slot}, ptr {found_slot})\n  {succeeded} = icmp eq i32 {status}, 0"
+                            );
+                            self.emit_trap_unless(
+                                out,
+                                &succeeded,
+                                avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                cur_label,
+                            );
+                            let value = self.fresh("map_get_value");
+                            if *result_ty == MlirType::I128 {
+                                let _ = writeln!(
+                                    out,
+                                    "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0\n  br i1 {found_bool}, label {some}, label {none}\n{}:\n  {value} = load i128, ptr {slot}, align {value_align}\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi i128 [ {value}, {some} ], [ 0, {none} ]",
+                                    some.trim_start_matches('%'),
+                                    none.trim_start_matches('%'),
+                                    join.trim_start_matches('%'),
+                                    format_llvm_val(res)
+                                );
+                                continue;
+                            }
+                            self.decls
+                                .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+                            let word = self.fresh("map_get_word");
+                            let conversion = match value_ty {
+                                "ptr" => format!("{word} = ptrtoint ptr {value} to i64"),
+                                "double" => format!("{word} = bitcast double {value} to i64"),
+                                "float" => {
+                                    let bits = self.fresh("map_get_bits32");
+                                    format!(
+                                        "{bits} = bitcast float {value} to i32\n  {word} = zext i32 {bits} to i64"
+                                    )
+                                }
+                                "i1" => format!("{word} = zext i1 {value} to i64"),
+                                _ => format!("{word} = add i64 {value}, 0"),
+                            };
+                            let boxed = self.fresh("map_get_some_box");
+                            let _ = writeln!(
+                                out,
+                                "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0\n  br i1 {found_bool}, label {some}, label {none}\n{}:\n  {value} = load {value_ty}, ptr {slot}, align {value_align}\n  {conversion}\n  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi ptr [ {boxed}, {some} ], [ null, {none} ]",
+                                some.trim_start_matches('%'),
+                                none.trim_start_matches('%'),
+                                join.trim_start_matches('%'),
+                                format_llvm_val(res)
+                            );
                         }
                     }
                     "avocet.map_remove" if self.executable => {
@@ -2693,17 +2986,21 @@ impl LlvmIrEmitter {
                                 let _ = writeln!(out, "  call void @avocet_dup(ptr {key})");
                             }
                             let key = self.emit_bits_word(out, &key, key_ty);
-                            let value = self.emit_bits_word(out, &value, value_ty);
+                            let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+                            let value_align = llvm_align_for_ty(value_ty);
                             self.decls.insert(
                                 "declare i32 @avocet_map_insert_owned_v1(ptr, i64, ptr)".into(),
                             );
                             let slot = self.fresh("map_insert_slot");
                             let status = self.fresh("map_insert_status");
                             let succeeded = self.fresh("map_insert_ok");
-                            let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
+                            let _ = writeln!(
+                                self.entry_allocas,
+                                "  {slot} = alloca {value_ty_ir}, align {value_align}"
+                            );
                             let _ = writeln!(
                                 out,
-                                "  store i64 {value}, ptr {slot}, align 8\n  {status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {slot})\n  {succeeded} = icmp eq i32 {status}, 0"
+                                "  store {value_ty_ir} {value}, ptr {slot}, align {value_align}\n  {status} = call i32 @avocet_map_insert_owned_v1(ptr {map}, i64 {key}, ptr {slot})\n  {succeeded} = icmp eq i32 {status}, 0"
                             );
                             self.emit_trap_unless(
                                 out,
@@ -2859,133 +3156,42 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
-                    "avocet.value_eq_list"
+                    "avocet.none_eq"
                         if self.executable
-                            && let (Some((res, _)), [(left, _), (right, _)]) =
+                            && let (Some((res, _)), [(value, MlirType::AvocetObj)]) =
                                 (result, operands.as_slice()) =>
                     {
-                        let left = self.resolve_val(left, remap);
-                        let right = self.resolve_val(right, remap);
-                        let kind = generic_int_attr(attrs, "kind");
+                        let value = self.resolve_val(value, remap);
                         let pred = if bool_attr(attrs, "negate") {
-                            "eq"
-                        } else {
                             "ne"
+                        } else {
+                            "eq"
                         };
-                        let word = self.fresh("list_eq");
-                        self.decls
-                            .insert("declare i64 @avocet_list_eq(ptr, ptr, i64)".into());
                         let _ = writeln!(
                             out,
-                            "  {word} = call i64 @avocet_list_eq(ptr {left}, ptr {right}, i64 {kind})\n  {} = icmp {pred} i64 {word}, 0",
+                            "  {} = icmp {pred} ptr {value}, null",
                             format_llvm_val(res)
                         );
                     }
-                    "avocet.value_eq_aggregate"
+                    "avocet.map_eq"
                         if self.executable
                             && let (Some((res, _)), [(left, _), (right, _)]) =
                                 (result, operands.as_slice()) =>
                     {
-                        let Some(plan) = string_attr(attrs, "plan").and_then(|raw| {
-                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
-                        }) else {
-                            continue;
-                        };
-                        let Some(offsets) = string_attr(attrs, "offsets")
-                            .and_then(|raw| serde_json::from_str::<Vec<usize>>(raw).ok())
-                        else {
-                            continue;
-                        };
-                        let children: Vec<_> = match &plan.node(plan.root).kind {
-                            avocet_hir::ValueEqKind::RecordEq { fields } => {
-                                fields.iter().map(|(_, id)| *id).collect()
-                            }
-                            avocet_hir::ValueEqKind::TupleEq { elements } => elements.clone(),
-                            _ => continue,
-                        };
                         let left = self.resolve_val(left, remap);
                         let right = self.resolve_val(right, remap);
-                        let mut terms = Vec::new();
-                        for (index, child) in children.into_iter().enumerate() {
-                            let ty = &plan.node(child).ty;
-                            if *ty == avocet_hir::Ty::Unit {
-                                continue;
-                            }
-                            let field_ty = match ty {
-                                avocet_hir::Ty::Bool | avocet_hir::Ty::I8 | avocet_hir::Ty::U8 => {
-                                    "i8".to_owned()
-                                }
-                                avocet_hir::Ty::I16 | avocet_hir::Ty::U16 => "i16".to_owned(),
-                                avocet_hir::Ty::I32 | avocet_hir::Ty::U32 => "i32".to_owned(),
-                                avocet_hir::Ty::I64 | avocet_hir::Ty::U64 => "i64".to_owned(),
-                                avocet_hir::Ty::Named { name, .. }
-                                    if matches!(
-                                        name.as_str(),
-                                        "std.time.Duration" | "std.time.Instant"
-                                    ) =>
-                                {
-                                    "i64".to_owned()
-                                }
-                                avocet_hir::Ty::F32 => "float".to_owned(),
-                                avocet_hir::Ty::F64 => "double".to_owned(),
-                                avocet_hir::Ty::Str => "ptr".to_owned(),
-                                avocet_hir::Ty::Named { name, .. } if name == "ffi.Ptr" => {
-                                    "ptr".to_owned()
-                                }
-                                _ => continue,
-                            };
-                            let left_ptr = self.fresh("eq_field_lptr");
-                            let right_ptr = self.fresh("eq_field_rptr");
-                            let left_val = self.fresh("eq_field_l");
-                            let right_val = self.fresh("eq_field_r");
-                            let cmp = self.fresh("eq_field_cmp");
-                            let pred = if matches!(ty, avocet_hir::Ty::F32 | avocet_hir::Ty::F64) {
-                                "fcmp oeq"
-                            } else {
-                                "icmp eq"
-                            };
-                            let _ = writeln!(
-                                out,
-                                "  {left_ptr} = getelementptr i8, ptr {left}, i64 {}\n  {right_ptr} = getelementptr i8, ptr {right}, i64 {}\n  {left_val} = load {field_ty}, ptr {left_ptr}, align 1\n  {right_val} = load {field_ty}, ptr {right_ptr}, align 1",
-                                offsets[index], offsets[index]
-                            );
-                            if *ty == avocet_hir::Ty::Str {
-                                self.decls
-                                    .insert("declare i64 @avocet_str_eq(ptr, ptr)".into());
-                                let word = self.fresh("eq_string");
-                                let _ = writeln!(
-                                    out,
-                                    "  {word} = call i64 @avocet_str_eq(ptr {left_val}, ptr {right_val})\n  {cmp} = icmp ne i64 {word}, 0"
-                                );
-                            } else {
-                                let _ = writeln!(
-                                    out,
-                                    "  {cmp} = {pred} {field_ty} {left_val}, {right_val}"
-                                );
-                            }
-                            terms.push(cmp);
-                        }
-                        if let Some(first) = terms.first() {
-                            let mut prior = first.clone();
-                            for term in terms.iter().skip(1) {
-                                let combined = self.fresh("eq_fields_and");
-                                let _ = writeln!(out, "  {combined} = and i1 {prior}, {term}");
-                                prior = combined;
-                            }
-                            let result = format_llvm_val(res);
-                            if bool_attr(attrs, "negate") {
-                                let _ = writeln!(out, "  {result} = xor i1 {prior}, true");
-                            } else {
-                                let _ = writeln!(out, "  {result} = or i1 {prior}, false");
-                            }
-                        } else {
-                            let value = if bool_attr(attrs, "negate") {
-                                "false"
-                            } else {
-                                "true"
-                            };
-                            let _ = writeln!(out, "  {} = add i1 0, {value}", format_llvm_val(res));
-                        }
+                        let Some(eq) = self.emit_map_eq(
+                            out,
+                            cur_label,
+                            string_attr(attrs, "value_kind"),
+                            string_attr(attrs, "value_fn"),
+                            &left,
+                            &right,
+                            bool_attr(attrs, "negate"),
+                        ) else {
+                            continue;
+                        };
+                        let _ = writeln!(out, "  {} = or i1 {eq}, false", format_llvm_val(res));
                     }
                     "avocet.call_builtin"
                         if self.executable
@@ -5529,6 +5735,7 @@ entry:
         self.emit_trap_unless(out, &valid, INTEGER_OVERFLOW_TRAP, cur_label);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_checked_clamp(
         &mut self,
         out: &mut String,
@@ -5611,6 +5818,7 @@ entry:
         let _ = result_ty;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_checked_shift(
         &mut self,
         out: &mut String,

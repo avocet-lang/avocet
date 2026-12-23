@@ -209,6 +209,43 @@ pub async fn compute_with_ids(root_id: Id<GraphNode>, count: i64, flag: bool) ->
     }
 }
 
+/// The box of a `T?` or `Result<T, E>` is owned whether or not Perceus counts the payload; only
+/// an optional that `is_niche_optional` keeps unboxed has nothing to release.
+#[test]
+fn boxes_are_counted_apart_from_their_payload() {
+    let named = |name: &str, args: Vec<Ty>| Ty::Named {
+        name: name.into(),
+        args,
+    };
+    let optional = |ty: &Ty| Ty::Optional(Box::new(ty.clone()));
+    for uncounted in [
+        Ty::I64,
+        Ty::U8,
+        Ty::F32,
+        Ty::Bool,
+        Ty::Unit,
+        named("std.time.Duration", Vec::new()),
+        named("std.time.Instant", Vec::new()),
+    ] {
+        assert!(!needs_rc(&uncounted), "{uncounted}");
+        assert!(needs_rc(&optional(&uncounted)), "{uncounted}?");
+        for (ok, err) in [(&uncounted, &Ty::I64), (&Ty::I64, &uncounted)] {
+            let result = Ty::Result {
+                ok: Box::new(ok.clone()),
+                err: Box::new(err.clone()),
+            };
+            assert!(needs_rc(&result), "{result}");
+        }
+    }
+    for niche in [
+        named("std.arena.Id", vec![Ty::I64]),
+        named("ffi.Ptr", vec![Ty::U8]),
+    ] {
+        assert!(!needs_rc(&optional(&niche)), "{niche}?");
+        assert!(needs_rc(&optional(&optional(&niche))), "{niche}??");
+    }
+}
+
 #[test]
 fn checks_stdlib_arena_avo_and_cyclic_graph_end_to_end() {
     // 1. Parse, format-check, HIR-check, and MIR-check `stdlib/std/arena.avo`.

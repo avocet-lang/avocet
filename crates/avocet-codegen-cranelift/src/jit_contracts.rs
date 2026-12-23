@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{HirCallee, HirExpr, HirExprKind, Ty, ValueEqKind, ValueEqPlan};
+use avocet_hir::{HirCallee, HirExpr, HirExprKind, Ty};
 use avocet_mir::MirFn;
 use avocet_parser::{BinaryOp, ContractKind, UnaryOp};
 use cranelift_codegen::ir::{
@@ -17,16 +17,16 @@ use cranelift_module::{FuncId, Module};
 
 use super::{
     ConstVal, LocalRtRefs, LocalStringSource, ProgramMeta, RtFuncs, StringSource, TrapTable,
-    clif_val_ty, collect_old_exprs, emit_boxed_eq, emit_checked_integer_binop,
-    emit_native_narrow_check, emit_scalar_aggregate_eq, load_layout_value, needs_structural_eq,
-    parse_float_literal, parse_int_literal, target_type_name, zero_value,
+    clif_val_ty, collect_old_exprs, emit_checked_integer_binop, emit_native_narrow_check,
+    load_layout_value, parse_float_literal, parse_int_literal, target_type_name, zero_value,
 };
 
 struct ContractEmitter<'a, 'b> {
     builder: FunctionBuilder<'a>,
     meta: &'b ProgramMeta<'b>,
     rt: LocalRtRefs,
-    list_eq: cranelift_codegen::ir::FuncRef,
+    /// Generated equality functions the contract clauses call, by name.
+    eq_fns: HashMap<String, cranelift_codegen::ir::FuncRef>,
     const_values: &'b HashMap<String, ConstVal>,
     traps: &'b mut TrapTable,
     strings: LocalStringSource<'b>,
@@ -327,38 +327,15 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 _ => Err(format!("unsupported string binary op {op:?} in contract")),
             };
         }
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && needs_structural_eq(left_ty) {
-            let eq = emit_boxed_eq(
-                &mut self.builder,
-                self.rt.str_eq,
-                self.list_eq,
-                lhs,
-                rhs,
-                left_ty,
-            );
-            if op == BinaryOp::Eq {
-                return Ok(eq);
-            }
-            let ne = self.builder.ins().icmp_imm(IntCC::Equal, eq, 0);
-            return Ok(self.builder.ins().uextend(types::I64, ne));
-        }
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-            && matches!(left_ty, Ty::Tuple(_) | Ty::Named { .. })
-            && let Ok(plan) = ValueEqPlan::build(left_ty, self.meta.structs, self.meta.enums)
-            && plan.validate_current_lowering().is_ok()
-            && matches!(
-                plan.node(plan.root).kind,
-                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
-            )
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && !avocet_hir::has_primitive_equality(left_ty)
         {
-            let eq = emit_scalar_aggregate_eq(
-                &mut self.builder,
-                self.rt.str_eq,
-                lhs,
-                rhs,
-                &plan,
-                self.meta.structs,
-            )?;
+            // DESIGN-FE-003: the same generated equality function the body calls.
+            let name = avocet_mir::value_eq_glue::eq_function_name(left_ty);
+            let callee = *self.eq_fns.get(&name).ok_or_else(|| {
+                format!("contract equality of '{left_ty}' has no generated equality function")
+            })?;
+            let call = self.builder.ins().call(callee, &[lhs, rhs]);
+            let eq = self.builder.inst_results(call)[0];
             if op == BinaryOp::Eq {
                 return Ok(eq);
             }
@@ -537,11 +514,19 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
 
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let rt = rt_funcs.import_into(module, &mut ctx.func);
-    let list_eq = {
-        let idx = avocet_rt::core_fn_index("avocet_list_eq")
-            .ok_or("runtime symbol 'avocet_list_eq' is not in CORE_FNS")?;
-        module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func)
-    };
+    let mut eq_fns = HashMap::new();
+    for clause in &mir_fn.contracts {
+        let mut names = Vec::new();
+        avocet_mir::value_eq_glue::visit_contract_equalities(&clause.condition, &mut |ty, _| {
+            names.push(avocet_mir::value_eq_glue::eq_function_name(ty));
+        });
+        for name in names {
+            if let Some(&(id, _)) = meta.cfg_callees.get(&name) {
+                let callee = module.declare_func_in_func(id, &mut ctx.func);
+                eq_fns.entry(name).or_insert(callee);
+            }
+        }
+    }
     let strings = string_src.bind_in_func(module, &mut ctx.func);
     let body_ref = module.declare_func_in_func(body_id, &mut ctx.func);
 
@@ -564,7 +549,7 @@ pub(crate) fn compile_contract_wrapper<M: Module>(
             builder,
             meta,
             rt,
-            list_eq,
+            eq_fns,
             const_values,
             traps,
             strings,

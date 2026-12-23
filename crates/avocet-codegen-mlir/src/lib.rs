@@ -477,7 +477,11 @@ fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
                     let callee = callee
                         .split_once('$')
                         .map_or(callee.as_str(), |(name, _)| name);
-                    return Some(format!("'{callee}' (in '{}')", f.sig.name));
+                    return Some(format!(
+                        "'{}' (in '{}')",
+                        avocet_mir::source_callee(callee),
+                        f.sig.name
+                    ));
                 }
             }
         }
