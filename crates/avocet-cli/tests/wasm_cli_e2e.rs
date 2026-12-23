@@ -878,132 +878,100 @@ fn numeric_contract_matches_native_on_wasm32_wasip2() {
             String::from_utf8_lossy(&jit.stdout)
         );
     }
+}
 
+fn numeric_trap_case(test_name: &str, body: &str, code: &str, name: &str) {
+    let temp = TestTempDir::new(test_name);
     let case = temp.join("trap.avo");
     let case_wasm = temp.join("trap.wasm");
-    for (body, code, name) in [
-        (
-            "let n: i64 = -1\n    println(u8(1) << n)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        (
-            "let n: i64 = 8\n    println(u8(1) << n)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        (
-            "let n: u8 = 64\n    println(i64(1) >> n)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        (
-            "let n: u64 = 18446744073709551615\n    println(i32(1) << n)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        (
-            "let n: i32 = -2147483648\n    println(u16(1) << n)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        (
-            "let mut v: u8 = 1\n    let n: i64 = 8\n    v <<= n\n    println(v)",
-            "E3024",
-            "invalid_shift_count",
-        ),
-        ("println(i8(1) << 8)", "E3024", "invalid_shift_count"),
-        (
-            "let lo: i64 = 3\n    println(5.clamp(lo, 2))",
-            "E3025",
-            "invalid_clamp_bounds",
-        ),
-        (
-            "let lo: u32 = 4000000000\n    println(u32(5).clamp(lo, u32(1)))",
-            "E3025",
-            "invalid_clamp_bounds",
-        ),
-        (
-            "let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0) > 0.0)",
-            "E3025",
-            "invalid_clamp_bounds",
-        ),
-        (
-            "let nan: f32 = f32(0.0) / f32(0.0)\n    println(f32(1.0).clamp(f32(0.0), nan) > f32(0.0))",
-            "E3025",
-            "invalid_clamp_bounds",
-        ),
-        (
-            "let a: i8 = 127\n    println(a + i8(1))",
-            "E3021",
-            "integer_overflow",
-        ),
-        (
-            "let a: u32 = 0\n    println(a - u32(1))",
-            "E3021",
-            "integer_overflow",
-        ),
-        (
-            "let a: i8 = -128\n    println(a.abs())",
-            "E3021",
-            "integer_overflow",
-        ),
-        (
-            "let a: i64 = -9223372036854775807 - 1\n    let m: i64 = -1\n    println(a / m)",
-            "E3021",
-            "integer_overflow",
-        ),
-        (
-            "let z: u8 = 0\n    println(u8(5) % z)",
-            "E3020",
-            "division_by_zero",
-        ),
-    ] {
-        fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
-        let native = Command::new(avocet_bin())
-            .arg("run")
-            .arg(&case)
-            .output()
-            .unwrap();
-        assert!(!native.status.success(), "{body}");
+    let available = wasmtime_cli_available("the RFC-0022 WASM gate");
+    fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
+    let native = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&case)
+        .output()
+        .unwrap();
+    assert!(!native.status.success(), "{body}");
+    assert!(
+        String::from_utf8_lossy(&native.stderr).contains(code),
+        "{body}: {native:?}"
+    );
+    build_wasip2(&case, &case_wasm);
+    if available {
+        let run = run_core_wasm(&case_wasm);
+        assert!(!run.status.success(), "{body}");
         assert!(
-            String::from_utf8_lossy(&native.stderr).contains(code),
-            "{body}: {native:?}"
+            String::from_utf8_lossy(&run.stderr).contains(&format!("{code}: {name}")),
+            "{body}: {run:?}"
         );
-        build_wasip2(&case, &case_wasm);
-        if available {
-            let run = run_core_wasm(&case_wasm);
-            assert!(!run.status.success(), "{body}");
-            assert!(
-                String::from_utf8_lossy(&run.stderr).contains(&format!("{code}: {name}")),
-                "{body}: {run:?}"
-            );
-        }
     }
+}
 
-    for (body, operation) in [
-        (
-            "let x: f64 = 1.5\n    println(x)",
-            "formatting f64 as a string",
-        ),
-        ("let x: f32 = f32(1.5)\n    println(\"{x}\")", "f32"),
-        ("println((1.25).to_fixed(1))", "__to_fixed"),
-        ("let x: u64 = 1\n    println(x)", "__fmt"),
-    ] {
-        fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
-        let build = Command::new(avocet_bin())
-            .args(["build", "--target=wasm32-wasip2", "-o"])
-            .arg(&case_wasm)
-            .arg(&case)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&build.stderr);
-        assert!(!build.status.success(), "{body}");
-        assert!(
-            stderr.contains("unsupported wasm32-wasip2 operations") && stderr.contains(operation),
-            "{body}: {stderr}"
-        );
-    }
+macro_rules! numeric_trap_tests {
+    ($( $test:ident: ($body:expr, $code:expr, $name:expr) ),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                numeric_trap_case(stringify!($test), $body, $code, $name);
+            }
+        )+
+    };
+}
+
+numeric_trap_tests! {
+    numeric_shift_negative_i64: ("let n: i64 = -1\n    println(u8(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_shift_u8_width: ("let n: i64 = 8\n    println(u8(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_shift_i64_width: ("let n: u8 = 64\n    println(i64(1) >> n)", "E3024", "invalid_shift_count"),
+    numeric_shift_u64_max: ("let n: u64 = 18446744073709551615\n    println(i32(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_shift_i32_min: ("let n: i32 = -2147483648\n    println(u16(1) << n)", "E3024", "invalid_shift_count"),
+    numeric_shift_compound_width: ("let mut v: u8 = 1\n    let n: i64 = 8\n    v <<= n\n    println(v)", "E3024", "invalid_shift_count"),
+    numeric_shift_literal_width: ("println(i8(1) << 8)", "E3024", "invalid_shift_count"),
+    numeric_clamp_signed_reversed: ("let lo: i64 = 3\n    println(5.clamp(lo, 2))", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_unsigned_reversed: ("let lo: u32 = 4000000000\n    println(u32(5).clamp(lo, u32(1)))", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_f64_nan_lower: ("let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0) > 0.0)", "E3025", "invalid_clamp_bounds"),
+    numeric_clamp_f32_nan_upper: ("let nan: f32 = f32(0.0) / f32(0.0)\n    println(f32(1.0).clamp(f32(0.0), nan) > f32(0.0))", "E3025", "invalid_clamp_bounds"),
+    numeric_overflow_i8_add: ("let a: i8 = 127\n    println(a + i8(1))", "E3021", "integer_overflow"),
+    numeric_overflow_u32_subtract: ("let a: u32 = 0\n    println(a - u32(1))", "E3021", "integer_overflow"),
+    numeric_overflow_i8_abs: ("let a: i8 = -128\n    println(a.abs())", "E3021", "integer_overflow"),
+    numeric_overflow_i64_divide: ("let a: i64 = -9223372036854775807 - 1\n    let m: i64 = -1\n    println(a / m)", "E3021", "integer_overflow"),
+    numeric_remainder_by_zero: ("let z: u8 = 0\n    println(u8(5) % z)", "E3020", "division_by_zero"),
+}
+
+fn unsupported_numeric_operation_case(test_name: &str, body: &str, operation: &str) {
+    let temp = TestTempDir::new(test_name);
+    let case = temp.join("unsupported.avo");
+    let case_wasm = temp.join("unsupported.wasm");
+    fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
+    let build = Command::new(avocet_bin())
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&case_wasm)
+        .arg(&case)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(!build.status.success(), "{body}");
+    assert!(
+        stderr.contains("unsupported wasm32-wasip2 operations") && stderr.contains(operation),
+        "{body}: {stderr}"
+    );
+}
+
+macro_rules! unsupported_numeric_operation_tests {
+    ($( $test:ident: ($body:expr, $operation:expr) ),+ $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                unsupported_numeric_operation_case(stringify!($test), $body, $operation);
+            }
+        )+
+    };
+}
+
+unsupported_numeric_operation_tests! {
+    numeric_unsupported_f64_print: ("let x: f64 = 1.5\n    println(x)", "formatting f64 as a string"),
+    numeric_unsupported_f32_interpolation: ("let x: f32 = f32(1.5)\n    println(\"{x}\")", "f32"),
+    numeric_unsupported_to_fixed: ("println((1.25).to_fixed(1))", "__to_fixed"),
+    numeric_unsupported_u64_print: ("let x: u64 = 1\n    println(x)", "__fmt"),
 }
 
 /// List mutation is native-only in 0.1.4: a WASM build reports `E4017` at each call before
