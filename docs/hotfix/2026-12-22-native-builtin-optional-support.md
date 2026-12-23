@@ -159,7 +159,7 @@ Cranelift의 지원 판정은 충분하지 않다. 한 워드 스칼라 타입 �
 
 Cranelift의 앞 다섯 항목은 모두 "이 값을 이 위치에 저장하고 해제할 수 있는가"를 묻는다. 답이 서로 달라 4절의 구현 누락과 `Pool<Msg>` 누수가 생겼다. LLVM은 같은 질문을 `release_kind` 하나로 처리한다.
 
-**별도 RFC를 제안한다.** 범위는 저장과 해제의 분류를 `ValueLayouts`와 `needs_rc`에서 한 번 도출해 모든 위치가 쓰게 하는 것이다. RFC에서 정할 항목은 두 워드 payload의 상자 배치(`Id<T>`), 크기가 다른 enum 상자를 풀에서 해제하는 런타임 ABI, `ValueDescriptorV1`을 List·Pool·Closure로 넓힐지 여부, 스코프에 묶인 값(FFI, 태스크)의 저장 금지를 백엔드가 아닌 프런트엔드가 진단하게 하는 것이다. ABI가 바뀌므로 이 Hotfix에서는 진행하지 않았다.
+**[RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)로 제안했다.** 범위는 저장과 해제의 분류를 `ValueLayouts`와 `needs_rc`에서 한 번 도출해 모든 위치가 쓰게 하는 것이다. RFC가 다루는 항목은 두 워드 payload의 상자 배치(`Id<T>`), 크기가 다른 enum 상자를 풀에서 해제하는 런타임 ABI, `ValueDescriptorV1`을 List·Pool·Closure로 넓힐지 여부, 스코프에 묶인 값(FFI, 태스크)의 저장 금지를 백엔드가 아닌 프런트엔드가 진단하게 하는 것이다. ABI가 바뀌므로 이 Hotfix에서는 진행하지 않았다.
 
 ## 수정 내용
 
@@ -199,4 +199,4 @@ LLVM은 `std.time` 생성자와 메서드, 옵션 `==`를 아직 하강하지 �
 - 맵 값으로 쓰는 `Duration?`와 `Instant?`는 E4017이다. 명세가 정한 맵 값의 범위 밖이다.
 - `Duration`을 튜플 원소, enum payload, 맵 값으로 직접 쓰면 E4017이다.
 - 태스크 스코프를 넘는 `T?` 캡처는 payload와 관계없이 E4017이다.
-- 4절의 구현 누락과 `Pool<Msg>` 누수는 [기술 부채](../roadmap/technical-debt.md)와 제안한 RFC에서 다룬다.
+- 4절의 구현 누락과 `Pool<Msg>` 누수는 [기술 부채](../roadmap/technical-debt.md)와 [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)에서 다룬다. 조사 중에 찾은 다른 문제는 [백로그](../roadmap/backlog.md)에 있다.
