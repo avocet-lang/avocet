@@ -147,7 +147,7 @@ pub fn file_segment(text: &str) -> String {
 
 /// The identity of Cranelift function packs. Cranelift's own key covers the function, the
 /// target and the flags, and each entry carries the Cranelift version.
-const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-map-v1-abi-v3";
+const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-tagged-box-v4";
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
 
 /// The pack of `module` for `target` (`None`: the host) in the cache directory `dir`.
@@ -447,6 +447,7 @@ mod tests {
         for old_identity in [
             "avocet-cranelift-functions",
             "avocet-cranelift-functions-map-layout-v2",
+            "avocet-cranelift-functions-map-v1-abi-v3",
         ] {
             assert!(write_pack(
                 &path,

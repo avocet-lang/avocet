@@ -122,8 +122,9 @@ pub(crate) struct CRecordBox {
 /// out, or `None` when it cannot. `w` is a plain word, `s` a string, `l` a list of words,
 /// `L` a list of strings and `B(K)` a list of boxes of kind `K`. A box kind defines an id
 /// (`#n`) that `^n` refers back to in a recursive type: `R#n(SIZE;K@OFFSET,...)` is a
-/// record or tuple, `O#n(K)` a `T?` box (`none` is null), `X#n(K;K)` a `Result` box (tag
-/// 0 is `Ok`) and `E#n(K,...|...)` an enum box with one payload word per field and variant.
+/// record or tuple, `O#n(K)` / `O#n(SIZE;K)` a `T?` box (`none` is null; 16 bytes by
+/// default), `X#n(K;K)` / `X#n(SIZE;K;K)` a `Result` box (tag 0 is `Ok`; 16 bytes by
+/// default) and `E#n(K,...|...)` an enum box with one payload word per field and variant.
 /// `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
 /// words, `M` a list of lists of strings, `H` a map and `P` a `std.arena.Pool` (Week 97).
 pub(crate) fn release_layout(
@@ -146,9 +147,11 @@ enum Displaced {
     Kept,
 }
 
-/// Whether `ty` is a plain word with nothing to release.
+/// Whether `ty` is a plain word or zero-niche handle with nothing to release.
 fn release_word(ty: &Ty) -> bool {
-    !avocet_mir::needs_rc(ty) && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. })
+    (!avocet_mir::needs_rc(ty)
+        && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. }))
+        || avocet_hir::is_niche_optional(ty)
 }
 
 fn release_kind(
@@ -166,6 +169,8 @@ fn release_kind(
         return Some("w".into());
     }
     match ty {
+        // Niche optionals hold the handle itself: nothing to release.
+        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => return Some("w".into()),
         Ty::Str => return Some("s".into()),
         Ty::List(elem) if **elem == Ty::Str => return Some("L".into()),
         Ty::List(elem) if release_word(elem) => return Some("l".into()),
@@ -196,10 +201,25 @@ fn release_kind(
     stack.push((key, id));
     let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
     let layout = match ty {
-        // Niche optionals hold the handle itself: nothing to release.
-        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Some("w".into()),
-        Ty::Optional(inner) => kind(inner).map(|k| format!("O#{id}({k})")),
-        Ty::Result { ok, err } => (|| Some(format!("X#{id}({};{})", kind(ok)?, kind(err)?)))(),
+        Ty::Optional(inner) => {
+            let size = layouts.tagged_box_size(ty).ok()?;
+            let k = kind(inner)?;
+            Some(if size == 16 {
+                format!("O#{id}({k})")
+            } else {
+                format!("O#{id}({size};{k})")
+            })
+        }
+        Ty::Result { ok, err } => {
+            let size = layouts.tagged_box_size(ty).ok()?;
+            let ok = kind(ok)?;
+            let err = kind(err)?;
+            Some(if size == 16 {
+                format!("X#{id}({ok};{err})")
+            } else {
+                format!("X#{id}({size};{ok};{err})")
+            })
+        }
         Ty::Tuple(_) | Ty::Named { .. } if layouts.record_layout(ty).is_ok() => (|| {
             let fields = layouts.record_field_types(ty).ok()?;
             let layout = layouts.record_layout(ty).ok()?;
@@ -234,6 +254,12 @@ fn release_kind(
                         fields.iter().map(|f| f.ty.substitute(&subst)).collect()
                     }
                 };
+                if !tys
+                    .iter()
+                    .all(|t| layouts.memory_layout(t).is_ok_and(|l| l.size <= 8 && l.align <= 8))
+                {
+                    return None;
+                }
                 let payloads: Option<Vec<String>> = tys.iter().map(&mut kind).collect();
                 variants.push(payloads?.join(","));
             }
@@ -569,20 +595,26 @@ fn map_release_layout(
             }
             ReleaseClass::Variant { variants } => match &node.ty {
                 Ty::Optional(_) => {
+                    let size = layouts.tagged_box_size(&node.ty).ok()?;
                     let child = *variants.get(1)?.first()?;
-                    Some(format!(
-                        "O#{label}({})",
-                        encode(layouts, plan, child, stack, next)?
-                    ))
+                    let k = encode(layouts, plan, child, stack, next)?;
+                    Some(if size == 16 {
+                        format!("O#{label}({k})")
+                    } else {
+                        format!("O#{label}({size};{k})")
+                    })
                 }
                 Ty::Result { .. } => {
+                    let size = layouts.tagged_box_size(&node.ty).ok()?;
                     let ok = *variants.first()?.first()?;
                     let err = *variants.get(1)?.first()?;
-                    Some(format!(
-                        "X#{label}({};{})",
-                        encode(layouts, plan, ok, stack, next)?,
-                        encode(layouts, plan, err, stack, next)?
-                    ))
+                    let ok = encode(layouts, plan, ok, stack, next)?;
+                    let err = encode(layouts, plan, err, stack, next)?;
+                    Some(if size == 16 {
+                        format!("X#{label}({ok};{err})")
+                    } else {
+                        format!("X#{label}({size};{ok};{err})")
+                    })
                 }
                 _ => {
                     let variants = variants
@@ -624,9 +656,20 @@ mod map_release_plan_tests {
             Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
             Ty::Tuple(vec![Ty::I64, Ty::Str]),
             Ty::Optional(Box::new(Ty::Str)),
+            Ty::Optional(Box::new(Ty::Optional(Box::new(Ty::Named {
+                name: "std.arena.Id".into(),
+                args: vec![Ty::I64],
+            })))),
             Ty::Result {
                 ok: Box::new(Ty::Str),
                 err: Box::new(Ty::I64),
+            },
+            Ty::Result {
+                ok: Box::new(Ty::Named {
+                    name: "std.arena.Id".into(),
+                    args: vec![Ty::I64],
+                }),
+                err: Box::new(Ty::Str),
             },
             Ty::Map {
                 key: Box::new(Ty::Str),
@@ -3173,6 +3216,14 @@ impl<'a> FnLowerer<'a> {
             }
             MirRvalue::VariantField { operand, index } => {
                 let (v, ty) = self.lower_operand(operand, ops);
+                // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload.
+                if self.native_release
+                    && let MirOperand::Place(place) = operand
+                    && let Some(box_ty) = self.place_avo_ty(place)
+                    && avocet_hir::is_niche_optional(&box_ty)
+                {
+                    return (v, ty);
+                }
                 let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
@@ -3231,7 +3282,8 @@ impl<'a> FnLowerer<'a> {
                 let out_ty = self.return_ty.clone().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
                 // Cranelift's native path returns `none` for an optional and the `Err` box
-                // itself for a `Result`.
+                // itself for a `Result`, re-boxing when source and return `Result` box sizes
+                // differ (16B <-> 24B).
                 let mut attrs = Vec::new();
                 if self.native_release
                     && let MirOperand::Place(place) = op
@@ -3239,6 +3291,24 @@ impl<'a> FnLowerer<'a> {
                 {
                     let optional = matches!(source, Ty::Optional(_));
                     attrs.push(("optional".to_string(), MlirAttr::Bool(optional)));
+                    if !optional
+                        && let Ty::Result { err, .. } = &source
+                        && let (Ok(src_size), Ok(dst_size)) = (
+                            self.value_layouts.tagged_box_size(&source),
+                            self.value_layouts.tagged_box_size(&self.return_avo_ty),
+                        )
+                        && src_size != dst_size
+                        && let Some(source_layout) =
+                            release_layout(self.value_layouts, self.enum_defs, &source)
+                    {
+                        attrs.push(("target_box_size".to_string(), MlirAttr::Int(dst_size as i64)));
+                        attrs.push(("source_layout".to_string(), MlirAttr::Str(source_layout)));
+                        attrs.push(("err_ty".to_string(), MlirAttr::Type(ty_to_mlir(err))));
+                        attrs.push((
+                            "err_rc".to_string(),
+                            MlirAttr::Bool(avocet_mir::needs_rc(err)),
+                        ));
+                    }
                 }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.propagate_try".to_string(),
@@ -4213,11 +4283,20 @@ impl<'a> FnLowerer<'a> {
                 // External / builtin call (`Ok`, `Err`, `Some`, `print`, `std.*`, casts)
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
+                let mut attrs = vec![("callee".to_string(), MlirAttr::Str(callee.clone()))];
+                if self.native_release
+                    && matches!(callee.as_str(), "Some" | "Ok" | "Err")
+                    && let Some(dest_ty) = expected_avo_ty
+                    && let Ok(box_size) = self.value_layouts.tagged_box_size(dest_ty)
+                    && box_size != 16
+                {
+                    attrs.push(("box_size".to_string(), MlirAttr::Int(box_size as i64)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.call_builtin".to_string(),
                     result: Some((res.clone(), res_ty.clone())),
                     operands: lowered_args,
-                    attrs: vec![("callee".to_string(), MlirAttr::Str(callee.clone()))],
+                    attrs,
                 });
                 (res, res_ty)
             }

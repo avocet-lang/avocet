@@ -214,6 +214,43 @@ impl<'a> ValueLayouts<'a> {
         })
     }
 
+    /// Byte size of the heap-allocated tagged box for a non-niche `Optional` or `Result`
+    /// (`8 + round_up(max_payload_size, 8)`, alignment 8).
+    ///
+    /// Returns `16` for 0..=8 byte payloads (`avocet_tagged_new1`) and `24` for 9..=16 byte
+    /// payloads (`avocet_tagged_alloc(tag, 2)`), matching RFC-0025 §2.
+    pub fn tagged_box_size(&self, ty: &Ty) -> Result<usize, String> {
+        let check_payload = |payload: &Ty| -> Result<usize, String> {
+            let layout = self.memory_layout(payload)?;
+            if layout.align > 8 {
+                return Err(format!(
+                    "tagged payload '{payload}' requires alignment {} > 8",
+                    layout.align
+                ));
+            }
+            if layout.size > 16 {
+                return Err(format!(
+                    "tagged payload '{payload}' requires {} bytes (max 16 bytes)",
+                    layout.size
+                ));
+            }
+            Ok(layout.size)
+        };
+        let max_payload = match ty {
+            Ty::Optional(_) if is_niche_optional(ty) => {
+                return Err(format!("niche optional '{ty}' is not heap-boxed"));
+            }
+            Ty::Optional(inner) => check_payload(inner)?,
+            Ty::Result { ok, err } => check_payload(ok)?.max(check_payload(err)?),
+            other => {
+                return Err(format!(
+                    "'{other}' is not an Optional or Result tagged box"
+                ));
+            }
+        };
+        Ok(8 + align_up(max_payload.max(1), 8))
+    }
+
     fn aggregate(&self, fields: Vec<&Ty>) -> Result<MemoryLayout, String> {
         let mut offsets = Vec::with_capacity(fields.len());
         let mut size = 0;
@@ -271,6 +308,40 @@ mod tests {
                 .stride,
             8
         );
+        assert_eq!(
+            layouts
+                .tagged_box_size(&Ty::Optional(Box::new(Ty::Str)))
+                .unwrap(),
+            16
+        );
+        assert_eq!(
+            layouts
+                .tagged_box_size(&Ty::Optional(Box::new(Ty::Unit)))
+                .unwrap(),
+            16
+        );
+        let nested_id_opt = Ty::Optional(Box::new(id_optional.clone()));
+        assert_eq!(layouts.tagged_box_size(&nested_id_opt).unwrap(), 24);
+        assert_eq!(
+            layouts
+                .tagged_box_size(&Ty::Optional(Box::new(nested_id_opt)))
+                .unwrap(),
+            16
+        );
+        let id_ok_result = Ty::Result {
+            ok: Box::new(Ty::Named {
+                name: "std.arena.Id".into(),
+                args: vec![Ty::I64],
+            }),
+            err: Box::new(Ty::Str),
+        };
+        assert_eq!(layouts.tagged_box_size(&id_ok_result).unwrap(), 24);
+        let id_err_result = Ty::Result {
+            ok: Box::new(Ty::I64),
+            err: Box::new(id_optional.clone()),
+        };
+        assert_eq!(layouts.tagged_box_size(&id_err_result).unwrap(), 24);
+        assert!(layouts.tagged_box_size(&id_optional).is_err());
     }
 
     #[test]

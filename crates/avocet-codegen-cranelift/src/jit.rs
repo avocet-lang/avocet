@@ -3351,19 +3351,44 @@ enum MapReadMode<'a> {
     },
 }
 
+fn emit_tagged_box_new(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    box_size: i64,
+    tag: i64,
+    value: Value,
+) -> Value {
+    let tag = builder.ins().iconst(types::I64, tag);
+    if box_size <= 16 {
+        let payload = float_to_word(builder, value);
+        let call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+        builder.inst_results(call)[0]
+    } else {
+        let arity = builder.ins().iconst(types::I64, (box_size - 8) / 8);
+        let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
+        let boxed = builder.inst_results(call)[0];
+        if builder.func.dfg.value_type(value) == types::I128 {
+            builder.ins().store(MemFlags::new(), value, boxed, 8);
+        } else {
+            let payload = float_to_word(builder, value);
+            builder.ins().store(MemFlags::new(), payload, boxed, 8);
+        }
+        boxed
+    }
+}
+
 fn emit_map_make_some(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,
+    meta: &ProgramMeta<'_>,
     result_ty: &Ty,
     value: Value,
 ) -> Value {
     if jit_ffi::is_niche_optional(result_ty) {
         value
     } else {
-        let payload = float_to_word(builder, value);
-        let tag = builder.ins().iconst(types::I64, 1);
-        let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
-        builder.inst_results(some_call)[0]
+        let box_size = jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(16);
+        emit_tagged_box_new(builder, rt, box_size, 1, value)
     }
 }
 
@@ -3446,7 +3471,7 @@ fn emit_map_read(
             builder.ins().brif(found, has_value, &[], no_value, &[]);
             builder.switch_to_block(has_value);
             let value = load_layout_value(builder, out, 0, value_ty);
-            let some = emit_map_make_some(builder, rt, result_ty, value);
+            let some = emit_map_make_some(builder, rt, meta, result_ty, value);
             builder.ins().jump(join, &[some]);
             builder.switch_to_block(no_value);
             let none = zero_value(builder, map_result_ty);
@@ -4182,11 +4207,12 @@ fn compile_native_cfg_body<M: Module>(
             );
         }
     }
-    // Optional, `Result` and leaf enum boxes: payload layout and child scanner per type.
+    // Optional, `Result` and leaf enum boxes: payload layout, fixed size (`None` for enums),
+    // and child scanner per type.
     type TaggedLayout = (
         Option<FuncRef>,
         Vec<(i64, Vec<jit_ownership::Payload>)>,
-        bool,
+        Option<i64>,
     );
     let mut tagged_layouts: HashMap<String, TaggedLayout> = HashMap::new();
     for ty in cfg
@@ -4206,7 +4232,8 @@ fn compile_native_cfg_body<M: Module>(
         };
         let scanner = jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, ty, ptr_ty)?
             .map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        tagged_layouts.insert(key, (scanner, variants, matches!(ty, Ty::Named { .. })));
+        let fixed_size = jit_ownership::tagged_box_size(meta, ty);
+        tagged_layouts.insert(key, (scanner, variants, fixed_size));
     }
     let mut callee_refs: HashMap<String, FuncRef> = HashMap::new();
     let mut core_refs: HashMap<&'static str, FuncRef> = HashMap::new();
@@ -4759,10 +4786,10 @@ fn compile_native_cfg_body<M: Module>(
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
         let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            let Some((scanner, variants, is_enum)) = tagged_layouts.get(&ty.to_string()) else {
+            let Some((scanner, variants, fixed_size)) = tagged_layouts.get(&ty.to_string()) else {
                 return false;
             };
-            let size = jit_ownership::emit_tagged_size(builder, variants, *is_enum, val);
+            let size = jit_ownership::emit_tagged_size(builder, variants, *fixed_size, val);
             let align = builder.ins().iconst(types::I64, 8);
             match scanner {
                 Some(scanner) => {
@@ -5994,11 +6021,13 @@ fn compile_native_cfg_body<M: Module>(
                     builder.switch_to_block(has_value);
                     let some = if jit_ffi::is_niche_optional(result_ty) {
                         builder.ins().stack_load(ret_clif_ty, slot, 0)
+                    } else if stride > 8 {
+                        let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
+                        let box_size = jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(24);
+                        emit_tagged_box_new(builder, &rt, box_size, 1, payload)
                     } else {
                         let payload = builder.ins().stack_load(types::I64, slot, 0);
-                        let tag = builder.ins().iconst(types::I64, 1);
-                        let call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
-                        builder.inst_results(call)[0]
+                        emit_tagged_box_new(builder, &rt, 16, 1, payload)
                     };
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
@@ -6845,7 +6874,6 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
-                                let value = float_to_word(&mut builder, value);
                                 let dest_ty = match place {
                                     MirPlace::Local { id, .. } => Some(&local_vars[&id.0].2),
                                     MirPlace::Temp(id) => Some(&temp_vars[&id.0].2),
@@ -6855,9 +6883,10 @@ fn compile_native_cfg_body<M: Module>(
                                     value
                                 } else {
                                     let tag = i64::from(callee != "Ok");
-                                    let tag = builder.ins().iconst(types::I64, tag);
-                                    let call = builder.ins().call(rt.tagged_new1, &[tag, value]);
-                                    builder.inst_results(call)[0]
+                                    let box_size = dest_ty
+                                        .and_then(|ty| jit_ownership::tagged_box_size(meta, ty))
+                                        .unwrap_or(16);
+                                    emit_tagged_box_new(&mut builder, &rt, box_size, tag, value)
                                 }
                             }
                             // Enum constructors borrow their arguments, so heap payloads are
@@ -6955,7 +6984,8 @@ fn compile_native_cfg_body<M: Module>(
                             }
                             // Optional `?` returns `none` in the caller's return representation;
                             // its source payload may have a different width. Result errors keep
-                            // their existing boxed representation.
+                            // their existing boxed representation when the source and return box
+                            // sizes match, and re-box when propagating across 16B <-> 24B sizes.
                             MirRvalue::PropagateTry(op) => {
                                 let (value, source_ty) = eval_op(
                                     &mut builder,
@@ -6966,6 +6996,33 @@ fn compile_native_cfg_body<M: Module>(
                                 )?;
                                 if matches!(source_ty, Ty::Optional(_)) {
                                     zero_value(&mut builder, clif_val_ty(&cfg.return_type))
+                                } else if let (
+                                    Ty::Result { err, .. },
+                                    Some(src_size),
+                                    Some(dst_size),
+                                ) = (
+                                    &source_ty,
+                                    jit_ownership::tagged_box_size(meta, &source_ty),
+                                    jit_ownership::tagged_box_size(meta, &cfg.return_type),
+                                ) && src_size != dst_size
+                                {
+                                    let err_payload = builder.ins().load(
+                                        clif_val_ty(err),
+                                        MemFlags::new(),
+                                        value,
+                                        8,
+                                    );
+                                    if avocet_mir::needs_rc(err) {
+                                        builder.ins().call(rt.dup, &[err_payload]);
+                                    }
+                                    emit_value_drop(&mut builder, value, &source_ty);
+                                    emit_tagged_box_new(
+                                        &mut builder,
+                                        &rt,
+                                        dst_size,
+                                        1,
+                                        err_payload,
+                                    )
                                 } else {
                                     value
                                 }

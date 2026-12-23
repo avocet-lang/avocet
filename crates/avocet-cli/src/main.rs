@@ -3286,7 +3286,7 @@ fn llvm_cache_identity(tool: &str) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     Some(format!(
-        "avocet-llvm-object-v4-map-v1-abi\n{tool}\n{}\n{} {}\n",
+        "avocet-llvm-object-v5-tagged-box\n{tool}\n{}\n{} {}\n",
         String::from_utf8_lossy(&version.stdout).trim(),
         exe.len(),
         modified.as_nanos()

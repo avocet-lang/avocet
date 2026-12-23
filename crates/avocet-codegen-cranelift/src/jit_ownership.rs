@@ -2987,17 +2987,27 @@ pub(super) fn tagged_box(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     boxed
 }
 
-/// Releases the [`tagged_box`] word `child` that its owner held: the 16-byte box goes to the
+/// Byte size of a non-niche `Optional` or `Result` tagged box (`16` for 0..=8 byte payloads,
+/// `24` for 9..=16 byte payloads), or `None` for enums (sized per active variant) and non-boxes.
+pub(super) fn tagged_box_size(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<i64> {
+    avocet_hir::ValueLayouts::new(meta.structs)
+        .tagged_box_size(ty)
+        .ok()
+        .map(|size| size as i64)
+}
+
+/// Releases the [`tagged_box`] word `child` that its owner held: the tagged box goes to the
 /// deferred free list, and `scan` (its tagged scanner, if any payload is on the heap) releases
 /// the payload when the box is freed.
 pub(super) fn enqueue_tagged_box(
     builder: &mut FunctionBuilder<'_>,
     enqueue: cranelift_codegen::ir::FuncRef,
     child: Value,
+    box_size: i64,
     scan: Option<cranelift_codegen::ir::FuncRef>,
     ptr_ty: Type,
 ) {
-    let size = builder.ins().iconst(types::I64, 16);
+    let size = builder.ins().iconst(types::I64, box_size);
     let align = builder.ins().iconst(types::I64, 8);
     let scan = match scan {
         Some(scan) => builder.ins().func_addr(ptr_ty, scan),
@@ -3034,8 +3044,11 @@ pub(super) fn compile_boxed_list_elem<M: Module>(
             };
             Ok(((tys.len() * 8) as i64, scan))
         }
-        // `Some`/`Ok`/`Err` boxes are one tag and one payload slot.
-        _ => Ok((16, compile_tagged_scanner(module, rt, meta, elem, ptr_ty)?)),
+        // `Some`/`Ok`/`Err` boxes are an 8-byte tag plus a 1- or 2-word payload slot.
+        _ => Ok((
+            tagged_box_size(meta, elem).unwrap_or(16),
+            compile_tagged_scanner(module, rt, meta, elem, ptr_ty)?,
+        )),
     }
 }
 
@@ -3091,7 +3104,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
     for (index, elem) in elems.iter().enumerate() {
         if tagged_box(meta, elem) {
             let scanner = compile_tagged_scanner(module, rt, meta, elem, ptr_ty)?;
-            boxed_elems.insert(index, (16, scanner));
+            boxed_elems.insert(index, (tagged_box_size(meta, elem).unwrap_or(16), scanner));
         } else if let Ty::Tuple(children) = elem {
             let scanner = if tuple_needs_scanner(children) {
                 Some(compile_tuple_scanner(module, rt, meta, children, ptr_ty)?)
@@ -3161,7 +3174,7 @@ pub(super) fn compile_tuple_scanner<M: Module>(
                 .field_offset(&tuple_ty, index)
                 .unwrap_or(index * 8) as i32;
             let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
-            let size = emit_tagged_size(&mut builder, variants, true, child);
+            let size = emit_tagged_size(&mut builder, variants, None, child);
             let align = builder.ins().iconst(types::I64, 8);
             let scan = match enum_refs[&index] {
                 Some(scan) => builder.ins().func_addr(ptr_ty, scan),
@@ -3376,16 +3389,17 @@ pub(super) fn compile_record_scanners<M: Module>(
             tuple_fields.insert(field.ty.to_string(), (size, scan));
         }
     }
-    // Tagged box fields (`v: u8?`, `r: Result<i64, str>`): the tagged scanner of each type.
-    let mut box_scanners: BTreeMap<String, Option<FuncId>> = BTreeMap::new();
+    // Tagged box fields (`v: u8?`, `r: Result<i64, str>`, `id: Id<Item>??`): size and scanner.
+    let mut box_scanners: BTreeMap<String, (i64, Option<FuncId>)> = BTreeMap::new();
     for field in &def.fields {
         if !is_recursive_field(&field.ty, &def.name)
             && optional_nested_record(meta, &field.ty, &def.name).is_none()
             && tagged_box(meta, &field.ty)
             && !box_scanners.contains_key(&field.ty.to_string())
         {
+            let size = tagged_box_size(meta, &field.ty).unwrap_or(16);
             let scanner = compile_tagged_scanner(module, rt, meta, &field.ty, ptr_ty)?;
-            box_scanners.insert(field.ty.to_string(), scanner);
+            box_scanners.insert(field.ty.to_string(), (size, scanner));
         }
     }
     // Enum fields: the tagged scanner and variant layout of each enum type.
@@ -3477,12 +3491,15 @@ pub(super) fn compile_record_scanners<M: Module>(
                     )
                 })
                 .collect();
-        let box_refs: HashMap<String, Option<cranelift_codegen::ir::FuncRef>> = box_scanners
+        let box_refs: HashMap<String, (i64, Option<cranelift_codegen::ir::FuncRef>)> = box_scanners
             .iter()
-            .map(|(key, scan)| {
+            .map(|(key, (size, scan))| {
                 (
                     key.clone(),
-                    scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                    (
+                        *size,
+                        scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                    ),
                 )
             })
             .collect();
@@ -3592,7 +3609,7 @@ pub(super) fn compile_record_scanners<M: Module>(
                 } else if enum_field(meta, &field.ty) {
                     let key = field.ty.to_string();
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
-                    let size = emit_tagged_size(&mut builder, &enum_scanners[&key].1, true, child);
+                    let size = emit_tagged_size(&mut builder, &enum_scanners[&key].1, None, child);
                     let align = builder.ins().iconst(types::I64, 8);
                     let scan = match enum_refs[&key] {
                         Some(scan) => builder.ins().func_addr(ptr_ty, scan),
@@ -3622,9 +3639,9 @@ pub(super) fn compile_record_scanners<M: Module>(
                 } else if matches!(&field.ty, Ty::Optional(inner) if **inner == Ty::Str) {
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     builder.ins().call(optional_str_drop.unwrap(), &[child]);
-                } else if let Some(&scan) = box_refs.get(&field.ty.to_string()) {
+                } else if let Some(&(size, scan)) = box_refs.get(&field.ty.to_string()) {
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
-                    enqueue_tagged_box(&mut builder, enqueue, child, scan, ptr_ty);
+                    enqueue_tagged_box(&mut builder, enqueue, child, size, scan, ptr_ty);
                 } else if is_recursive_field(&field.ty, &def.name) {
                     queue_child(&mut builder, offset, 16);
                 } else if let Some(child_def) = nested_record(meta, &field.ty, &def.name) {
@@ -3855,7 +3872,7 @@ fn compile_planned_release<M: Module>(
                         ReleaseClass::Variant { .. }
                             if matches!(elem.ty, Ty::Optional(_) | Ty::Result { .. }) =>
                         {
-                            Some(16)
+                            Some(layouts.tagged_box_size(&elem.ty)?)
                         }
                         ReleaseClass::Variant { variants }
                             if variants
@@ -3896,10 +3913,11 @@ fn compile_planned_release<M: Module>(
                         let layout = layouts.record_layout(&node.ty)?;
                         b.ins().iconst(types::I64, layout.size as i64)
                     }
-                    ReleaseClass::Variant { variants }
+                    ReleaseClass::Variant { .. }
                         if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
                     {
-                        b.ins().iconst(types::I64, 16)
+                        b.ins()
+                            .iconst(types::I64, layouts.tagged_box_size(&node.ty)? as i64)
                     }
                     ReleaseClass::Variant { variants } => {
                         let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
@@ -4384,18 +4402,30 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
     }
 }
 
+fn tagged_box_payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
+    // Two-word trivial arena handles (`Id<T>`, niche `Id<T>?`) are stored inline inside
+    // 24-byte `Optional`/`Result` boxes (RFC-0025 §2; enum payloads remain 1-word).
+    if ty.named_type_name() == Some("std.arena.Id")
+        || matches!(ty, Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id"))
+    {
+        return Some(Payload::Scalar);
+    }
+    payload_kind(meta, ty)
+}
+
 /// Tags and payloads of a tagged box type the native path supports: `T?` (`none` is null,
 /// `Some` is tag 1), `Result<T, E>` (`Ok` tag 0, `Err` tag 1) and leaf enums (tag = variant
 /// index). An optional record keeps its own iterative release path, so it is not listed here.
 pub(super) fn tagged_variants(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Vec<(i64, Vec<Payload>)>> {
     match ty {
-        Ty::Optional(inner) => match payload_kind(meta, inner)? {
+        Ty::Optional(_) if super::jit_ffi::is_niche_optional(ty) => None,
+        Ty::Optional(inner) => match tagged_box_payload_kind(meta, inner)? {
             Payload::Record(_) => None,
             kind => Some(vec![(1, vec![kind])]),
         },
         Ty::Result { ok, err } => Some(vec![
-            (0, vec![payload_kind(meta, ok)?]),
-            (1, vec![payload_kind(meta, err)?]),
+            (0, vec![tagged_box_payload_kind(meta, ok)?]),
+            (1, vec![tagged_box_payload_kind(meta, err)?]),
         ]),
         Ty::Named { .. } if meta.struct_def(ty).is_none() => {
             let variants = leaf_enum_instance(meta, ty)?
@@ -4415,18 +4445,19 @@ pub(super) fn tagged_variants(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Vec<(i6
     }
 }
 
-/// Byte size of the tagged box `value`, as allocated: `Some`/`Ok`/`Err` use a one-slot box
-/// (`avocet_tagged_new1`), an enum variant one slot per payload (`avocet_tagged_alloc`).
-/// `value` must be non-null when `is_enum` holds and the variants differ in size.
+/// Byte size of the tagged box `value`, as allocated: `Some`/`Ok`/`Err` have a fixed box size
+/// (`16` for 1-word payloads, `24` for 2-word payloads), while an enum variant allocates one
+/// slot per payload (`avocet_tagged_alloc`). `value` must be non-null when `fixed_size` is
+/// `None` and the variants differ in size.
 pub(super) fn emit_tagged_size(
     builder: &mut FunctionBuilder<'_>,
     variants: &[(i64, Vec<Payload>)],
-    is_enum: bool,
+    fixed_size: Option<i64>,
     value: Value,
 ) -> Value {
     let size_of = |payloads: &[Payload]| ((1 + payloads.len()) * 8) as i64;
-    if !is_enum {
-        return builder.ins().iconst(types::I64, 16);
+    if let Some(size) = fixed_size {
+        return builder.ins().iconst(types::I64, size);
     }
     let first = variants.first().map_or(8, |(_, p)| size_of(p));
     if variants.iter().all(|(_, p)| size_of(p) == first) {
@@ -4485,7 +4516,7 @@ pub(super) fn compile_value_release<M: Module>(
         }
         if tagged_variants(meta, ty).is_some() {
             let scan = compile_tagged_scanner(module, rt, meta, ty, ptr_ty)?;
-            let size = matches!(ty, Ty::Optional(_) | Ty::Result { .. }).then_some(16);
+            let size = tagged_box_size(meta, ty);
             return Ok((size, scan));
         }
         if let Some(def) = optional_record(meta, ty) {
@@ -4552,7 +4583,7 @@ pub(super) fn compile_value_release<M: Module>(
     } else {
         let size = match (size, &variants) {
             (Some(size), _) => builder.ins().iconst(types::I64, size),
-            (None, Some(variants)) => emit_tagged_size(&mut builder, variants, true, value),
+            (None, Some(variants)) => emit_tagged_size(&mut builder, variants, None, value),
             (None, None) => return Err(format!("unsized captured value {ty}")),
         };
         let align = builder.ins().iconst(types::I64, 8);
@@ -4598,7 +4629,7 @@ pub(super) fn compile_tagged_sizer<M: Module>(
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     let value = builder.block_params(entry)[0];
-    let size = emit_tagged_size(&mut builder, &variants, true, value);
+    let size = emit_tagged_size(&mut builder, &variants, None, value);
     builder.ins().return_(&[size]);
     builder.seal_all_blocks();
     builder.finalize();
@@ -4846,7 +4877,8 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                 Payload::Tagged(box_ty) => {
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let scan = scanner_refs[&box_ty.to_string()];
-                    enqueue_tagged_box(&mut builder, enqueue, child, scan, ptr_ty);
+                    let size = tagged_box_size(meta, box_ty).unwrap_or(16);
+                    enqueue_tagged_box(&mut builder, enqueue, child, size, scan, ptr_ty);
                     continue;
                 }
                 Payload::OptionalRecord(name) => {
@@ -4868,7 +4900,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
             let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
             let size = match size {
                 Some(child_variants) => {
-                    emit_tagged_size(&mut builder, &child_variants, true, child)
+                    emit_tagged_size(&mut builder, &child_variants, None, child)
                 }
                 None => builder
                     .ins()

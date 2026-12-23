@@ -63,6 +63,8 @@ LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나�
 
 ### 2. 두 워드 payload
 
+> **부분 승인 및 구현(`0.1.5-w5`, D2):** 아래 규칙 중 **옵션과 `Result`의 두 워드 payload 상자(24바이트)**는 승인되어 `0.1.5-w5`에서 HIR/MIR/Cranelift/LLVM에 구현되었다. 튜플·enum·클로저의 다중 워드 payload 확장은 나머지 RFC-0025 단계의 승인 대상으로 유지한다.
+
 상자의 payload 오프셋을 "번호 × 8"이 아니라 앞 payload 크기의 누적으로 계산한다.
 
 - 옵션과 `Result`의 상자는 태그 한 워드와 payload 영역으로 이루어진다. 영역의 크기는 가장 큰 variant에 맞춘다. 한 워드 payload의 상자는 지금처럼 16바이트이고 `Result<Id<T>, E>`는 24바이트다. 상자 크기가 타입마다 하나이므로 해제할 때 태그를 읽어 크기를 정할 필요가 없다.

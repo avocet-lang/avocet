@@ -3054,18 +3054,21 @@ impl LlvmIrEmitter {
                         if self.executable
                             && matches!(builtin_name(attrs), Some("Some" | "Ok" | "Err")) =>
                     {
-                        // `Some`/`Ok`/`Err` own their argument: a `[tag, payload]` box.
+                        // `Some`/`Ok`/`Err` own their argument: a 16-byte `[tag, word]` box
+                        // (`avocet_tagged_new1`) or 24-byte `[tag, payload0, payload1]` box
+                        // (`avocet_tagged_alloc(tag, 2)`).
                         if let (Some((res, _)), [(value, ty)]) = (result, operands.as_slice()) {
                             let v = self.resolve_val(value, remap);
-                            let word = self.value_to_word(out, &v, ty);
                             let tag = i64::from(builtin_name(attrs) != Some("Ok"));
-                            self.decls
-                                .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
-                            let _ = writeln!(
-                                out,
-                                "  {} = call ptr @avocet_tagged_new1(i64 {tag}, i64 {word})",
-                                format_llvm_val(res)
-                            );
+                            let box_size = attrs
+                                .iter()
+                                .find_map(|(k, attr)| match (k.as_str(), attr) {
+                                    ("box_size", MlirAttr::Int(n)) => Some(*n),
+                                    _ => None,
+                                })
+                                .unwrap_or(if *ty == MlirType::I128 { 24 } else { 16 });
+                            let res_ir = format_llvm_val(res);
+                            self.emit_tagged_box_new(out, &res_ir, box_size, tag, &v, ty);
                         }
                     }
                     "avocet.try_is_ok" if self.executable => {
@@ -3115,16 +3118,47 @@ impl LlvmIrEmitter {
                     "avocet.propagate_try" if self.executable => {
                         if let (Some((res, ty)), [(value, _)]) = (result, operands.as_slice()) {
                             let lty = mlir_ty_to_llvm_ir(ty);
-                            let v = if bool_attr(attrs, "optional") {
-                                llvm_zero_literal(&lty).to_string()
+                            if bool_attr(attrs, "optional") {
+                                let v = llvm_zero_literal(&lty);
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = select i1 true, {lty} {v}, {lty} {v}",
+                                    format_llvm_val(res)
+                                );
+                            } else if let (
+                                Some(dst_size),
+                                Some(source_layout),
+                                Some(err_ty),
+                            ) = (
+                                attrs.iter().find_map(|(k, attr)| match (k.as_str(), attr) {
+                                    ("target_box_size", MlirAttr::Int(n)) => Some(*n),
+                                    _ => None,
+                                }),
+                                string_attr(attrs, "source_layout"),
+                                type_attr(attrs, "err_ty"),
+                            ) {
+                                let v = self.resolve_val(value, remap);
+                                let err_name = self.fresh("prop_err");
+                                let err_val = MlirValue(
+                                    err_name.trim_start_matches('%').to_string(),
+                                );
+                                self.emit_word_load(out, &err_val, err_ty, &v, 8);
+                                let err_ir = format_llvm_val(&err_val);
+                                if bool_attr(attrs, "err_rc") {
+                                    self.decls.insert("declare void @avocet_dup(ptr)".into());
+                                    let _ = writeln!(out, "  call void @avocet_dup(ptr {err_ir})");
+                                }
+                                self.emit_drop_value(out, &v, source_layout);
+                                let res_ir = format_llvm_val(res);
+                                self.emit_tagged_box_new(out, &res_ir, dst_size, 1, &err_ir, err_ty);
                             } else {
-                                self.resolve_val(value, remap)
-                            };
-                            let _ = writeln!(
-                                out,
-                                "  {} = select i1 true, {lty} {v}, {lty} {v}",
-                                format_llvm_val(res)
-                            );
+                                let v = self.resolve_val(value, remap);
+                                let _ = writeln!(
+                                    out,
+                                    "  {} = select i1 true, {lty} {v}, {lty} {v}",
+                                    format_llvm_val(res)
+                                );
+                            }
                         }
                     }
                     "avocet.drop_value" => {
@@ -3518,6 +3552,24 @@ impl LlvmIrEmitter {
                                     out,
                                     "  {} = load i128, ptr {slot}, align 8",
                                     format_llvm_val(result_value)
+                                );
+                            } else if elem_ty_ir == "i128" {
+                                self.decls
+                                    .insert("declare ptr @avocet_tagged_alloc(i64, i64)".into());
+                                let some = self.fresh("list_remove_some");
+                                let none = self.fresh("list_remove_none");
+                                let join = self.fresh("list_remove_join");
+                                let found = self.fresh("list_remove_found");
+                                let value = self.fresh("list_remove_payload");
+                                let boxed = self.fresh("list_remove_box");
+                                let payload_slot = self.fresh("list_remove_slot");
+                                let _ = writeln!(
+                                    out,
+                                    "  {found} = icmp eq i64 {status}, 1\n  br i1 {found}, label {some}, label {none}\n{}:\n  {value} = load i128, ptr {slot}, align 8\n  {boxed} = call ptr @avocet_tagged_alloc(i64 1, i64 2)\n  {payload_slot} = getelementptr i8, ptr {boxed}, i64 8\n  store i128 {value}, ptr {payload_slot}, align 8\n  br label {join}\n{}:\n  br label {join}\n{}:\n  {} = phi ptr [ {boxed}, {some} ], [ null, {none} ]",
+                                    some.trim_start_matches('%'),
+                                    none.trim_start_matches('%'),
+                                    join.trim_start_matches('%'),
+                                    format_llvm_val(result_value),
                                 );
                             } else {
                                 self.decls
@@ -5344,8 +5396,7 @@ impl LlvmIrEmitter {
     /// The byte size of every box of `def`, or `None` for an enum whose variants differ.
     fn fixed_box_size(&self, def: &BoxDef) -> Option<i64> {
         match def {
-            BoxDef::Record(size, _) => Some(*size),
-            BoxDef::Opt(_) | BoxDef::Res(..) => Some(16),
+            BoxDef::Record(size, _) | BoxDef::Opt(size, _) | BoxDef::Res(size, ..) => Some(*size),
             BoxDef::Enum(variants) => {
                 let sizes: std::collections::HashSet<usize> =
                     variants.iter().map(Vec::len).collect();
@@ -5407,8 +5458,8 @@ entry:
         let def = defs[&id].clone();
         let children: Vec<&Release> = match &def {
             BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
-            BoxDef::Opt(r) => vec![r],
-            BoxDef::Res(ok, err) => vec![ok, err],
+            BoxDef::Opt(_, r) => vec![r],
+            BoxDef::Res(_, ok, err) => vec![ok, err],
             BoxDef::Enum(variants) => variants.iter().flatten().collect(),
         };
         let any = children.iter().any(|r| !matches!(r, Release::Word));
@@ -5439,8 +5490,8 @@ entry:
                     release_at(self, &mut body, rel, *offset);
                 }
             }
-            BoxDef::Opt(rel) => release_at(self, &mut body, rel, 8),
-            BoxDef::Res(ok, err) => {
+            BoxDef::Opt(_, rel) => release_at(self, &mut body, rel, 8),
+            BoxDef::Res(_, ok, err) => {
                 body.push_str(
                     "  %tag = load i64, ptr %p, align 8
   %is_ok = icmp eq i64 %tag, 0
@@ -5617,6 +5668,42 @@ entry:
         );
     }
 
+    fn emit_tagged_box_new(
+        &mut self,
+        out: &mut String,
+        res_ir: &str,
+        box_size: i64,
+        tag: i64,
+        value: &str,
+        ty: &MlirType,
+    ) {
+        if box_size <= 16 {
+            let word = self.value_to_word(out, value, ty);
+            self.decls
+                .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
+            let _ = writeln!(
+                out,
+                "  {res_ir} = call ptr @avocet_tagged_new1(i64 {tag}, i64 {word})"
+            );
+        } else {
+            let arity = (box_size - 8) / 8;
+            self.decls
+                .insert("declare ptr @avocet_tagged_alloc(i64, i64)".into());
+            let _ = writeln!(
+                out,
+                "  {res_ir} = call ptr @avocet_tagged_alloc(i64 {tag}, i64 {arity})"
+            );
+            let slot = self.fresh("tagged_slot");
+            let _ = writeln!(out, "  {slot} = getelementptr i8, ptr {res_ir}, i64 8");
+            if *ty == MlirType::I128 {
+                let _ = writeln!(out, "  store i128 {value}, ptr {slot}, align 8");
+            } else {
+                let word = self.value_to_word(out, value, ty);
+                let _ = writeln!(out, "  store i64 {word}, ptr {slot}, align 8");
+            }
+        }
+    }
+
     fn emit_map_make_some(
         &mut self,
         out: &mut String,
@@ -5628,6 +5715,11 @@ entry:
     ) -> String {
         if niche_optional {
             return value.to_string();
+        }
+        if value_size > 8 || *value_ty == MlirType::I128 {
+            let boxed = self.fresh("map_some_box");
+            self.emit_tagged_box_new(out, &boxed, 24, 1, value, value_ty);
+            return boxed;
         }
         self.decls
             .insert("declare ptr @avocet_tagged_new1(i64, i64)".into());
@@ -6688,8 +6780,8 @@ enum Release {
 #[derive(Clone, Debug)]
 enum BoxDef {
     Record(i64, Vec<(Release, i64)>),
-    Opt(Release),
-    Res(Release, Release),
+    Opt(i64, Release),
+    Res(i64, Release, Release),
     Enum(Vec<Vec<Release>>),
 }
 
@@ -6709,8 +6801,8 @@ fn collect_release_defs(rel: &Release, defs: &mut HashMap<usize, BoxDef>) {
             defs.insert(*id, def.as_ref().clone());
             let children: Vec<&Release> = match def.as_ref() {
                 BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
-                BoxDef::Opt(r) => vec![r],
-                BoxDef::Res(ok, err) => vec![ok, err],
+                BoxDef::Opt(_, r) => vec![r],
+                BoxDef::Res(_, ok, err) => vec![ok, err],
                 BoxDef::Enum(variants) => variants.iter().flatten().collect(),
             };
             for child in children {
@@ -6794,18 +6886,32 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'O' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
+                    let size = if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        let size = self.num()?;
+                        self.eat(b';')?;
+                        size
+                    } else {
+                        16
+                    };
                     let inner = self.rel()?;
                     self.eat(b')')?;
-                    Release::Def(id, Box::new(BoxDef::Opt(inner)))
+                    Release::Def(id, Box::new(BoxDef::Opt(size, inner)))
                 }
                 b'X' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
+                    let size = if self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                        let size = self.num()?;
+                        self.eat(b';')?;
+                        size
+                    } else {
+                        16
+                    };
                     let ok = self.rel()?;
                     self.eat(b';')?;
                     let err = self.rel()?;
                     self.eat(b')')?;
-                    Release::Def(id, Box::new(BoxDef::Res(ok, err)))
+                    Release::Def(id, Box::new(BoxDef::Res(size, ok, err)))
                 }
                 b'E' => {
                     let id = self.id()?;

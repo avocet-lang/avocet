@@ -854,7 +854,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.call_builtin"
                     if matches!(builtin_name(attrs), Some("Some" | "Ok" | "Err")) =>
                 {
-                    matches!(operands.as_slice(), [(_, ty)] if box_payload(ty))
+                    matches!(operands.as_slice(), [(_, ty)] if box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.try_is_ok" => {
                     // An `Id<T>?` is its handle, `none` 0 (Week 97).
@@ -866,20 +866,29 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.unwrap_try" => {
                     matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                         && string_attr(attrs, "box_layout").is_some()
-                        && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                        && result
+                            .as_ref()
+                            .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.variant_tag" | "avocet.variant_field" => {
                     matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
-                        && result.as_ref().is_some_and(|(_, ty)| box_payload(ty))
+                        && result
+                            .as_ref()
+                            .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
                 }
                 "avocet.drop_value" => string_attr(attrs, "layout").is_some(),
                 "avocet.reuse_release" => string_attr(attrs, "fields").is_some(),
                 "avocet.propagate_try" => {
-                    matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
-                        && attrs.iter().any(|(key, _)| key == "optional")
-                        && result
-                            .as_ref()
-                            .is_some_and(|(_, ty)| *ty == MlirType::AvocetObj)
+                    let optional = crate::llvm_lower::bool_attr(attrs, "optional");
+                    attrs.iter().any(|(key, _)| key == "optional")
+                        && matches!(
+                            operands.as_slice(),
+                            [(_, MlirType::AvocetObj)]
+                                | [(_, MlirType::I128)] if optional || matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
+                        )
+                        && result.as_ref().is_some_and(|(_, ty)| {
+                            *ty == MlirType::AvocetObj || (optional && *ty == MlirType::I128)
+                        })
                 }
                 "avocet.tuple" => operands.iter().all(|(_, ty)| box_payload(ty)),
                 "avocet.closure_new" => {
@@ -904,7 +913,9 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 || matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
                         })
                 }
-                "avocet.zero" => result.as_ref().is_some_and(|(_, ty)| box_payload(ty)),
+                "avocet.zero" => result
+                    .as_ref()
+                    .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128),
                 // A list of one-word elements: `[i64]`, and since Week 94 `[f64]`, `[str]`
                 // and lists of boxes, each element stored as one word.
                 "avocet.stack_list" => {
@@ -1300,7 +1311,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             })
                             .is_some_and(|elem_ty| {
                                 result.as_ref().is_some_and(|(_, result_ty)| {
-                                    (*result_ty == MlirType::I128) == (elem_ty == "i128")
+                                    *result_ty != MlirType::I128 || elem_ty == "i128"
                                 })
                             })
                 }

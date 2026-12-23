@@ -111,15 +111,17 @@
 
 ### 0.1.5-w5 — 다중 워드 payload 및 중첩 Optional 지원 (S4)
 
-- [ ] **공통 상자 표현 변경 승인:** RFC-0025 또는 승인된 관련 설계에서 두 워드 payload의 저장·해제 계약을 확정한다. 승인 전에는 언어 전체의 tagged box 표현을 변경하지 않는다.
-- [ ] 기존 한 워드 payload에 고정된 tagged box 생성·읽기·해제 경로를 실제 payload 크기와 정렬에 기반한 구조적 레이아웃으로 확장한다.
-- [ ] `Id<T>?`를 payload로 갖는 `Id<T>??`의 표현을 지원하고 기존 16-byte tagged box의 표현과 성능을 유지한다.
-- [ ] Map과 무관한 `Option<Id<T>?>`의 생성, 패턴 매칭, 복제, 이동, 해제 및 동등 비교를 검증한다.
-- [ ] `Id<T>?` Map의 `get`과 `remove`가 `none`, `Some(none)`, `Some(Some(id))`를 정확히 구분하도록 한다.
-- [ ] 다중 워드 payload의 clone/drop, 활성 variant 처리, FBIP 재사용 크기 조건 및 캐시 호환성을 검증한다.
-- [ ] `Result`의 다중 워드 payload는 승인된 범위에 따라 지원하고, Tuple·Enum·Closure의 추가 확장은 RFC-0025에서 정한 범위에 따른다.
-- [ ] Map 밖에서도 지원되지 않는 복합 값 표현은 Map 전용 예외로 구현하지 않는다. 언어 공통 값 표현의 제한으로 관리한다.
-- [ ] S4가 승인되지 않거나 0.1.5 범위에서 제외되는 경우 해당 타입의 미지원 진단, 후속 마일스톤 및 0.1.5 완료 조건 변경을 명시적으로 승인받는다.
+- [x] **공통 상자 표현 변경 승인:** RFC-0025 또는 승인된 관련 설계에서 두 워드 payload의 저장·해제 계약을 확정한다. 승인 전에는 언어 전체의 tagged box 표현을 변경하지 않는다. (D2 부분 승인: RFC-0025 §2 중 `Optional`·`Result` 2-word payload 상자만 승인하고 Tuple·Enum·Closure 다중 워드 payload는 후속 작업으로 유지.)
+- [x] 기존 한 워드 payload에 고정된 tagged box 생성·읽기·해제 경로를 실제 payload 크기와 정렬에 기반한 구조적 레이아웃으로 확장한다.
+- [x] `Id<T>?`를 payload로 갖는 `Id<T>??`의 표현을 지원하고 기존 16-byte tagged box의 표현과 성능을 유지한다.
+- [x] Map과 무관한 `Option<Id<T>?>`의 생성, 패턴 매칭, 복제, 이동, 해제 및 동등 비교를 검증한다.
+- [x] `Id<T>?` Map의 `get`과 `remove`가 `none`, `Some(none)`, `Some(Some(id))`를 정확히 구분하도록 한다.
+- [x] 다중 워드 payload의 clone/drop, 활성 variant 처리, FBIP 재사용 크기 조건 및 캐시 호환성을 검증한다.
+- [x] `Result`의 다중 워드 payload는 승인된 범위에 따라 지원하고, Tuple·Enum·Closure의 추가 확장은 RFC-0025에서 정한 범위에 따른다.
+- [x] Map 밖에서도 지원되지 않는 복합 값 표현은 Map 전용 예외로 구현하지 않는다. 언어 공통 값 표현의 제한으로 관리한다.
+- [x] S4가 승인되지 않거나 0.1.5 범위에서 제외되는 경우 해당 타입의 미지원 진단, 후속 마일스톤 및 0.1.5 완료 조건 변경을 명시적으로 승인받는다. (D2 승인으로 구현 완료; 미승인 다중 워드 enum payload는 `E4017` 유지.)
+
+검증 근거: [`value_layout.rs`](../../crates/avocet-hir/src/value_layout.rs)에 공통 `ValueLayouts::tagged_box_size` (`8 + round_up(max_payload, 8)`, 정렬 8: 0..=8B는 16B, 9..=16B는 24B)를 도입하고 [`map_value.rs`](../../crates/avocet-mir/src/map_value.rs)에서 `Optional`/`Result`만 최대 16B payload를 허용하고 enum은 기존 1-word 제한을 유지했다([`map_value_plan_tests.rs`](../../crates/avocet-mir/tests/map_value_plan_tests.rs)). Cranelift([`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs)·[`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs))와 LLVM([`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)·[`native_release.rs`](../../crates/avocet-codegen-mlir/src/native_release.rs)·[`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs))은 1-word 상자의 `avocet_tagged_new1`(16B) 경로를 유지하고 2-word 상자에만 `avocet_tagged_alloc(tag, 2)`(24B)와 크기 24 해제를 사용한다(`O#id(24;k)` / `X#id(24;ok;err)` release layout, 16B↔24B `Result` `?` 전파 재박싱, niche `VariantField` 단축 경로, `[Id<T>?]` `.pop()`/`.remove()` 포함). 오브젝트 캐시 식별자를 `avocet-cranelift-functions-tagged-box-v4`와 `avocet-llvm-object-v5-tagged-box`로 갱신하고 [`object_cache.rs`](../../crates/avocet-codegen-cranelift/src/object_cache.rs) 및 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)의 `old_map_layout_workspace_caches_are_rebuilt`로 이전 캐시 무효화를 확인했다. [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `nested_optional_id_map_get_and_remove_distinguish_all_three_states`는 `{i64: Id<Item>?}`·`{str: Id<Item>?}`의 `none`/`Some(none)`/`Some(Some(id))` 구분·COW·IR(`@avocet_tagged_alloc(i64 1, i64 2)`, `i64 24, i64 8`, 1-word `@avocet_tagged_new1`)을, `two_word_optional_and_result_boxes_work_across_jit_debug_and_llvm_release`는 Map 외부의 `(Id<Item>?)?`·`((Id<Item>?)?)?`·`Result<Id<Item>, str>`·`Result<str, Id<Item>>`·`Result<Id<Item>?, str>` 생성·패턴 매칭·동등 비교·16B↔24B `?` 전파·FBIP 레코드·튜플·리스트·Map 및 Cranelift↔LLVM 양방향 혼합 경계(`16/19` LLVM)를 JIT 엄격 할당 감사(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug, 실제 LLVM Release(`AVOCET_TEST_REQUIRE_LLVM=1`)로 검증했다. `multi_word_enum_payload_still_reports_e4017` 및 [`week85_check_build_parity_e2e.rs`](../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs)·[`week88_function_storage_e2e.rs`](../../crates/avocet-cli/tests/week88_function_storage_e2e.rs)는 미승인 다중 워드 enum payload가 계속 `E4017`로 진단됨을 고정한다.
 
 ### 0.1.5-w6 — 대표 타입·연산 검증 행렬 및 혼합 실행 자동화 (S5-1)
 

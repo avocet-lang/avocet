@@ -71,7 +71,11 @@ fn native_commands_report_the_same_unsupported_map_diagnostic() {
         "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"main.avo\"\n",
     )
     .unwrap();
-    fs::write(&source, "use std.arena\npub fn main() {\n    let m: {i64: (arena.Id<i64>?)?} = {:}\n    println(m.len)\n}\n").unwrap();
+    fs::write(
+        &source,
+        "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\npub fn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+    )
+    .unwrap();
     for args in [
         vec![source.as_os_str()],
         vec!["--manifest-path".as_ref(), manifest.as_os_str()],

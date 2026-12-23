@@ -446,7 +446,11 @@ fn main() {
 fn unsupported_map_value_reports_its_structural_reason() {
     let dir = scratch("map_unsupported_value");
     let source = dir.join("map_unsupported_value.avo");
-    fs::write(&source, "use std.arena\nfn main() {\n    let values: {i64: (arena.Id<i64>?)?} = {:}\n    println(\"{values.len}\")\n}\n").unwrap();
+    fs::write(
+        &source,
+        "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
+    )
+    .unwrap();
     for command in ["check", "run", "build"] {
         let mut cmd = avocet();
         cmd.arg(command);
@@ -668,12 +672,143 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
 }
 
 #[test]
-fn nested_optional_id_map_get_reports_the_current_native_limit() {
-    let dir = scratch("nested_optional_id_get");
+fn nested_optional_id_map_get_and_remove_distinguish_all_three_states() {
+    let dir = scratch("nested_optional_id_src");
     let source = dir.join("nested_optional_id_get.avo");
     fs::write(
         &source,
-        "struct Item { value: i64 }\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 42 })\n    let values: {i64: Id<Item>?} = {1: Some(id)}\n    let fetched = values.get(1)\n    println(fetched == Some(Some(id)))\n}\n",
+        r#"struct Item { value: i64 }
+
+fn classify(pool: Pool<Item>, opt: (Id<Item>?)?) -> i64 {
+    match opt {
+        none => return 0,
+        Some(inner) => match inner {
+            none => return 1,
+            Some(id) => {
+                let item = pool.get(id) ?? Item { value: -1 }
+                return item.value
+            }
+        }
+    }
+}
+
+fn check_i64_map() -> i64 {
+    let mut pool = Pool.new<Item>()
+    let id1 = pool.insert(Item { value: 42 })
+    let id2 = pool.insert(Item { value: 99 })
+    let mut values: {i64: Id<Item>?} = {1: Some(id1), 2: none}
+    let snapshot = values
+    let g_missing = values.get(3)
+    let g_none = values.get(2)
+    let g_some = values.get(1)
+    assert g_missing == none
+    assert g_none == Some(none)
+    assert g_none != none
+    assert g_none != Some(Some(id1))
+    assert g_some == Some(Some(id1))
+    assert g_some != Some(Some(id2))
+    let c0 = classify(pool, g_missing)
+    let c1 = classify(pool, g_none)
+    let c2 = classify(pool, g_some)
+    let r_missing = values.remove(3)
+    let r_none = values.remove(2)
+    let r_some = values.remove(1)
+    assert r_missing == none
+    assert r_none == Some(none)
+    assert r_some == Some(Some(id1))
+    assert values.len == 0
+    // COW snapshot stays intact.
+    assert snapshot.get(1) == Some(Some(id1))
+    assert snapshot.get(2) == Some(none)
+    return c0 * 1000 + c1 * 100 + c2
+}
+
+fn check_str_map() -> i64 {
+    let mut pool = Pool.new<Item>()
+    let id = pool.insert(Item { value: 77 })
+    let mut values: {str: Id<Item>?} = {"hit": Some(id), "empty": none}
+    let hit = values.get("hit")
+    let empty = values.get("empty")
+    let miss = values.get("miss")
+    assert hit == Some(Some(id))
+    assert empty == Some(none)
+    assert miss == none
+    let rem_empty = values.remove("empty")
+    let rem_hit = values.remove("hit")
+    assert rem_empty == Some(none)
+    assert rem_hit == Some(Some(id))
+    return classify(pool, rem_hit) * 10 + classify(pool, rem_empty)
+}
+
+fn one_word_optional_box(flag: bool) -> i64? {
+    if flag {
+        return Some(5)
+    }
+    return none
+}
+
+test "nested optional id map get and remove" {
+    assert check_i64_map() == 142
+    assert check_str_map() == 771
+    assert one_word_optional_box(true) == Some(5)
+}
+
+fn main() {
+    let a = check_i64_map()
+    let b = check_str_map()
+    let c = one_word_optional_box(true) ?? 0
+    println(a * 10000 + b * 10 + c)
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    debug_and_release(
+        "nested_optional_id_get",
+        &source,
+        7,
+        7,
+        &[],
+        Some("1427715\n"),
+    );
+
+    let ir_path = dir.join("nested_optional_id.ll");
+    let release = exe(&dir, "release_ir");
+    let out = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&release)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let ir = fs::read_to_string(&ir_path).unwrap();
+        // Two-word `Id<Item>??` uses 24-byte boxes (`avocet_tagged_alloc(1, 2)` and drop size 24).
+        assert!(ir.contains("@avocet_tagged_alloc(i64 1, i64 2)"), "{ir}");
+        assert!(ir.contains("i64 24, i64 8"), "{ir}");
+        // Existing 1-word `i64?` still uses the 16-byte `avocet_tagged_new1` fast path.
+        assert!(ir.contains("@avocet_tagged_new1(i64 1,"), "{ir}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_word_enum_payload_still_reports_e4017() {
+    let dir = scratch("multi_word_enum_limit");
+    let source = dir.join("multi_word_enum.avo");
+    fs::write(
+        &source,
+        "struct Item { value: i64 }\nenum Entry {\n    Empty\n    Handle(Id<Item>)\n}\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 1 })\n    let values: {i64: Entry} = {1: Entry.Handle(id)}\n    println(values.len)\n}\n",
     )
     .unwrap();
     let out = avocet()
@@ -687,8 +822,8 @@ fn nested_optional_id_map_get_reports_the_current_native_limit() {
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], "E4017", "{report}");
-    assert!(diagnostic.to_string().contains("Id<Item>??"), "{report}");
-    let _ = fs::remove_dir_all(dir);
+    assert!(diagnostic.to_string().contains("one-word"), "{report}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1778,5 +1913,231 @@ test "unified v1 map ops and unit values" {
             "expected one deduplicated drop callback\n{ir}"
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn two_word_optional_and_result_boxes_work_across_jit_debug_and_llvm_release() {
+    let dir = scratch("two_word_tagged_boxes_src");
+    let source = dir.join("two_word_tagged_boxes.avo");
+    fs::write(
+        &source,
+        r#"struct Item { value: i64 }
+
+struct Holder {
+    tag: i64
+    nested: (Id<Item>?)?
+    res: Result<Id<Item>, str>
+}
+
+fn fbip_bump(h: Holder, next_nested: (Id<Item>?)?, next_res: Result<Id<Item>, str>) -> Holder {
+    return Holder { tag: h.tag + 1, nested: next_nested, res: next_res }
+}
+
+fn unwrap_nested(opt: (Id<Item>?)?) -> Id<Item>? {
+    let inner = opt?
+    return inner
+}
+
+fn promote_niche(opt: Id<Item>?) -> (Id<Item>?)? {
+    let id = opt?
+    return Some(Some(id))
+}
+
+fn result_id_to_i64(pool: Pool<Item>, r: Result<Id<Item>, str>) -> Result<i64, str> {
+    // Propagates 24-byte `Result<Id<Item>, str>` into 16-byte `Result<i64, str>`.
+    let id = r?
+    let item = pool.get(id) ?? Item { value: -1 }
+    return Ok(item.value)
+}
+
+fn result_i64_to_id(r: Result<i64, str>, fallback: Id<Item>) -> Result<Id<Item>, str> {
+    // Propagates 16-byte `Result<i64, str>` into 24-byte `Result<Id<Item>, str>`.
+    let n = r?
+    if n < 0 {
+        return Err("neg")
+    }
+    return Ok(fallback)
+}
+
+fn result_id_to_id_opt(r: Result<Id<Item>, str>) -> Result<Id<Item>?, str> {
+    // Same-size 24-byte -> 24-byte Result propagation.
+    let id = r?
+    return Ok(Some(id))
+}
+
+fn match_err_id(pool: Pool<Item>, r: Result<str, Id<Item>>) -> i64 {
+    match r {
+        Ok(s) => return s.len,
+        Err(id) => {
+            let item = pool.get(id) ?? Item { value: -1 }
+            return item.value
+        }
+    }
+}
+
+fn clif_roundtrip_opt(x: (Id<Item>?)?) -> (Id<Item>?)? {
+    let _ = "a\nb".lines()
+    match x {
+        none => return none,
+        Some(inner) => return Some(inner),
+    }
+}
+
+fn clif_roundtrip_res(r: Result<Id<Item>, str>) -> Result<Id<Item>, str> {
+    let _ = "a\nb".lines()
+    match r {
+        Ok(id) => return Ok(id),
+        Err(msg) => return Err(msg),
+    }
+}
+
+fn clif_read_map(m: {i64: Id<Item>?}, k: i64) -> (Id<Item>?)? {
+    let _ = "a\nb".lines()
+    return m.get(k)
+}
+
+fn run_all() -> i64 {
+    let mut pool = Pool.new<Item>()
+    let id1 = pool.insert(Item { value: 11 })
+    let id2 = pool.insert(Item { value: 29 })
+
+    // 1. Standalone (Id<Item>?)? and triple-nested ((Id<Item>?)?)?
+    let o_none: (Id<Item>?)? = none
+    let o_some_none: (Id<Item>?)? = Some(none)
+    let o_some_id: (Id<Item>?)? = Some(Some(id1))
+    let o_clone = o_some_id
+    assert o_none == none
+    assert o_some_none == Some(none)
+    assert o_some_none != none
+    assert o_some_id == o_clone
+    assert o_some_id != Some(Some(id2))
+    let triple: ((Id<Item>?)?)? = Some(o_some_id)
+    assert triple == Some(Some(Some(id1)))
+
+    // Optional ? across 24B <-> 16B niche representations
+    assert unwrap_nested(o_none) == none
+    assert unwrap_nested(o_some_none) == none
+    assert unwrap_nested(o_some_id) == Some(id1)
+    assert promote_niche(none) == none
+    assert promote_niche(Some(id2)) == Some(Some(id2))
+
+    // 2. Standalone Result<Id<Item>, str>, Result<str, Id<Item>>, Result<Id<Item>?, str>
+    let ok_id: Result<Id<Item>, str> = Ok(id1)
+    let err_str: Result<Id<Item>, str> = Err("boom" + "!")
+    let err_str_shared = err_str
+    assert ok_id == Ok(id1)
+    assert ok_id != Ok(id2)
+    assert ok_id != err_str
+    assert err_str == Err("boom!")
+
+    // Cross-size Result `?` propagation (24B -> 16B, 16B -> 24B, 24B -> 24B), both unique and shared.
+    assert result_id_to_i64(pool, ok_id) == Ok(11)
+    assert result_id_to_i64(pool, err_str_shared) == Err("boom!")
+    assert result_id_to_i64(pool, Err("once" + "!")) == Err("once!")
+    let err_16: Result<i64, str> = Err("small" + "!")
+    let err_16_shared = err_16
+    assert result_i64_to_id(Ok(7), id2) == Ok(id2)
+    assert result_i64_to_id(err_16_shared, id2) == Err("small!")
+    assert result_i64_to_id(Err("tiny" + "!"), id2) == Err("tiny!")
+    assert result_id_to_id_opt(Ok(id1)) == Ok(Some(id1))
+    assert result_id_to_id_opt(Err("keep" + "!")) == Err("keep!")
+    assert err_str == Err("boom!")
+    assert err_16 == Err("small!")
+
+    let r_err_id: Result<str, Id<Item>> = Err(id2)
+    let r_ok_str: Result<str, Id<Item>> = Ok("hello")
+    assert r_err_id == Err(id2)
+    assert r_err_id != r_ok_str
+    let e_score = match_err_id(pool, r_err_id) + match_err_id(pool, r_ok_str)
+
+    // 3. Records (FBIP reuse), tuples, and lists with 24B tagged boxes
+    let h0 = Holder { tag: 1, nested: Some(none), res: Err("old" + "!") }
+    let h1 = fbip_bump(h0, Some(Some(id2)), Ok(id1))
+    assert h1.tag == 2
+    assert h1.nested == Some(Some(id2))
+    assert h1.res == Ok(id1)
+
+    let tup_err: Result<Id<Item>, str> = Err("tup" + "!")
+    let pair = (7, o_some_id, tup_err)
+    assert pair.1 == Some(Some(id1))
+    assert pair.2 == Err("tup!")
+
+    let mut xs: [Id<Item>?] = [Some(id1), none]
+    let p1 = xs.pop()
+    let p2 = xs.remove(0)
+    let p3 = xs.pop()
+    assert p1 == Some(none)
+    assert p2 == Some(Some(id1))
+    assert p3 == none
+
+    let mut boxed_list: [(Id<Item>?)?] = [none, Some(none), Some(Some(id2))]
+    boxed_list.push(Some(Some(id1)))
+    assert boxed_list.len == 4
+
+    // 4. Maps storing Result<Id<Item>, str> and (Id<Item>?)?
+    let mut rmap: {i64: Result<Id<Item>, str>} = {1: Ok(id1), 2: Err("map" + "!")}
+    let rmap_snap = rmap
+    assert rmap.get(1) == Some(Ok(id1))
+    assert rmap.get(2) == Some(Err("map!"))
+    assert rmap.get(3) == none
+    assert rmap.remove(2) == Some(Err("map!"))
+    assert rmap_snap.get(2) == Some(Err("map!"))
+
+    let mut omap: {str: (Id<Item>?)?} = {"a": Some(Some(id1)), "b": Some(none), "c": none}
+    assert omap.get("a") == Some(Some(Some(id1)))
+    assert omap.get("b") == Some(Some(none))
+    assert omap.get("c") == Some(none)
+    assert omap.get("d") == none
+
+    // 5. Mixed Cranelift <-> LLVM boundary
+    let m_bound: {i64: Id<Item>?} = {1: Some(id1), 2: none}
+    assert clif_roundtrip_opt(Some(Some(id1))) == Some(Some(id1))
+    assert clif_roundtrip_opt(Some(none)) == Some(none)
+    assert clif_roundtrip_opt(none) == none
+    assert clif_roundtrip_res(Ok(id2)) == Ok(id2)
+    assert clif_roundtrip_res(Err("cross" + "!")) == Err("cross!")
+    assert clif_read_map(m_bound, 1) == Some(Some(id1))
+    assert clif_read_map(m_bound, 2) == Some(none)
+    assert clif_read_map(m_bound, 9) == none
+
+    return e_score * 100 + h1.tag * 10 + boxed_list.len
+}
+
+test "two word optional and result boxes" {
+    assert run_all() == 3424
+}
+
+fn main() {
+    println(run_all())
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    // All 16 non-`str.lines()` functions (including generated `__eq$` functions and `run_all`)
+    // compile with LLVM; only the 3 `clif_*` helpers stay on Cranelift so 24-byte
+    // `(Id<Item>?)?`, `Result<Id<Item>, str>`, and `{i64: Id<Item>?}` cross both directions of
+    // the Cranelift <-> LLVM ABI boundary.
+    debug_and_release(
+        "two_word_tagged_boxes",
+        &source,
+        19,
+        16,
+        &[
+            "clif_roundtrip_opt",
+            "clif_roundtrip_res",
+            "clif_read_map",
+        ],
+        Some("3424\n"),
+    );
     let _ = fs::remove_dir_all(&dir);
 }

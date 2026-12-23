@@ -182,19 +182,32 @@ impl Builder<'_, '_> {
         Ok(id)
     }
 
-    fn payload(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedMapValue> {
+    fn tagged_payload(
+        &mut self,
+        ty: &Ty,
+        max_size: usize,
+    ) -> Result<ReleaseId, UnsupportedMapValue> {
         let layout = self
             .planner
             .layouts
             .memory_layout(ty)
             .map_err(|e| Self::reject(ty, e))?;
-        if layout.size > 8 || layout.align > 8 {
+        if layout.size > max_size || layout.align > 8 {
+            let limit = if max_size <= 8 {
+                "one-word"
+            } else {
+                "two-word"
+            };
             return Err(Self::reject(
                 ty,
-                "tagged payload exceeds the current one-word storage",
+                format!("tagged payload exceeds the current {limit} storage"),
             ));
         }
         self.visit(ty)
+    }
+
+    fn payload(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedMapValue> {
+        self.tagged_payload(ty, 8)
     }
 
     fn classify(&mut self, ty: &Ty) -> Result<ReleaseClass, UnsupportedMapValue> {
@@ -222,10 +235,13 @@ impl Builder<'_, '_> {
             }
             Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Trivial,
             Ty::Optional(inner) => Variant {
-                variants: vec![vec![], vec![self.payload(inner)?]],
+                variants: vec![vec![], vec![self.tagged_payload(inner, 16)?]],
             },
             Ty::Result { ok, err } => Variant {
-                variants: vec![vec![self.payload(ok)?], vec![self.payload(err)?]],
+                variants: vec![
+                    vec![self.tagged_payload(ok, 16)?],
+                    vec![self.tagged_payload(err, 16)?],
+                ],
             },
             Ty::Tuple(_) => {
                 let fields = layouts

@@ -141,10 +141,27 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     let plan = planner.plan(&niche).unwrap();
     assert_eq!(plan.root().repr, ValueRepresentation::TwoWords);
     assert_eq!(plan.root().release, ReleaseClass::Trivial);
+    let nested_opt = Ty::Optional(Box::new(niche.clone()));
+    let nested_plan = planner.plan(&nested_opt).unwrap();
+    let ReleaseClass::Variant { variants } = &nested_plan.root().release else {
+        panic!("expected nested optional variant")
+    };
+    assert_eq!(nested_plan.nodes[variants[1][0]].ty, niche);
+    assert_eq!(nested_plan.nodes[variants[1][0]].release, ReleaseClass::Trivial);
+    let res_id = Ty::Result {
+        ok: Box::new(id.clone()),
+        err: Box::new(Ty::Str),
+    };
+    let res_plan = planner.plan(&res_id).unwrap();
+    let ReleaseClass::Variant { variants } = &res_plan.root().release else {
+        panic!("expected result variant")
+    };
+    assert_eq!(res_plan.nodes[variants[0][0]].ty, id);
+    assert_eq!(res_plan.nodes[variants[1][0]].ty, Ty::Str);
+    // Enum multi-word payloads remain out of scope (D2: Optional and Result only).
     let error = planner
-        .plan(&Ty::Optional(Box::new(niche.clone())))
+        .plan(&named("Choice", vec![id]))
         .unwrap_err();
-    assert_eq!(error.ty, niche);
     assert!(error.reason.contains("one-word"));
     assert!(planner.plan(&named("Missing", vec![])).is_err());
     let map_list = Ty::List(Box::new(Ty::Map {
