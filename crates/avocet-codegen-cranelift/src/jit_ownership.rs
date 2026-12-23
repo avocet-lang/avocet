@@ -757,8 +757,14 @@ fn cfg_body_supported(
                     .struct_def(ty)
                     .is_some_and(|s| native_record(meta, s, 0))
     };
-    // Values a native `Pool<T>` stores and releases (see `pool_release`).
-    let storable = |ty: &Ty| value(ty) || *ty == Ty::Str || boxed_elem(ty);
+    // Values a native `Pool<T>` stores and releases (see `pool_release`). Arena slots are
+    // one word wide; Id and its niche Optional representation are two words and must not reach
+    // `avocet_arena_insert` until the layout-aware storage work is implemented.
+    let storable = |ty: &Ty| {
+        !arena_id(ty)
+            && !matches!(ty, Ty::Optional(inner) if arena_id(inner))
+            && (value(ty) || *ty == Ty::Str || boxed_elem(ty))
+    };
     let supported_ty = |ty: &Ty| {
         if !map_optional_described(meta, ty) {
             return false;
