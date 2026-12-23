@@ -1,0 +1,2 @@
+[workspace]
+members = ["producer", "consumer", "app"]

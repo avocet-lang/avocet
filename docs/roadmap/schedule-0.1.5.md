@@ -50,13 +50,15 @@
 
 ### 0.1.5-w1 — 저장 표현 통일 및 정확성 결함 수정 (S0)
 
-- [ ] **공통 저장 레이아웃:** Cranelift, LLVM, Runtime 및 JSON Map 생성 경로가 동일한 `ValueLayouts` 저장 크기·정렬 계약을 따르도록 수정한다. 레지스터 표현과 메모리 표현을 명확히 분리하고 `bool`은 1-byte, `f32`는 4-byte 저장 표현을 사용한다.
-- [ ] **혼합 실행 정확성 결함(P1):** LLVM에서 생성한 `bool` Map의 `false`를 Cranelift에서 `true`로 읽는 문제와 반대 방향의 `bool`·`f32` 조회 실패를 수정한다.
-- [ ] **JSON 호환성 결함(P2):** `json.decode<{str: bool}>` 등 JSON에서 생성한 Map과 LLVM Map의 descriptor 불일치를 제거한다. 기존 JSON 지원 타입 및 직렬화 계약은 유지한다.
-- [ ] 기존 legacy scalar descriptor와 고정 8/8 크기·정렬 가정에 의존하는 경로를 조사하고 공통 저장 표현으로 전환한다.
-- [ ] 함수 및 모듈 단위 양방향 혼합 실행, 초기화되지 않은 바이트를 검출하기 위한 슬롯 오염 테스트, JSON Map 조회 회귀를 추가한다.
-- [ ] 저장 표현 변경 이전에 생성된 오브젝트가 persistent object cache에서 재사용되지 않도록 캐시 호환성 및 무효화를 검증한다.
-- [ ] 기존 스칼라 Map 성능 기준선과 비교하여 정확성 수정으로 인한 성능 회귀를 확인한다.
+- [x] **공통 저장 레이아웃:** Cranelift, LLVM, Runtime 및 JSON Map 생성 경로가 동일한 `ValueLayouts` 저장 크기·정렬 계약을 따르도록 수정한다. 레지스터 표현과 메모리 표현을 명확히 분리하고 `bool`은 1-byte, `f32`는 4-byte 저장 표현을 사용한다.
+- [x] **혼합 실행 정확성 결함(P1):** LLVM에서 생성한 `bool` Map의 `false`를 Cranelift에서 `true`로 읽는 문제와 반대 방향의 `bool`·`f32` 조회 실패를 수정한다.
+- [x] **JSON 호환성 결함(P2):** `json.decode<{str: bool}>` 등 JSON에서 생성한 Map과 LLVM Map의 descriptor 불일치를 제거한다. 기존 JSON 지원 타입 및 직렬화 계약은 유지한다.
+- [x] 기존 legacy scalar descriptor와 고정 8/8 크기·정렬 가정에 의존하는 경로를 조사하고 공통 저장 표현으로 전환한다.
+- [x] 함수 및 모듈 단위 양방향 혼합 실행, 초기화되지 않은 바이트를 검출하기 위한 슬롯 오염 테스트, JSON Map 조회 회귀를 추가한다.
+- [x] 저장 표현 변경 이전에 생성된 오브젝트가 persistent object cache에서 재사용되지 않도록 캐시 호환성 및 무효화를 검증한다.
+- [x] 기존 스칼라 Map 성능 기준선과 비교하여 정확성 수정으로 인한 성능 회귀를 확인한다. [Windows LLVM Release 30회 비교](../reports/benchmarks/0.1.5-w1-map-scalar-windows.md)는 정수 삽입·조회에 한정한다.
+
+검증 근거: [`map_narrow_mixed.avo`](../../tests/llvm_values/map_narrow_mixed.avo)와 [`map_narrow_mixed` 작업공간](../../tests/workspaces/map_narrow_mixed/Avocet.toml)은 `bool`·`f32`를 함수 및 모듈 경계 양방향으로 전달한다. [`map_narrow_json.avo`](../../tests/llvm_values/map_narrow_json.avo)는 JSON `bool`·`f32`·`unit`과 `get`·`remove`·대입을 검사한다. 각각의 CLI 회귀는 실제 LLVM 함수 선택과 JIT 엄격 할당 감사를 확인한다. [`values.rs`](../../runtime/avocet-rt/src/values.rs)의 슬롯 오염 검사와 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)의 이전 캐시 팩 재사용 거부 검사를 함께 사용한다.
 
 ### 0.1.5-w2 — 공통 MapValuePlan 및 소유권 분류 (S1)
 

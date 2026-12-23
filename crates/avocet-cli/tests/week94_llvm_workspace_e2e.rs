@@ -183,6 +183,122 @@ fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn narrow_maps_cross_mixed_workspace_modules() {
+    let dir = scratch("map_narrow_mixed");
+    let manifest = repo().join("tests/workspaces/map_narrow_mixed/Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    let debug_exe = exe(&dir, "narrow_debug");
+    build(&args, false, &debug_exe);
+    let expected = "true\ntrue\ntrue\ntrue\n";
+    assert_eq!(stdout(&run(&debug_exe)), expected);
+    let release_exe = exe(&dir, "narrow_release");
+    let mut release_args = args.to_vec();
+    release_args.push("--verbose".as_ref());
+    let out = build(&release_args, true, &release_exe);
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        for name in [
+            "producer.make_bool",
+            "producer.check_bool",
+            "producer.make_float",
+            "producer.check_float",
+        ] {
+            assert!(stderr.contains(name), "{}", text(&out));
+        }
+        assert_eq!(llvm_fns(&out), (5, 9), "{}", text(&out));
+        assert!(stdout(&out).contains("llvm-modules=2/3"), "{}", text(&out));
+        assert_eq!(stdout(&run(&release_exe)), expected);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn old_map_layout_workspace_caches_are_rebuilt() {
+    use avocet_codegen_cranelift::object_cache::{read_pack, write_pack};
+
+    let dir = scratch("old_map_layout_cache");
+    let fixture = repo().join("tests/workspaces/map_narrow_mixed");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::copy(fixture.join("Avocet.toml"), ws.join("Avocet.toml")).unwrap();
+    for package in ["producer", "consumer", "app"] {
+        fs::create_dir_all(ws.join(package).join("src")).unwrap();
+        fs::copy(
+            fixture.join(package).join("Avocet.toml"),
+            ws.join(package).join("Avocet.toml"),
+        )
+        .unwrap();
+        let source = if package == "app" {
+            "main.avo"
+        } else {
+            "lib.avo"
+        };
+        fs::copy(
+            fixture.join(package).join("src").join(source),
+            ws.join(package).join("src").join(source),
+        )
+        .unwrap();
+    }
+    let manifest = ws.join("Avocet.toml");
+    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let first = build(&args, true, &exe(&dir, "first"));
+    if !used_llvm(&first) {
+        let _ = fs::remove_dir_all(dir);
+        return;
+    }
+    for (folder, current, old) in [
+        (
+            "cranelift-objects",
+            "avocet-cranelift-functions-map-layout-v2",
+            "avocet-cranelift-functions",
+        ),
+        (
+            "llvm-objects",
+            "avocet-llvm-object-v3-map-layout",
+            "avocet-llvm-object-v2",
+        ),
+    ] {
+        let cache_dir = ws.join("target/release").join(folder);
+        let mut rewritten = 0;
+        for entry in fs::read_dir(cache_dir).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let identity = std::str::from_utf8(&bytes[16..16 + len]).unwrap();
+            assert!(identity.starts_with(current), "{identity}");
+            let entries = read_pack(&path, identity);
+            let old_identity = identity.replacen(current, old, 1);
+            assert!(write_pack(
+                &path,
+                &old_identity,
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.as_slice(), value.as_slice()))
+            ));
+            rewritten += 1;
+        }
+        assert!(rewritten > 0, "{folder}");
+    }
+    let output = exe(&dir, "second");
+    let second = build(&args, true, &output);
+    assert_eq!(llvm_cache(&second).0, 0, "{}", text(&second));
+    assert!(
+        stdout(&second).contains("cranelift-cache=0/"),
+        "{}",
+        text(&second)
+    );
+    assert_eq!(stdout(&run(&output)), "true\ntrue\ntrue\ntrue\n");
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// `(k, m)` of the `llvm-cache=k/m` build summary: LLVM objects reused from the cache.
 fn llvm_cache(out: &Output) -> (usize, usize) {
     let summary = stdout(out);

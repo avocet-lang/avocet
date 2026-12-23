@@ -3,7 +3,7 @@ title: Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다
 id: ADR-0018
 type: adr
 status: active
-implementation: not-started
+implementation: partial
 since: pending
 last-reviewed: 2026-12-21
 related: [RFC-0008, DESIGN-MEM-009, DESIGN-MEM-006, DESIGN-CG-001, DESIGN-CG-002]

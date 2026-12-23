@@ -96,7 +96,7 @@ Cranelift 분류 코드는 [`jit_values.rs`](../../../crates/avocet-codegen-cran
 
 ### 확인된 결함
 
-debug 빌드와 Clang 18로 재현했다. 이 작업에서는 고치지 않았다.
+아래 증상은 기준 커밋의 debug 빌드와 Clang 18에서 재현한 것이다. P1·P2는 0.1.5-w1에서 저장 폭과 읽기·쓰기 변환을 수정했다. P3·P4는 S1의 미해결 항목이다.
 
 | ID | 증상 | 원인 |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ debug 빌드와 Clang 18로 재현했다. 이 작업에서는 고치지 않았�
 | **P3** | `{i64: time.Duration}`, `{i64: Gen<i64>?}`, Cranelift의 `{i64: [[str]]}`가 `check`를 통과한 뒤 `unsupported captured value`로 실패한다. | 지원 판정과 callback 생성이 서로 다른 분류를 쓴다. |
 | **P4** | `map[lines.len] = v`처럼 키가 필드 표현식이면 Cranelift가 `E4017`을 낸다. | 인덱스 대입의 키 하강이 장소 표현을 일부만 처리한다. |
 
-P1은 잘못된 결과를 조용히 내므로 가장 심각하다. 검사 순서도 P1을 막지 못한다. `out` 정렬 검사는 큰 슬롯을 작은 슬롯에 쓰는 방향만 우연히 잡는다. 정렬이 맞았다면 스택을 넘겨 썼을 것이다. `i64`, `f64`, `str`, `unit`과 한 워드 복합 값은 네 방향에서 조회·삭제·COW가 모두 맞았다. 기존 혼합 테스트에는 `bool`과 `f32`가 없다.
+P1은 잘못된 결과를 조용히 내므로 가장 심각하다. 검사 순서도 P1을 막지 못한다. `out` 정렬 검사는 큰 슬롯을 작은 슬롯에 쓰는 방향만 우연히 잡는다. 정렬이 맞았다면 스택을 넘겨 썼을 것이다. `i64`, `f64`, `str`, `unit`과 한 워드 복합 값은 네 방향에서 조회·삭제·COW가 모두 맞았다. 수정 후 함수·모듈 경계의 양방향 `bool`·`f32` 회귀와 JSON Map 회귀는 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)에서 확인한다.
 
 ### 근본 원인
 
@@ -546,7 +546,7 @@ Map 구현이 관찰하는 값의 성질은 다섯 가지다. 크기 분류, 메
 | 상태 | 타입 |
 | --- | --- |
 | 단일 백엔드에서 동작 | T1, T2, T3, T5~T17, T19 |
-| 혼합에서 결함 | T2, T3([P1](#확인된-결함)) |
+| 혼합 좁은 스칼라 회귀 통과 | T2, T3([P1](#확인된-결함), 0.1.5-w1) |
 | `get`·`remove`만 미지원 | T18, `[i64?]`, `[(i64, str)]` |
 | Map에서만 `E4017` | T4, enum의 Optional |
 | `get`·`remove`는 되고 `[]`가 `E4017` | T20 |
@@ -677,7 +677,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 
 ### S0. 저장 크기 통일
 
-- **수정:** `values.rs`의 legacy 스칼라 descriptor 사용처, Cranelift `jit.rs`의 Map 생성·조회·대입, `json.rs`와 `read_word` 사용처. 크기는 `ValueLayouts`를 따른다.
+- **수정:** `values.rs`의 legacy 스칼라 descriptor 사용처, Cranelift `jit.rs`의 Map 생성·조회·대입, `json.rs`와 `read_word` 사용처. 크기는 `ValueLayouts`를 따른다. Cranelift는 기존 runtime factory의 소유권 callback을 유지하되 크기·정렬은 구체 layout에서 만든다. JSON은 schema의 저장 크기·정렬을 descriptor에 적용한다.
 - **재사용:** `load_layout_value`, `store_layout_value`.
 - **회귀:** 함수·모듈 단위 양방향 `bool`·`f32`, `json.decode<{str: bool}>`의 LLVM Release, 쓰레기 값 슬롯 테스트.
 - **완료:** P1과 P2의 재현이 네 방향에서 모두 맞는다. 스칼라 벤치마크에 회귀가 없다. 이전 캐시 오브젝트를 재사용하지 않는다. 위 불일치 표에서 S0로 적은 문서를 고친다.

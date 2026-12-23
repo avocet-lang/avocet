@@ -476,9 +476,11 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 if descriptor.is_null() {
                     return Err(de::Error::custom("unsupported JSON map value descriptor"));
                 }
+                let mut descriptor = unsafe { *descriptor };
+                (descriptor.size, descriptor.align) = value_layout(elem);
                 let mut map = std::ptr::null_mut();
                 let status =
-                    unsafe { avocet_map_new_v1(MapKeyKind::String as u32, descriptor, &mut map) };
+                    unsafe { avocet_map_new_v1(MapKeyKind::String as u32, &descriptor, &mut map) };
                 if status != 0 {
                     return Err(de::Error::custom(format_args!(
                         "JSON map allocation failed with status {status}"

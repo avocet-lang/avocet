@@ -651,9 +651,20 @@ pub unsafe extern "C" fn avocet_map_get(map: *const u8, key: u64, out: *mut u64)
     if out.is_null() {
         return 0;
     }
+    let descriptor = unsafe { &*map.cast::<NativeMap>() }.value_descriptor;
+    if descriptor.size > 8 || descriptor.align > 8 {
+        return 0;
+    }
+    let mut word = 0u64;
     let mut found = 0u8;
-    let status = unsafe { avocet_map_get_owned_v1(map, key, out.cast(), &mut found) };
-    i64::from(status == MAP_OK && found != 0)
+    let status =
+        unsafe { avocet_map_get_owned_v1(map, key, (&mut word as *mut u64).cast(), &mut found) };
+    if status == MAP_OK && found != 0 {
+        unsafe { out.write(word) };
+        1
+    } else {
+        0
+    }
 }
 
 unsafe fn map_new(key_kind: MapKeyKind, descriptor: ValueDescriptorV1) -> *mut u8 {
@@ -1040,6 +1051,55 @@ mod map_descriptor_tests {
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static CLONES_BEFORE_FAILURE: AtomicUsize = AtomicUsize::new(usize::MAX);
     static DROP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn narrow_map_values_do_not_overwrite_bytes_outside_their_layout() {
+        for (size, align, bytes) in [(1, 1, [0, 0, 0, 0]), (4, 4, 1.5f32.to_ne_bytes())] {
+            let descriptor = ValueDescriptorV1::trivial(size, align);
+            let mut map = std::ptr::null_mut();
+            assert_eq!(
+                unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
+                MAP_OK
+            );
+            let mut input = u32::from_ne_bytes(bytes);
+            assert_eq!(
+                unsafe { avocet_map_insert_owned_v1(map, 7, (&mut input as *mut u32).cast()) },
+                MAP_OK
+            );
+            let native = unsafe { &mut *map.cast::<NativeMap>() };
+            let slot = native.entries.get_mut(&Key::Scalar(7)).unwrap();
+            let SlotStorage::Inline(inline) = &mut slot.storage else {
+                panic!("narrow value should use inline storage");
+            };
+            for byte in &mut inline.0[size..] {
+                byte.write(0xA5);
+            }
+            assert_eq!(slot.read_word(), u64::from(input));
+            let mut legacy_out = u64::MAX;
+            assert_eq!(unsafe { avocet_map_get(map, 7, &mut legacy_out) }, 1);
+            assert_eq!(legacy_out, u64::from(input));
+            assert_eq!(unsafe { avocet_map_get(map, 8, &mut legacy_out) }, 0);
+            assert_eq!(legacy_out, u64::from(input));
+            for remove in [false, true] {
+                let mut out = [0xA5A5A5A5u32; 2];
+                let mut found = 0;
+                let status = unsafe {
+                    if remove {
+                        avocet_map_remove_owned_v1(map, 7, out.as_mut_ptr().cast(), &mut found)
+                    } else {
+                        avocet_map_get_owned_v1(map, 7, out.as_mut_ptr().cast(), &mut found)
+                    }
+                };
+                assert_eq!(status, MAP_OK);
+                assert_eq!(found, 1);
+                let actual = out[0].to_ne_bytes();
+                assert_eq!(&actual[..size], &bytes[..size]);
+                assert!(actual[size..].iter().all(|&byte| byte == 0xA5));
+                assert_eq!(out[1], 0xA5A5A5A5);
+            }
+            unsafe { avocet_map_drop_v1(map) };
+        }
+    }
 
     #[test]
     fn id_descriptor_is_a_trivial_two_word_value() {

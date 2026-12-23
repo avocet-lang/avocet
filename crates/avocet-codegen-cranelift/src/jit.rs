@@ -1038,6 +1038,9 @@ fn clif_mem_ty(ty: &Ty) -> Type {
 }
 
 fn load_layout_value(builder: &mut FunctionBuilder<'_>, ptr: Value, offset: i32, ty: &Ty) -> Value {
+    if *ty == Ty::Unit {
+        return zero_value(builder, clif_val_ty(ty));
+    }
     let mem_ty = clif_mem_ty(ty);
     let value = builder.ins().load(mem_ty, MemFlags::new(), ptr, offset);
     if mem_ty == clif_val_ty(ty) {
@@ -1056,6 +1059,9 @@ fn store_layout_value(
     offset: i32,
     ty: &Ty,
 ) {
+    if *ty == Ty::Unit {
+        return;
+    }
     let mem_ty = clif_mem_ty(ty);
     // A float literal is an `f64`; an `f32` field holds it rounded, as `f32(...)` would.
     let value = match (builder.func.dfg.value_type(value), mem_ty) {
@@ -4459,8 +4465,11 @@ fn compile_native_cfg_body<M: Module>(
                     MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                     other => return Err(format!("unsupported CFG map index {other}")),
                 };
-                let (slot_size, slot_align) =
-                    jit_values::map_inline_layout(value).unwrap_or((8, 3));
+                let layout = avocet_hir::ValueLayouts::new(meta.structs).memory_layout(value)?;
+                let (slot_size, slot_align) = (
+                    layout.size.max(1) as u32,
+                    layout.align.trailing_zeros() as u8,
+                );
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
                     slot_size,
@@ -4503,7 +4512,7 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, clif_val_ty(value));
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(present);
-                let result = builder.ins().stack_load(clif_val_ty(value), slot, 0);
+                let result = load_layout_value(builder, out, 0, value);
                 return Ok((result, value.as_ref().clone()));
             }
             let Ty::List(elem) = ty else {
@@ -5329,8 +5338,12 @@ fn compile_native_cfg_body<M: Module>(
                 let [(map, _), (key, _)] = args else {
                     return Err("invalid map lookup".into());
                 };
-                let (slot_size, slot_align) =
-                    jit_values::map_inline_layout(result_ty).unwrap_or((8, 3));
+                let layout =
+                    avocet_hir::ValueLayouts::new(meta.structs).memory_layout(result_ty)?;
+                let (slot_size, slot_align) = (
+                    layout.size.max(1) as u32,
+                    layout.align.trailing_zeros() as u8,
+                );
                 let slot = builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
                     slot_size,
@@ -5378,13 +5391,8 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(present);
-                let value_ty = if jit_values::map_inline_layout(result_ty).is_some() {
-                    types::I128
-                } else {
-                    types::I64
-                };
-                let value = builder.ins().stack_load(value_ty, slot, 0);
-                return Ok(jit_values::from_word(builder, value, result_ty));
+                let value = load_layout_value(builder, out, 0, result_ty);
+                return Ok(value);
             }
             if let Some((kind @ ("spawn" | "timeout"), target)) = jit_task::closure_call(callee) {
                 let (poll, cleanup) = spawn_refs[callee];
@@ -5931,8 +5939,12 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let (slot_size, slot_align) =
-                        jit_values::map_inline_layout(value).unwrap_or((8, 3));
+                    let layout =
+                        avocet_hir::ValueLayouts::new(meta.structs).memory_layout(value)?;
+                    let (slot_size, slot_align) = (
+                        layout.size.max(1) as u32,
+                        layout.align.trailing_zeros() as u8,
+                    );
                     let map_result_ty = clif_val_ty(result_ty);
                     let map = if kind == NativeMethod::MapRemove {
                         builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
@@ -5981,7 +5993,8 @@ fn compile_native_cfg_body<M: Module>(
                     let some = if jit_ffi::is_niche_optional(result_ty) {
                         builder.ins().stack_load(map_result_ty, slot, 0)
                     } else {
-                        let payload = builder.ins().stack_load(types::I64, slot, 0);
+                        let payload = load_layout_value(builder, out, 0, value);
+                        let payload = float_to_word(builder, payload);
                         let tag = builder.ins().iconst(types::I64, 1);
                         let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
                         builder.inst_results(some_call)[0]
@@ -7724,35 +7737,24 @@ fn compile_native_cfg_body<M: Module>(
                                 let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
-                                let descriptor = if let Some(value_kind) =
+                                let layout = avocet_hir::ValueLayouts::new(meta.structs)
+                                    .memory_layout(&value)?;
+                                let (clone_addr, drop_addr) = if let Some(value_kind) =
                                     jit_values::value_kind(&value)
                                 {
-                                    let value_kind =
-                                        builder.ins().iconst(types::I64, value_kind as i64);
-                                    let desc_call = builder.ins().call(
+                                    let kind = builder.ins().iconst(types::I64, value_kind as i64);
+                                    let call = builder.ins().call(
                                         core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
-                                        &[value_kind],
+                                        &[kind],
                                     );
-                                    builder.inst_results(desc_call)[0]
-                                } else if let Some((size, align_log2)) =
-                                    jit_values::map_inline_layout(&value)
-                                {
-                                    let descriptor = builder.create_sized_stack_slot(
-                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
-                                    );
-                                    let abi = builder.ins().iconst(types::I32, 1);
-                                    let flags = builder.ins().iconst(types::I32, 0);
-                                    let size = builder.ins().iconst(types::I64, i64::from(size));
-                                    let align =
-                                        builder.ins().iconst(types::I64, 1_i64 << align_log2);
-                                    let no_callback = builder.ins().iconst(ptr_ty, 0);
-                                    builder.ins().stack_store(abi, descriptor, 0);
-                                    builder.ins().stack_store(flags, descriptor, 4);
-                                    builder.ins().stack_store(size, descriptor, 8);
-                                    builder.ins().stack_store(align, descriptor, 16);
-                                    builder.ins().stack_store(no_callback, descriptor, 24);
-                                    builder.ins().stack_store(no_callback, descriptor, 32);
-                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                    let legacy = builder.inst_results(call)[0];
+                                    (
+                                        builder.ins().load(ptr_ty, MemFlags::new(), legacy, 24),
+                                        builder.ins().load(ptr_ty, MemFlags::new(), legacy, 32),
+                                    )
+                                } else if jit_values::map_inline_layout(&value).is_some() {
+                                    let null = builder.ins().iconst(ptr_ty, 0);
+                                    (null, null)
                                 } else {
                                     let (clone_id, drop_id) =
                                         jit_ownership::compile_map_value_callbacks(
@@ -7762,23 +7764,25 @@ fn compile_native_cfg_body<M: Module>(
                                         module.declare_func_in_func(clone_id, builder.func);
                                     let drop_ref =
                                         module.declare_func_in_func(drop_id, builder.func);
-                                    let clone_addr = builder.ins().func_addr(ptr_ty, clone_ref);
-                                    let drop_addr = builder.ins().func_addr(ptr_ty, drop_ref);
-                                    let descriptor = builder.create_sized_stack_slot(
-                                        StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
-                                    );
-                                    let abi = builder.ins().iconst(types::I32, 1);
-                                    let flags = builder.ins().iconst(types::I32, 0);
-                                    let size = builder.ins().iconst(types::I64, 8);
-                                    let align = builder.ins().iconst(types::I64, 8);
-                                    builder.ins().stack_store(abi, descriptor, 0);
-                                    builder.ins().stack_store(flags, descriptor, 4);
-                                    builder.ins().stack_store(size, descriptor, 8);
-                                    builder.ins().stack_store(align, descriptor, 16);
-                                    builder.ins().stack_store(clone_addr, descriptor, 24);
-                                    builder.ins().stack_store(drop_addr, descriptor, 32);
-                                    builder.ins().stack_addr(ptr_ty, descriptor, 0)
+                                    (
+                                        builder.ins().func_addr(ptr_ty, clone_ref),
+                                        builder.ins().func_addr(ptr_ty, drop_ref),
+                                    )
                                 };
+                                let descriptor = builder.create_sized_stack_slot(
+                                    StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
+                                );
+                                let abi = builder.ins().iconst(types::I32, 1);
+                                let flags = builder.ins().iconst(types::I32, 0);
+                                let size = builder.ins().iconst(types::I64, layout.size as i64);
+                                let align = builder.ins().iconst(types::I64, layout.align as i64);
+                                builder.ins().stack_store(abi, descriptor, 0);
+                                builder.ins().stack_store(flags, descriptor, 4);
+                                builder.ins().stack_store(size, descriptor, 8);
+                                builder.ins().stack_store(align, descriptor, 16);
+                                builder.ins().stack_store(clone_addr, descriptor, 24);
+                                builder.ins().stack_store(drop_addr, descriptor, 32);
+                                let descriptor = builder.ins().stack_addr(ptr_ty, descriptor, 0);
                                 let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,
                                     8,
@@ -7828,21 +7832,18 @@ fn compile_native_cfg_body<M: Module>(
                                         .0
                                     };
                                     let word = jit_values::coerce_float(&mut builder, word, &value);
-                                    let word = if jit_values::map_inline_layout(&value).is_some() {
-                                        word
-                                    } else {
-                                        float_to_word(&mut builder, word)
-                                    };
-                                    let (slot_size, slot_align) =
-                                        jit_values::map_inline_layout(&value).unwrap_or((8, 3));
+                                    let (slot_size, slot_align) = (
+                                        layout.size.max(1) as u32,
+                                        layout.align.trailing_zeros() as u8,
+                                    );
                                     let word_slot =
                                         builder.create_sized_stack_slot(StackSlotData::new(
                                             StackSlotKind::ExplicitSlot,
                                             slot_size,
                                             slot_align,
                                         ));
-                                    builder.ins().stack_store(word, word_slot, 0);
                                     let value_ptr = builder.ins().stack_addr(ptr_ty, word_slot, 0);
+                                    store_layout_value(&mut builder, word, value_ptr, 0, &value);
                                     let insert = builder.ins().call(
                                         core_refs["avocet_map_insert_owned_v1"],
                                         &[map, key, value_ptr],
@@ -8150,67 +8151,36 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.dup, &[index]);
                                     }
                                     let val = jit_values::coerce_float(&mut builder, val, value);
-                                    if let Some((slot_size, slot_align)) =
-                                        jit_values::map_inline_layout(value)
-                                    {
-                                        let slot =
-                                            builder.create_sized_stack_slot(StackSlotData::new(
-                                                StackSlotKind::ExplicitSlot,
-                                                slot_size,
-                                                slot_align,
-                                            ));
-                                        builder.ins().stack_store(val, slot, 0);
-                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
-                                        let call = builder.ins().call(
-                                            core_refs["avocet_map_insert_owned_v1"],
-                                            &[list, index, value_ptr],
-                                        );
-                                        let status = builder.inst_results(call)[0];
-                                        let succeeded =
-                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                                        let inserted = builder.create_block();
-                                        let failed = builder.create_block();
-                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
-                                        builder.switch_to_block(failed);
-                                        let trap_id = builder.ins().iconst(
-                                            types::I64,
-                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        );
-                                        builder.ins().call(rt.trap, &[trap_id]);
-                                        builder.ins().jump(inserted, &[]);
-                                        builder.switch_to_block(inserted);
-                                    } else if jit_values::value_kind(value).is_some() {
-                                        let val = float_to_word(&mut builder, val);
-                                        builder.ins().call(
-                                            core_refs["avocet_map_insert"],
-                                            &[list, index, val],
-                                        );
-                                    } else {
-                                        let val = float_to_word(&mut builder, val);
-                                        let slot = builder.create_sized_stack_slot(
-                                            StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
-                                        );
-                                        builder.ins().stack_store(val, slot, 0);
-                                        let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
-                                        let new_map = builder.ins().call(
-                                            core_refs["avocet_map_insert_owned_v1"],
-                                            &[list, index, value_ptr],
-                                        );
-                                        let status = builder.inst_results(new_map)[0];
-                                        let succeeded =
-                                            builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                                        let inserted = builder.create_block();
-                                        let failed = builder.create_block();
-                                        builder.ins().brif(succeeded, inserted, &[], failed, &[]);
-                                        builder.switch_to_block(failed);
-                                        let trap_id = builder.ins().iconst(
-                                            types::I64,
-                                            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        );
-                                        builder.ins().call(rt.trap, &[trap_id]);
-                                        builder.ins().jump(inserted, &[]);
-                                        builder.switch_to_block(inserted);
-                                    }
+                                    let layout = avocet_hir::ValueLayouts::new(meta.structs)
+                                        .memory_layout(value)?;
+                                    let (slot_size, slot_align) = (
+                                        layout.size.max(1) as u32,
+                                        layout.align.trailing_zeros() as u8,
+                                    );
+                                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                                        StackSlotKind::ExplicitSlot,
+                                        slot_size,
+                                        slot_align,
+                                    ));
+                                    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                                    store_layout_value(&mut builder, val, value_ptr, 0, value);
+                                    let call = builder.ins().call(
+                                        core_refs["avocet_map_insert_owned_v1"],
+                                        &[list, index, value_ptr],
+                                    );
+                                    let status = builder.inst_results(call)[0];
+                                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                                    let inserted = builder.create_block();
+                                    let failed = builder.create_block();
+                                    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+                                    builder.switch_to_block(failed);
+                                    let trap_id = builder.ins().iconst(
+                                        types::I64,
+                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+                                    );
+                                    builder.ins().call(rt.trap, &[trap_id]);
+                                    builder.ins().jump(inserted, &[]);
+                                    builder.switch_to_block(inserted);
                                     continue;
                                 }
                                 // Reads and writes share the same unsigned bounds test; a

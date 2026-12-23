@@ -1,0 +1,73 @@
+fn clif_make_bool() -> {i64: bool} {
+    let lines = "a".lines()
+    return {1: lines.len == 1, 2: false}
+}
+fn llvm_check_bool(map: mut {i64: bool}) -> bool {
+    let first = map[1] and not map[2]
+    map[2] = true
+    let removed = match map.remove(2) { Some(value) => value, none => false }
+    return first and removed
+}
+fn llvm_make_bool() -> {i64: bool} { return {1: false, 2: true} }
+fn clif_check_bool(map: mut {i64: bool}) -> bool {
+    let lines = "a".lines()
+    let first = match map.get(1) { Some(value) => not value, none => false }
+    map[2] = false
+    let removed = match map.remove(2) { Some(value) => not value, none => false }
+    return first and removed and lines.len == 1
+}
+fn clif_make_float() -> {i64: f32} {
+    let lines = "a".lines()
+    return {1: f32(1.5), 2: f32(lines.len)}
+}
+fn llvm_check_float(map: mut {i64: f32}) -> bool {
+    let first = map[1] == f32(1.5) and map[2] == f32(1.0)
+    map[2] = f32(3.25)
+    let removed = match map.remove(2) { Some(value) => value == f32(3.25), none => false }
+    return first and removed
+}
+fn llvm_make_float() -> {i64: f32} { return {1: f32(-2.5), 2: f32(0.0)} }
+fn clif_check_float(map: mut {i64: f32}) -> bool {
+    let lines = "a".lines()
+    let first = match map.get(1) { Some(value) => value == f32(-2.5), none => false }
+    map[2] = f32(-3.25)
+    let removed = match map.remove(2) { Some(value) => value == f32(-3.25), none => false }
+    return first and removed and lines.len == 1
+}
+pub fn main() {
+    let mut a = clif_make_bool()
+    let mut b = llvm_make_bool()
+    let mut c = clif_make_float()
+    let mut d = llvm_make_float()
+    let snap_a = a
+    let snap_b = b
+    let snap_c = c
+    let snap_d = d
+    println(llvm_check_bool(a))
+    println(clif_check_bool(b))
+    println(llvm_check_float(c))
+    println(clif_check_float(d))
+    assert not snap_a[2]
+    assert snap_b[2]
+    assert snap_c[2] == f32(1.0)
+    assert snap_d[2] == f32(0.0)
+}
+
+test "narrow maps cross function boundaries" {
+    let mut a = clif_make_bool()
+    let mut b = llvm_make_bool()
+    let mut c = clif_make_float()
+    let mut d = llvm_make_float()
+    let snap_a = a
+    let snap_b = b
+    let snap_c = c
+    let snap_d = d
+    assert llvm_check_bool(a)
+    assert clif_check_bool(b)
+    assert llvm_check_float(c)
+    assert clif_check_float(d)
+    assert not snap_a[2]
+    assert snap_b[2]
+    assert snap_c[2] == f32(1.0)
+    assert snap_d[2] == f32(0.0)
+}

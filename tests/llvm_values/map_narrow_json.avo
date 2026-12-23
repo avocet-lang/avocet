@@ -1,0 +1,47 @@
+use std.json as j
+
+fn llvm_json_bool(m: {str: bool}) -> bool { return not m["off"] and m["on"] }
+fn llvm_json_float(m: {str: f32}) -> bool { return m["x"] == f32(1.25) }
+
+fn llvm_json_unit(m: {str: ()}) -> bool {
+    let value = m["a"]
+    return m.contains("a")
+}
+
+fn check_json() -> bool {
+    let flags = j.decode<{str: bool}>("{{\"off\":false,\"on\":true}}")
+    let floats = j.decode<{str: f32}>("{{\"x\":1.25}}")
+    let units = j.decode<{str: ()}>("{{\"a\":null}}")
+    let flags_ok = match flags {
+        Ok(m) => llvm_json_bool(m) and j.encode(m) == "{{\"off\":false,\"on\":true}}",
+        Err(_) => false,
+    }
+    let floats_ok = match floats {
+        Ok(m) => llvm_json_float(m) and j.encode(m) == "{{\"x\":1.25}}",
+        Err(_) => false,
+    }
+    let units_ok = match units {
+        Ok(m) => llvm_json_unit(m) and j.encode(m) == "{{\"a\":null}}",
+        Err(_) => false,
+    }
+    return flags_ok and floats_ok and units_ok
+}
+fn check_operations() -> bool {
+    let mut flags: {i64: bool} = {1: false, 2: true}
+    flags[2] = false
+    let flag = match flags.get(1) { Some(v) => not v, none => false }
+    let removed = match flags.remove(2) { Some(v) => not v, none => false }
+    let mut floats: {i64: f32} = {1: f32(1.5), 2: f32(0.0)}
+    floats[2] = f32(-2.25)
+    let first = match floats.get(1) { Some(v) => v == f32(1.5), none => false }
+    let second = match floats.remove(2) { Some(v) => v == f32(-2.25), none => false }
+    return flag and removed and first and second
+}
+pub fn main() {
+    println(check_json())
+    println(check_operations())
+}
+test "narrow maps preserve JSON and scalar operations" {
+    assert check_json()
+    assert check_operations()
+}

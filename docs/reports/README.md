@@ -35,6 +35,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.5-w1-map-scalar-windows.md](benchmarks/0.1.5-w1-map-scalar-windows.md) | Windows LLVM Release 정수 Map 삽입·조회 30회 변경 전후 비교 |
 | [0.1.4-w5-numeric-performance.md](benchmarks/0.1.4-w5-numeric-performance.md) | RFC-0022 수치 workload의 JIT·Debug·LLVM 15회 paired 측정과 미통과 성능 게이트 |
 | [0.1.4-w6-iteration-baseline.md](benchmarks/0.1.4-w6-iteration-baseline.md) | Range와 eager enumerate workload의 LLVM Release 초기 기준선 및 남은 성능 게이트 |
 | [0.1.4-w9-map-scalar-performance.md](benchmarks/0.1.4-w9-map-scalar-performance.md) | 동일 Linux 호스트의 scalar Map insert/lookup 30회 비교와 미완료 PERF-5 범위 |

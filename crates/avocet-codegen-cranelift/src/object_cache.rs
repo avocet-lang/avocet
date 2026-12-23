@@ -147,7 +147,7 @@ pub fn file_segment(text: &str) -> String {
 
 /// The identity of Cranelift function packs. Cranelift's own key covers the function, the
 /// target and the flags, and each entry carries the Cranelift version.
-const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions";
+const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-map-layout-v2";
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
 
 /// The pack of `module` for `target` (`None`: the host) in the cache directory `dir`.
@@ -438,6 +438,18 @@ mod tests {
         let reversed: Vec<(&[u8], &[u8])> = entries.iter().rev().copied().collect();
         assert!(write_pack(&path, "id", reversed));
         assert_eq!(fs::read(&path).unwrap(), good);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn old_map_layout_function_pack_is_not_reused() {
+        let path = temp_pack("old-map-layout");
+        assert!(write_pack(
+            &path,
+            "avocet-cranelift-functions",
+            [(b"function".as_slice(), b"old code".as_slice())]
+        ));
+        assert!(read_pack(&path, CRANELIFT_IDENTITY).is_empty());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

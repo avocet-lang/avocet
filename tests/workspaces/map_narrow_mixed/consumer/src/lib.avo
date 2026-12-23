@@ -1,0 +1,14 @@
+pub fn check_bool(map: mut {i64: bool}) -> bool {
+    let first = map[1] and not map[2]
+    map[2] = true
+    let removed = match map.remove(2) { Some(value) => value, none => false }
+    return first and removed
+}
+pub fn make_bool() -> {i64: bool} { return {1: false, 2: true} }
+pub fn check_float(map: mut {i64: f32}) -> bool {
+    let first = map[1] == f32(1.0) and map[2] == f32(1.5)
+    map[2] = f32(3.25)
+    let removed = match map.remove(2) { Some(value) => value == f32(3.25), none => false }
+    return first and removed
+}
+pub fn make_float() -> {i64: f32} { return {1: f32(-2.5), 2: f32(0.0)} }

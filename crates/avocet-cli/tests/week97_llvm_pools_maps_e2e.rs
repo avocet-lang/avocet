@@ -222,6 +222,51 @@ fn maps_cross_cranelift_and_llvm_function_boundaries_both_ways() {
 }
 
 #[test]
+fn narrow_maps_cross_mixed_function_boundaries() {
+    let source = repo().join("tests/llvm_values/map_narrow_mixed.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_narrow_mixed",
+        &source,
+        9,
+        5,
+        &[
+            "clif_make_bool",
+            "clif_check_bool",
+            "clif_make_float",
+            "clif_check_float",
+        ],
+        Some("true\ntrue\ntrue\ntrue\n"),
+    );
+}
+
+#[test]
+fn narrow_json_maps_and_operations_match_llvm() {
+    let source = repo().join("tests/llvm_values/map_narrow_json.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_narrow_json",
+        &source,
+        6,
+        5,
+        &["check_json"],
+        Some("true\ntrue\n"),
+    );
+}
+
+#[test]
 fn llvm_map_remove_preserves_scalar_payload_bits() {
     let source = repo().join("tests/llvm_values/map_remove_scalars.avo");
     let jit = avocet()

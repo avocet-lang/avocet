@@ -1,0 +1,39 @@
+use producer
+use consumer
+pub fn main() {
+    let mut a = producer.make_bool()
+    let mut b = consumer.make_bool()
+    let mut c = producer.make_float()
+    let mut d = consumer.make_float()
+    let snap_a = a
+    let snap_b = b
+    let snap_c = c
+    let snap_d = d
+    println(consumer.check_bool(a))
+    println(producer.check_bool(b))
+    println(consumer.check_float(c))
+    println(producer.check_float(d))
+    assert not snap_a[2]
+    assert snap_b[2]
+    assert snap_c[2] == f32(1.5)
+    assert snap_d[2] == f32(0.0)
+}
+
+test "narrow maps cross module boundaries" {
+    let mut a = producer.make_bool()
+    let mut b = consumer.make_bool()
+    let mut c = producer.make_float()
+    let mut d = consumer.make_float()
+    let snap_a = a
+    let snap_b = b
+    let snap_c = c
+    let snap_d = d
+    assert consumer.check_bool(a)
+    assert producer.check_bool(b)
+    assert consumer.check_float(c)
+    assert producer.check_float(d)
+    assert not snap_a[2]
+    assert snap_b[2]
+    assert snap_c[2] == f32(1.5)
+    assert snap_d[2] == f32(0.0)
+}
