@@ -473,14 +473,17 @@ pub fn main() {
 }
 
 #[test]
-fn wasm_flat_aggregate_equality_consumes_record_and_tuple_plans() {
+fn wasm_nested_aggregate_equality_consumes_record_and_tuple_plans() {
     let mir = compile_mir(
         "wasm_value_eq_aggregate.avo",
         r#"
 pub struct Pair { pub left: i64, pub right: f64 }
+pub struct Inner { pub value: i64, pub label: str }
+pub struct Nested { pub inner: Inner, pub ready: bool }
 pub fn record_eq(a: Pair, b: Pair) -> bool { return a == b }
 pub fn tuple_eq(a: (i64, str), b: (i64, str)) -> bool { return a == b }
 pub fn tuple_ne(a: (i64, str), b: (i64, str)) -> bool { return a != b }
+pub fn nested_eq(a: Nested, b: Nested) -> bool { return a == b }
 "#,
     );
     let opts = MlirLowerOptions {

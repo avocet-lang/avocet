@@ -209,41 +209,43 @@ fn bad(x: i64, y: f64) -> f64 {
         let src = SourceFile::new(
             "eq_unsupported.avo",
             r#"
-struct Point {
-    x: i64
-    y: i64
+struct Handler {
+    run: fn(i64) -> i64
 }
 
-enum Color {
-    Red
-    Blue
+enum Msg {
+    Quit
+    Call(fn(i64) -> i64)
 }
 
 fn bad(
-    a: Point,
-    c1: Color,
-    c2: Color,
-    op1: Point?,
-    op2: Point?,
-    r1: Result<Point, str>,
-    m1: {str: i64},
-    m2: {str: i64},
+    a: Handler,
+    h: Handler,
+    c1: Msg,
+    c2: Msg,
+    t1: (i64, fn(i64) -> i64),
+    t2: (i64, fn(i64) -> i64),
+    op1: Handler?,
+    op2: Handler?,
+    r1: Result<Handler, str>,
+    m1: {str: u8},
+    m2: {str: u8},
     f1: fn(i64) -> i64,
     f2: fn(i64) -> i64,
-    ps1: [Point],
-    ps2: [Point],
-    nested1: [[i64]],
-    nested2: [[i64]],
+    ps1: [Handler],
+    ps2: [Handler],
 ) -> bool {
+    let _s_eq = a == h
+    let _s_ne = a != h
     let _e_eq = c1 == c2
+    let _t_eq = t1 == t2
     let _o_eq = op1 == op2
     let _r_eq = r1 == Ok(a)
     let _r_rhs = Err("err") == Ok(a)
     let _m_eq = m1 == m2
     let _f_eq = f1 == f2
     let _ps_eq = ps1 == ps2
-    let _n_eq = nested1 == nested2
-    return _e_eq
+    return _s_eq
 }
 "#,
         );
@@ -252,8 +254,8 @@ fn bad(
         let hir = lower_and_check(&src, &parsed.program);
         assert_eq!(
             hir.diagnostics.len(),
-            8,
-            "expected 8 E4001 errors, got:\n{:#?}",
+            10,
+            "expected 10 E4001 errors, got:\n{:#?}",
             hir.diagnostics
         );
         assert!(

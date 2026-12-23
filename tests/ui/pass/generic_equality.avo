@@ -2,18 +2,13 @@
 // nothing of the payload type.
 use std.arena
 
-enum Color {
-    Red
-    Blue
+// A record holding a function value has no equality.
+struct Handler {
+    run: fn(i64) -> i64
 }
 
-struct Point {
-    x: i64
-}
-
-// A record with a record field has no equality yet.
-struct Segment {
-    start: Point
+fn inc(x: i64) -> i64 {
+    return x + 1
 }
 
 struct Pair<T> {
@@ -47,17 +42,17 @@ test "a generic method compares its concrete fields" {
 }
 
 test "a generic comparison with none accepts a payload without equality" {
-    let red: Color? = Some(Color.Red)
-    let absent: Color? = none
-    assert is_none(red) == false
+    let present: Handler? = Some(Handler { run: inc })
+    let absent: Handler? = none
+    assert is_none(present) == false
     assert is_none(absent)
-    let holder = Holder { value: Some(Color.Blue) }
+    let holder = Holder { value: Some(Handler { run: inc }) }
     assert holder.missing() == false
 }
 
 test "a pool removes values without equality" {
-    let mut pool: Pool<Segment> = Pool.new()
-    let id = pool.insert(Segment { start: Point { x: 1 } })
+    let mut pool: Pool<Handler> = Pool.new()
+    let id = pool.insert(Handler { run: inc })
     let first = pool.remove(id)
     assert first != none
     let second = pool.remove(id)
@@ -65,7 +60,7 @@ test "a pool removes values without equality" {
 }
 
 pub fn main() {
-    let red: Color? = Some(Color.Red)
-    println(is_none(red))
+    let present: Handler? = Some(Handler { run: inc })
+    println(is_none(present))
     println(Pair { a: 2, b: 2 }.same())
 }

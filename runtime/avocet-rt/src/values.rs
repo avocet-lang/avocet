@@ -1,7 +1,9 @@
 //! Reference-counted map and closure payloads shared by native code generators.
 
 use std::alloc::{Layout, alloc, dealloc};
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::{HashMap, hash_map::Iter as HashMapIter};
+use std::hash::{Hash, Hasher};
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
@@ -244,16 +246,169 @@ impl Drop for CaptureSlot {
     }
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Key {
     Scalar(u64),
     String(Box<[u8]>),
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Scalar(word) => word.hash(state),
+            Self::String(bytes) => bytes.as_ref().hash(state),
+        }
+    }
+}
+
+impl Borrow<[u8]> for Key {
+    fn borrow(&self) -> &[u8] {
+        match self {
+            Self::String(bytes) => bytes,
+            Self::Scalar(_) => unreachable!("scalar map keys are never borrowed as byte slices"),
+        }
+    }
 }
 
 struct NativeMap {
     entries: HashMap<Key, StoredValue>,
     key_kind: MapKeyKind,
     value_descriptor: ValueDescriptorV1,
+}
+
+/// Opaque caller-owned storage for a borrowed map iterator. The fixed ABI size avoids allocating
+/// an iterator object on the heap; the map must remain live and unmodified until `iter_end`.
+pub const AVOCET_MAP_ITER_STATE_BYTES: usize = 64;
+
+struct NativeMapIter {
+    entries: HashMapIter<'static, Key, StoredValue>,
+}
+
+const _: () = assert!(std::mem::size_of::<NativeMapIter>() <= AVOCET_MAP_ITER_STATE_BYTES);
+
+/// Returns the required size for stack storage passed to `avocet_map_iter_begin_v1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_map_iter_state_size_v1() -> u64 {
+    AVOCET_MAP_ITER_STATE_BYTES as u64
+}
+
+/// Initializes a borrowed iterator in caller-owned storage. The caller keeps the map alive,
+/// does not mutate it, and calls `avocet_map_iter_end_v1` exactly once after a successful begin.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_iter_begin_v1(map: *const u8, state: *mut u8) -> i32 {
+    if map.is_null()
+        || state.is_null()
+        || (state as usize) % std::mem::align_of::<NativeMapIter>() != 0
+    {
+        return MAP_INVALID;
+    }
+    let native_map = unsafe { &*map.cast::<NativeMap>() };
+    let entries = unsafe {
+        std::mem::transmute::<
+            HashMapIter<'_, Key, StoredValue>,
+            HashMapIter<'static, Key, StoredValue>,
+        >(native_map.entries.iter())
+    };
+    unsafe {
+        state
+            .cast::<NativeMapIter>()
+            .write(NativeMapIter { entries })
+    };
+    MAP_OK
+}
+
+/// Returns the next borrowed key/value. String keys are represented as a borrowed byte slice;
+/// scalar keys use `key_word`. `found` is zero at end and one when outputs were written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_iter_next_v1(
+    state: *mut u8,
+    key_word: *mut u64,
+    key_bytes: *mut *const u8,
+    key_len: *mut u64,
+    value: *mut *const u8,
+    found: *mut u8,
+) -> i32 {
+    if state.is_null()
+        || key_word.is_null()
+        || key_bytes.is_null()
+        || key_len.is_null()
+        || value.is_null()
+        || found.is_null()
+        || (state as usize) % std::mem::align_of::<NativeMapIter>() != 0
+    {
+        return MAP_INVALID;
+    }
+    let iter = unsafe { &mut *state.cast::<NativeMapIter>() };
+    if let Some((key, slot)) = iter.entries.next() {
+        match key {
+            Key::Scalar(word) => unsafe {
+                key_word.write(*word);
+                key_bytes.write(std::ptr::null());
+                key_len.write(0);
+            },
+            Key::String(bytes) => unsafe {
+                key_word.write(0);
+                key_bytes.write(bytes.as_ptr());
+                key_len.write(bytes.len() as u64);
+            },
+        }
+        unsafe {
+            value.write(slot.as_ptr());
+            found.write(1);
+        }
+    } else {
+        unsafe { found.write(0) };
+    }
+    MAP_OK
+}
+
+/// Ends a successfully initialized borrowed map iterator.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_iter_end_v1(state: *mut u8) {
+    if !state.is_null() && (state as usize) % std::mem::align_of::<NativeMapIter>() == 0 {
+        unsafe { std::ptr::drop_in_place(state.cast::<NativeMapIter>()) };
+    }
+}
+
+/// Finds a value by a borrowed scalar word or string byte slice. It never clones the value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_map_lookup_borrowed_v1(
+    map: *const u8,
+    key_word: u64,
+    key_bytes: *const u8,
+    key_len: u64,
+    value: *mut *const u8,
+    found: *mut u8,
+) -> i32 {
+    if map.is_null() || value.is_null() || found.is_null() {
+        return MAP_INVALID;
+    }
+    let map = unsafe { &*map.cast::<NativeMap>() };
+    let entry = if map.key_kind == MapKeyKind::String {
+        if key_bytes.is_null() && key_len != 0 {
+            return MAP_INVALID;
+        }
+        let Ok(key_len) = usize::try_from(key_len) else {
+            return MAP_INVALID;
+        };
+        let bytes = if key_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(key_bytes, key_len) }
+        };
+        map.entries.get(bytes)
+    } else {
+        map.entries.get(&Key::Scalar(key_word))
+    };
+    if let Some(slot) = entry {
+        unsafe {
+            value.write(slot.as_ptr());
+            found.write(1);
+        }
+    } else {
+        unsafe { found.write(0) };
+    }
+    MAP_OK
 }
 
 /// `map` must be a live native map with string keys, borrowed for the returned entries.
@@ -895,6 +1050,131 @@ mod map_descriptor_tests {
         assert_eq!((descriptor.size, descriptor.align), (16, 8));
         assert!(descriptor.clone_into.is_none());
         assert!(descriptor.drop_at.is_none());
+    }
+
+    #[test]
+    fn borrowed_map_iteration_and_lookup_do_not_clone_values() {
+        let _guard = DROP_TEST_LOCK.lock().unwrap();
+        DROPS.store(0, Ordering::SeqCst);
+        CLONES_BEFORE_FAILURE.store(0, Ordering::SeqCst);
+        let descriptor = ValueDescriptorV1 {
+            clone_into: Some(clone_failing_after_one),
+            drop_at: Some(drop_word),
+            ..ValueDescriptorV1::trivial(8, 8)
+        };
+        let mut map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
+            MAP_OK
+        );
+        let mut input = 37u64;
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(map, 11, (&mut input as *mut u64).cast()) },
+            MAP_OK
+        );
+
+        let mut value = std::ptr::null();
+        let mut found = 0;
+        assert_eq!(
+            unsafe {
+                avocet_map_lookup_borrowed_v1(map, 11, std::ptr::null(), 0, &mut value, &mut found)
+            },
+            MAP_OK
+        );
+        assert_eq!(found, 1);
+        assert_eq!(unsafe { value.cast::<u64>().read() }, 37);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+
+        let mut state = [0u64; 8];
+        assert_eq!(
+            unsafe { avocet_map_iter_begin_v1(map, state.as_mut_ptr().cast()) },
+            MAP_OK
+        );
+        let mut key_word = 0;
+        let mut key_bytes = std::ptr::null();
+        let mut key_len = 0;
+        let mut iter_value = std::ptr::null();
+        found = 0;
+        assert_eq!(
+            unsafe {
+                avocet_map_iter_next_v1(
+                    state.as_mut_ptr().cast(),
+                    &mut key_word,
+                    &mut key_bytes,
+                    &mut key_len,
+                    &mut iter_value,
+                    &mut found,
+                )
+            },
+            MAP_OK
+        );
+        assert_eq!(found, 1);
+        assert_eq!(key_word, 11);
+        assert_eq!(iter_value, value);
+        found = 1;
+        assert_eq!(
+            unsafe {
+                avocet_map_iter_next_v1(
+                    state.as_mut_ptr().cast(),
+                    &mut key_word,
+                    &mut key_bytes,
+                    &mut key_len,
+                    &mut iter_value,
+                    &mut found,
+                )
+            },
+            MAP_OK
+        );
+        assert_eq!(found, 0);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+        unsafe {
+            avocet_map_iter_end_v1(state.as_mut_ptr().cast());
+            avocet_map_drop_v1(map);
+        }
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+
+        let scalar_descriptor = ValueDescriptorV1::trivial(8, 8);
+        let mut string_map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                avocet_map_new_v1(
+                    MapKeyKind::String as u32,
+                    &scalar_descriptor,
+                    &mut string_map,
+                )
+            },
+            MAP_OK
+        );
+        let key = unsafe { avocet_str_new(b"borrowed-key".as_ptr(), 12) };
+        let mut string_value = 91u64;
+        assert_eq!(
+            unsafe {
+                avocet_map_insert_owned_v1(
+                    string_map,
+                    key as u64,
+                    (&mut string_value as *mut u64).cast(),
+                )
+            },
+            MAP_OK
+        );
+        let borrowed_key = b"borrowed-key";
+        assert_eq!(
+            unsafe {
+                avocet_map_lookup_borrowed_v1(
+                    string_map,
+                    0,
+                    borrowed_key.as_ptr(),
+                    borrowed_key.len() as u64,
+                    &mut value,
+                    &mut found,
+                )
+            },
+            MAP_OK
+        );
+        assert_eq!(found, 1);
+        assert_eq!(unsafe { value.cast::<u64>().read() }, 91);
+        unsafe { avocet_map_drop_v1(string_map) };
+        assert_eq!(CLONES_BEFORE_FAILURE.load(Ordering::SeqCst), 0);
     }
 
     unsafe extern "C" fn clone_failing_after_one(dst: *mut u8, src: *const u8) -> i32 {

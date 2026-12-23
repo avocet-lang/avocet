@@ -176,7 +176,7 @@ fn generic_impl_equality_rejects_an_incomparable_instance() {
 #[test]
 fn generic_comparison_with_none_ignores_the_payload_type() {
     let messages = mir_messages(
-        "enum Color {\n    Red\n}\nfn is_none<T>(value: T?) -> bool { value == none }\nfn main() {\n    let red: Color? = Some(Color.Red)\n    println(is_none(red))\n}\n",
+        "struct Handler {\n    run: fn(i64) -> i64\n}\nfn inc(x: i64) -> i64 { x + 1 }\nfn is_none<T>(value: T?) -> bool { value == none }\nfn main() {\n    let handler: Handler? = Some(Handler { run: inc })\n    println(is_none(handler))\n}\n",
     );
     assert!(messages.is_empty(), "{messages:?}");
 }
