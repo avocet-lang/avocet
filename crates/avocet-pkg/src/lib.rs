@@ -2682,14 +2682,11 @@ fn materialize_git_snapshot(
 
 fn validate_git_source_relative_path(rel: &str) -> Result<&Path, String> {
     let path = Path::new(rel);
-    if rel.contains('\\')
-        || path.is_absolute()
-        || path.components().any(|part| {
-            matches!(
-                part,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        })
+    if rel.starts_with('/')
+        || rel.contains('\0')
+        || rel.as_bytes().get(1) == Some(&b':') && rel.as_bytes()[0].is_ascii_alphabetic()
+        || rel.contains('\\')
+        || rel.split('/').any(|part| part == "..")
     {
         return Err("Git source path escapes package root".into());
     }
@@ -2983,8 +2980,9 @@ fn compute_git_tree_checksum(
         if rel.contains('\\') {
             return Err("Git source path uses a platform-ambiguous separator".into());
         }
+        let rel_path = validate_git_source_relative_path(rel)?;
         if verify_snapshot {
-            let materialized = snapshot.join(rel);
+            let materialized = snapshot.join(rel_path);
             expected_paths.insert(rel.to_string());
             let actual = fs::read(&materialized).map_err(|e| {
                 format!(
@@ -4224,6 +4222,14 @@ mod tests {
             "../outside.avo",
             "src/../../outside.avo",
             "/outside.avo",
+            "\\outside.avo",
+            "C:/outside.avo",
+            "C:\\outside.avo",
+            "C:outside.avo",
+            "\\\\server\\share\\file.avo",
+            "\\\\?\\C:\\outside.avo",
+            "\\\\.\\C:\\outside.avo",
+            "src/\0file.avo",
             "src\\..\\outside.avo",
         ] {
             let error = validate_git_source_relative_path(path).unwrap_err();
@@ -4233,6 +4239,8 @@ mod tests {
             validate_git_source_relative_path("src/nested/lib.avo").unwrap(),
             Path::new("src/nested/lib.avo")
         );
+        assert!(validate_git_source_relative_path("src/main.avo").is_ok());
+        assert!(validate_git_source_relative_path("lib/numeric/math.avo").is_ok());
     }
 
     #[test]

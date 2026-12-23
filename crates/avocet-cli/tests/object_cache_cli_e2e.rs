@@ -115,8 +115,19 @@ impl Workspace {
             .iter()
             .position(|arg| *arg == "-o")
             .map(|at| self.root.join(extra[at + 1]))
-            .unwrap_or_else(|| self.root.join("app/target/debug/app"));
-        let _ = fs::remove_file(format!("{}.avocet-cache", output_path.display()));
+            .unwrap_or_else(|| {
+                self.root.join(format!(
+                    "app/target/debug/app{}",
+                    std::env::consts::EXE_SUFFIX
+                ))
+            });
+        let mut marker = output_path.as_os_str().to_os_string();
+        marker.push(".avocet-cache");
+        match fs::remove_file(PathBuf::from(marker)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("failed to remove build cache marker: {error}"),
+        }
         let mut command = cli();
         command.args(["build", "--manifest-path"]);
         command.arg(self.root.join("app/Avocet.toml"));
