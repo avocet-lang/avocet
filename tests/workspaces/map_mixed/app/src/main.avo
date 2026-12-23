@@ -16,11 +16,19 @@ pub fn main() {
     let second_composite_snapshot = second_composite
     let second_composite_read = producer.read_composite(second_composite)
     let saved_consumer_composite = second_composite_snapshot[1]
+    let mut first_nested = producer.make_nested()
+    let first_nested_snapshot = first_nested
+    let first_nested_read = consumer.read_nested(first_nested)
+    let mut second_nested = consumer.make_nested()
+    let second_nested_snapshot = second_nested
+    let second_nested_read = producer.read_nested(second_nested)
     assert first_snapshot["from-producer"] == 1
     assert second_snapshot["from-consumer"] == 7
     assert saved_composite.0 == 4
     assert saved_consumer_composite.0 == 7
-    println(first + second + first_composite_read + second_composite_read)
+    assert first_nested_snapshot[1][2] == "producer"
+    assert second_nested_snapshot[1][2] == "consumer"
+    println(first + second + first_composite_read + second_composite_read + first_nested_read + second_nested_read)
 }
 
 test "Maps cross Cranelift and LLVM module boundaries with COW" {
@@ -45,5 +53,15 @@ test "Maps cross Cranelift and LLVM module boundaries with COW" {
     assert producer.read_composite(second_composite) == 8
     let saved_consumer_composite = second_composite_snapshot[1]
     assert saved_consumer_composite.0 == 7
+
+    let mut first_nested = producer.make_nested()
+    let first_nested_snapshot = first_nested
+    assert consumer.read_nested(first_nested) == 9
+    assert first_nested_snapshot[1][2] == "producer"
+
+    let mut second_nested = consumer.make_nested()
+    let second_nested_snapshot = second_nested
+    assert producer.read_nested(second_nested) == 9
+    assert second_nested_snapshot[1][2] == "consumer"
 
 }
