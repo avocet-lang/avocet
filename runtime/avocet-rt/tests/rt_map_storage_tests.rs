@@ -1004,3 +1004,153 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
     );
     assert_eq!((sget_allocs, sbor_allocs, scont_allocs), (0, 0, 0));
 }
+
+#[test]
+#[ignore = "PERF-5 memory/allocation breakdown benchmark for 0.1.5-w8"]
+fn measure_perf5_memory_and_alloc_breakdown() {
+    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
+
+    let mut rows = Vec::new();
+
+    // Helper: measure scalar-keyed Map separating Avocet heap allocations from Rust HashMap
+    // bucket / backing allocations.
+    let mut measure_scalar = |name: &str,
+                              policy: &str,
+                              entry_bytes: usize,
+                              size: usize,
+                              align: usize,
+                              n: usize| {
+        reset_alloc_stats();
+        let g_allocs0 = alloc_calls();
+        let g_live0 = live_bytes();
+        let desc = ValueDescriptorV1::trivial(size, align);
+        let mut map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &desc, &mut map) },
+            0
+        );
+        for i in 0..n as u64 {
+            let mut buf = encode_value(size, i);
+            assert_eq!(
+                unsafe { avocet_map_insert_owned_v1(map, i, buf.0.as_mut_ptr()) },
+                0
+            );
+        }
+        let avo = alloc_stats();
+        let total_allocs = alloc_calls() - g_allocs0;
+        let total_live = (live_bytes() - g_live0).max(0) as usize;
+        let cap = unsafe { map_table_capacity(map) };
+        let bucket_allocs = total_allocs.saturating_sub(avo.alloc_count as usize);
+        let bucket_live = total_live.saturating_sub(avo.live_bytes as usize);
+        unsafe { avocet_map_drop_v1(map) };
+
+        rows.push(format!(
+            "\"{name}\":{{\"policy\":\"{policy}\",\"len\":{n},\"capacity\":{cap},\"load_factor\":{:.4},\
+            \"entry_bytes\":{entry_bytes},\"avocet_allocs\":{},\"avocet_live_bytes\":{},\
+            \"bucket_allocs\":{bucket_allocs},\"bucket_live_bytes\":{bucket_live},\
+            \"total_live_bytes\":{total_live},\"total_bytes_per_entry\":{:.2}}}",
+            n as f64 / cap as f64,
+            avo.alloc_count,
+            avo.live_bytes,
+            total_live as f64 / n as f64,
+        ));
+        // For trivial <=16B values, only the single NativeMap object uses the Avocet heap!
+        if size <= 16 && align <= 8 {
+            assert_eq!(avo.alloc_count, 1, "{name}: zero per-value Avocet allocations");
+        }
+    };
+
+    measure_scalar("i64_100k", "Inline8", 16, 8, 8, 100_000);
+    measure_scalar("i64_1m", "Inline8", 16, 8, 8, 1_000_000);
+    measure_scalar("id16_100k", "Inline16", 24, 16, 8, 100_000);
+    measure_scalar("id16_1m", "Inline16", 24, 16, 8, 1_000_000);
+    measure_scalar("unit_100k", "ZeroSized", 8, 0, 1, 100_000);
+    measure_scalar("indirect32_100k", "Indirect", 16, 32, 16, 100_000);
+
+    // String-keyed 20B keys, 100k entries + verify 0 allocations on get/contains/remove.
+    {
+        let n = 100_000usize;
+        let key_texts: Vec<String> = (0..n).map(|i| format!("map_key_20b_{i:08}")).collect();
+        let lookup_keys: Vec<*mut u8> = key_texts.iter().map(|s| new_str(s)).collect();
+
+        reset_alloc_stats();
+        let g_allocs0 = alloc_calls();
+        let g_live0 = live_bytes();
+        let desc = ValueDescriptorV1::trivial(8, 8);
+        let mut map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(MapKeyKind::String as u32, &desc, &mut map) },
+            0
+        );
+        for (i, text) in key_texts.iter().enumerate() {
+            let k = new_str(text);
+            let mut v = i as u64;
+            assert_eq!(
+                unsafe { avocet_map_insert_owned_v1(map, k as u64, (&mut v as *mut u64).cast()) },
+                0
+            );
+        }
+        let avo = alloc_stats();
+        let total_allocs = alloc_calls() - g_allocs0;
+        let total_live = (live_bytes() - g_live0).max(0) as usize;
+        let cap = unsafe { map_table_capacity(map) };
+        let bucket_allocs = total_allocs.saturating_sub(avo.alloc_count as usize);
+        let bucket_live = total_live.saturating_sub(avo.live_bytes as usize);
+
+        // Verify zero temporary allocations on string-key get, contains, and remove.
+        let mut out = 0u64;
+        let mut found = 0u8;
+        let a_get0 = alloc_calls();
+        for &k in &lookup_keys {
+            assert_eq!(
+                unsafe {
+                    avocet_map_get_owned_v1(map, k as u64, (&mut out as *mut u64).cast(), &mut found)
+                },
+                0
+            );
+            assert_eq!(found, 1);
+        }
+        let get_allocs = alloc_calls() - a_get0;
+
+        let a_cont0 = alloc_calls();
+        for &k in &lookup_keys {
+            assert_eq!(unsafe { avocet_map_contains_v1(map, k as u64) }, 1);
+        }
+        let contains_allocs = alloc_calls() - a_cont0;
+
+        let a_rem0 = alloc_calls();
+        for &k in &lookup_keys {
+            assert_eq!(
+                unsafe {
+                    avocet_map_remove_owned_v1(map, k as u64, (&mut out as *mut u64).cast(), &mut found)
+                },
+                0
+            );
+            assert_eq!(found, 1);
+        }
+        let remove_allocs = alloc_calls() - a_rem0;
+        assert_eq!((get_allocs, contains_allocs, remove_allocs), (0, 0, 0));
+
+        unsafe { avocet_map_drop_v1(map) };
+        for k in lookup_keys {
+            unsafe { avocet_str_drop(k) };
+        }
+
+        rows.push(format!(
+            "\"str20_i64_100k\":{{\"policy\":\"Inline8\",\"len\":{n},\"capacity\":{cap},\"load_factor\":{:.4},\
+            \"entry_bytes\":24,\"avocet_allocs\":{},\"avocet_live_bytes\":{},\
+            \"bucket_allocs\":{bucket_allocs},\"bucket_live_bytes\":{bucket_live},\
+            \"total_live_bytes\":{total_live},\"total_bytes_per_entry\":{:.2},\
+            \"lookup_get_allocs\":{get_allocs},\"lookup_contains_allocs\":{contains_allocs},\"lookup_remove_allocs\":{remove_allocs}}}",
+            n as f64 / cap as f64,
+            avo.alloc_count,
+            avo.live_bytes,
+            total_live as f64 / n as f64,
+        ));
+    }
+
+    println!(
+        "AVOCET_PERF5_MEMORY_JSON {{\"entry_sizes\":{{\"scalar_zst\":8,\"scalar_inline8\":16,\"scalar_inline16\":24,\"scalar_indirect\":16,\"string_zst\":16,\"string_inline8\":24,\"string_inline16\":32,\"string_indirect\":24}},\"workloads\":{{{}}}}}",
+        rows.join(",")
+    );
+}

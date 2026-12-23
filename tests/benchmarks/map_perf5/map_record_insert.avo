@@ -1,0 +1,58 @@
+use std.time
+
+struct Rec {
+    id: i64
+    tag: i64
+    label: str
+}
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_labels() -> [str] {
+    let mut labels: [str] = []
+    let mut i = 0
+    while i < 64 {
+        labels.push("record_label_{i}")
+        i += 1
+    }
+    return labels
+}
+
+fn insert_records(size: i64, labels: [str]) -> {i64: Rec} {
+    let mut values: {i64: Rec} = {:}
+    let mut i = 0
+    while i < size {
+        values[i * 7919 % 1000003] = Rec {
+            id: i,
+            tag: i * 3,
+            label: labels[i % 64],
+        }
+        i += 1
+    }
+    return values
+}
+
+fn checksum_records(values: {i64: Rec}, size: i64) -> i64 {
+    let first = values[0]
+    let last = values[(size - 1) * 7919 % 1000003]
+    return values.len + first.tag + last.id + last.label.len
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let labels = prepare_labels()
+    let prep_ns = timer_elapsed(prep_start)
+    let op_start = timer_start()
+    let values = insert_records(SIZE, labels)
+    let op_ns = timer_elapsed(op_start)
+    let checksum = checksum_records(values, SIZE)
+    println(prep_ns)
+    println(op_ns)
+    println(checksum)
+}

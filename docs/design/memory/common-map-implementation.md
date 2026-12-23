@@ -11,7 +11,7 @@ related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, 
 
 # 공통 Map 구현
 
-> 검토 중인 설계다. S0~S5(`0.1.5-w1`~`w7`)가 구현·검증되어 있으며 S6(`w8`~`w10`)은 아직 시작하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
+> 검토 중인 설계다. S0~S6-1(`0.1.5-w1`~`w8`, Windows PERF-5)이 구현·검증되어 있으며 S6-2(`w9`~`w10`, Linux 교차 검증·ASAN/LSan·명세 동기화)가 남아 있다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
 
 ## 목적과 범위
 
@@ -551,7 +551,7 @@ Map 구현이 관찰하는 값의 성질은 다섯 가지다. 크기 분류, 메
 | 통과(소유권 계측·속성·차등·실패 주입) | 함수·패키지 혼합 경계 카운터(`B1`~`B7`, `Rec`, `i64`), 33개 레이아웃 256케이스 런타임 `proptest` + OOM/clone/preflight 실패 주입, 256케이스 MIR 계획 `proptest`, 32케이스 컴파일러 타입·연산열 차등 `proptest`, `E3099`/`E4017` 실패 차등 | `values.rs`, `rt_map_storage_tests.rs`, `map_value_plan_tests.rs`, `map_ownership_e2e.rs` (`--features map-counters`) |
 | 런타임 전용 통과 | T23 (32바이트, 16 정렬 Indirect) | `avocet-rt` (`values.rs`, `rt_map_storage_tests.rs`) — 직접 소스 타입 없음 |
 | 승인된 미지원(`E4017`, `check`/`run`/`build` 일치) | 다중 워드 enum payload(`Wrap(Id<i64>)`), `[{i64: str}]`, `fn(u64) -> ()`, WASM-1 Map 순회·enumerate | `map_matrix_e2e.rs`, `map_ownership_e2e.rs` |
-| 미실행(후속 단계) | PERF-5(`w8`), ASAN/LSan 및 문서 동기화(`w9`~`w10`) | `0.1.5-w8`~`w10`에서 검증 |
+| 미실행(후속 단계) | Linux 교차 호스트 PERF-5, ASAN/LSan 및 명세·지원표 동기화(`w9`~`w10`) | `0.1.5-w9`~`w10`에서 검증 |
 
 ## 테스트 자동화 및 검증 계획
 
@@ -764,7 +764,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 | **D0** | P1·P2를 설계 승인 전에 hotfix로 고칠 것인가 | 고친다. 잘못된 결과를 조용히 내고, S0는 다른 단계와 독립이다 |
 | **D1** | `MapValuePlan`을 RFC-0025 승인 전에 Map 전용으로 도입할 것인가 | 도입한다. RFC-0008 §4의 범위 안이며 나중에 공유할 수 있는 형태로 둔다 |
 | **D2** | `Id<T>??`를 위해 태그 상자를 두 워드로 넓힐 근거를 무엇으로 할 것인가 | **승인됨(0.1.5-w5):** RFC-0025 §2 중 Optional과 `Result` 부분만 먼저 승인하고 구현했다(24바이트 상자, 기존 16바이트 상자 유지). 튜플·enum payload와 클로저는 후속 작업으로 둔다 |
-| **D3** | 성능·메모리 허용 기준 | [허용 기준](#허용-기준)의 표 |
+| **D3** | 성능·메모리 허용 기준 | **승인됨(0.1.5-w8):** [허용 기준](#허용-기준) 표를 확정하고 [Windows PERF-5 측정 보고서](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md)에서 전 항목 통과를 확인했다(Linux 교차 검증은 `w9`·`w10` 이관) |
 | **D4** | 엔트리 축소(S3)를 0.1.5에 넣을 것인가 | 넣는다. RFC-0008의 "엔트리마다 중복될 필요는 없다"를 충족하고 PERF-5 메모리 판정에 직접 영향을 준다 |
 | **D5** | `(Id<T>, i64)`, `[{i64: str}]`, `[i64?]`의 `get`처럼 Map 밖에서도 막힌 타입의 0.1.5 처리 | 언어 전체의 제한으로 문서화하고 같은 `E4017`을 확인한다. Map만의 예외를 만들지 않는다 |
 
@@ -781,7 +781,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 
 ## Implementation Status
 
-S0~S5(`0.1.5-w1`~`w7`)가 구현 및 검증되어 있으며 S6(`w8`~`w10`)은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
+S0~S6-1(`0.1.5-w1`~`w8`, Windows PERF-5 포함)이 구현 및 검증되어 있으며 S6-2(`w9`~`w10`, Linux 교차 검증·ASAN/LSan·명세 동기화)가 남아 있다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
 
 ## Related Documents
 

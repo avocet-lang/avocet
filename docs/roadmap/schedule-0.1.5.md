@@ -173,28 +173,30 @@
 
 ### 0.1.5-w8 — PERF-5 성능 및 메모리 효율 검증 (S6-1)
 
-- [ ] **성능 기준 확정:** RFC-0008과 기존 성능 정책에 따라 Map 전용 성능·메모리 허용 기준(D3)을 승인받는다.
-- [ ] 다음 벤치마크를 동일 Release 환경에서 기준선 및 후보 구현과 비교한다.
-  - [ ] `map_scalar_insert`
-  - [ ] `map_scalar_lookup`
-  - [ ] `map_string_lookup`
-  - [ ] `map_record_insert`
-  - [ ] `map_optional_lookup`
-  - [ ] `map_cow_clone`
-  - [ ] `map_nested_drop`
-  - [ ] `map_memory_usage`
-- [ ] 동일한 해시 함수 및 용량 조건을 사용하는 Rust `HashMap` 대조군을 구성하고 실행 시간 및 메모리 사용량을 비교한다.
-- [ ] Map 준비 비용과 실제 연산 비용을 분리하고 중앙값, 측정 분포 및 실행 환경을 기록한다.
-- [ ] Avocet heap allocation과 Rust HashMap bucket allocation을 분리하여 측정한다.
-- [ ] 엔트리 크기, 테이블 용량, load factor, Inline/Indirect 저장 분포 및 원소당 live memory를 측정한다. 프로세스 RSS는 보조 지표로 기록한다.
-- [ ] descriptor/callback 중복 제거에 따른 생성 코드 크기와 컴파일 시간 변화를 측정한다.
-- [ ] 다음 성능·메모리 기준안을 검토하고 승인된 기준으로 최종 판정한다. 0.1.4의 알려진 Map 삽입·조회 성능 회귀 해소를 확인한다.
-  - [ ] 실행 시간 중앙값 회귀 5% 이내를 목표로 하며, 10% 초과는 실패로 처리한다. 5~10% 회귀는 원인 분석 및 별도 승인을 요구한다.
-  - [ ] 스칼라 및 16-byte 이하 trivial Id 값의 추가 값별 할당 0회.
-  - [ ] 문자열 키 `get`·`contains`·`remove`의 임시 키 할당 0회.
-  - [ ] 64-bit 환경에서 16-byte 이하 값의 Map 엔트리 크기 40-byte 이하.
-  - [ ] 100만 `i64` 엔트리의 원소당 메모리 사용량을 기존 구현의 50% 이하로 감소.
-  - [ ] PERF-5 대상 Map 읽기 벤치마크의 요구 함수가 모두 실제 LLVM으로 실행된다.
+- [x] **성능 기준 확정:** RFC-0008과 기존 성능 정책에 따라 Map 전용 성능·메모리 허용 기준(D3)을 승인받는다.
+- [x] 다음 벤치마크를 동일 Release 환경에서 기준선 및 후보 구현과 비교한다.
+  - [x] `map_scalar_insert`
+  - [x] `map_scalar_lookup`
+  - [x] `map_string_lookup`
+  - [x] `map_record_insert`
+  - [x] `map_optional_lookup`
+  - [x] `map_cow_clone`
+  - [x] `map_nested_drop`
+  - [x] `map_memory_usage`
+- [x] 동일한 해시 함수 및 용량 조건을 사용하는 Rust `HashMap` 대조군을 구성하고 실행 시간 및 메모리 사용량을 비교한다.
+- [x] Map 준비 비용과 실제 연산 비용을 분리하고 중앙값, 측정 분포 및 실행 환경을 기록한다.
+- [x] Avocet heap allocation과 Rust HashMap bucket allocation을 분리하여 측정한다.
+- [x] 엔트리 크기, 테이블 용량, load factor, Inline/Indirect 저장 분포 및 원소당 live memory를 측정한다. 프로세스 RSS는 보조 지표로 기록한다.
+- [x] descriptor/callback 중복 제거에 따른 생성 코드 크기와 컴파일 시간 변화를 측정한다.
+- [x] 다음 성능·메모리 기준안을 검토하고 승인된 기준으로 최종 판정한다. 0.1.4의 알려진 Map 삽입·조회 성능 회귀 해소를 확인한다.
+  - [x] 실행 시간 중앙값 회귀 5% 이내를 목표로 하며, 10% 초과는 실패로 처리한다. 5~10% 회귀는 원인 분석 및 별도 승인을 요구한다.
+  - [x] 스칼라 및 16-byte 이하 trivial Id 값의 추가 값별 할당 0회.
+  - [x] 문자열 키 `get`·`contains`·`remove`의 임시 키 할당 0회.
+  - [x] 64-bit 환경에서 16-byte 이하 값의 Map 엔트리 크기 40-byte 이하.
+  - [x] 100만 `i64` 엔트리의 원소당 메모리 사용량을 기존 구현의 50% 이하로 감소.
+  - [x] PERF-5 대상 Map 읽기 벤치마크의 요구 함수가 모두 실제 LLVM으로 실행된다.
+
+검증 근거: 승인된 D3 기준으로 Windows 11 x86-64 + Clang 23.1.7 LLVM Release 환경에서 [`measure_perf5.py`](../../tests/benchmarks/map_perf5/measure_perf5.py), 7개 시간 워크로드([`tests/benchmarks/map_perf5/`](../../tests/benchmarks/map_perf5/map_scalar_insert.avo)), 동일 해시·용량 Rust `HashMap` 대조군([`rust_control.rs`](../../tests/benchmarks/map_perf5/rust_control.rs)) 및 [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)의 `measure_perf5_memory_and_alloc_breakdown`으로 15회 교대 측정을 완료했다([Windows 측정 보고서](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [원시 JSON](../reports/benchmarks/0.1.5-w8-map-perf5-windows.json)). 0.1.4 회귀는 `v0.1.3` 대비 `map_int_insert_lookup` 100k −17.39% / 1M −17.41%(peak RSS 107,476→58,260 KiB), `map_str_insert_lookup` 50k −5.04% / 500k −5.20%로 해소되었고 `1dee470` 대비 5개 지원 워크로드 모두 −23.76%~−76.86% 개선되었다. 64-bit 엔트리 크기 8~32B(≤40B), 1M `i64` 원소당 live memory 35.65 B/entry(기존 186.7 B/entry 대비 −80.9%, Rust `HashMap<u64, u64>`와 동일), 스칼라·`Id<T>` 값별 Avocet 힙 할당 0회, 문자열 키 `get`·`contains`·`remove` 임시 할당 0회, 전체 11개 벤치마크 Map 함수 100% 실제 LLVM 선택 및 `@avocet_map_*_v1` IR 호출을 확인했다. 4종 복합 타입 × 10리터럴 기준 Cranelift 오브젝트 크기는 −41.46%(63,349→37,082 B), 컴파일 시간은 −27.9%(36.11→26.05 ms) 단축되었고 LLVM descriptor/callback 수는 3/6으로 일정했다. Linux 교차 호스트 측정은 `0.1.5-w9`·`w10`으로 이관한다.
 
 ### 0.1.5-w9 — 메모리 안전성 검증 및 문서 동기화 (S6-2)
 
@@ -218,7 +220,7 @@
 - [x] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
 - [x] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
 - [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
-- [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
+- [x] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
 - [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
 - [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
 - [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w10`).

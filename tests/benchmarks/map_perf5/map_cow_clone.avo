@@ -1,0 +1,59 @@
+use std.time
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_base_i64(size: i64) -> {i64: i64} {
+    let mut values: {i64: i64} = {:}
+    let mut i = 0
+    while i < size {
+        values[i * 7919 % 1000003] = i
+        i += 1
+    }
+    return values
+}
+
+fn prepare_base_str(size: i64) -> {i64: str} {
+    let mut values: {i64: str} = {:}
+    let mut i = 0
+    while i < size {
+        values[i * 7919 % 1000003] = "shared_entry"
+        i += 1
+    }
+    return values
+}
+
+fn cow_clone_rounds(base_i64: {i64: i64}, base_str: {i64: str}, rounds: i64) -> i64 {
+    let mut checksum = 0
+    let mut r = 0
+    while r < rounds {
+        let mut c1 = base_i64
+        c1[0] = r
+        checksum += c1.len + c1[0]
+
+        let mut c2 = base_str
+        c2[0] = "mutated_entry"
+        let s = c2[0]
+        checksum += c2.len + s.len
+        r += 1
+    }
+    return checksum
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let base_i64 = prepare_base_i64(SIZE)
+    let base_str = prepare_base_str(SIZE)
+    let prep_ns = timer_elapsed(prep_start)
+    let op_start = timer_start()
+    let checksum = cow_clone_rounds(base_i64, base_str, ROUNDS)
+    let op_ns = timer_elapsed(op_start)
+    println(prep_ns)
+    println(op_ns)
+    println(checksum)
+}

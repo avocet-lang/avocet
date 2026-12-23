@@ -1,0 +1,58 @@
+use std.time
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_lookup_keys(size: i64) -> [str] {
+    let mut keys: [str] = []
+    let mut i = 0
+    while i < size {
+        keys.push("perf5_str_key_{i}")
+        i += 1
+    }
+    return keys
+}
+
+fn prepare_string_map(size: i64) -> {str: str} {
+    let mut values: {str: str} = {:}
+    let mut i = 0
+    while i < size {
+        values["perf5_str_key_{i}"] = "val_{i}"
+        i += 1
+    }
+    return values
+}
+
+fn lookup_strings(values: {str: str}, keys: [str], rounds: i64) -> i64 {
+    let mut checksum = 0
+    let n = keys.len
+    let mut round = 0
+    while round < rounds {
+        let mut i = 0
+        while i < n {
+            let v = values[keys[i]]
+            checksum += v.len
+            i += 1
+        }
+        round += 1
+    }
+    return checksum
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let values = prepare_string_map(SIZE)
+    let keys = prepare_lookup_keys(SIZE)
+    let prep_ns = timer_elapsed(prep_start)
+    let op_start = timer_start()
+    let checksum = lookup_strings(values, keys, ROUNDS)
+    let op_ns = timer_elapsed(op_start)
+    println(prep_ns)
+    println(op_ns)
+    println(checksum)
+}

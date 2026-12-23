@@ -1,0 +1,39 @@
+use std.time
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_nested(outer: i64, inner: i64) -> {i64: {i64: str}} {
+    let mut root: {i64: {i64: str}} = {:}
+    let mut i = 0
+    while i < outer {
+        let mut child: {i64: str} = {:}
+        let mut j = 0
+        while j < inner {
+            child[j] = "leaf_{j}"
+            j += 1
+        }
+        root[i] = child
+        i += 1
+    }
+    return root
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let mut root = prepare_nested(OUTER, INNER)
+    let checksum = root.len * INNER
+    let prep_ns = timer_elapsed(prep_start)
+    let op_start = timer_start()
+    // Overwriting drops the entire nested Map hierarchy inside the timed window.
+    root = {:}
+    let op_ns = timer_elapsed(op_start)
+    println(prep_ns)
+    println(op_ns)
+    println(checksum + root.len)
+}

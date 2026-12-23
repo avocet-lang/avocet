@@ -1,0 +1,20 @@
+struct Rec {
+    x: i64
+    name: str
+}
+
+enum Choice {
+    Empty
+    Num(i64)
+    Txt(str)
+}
+
+fn work() -> i64 {
+    let mut total = 0
+BODY
+    return total
+}
+
+pub fn main() {
+    println(work())
+}

@@ -1,0 +1,33 @@
+use std.time
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn insert_scalar(size: i64) -> {i64: i64} {
+    let mut values: {i64: i64} = {:}
+    let mut i = 0
+    while i < size {
+        values[i * 7919 % 1000003] = i
+        i += 1
+    }
+    return values
+}
+
+fn checksum_scalar(values: {i64: i64}, size: i64) -> i64 {
+    return values.len + values[0] + values[(size - 1) * 7919 % 1000003]
+}
+
+pub fn main() {
+    let op_start = timer_start()
+    let values = insert_scalar(SIZE)
+    let op_ns = timer_elapsed(op_start)
+    let checksum = checksum_scalar(values, SIZE)
+    println(0)
+    println(op_ns)
+    println(checksum)
+}

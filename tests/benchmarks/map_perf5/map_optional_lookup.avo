@@ -1,0 +1,95 @@
+use std.time
+
+struct Item {
+    v: i64
+}
+
+fn timer_start() -> time.Instant {
+    return time.now()
+}
+
+fn timer_elapsed(start: time.Instant) -> i64 {
+    return start.elapsed().as_nanos()
+}
+
+fn prepare_opt_str(size: i64) -> {i64: str?} {
+    let mut values: {i64: str?} = {:}
+    let mut i = 0
+    while i < size {
+        let k = i * 7919 % 1000003
+        if i % 2 == 0 {
+            values[k] = Some("opt_value")
+        } else {
+            values[k] = none
+        }
+        i += 1
+    }
+    return values
+}
+
+fn prepare_opt_id(size: i64, id1: Id<Item>, id2: Id<Item>) -> {i64: Id<Item>?} {
+    let mut values: {i64: Id<Item>?} = {:}
+    let mut i = 0
+    while i < size {
+        let k = i * 7919 % 1000003
+        if i % 4 == 0 {
+            values[k] = Some(id1)
+        } else if i % 4 == 2 {
+            values[k] = Some(id2)
+        } else {
+            values[k] = none
+        }
+        i += 1
+    }
+    return values
+}
+
+fn lookup_optionals(
+    tagged: {i64: str?},
+    niche: {i64: Id<Item>?},
+    id1: Id<Item>,
+    size: i64,
+    rounds: i64,
+) -> i64 {
+    let mut checksum = 0
+    let mut round = 0
+    while round < rounds {
+        let mut i = 0
+        while i < size {
+            let k = i * 7919 % 1000003
+            match tagged[k] {
+                Some(s) => { checksum += s.len }
+                none => { checksum += 1 }
+            }
+            match niche[k] {
+                Some(id) => {
+                    if id == id1 {
+                        checksum += 3
+                    } else {
+                        checksum += 2
+                    }
+                }
+                none => { checksum += 1 }
+            }
+            i += 1
+        }
+        round += 1
+    }
+    return checksum
+}
+
+pub fn main() {
+    let prep_start = timer_start()
+    let mut pool = Pool.new<Item>()
+    let id1 = pool.insert(Item { v: 10 })
+    let id2 = pool.insert(Item { v: 20 })
+    let tagged = prepare_opt_str(SIZE)
+    let niche = prepare_opt_id(SIZE, id1, id2)
+    let prep_ns = timer_elapsed(prep_start)
+    let op_start = timer_start()
+    let checksum = lookup_optionals(tagged, niche, id1, SIZE, ROUNDS)
+    let op_ns = timer_elapsed(op_start)
+    println(prep_ns)
+    println(op_ns)
+    println(checksum)
+}
