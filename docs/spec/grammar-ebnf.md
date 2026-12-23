@@ -128,6 +128,8 @@ STRING_LIT     = SINGLE_LINE_STRING | MULTILINE_STRING ;
 MULTILINE_STRING = '"""' { MultilineStringItem } '"""' ;
 ```
 
+렉서는 이어 쓴 `>`를 `>>`, `>=`, `>>=` 토큰으로 묶는다. `GenericArgs`를 닫는 자리에서는 첫 `>`만 닫는 괄호로 읽고 나머지를 다음 토큰으로 읽으므로 `Gen<Gen<i64>>`에 공백이 필요 없다. 식에서는 `<`가 이름에 붙어 있을 때만 `>>`가 타입 인자를 닫을 수 있다. `f(a < b, c < d >> (e))`의 `>>`는 시프트다.
+
 `MultilineStringItem`은 리터럴 문자, 기존 문자열 이스케이프, 보간을 포함한다. 보간 바깥의 첫 이스케이프되지 않은 삼중 큰따옴표가 리터럴을 닫는다. 구분자 사이의 들여쓰기와 LF·CRLF는 값에 포함한다. [문자열과 표준 출력](avocet-spec.ko.md#문자열과-표준-출력)
 
 ### 첫 줄 shebang

@@ -1,0 +1,56 @@
+// A `>>` that closes two type argument lists is not a shift, in types and in expressions.
+use std.arena
+
+struct Gen<T> {
+    v: T
+}
+
+// Only declared: native code does not support a generic struct as a field yet.
+struct Holder {
+    gen: Gen<Gen<i64>>
+}
+
+fn inner(x: Gen<Gen<i64>>) -> i64 {
+    return x.v.v
+}
+
+fn deepest(x: Gen<Gen<Gen<i64>>>) -> i64 {
+    return x.v.v.v
+}
+
+fn wrap(n: i64) -> Gen<Gen<i64>> {
+    return Gen<Gen<i64>> { v: Gen { v: n } }
+}
+
+fn count(a: bool, b: bool) -> i64 {
+    let mut n = 0
+    if a {
+        n += 1
+    }
+    if b {
+        n += 1
+    }
+    return n
+}
+
+test "nested type arguments close together" {
+    assert inner(wrap(3)) == 3
+    assert deepest(Gen { v: wrap(4) }) == 4
+    let pool = arena.Pool.new<Gen<i64>>()
+    assert pool.len() == 0
+}
+
+test "shifts stay shifts" {
+    let a = 1
+    let b = 64
+    let c = 2
+    assert a < b >> c
+    assert count(a < b, c < b >> c) == 2
+    let mut n = 64
+    n >>= 2
+    assert n == 16
+}
+
+fn main() {
+    println(inner(wrap(7)))
+}

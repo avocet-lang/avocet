@@ -6,7 +6,6 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- [중첩 제네릭 타입의 `>>`를 거부하는 파서](../hotfix/2026-12-23-nested-generic-closing.md)
 - [왼쪽 `none`과 타입이 덜 정해진 `Result`의 비교](../hotfix/2026-12-23-equality-operand-typing.md)
 - [`Pool<Id<T>>`의 코드 생성 실패](../hotfix/2026-12-23-pool-of-id-native-codegen.md)
 

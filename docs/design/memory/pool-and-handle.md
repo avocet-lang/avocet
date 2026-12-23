@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-23
 related: [ADR-0004, RFC-0023, DESIGN-MEM-006, DESIGN-MEM-004, ARCH-MEM-001]
 ---
 
@@ -93,6 +93,8 @@ ID 저장 공간은 16바이트다. 조회에는 식별자 비교가 추가된�
 기존 128-bit Id ABI와 Pool operation은 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)) 및 backend에 구현되어 있다. RFC-0023의 retired sentinel, `E3026`, generation 경계 회귀와 backend parity는 아직 구현해야 한다.
 
 ## Known Limitations
+
+Cranelift arena slots currently pass one-word values through the Pool runtime ABI. `Pool<Id<T>>` and `Pool<Id<T>?>` are rejected with `E4017`; descriptor-sized slots are proposed in [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md). [The diagnostic regression](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs) checks local, field, parameter and return positions.
 
 클로저의 캡처 슬롯은 한 워드라서 `Id<T>`를 캡처할 수 없다. [함수 값](../codegen/function-values.md#known-limitations)
 
