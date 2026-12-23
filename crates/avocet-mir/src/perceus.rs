@@ -463,12 +463,16 @@ fn transform_body(
                 });
             }
             new_insts.push(inst.clone());
-            // A pattern binding borrows a payload out of its box; the destination owns a copy.
+            // A pattern binding borrows a payload out of its box; the destination owns a copy,
+            // unless it is a borrowed local, which takes no reference.
             if let MirInst::Assign {
                 place,
                 rvalue: MirRvalue::VariantField { .. },
                 ..
             } = inst
+                && !exact_var_key(place)
+                    .and_then(|key| vars.get(&key))
+                    .is_some_and(|m| m.is_borrowed_local)
                 && let Some(ty) = resolve_place_ty(place, &vars, struct_fields)
                 && needs_rc(&ty)
             {

@@ -510,7 +510,6 @@ struct FnLowerer<'a> {
     struct_fields: &'a StructFieldTys,
     value_layouts: &'a ValueLayouts<'a>,
     enum_defs: &'a EnumDefs,
-    value_eq_plans: &'a HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -757,7 +756,6 @@ impl<'a> FnLowerer<'a> {
             struct_fields,
             value_layouts,
             enum_defs,
-            value_eq_plans: &cfg.value_eq_plans,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -2483,288 +2481,61 @@ impl<'a> FnLowerer<'a> {
                 {
                     return self.lower_wasm_narrow_binop(*op, (lv, lty), (rv, rty), target, ops);
                 }
-                if self.wasm
+                let negate = ("negate".to_string(), MlirAttr::Bool(*op == BinaryOp::Ne));
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(Ty::Map { value, .. }) =
+                        [left, right].into_iter().find_map(|operand| match operand {
+                            MirOperand::Place(place) => self.place_avo_ty(place),
+                            _ => None,
+                        })
+                {
+                    // DESIGN-FE-003: only the Map primitive of a Map's generated equality
+                    // function stays a `Binary`. Values compare by a primitive comparison or by
+                    // the value type's generated function; no plan crosses into the backend.
+                    let value_attr = match map_value_kind(&value) {
+                        Some(kind) => ("value_kind".to_string(), MlirAttr::Str(kind.into())),
+                        None => (
+                            "value_fn".to_string(),
+                            MlirAttr::Str(avocet_mir::value_eq_glue::eq_function_name(&value)),
+                        ),
+                    };
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.map_eq".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![value_attr, negate],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if (self.wasm || self.native_release)
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(ty) = [left, right].into_iter().find_map(|operand| {
-                        if let MirOperand::Place(place) = operand {
-                            self.place_avo_ty(place).filter(|ty| {
-                                matches!(ty, Ty::List(_) | Ty::Optional(_) | Ty::Result { .. })
-                            })
-                        } else {
-                            None
+                    && let Some((value, ty)) = match (left, right) {
+                        (MirOperand::Place(place), MirOperand::ConstNone) => {
+                            Some(((lv.clone(), lty.clone()), self.place_avo_ty(place)))
                         }
-                    })
+                        (MirOperand::ConstNone, MirOperand::Place(place)) => {
+                            Some(((rv.clone(), rty.clone()), self.place_avo_ty(place)))
+                        }
+                        _ => None,
+                    }
+                    .and_then(|(value, ty)| Some((value, ty?)))
+                    && matches!(ty, Ty::Optional(_))
+                    // Release compares the two-word `Id<T>?` as an `i128` in `lower_binop`.
+                    && (self.wasm || !avocet_hir::has_primitive_equality(&ty))
                 {
+                    // `x == none` reads only the tag: a null box or a zero `Id` handle.
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.wasm_eq".into(),
+                        op_name: "avocet.none_eq".into(),
                         result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: {
-                            let mut attrs = vec![
-                                (
-                                    "type".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(&ty).expect("Ty is serializable"),
-                                    ),
-                                ),
-                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            ];
-                            if let Some(plan) = self.value_eq_plans.get(&span) {
-                                attrs.push((
-                                    "plan".into(),
-                                    MlirAttr::Str(
-                                        serde_json::to_string(plan)
-                                            .expect("ValueEqPlan is serializable"),
-                                    ),
-                                ));
-                            }
-                            attrs
-                        },
-                    });
-                    return (res, MlirType::I1);
-                }
-                if (self.native_release || self.wasm)
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && matches!(
-                        plan.node(plan.root).kind,
-                        avocet_hir::ValueEqKind::RecordEq { .. }
-                            | avocet_hir::ValueEqKind::TupleEq { .. }
-                    )
-                {
-                    let layout = self
-                        .value_layouts
-                        .record_layout(&plan.node(plan.root).ty)
-                        .expect("validated aggregate equality has a value layout");
-                    let layouts: Vec<Vec<usize>> = plan
-                        .nodes
-                        .iter()
-                        .map(|node| match node.kind {
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
-                                self.value_layouts
-                                    .record_layout(&node.ty)
-                                    .expect("validated aggregate equality has a value layout")
-                                    .field_offsets
-                            }
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_aggregate".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
+                        operands: vec![value],
                         attrs: vec![
                             (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
+                                "two_word".into(),
+                                MlirAttr::Bool(is_two_word_id_optional(&ty)),
                             ),
-                            (
-                                "offsets".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&layout.field_offsets)
-                                        .expect("field offsets are serializable"),
-                                ),
-                            ),
-                            (
-                                "layouts".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&layouts)
-                                        .expect("aggregate layouts are serializable"),
-                                ),
-                            ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                        ],
-                    });
-                    return (res, MlirType::I1);
-                }
-                if (self.native_release || self.wasm)
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && matches!(
-                        plan.node(plan.root).kind,
-                        avocet_hir::ValueEqKind::MapEq { .. }
-                    )
-                {
-                    let layouts: Vec<Vec<usize>> = plan
-                        .nodes
-                        .iter()
-                        .map(|node| match node.kind {
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
-                                self.value_layouts
-                                    .record_layout(&node.ty)
-                                    .expect("validated Map equality aggregate has a layout")
-                                    .field_offsets
-                            }
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_map".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
-                            ),
-                            (
-                                "layouts".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&layouts)
-                                        .expect("Map aggregate layouts are serializable"),
-                                ),
-                            ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                        ],
-                    });
-                    return (res, MlirType::I1);
-                }
-                if self.native_release
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
-                        &plan.node(plan.root).kind
-                    && matches!(
-                        (&plan.node(*element).ty, &plan.node(*element).kind),
-                        (
-                            _,
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                                | avocet_hir::ValueEqKind::TupleEq { .. }
-                        ) | (Ty::Named { .. }, avocet_hir::ValueEqKind::VariantEq { .. })
-                    )
-                {
-                    let layouts: Vec<Vec<usize>> = plan
-                        .nodes
-                        .iter()
-                        .map(|node| match node.kind {
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
-                                self.value_layouts
-                                    .record_layout(&node.ty)
-                                    .expect("validated list aggregate equality has a layout")
-                                    .field_offsets
-                            }
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_list_composite".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
-                            ),
-                            (
-                                "layouts".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&layouts)
-                                        .expect("aggregate layouts are serializable"),
-                                ),
-                            ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                        ],
-                    });
-                    return (res, MlirType::I1);
-                }
-                if self.native_release
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && matches!(
-                        plan.node(plan.root).kind,
-                        avocet_hir::ValueEqKind::VariantEq { .. }
-                    )
-                    && matches!(
-                        plan.node(plan.root).ty,
-                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. }
-                    )
-                    && !matches!(
-                        &plan.node(plan.root).ty,
-                        Ty::Optional(inner)
-                            if matches!(inner.as_ref(), Ty::Named { name, .. }
-                                if name == "std.arena.Id" || name == "ffi.Ptr")
-                    )
-                    && lty == MlirType::AvocetObj
-                    && rty == MlirType::AvocetObj
-                {
-                    let layouts: Vec<Vec<usize>> = plan
-                        .nodes
-                        .iter()
-                        .map(|node| match node.kind {
-                            avocet_hir::ValueEqKind::RecordEq { .. }
-                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
-                                self.value_layouts
-                                    .record_layout(&node.ty)
-                                    .expect("validated aggregate equality has a value layout")
-                                    .field_offsets
-                            }
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_variant".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
-                            ),
-                            (
-                                "layouts".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(&layouts)
-                                        .expect("aggregate layouts are serializable"),
-                                ),
-                            ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                        ],
-                    });
-                    return (res, MlirType::I1);
-                }
-                if self.native_release
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some(plan) = self.value_eq_plans.get(&span)
-                    && let avocet_hir::ValueEqKind::SequenceEq { .. } = &plan.node(plan.root).kind
-                {
-                    let kind = plan
-                        .sequence_eq_kind(plan.root)
-                        .expect("sequence equality plan has a runtime kind");
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.value_eq_list".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            ("kind".into(), MlirAttr::Int(kind)),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
-                            (
-                                "plan".into(),
-                                MlirAttr::Str(
-                                    serde_json::to_string(plan)
-                                        .expect("ValueEqPlan is serializable"),
-                                ),
-                            ),
+                            negate,
                         ],
                     });
                     return (res, MlirType::I1);
@@ -4690,6 +4461,38 @@ impl<'a> FnLowerer<'a> {
             HirExprKind::Binary { op, left, right } => {
                 let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
                 let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && !avocet_hir::has_primitive_equality(&left.ty)
+                {
+                    // DESIGN-FE-003: the same generated equality function the body calls.
+                    let callee = avocet_mir::value_eq_glue::eq_function_name(&left.ty);
+                    if !matches!(self.fn_ret_tys.get(&callee), Some(Some(MlirType::I1))) {
+                        return None;
+                    }
+                    let equal = self.fresh_val();
+                    ops.push(MlirOp::FuncCall {
+                        result: Some((equal.clone(), MlirType::I1)),
+                        callee,
+                        args: vec![(lv, lty), (rv, rty)],
+                    });
+                    if *op == BinaryOp::Eq {
+                        return Some((equal, MlirType::I1));
+                    }
+                    let truth = self.fresh_val();
+                    ops.push(MlirOp::ConstBool {
+                        result: truth.clone(),
+                        value: true,
+                    });
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::ArithIntBin {
+                        result: res.clone(),
+                        op: ArithIntBinOp::XorI,
+                        lhs: equal,
+                        rhs: truth,
+                        ty: MlirType::I1,
+                    });
+                    return Some((res, MlirType::I1));
+                }
                 let scalar = |ty: &MlirType| {
                     matches!(
                         ty,
@@ -6420,4 +6223,30 @@ fn kernel_expr_kind(kind: &MirExprKind) -> &'static str {
         MirExprKind::ConstRef { .. } => "constant reference",
         _ => "unsupported expression",
     }
+}
+
+/// The primitive comparison of a Map value type for `avocet.map_eq`, or `None` when its
+/// values compare through their generated equality function.
+fn map_value_kind(ty: &Ty) -> Option<&'static str> {
+    if !avocet_hir::has_primitive_equality(ty) {
+        return None;
+    }
+    Some(match ty {
+        Ty::Bool | Ty::I8 | Ty::U8 => "i8",
+        Ty::I16 | Ty::U16 => "i16",
+        Ty::I32 | Ty::U32 => "i32",
+        Ty::F32 => "f32",
+        Ty::F64 => "f64",
+        Ty::Str => "str",
+        Ty::Unit => "unit",
+        Ty::Named { name, .. } if name == "std.arena.Id" => "id",
+        ty if is_two_word_id_optional(ty) => "id",
+        _ => "i64",
+    })
+}
+
+/// Whether an `Optional` is the two-word `Id<T>?`, whose `none` is the zero handle.
+fn is_two_word_id_optional(ty: &Ty) -> bool {
+    matches!(ty, Ty::Optional(inner)
+        if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"))
 }

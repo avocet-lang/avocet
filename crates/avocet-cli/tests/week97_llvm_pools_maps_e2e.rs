@@ -359,12 +359,14 @@ fn map_lookup_preserves_owned_values_and_scalar_bits() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
+    // `i64?`, `str?` and `str??` compare through their generated equality functions
+    // (DESIGN-FE-003), and `x == none` is a native null test, so every function stays in LLVM.
     debug_and_release(
         "map_reads",
         &source,
-        3,
-        2,
-        &["main"],
+        6,
+        6,
+        &[],
         Some(
             "0\n123\ntrue\n3.25\n1.5\n3\nab\n9\nword 5\ntrue\ntrue\ntrue\n1\n17\ntrue\ntrue\ntrue\ntrue\n1\n3\n",
         ),
@@ -549,11 +551,12 @@ fn list_mutation_matches_debug_and_preserves_cow_ownership() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
+    // `i64?` and `str?` compare through their generated equality functions (DESIGN-FE-003).
     debug_and_release(
         "list_mutation",
         &source,
-        1,
-        1,
+        3,
+        3,
         &[],
         Some("true\ntrue\ntrue\ntrue\n2\n4\n6\ntrue\n2\nfirst\nlast\n0\n"),
     );
@@ -1012,8 +1015,10 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     ("remediation_r2_checked", 6, 6, &[]),
     (
         "remediation_r2_collections",
-        5,
-        3,
+        // One more function: the generated equality function of a compared type
+        // (DESIGN-FE-003), which LLVM compiles.
+        6,
+        4,
         &[
             "'summary' (operation 'words.__sorted_str')",
             "'parsed' (operation 'text.lines')",

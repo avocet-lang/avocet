@@ -3,10 +3,10 @@ title: 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다
 id: ADR-0021
 type: adr
 status: active
-implementation: not-started
+implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-22
-related: [RFC-0019, RFC-0023, ADR-0004, DESIGN-MIR-004, DESIGN-MEM-007]
+last-reviewed: 2026-12-23
+related: [RFC-0019, RFC-0023, ADR-0004, ADR-0024, DESIGN-MIR-004, DESIGN-FE-003, DESIGN-MEM-007]
 ---
 
 # ADR-0021: 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다
@@ -33,7 +33,8 @@ IEEE float equality는 구성 요소에 재귀 적용한다. `Id<T>`는 payload 
 - backend와 runtime helper는 입력을 clone/move하거나 불필요한 COW 분리를 만들지 않는다.
 - 실제 LLVM Release와 지원 WASM의 결과·진단을 검증해야 하며 fallback은 LLVM 완료 근거가 아니다.
 - 구현·성능·Strict Allocation Audit가 끝날 때까지 LANG-6은 완료가 아니다.
+- backend가 plan을 해석하는 방식은 [ADR-0024](0024-structural-equality-functions.md)의 MIR 비교 함수로 바뀌었다.
 
 ## Related Documents
 
-[RFC-0019](../rfcs/0019-structural-value-comparison.md) · [ValueEqPlan 설계](../design/mir/value-equality-plan.md) · [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)
+[RFC-0019](../rfcs/0019-structural-value-comparison.md) · [ADR-0024](0024-structural-equality-functions.md) · [ValueEqPlan 설계](../design/mir/value-equality-plan.md) · [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)

@@ -21,6 +21,7 @@ pub mod project_types;
 pub mod promote;
 mod task_outline;
 pub mod uniqueness;
+pub mod value_eq_glue;
 
 use avocet_diag::{AiJsonReport, Diagnostic, ErrorCode, Severity, SourceFile, SpanRole};
 use avocet_hir::HirProgram;
@@ -134,6 +135,9 @@ fn lower_with_imports(
             .build(),
         );
     }
+    // Every plan is concrete now: generate the equality function of each compared type before
+    // ownership analysis infers their borrowed parameters (DESIGN-FE-003).
+    value_eq_glue::run_value_eq_glue_pass(source, &mut program);
     let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
     if !requests.is_empty() && !for_codegen {
         rebuild_cfgs(source, &mut program, false);

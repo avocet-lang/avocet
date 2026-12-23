@@ -468,8 +468,14 @@ pub fn main() {
     let text = report
         .module
         .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
-    assert!(text.contains("avocet.wasm_eq"), "{text}");
-    assert!(text.contains("SequenceEq"), "{text}");
+    // The comparison calls the generated equality function of `[i64]`, which the module
+    // defines and the WASM emitter compiles like any other function (DESIGN-FE-003).
+    let list_eq = avocet_mir::value_eq_glue::eq_function_name(&avocet_hir::Ty::List(Box::new(
+        avocet_hir::Ty::I64,
+    )));
+    assert!(text.contains(&format!("func.call @{list_eq}(")), "{text}");
+    assert!(text.contains(&format!("func.func @{list_eq}(")), "{text}");
+    assert!(!report.binary.core_wasm.is_empty());
 }
 
 #[test]
@@ -495,9 +501,26 @@ pub fn nested_eq(a: Nested, b: Nested) -> bool { return a == b }
     let text = report
         .module
         .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
-    assert!(text.contains("avocet.value_eq_aggregate"), "{text}");
-    assert!(text.contains("RecordEq"), "{text}");
-    assert!(text.contains("TupleEq"), "{text}");
+    // Each compared type has one generated function in the module. A nested Record of
+    // primitive fields alone (`Inner`) is compared inline in its parent's function.
+    let named = |name: &str| avocet_hir::Ty::Named {
+        name: name.into(),
+        args: Vec::new(),
+    };
+    for ty in [
+        named("Pair"),
+        named("Nested"),
+        avocet_hir::Ty::Tuple(vec![avocet_hir::Ty::I64, avocet_hir::Ty::Str]),
+    ] {
+        let name = avocet_mir::value_eq_glue::eq_function_name(&ty);
+        assert!(
+            text.contains(&format!("func.func @{name}(")),
+            "{ty}: {text}"
+        );
+    }
+    let inner = avocet_mir::value_eq_glue::eq_function_name(&named("Inner"));
+    assert!(!text.contains(&format!("@{inner}")), "{text}");
+    assert!(!report.binary.core_wasm.is_empty());
 }
 
 #[test]

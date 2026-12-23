@@ -555,7 +555,7 @@ fn unify_param_ty(
     }
 }
 
-fn mangle_ty(ty: &Ty) -> String {
+pub(crate) fn mangle_ty(ty: &Ty) -> String {
     match ty {
         Ty::I8 => "i8".to_string(),
         Ty::I16 => "i16".to_string(),

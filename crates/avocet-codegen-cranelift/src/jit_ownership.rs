@@ -1761,54 +1761,16 @@ fn cfg_body_supported(
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
-                                // Optionals, results and lists compare by variant, payload and
-                                // element, as in the tree translator.
-                                (Some(lhs), Some(rhs))
-                                    if lhs == rhs && super::needs_structural_eq(&lhs) =>
-                                {
+                                // DESIGN-FE-003: other structural comparisons are calls to
+                                // generated equality functions; only the Map primitive inside
+                                // a Map's own function stays a `Binary`.
+                                (Some(lhs @ Ty::Map { .. }), Some(rhs)) if lhs == rhs => {
+                                    let Ty::Map { value, .. } = &lhs else { unreachable!() };
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                                }
-                                (Some(lhs), Some(rhs))
-                                    if lhs == rhs
-                                        && cfg.value_eq_plans.values().any(|plan| {
-                                            plan.node(plan.root).ty == lhs
-                                                && matches!(
-                                                    plan.node(plan.root).kind,
-                                                    avocet_hir::ValueEqKind::RecordEq { .. }
-                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
-                                                        | avocet_hir::ValueEqKind::MapEq { .. }
-                                                )
-                                                || plan.node(plan.root).ty == lhs
-                                                    && matches!(
-                                                        (
-                                                            &plan.node(plan.root).ty,
-                                                            &plan.node(plan.root).kind,
-                                                        ),
-                                                        (
-                                                            Ty::Named { .. },
-                                                            avocet_hir::ValueEqKind::VariantEq { variants },
-                                                        ) if variants.iter().all(|(_, fields)| {
-                                                            fields.iter().all(|id| {
-                                                                let node = plan.node(*id);
-                                                                matches!(
-                                                                    node.kind,
-                                                                    avocet_hir::ValueEqKind::ScalarEq
-                                                                        | avocet_hir::ValueEqKind::SequenceEq { .. }
-                                                                        | avocet_hir::ValueEqKind::RecordEq { .. }
-                                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
-                                                                ) || matches!(
-                                                                    (&node.ty, &node.kind),
-                                                                    (
-                                                                        Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. },
-                                                                        avocet_hir::ValueEqKind::VariantEq { .. },
-                                                                    )
-                                                                )
-                                                            })
-                                                        })
-                                                    )
-                                        }) =>
-                                {
-                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                        && (avocet_hir::has_primitive_equality(value)
+                                            || callees.contains_key(
+                                                &avocet_mir::value_eq_glue::eq_function_name(value),
+                                            ))
                                 }
                                 (Some(Ty::Str), Some(Ty::Str)) => {
                                     matches!(op, BinaryOp::Add | BinaryOp::Eq | BinaryOp::Ne)

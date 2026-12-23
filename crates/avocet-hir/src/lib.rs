@@ -37,7 +37,7 @@ pub use ty::{Ty, int_literal_value};
 pub use value_eq::{
     EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
     ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,
-    ValueEqRequirement,
+    ValueEqRequirement, has_primitive_equality,
 };
 pub use value_layout::{
     AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation, is_niche_optional, needs_rc,
@@ -252,15 +252,24 @@ fn bad(
         let parsed = avocet_parser::parse(&src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let hir = lower_and_check(&src, &parsed.program);
+        // `{str: u8}` has value equality (RFC-0019): its values compare through the common
+        // equality functions (DESIGN-FE-003), so only the other nine comparisons are rejected.
         assert_eq!(
             hir.diagnostics.len(),
-            10,
-            "expected 10 E4001 errors, got:\n{:#?}",
+            9,
+            "expected 9 E4001 errors, got:\n{:#?}",
             hir.diagnostics
         );
         assert!(
             hir.diagnostics.iter().all(|d| d.code.as_str() == "E4001"),
             "expected only E4001 diagnostics, got {:?}",
+            hir.diagnostics
+        );
+        assert!(
+            hir.diagnostics
+                .iter()
+                .all(|d| !d.message.contains("Map value")),
+            "Map equality over u8 values is accepted, got {:?}",
             hir.diagnostics
         );
     }

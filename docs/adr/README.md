@@ -27,3 +27,4 @@
 | [0021](0021-structural-value-equality.md) | 공통 ValueEqPlan으로 구조적 값 동등 비교를 정한다 |
 | [0022](0022-build-and-run-diagnostic-reports.md) | `build`와 `run`도 경고를 보고하고 `run`은 진단을 표준 오류로 낸다 |
 | [0023](0023-persistent-object-cache.md) | Cranelift 객체를 함수 단위로 CLIF를 키로 하여 디스크에 보관한다 |
+| [0024](0024-structural-equality-functions.md) | 구조적 동등 비교는 concrete 타입별 MIR 비교 함수로 구현한다 |

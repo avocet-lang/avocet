@@ -96,7 +96,17 @@ fn comparison_temporaries_are_dropped_in_mir() {
         .nth(1)
         .and_then(|body| body.split("\n}\n").next())
         .unwrap();
-    let compared = body.find("_t4 = limit == _t3").expect(body);
+    // `Duration?` compares through its generated equality function (DESIGN-FE-003), which
+    // borrows both operands; the temporary is released after the call.
+    let compared = body.find("_t4 = __eq$opt_std_time_Duration$").expect(body);
+    assert!(
+        body[compared..]
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("(limit, _t3)"),
+        "{body}"
+    );
     let dropped = body.find("drop(_t3)").expect(body);
     assert!(compared < dropped, "{body}");
     assert_eq!(body.matches("drop(_t3)").count(), 1, "{body}");

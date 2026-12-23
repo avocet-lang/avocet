@@ -25,6 +25,29 @@ fn text(out: &std::process::Output) -> String {
     )
 }
 
+/// Asserts that LLVM compiled every function of the build: `llvm-fns=n/n`, no Cranelift fallback.
+fn assert_all_functions_use_llvm(build: &std::process::Output) {
+    let summary = String::from_utf8_lossy(&build.stdout);
+    let counts = summary
+        .split("llvm-fns=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|counts| counts.split_once('/'))
+        .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(build)));
+    assert_eq!(counts.0, counts.1, "{}", text(build));
+}
+
+/// Asserts that the LLVM IR defines the generated equality function of a compared type
+/// (DESIGN-FE-003) and returns how many such functions it defines.
+fn llvm_equality_functions(ir: &str) -> usize {
+    let count = ir
+        .lines()
+        .filter(|line| line.starts_with("define ") && line.contains("__eq$"))
+        .count();
+    assert!(count > 0, "{ir}");
+    count
+}
+
 #[test]
 fn llvm_release_consumes_value_eq_plans_for_lists_records_and_tuples() {
     let dir = scratch("release");
@@ -192,15 +215,12 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=43/43"), "{}", text(&build));
+    assert_all_functions_use_llvm(&build);
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
-    assert!(
-        ir.contains("call i64 @avocet_list_eq("),
-        "{}\n{ir}",
-        text(&build)
-    );
-    assert!(ir.matches("call i64 @avocet_list_eq(").count() >= 4, "{ir}");
+    // Lists, records, tuples and enums compare through their generated functions, one per
+    // compared type, which LLVM compiles like any other function.
+    assert!(llvm_equality_functions(&ir) >= 10, "{ir}");
     assert!(ir.contains("call i64 @avocet_str_eq(ptr"), "{ir}");
     assert!(ir.contains("fcmp oeq double"), "{ir}");
     let run = Command::new(&executable).output().unwrap();
@@ -442,13 +462,13 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=15/15"), "{}", text(&build));
+    assert_all_functions_use_llvm(&build);
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(ir.contains("@avocet_map_iter_next_v1"), "{ir}");
     assert!(ir.contains("@avocet_map_lookup_borrowed_v1"), "{ir}");
     // `str?` values are stored through a descriptor generated for their release layout.
     assert!(ir.contains("@avocet.map.descriptor."), "{ir}");
-    assert!(ir.contains("@avocet_list_eq"), "{ir}");
+    llvm_equality_functions(&ir);
     assert!(ir.contains("fcmp oeq double"), "{ir}");
 
     let run = Command::new(&executable).output().unwrap();
@@ -533,11 +553,8 @@ pub fn main() {
         .unwrap();
     assert!(build.status.success(), "{}", text(&build));
     let summary = String::from_utf8_lossy(&build.stdout);
-    assert!(
-        summary.contains("LLVM -O3:") && summary.contains("llvm-fns=5/5"),
-        "{}",
-        text(&build)
-    );
+    assert!(summary.contains("LLVM -O3:"), "{}", text(&build));
+    assert_all_functions_use_llvm(&build);
     let run = Command::new(&executable).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     let release_stdout = String::from_utf8(run.stdout).unwrap();

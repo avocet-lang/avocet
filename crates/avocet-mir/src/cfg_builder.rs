@@ -211,7 +211,6 @@ struct CfgFnBuilder<'a> {
     ascii_comparison_bytes: HashMap<LocalId, MirOperand>,
     /// Locals bound directly to a list element they borrow (see [`MirCfgLocal::borrowed`]).
     borrowed_locals: HashSet<LocalId>,
-    value_eq_plans: HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
 }
 
 impl<'a> CfgFnBuilder<'a> {
@@ -249,7 +248,6 @@ impl<'a> CfgFnBuilder<'a> {
             cstr_pin_sources: HashMap::new(),
             ascii_comparison_bytes: HashMap::new(),
             borrowed_locals: HashSet::new(),
-            value_eq_plans: HashMap::new(),
         }
     }
 
@@ -277,7 +275,6 @@ impl<'a> CfgFnBuilder<'a> {
             return_type: self.return_type,
             temps: self.temps,
             blocks: self.blocks,
-            value_eq_plans: self.value_eq_plans,
             elided_rc_pairs: 0,
         }
     }
@@ -649,7 +646,14 @@ impl<'a> CfgFnBuilder<'a> {
                 if self.terminated {
                     return;
                 }
-                if borrowed {
+                // A mutable borrowed binding is the cursor of a generated equality function
+                // (DESIGN-FE-003): every value it is bound to is kept alive by a parameter, so
+                // binding or rebinding it takes no reference.
+                let cursor = self
+                    .locals
+                    .get(local_id.0)
+                    .is_some_and(|l| l.borrowed && l.is_mut);
+                if borrowed || cursor {
                     self.borrowed_locals.insert(*local_id);
                 }
                 self.push_inst(MirInst::StorageLive {
@@ -1720,10 +1724,45 @@ impl<'a> CfgFnBuilder<'a> {
                         expr.span,
                     );
                 }
-                // The byte comparison above has integer operands, so the `str` plan of this
-                // expression must not reach the backends for it.
-                if let Some(plan) = value_eq_plan {
-                    self.value_eq_plans.insert(expr.span, plan.clone());
+                // A structural comparison calls the generated equality function of its type
+                // (DESIGN-FE-003); `!=` negates the result of the same call. The Map function's
+                // own body is the one place that keeps the Map comparison.
+                if let Some(plan) = value_eq_plan
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && crate::value_eq_glue::eq_lowering(plan, plan.root)
+                        == crate::value_eq_glue::EqLowering::Function
+                {
+                    let ty = &plan.node(plan.root).ty;
+                    let callee = crate::value_eq_glue::eq_function_name(ty);
+                    let is_map = matches!(
+                        plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::MapEq { .. }
+                    );
+                    if !(is_map && callee == self.name) {
+                        let lhs = self.lower_expr(left);
+                        let rhs = self.lower_expr(right);
+                        let args = [lhs, rhs]
+                            .into_iter()
+                            .map(|operand| MirCfgArg {
+                                operand,
+                                pass_by_mut: false,
+                            })
+                            .collect();
+                        let equal =
+                            self.assign_temp(Ty::Bool, MirRvalue::Call { callee, args }, expr.span);
+                        return if *op == BinaryOp::Ne {
+                            self.assign_temp(
+                                Ty::Bool,
+                                MirRvalue::Unary {
+                                    op: avocet_parser::UnaryOp::Not,
+                                    operand: equal,
+                                },
+                                expr.span,
+                            )
+                        } else {
+                            equal
+                        };
+                    }
                 }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
@@ -2724,6 +2763,15 @@ impl<'a> CfgFnBuilder<'a> {
 
     fn bind_pattern_local(&mut self, id: LocalId, rvalue: MirRvalue, span: ByteSpan) {
         let name = self.local_name(id);
+        // A borrowed payload binding (a generated equality function's, DESIGN-FE-003) reads
+        // a part of a parameter that outlives it, so it owns no reference.
+        if self
+            .locals
+            .get(id.0)
+            .is_some_and(|l| l.borrowed && !l.is_mut)
+        {
+            self.borrowed_locals.insert(id);
+        }
         self.push_inst(MirInst::StorageLive {
             local: id,
             name: name.clone(),

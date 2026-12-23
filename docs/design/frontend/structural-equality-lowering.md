@@ -2,11 +2,11 @@
 title: 구조적 동등 비교의 MIR 비교 함수 생성
 id: DESIGN-FE-003
 type: design
-status: draft
-implementation: not-started
+status: active
+implementation: partial
 since: v0.1.4
 last-reviewed: 2026-12-23
-related: [RFC-0019, ADR-0021, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
+related: [RFC-0019, ADR-0021, ADR-0024, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
 ---
 
 # 구조적 동등 비교의 MIR 비교 함수 생성
@@ -15,49 +15,40 @@ related: [RFC-0019, ADR-0021, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DE
 
 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)의 `==`와 `!=`를 구현하는 방법을 정한다. 비교 의미와 `ValueEqPlan`의 형태는 [ValueEqPlan 설계](../mir/value-equality-plan.md)(DESIGN-MIR-004)를 따르며, 이 문서는 그 계약을 반복하지 않는다.
 
-이 설계는 concrete plan을 MIR 단계에서 **비교 함수(equality glue)** 로 바꾼다. 비교 함수는 concrete 타입마다 하나씩 생성하는 일반 CFG 함수다. 구조 비교 위치는 그 함수의 호출이 된다. 이렇게 하면 Cranelift, LLVM, WASM은 비교 알고리즘을 따로 갖지 않고, 이미 지원하는 필드·원소·variant 접근, 분기, 반복과 호출을 코드 생성한다.
+이 설계는 concrete plan을 MIR 단계에서 **비교 함수(equality glue)** 로 바꾼다. 비교 함수는 concrete 타입마다 하나씩 생성하는 일반 MIR 함수다. 구조 비교 위치는 그 함수의 호출이 된다. Cranelift, LLVM, WASM은 비교 알고리즘을 따로 갖지 않고, 이미 지원하는 field·원소·variant 접근, 분기, 반복과 호출을 코드 생성한다.
 
 ```text
 HIR ValueEqRequirement ─단형화→ concrete ValueEqPlan (DESIGN-MIR-004)
         │
-        ▼  avocet-mir: value_eq_glue
-CFG:  t = call eq$Point(borrow a, borrow b)        // 구조 비교
-      t = Binary(Eq, x, y)                          // scalar 비교
-CFG:  fn eq$Point(a: Point, b: Point) -> bool { field 순서 비교, 첫 불일치에서 false }
+        ▼  avocet-mir: value_eq_glue (tree MIR 함수 생성)
+fn __eq$Point$<hash>(a: Point, b: Point) -> bool { 선언 순서 field 비교 }
         │
-        ▼  일반 CFG 코드 생성(비교 전용 코드 없음)
+        ▼  CFG builder
+_t = __eq$Point$<hash>(a, b)          // 구조 비교
+_t = Binary(Eq, x, y)                 // scalar·identity 비교
+        │
+        ▼  일반 CFG 코드 생성(비교 전용 코드 없음, Map 순회만 primitive)
 Cranelift JIT/AOT · LLVM Release · WASM
 ```
 
-### 현행 구현 진단 (2026-12-23, `equality` 브랜치)
+### 도입 전 구현 진단 (커밋 `31fe911` 기준)
 
-이 설계는 아래 진단에서 출발한다. 근거는 커밋 `31fe911` 위의 작업 트리다.
+이 설계를 승인한 근거다. 진단한 코드는 이 설계의 구현으로 제거했다.
 
-**Plan은 재귀 구조지만 소비 코드는 재귀 합성이 아니다.** [`ValueEqKind`](../../../crates/avocet-hir/src/value_eq.rs)는 child `ValueEqPlanId`를 갖는 graph다. 그러나 각 backend의 소비 함수는 child kind 중 일부만 match하고 나머지는 `unsupported`로 거부한다.
-
-- Cranelift `emit_scalar_aggregate_eq`는 Record/Tuple child가 Record/Tuple/Scalar일 때만 처리한다.
-- `emit_enum_plan_eq`는 Optional/Result payload를 plan이 아니라 타입 기반 `emit_boxed_eq`로 넘긴다.
-- `emit_list_aggregate_eq`는 Record·Tuple·Enum·List 원소만 처리한다.
-
-새 중첩 조합은 그래서 소비 함수마다 새 match arm을 요구한다.
-
-**같은 알고리즘이 세 번 구현되고, 지원 판정이 다섯 곳에 있다.** 아래 크기는 소비 코드의 대략적인 줄 수다.
+- **Plan은 재귀 구조였지만 소비 코드는 재귀 합성이 아니었다.** backend 소비 함수는 child kind 중 일부만 match했다. 새 중첩 조합마다 소비 함수에 새 match arm이 필요했다.
+- **같은 알고리즘이 세 번 구현되고, 지원 판정이 다섯 곳에 있었다.**
 
 | 위치 | 구조 비교 코드 | 약 |
 | --- | --- | --- |
-| Cranelift [`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs) | `emit_boxed_eq`, `emit_tagged_eq`, `emit_scalar_aggregate_eq`, `emit_list_aggregate_eq`, `emit_enum_plan_eq`, `emit_scalar_map_eq`, `list_eq_kind`, `Binary` 위치의 plan 형태별 분기, `jit_ownership`·`jit_contracts`의 지원 판정 | 980줄 |
-| MLIR [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs) | plan을 JSON 문자열 속성으로 직렬화하는 `avocet.value_eq_{list,aggregate,list_composite,map,variant}` 5개 op | 270줄 |
-| LLVM [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs) | JSON 역직렬화와 `emit_aggregate_eq_node`, `emit_composite_list_eq`, `emit_scalar_map_eq`, `emit_variant_payload_eq`, `emit_variant_eq_node` | 970줄 |
-| LLVM 선택 [`native_release.rs`](../../../crates/avocet-codegen-mlir/src/native_release.rs) | `variant_eq_*_supported`, 5개 op의 JSON 재해석 | 200줄 |
-| WASM [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs) | `emit_aggregate_eq_node`, 타입 기반 `emit_value_eq`, `emit_payload_eq` | 250줄 |
-| Runtime [`core.rs`](../../../runtime/avocet-rt/src/core.rs) | `avocet_list_eq`의 정수 `kind` 해독(leaf 종류, Optional/Result 조합, nested depth) | 150줄 |
-| HIR [`value_eq.rs`](../../../crates/avocet-hir/src/value_eq.rs) | `validate_current_lowering` 허용 목록, `sequence_eq_kind` 인코더 | 355줄 |
+| Cranelift `jit.rs` | `emit_boxed_eq`, `emit_tagged_eq`, `emit_scalar_aggregate_eq`, `emit_list_aggregate_eq`, `emit_enum_plan_eq`, `emit_scalar_map_eq`, `list_eq_kind`, plan 형태별 분기, `jit_ownership`·`jit_contracts`의 지원 판정 | 980줄 |
+| MLIR `lower.rs` | plan을 JSON 문자열 속성으로 직렬화하는 `avocet.value_eq_{list,aggregate,list_composite,map,variant}` 5개 op | 270줄 |
+| LLVM `llvm_lower.rs` | JSON 역직렬화와 `emit_aggregate_eq_node` 등 5개 emitter | 970줄 |
+| LLVM 선택 `native_release.rs` | `variant_eq_*_supported`, 5개 op의 JSON 재해석 | 200줄 |
+| WASM `wasm_emit.rs` | `emit_aggregate_eq_node`, 타입 기반 `emit_value_eq`, `emit_payload_eq` | 250줄 |
+| Runtime `core.rs` | `avocet_list_eq`의 정수 `kind` 해독 | 150줄 |
+| HIR `value_eq.rs` | `validate_current_lowering` 허용 목록, `sequence_eq_kind` | 355줄 |
 
-Map value 종류를 판정하는 8개 boolean(`variant_scalar`, `variant_aggregate`, `list_value`, `composite_list_value`, `aggregate_value`, `enum_value`, `identity_value`, `nested_map_value`)은 HIR validator, Cranelift, LLVM에 거의 그대로 세 번 복제되어 있다. List `kind` 인코더도 plan 기반 `sequence_eq_kind`와 타입 기반 `list_eq_kind` 두 벌이다.
-
-LANG-6 커밋 13개(`62e7c9b`…`3394dda`)는 조합 하나를 추가할 때마다 이 중 5~8개 파일을 함께 고쳤다. 커밋 하나의 크기는 8줄에서 1,403줄이다.
-
-**두 비교 경로가 공존해 backend 결과가 다르다.** plan이 없는 위치에서는 타입 기반 경로를 쓴다. 이런 위치는 contract, plan 형태 분기에서 빠진 경우와 Optional/Result payload다. 타입 기반 경로의 `emit_boxed_eq`는 Record·Tuple·Enum을 8-byte word, 즉 주소로 비교한다. 작업 트리에서 다음을 재현했다.
+- **두 비교 경로가 공존해 backend 결과가 달랐다.** plan이 없는 위치의 타입 기반 경로는 Record·Tuple·Enum payload를 주소로 비교했다.
 
 | 식 | 기대 | Cranelift JIT·Debug AOT | 실제 LLVM Release | WASM |
 | --- | --- | --- | --- | --- |
@@ -66,182 +57,197 @@ LANG-6 커밋 13개(`62e7c9b`…`3394dda`)는 조합 하나를 추가할 때마�
 | `Holder.Maybe(Some(mk(1)))` 두 값 | `true` | `false` | `true` | 진단 |
 | `requires a == b` (`Flat?`) | 통과 | contract trap | — | — |
 
-검증 단계는 이 조합을 허용하므로 진단 없이 잘못된 값이 나온다. 반대로 `[S?]`, `S??`, `(i64, [i64])`와 List field를 가진 Record는 RFC상 비교 가능하다. 그런데 현재는 "type does not support value equality"라는 `E4001`로 거부된다. 언어 의미가 아니라 backend 미구현을 언어 규칙처럼 보고하는 셈이다.
+- **RFC상 비교 가능한 타입을 `E4001`로 거부했다.** `[S?]`, `S??`, `(i64, [i64])`, List field를 가진 Record가 해당한다.
+- **plan을 span으로 전달했다.** CFG는 plan을 `MirCfgBody.value_eq_plans: HashMap<ByteSpan, ValueEqPlan>`로 평탄화했고, backend는 명령의 span으로 찾았다. 파일과 인스턴스를 구분하지 않는 key였고, 충돌하면 조용히 덮어썼다.
 
-**같은 접근은 이미 모든 backend에서 동작한다.** `xs[i].id`(`[Flat]`), `match` Optional의 payload field, 사용자 Enum의 Record payload와 `[[i64]]` index를 쓰는 함수는 실제 LLVM Release에서 6/6 함수가 LLVM으로 선택된다. WASM에서도 실행 결과가 같다. MLIR에는 `avocet.variant_tag`와 `avocet.variant_field` op도 이미 있다. 즉 비교 코드가 필요로 하는 저장 레이아웃 접근은 backend마다 한 번씩 이미 구현되어 있다. 비교 전용 emitter가 그 접근을 다시 구현하는 것이 중복이다.
-
-**plan 전달.** tree MIR의 `MirExprKind::Binary { value_eq_plan }`은 node에 붙어 있어 안전하다. CFG는 이를 `MirCfgBody.value_eq_plans: HashMap<ByteSpan, ValueEqPlan>`로 평탄화하고, backend는 명령의 span으로 찾는다.
-
-`ByteSpan`은 `{start, end}`뿐이며 파일과 인스턴스를 구분하지 않는다. 현재 안전한 이유는 몇 가지 우연한 불변 조건이다.
-
-- tree 인라인이 단형화 이전에 같은 모듈의 비generic 함수만 대상으로 한다.
-- 단형화 뒤에 CFG를 다시 만든다(`monomorphize_with_cfgs` → `rebuild_cfgs`).
-- 한 파일 안에서 서로 다른 비교식은 span이 다르다.
-
-이 조건은 검사되지 않고, 충돌하면 `HashMap::insert`가 조용히 덮어쓴다. 일부 소비자는 span으로 찾지도 않는다. `jit_ownership`은 `value_eq_plans.values().any(|p| ty == lhs)`로 타입을 검색하고, `jit_contracts`는 타입에서 plan을 다시 만든다.
-
-### 지연의 근본 원인
-
-1. **소비 위치가 너무 낮다.** plan을 backend 코드 생성기가 직접 해석하므로 비교 알고리즘이 CLIF, 텍스트 LLVM IR, WASM 바이트로 세 번 쓰인다. 각 경로는 가능한 child 조합을 별도로 열거한다.
-2. **재귀가 plan graph가 아니라 고정된 kind 쌍 위에서 일어난다.** 그래서 지원 범위는 열거한 조합의 합집합이고, 새 nesting 깊이마다 작업이 늘어 수렴하지 않는다.
-3. **지원 판정을 여러 곳에서 맞춰야 한다.** `validate_current_lowering`, Release 선택, Cranelift ownership 판정이 각 backend 구현과 일치해야 한다.
-4. **runtime helper의 정수 `kind`는 composite를 표현하지 못한다.** 그래서 composite용 별도 경로가 생긴다.
-5. **site마다 inline 전개한다.** 함수 경계가 없으므로 재귀 타입을 표현할 수 없고, 비교 위치마다 같은 코드가 반복된다.
+근본 원인은 소비 위치가 backend 코드 생성기였다는 점이다. 그래서 재귀가 plan graph가 아니라 고정된 kind 쌍 위에서 일어났고, 지원 판정을 여러 곳에서 맞춰야 했다.
 
 ## Goals and Non-goals
 
 **목표**
 
 - plan graph를 한 곳(MIR)에서 재귀 합성해, 새 중첩 조합에 코드를 추가하지 않고도 RFC-0019의 모든 비교 가능 타입을 지원한다.
-- backend는 비교 전용 로직 없이 일반 MIR 코드 생성만 사용한다. 저장 레이아웃이나 runtime ABI 때문에 필요한 primitive는 예외다.
-- span-keyed plan table을 제거하고, 비교 명령이 비교 방법을 직접 가리키게 한다.
+- backend는 비교 전용 로직 없이 일반 MIR 코드 생성만 사용한다. Map 순회·lookup과 scalar leaf 비교만 예외다.
+- span-keyed plan table과 plan JSON 직렬화를 없애고, 비교 명령이 비교 방법을 직접 가리키게 한다.
 - runtime reflection이나 동적 plan 해석 없이 concrete 타입별 정적 코드를 만든다.
+- 언어가 지원하는 재귀 타입의 값을 native stack 깊이와 무관하게 비교한다.
 - 기존 테스트와 RFC-0019 의미·완료 조건을 유지한다.
 
 **범위 밖**
 
 - 비교 의미, plan 형태, 비교 가능성 규칙의 변경. 이는 DESIGN-MIR-004와 RFC-0019를 따른다.
 - 복합 타입 순서 비교, 사용자 정의 비교와 Map key 타입 확장.
-- runtime 재귀 값 비교의 명시적 work stack 구현. 재귀 타입 지원 여부는 [Known Limitations](#known-limitations)의 결정 사항이다.
+- 언어가 아직 지원하지 않는 재귀 형태(상호 재귀 Record, 재귀 Enum 등)의 비교.
 
 ## Requirements
 
-- [RFC-0019](../../rfcs/0019-structural-value-comparison.md): 좌→우 한 번 평가, 선언·index 순서, 활성 payload만 관찰, IEEE scalar, 첫 불일치 종료, 무복제·무RC 변경·무COW 분리, Map borrowed lookup, `x == x` 상수 접기 금지.
+- [RFC-0019](../../rfcs/0019-structural-value-comparison.md): 좌→우 한 번 평가, 선언·index 순서, 활성 payload만 관찰, IEEE scalar, 첫 불일치 종료, 무복제·무RC 변경·무COW 분리, Map borrowed lookup, `x == x` 상수 접기 금지, 재귀 값의 명시적 work stack과 임의 깊이 제한 금지.
 - [ADR-0021](../../adr/0021-structural-value-equality.md): 모든 backend가 같은 concrete plan을 따른다.
 - [Perceus](../memory/perceus.md): borrowed 매개변수와 borrowed local에는 `dup`/`drop`을 넣지 않는다.
 - [영속 객체 캐시](../codegen/object-cache.md): 생성 함수는 결정적인 이름과 본문을 가져 함수 단위 재사용이 가능해야 한다.
 
 ## Design Principles
 
-- **재귀는 plan graph에서 한 번만 한다.** 비교 함수 생성기는 plan node kind마다 규칙을 하나씩 가진다. child는 그 child의 비교 함수를 호출하거나 scalar 비교를 직접 쓰는 방식으로 소비한다. node kind 쌍을 열거하지 않는다.
-- **레이아웃은 기존 MIR 접근이 책임진다.** Field·Index place, `VariantTag`와 `VariantField`, List 길이가 backend별 레이아웃을 이미 숨긴다. 비교 함수는 offset, stride, niche를 알지 못한다.
-- **backend 특수 처리는 ABI가 요구할 때만 둔다.** Map 순회·lookup과 scalar leaf 비교만 backend primitive다.
-- **최적화 특수화는 정확성 경로 뒤에 둔다.** 의미가 byte 비교와 같다고 증명된 경우(정수·bool·unit leaf List)에만 runtime 고속 경로를 쓴다.
+- **재귀는 plan graph에서 한 번만 한다.** 생성기는 plan node kind마다 규칙을 하나씩 가진다. child는 scalar 비교, 작은 scalar aggregate의 inline field 비교, 또는 child 타입의 비교 함수 호출로 소비한다. node kind 쌍을 열거하지 않는다.
+- **레이아웃은 기존 MIR 접근이 책임진다.** Field·Index place, `match` pattern binding, List `len`이 backend별 레이아웃을 이미 숨긴다. 비교 함수는 offset, stride, niche를 알지 못한다.
+- **backend 특수 처리는 ABI가 요구할 때만 둔다.** Map 순회·lookup, scalar leaf 비교와 `x == none`의 tag 판정만 backend primitive다.
+- **특수화는 측정 뒤에 한다.** 범용 경로를 먼저 완성하고, 측정에서 필요가 확인된 경우에만 특수화한다([Performance Considerations](#performance-considerations)).
 
 ## Invariants
 
-1. CFG의 `==`/`!=`는 두 형태뿐이다. 피연산자가 scalar 비교 타입이면 `Binary(Eq|Ne)`, 그 밖에는 비교 함수 호출이다. `Ne`는 같은 호출 결과의 부정이다. backend가 비교 방법을 결정하려고 plan, span 또는 타입 검색을 하지 않는다.
-2. 비교 함수 `eq$<mangle(T)>`는 concrete 타입 `T`의 plan root 하나에 대응한다. 같은 모듈의 같은 `T`는 하나의 함수를 공유한다. 이름과 본문은 `T`와 그 선언만으로 결정된다.
-3. 비교 함수의 두 매개변수는 `Borrowed`다. 본문의 field·element·payload 읽기는 borrowed local 또는 place operand로만 쓴다. 그래서 Perceus는 `dup`/`drop`, allocation이나 COW 분리를 넣지 않는다.
+1. user code의 CFG에서 `==`/`!=`는 두 형태뿐이다. 피연산자가 primitive 비교 타입(`has_primitive_equality`)이면 `Binary(Eq|Ne)`, 그 밖에는 비교 함수 호출이다. `Ne`는 같은 호출 결과의 `Not`이다. `x == none`은 예외로 tag만 읽는 `Binary`다. backend는 비교 방법을 결정하려고 plan이나 span을 찾지 않는다.
+2. 비교 함수 `__eq$<mangle(T)>$<fnv64(T)>`는 concrete 타입 `T` 하나에 대응한다. 이름은 `T`의 타입 문자열만으로 정해지므로 모든 모듈과 빌드에서 같다. 같은 프로그램의 같은 `T`는 하나의 함수를 공유한다.
+3. 비교 함수는 `is_pub = false`, `inline` hint, 두 `Borrowed` 매개변수를 갖는다. 본문의 field·원소·payload 읽기는 borrowed local 또는 place operand만 쓴다. 그래서 Perceus는 `dup`/`drop`, allocation이나 COW 분리를 넣지 않는다. 예외는 [여러 재귀 field](#재귀-record)의 work stack뿐이다.
 4. 본문은 plan의 비교 순서를 그대로 따른다. Record/Tuple은 선언 순서, List는 길이 뒤 index 순서, Variant는 tag 뒤 활성 payload만 비교하며, 첫 불일치에서 `false`를 반환한다. 비활성 payload, padding과 주소는 읽지 않는다.
-5. 피연산자 평가는 호출 전 caller에서 끝난다. 비교 함수는 trap을 내지 않으며 입력을 바꾸지 않는다.
-6. 비교 함수를 만들 수 없는 타입은 HIR/단형화 단계의 `E4001`이다. 이 진단은 RFC상 비교 불가능한 타입에만 쓴다. target이 primitive를 지원하지 않는 경우는 target을 밝힌 `E4017`이며, 언어 규칙처럼 보고하지 않는다.
-7. 정적 타입 깊이는 비교 함수 호출 깊이와 같다. 재귀 타입의 비교 함수는 자신을 호출하지 않는다. 재귀 타입을 지원하기 전까지 재귀 plan은 진단으로 거부한다.
+5. 피연산자 평가는 호출 전 caller에서 끝난다. 비교 함수는 입력을 바꾸지 않고, trap은 List index의 경계 검사에서만 이론상 가능하지만 길이를 먼저 확인하므로 실행되지 않는다.
+6. `E4001`은 RFC상 비교 불가능한 타입과 언어가 지원하지 않는 재귀 형태에만 쓴다. target이 primitive를 지원하지 않는 경우는 target을 밝힌 `E4017`이다.
+7. native stack 깊이는 정적 타입 깊이에만 비례한다. 재귀 Record의 비교 함수는 자신을 호출하지 않고 반복문으로 값을 따라간다.
 
 ## Data Structures
 
-- **`MirProgram.functions`의 생성 함수.** 비교 함수는 단형화 인스턴스처럼 일반 `MirFunction`과 `MirCfgBody`로 추가한다. 다음 표지를 둔다.
-  - `is_pub = false`: AOT에서 `Linkage::Local`이므로 모듈 간 이름 충돌이 없다.
-  - `inline` hint: LLVM이 작은 비교 함수를 호출 위치에 펼친다.
-  - 매개변수 `Borrowed`
-- **`ValueEqGlueRegistry`** (`avocet-mir`, 신규, 모듈 범위): `Ty → 함수 이름` 표와 생성 대기열.
-- **`MirRvalue::MapEq { left, right, value: MapValueEq }`** (신규, Map만): `MapValueEq`는 `Scalar(Ty)` 또는 `Glue(String)`이다. Map 순회와 borrowed lookup은 runtime ABI(iterator state, descriptor slot)이므로 backend primitive로 남긴다. 각 entry의 value 비교만 비교 함수 호출로 위임한다.
-- **제거:** `MirCfgBody.value_eq_plans`, 5개 `avocet.value_eq_*` MLIR op와 JSON 속성, `sequence_eq_kind`, `list_eq_kind`, `validate_current_lowering`의 조합 허용 목록.
+- **생성 함수.** 비교 함수는 `MirProgram.functions` 끝에 일반 `MirFn`으로 추가된다. 본문은 tree MIR이며 CFG는 user 함수와 같은 `CfgLoweringContext::build_fn_cfg`로 만든다.
+- **`Generator`** ([`value_eq_glue.rs`](../../../crates/avocet-mir/src/value_eq_glue.rs)): 함수 이름 → `FnId` 표와 생성 대기열. `FnId`는 기존 함수 뒤에 요청 순서로 붙는다.
+- **`LocalInfo { borrowed: true, is_mut: true }` (cursor).** 재귀 Record 비교의 현재 위치다. CFG builder가 `borrowed_locals`에 넣으므로 Perceus가 대입에 `dup`/`drop`을 넣지 않는다. 생성 코드만 이 조합을 쓴다.
+- **`has_primitive_equality(ty)`** ([`value_eq.rs`](../../../crates/avocet-hir/src/value_eq.rs)): 정수·float·bool·str·unit·`Id<T>`·`Duration`·`Instant`·`ffi.Ptr`과, `none`이 0 word인 niche Optional `Id<T>?`·`ffi.Ptr?`. 모든 backend가 `Binary`로 비교한다.
+- **MLIR op.**
+  - `avocet.map_eq`: 두 Map operand, `value_kind`(`i8`…`i64`, `f32`, `f64`, `str`, `unit`, `id`) 또는 `value_fn`(value 비교 함수 이름) 문자열 속성과 `negate`. JSON이 없다.
+  - `avocet.none_eq`: Optional operand 하나, `two_word`, `negate`. LLVM은 `icmp eq ptr v, null`, WASM은 `i32.eqz` 또는 두 word 0 판정이다.
+- **제거:** `MirCfgBody.value_eq_plans`, 5개 `avocet.value_eq_*` op와 `avocet.wasm_eq`, plan JSON, `sequence_eq_kind`, `list_eq_kind`, backend별 구조 비교 emitter와 지원 판정 cascade.
 - **유지:** HIR `ValueEqRequirement`, `ValueEqPlan`, tree MIR의 `Binary { value_eq_plan, value_eq_requirement }`, 증분 fingerprint 입력.
 
 ## Algorithms
 
 ### 생성 시점
 
-`avocet-mir`의 `lib.rs` 파이프라인에서 단형화와 CFG 재생성(`monomorphize_with_cfgs`) 이후, ownership 패스 이전에 `value_eq_glue` 패스를 실행한다. 이때 모든 plan은 concrete다.
+[`lower_with_imports`](../../../crates/avocet-mir/src/lib.rs)에서 tree 인라인과 단형화 뒤, imported generic 호출 재작성과 CFG 재생성 앞에서 `run_value_eq_glue_pass`를 실행한다. 이때 모든 plan은 concrete다. 증분 경로 `lower_module_mir`도 같은 함수를 거친다.
 
-1. CFG builder는 `Binary { value_eq_plan: Some(plan) }`의 root가 scalar가 아닐 때 다음을 한다.
-   - registry에 `plan.root` 타입을 요청한다.
-   - `Call eq$T(left, right)`를 내고, `Ne`이면 `Unary(Not)`를 덧붙인다.
-   - 피연산자는 지금처럼 좌→우로 먼저 lower한다.
-2. 패스는 registry 대기열이 빌 때까지 비교 함수 본문을 만든다. child가 새 타입을 요청하면 대기열에 추가된다.
-3. contract와 `old` 식의 비교도 같은 CFG 경로로 lower한다. 그러면 `jit_contracts`의 타입 기반 비교는 사라진다.
+1. 패스는 함수·impl method·test 본문의 `Binary { value_eq_plan }`과 contract 식의 비교를 모아, root가 `Function` lowering인 타입을 요청한다. contract의 generic template 비교는 유효한 plan이 있는 concrete 타입만 요청한다.
+2. 대기열이 빌 때까지 비교 함수 본문을 만든다. child가 새 타입을 요청하면 대기열에 추가된다. 같은 이름의 함수가 이미 있으면 만들지 않는다.
+3. CFG builder는 `Binary`의 root가 `Function` lowering이면 `eq_function_name(T)`의 함수를 찾아 `Call`을 내고, `Ne`이면 `Not`을 덧붙인다. 피연산자는 그 전에 좌→우로 lower한다.
+4. contract는 HIR 식으로 남는다. Cranelift `jit_contracts`와 MLIR contract lowering은 같은 `visit_contract_equalities` 판정으로 같은 비교 함수를 호출한다. 그래서 `requires`/`ensures`도 본문과 같은 비교 의미를 쓴다.
 
 ### plan node별 본문 규칙
 
-비교 함수 본문은 entry → 비교 단계 → `return true`이며, 실패는 공통 `return false` 블록으로 간다.
-
 | Plan node | 본문 |
 | --- | --- |
-| `ScalarEq` | 호출 위치와 같은 `Binary(Eq)`. IEEE float, `str_eq` 등 기존 scalar lowering을 쓴다. |
-| `IdentityEq` | `Id<T>`의 두 identity word에 대한 scalar 비교 primitive. 기존 direct `Id` 비교 lowering을 재사용한다. |
-| `RecordEq` / `TupleEq` | 선언 순서로 field place `a.f`, `b.f`를 읽고 child를 비교한 뒤 `SwitchBool`로 첫 불일치에서 종료한다. |
-| `VariantEq` | Optional은 `none` 판정이 먼저다. 둘 다 `none`이면 true, 하나만 `none`이면 false다. 이어 `VariantTag`가 다르면 false다. 같으면 `SwitchMatch`로 각 variant에 분기하고 `VariantField` slot을 순서대로 child 비교한다. Optional/Result/Enum과 niche/boxed 표현 차이는 기존 `VariantTag`/`VariantField`/`none` lowering이 처리한다. |
-| `SequenceEq` | 길이가 다르면 false. 아니면 index loop에서 `a[i]`, `b[i]`의 child를 비교한다. 정수·bool·unit leaf는 `avocet_list_eq(kind=0)` 한 번으로 대체할 수 있다(최적화). |
-| `MapEq` | `MapEq { value }` primitive. value가 scalar면 `Scalar(Ty)`, 아니면 `Glue(eq$V)`다. |
+| `ScalarEq`, `IdentityEq` | `Binary(Eq)`. IEEE float, `str_eq`, `Id`의 두 identity word 비교는 기존 scalar lowering이다. unit은 `true`다. |
+| `RecordEq` / `TupleEq` | 선언 순서로 `a.f == b.f`의 `and` 연쇄. 첫 불일치에서 끝난다. |
+| `VariantEq` | `match (a, b)` 형태의 중첩 `match`. 같은 variant의 payload를 borrowed binding으로 꺼내 비교하고, 다른 variant는 `false`다. Optional·Result·Enum과 niche·boxed 표현 차이는 기존 pattern lowering이 처리한다. |
+| `SequenceEq` | `n = a.len`; `n != b.len`이면 `false`; `while i < n`에서 `a[i]`, `b[i]`를 borrowed local로 읽어 비교한다. |
+| `MapEq` | Map 비교 primitive `Binary(Eq)` 하나. value가 함수 lowering이면 value 타입의 비교 함수를 요청한다. |
 
-child 비교 규칙은 하나다. child가 `ScalarEq`이면 `Binary(Eq)`를 직접 쓰고, 그 밖에는 child 타입의 비교 함수를 호출한다. 이 규칙만으로 `[S?]`, `S??`, `(i64, [i64])`, List field Record, `Map<_, [[Record]]>` 같은 임의 중첩이 추가 코드 없이 합성된다.
+child 비교 규칙은 셋이다.
 
-### 재귀 타입
+- child가 primitive면 `Binary(Eq)`를 직접 쓴다.
+- child가 primitive part만 8개 이하인 Record/Tuple이면 field 비교를 그 자리에 펼친다. Cranelift는 호출을 inline하지 않으므로 `[Flat]` 같은 List의 원소마다 호출이 생기는 것을 막는다.
+- 그 밖에는 child 타입의 비교 함수를 호출한다.
 
-plan builder는 이미 `in_progress`로 순환을 닫는다. 비교 함수 생성기는 registry에서 자기 자신을 찾으면 그 plan을 재귀로 표시하고 `E4001`로 거부한다(불변 조건 7). work stack 구현을 승인하면 이 규칙만 바꾼다.
+이 규칙만으로 `[S?]`, `S??`, `(i64, [i64])`, List field Record, `Map<_, [[Record]]>` 같은 임의 중첩이 추가 코드 없이 합성된다.
+
+### 재귀 Record
+
+언어가 지원하는 재귀는 Record가 자신을 `T?` field로 직접 담는 형태뿐이다. plan builder는 `in_progress`로 순환을 닫는다. `validate_current_lowering`은 활성 순환이 정확히 `[Record, Record?]` 두 node일 때(어느 쪽에서 시작하든)만 허용하고, 상호 재귀 등 다른 순환은 `E4001`로 거부한다. `self_recursive_fields(record)`가 그런 field의 index를 준다.
+
+비교 함수는 자신을 호출하지 않는다. 두 cursor `x`, `y`가 현재 node를 가리키고, 매 단계는 다음을 한다.
+
+1. 재귀가 아닌 field를 선언 순서로 비교하고, 불일치면 `false`.
+2. 재귀 field마다 `x.f`와 `y.f`를 `match`한다. 한쪽만 `none`이면 `false`, 둘 다 `none`이면 다음 field로 간다.
+3. **재귀 field가 하나:** 둘 다 `Some(p)`, `Some(q)`이면 `x = p; y = q`로 따라간다. 둘 다 `none`이면 `true`. cursor는 borrowed라 allocation과 RC 변경이 없다.
+4. **재귀 field가 여럿:** 첫 field를 제외한 field의 `(p, q)`를 work stack `xs: [T]`, `ys: [T]`에 넣는다. 넣는 위치는 `top`이며, 이미 쓴 칸은 대입하고 넘치면 `push`한다. 첫 field는 따라가고, 끝나면 stack에서 꺼낸다. stack이 비면 `true`.
+
+비교 순서는 깊이 우선 선언 순서다. 첫 불일치에서 바로 `false`를 반환한다.
 
 ## Interfaces and Contracts
 
 - **HIR → MIR:** 변경 없다. `ValueEqRequirement`와 단형화 시 concrete plan 생성은 DESIGN-MIR-004를 따른다.
-- **MIR → backend:** 구조 비교는 일반 `Call`이다. backend가 새로 지원할 것은 `MirRvalue::MapEq` 하나다. Cranelift와 LLVM의 기존 Map 순회 골격(`emit_scalar_map_eq`의 len/iter/lookup 부분)을 재사용하고, value 분기 cascade는 `Scalar` 비교 또는 `Glue` 호출 두 갈래로 줄인다. WASM은 Map equality를 지원하지 않으므로 `E4017`이다.
-- **지원 판정:** `validate_current_lowering`은 다음만 판정한다.
-  - RFC상 비교 불가 타입(Function/Closure)
-  - Map key 타입 제약
-  - 재귀 plan
-  - target이 지원하지 않는 primitive(WASM Map)
-
-  backend별 조합 허용 목록은 없다. LLVM Release 선택은 비교 함수도 일반 함수처럼 판정한다.
-- **Release 혼합 실행:** 비교 함수는 일반 함수이므로 LLVM이 거절하면 그 함수만 Cranelift로 간다. RFC-0019대로 fallback은 LLVM 완료 근거가 아니며 `--verbose` 선택 로그로 확인한다.
+- **MIR → backend:** 구조 비교는 일반 `Call`이다. backend의 비교 전용 처리는 셋이다.
+  - primitive `Binary`.
+  - Map `Binary`: 순회 골격은 기존 것을 쓰고, value 비교는 primitive 비교 또는 `eq_function_name(V)` 호출 두 갈래다. Cranelift는 `map_equality_callees(cfg)`로 그 callee를 미리 선언하고, ownership 판정은 callee가 선언됐을 때만 Map 비교를 받는다.
+  - `x == none`: `avocet.none_eq`.
+- **지원 판정:** `validate_current_lowering`은 RFC상 비교 불가 타입, Map key 제약과 지원하지 않는 재귀 형태만 판정한다. backend별 조합 허용 목록은 없다. target primitive가 없을 때는 target 진단이다.
+  - WASM Map equality: `E4017`.
+  - WASM 여러 재귀 field Record: 0.1.4 WASM에는 List `push`가 없으므로 비교 위치에서 `E4017`.
+- **Release 혼합 실행:** 비교 함수는 일반 함수이므로 LLVM이 거절하면 그 함수만 Cranelift로 간다. RFC-0019대로 fallback은 LLVM 완료 근거가 아니다. LLVM은 비교 함수를 `define internal … inlinehint`(작은 함수는 `alwaysinline`)로 내고, Cranelift 호출자를 위한 word-ABI bridge는 기존 혼합 Release 구조를 따른다.
+- **증분 캐시:** 이름은 타입 문자열만으로 정해지고, fingerprint는 본문의 field 이름·타입과 inline된 child field를 포함한다. 비교 구조가 바뀌면 비교 함수가 다시 컴파일되고, 무관한 편집은 객체를 재사용한다. 같은 소스는 같은 객체를 만든다. 호출자는 이름으로 부르므로 유효하다. 호출자의 fingerprint가 매개변수 타입의 layout을 포함하므로 그 타입의 field가 바뀌면 호출자도 다시 컴파일된다(기존 동작).
 
 ## Error Handling and Edge Cases
 
-- `x == none`은 지금처럼 plan 없이 tag만 읽는다.
+- `x == none`은 plan 없이 tag만 읽는다.
 - 문자열 순회 변수와 ASCII 한 글자 비교는 CFG builder가 바이트 비교로 바꾸므로 비교 함수를 만들지 않는다(DESIGN-MIR-004).
-- 빈 Record, 빈 Tuple과 unit field는 비교 단계 없이 true다.
+- 빈 Record, 빈 Tuple과 unit field는 비교 단계 없이 `true`다.
 - 같은 주소, alias, COW 공유값도 본문을 실행한다. NaN 때문에 주소 단축은 금지된다.
-- 비교 함수 생성에 실패하면 원래 비교 위치의 span으로 진단한다. 경로는 `field xs -> list element`처럼 plan 경로로 표시한다.
+- 오류 타입을 추론하지 못한 `Ok(a) == Ok(b)`는 `Result<T, ()>`로 비교한다.
+- 비교 함수 생성에 필요한 plan은 HIR이 이미 검증했다. 진단은 원래 비교 위치의 span으로 보고한다.
 
 ## Backend-specific Considerations
 
 | 항목 | 이유 | 위치 |
 | --- | --- | --- |
-| scalar leaf 비교 | IEEE `fcmp`, 정수 폭, `str_eq` runtime 호출은 target별 명령이다. 이미 `Binary`에 구현되어 있다. | 기존 |
-| Field/Index/Variant 접근 | Record offset, List data·stride, LLVM stack-promoted List의 8-byte 원소, WASM 32-bit 포인터, Optional niche와 boxed 표현 | 기존 일반 lowering |
-| `MapEq` 순회·lookup | runtime iterator state, descriptor slot, borrowed lookup ABI | backend primitive(신규 MIR op, 기존 골격 재사용) |
-| 정수 leaf List 고속 경로 | byte 비교와 의미가 같다고 증명된 경우만 | runtime `avocet_list_eq(kind=0)` |
-
-그 밖의 비교 전용 코드는 둘 이유가 없다. Record/Tuple/Enum/Optional/Result/List 조합별 emitter와 plan JSON 전달이 여기에 든다.
+| scalar leaf 비교 | IEEE `fcmp`, 정수 폭, `str_eq` runtime 호출, 두 word `Id`는 target별 명령이다. | 기존 `Binary` lowering |
+| Field/Index/pattern 접근 | Record offset, List data·stride, LLVM stack-promoted List, WASM 32-bit 포인터, Optional niche와 boxed 표현 | 기존 일반 lowering |
+| Map 순회·lookup | runtime iterator state, descriptor slot, borrowed lookup ABI | Cranelift `emit_map_eq`, LLVM `emit_map_eq`(`avocet.map_eq`), WASM은 `E4017` |
+| `x == none` | Optional 표현이 target마다 다르다. | `avocet.none_eq`(LLVM·WASM), Cranelift 기존 tag 판정 |
+| Cranelift List index | 비교 loop가 쓰는 일반 index | header의 `len`과 `data`를 inline load하고 경계 검사 후 원소를 직접 읽는다. 모든 List index에 적용된다. |
 
 ## Performance Considerations
 
-- **코드 크기·컴파일 시간:** 같은 타입의 비교가 모듈당 한 함수로 모인다. 현재는 비교 위치마다 전개하므로 `Map<_, Enum>` 하나에 수백 줄의 CLIF가 위치마다 생긴다. Record 선언을 바꾸면 영속 캐시에서는 비교 함수와 실제로 CLIF가 바뀐 함수만 다시 컴파일한다.
-- **실행 시간:**
-  - LLVM Release: 비교 함수는 local linkage와 `inline` hint로 펼쳐질 수 있다.
-  - Cranelift: 원소·field마다 호출이 생긴다. Debug/JIT 경로라 정확성을 우선한다.
-  - 회귀가 측정되면 그때 Cranelift에서 scalar-only Record 비교 함수를 호출 위치에 펼치는 특수화를 검토한다.
-- **측정 대상:** RFC-0019 완료 조건의 workload(입력 크기, 중첩 깊이, 불일치 위치, COW 공유, 원소 타입)를 기존 구현 대비 측정한다.
+같은 기계에서 HEAD(`52b2836`)와 비교했다. release 빌드 컴파일러로 만든 실행 파일이고, 5회 중 최솟값(ms)이다. Debug는 Cranelift AOT, Release는 실제 LLVM Release다(측정용 `main`은 `std.time` 때문에 Cranelift).
+
+| Workload | HEAD Debug | 신규 Debug | HEAD Release | 신규 Release |
+| --- | --- | --- | --- | --- |
+| `[i64]` 1M원소 × 200회 | 402 | 223 | 447 | 68 |
+| `[Flat]`(scalar Record) 200k × 100 | 87 | 87 | 84 | 79 |
+| `[(i64, i64, f64)]` 200k × 100 | 77 | 86 | 82 | 77 |
+| `[str]` 200k × 100 | 246 | 180 | 246 | 158 |
+
+- Cranelift List index를 runtime 호출(`avocet_list_len`, `avocet_list_get`)에서 inline load로 바꾸기 전에는 신규 Debug가 1.6~2.6배 느렸다(1065/176/175/396). 그 원인은 원소마다 runtime 호출 네 번이었다.
+- `[Flat]`과 Tuple은 작은 aggregate inline 규칙 덕분에 원소마다 호출이 없다.
+- Tuple Debug는 HEAD보다 약 10% 느리다. 루프 counter의 overflow 검사와 경계 검사가 남은 비용이다. 특수화가 필요한 수준이 아니라고 판단해 범용 경로로 둔다.
+- 재귀 Tree(2^20-1 node) 비교 10회: 신규 Debug 745, Release 655. 같은 비교를 사용자가 재귀 함수로 쓴 경우 Debug 815, Release 780이다. 단일 재귀 field의 200,000 깊이 chain은 native stack을 쓰지 않고 비교한다.
+- runtime `avocet_list_eq`는 코드 생성이 더 이상 호출하지 않는다. 범용 경로가 측정에서 더 빠르므로 고속 경로로 남기지 않았다.
 
 ## Testing and Verification
 
-- **기존 회귀를 그대로 유지한다:** [`lang6_llvm_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs), [`value_eq_plan_tests.rs`](../../../crates/avocet-hir/tests/value_eq_plan_tests.rs), [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs), [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs). 기대값은 언어 수준이라 아키텍처와 무관하다.
-- **추가할 회귀:**
-  - 이 문서의 재현 사례(Optional/Result/Enum 안의 Record, contract)
-  - 현재 `E4001`인 `[S?]`, `S??`, `(i64, [i64])`, List field Record의 JIT·Debug·실제 LLVM Release·WASM parity
-- **구조 검사:**
-  - CFG에 `value_eq_plans`가 없다.
-  - 구조 비교는 `Call eq$T` 하나다.
-  - 같은 타입의 비교 함수는 모듈당 하나다.
-  - 비교 함수 본문의 RC 통계는 `dup_count == drop_count == 0`이다.
-- **RFC-0019 완료 조건:** Strict Allocation Audit, allocation/clone/RC/COW 계측, Pool/Id·COW 행렬, 성능 기준선. 아키텍처와 별개로 남은 작업이다.
+- **기존 회귀 유지:**
+  - [`lang6_llvm_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)
+  - [`value_eq_plan_tests.rs`](../../../crates/avocet-hir/tests/value_eq_plan_tests.rs)
+  - [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)
+  - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
+  - [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)
+  - [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs)
+- **[`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs):**
+  - [`value_eq_functions.avo`](../../../tests/llvm_values/value_eq_functions.avo): 도입 전 진단의 주소 비교 사례, `[S?]`, `S??`, List field Record 등을 Cranelift JIT(Strict Allocation Audit), Debug, 실제 LLVM Release(비교 함수 fallback 0, `define internal` + `inlinehint`/`alwaysinline`)와 WASM에서 실행한다.
+  - 실패한 구조 `requires`가 모든 backend에서 trap한다.
+  - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 JIT·Debug·Release에서 비교한다.
+  - WASM의 여러 재귀 field Record 진단 위치를 확인한다.
+- **구조 검사** (`value_eq_mir_tests.rs`):
+  - CFG에 plan table이 없다.
+  - 구조 비교는 비교 함수 호출 하나다.
+  - 재귀 Record 비교 함수는 자신을 호출하지 않는다.
+  - 단일 재귀 field 함수는 `dup`/`drop`이 0이고 List local이 없다.
+- **plan 검증** (`value_eq_plan_tests.rs`): 직접 재귀 Record(단일·다중 field)는 허용하고, 상호 재귀는 거부한다.
+- **증분 캐시** ([`incremental_value_eq_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/incremental_value_eq_tests.rs)):
+  - 무관한 편집은 비교 함수 객체를 재사용한다.
+  - field 타입 변경은 비교 함수를 다시 컴파일한다.
+  - 같은 소스는 새 프로젝트에서도 같은 객체를 만든다.
 
 ## Implementation Status
 
-미구현(draft)이다. 현행 구현은 [현행 구현 진단](#현행-구현-진단-2026-12-23-equality-브랜치)에 정리했다. 승인 후 다음 순서로 진행한다. 각 단계는 기존 회귀를 통과한 상태로 끝낸다.
-
-1. **Spike(검증):** Record/Tuple/Optional·Record 비교 함수를 만들고 세 backend에서 실행한다. RC 0, LLVM 선택과 성능을 확인해 이 설계의 전제를 검증한다.
-2. **생성기:** `ScalarEq`·`IdentityEq`·`RecordEq`·`TupleEq`·`VariantEq`·`SequenceEq` 규칙, registry, CFG 호출 생성, contract 경로를 만든다. 이어 `value_eq_plans`와 Cranelift·LLVM·WASM의 구조 비교 emitter 및 MLIR op를 삭제한다.
-3. **Map:** `MirRvalue::MapEq` primitive를 Cranelift·LLVM에 만들고 WASM에는 진단을 둔다. backend별 value 분기 cascade를 삭제한다.
-4. **정리:** `validate_current_lowering`을 축소한다. runtime `avocet_list_eq`는 정수 leaf 고속 경로만 남긴다. DESIGN-MIR-004, 명세 지원표와 일정을 갱신하고, 승인 결과는 ADR로 기록한다.
-
-**재사용:** HIR plan·requirement·단형화·증분 fingerprint는 그대로 쓴다. Map 순회 골격(Cranelift·LLVM), scalar leaf lowering, runtime borrowed iterator/lookup, 기존 회귀도 재사용한다. **삭제 예상:** 현행 구현 진단 표 중 Map 골격과 scalar 경로를 뺀 약 2,500줄. **추가 예상:** `value_eq_glue` 패스와 `MapEq` primitive 약 600~900줄.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 남은 완료 조건은 allocation/clone/RC/COW 계측 테스트와 Pool/Id·COW 행렬이며, [schedule-0.1.4](../../roadmap/schedule-0.1.4.md)의 LANG-6 항목에서 추적한다.
 
 ## Known Limitations
 
-- **재귀 타입:** RFC-0019는 지원 시 native stack이 값 깊이에 비례하지 않을 것을 요구한다. 비교 함수 호출은 그 조건을 만족하지 않으므로 재귀 plan은 계속 진단으로 거부한다. 지원하려면 명시적 work stack을 쓰는 설계를 따로 정해야 한다. 그 stack이 allocation을 하는 경우 RFC의 무할당 계약과의 관계도 정해야 한다.
-- **Cranelift 호출 비용:** 비교 함수를 Cranelift에서 inline하지 않으므로 작은 Record의 대량 비교는 현재 전개 방식보다 느릴 수 있다. Spike에서 측정한다.
-- **전제 확인 필요:** 비교 함수 본문의 projected place operand가 Perceus에서 `dup` 없이 처리되는지는 Spike에서 RC 통계로 확인한다. 처리되지 않으면 RFC-0011의 borrowed local 방식을 쓴다.
+- **여러 재귀 field의 work stack.**
+  - 비교 한 번마다 빈 List 두 개를 만든다.
+  - 넣는 child마다 `dup`이 생긴다. 이 `dup`은 같은 비교 안에서 `drop`으로 상쇄되고 값은 쓰지 않으므로 COW 분리는 없다. 그러나 RFC-0019의 무할당·무RC 변경 기준을 이 경우에는 만족하지 않는다.
+  - borrowed 원소를 담는 stack primitive가 필요하며, 승인 대상이다.
+- **WASM:** Map equality와 여러 재귀 field Record 비교는 `E4017`이다.
+- **runtime `avocet_list_eq`:** 코드 생성이 쓰지 않는 runtime 함수와 그 단위 테스트가 남아 있다. 제거 여부는 승인 대상이다.
+- **기존 결함(이 설계와 무관):**
+  - LLVM Release는 `Holder.Maybe(Some(record))` 같은 Enum 생성과 `[Id<T>?]` List 타입을 지원하지 않아 그 함수를 Cranelift에 남긴다.
+  - native는 `Id<T>` payload를 가진 사용자 Enum을 `E4017`로 거부한다.
+  - WASM에서 FBIP reuse로 만든 Record의 `Id<T>?` field `none`이 `Some`으로 읽힌다(HEAD에서도 재현).
 
 ## Related Documents
 
-[RFC-0019](../../rfcs/0019-structural-value-comparison.md) · [ADR-0021](../../adr/0021-structural-value-equality.md) · [ValueEqPlan 설계](../mir/value-equality-plan.md) · [최적화 파이프라인](../mir/optimization-pipeline.md) · [Perceus](../memory/perceus.md) · [Value Layout](../memory/value-layout.md) · [LLVM 혼합 Release](../codegen/llvm.md) · [영속 객체 캐시](../codegen/object-cache.md) · [단형화](generics-and-type-inference.md)
+[RFC-0019](../../rfcs/0019-structural-value-comparison.md) · [ADR-0021](../../adr/0021-structural-value-equality.md) · [ADR-0024](../../adr/0024-structural-equality-functions.md) · [ValueEqPlan 설계](../mir/value-equality-plan.md) · [최적화 파이프라인](../mir/optimization-pipeline.md) · [Perceus](../memory/perceus.md) · [Value Layout](../memory/value-layout.md) · [LLVM 혼합 Release](../codegen/llvm.md) · [영속 객체 캐시](../codegen/object-cache.md) · [단형화](generics-and-type-inference.md)

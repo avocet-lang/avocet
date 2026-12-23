@@ -308,9 +308,12 @@ pub(crate) fn emit_wasm_module(
         fn_index_map.insert(f.name.clone(), (user_function_start + i as u32, sig));
     }
 
-    // Compile each user `MlirFunc` to valid Core WASM bytecode.
+    // Compile each user `MlirFunc` to valid Core WASM bytecode. Every function's unsupported
+    // operations are reported, so an operation inside a generated equality function (such as
+    // Map equality) reaches the diagnostic even when its caller fails too.
+    let mut errors = Vec::new();
     for f in &module.functions {
-        let body = compile_mlir_func_to_wasm(
+        match compile_mlir_func_to_wasm(
             f,
             &fn_index_map,
             &field_offsets,
@@ -318,8 +321,13 @@ pub(crate) fn emit_wasm_module(
             imports,
             sys_index,
             &mut data,
-        )?;
-        code_bodies.push(body);
+        ) {
+            Ok(body) => code_bodies.push(body),
+            Err(error) => errors.push(error),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
 
     let (resolve, world) = parse_component_wit(&wit.wit_text, false)?;
@@ -2518,92 +2526,31 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, wt);
                     }
                 }
-                "avocet.wasm_eq" => {
-                    if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
-                        (result, operands.as_slice())
-                        && let Some(ty) = attr_str(attrs, "plan")
-                            .and_then(|plan| {
-                                serde_json::from_str::<avocet_hir::ValueEqPlan>(plan).ok()
-                            })
-                            .map(|plan| plan.node(plan.root).ty.clone())
-                            .or_else(|| {
-                                attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
-                            })
-                    {
-                        if is_two_word_id(&ty) {
-                            match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
-                                (true, true) => self.emit_pair_eq(left, right),
-                                (true, false) => self.emit_pair_is_zero(left),
-                                (false, true) => self.emit_pair_is_zero(right),
-                                (false, false) => {
-                                    self.unsupported.push(format!(
-                                        "Id equality without a two-word operand ({left_ty:?}, {right_ty:?}; {ty:?})"
-                                    ));
-                                    return;
-                                }
+                "avocet.none_eq" => {
+                    if let (Some((res, _)), [(value, value_ty)]) = (result, operands.as_slice()) {
+                        if attrs.iter().any(|(key, value)| {
+                            key == "two_word" && matches!(value, MlirAttr::Bool(true))
+                        }) {
+                            if *value_ty != MlirType::I128 {
+                                self.unsupported.push(format!(
+                                    "Id? none test without a two-word operand ({value_ty:?})"
+                                ));
+                                return;
                             }
-                            if attrs.iter().any(|(key, value)| {
-                                key == "negate" && matches!(value, MlirAttr::Bool(true))
-                            }) {
-                                self.code.push(0x45); // i32.eqz
-                            }
-                            self.emit_set(res, WasmValType::I32);
-                            return;
+                            self.emit_pair_is_zero(value);
+                        } else {
+                            self.emit_get(value, WasmValType::I32);
+                            self.code.push(0x45); // i32.eqz
                         }
-                        let a = self.alloc_anon_local(WasmValType::I32);
-                        let b = self.alloc_anon_local(WasmValType::I32);
-                        self.emit_get(left, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, a);
-                        self.emit_get(right, WasmValType::I32);
-                        wasm_indexed(&mut self.code, 0x21, b);
-                        self.emit_value_eq(&ty, a, b);
                         if attrs.iter().any(|(key, value)| {
                             key == "negate" && matches!(value, MlirAttr::Bool(true))
                         }) {
-                            self.code.push(0x45);
+                            self.code.push(0x45); // i32.eqz
                         }
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
-                "avocet.value_eq_aggregate" => {
-                    if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
-                    {
-                        let plan = attr_str(attrs, "plan").and_then(|raw| {
-                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
-                        });
-                        let layouts = attr_str(attrs, "layouts")
-                            .and_then(|raw| serde_json::from_str::<Vec<Vec<u32>>>(raw).ok());
-                        if let (Some(plan), Some(layouts)) = (plan, layouts) {
-                            let left_local = self.alloc_anon_local(WasmValType::I32);
-                            let right_local = self.alloc_anon_local(WasmValType::I32);
-                            self.emit_get(left, WasmValType::I32);
-                            wasm_indexed(&mut self.code, 0x21, left_local);
-                            self.emit_get(right, WasmValType::I32);
-                            wasm_indexed(&mut self.code, 0x21, right_local);
-                            if !self.emit_aggregate_eq_node(
-                                &plan,
-                                &layouts,
-                                plan.root,
-                                left_local,
-                                right_local,
-                            ) {
-                                self.unsupported
-                                    .push("aggregate equality has invalid plan or layouts".into());
-                                return;
-                            }
-                            if attrs.iter().any(|(key, value)| {
-                                key == "negate" && matches!(value, MlirAttr::Bool(true))
-                            }) {
-                                self.code.push(0x45); // i32.eqz
-                            }
-                            self.emit_set(res, WasmValType::I32);
-                        } else {
-                            self.unsupported
-                                .push("aggregate equality has invalid plan or offsets".into());
-                        }
-                    }
-                }
-                "avocet.value_eq_map" => {
+                "avocet.map_eq" => {
                     self.unsupported
                         .push("Map equality is not supported by the WASM target".into());
                 }
@@ -2862,179 +2809,6 @@ impl<'a> WasmFnCompiler<'a> {
 
     fn call_runtime(&mut self, index: u32) {
         wasm_indexed(&mut self.code, 0x10, self.imports + index);
-    }
-
-    fn emit_aggregate_eq_node(
-        &mut self,
-        plan: &avocet_hir::ValueEqPlan,
-        layouts: &[Vec<u32>],
-        node_id: avocet_hir::ValueEqPlanId,
-        left: u32,
-        right: u32,
-    ) -> bool {
-        use avocet_hir::ValueEqKind;
-        let node = plan.node(node_id);
-        let children: Vec<_> = match &node.kind {
-            ValueEqKind::RecordEq { fields } => fields.iter().map(|(_, id)| *id).collect(),
-            ValueEqKind::TupleEq { elements } => elements.clone(),
-            _ => return false,
-        };
-        let Some(offsets) = layouts.get(node_id.0 as usize) else {
-            return false;
-        };
-        if offsets.len() != children.len() {
-            return false;
-        }
-        let mut first = true;
-        for (index, child) in children.into_iter().enumerate() {
-            let child_node = plan.node(child);
-            if child_node.ty == avocet_hir::Ty::Unit {
-                continue;
-            }
-            let field_mlir_ty = crate::lower::ty_to_mlir(&child_node.ty);
-            let field_ty = mlir_ty_to_wasm(&field_mlir_ty);
-            let locals = [left, right].map(|base| {
-                wasm_indexed(&mut self.code, 0x20, base);
-                self.emit_wasm_load_typed(&field_mlir_ty, offsets[index]);
-                let local = self.alloc_anon_local(field_ty);
-                wasm_indexed(&mut self.code, 0x21, local);
-                local
-            });
-            let nested = matches!(
-                child_node.kind,
-                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
-            );
-            if nested {
-                if !self.emit_aggregate_eq_node(plan, layouts, child, locals[0], locals[1]) {
-                    return false;
-                }
-            } else if matches!(child_node.kind, ValueEqKind::ScalarEq) {
-                self.emit_value_eq(&child_node.ty, locals[0], locals[1]);
-            } else {
-                return false;
-            }
-            if !first {
-                self.code.push(0x71); // i32.and
-            }
-            first = false;
-        }
-        if first {
-            wasm_i32(&mut self.code, 1);
-        }
-        true
-    }
-
-    fn emit_value_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        use avocet_hir::Ty;
-        match ty {
-            Ty::Unit => wasm_i32(&mut self.code, 1),
-            Ty::Str => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.call_runtime(FN_STR_EQ);
-            }
-            Ty::Optional(inner) => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.code.extend([0x45, 0x45]);
-                }
-                self.code.extend([0x71, 0x04, 0x7F]);
-                self.emit_payload_eq(inner, a, b);
-                self.code.push(0x05);
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code.extend([0x46, 0x0B]);
-            }
-            Ty::Result { ok, err } => {
-                for value in [a, b] {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I64, 0);
-                }
-                self.code.extend([0x51, 0x04, 0x7F]);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I64, 0);
-                self.code.extend([0x50, 0x04, 0x7F]);
-                self.emit_payload_eq(ok, a, b);
-                self.code.push(0x05);
-                self.emit_payload_eq(err, a, b);
-                self.code.extend([0x0B, 0x05]);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::List(item) => {
-                let size = self.alloc_anon_local(WasmValType::I32);
-                wasm_indexed(&mut self.code, 0x20, a);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                wasm_indexed(&mut self.code, 0x22, size);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.emit_wasm_load(WasmValType::I32, 0);
-                self.code.extend([0x46, 0x04, 0x7F]);
-                let equal = self.alloc_anon_local(WasmValType::I32);
-                wasm_i32(&mut self.code, 1);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x02, 0x40, 0x03, 0x40]);
-                // Exit if the list is exhausted or the prior elements differ.
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x45);
-                wasm_indexed(&mut self.code, 0x20, size);
-                self.code.extend([0x45, 0x72, 0x0D, 1]);
-                wasm_indexed(&mut self.code, 0x20, size);
-                wasm_i32(&mut self.code, 1);
-                self.code.push(0x6B);
-                wasm_indexed(&mut self.code, 0x21, size);
-                let item_ty = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(item));
-                let locals = [a, b].map(|value| {
-                    wasm_indexed(&mut self.code, 0x20, value);
-                    self.emit_wasm_load(WasmValType::I32, LIST_BUFFER);
-                    wasm_indexed(&mut self.code, 0x20, size);
-                    wasm_i32(&mut self.code, 3);
-                    self.code.extend([0x74, 0x6A]);
-                    self.emit_wasm_load(item_ty, 0);
-                    let local = self.alloc_anon_local(item_ty);
-                    wasm_indexed(&mut self.code, 0x21, local);
-                    local
-                });
-                self.emit_value_eq(item, locals[0], locals[1]);
-                wasm_indexed(&mut self.code, 0x21, equal);
-                self.code.extend([0x0C, 0, 0x0B, 0x0B]);
-                wasm_indexed(&mut self.code, 0x20, equal);
-                self.code.push(0x05);
-                wasm_i32(&mut self.code, 0);
-                self.code.push(0x0B);
-            }
-            Ty::Named { name, .. } if name == "ffi.Ptr" => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code.push(0x46); // i32.eq
-            }
-            Ty::Tuple(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } | Ty::Error => {
-                self.unsupported
-                    .push(format!("structural equality of {ty}"));
-            }
-            other => {
-                wasm_indexed(&mut self.code, 0x20, a);
-                wasm_indexed(&mut self.code, 0x20, b);
-                self.code
-                    .push(match mlir_ty_to_wasm(&crate::lower::ty_to_mlir(other)) {
-                        WasmValType::I32 => 0x46,
-                        WasmValType::I64 => 0x51,
-                        WasmValType::F32 => 0x5B,
-                        WasmValType::F64 => 0x61,
-                    });
-            }
-        }
-    }
-
-    fn emit_payload_eq(&mut self, ty: &avocet_hir::Ty, a: u32, b: u32) {
-        let word = mlir_ty_to_wasm(&crate::lower::ty_to_mlir(ty));
-        let locals = [a, b].map(|value| {
-            wasm_indexed(&mut self.code, 0x20, value);
-            self.emit_wasm_load(word, 8);
-            let local = self.alloc_anon_local(word);
-            wasm_indexed(&mut self.code, 0x21, local);
-            local
-        });
-        self.emit_value_eq(ty, locals[0], locals[1]);
     }
 
     fn emit_system_call(
@@ -3837,16 +3611,6 @@ fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> 
         MlirAttr::Str(s) if key == name => Some(s.as_str()),
         _ => None,
     })
-}
-
-fn is_two_word_id(ty: &avocet_hir::Ty) -> bool {
-    use avocet_hir::Ty;
-    matches!(ty, Ty::Named { name, .. } if name == "std.arena.Id")
-        || matches!(
-            ty,
-            Ty::Optional(inner)
-                if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-        )
 }
 
 fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
