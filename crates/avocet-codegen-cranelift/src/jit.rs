@@ -1151,13 +1151,22 @@ fn list_eq_kind(ty: &Ty) -> i64 {
         depth += 1;
         element = inner;
     }
-    let leaf = match element {
+    let scalar_leaf = |ty: &Ty| match ty {
         Ty::Str => 1,
         Ty::F64 => 2,
         Ty::F32 => 3,
         _ => 0,
     };
-    (depth << 2) | leaf
+    let leaf = match element {
+        Ty::Str | Ty::F64 | Ty::F32 => scalar_leaf(element),
+        Ty::Named { name, .. } if name == "std.arena.Id" => 4,
+        Ty::Optional(inner) if !matches!(inner.as_ref(), Ty::Named { name, .. } if matches!(name.as_str(), "std.arena.Id" | "ffi.Ptr")) => {
+            16 + scalar_leaf(inner)
+        }
+        Ty::Result { ok, err } => 32 + scalar_leaf(ok) + (scalar_leaf(err) << 4),
+        _ => 0,
+    };
+    (depth << 8) | leaf
 }
 
 /// `1` when two values of type `ty`, in their boxed 8-byte form, are equal: strings by

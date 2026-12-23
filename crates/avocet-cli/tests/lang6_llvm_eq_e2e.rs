@@ -38,6 +38,14 @@ fn same(left: [i64], right: [i64]) -> bool { return left == right }
 fn different(left: [i64], right: [i64]) -> bool { return left != right }
 fn same_nested_list(left: [[f64]], right: [[f64]]) -> bool { return left == right }
 fn different_nested_list(left: [[f64]], right: [[f64]]) -> bool { return left != right }
+fn same_nested_string_list(left: [[str]], right: [[str]]) -> bool { return left == right }
+fn different_nested_string_list(left: [[str]], right: [[str]]) -> bool { return left != right }
+fn same_nested_generic<T>(left: [[T]], right: [[T]]) -> bool { return left == right }
+fn different_nested_generic<T>(left: [[T]], right: [[T]]) -> bool { return left != right }
+fn same_optional_list(left: [f64?], right: [f64?]) -> bool { return left == right }
+fn different_optional_list(left: [f64?], right: [f64?]) -> bool { return left != right }
+fn same_result_list(left: [Result<f64, str>], right: [Result<f64, str>]) -> bool { return left == right }
+fn different_result_list(left: [Result<f64, str>], right: [Result<f64, str>]) -> bool { return left != right }
 fn same_float(left: f64, right: f64) -> bool { return left == right }
 fn different_float(left: f64, right: f64) -> bool { return left != right }
 struct Flat { id: i64, value: f64, label: str }
@@ -79,7 +87,16 @@ pub fn main() {
     println(different([1, 2], [1, 3]))
     println(same_nested_list([[1.0, -0.0], [2.0]], [[1.0, 0.0], [2.0]]))
     println(different_nested_list([[1.0], [2.0]], [[1.0, 2.0]]))
+    println(same_nested_string_list([["one", "two"], ["three"]], [["one", "two"], ["three"]]))
+    println(different_nested_string_list([["one"]], [["two"]]))
+    println(same_nested_generic([[1.0, -0.0]], [[1.0, 0.0]]))
+    println(different_nested_generic([["x"]], [["y"]]))
     let nan = 0.0 / 0.0
+    println(same_optional_list([Some(-0.0), none], [Some(0.0), none]))
+    println(different_optional_list([Some(nan)], [Some(nan)]))
+    println(same_result_list([Ok(-0.0), Err("bad")], [Ok(0.0), Err("bad")]))
+    println(different_result_list([Ok(nan)], [Ok(nan)]))
+    println(different_result_list([Ok(1.0)], [Err("bad")]))
     println(same_nested_list([[nan]], [[nan]]))
     println(different_nested_list([[nan]], [[nan]]))
     println(same_float(nan, nan))
@@ -154,7 +171,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=23/23"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=31/31"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -170,7 +187,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));
@@ -192,11 +209,73 @@ fn same(left: Pair, right: Pair) -> bool
 pub fn main() {
     println(same(Pair { left: 2, right: -0.0 }, Pair { left: 2, right: 0.0 }))
 }
+
 "#,
     )
     .unwrap();
     let run = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     assert_eq!(String::from_utf8(run.stdout).unwrap(), "true\n");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn jitted_and_llvm_lists_compare_id_handles_by_both_identity_words() {
+    let dir = scratch("id-list");
+    let source = dir.join("id_list_eq.avo");
+    let executable = dir.join(format!("id_list_eq{}", std::env::consts::EXE_SUFFIX));
+    let llvm_ir = dir.join("id_list_eq.ll");
+    fs::write(
+        &source,
+        r#"
+use std.arena
+
+fn same_ids(left: [Id<i64>], right: [Id<i64>]) -> bool { return left == right }
+fn different_ids(left: [Id<i64>], right: [Id<i64>]) -> bool { return left != right }
+fn same_id(left: Id<i64>, right: Id<i64>) -> bool { return left == right }
+fn different_id(left: Id<i64>, right: Id<i64>) -> bool { return left != right }
+
+pub fn main() {
+    let mut pool = Pool.new<i64>()
+    let first = pool.insert(10)
+    let second = pool.insert(20)
+    println(same_ids([first], [first]))
+    println(different_ids([first], [second]))
+    println(same_id(first, first))
+    let stale = pool.insert(30)
+    let _removed = pool.remove(stale)
+    let replacement = pool.insert(40)
+    println(different_id(stale, replacement))
+    let mut other_pool = Pool.new<i64>()
+    let foreign = other_pool.insert(10)
+    println(different_id(first, foreign))
+}
+"#,
+    )
+    .unwrap();
+
+    let build = avocet()
+        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .arg(&llvm_ir)
+        .arg("-o")
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    let summary = String::from_utf8_lossy(&build.stdout);
+    assert!(
+        summary.contains("LLVM -O3:") && summary.contains("llvm-fns=5/5"),
+        "{}",
+        text(&build)
+    );
+    let run = Command::new(&executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    let release_stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(release_stdout, "true\ntrue\ntrue\ntrue\ntrue\n");
+
+    let debug = avocet().args(["run"]).arg(&source).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(release_stdout, String::from_utf8(debug.stdout).unwrap());
     fs::remove_dir_all(dir).unwrap();
 }

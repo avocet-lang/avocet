@@ -143,8 +143,9 @@ impl ValueEqPlan {
         &self.nodes[id.0 as usize]
     }
 
-    /// Encodes a flat or nested List plan for the runtime equality helper. The low two bits
-    /// select the scalar leaf equality and each higher two-bit group counts one nested List.
+    /// Encodes a flat or nested List plan for the runtime equality helper. The low byte selects
+    /// scalar, Optional-scalar, Result-scalar, or Id equality; each higher byte counts one nested
+    /// List.
     pub fn sequence_eq_kind(&self, id: ValueEqPlanId) -> Option<i64> {
         let ValueEqKind::SequenceEq { element } = &self.node(id).kind else {
             return None;
@@ -155,13 +156,46 @@ impl ValueEqPlan {
             depth += 1;
             element = *child;
         }
-        let leaf = match &self.node(element).ty {
-            Ty::Str => 1,
-            Ty::F64 => 2,
-            Ty::F32 => 3,
-            _ => 0,
+        let element_node = self.node(element);
+        let scalar_kind = |ty: &Ty| match ty {
+            Ty::Str => Some(1),
+            Ty::F64 => Some(2),
+            Ty::F32 => Some(3),
+            Ty::Error
+            | Ty::I8
+            | Ty::I16
+            | Ty::I32
+            | Ty::I64
+            | Ty::U8
+            | Ty::U16
+            | Ty::U32
+            | Ty::U64
+            | Ty::Bool
+            | Ty::Unit => Some(0),
+            Ty::Named { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "std.time.Duration" | "std.time.Instant" | "ffi.Ptr"
+                ) =>
+            {
+                Some(0)
+            }
+            _ => None,
         };
-        Some((depth << 2) | leaf)
+        let leaf = match (&element_node.kind, &element_node.ty) {
+            (ValueEqKind::IdentityEq, Ty::Named { name, .. }) if name == "std.arena.Id" => Some(4),
+            (ValueEqKind::TupleEq { elements }, Ty::Tuple(_)) if elements.is_empty() => Some(5),
+            (ValueEqKind::VariantEq { .. }, Ty::Optional(inner)) => match inner.as_ref() {
+                Ty::Named { name, .. } if name == "std.arena.Id" || name == "ffi.Ptr" => Some(0),
+                _ => scalar_kind(inner).map(|kind| 16 + kind),
+            },
+            (ValueEqKind::VariantEq { .. }, Ty::Result { ok, err }) => {
+                Some(32 + scalar_kind(ok)? + (scalar_kind(err)? << 4))
+            }
+            (ValueEqKind::ScalarEq, ty) => scalar_kind(ty),
+            _ => None,
+        };
+        leaf.map(|leaf| (depth << 8) | leaf)
     }
 
     /// Checks whether the legacy backend path can lower every node in this plan today.
@@ -209,6 +243,12 @@ impl ValueEqPlan {
                         ValueEqKind::VariantEq { .. }
                     ) if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
                         || matches!(inner.as_ref(), Ty::Named { name, .. } if name == "ffi.Ptr")
+                        || scalar_supported(inner)
+                )
+                || matches!(
+                    (&node.ty, &node.kind),
+                    (Ty::Result { ok, err }, ValueEqKind::VariantEq { .. })
+                        if scalar_supported(ok) && scalar_supported(err)
                 )
         }
 
