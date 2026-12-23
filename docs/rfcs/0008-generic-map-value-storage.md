@@ -193,7 +193,7 @@ LANG-1의 맵 조작 기능과 PERF-5의 LLVM 읽기를 재작성하지 않고 �
 - callback 재진입, deferred drop 중 같은 descriptor 재호출, allocator 실패 주입과 ABI-version migration을 구현 전 설계에서 검증한다. descriptor/code의 초기 수명은 프로그램 또는 JIT 세션 전체이며 동적 모듈 해제는 지원하지 않는다. WASM은 인덱스 기반 dispatch를 쓴다.
 - `Inline16`과 `Indirect`의 비용을 기존 Map 기준선과 비교한다. 허용 기준 미달이면 저장 정책을 바꾸는 새 ADR을 작성한다.
 - 컴파일러가 이미 일반 값으로 표현하는 모든 타입과 Map 저장 가능 타입의 차이를 조사한다. 기존 함수 ABI 등 별도 제약 때문에 값을 만들거나 사용할 수 없다면 선행 작업과 진단을 명시한다.
-- 일정은 LANG-7의 0.1.4 범위를 보존하며, 0.1.2의 정수/WASM 수정 릴리스를 차단하지 않는다.
+- LANG-7의 공통 값 계약과 런타임·Cranelift 기반은 0.1.4에서, 공통 Map 구현과 LLVM 통합은 0.1.6에서 진행한다. 이 일정은 0.1.2의 정수/WASM 수정 릴리스를 차단하지 않는다.
 
 ## Verification
 

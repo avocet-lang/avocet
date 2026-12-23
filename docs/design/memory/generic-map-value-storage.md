@@ -107,4 +107,4 @@ ABI v1 논리 계약은 정해졌으며 플랫폼별 ABI 적합성과 callback �
 
 ## Related Documents
 
-[RFC-0008](../../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../../adr/0018-generic-map-value-storage.md) · [Value Layout](value-layout.md) · [값 표현](../codegen/value-representation.md) · [ABI 하강](../codegen/abi-lowering.md) · [Perceus](perceus.md) · [지연 해제](deferred-drop.md)
+[공통 Map 구현](common-map-implementation.md) · [RFC-0008](../../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../../adr/0018-generic-map-value-storage.md) · [Value Layout](value-layout.md) · [값 표현](../codegen/value-representation.md) · [ABI 하강](../codegen/abi-lowering.md) · [Perceus](perceus.md) · [지연 해제](deferred-drop.md)
