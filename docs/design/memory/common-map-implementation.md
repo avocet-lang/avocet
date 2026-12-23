@@ -5,13 +5,13 @@ type: design
 status: review
 implementation: partial
 since: pending
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-24
 related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-009, DESIGN-CG-001, DESIGN-CG-002]
 ---
 
 # 공통 Map 구현
 
-> 검토 중인 설계다. S0~S3가 구현되어 있으며 S4 이후는 구현하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
+> 검토 중인 설계다. S0~S5(`0.1.5-w1`~`w7`)가 구현·검증되어 있으며 S6(`w8`~`w10`)은 아직 시작하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
 
 ## 목적과 범위
 
@@ -454,23 +454,23 @@ make_some(Optional<V>, v):
 
 n은 엔트리 수다. 복제·해제는 descriptor callback 호출 수이고, trivial 값은 callback이 null이므로 모두 0이다.
 
-| 경계 | Map 참조 변화 | 복제 | 해제 | COW | 런타임 실측 | 생성 코드의 혼합 실측 |
+| 경계 | Map 참조 변화 | 복제 | 해제 | COW | 런타임 실측 | 생성 코드의 혼합 실측 (`0.1.5-w7`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 빌린 매개변수로 읽기만 | 0 | 0 | 0 | 0 | — | 미측정 |
-| 소유 매개변수로 이동 | 0 | 0 | 0 | 0 | — | 미측정 |
-| Map 반환 | 0 | 0 | 0 | 0 | — | 미측정 |
-| `get`·`[]` 적중 뒤 결과 버림 | 0 | 1 | 1 | 0 | 복제 1, 일치 | 미측정 |
-| `remove` 적중 뒤 결과 버림 | 0 | 0 | 1 | 0 | 복제 0, 일치 | 미측정 |
-| 독점 Map에 교체 대입 | 0 | 0 | 1 | 0 | 횟수 미측정. 누수 없음만 확인 | 미측정 |
-| 공유 Map에 새 키 대입 | 원본 −1 | n | 0 | 1 | n = 1에서 복제 1, 일치 | 미측정 |
-| 마지막 해제 | −1 | 0 | n | 0 | 일치 | 미측정 |
+| 빌린 매개변수로 읽기만 | 0 | 0 | 0 | 0 | 일치 (`values.rs`) | 일치 (`b1`, JIT·Debug·LLVM·양방향 혼합) |
+| 소유 매개변수로 이동 | 0 | 0 | 0 | 0 | 일치 (`values.rs`) | 일치 (`b2`, JIT·Debug·LLVM·양방향 혼합) |
+| Map 반환 | 0 | 0 | 0 | 0 | 일치 (`values.rs`) | 일치 (`b3`, JIT·Debug·LLVM·양방향 혼합) |
+| `get`·`[]` 적중 뒤 결과 버림 | 0 | 1 | 1 | 0 | 복제 1, 일치 | 일치 (`b4`, 적중 2→복제 2·부재 0·`live_objects=0`) |
+| `remove` 적중 뒤 결과 버림 | 0 | 0 | 1 | 0 | 복제 0·이동 1, 일치 | 일치 (`b5`, 복제 0·이동 +1·`live_objects=0`) |
+| 독점 Map에 교체 대입 | 0 | 0 | 1 | 0 | 교체 1·해제 1, 일치 | 일치 (`b6`, COW 0·교체 1·이전 값 해제 1) |
+| 공유 Map에 새 키 대입 | 원본 −1 | n | 0 | 1 | n = 2에서 복제 2, 일치 | 일치 (`b7`·`rec`·`i64`·혼합 워크스페이스, `n=2` 복제 2·COW 1) |
+| 마지막 해제 | −1 | 0 | n | 0 | 일치 | 일치 (`map_final_drops == map_news + map_copies`, `live_objects=0`) |
 
-값 종류별로 복제 한 번의 뜻은 다르다. `i64`, `bool`, `f32`, `Id<T>`는 바이트 복사이고, `str`, 레코드, `{i64: str}`은 해당 객체의 RC +1이다. 상자 안쪽 필드의 RC는 바뀌지 않는다.
+값 종류별로 복제 한 번의 뜻은 다르다. `i64`, `bool`, `f32`, `Id<T>`는 바이트 복사(`trivial_clones`)이고 callback 호출은 0이며, `str`, 레코드, `{i64: str}`은 해당 객체의 RC +1이다. 상자 안쪽 필드의 RC는 바뀌지 않는다.
 
-생성 코드의 횟수는 런타임이 callback을 부르는 지점에 테스트용 스레드 카운터를 두어 잰다. `AllocStats`와 같은 방식이며 어느 백엔드의 callback이든 한 곳에서 센다. release 런타임에는 비용이 없도록 cargo feature로 분리한다. 검증 단위는 둘이다.
+생성 코드의 횟수는 런타임이 callback을 부르는 지점에 테스트 전용 `map-counters` cargo feature 기반 스레드 카운터(`MapOwnershipStats`)를 두어 잰다. `AllocStats`와 같은 방식이며 어느 백엔드의 callback이든 한 곳에서 센다. release 런타임에는 feature가 비활성화되어 비용이 없다. 검증 단위는 둘이다.
 
-- **함수 단위:** [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `maps_cross_cranelift_and_llvm_function_boundaries_both_ways`
-- **모듈·패키지 단위:** [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)와 [`map_mixed`](../../../tests/workspaces/map_mixed/Avocet.toml) workspace. 두 방향 모두 LLVM이 선택한 함수 수를 함께 고정한다
+- **함수 단위:** [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) 및 [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs)의 `generated_code_and_mixed_boundaries_match_expected_ownership_counts`
+- **모듈·패키지 단위:** [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs), [`map_mixed`](../../../tests/workspaces/map_mixed/Avocet.toml) workspace 및 [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs)의 `mixed_workspace_package_boundaries_match_expected_ownership_counts`. 두 방향 모두 LLVM이 선택한 함수·모듈 수와 정확한 카운터를 함께 고정한다
 
 ## 대안 비교와 설계 결정
 
@@ -543,14 +543,15 @@ Map 구현이 관찰하는 값의 성질은 다섯 가지다. 크기 분류, 메
 
 ### 현재 상태
 
-`0.1.5-w6` 기준 [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 자동 검증 행렬 결과(`AVOCET_TEST_REQUIRE_LLVM=1`)다.
+`0.1.5-w7` 기준 [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs) 및 [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs)의 자동 검증 결과(`AVOCET_TEST_REQUIRE_LLVM=1`)다.
 
 | 상태 | 타입 | 근거 |
 | --- | --- | --- |
 | 통과(`O1`~`O9` × 5개 실행 방식) | T1~T22 전체(26개 구체 항목: `i64`, `bool`, `f32`, `i32`, `u8`, `f64`, `unit`, `str`, `Rec`, `(i64, str)`, `Choice`, `Result<i64, str>`, `str?`, `i64?`, `(i64?)?`, `[str]`, `[Rec]`, `{i64: str}`, `fn(i64) -> i64`, `Id<Item>`, `Id<Item>?`, `Chain`, `Gen<i64>`, `Gen<str>`, `time.Duration`, `[[str]]`) | `map_matrix_e2e.rs` (`matrix_batch1..3`, `o2_missing_map_key_traps`, `key_kinds_matrix`, `mixed_workspace_package_boundaries`) |
+| 통과(소유권 계측·속성·차등·실패 주입) | 함수·패키지 혼합 경계 카운터(`B1`~`B7`, `Rec`, `i64`), 33개 레이아웃 256케이스 런타임 `proptest` + OOM/clone/preflight 실패 주입, 256케이스 MIR 계획 `proptest`, 32케이스 컴파일러 타입·연산열 차등 `proptest`, `E3099`/`E4017` 실패 차등 | `values.rs`, `rt_map_storage_tests.rs`, `map_value_plan_tests.rs`, `map_ownership_e2e.rs` (`--features map-counters`) |
 | 런타임 전용 통과 | T23 (32바이트, 16 정렬 Indirect) | `avocet-rt` (`values.rs`, `rt_map_storage_tests.rs`) — 직접 소스 타입 없음 |
-| 승인된 미지원(`E4017`, `check`/`run`/`build` 일치) | 다중 워드 enum payload(`Wrap(Id<i64>)`), `[{i64: str}]`, `fn(u64) -> ()`, WASM-1 Map 순회·enumerate | `map_matrix_e2e.rs` (`check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract`) |
-| 미실행(후속 단계) | 생성 코드 혼합 경계의 정확한 clone/drop/RC 횟수 계측·속성·실패 주입(`w7`), PERF-5(`w8`), ASAN/LSan(`w9`~`w10`) | `0.1.5-w7`~`w10`에서 검증 |
+| 승인된 미지원(`E4017`, `check`/`run`/`build` 일치) | 다중 워드 enum payload(`Wrap(Id<i64>)`), `[{i64: str}]`, `fn(u64) -> ()`, WASM-1 Map 순회·enumerate | `map_matrix_e2e.rs`, `map_ownership_e2e.rs` |
+| 미실행(후속 단계) | PERF-5(`w8`), ASAN/LSan 및 문서 동기화(`w9`~`w10`) | `0.1.5-w8`~`w10`에서 검증 |
 
 ## 테스트 자동화 및 검증 계획
 
@@ -733,10 +734,10 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 | PERF-5와 메모리 게이트 | S3(`w4`), S6(`w8`·`w9`) |
 | 문서 반영 | S6(`w9`) |
 
-- [ ] P1~P4의 회귀 테스트가 통과한다.
-- [ ] T1~T22 × O1~O9 × 다섯 방식의 모든 칸에 판정이 있다.
-- [ ] 혼합 경계의 복제·해제·RC·COW 횟수가 예상과 같다.
-- [ ] Map 하강에 타입별 저장 분기와 이전 함수 호출이 없다.
+- [x] P1~P4의 회귀 테스트가 통과한다.
+- [x] T1~T22 × O1~O9 × 다섯 방식의 모든 칸에 판정이 있다.
+- [x] 혼합 경계의 복제·해제·RC·COW 횟수가 예상과 같다.
+- [x] Map 하강에 타입별 저장 분기와 이전 함수 호출이 없다.
 - [ ] 엄격 할당 감사, ASAN, LSan 결과가 있다. 미실행이면 0.1.5 완료로 판정하지 않는다.
 - [ ] 승인된 성능·메모리 기준으로 PERF-5를 판정했다.
 - [ ] 명세, 설계, 지원표가 결과와 같다.
@@ -780,7 +781,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 
 ## Implementation Status
 
-S0~S5-1(`0.1.5-w1`~`w6`)이 구현되어 있으며 S5-2(`w7`)와 S6(`w8`~`w10`)은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
+S0~S5(`0.1.5-w1`~`w7`)가 구현 및 검증되어 있으며 S6(`w8`~`w10`)은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
 
 ## Related Documents
 

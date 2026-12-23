@@ -1674,10 +1674,12 @@ pub(crate) fn compile_and_run_tests(
         };
 
         clear_trap_state();
+        avocet_rt::prepare_map_counters_for_jit_test();
         let jit_scope = avocet_rt::JitAllocScope::enter();
         let run_start = Instant::now();
         let _ = test_fn();
         let duration_ms = run_start.elapsed().as_secs_f64() * 1000.0;
+        avocet_rt::dump_map_counters_if_requested(Some(&name));
         let audit = jit_scope.reclaim_and_finish();
         let trap = take_trap();
         check_jit_audit(&name, &audit, trap.is_some(), native)?;
@@ -2151,10 +2153,12 @@ pub(crate) fn compile_and_run_project_tests(
         };
 
         clear_trap_state();
+        avocet_rt::prepare_map_counters_for_jit_test();
         let jit_scope = avocet_rt::JitAllocScope::enter();
         let run_start = Instant::now();
         let _ = test_fn();
         let duration_ms = run_start.elapsed().as_secs_f64() * 1000.0;
+        avocet_rt::dump_map_counters_if_requested(Some(&name));
         let audit = jit_scope.reclaim_and_finish();
         let trap = take_trap();
         check_jit_audit(&name, &audit, trap.is_some(), native)?;

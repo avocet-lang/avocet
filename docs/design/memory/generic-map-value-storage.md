@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: pending
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-24
 related: [RFC-0008, ADR-0018, DESIGN-MEM-006, DESIGN-MEM-002, DESIGN-CG-001, DESIGN-CG-002]
 ---
 
@@ -110,6 +110,8 @@ The week9 [`map_mixed.avo`](../../../tests/llvm_values/map_mixed.avo) and [`map_
 0.1.5-w5 implements partial RFC-0025 §2 approval (D2) for two-word `Optional` and `Result` tagged boxes (`ValueLayouts::tagged_box_size`: 16 bytes via `avocet_tagged_new1` for 0..=8B payloads, 24 bytes via `avocet_tagged_alloc(tag, 2)` for 9..=16B payloads) across HIR, MIR, Cranelift, and LLVM. Both standalone and Map values of `(Id<T>?)?`, `((Id<T>?)?)?`, `Result<Id<T>, E>`, `Result<T, Id<E>>`, and `Result<Id<T>?, E>` — including Map `get`/`remove` distinguishing `none`, `Some(none)`, and `Some(Some(id))`, structural `==`/`!=`, cross-size 16B↔24B `Result` `?` propagation, FBIP records, lists, and bidirectional Cranelift↔LLVM boundaries — pass strict JIT audit, Debug, and actual LLVM Release (`week97_llvm_pools_maps_e2e.rs`), while unapproved multi-word enum payloads remain rejected with `E4017` and persistent object cache identities were bumped to invalidate pre-w5 packs.
 
 0.1.5-w6 adds the automated table-driven Map verification matrix in [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs), generating `O1`–`O9` plus bidirectional Cranelift↔LLVM tests from one template across all 26 concrete rows covering `T1`–`T22` (with `T23` Indirect tracked as runtime-only), verifying JIT strict allocation audit, Debug AOT, actual LLVM Release (with zero unintended Cranelift fallbacks and v1-only IR assertions), `O2` missing-key traps, `i64`/`bool`/distinct-heap-`str` keys, a 4-package mixed workspace (`types`, `clif_pkg`, `llvm_pkg`, `app`), `check`/`run`/`build` `E4017` parity, and WASM-1 `E4017` source spans. Two Cranelift gaps uncovered by the matrix (`specialize_cfg_records` skipping `Ty::Map`/`Ty::Fn` generic records and `index_list` rejecting `ConstStr` keys in string-keyed Map field projections) were fixed alongside it.
+
+0.1.5-w7 adds zero-release-cost feature-gated Map ownership counters (`map-counters` Cargo feature in `avocet-rt`/`avocet-cli`, `MapOwnershipStats`, `AVOCET_DUMP_MAP_COUNTERS=1`, and deterministic feature-marker artifact matching in `linker.rs`), exhaustive preflight/clone/OOM failure-injection tests (`values.rs` and thread-local `GlobalAlloc` OOM injection in `rt_map_storage_tests.rs`, fixing `alloc_owned_bytes` to use `try_reserve_exact`), expanded 256-case runtime property tests across all 33 valid `(size, align)` layouts with per-step live-entry and counter invariants, 256-case depth-3 composite-type planner property tests (`map_value_plan_tests.rs`), and [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs) verifying exact per-boundary ownership counts across JIT strict audit, Debug AOT, actual LLVM Release, Cranelift↔LLVM function and 3-package workspace boundaries, 32-case composite-type `check`/execution parity, random operation-sequence Cranelift-vs-LLVM differential execution, and `E3099`/`E4017` failure-behavior parity.
 
 ## Known Limitations
 

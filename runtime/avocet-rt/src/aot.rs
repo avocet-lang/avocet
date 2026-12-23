@@ -498,5 +498,7 @@ pub fn force_link() {
     ];
     // `std.core` / `std.collections` (Week 49): one table shared with the code generators.
     let core_syms: Vec<*const u8> = crate::core::CORE_FNS.iter().map(|f| f.addr).collect();
+    #[cfg(feature = "map-counters")]
+    black_box(&crate::values::AVOCET_RT_FEAT_MAP_COUNTERS_V1);
     black_box((syms, aot_syms, simd_syms, ffi_syms, py_syms, core_syms));
 }

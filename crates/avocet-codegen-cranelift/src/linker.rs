@@ -873,6 +873,24 @@ fn unit_out_dirs(profile: &Path, krate: Option<&str>) -> Vec<PathBuf> {
     dirs
 }
 
+fn artifact_matches_map_counters(path: &Path) -> bool {
+    const MARKER: &[u8] = b"AVOCET_RT_FEAT_MAP_COUNTERS_V1";
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let mut offset = 0;
+    let mut has_marker = false;
+    while let Some(pos) = bytes[offset..].iter().position(|&b| b == MARKER[0]) {
+        let start = offset + pos;
+        if bytes[start..].starts_with(MARKER) {
+            has_marker = true;
+            break;
+        }
+        offset = start + 1;
+    }
+    has_marker == avocet_rt::MAP_COUNTERS_FEATURE
+}
+
 fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
     let search_dirs: Vec<PathBuf> = search_dirs
         .iter()
@@ -910,11 +928,13 @@ fn scan_rt_artifacts(search_dirs: &[PathBuf]) -> RtArtifacts {
             if (name == "libavocet_rt.rlib"
                 || (name.starts_with("libavocet_rt-") && name.ends_with(".rlib")))
                 && rlib.as_ref().is_none_or(|(_, t)| mtime >= *t)
+                && artifact_matches_map_counters(&path)
             {
                 rlib = Some((path.clone(), mtime));
             } else if (name == host_archive
                 || (cfg!(unix) && name.starts_with("libavocet_rt-") && name.ends_with(".a")))
                 && staticlib.as_ref().is_none_or(|(_, t)| mtime >= *t)
+                && artifact_matches_map_counters(&path)
             {
                 staticlib = Some((path.clone(), mtime));
             }

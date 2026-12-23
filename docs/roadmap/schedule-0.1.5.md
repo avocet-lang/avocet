@@ -156,18 +156,20 @@
 
 ### 0.1.5-w7 — 소유권 계측, 속성·차등 테스트 및 실패 주입 (S5-2)
 
-- [ ] **소유권 계측:** 테스트 전용 카운터를 통해 clone, drop, RC, COW, allocation 및 raw move의 동작을 연산별 예상 횟수와 비교한다.
-  - [ ] 빌린 조회 및 `contains`에서 불필요한 값 복제·RC·COW가 없다.
-  - [ ] 소유 조회에서 필요한 소유권 하나만 생성한다.
-  - [ ] `remove`는 저장된 소유권을 이동하며 추가 clone을 수행하지 않는다.
-  - [ ] 중복 키 교체에서 이전 값은 정확히 한 번 해제된다.
-  - [ ] 독점 Map 변경에서 COW가 발생하지 않는다.
-  - [ ] 공유 Map 변경에서 필요한 엔트리 복제만 수행한다.
-  - [ ] 마지막 Map 해제에서 모든 소유 값이 정확히 한 번 정리된다.
-- [ ] **속성 기반 테스트:** 유효한 크기·정렬 조합, 복합 타입 구조 및 무작위 Map 연산열을 생성하고 참조 모델과 결과를 비교한다.
-- [ ] **차등 검증:** 동일 프로그램의 Cranelift 및 LLVM 실행 결과, 진단, 소유권 상태 및 실패 동작을 비교한다.
-- [ ] **실패 주입:** descriptor 검증 실패, 부분 clone 실패, 저장소 할당 실패 및 COW 실패에서 소비 입력과 초기화된 부분 상태가 정확히 정리되는지 확인한다.
-- [ ] 실패한 속성 테스트의 seed와 최소 재현 사례를 보존하고 회귀 테스트로 추가한다.
+- [x] **소유권 계측:** 테스트 전용 카운터를 통해 clone, drop, RC, COW, allocation 및 raw move의 동작을 연산별 예상 횟수와 비교한다.
+  - [x] 빌린 조회 및 `contains`에서 불필요한 값 복제·RC·COW가 없다.
+  - [x] 소유 조회에서 필요한 소유권 하나만 생성한다.
+  - [x] `remove`는 저장된 소유권을 이동하며 추가 clone을 수행하지 않는다.
+  - [x] 중복 키 교체에서 이전 값은 정확히 한 번 해제된다.
+  - [x] 독점 Map 변경에서 COW가 발생하지 않는다.
+  - [x] 공유 Map 변경에서 필요한 엔트리 복제만 수행한다.
+  - [x] 마지막 Map 해제에서 모든 소유 값이 정확히 한 번 정리된다.
+- [x] **속성 기반 테스트:** 유효한 크기·정렬 조합, 복합 타입 구조 및 무작위 Map 연산열을 생성하고 참조 모델과 결과를 비교한다.
+- [x] **차등 검증:** 동일 프로그램의 Cranelift 및 LLVM 실행 결과, 진단, 소유권 상태 및 실패 동작을 비교한다.
+- [x] **실패 주입:** descriptor 검증 실패, 부분 clone 실패, 저장소 할당 실패 및 COW 실패에서 소비 입력과 초기화된 부분 상태가 정확히 정리되는지 확인한다.
+- [x] 실패한 속성 테스트의 seed와 최소 재현 사례를 보존하고 회귀 테스트로 추가한다.
+
+검증 근거: [`avocet-rt`](../../runtime/avocet-rt/Cargo.toml)와 [`avocet-cli`](../../crates/avocet-cli/Cargo.toml)에 기본 비활성화된 테스트 전용 `map-counters` cargo feature(릴리스 빌드 비용 0, `cargo check --locked --release -p avocet-rt` 확인)와 스레드 로컬 [`MapOwnershipStats`](../../runtime/avocet-rt/src/values.rs)를 추가하고, [`linker.rs`](../../crates/avocet-codegen-cranelift/src/linker.rs)가 feature 마커(`AVOCET_RT_FEAT_MAP_COUNTERS_V1`)로 계측/비계측 런타임 아티팩트를 결정적으로 일치시키도록 했다. [`values.rs`](../../runtime/avocet-rt/src/values.rs) 단위 테스트(19개)가 연산별 카운터(`map_ownership_counters_match_expected_per_operation_counts`), 전체 preflight/descriptor 거부(`v1_preflight_validation_rejects_all_invalid_inputs_without_touching_ownership`), `get` 복제 실패(`v1_get_clone_failure_preserves_map_and_leaves_output_uninitialized`), 문자열 키 Inline8/Indirect의 인덱스별 부분 `copy`·`cow` 복제 실패(`v1_string_key_copy_and_cow_partial_clone_failure_clean_every_failure_index`)를 검증한다. [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)는 스레드 로컬 OOM 카운트다운 기반 실제 `GlobalAlloc` 실패 주입(`allocation_failure_injection_cleans_owned_inputs_and_partial_state`, insert·copy·COW의 모든 할당 지점에서 소유 입력·부분 상태 누수 0 확인; 검증 중 `alloc_owned_bytes`의 2차 재할당 위험을 `try_reserve_exact`로 제거)과 33개 유효 `(size, align)` 조합 × 256케이스 `proptest`(매 단계 live 엔트리 수·참조 모델·카운터 불변식 검증)를 통과한다. [`map_value_plan_tests.rs`](../../crates/avocet-mir/tests/map_value_plan_tests.rs)는 깊이 3 합성 타입 256케이스 `proptest`로 레이아웃·해제 그래프·거부 사유 불변식을 확인한다. [`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs)는 `--features map-counters` 및 `AVOCET_TEST_REQUIRE_LLVM=1`(6/6 통과)로 DESIGN-MEM-010의 7개 경계(`B1`~`B7`, `Rec`, `i64`)와 3-패키지 혼합 워크스페이스의 정확한 clone/drop/raw-move/COW/final-drop/alloc 횟수 및 Cranelift↔LLVM 차등 일치(JIT 엄격 감사, Debug AOT, 실제 LLVM Release, Cranelift→LLVM, LLVM→Cranelift), 32케이스 합성 타입 `check`↔실행 일치(`I15`) `proptest`, 32케이스 JIT 및 8케이스 Debug↔LLVM Release 무작위 연산열 차등 `proptest`(실패 seed는 `proptest-regressions/`에 자동 보존 설정), `E3099` 부재 키 트랩·`E4017` 진단 차등 일치를 검증했다.
 
 ### 0.1.5-w8 — PERF-5 성능 및 메모리 효율 검증 (S6-1)
 
@@ -218,7 +220,7 @@
 - [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
 - [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
 - [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
-- [ ] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
+- [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
 - [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w10`).
 - [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9`·`w10`).
 - [ ] 승인된 PERF-5 및 메모리 게이트를 통과했다(`w8`·`w10`).

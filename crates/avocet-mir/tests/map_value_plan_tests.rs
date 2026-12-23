@@ -187,3 +187,235 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
             .contains("callable ABI")
     );
 }
+
+mod property_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn leaf_ty() -> impl Strategy<Value = Ty> {
+        prop_oneof![
+            Just(Ty::I64),
+            Just(Ty::Bool),
+            Just(Ty::F32),
+            Just(Ty::I32),
+            Just(Ty::U8),
+            Just(Ty::F64),
+            Just(Ty::Unit),
+            Just(Ty::Str),
+            Just(named("std.time.Duration", vec![])),
+            Just(named("Rec", vec![])),
+            Just(named("SimpleEnum", vec![])),
+            Just(named("Chain", vec![])),
+            Just(named("std.arena.Id", vec![Ty::I64])),
+            Just(Ty::Fn {
+                params: vec![Ty::I64],
+                ret: Box::new(Ty::I64),
+            }),
+            // Intentionally unsupported leaf to exercise rejection propagation through wrappers.
+            Just(Ty::Fn {
+                params: vec![Ty::U64],
+                ret: Box::new(Ty::Unit),
+            }),
+        ]
+    }
+
+    fn key_ty() -> impl Strategy<Value = Ty> {
+        prop_oneof![Just(Ty::I64), Just(Ty::Bool), Just(Ty::Str)]
+    }
+
+    fn composite_ty() -> impl Strategy<Value = Ty> {
+        leaf_ty().prop_recursive(
+            3,  // up to depth 3 per DESIGN-MEM-010
+            32, // max total nodes
+            2,  // max items per collection
+            |inner| {
+                prop_oneof![
+                    inner.clone().prop_map(|t| Ty::Optional(Box::new(t))),
+                    (inner.clone(), inner.clone()).prop_map(|(ok, err)| Ty::Result {
+                        ok: Box::new(ok),
+                        err: Box::new(err),
+                    }),
+                    (inner.clone(), inner.clone()).prop_map(|(a, b)| Ty::Tuple(vec![a, b])),
+                    inner.clone().prop_map(|t| Ty::List(Box::new(t))),
+                    (key_ty(), inner.clone()).prop_map(|(k, v)| Ty::Map {
+                        key: Box::new(k),
+                        value: Box::new(v),
+                    }),
+                    inner.clone().prop_map(|t| named("Gen", vec![t])),
+                    inner.prop_map(|t| named("Choice", vec![t])),
+                ]
+            },
+        )
+    }
+
+    fn fixture_defs() -> (Vec<HirStruct>, Vec<HirEnum>) {
+        let structs = vec![
+            HirStruct {
+                id: StructId(0),
+                is_pub: false,
+                name: "Rec".into(),
+                generic_params: vec![],
+                fields: vec![field("x", Ty::I64), field("name", Ty::Str)],
+                invariants: vec![],
+                span: ByteSpan::default(),
+            },
+            HirStruct {
+                id: StructId(1),
+                is_pub: false,
+                name: "Gen".into(),
+                generic_params: vec!["T".into()],
+                fields: vec![field("value", named("T", vec![]))],
+                invariants: vec![],
+                span: ByteSpan::default(),
+            },
+            HirStruct {
+                id: StructId(2),
+                is_pub: false,
+                name: "Chain".into(),
+                generic_params: vec![],
+                fields: vec![
+                    field("v", Ty::I64),
+                    field("next", Ty::Optional(Box::new(named("Chain", vec![])))),
+                ],
+                invariants: vec![],
+                span: ByteSpan::default(),
+            },
+        ];
+        let enums = vec![
+            HirEnum {
+                id: EnumId(0),
+                is_pub: false,
+                name: "SimpleEnum".into(),
+                generic_params: vec![],
+                variants: vec![
+                    HirEnumVariant {
+                        name: "Red".into(),
+                        kind: HirEnumVariantKind::Unit,
+                        span: ByteSpan::default(),
+                    },
+                    HirEnumVariant {
+                        name: "Num".into(),
+                        kind: HirEnumVariantKind::Tuple(vec![Ty::I64]),
+                        span: ByteSpan::default(),
+                    },
+                    HirEnumVariant {
+                        name: "Txt".into(),
+                        kind: HirEnumVariantKind::Tuple(vec![Ty::Str]),
+                        span: ByteSpan::default(),
+                    },
+                ],
+                span: ByteSpan::default(),
+            },
+            HirEnum {
+                id: EnumId(1),
+                is_pub: false,
+                name: "Choice".into(),
+                generic_params: vec!["T".into()],
+                variants: vec![
+                    HirEnumVariant {
+                        name: "Empty".into(),
+                        kind: HirEnumVariantKind::Unit,
+                        span: ByteSpan::default(),
+                    },
+                    HirEnumVariant {
+                        name: "Value".into(),
+                        kind: HirEnumVariantKind::Tuple(vec![named("T", vec![])]),
+                        span: ByteSpan::default(),
+                    },
+                ],
+                span: ByteSpan::default(),
+            },
+        ];
+        (structs, enums)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+        #[test]
+        fn generated_composite_types_satisfy_layout_and_release_plan_invariants(ty in composite_ty()) {
+            let (structs, enums) = fixture_defs();
+            let layouts = ValueLayouts::new(&structs);
+            let planner = MapValuePlanner::new(&layouts, &enums);
+
+            let first = planner.plan(&ty);
+            let second = planner.plan(&ty);
+            prop_assert_eq!(&first, &second, "planning must be deterministic");
+
+            match first {
+                Ok(plan) => {
+                    let root = plan.root();
+                    let expected_layout = layouts.memory_layout(&ty).unwrap();
+                    prop_assert_eq!(&root.layout, &expected_layout);
+                    prop_assert_eq!(root.repr, layouts.value_representation(&ty));
+                    prop_assert!(root.layout.align.is_power_of_two());
+                    if root.layout.size == 0 {
+                        prop_assert_eq!(root.layout.align, 1);
+                    }
+                    // Every node in the release graph has valid layout, valid child indices,
+                    // and matches the approved tagged-box and list-release constraints.
+                    for node in &plan.nodes {
+                        prop_assert!(node.layout.align.is_power_of_two());
+                        prop_assert_eq!(&node.layout, &layouts.memory_layout(&node.ty).unwrap());
+                        prop_assert_eq!(node.repr, layouts.value_representation(&node.ty));
+                        match &node.release {
+                            ReleaseClass::Trivial => {
+                                prop_assert!(
+                                    !avocet_hir::needs_rc(&node.ty)
+                                        || avocet_hir::is_niche_optional(&node.ty),
+                                    "trivial node '{}' must not need RC",
+                                    node.ty
+                                );
+                            }
+                            ReleaseClass::Runtime(_) => {}
+                            ReleaseClass::List(child) => {
+                                prop_assert!(*child < plan.nodes.len());
+                            }
+                            ReleaseClass::Product { fields } => {
+                                for &(_offset, child) in fields {
+                                    prop_assert!(child < plan.nodes.len());
+                                }
+                            }
+                            ReleaseClass::Variant { variants } => {
+                                let max_payload = match &node.ty {
+                                    Ty::Optional(_) | Ty::Result { .. } => 16usize,
+                                    _ => 8usize,
+                                };
+                                for payloads in variants {
+                                    for &child in payloads {
+                                        prop_assert!(child < plan.nodes.len());
+                                        let child_layout = &plan.nodes[child].layout;
+                                        prop_assert!(
+                                            child_layout.size <= max_payload
+                                                && child_layout.align <= 8,
+                                            "variant '{}' child '{}' exceeded {}-byte limit",
+                                            node.ty,
+                                            plan.nodes[child].ty,
+                                            max_payload
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    prop_assert!(!err.reason.is_empty());
+                    let known = [
+                        "one-word",
+                        "two-word",
+                        "list elements",
+                        "callable ABI",
+                        "unsupported Map key",
+                        "expansion",
+                    ];
+                    prop_assert!(
+                        known.iter().any(|k| err.reason.contains(k)),
+                        "unexpected rejection reason for '{}': {}",
+                        ty,
+                        err.reason
+                    );
+                }
+            }
+        }
+    }
+}

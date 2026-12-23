@@ -4,15 +4,19 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use avocet_rt::{
-    MapKeyKind, ValueDescriptorV1, avocet_dup, avocet_map_contains_v1, avocet_map_copy_v1,
-    avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
-    avocet_map_insert_owned_v1, avocet_map_len, avocet_map_lookup_borrowed_v1, avocet_map_new_v1,
-    avocet_map_remove_owned_v1, avocet_str_drop, avocet_str_new, map_table_capacity,
+    MAP_COUNTERS_FEATURE, MapKeyKind, ValueDescriptorV1, alloc_stats, avocet_dup,
+    avocet_list_drop, avocet_list_drop_str, avocet_list_len, avocet_map_contains_v1,
+    avocet_map_copy_v1, avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
+    avocet_map_insert_owned_v1, avocet_map_keys_v1, avocet_map_len, avocet_map_lookup_borrowed_v1,
+    avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_str_drop, avocet_str_new,
+    header_ptr_const, map_ownership_stats, map_table_capacity, reset_alloc_stats,
+    reset_map_ownership_stats,
 };
 use proptest::prelude::*;
 
@@ -23,8 +27,31 @@ static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
 static GLOBAL_ALLOC_LOCK: Mutex<()> = Mutex::new(());
 
+thread_local! {
+    /// Per-thread OOM countdown so injecting allocation failures never affects other test threads.
+    static FAIL_ALLOC_AFTER: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+fn should_inject_oom() -> bool {
+    FAIL_ALLOC_AFTER.with(|cell| {
+        let cur = cell.get();
+        if cur == usize::MAX {
+            return false;
+        }
+        if cur == 0 {
+            cell.set(usize::MAX);
+            return true;
+        }
+        cell.set(cur - 1);
+        false
+    })
+}
+
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if should_inject_oom() {
+            return std::ptr::null_mut();
+        }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -40,6 +67,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if should_inject_oom() {
+            return std::ptr::null_mut();
+        }
         let next = unsafe { System.realloc(ptr, layout, new_size) };
         if !next.is_null() {
             ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
@@ -47,6 +77,19 @@ unsafe impl GlobalAlloc for CountingAllocator {
             LIVE_BYTES.fetch_add(new_size as isize - layout.size() as isize, Ordering::Relaxed);
         }
         next
+    }
+}
+
+struct OomGuard;
+impl OomGuard {
+    fn fail_after(n: usize) -> Self {
+        FAIL_ALLOC_AFTER.with(|cell| cell.set(n));
+        Self
+    }
+}
+impl Drop for OomGuard {
+    fn drop(&mut self) {
+        FAIL_ALLOC_AFTER.with(|cell| cell.set(usize::MAX));
     }
 }
 
@@ -291,30 +334,56 @@ unsafe extern "C" fn prop_drop(_slot: *mut u8) {
 enum MapOp {
     Insert { target: usize, key: u8, val: u64 },
     Get { target: usize, key: u8 },
+    BorrowedLookup { target: usize, key: u8 },
     Contains { target: usize, key: u8 },
     Remove { target: usize, key: u8 },
+    Keys { target: usize },
     Snapshot { target: usize },
     DropSnapshot { target: usize },
     FailCopy { target: usize, fail_after: u8 },
+    FailCow { target: usize, fail_after: u8 },
 }
 
 fn op_strategy() -> impl Strategy<Value = MapOp> {
     prop_oneof![
-        (0usize..4, 0u8..8, any::<u64>()).prop_map(|(target, key, val)| MapOp::Insert {
+        4 => (0usize..4, 0u8..8, any::<u64>()).prop_map(|(target, key, val)| MapOp::Insert {
             target,
             key,
             val
         }),
-        (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Get { target, key }),
-        (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Contains { target, key }),
-        (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Remove { target, key }),
-        (0usize..4).prop_map(|target| MapOp::Snapshot { target }),
-        (0usize..4).prop_map(|target| MapOp::DropSnapshot { target }),
-        (0usize..4, 0u8..4).prop_map(|(target, fail_after)| MapOp::FailCopy {
+        3 => (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Get { target, key }),
+        2 => (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::BorrowedLookup { target, key }),
+        2 => (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Contains { target, key }),
+        2 => (0usize..4, 0u8..8).prop_map(|(target, key)| MapOp::Remove { target, key }),
+        1 => (0usize..4).prop_map(|target| MapOp::Keys { target }),
+        2 => (0usize..4).prop_map(|target| MapOp::Snapshot { target }),
+        1 => (0usize..4).prop_map(|target| MapOp::DropSnapshot { target }),
+        1 => (0usize..4, 0u8..4).prop_map(|(target, fail_after)| MapOp::FailCopy {
+            target,
+            fail_after
+        }),
+        1 => (0usize..4, 0u8..4).prop_map(|(target, fail_after)| MapOp::FailCow {
             target,
             fail_after
         }),
     ]
+}
+
+/// All valid `(size, align)` combinations from DESIGN-MEM-010:
+/// `size ∈ {0, 1, 2, 4, 8, 12, 16, 24, 32}`, `align ∈ {1, 2, 4, 8, 16}` (`size == 0 => align == 1`).
+fn valid_layout_strategy() -> impl Strategy<Value = (usize, usize)> {
+    const SIZES: [usize; 9] = [0, 1, 2, 4, 8, 12, 16, 24, 32];
+    const ALIGNS: [usize; 5] = [1, 2, 4, 8, 16];
+    let mut combos = Vec::new();
+    for size in SIZES {
+        for align in ALIGNS {
+            if size == 0 && align != 1 {
+                continue;
+            }
+            combos.push((size, align));
+        }
+    }
+    proptest::sample::select(combos)
 }
 
 #[repr(align(16))]
@@ -334,31 +403,29 @@ fn decode_value_matches(size: usize, buf: &AlignedBuf, expected: u64) -> bool {
     buf.0[..size] == want.0[..size]
 }
 
+fn expected_live_entries(maps: &[(*mut u8, BTreeMap<u8, u64>)]) -> isize {
+    let mut by_ptr: HashMap<usize, usize> = HashMap::new();
+    for (ptr, model) in maps {
+        by_ptr.entry(*ptr as usize).or_insert(model.len());
+    }
+    by_ptr.values().sum::<usize>() as isize
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(128))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
     #[test]
     fn map_operations_match_reference_model_across_all_storage_policies(
         use_string_key in any::<bool>(),
-        layout_idx in 0usize..8,
+        (size, align) in valid_layout_strategy(),
         tracked in any::<bool>(),
         ops in prop::collection::vec(op_strategy(), 1..64),
     ) {
         let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
-        let layouts = [
-            (0usize, 1usize),
-            (1, 1),
-            (2, 2),
-            (4, 4),
-            (8, 8),
-            (12, 8),
-            (16, 8),
-            (32, 16),
-        ];
-        let (size, align) = layouts[layout_idx];
         let tracked = tracked && size > 0;
         PROP_LIVE.store(0, Ordering::SeqCst);
         PROP_SIZE.store(size, Ordering::SeqCst);
         PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+        reset_map_ownership_stats();
 
         let desc = if tracked {
             ValueDescriptorV1 {
@@ -436,6 +503,49 @@ proptest! {
                         None => prop_assert_eq!(found, 0),
                     }
                 }
+                MapOp::BorrowedLookup { target, key } => {
+                    let idx = target % maps.len();
+                    let mut ptr = std::ptr::null();
+                    let mut found = 9u8;
+                    let key_str = format!("k{key}");
+                    let status = if use_string_key {
+                        unsafe {
+                            avocet_map_lookup_borrowed_v1(
+                                maps[idx].0,
+                                0,
+                                key_str.as_ptr(),
+                                key_str.len() as u64,
+                                &mut ptr,
+                                &mut found,
+                            )
+                        }
+                    } else {
+                        unsafe {
+                            avocet_map_lookup_borrowed_v1(
+                                maps[idx].0,
+                                u64::from(key),
+                                std::ptr::null(),
+                                0,
+                                &mut ptr,
+                                &mut found,
+                            )
+                        }
+                    };
+                    prop_assert_eq!(status, 0);
+                    match maps[idx].1.get(&key) {
+                        Some(&expected) => {
+                            prop_assert_eq!(found, 1);
+                            let mut copy = AlignedBuf([0u8; 32]);
+                            if size != 0 {
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(ptr, copy.0.as_mut_ptr(), size);
+                                }
+                            }
+                            prop_assert!(decode_value_matches(size, &copy, expected));
+                        }
+                        None => prop_assert_eq!(found, 0),
+                    }
+                }
                 MapOp::Contains { target, key } => {
                     let idx = target % maps.len();
                     let (raw_key, borrowed) = make_key(key);
@@ -470,6 +580,16 @@ proptest! {
                     }
                     prop_assert_eq!(unsafe { avocet_map_len(maps[idx].0) } as usize, maps[idx].1.len());
                 }
+                MapOp::Keys { target } => {
+                    let idx = target % maps.len();
+                    let keys_list = unsafe { avocet_map_keys_v1(maps[idx].0, 8) };
+                    prop_assert_eq!(unsafe { avocet_list_len(keys_list) } as usize, maps[idx].1.len());
+                    if use_string_key {
+                        unsafe { avocet_list_drop_str(keys_list) };
+                    } else {
+                        unsafe { avocet_list_drop(keys_list) };
+                    }
+                }
                 MapOp::Snapshot { target } => {
                     if maps.len() < 4 {
                         let idx = target % maps.len();
@@ -501,6 +621,32 @@ proptest! {
                         }
                     }
                 }
+                MapOp::FailCow { target, fail_after } => {
+                    if tracked {
+                        let idx = target % maps.len();
+                        let len = maps[idx].1.len();
+                        if len > 0 {
+                            let ptr = maps[idx].0;
+                            // Dup a temporary owned ref so COW takes the shared-copy path,
+                            // fails cleanly, and consumes that temporary ref.
+                            unsafe { avocet_dup(ptr) };
+                            let limit = usize::from(fail_after) % len;
+                            PROP_FAIL_AT.store(limit, Ordering::SeqCst);
+                            let mut copy = std::ptr::dangling_mut::<u8>();
+                            let status = unsafe { avocet_map_cow_owned_v1(ptr, &mut copy) };
+                            PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+                            prop_assert_eq!(status, 3);
+                            prop_assert_eq!(copy, std::ptr::dangling_mut::<u8>());
+                        }
+                    }
+                }
+            }
+            if tracked {
+                prop_assert_eq!(
+                    PROP_LIVE.load(Ordering::SeqCst),
+                    expected_live_entries(&maps),
+                    "live value count diverged from reference model"
+                );
             }
         }
 
@@ -510,6 +656,179 @@ proptest! {
         if tracked {
             prop_assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
         }
+        if MAP_COUNTERS_FEATURE {
+            let s = map_ownership_stats();
+            prop_assert_eq!(s.map_final_drops, s.map_news + s.map_copies);
+            prop_assert_eq!(s.indirect_allocs, s.indirect_frees);
+        }
+    }
+}
+
+#[test]
+fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
+    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
+    PROP_SIZE.store(32, Ordering::SeqCst);
+    PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+
+    let desc = ValueDescriptorV1 {
+        clone_into: Some(prop_clone),
+        drop_at: Some(prop_drop),
+        ..ValueDescriptorV1::trivial(32, 16)
+    };
+
+    // 1. Insert OOM injection on both scalar-key and string-key Indirect (32B, align 16) maps.
+    // Fails at allocation 0, 1, 2, ... until the insert succeeds, covering:
+    //   - IndirectSlot::alloc_uninit OOM (drops incoming value + owned string key)
+    //   - alloc_owned_bytes OOM (drops incoming slot + owned string key)
+    //   - HashMap::try_reserve(1) OOM (drops key_box + incoming slot + owned string key)
+    for use_string_key in [false, true] {
+        PROP_LIVE.store(0, Ordering::SeqCst);
+        reset_alloc_stats();
+        reset_map_ownership_stats();
+        let key_kind = if use_string_key {
+            MapKeyKind::String
+        } else {
+            MapKeyKind::Scalar
+        };
+        let mut map = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(key_kind as u32, &desc, &mut map) },
+            0
+        );
+        // Empty map guarantees that inserting a new key allocates Indirect storage,
+        // string key bytes (when string-keyed), and the initial HashMap table.
+        let mut observed_ooms = 0usize;
+        for fail_at in 0..16usize {
+            let live_before = PROP_LIVE.load(Ordering::SeqCst);
+            let alloc_live_before = alloc_stats().live_objects;
+            let raw_key = if use_string_key {
+                new_str("oom-insert-key") as u64
+            } else {
+                42u64
+            };
+            let mut val = encode_value(32, 999);
+            PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+
+            let status = {
+                let _oom = OomGuard::fail_after(fail_at);
+                unsafe { avocet_map_insert_owned_v1(map, raw_key, val.0.as_mut_ptr()) }
+            };
+            if status == 0 {
+                assert_eq!(unsafe { avocet_map_len(map) }, 1);
+                assert_eq!(PROP_LIVE.load(Ordering::SeqCst), live_before + 1);
+                break;
+            }
+            assert_eq!(status, 2, "expected MAP_ALLOC on OOM (fail_at={fail_at})");
+            observed_ooms += 1;
+            // Callee must have dropped both the incoming value and the owned string key.
+            assert_eq!(
+                PROP_LIVE.load(Ordering::SeqCst),
+                live_before,
+                "insert OOM leaked incoming value (use_string_key={use_string_key}, fail_at={fail_at})"
+            );
+            assert_eq!(
+                alloc_stats().live_objects,
+                alloc_live_before,
+                "insert OOM leaked owned string key (use_string_key={use_string_key}, fail_at={fail_at})"
+            );
+            assert_eq!(unsafe { avocet_map_len(map) }, 0);
+        }
+        assert!(
+            observed_ooms >= if use_string_key { 3 } else { 2 },
+            "expected multiple distinct OOM points on insert (got {observed_ooms})"
+        );
+        unsafe { avocet_map_drop_v1(map) };
+        assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
+        assert_eq!(alloc_stats().live_objects, 0);
+        if MAP_COUNTERS_FEATURE {
+            let s = map_ownership_stats();
+            assert_eq!(s.indirect_allocs, s.indirect_frees);
+        }
+    }
+
+    // 2. Copy and COW OOM injection on a 4-entry string-keyed Indirect map.
+    // Fails at every allocation inside copy_string_table:
+    //   - dst.try_reserve(4)
+    //   - alloc_owned_bytes(key_i) for i = 0..4
+    //   - IndirectSlot::alloc_uninit for i = 0..4
+    // Note: the final `alloc_typed(copy)` (allocation #9) is infallible (`avocet_alloc`), so we
+    // inject failures for `fail_at in 0..9` (every fallible table/key/slot allocation).
+    PROP_LIVE.store(0, Ordering::SeqCst);
+    reset_alloc_stats();
+    reset_map_ownership_stats();
+    let mut map = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { avocet_map_new_v1(MapKeyKind::String as u32, &desc, &mut map) },
+        0
+    );
+    for i in 0..4u64 {
+        let label = format!("cow-oom-key-{i}");
+        let k = new_str(&label);
+        let mut val = encode_value(32, i + 10);
+        PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(map, k as u64, val.0.as_mut_ptr()) },
+            0
+        );
+    }
+    assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 4);
+
+    // 1 table reserve + 4 * (1 key box + 1 indirect slot) = 9 fallible allocations before alloc_typed.
+    for fail_at in 0..9usize {
+        let mut copy = std::ptr::dangling_mut::<u8>();
+        let status = {
+            let _oom = OomGuard::fail_after(fail_at);
+            unsafe { avocet_map_copy_v1(map, &mut copy) }
+        };
+        assert_eq!(status, 2, "copy OOM at step {fail_at}");
+        assert_eq!(copy, std::ptr::dangling_mut::<u8>());
+        assert_eq!(
+            PROP_LIVE.load(Ordering::SeqCst),
+            4,
+            "copy OOM at step {fail_at} leaked partial clones"
+        );
+
+        // Shared COW OOM must also consume the owned input reference and leave shared map unique.
+        unsafe { avocet_dup(map) };
+        let hdr = unsafe { &*header_ptr_const(map) };
+        assert_eq!(hdr.ref_count(), 1);
+        let mut cow_out = std::ptr::dangling_mut::<u8>();
+        let status = {
+            let _oom = OomGuard::fail_after(fail_at);
+            unsafe { avocet_map_cow_owned_v1(map, &mut cow_out) }
+        };
+        assert_eq!(status, 2, "cow OOM at step {fail_at}");
+        assert_eq!(cow_out, std::ptr::dangling_mut::<u8>());
+        assert_eq!(hdr.ref_count(), 0, "cow OOM must consume owned input ref");
+        assert_eq!(
+            PROP_LIVE.load(Ordering::SeqCst),
+            4,
+            "cow OOM at step {fail_at} leaked partial clones"
+        );
+    }
+
+    // Verify all 4 entries in `map` are still intact after 18 injected OOMs!
+    for i in 0..4u64 {
+        let label = format!("cow-oom-key-{i}");
+        let k = new_str(&label);
+        let mut out = AlignedBuf([0u8; 32]);
+        let mut found = 0u8;
+        assert_eq!(
+            unsafe { avocet_map_get_owned_v1(map, k as u64, out.0.as_mut_ptr(), &mut found) },
+            0
+        );
+        unsafe { avocet_str_drop(k) };
+        assert_eq!(found, 1);
+        assert!(decode_value_matches(32, &out, i + 10));
+        unsafe { prop_drop(out.0.as_mut_ptr()) };
+    }
+    unsafe { avocet_map_drop_v1(map) };
+    assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
+    assert_eq!(alloc_stats().live_objects, 0);
+    if MAP_COUNTERS_FEATURE {
+        let s = map_ownership_stats();
+        assert_eq!(s.indirect_allocs, s.indirect_frees);
+        assert_eq!(s.cow_failed_copies, 9);
     }
 }
 

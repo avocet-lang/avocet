@@ -12,6 +12,7 @@ path = "src/main.rs"
 [features]
 default = ["mlir"]
 mlir = ["dep:avocet-codegen-mlir", "avocet-codegen-mlir/mlir"]
+map-counters = ["avocet-rt/map-counters"]
 
 [dependencies]
 avocet-codegen-cranelift.workspace = true
@@ -35,6 +36,7 @@ embed-resource = "3.0.12"
 
 [dev-dependencies]
 object = { version = "0.36", default-features = false, features = ["read", "std"] }
+proptest.workspace = true
 
 [lints]
 workspace = true

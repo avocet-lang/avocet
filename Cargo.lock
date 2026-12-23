@@ -160,6 +160,7 @@ dependencies = [
  "clap",
  "embed-resource",
  "object",
+ "proptest",
  "pulldown-cmark",
  "serde_json",
 ]
