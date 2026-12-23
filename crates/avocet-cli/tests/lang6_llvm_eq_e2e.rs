@@ -48,6 +48,8 @@ enum Token {
     Record(Flat)
     Tuple((i64, str))
     Values([f64])
+    NestedValues([[f64]])
+    NestedStrings([[str]])
 }
 enum Wrapper {
     Empty
@@ -119,6 +121,11 @@ pub fn main() {
     println(same_token(Token.Values([1.0, -0.0]), Token.Values([1.0, 0.0])))
     println(same_token(Token.Values([nan]), Token.Values([nan])))
     println(different_token(Token.Values([nan]), Token.Values([nan])))
+    println(same_token(Token.NestedValues([[1.0, -0.0], [2.0]]), Token.NestedValues([[1.0, 0.0], [2.0]])))
+    println(different_token(Token.NestedValues([[nan]]), Token.NestedValues([[nan]])))
+    println(different_token(Token.NestedValues([[1.0], [2.0]]), Token.NestedValues([[1.0, 2.0]])))
+    println(same_token(Token.NestedStrings([["a", "b"], ["c"]]), Token.NestedStrings([["a", "b"], ["c"]])))
+    println(different_token(Token.NestedStrings([["a"]]), Token.NestedStrings([["b"]])))
     println(same_wrapper(Wrapper.Value(Token.Pair(4, "nested")), Wrapper.Value(Token.Pair(4, "nested"))))
     println(different_wrapper(Wrapper.Value(Token.Empty), Wrapper.Value(Token.Number(1.0))))
 }
@@ -163,7 +170,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

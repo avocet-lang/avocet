@@ -3852,6 +3852,8 @@ pub(super) enum Payload {
     Enum(Ty),
     /// A list of values (`false`) or of strings (`true`).
     List(bool),
+    /// A List of scalar or string Lists, released by `avocet_list_drop_lists`.
+    ListLists(bool),
     /// A tuple using the native word layout.
     Tuple(Vec<Ty>),
     /// A list of leaf enum boxes of this type, such as the children of a tree node, released by
@@ -3880,7 +3882,8 @@ pub(super) fn boxed_payload(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
         || enum_field(meta, ty)
         // An optional or `Result` payload in its own box: `Ev.Key(i64?)`, `Job.Done(Result<..>)`.
         || tagged_box(meta, ty)
-        || matches!(ty, Ty::List(elem) if enum_field(meta, elem) || tuple_record(meta, elem).is_some())
+        || matches!(ty, Ty::List(elem) if list_field(elem).is_some()
+            || enum_field(meta, elem) || tuple_record(meta, elem).is_some())
 }
 
 thread_local! {
@@ -4064,6 +4067,7 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
             Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
             other if narrow_int(other) => Some(Payload::List(false)),
             Ty::Str => Some(Payload::List(true)),
+            elem if let Some(strings) = list_field(elem) => Some(Payload::ListLists(strings)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))
             }
@@ -4401,6 +4405,7 @@ pub(super) fn compile_tagged_scanner<M: Module>(
     let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
     let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
     let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+    let drop_list_lists = module.declare_func_in_func(rt.list_drop_lists, &mut ctx.func);
     let list_drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
     let enqueue = module.declare_func_in_func(rt.enqueue_deferred_child, &mut ctx.func);
     let mut scanner_refs = HashMap::new();
@@ -4496,6 +4501,12 @@ pub(super) fn compile_tagged_scanner<M: Module>(
                     let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
                     let drop = if *strings { drop_str_list } else { drop_list };
                     builder.ins().call(drop, &[child]);
+                    continue;
+                }
+                Payload::ListLists(strings) => {
+                    let child = builder.ins().load(ptr_ty, MemFlags::new(), payload, offset);
+                    let strings = builder.ins().iconst(types::I8, i64::from(*strings));
+                    builder.ins().call(drop_list_lists, &[child, strings]);
                     continue;
                 }
                 Payload::Tuple(elems) => {
