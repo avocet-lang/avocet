@@ -105,13 +105,13 @@ pub fn loop_growth() -> i64 {
     return ys.len * 100 + xs.len
 }
 
-// `record_field` and `list_moved_into_a_record` are not here: natively they return 102 too, but
-// leak the copied list, which the strict allocation audit rejects (docs/roadmap/backlog.md).
 test "push changes only the list it names" {
     assert scalar_list() == 102
     assert spare_capacity() == 203
     assert string_list() == 103
     assert narrow_list() == 304
+    assert record_field() == 102
+    assert list_moved_into_a_record() == 102
     assert nested_record_field() == 102
     assert tuple_element() == 102
     assert borrowed_parameter() == 102

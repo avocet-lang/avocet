@@ -332,32 +332,34 @@ fn transform_body(
     // Backward fixed-point liveness analysis (`live_in[bb]`, `live_out[bb]`).
     let (live_in, live_out) = compute_liveness(body, &vars, &overwrites);
 
-    // Precompute entry drops for single-predecessor branch targets where an owned RC var
-    // was live in the predecessor (at branch point) but dead in this branch.
+    // A branch that leaves a value unused drops it on entering the target: an owned RC var live
+    // at the end of the predecessor (or read by its terminator) that is not live in the target.
+    // A target with several predecessors (the exit of a `for` over a range) does so for what
+    // every edge into it leaves unused; a plain `goto` edge leaves nothing unused.
     let mut branch_entry_drops: Vec<Vec<VarKey>> = vec![Vec::new(); n];
     for bb_idx in 0..n {
-        if preds[bb_idx].len() == 1 {
-            let pred_id = preds[bb_idx][0];
-            let pred_bb = &body.blocks[pred_id.0];
-            let succs = pred_bb.terminator.successors();
-            if succs.len() > 1 {
-                // Any owned RC var live at the end of `pred` (live_out[pred] or read by pred's terminator)
-                // that is NOT live_in to this branch must be dropped immediately on entering this branch!
-                let mut pred_live_at_branch = live_out[pred_id.0].clone();
-                collect_terminator_uses(&pred_bb.terminator, &vars, &mut pred_live_at_branch);
-
-                // If `pred` is a loop header (`while.cond` / `for.header`), do not drop locals
-                // that weren't live in the loop; only drop vars live in at least one sibling or read at terminator.
-                let mut drops: Vec<VarKey> = pred_live_at_branch
-                    .into_iter()
-                    .filter(|v| {
-                        vars.get(v).is_some_and(|m| m.is_owned_var) && !live_in[bb_idx].contains(v)
-                    })
-                    .collect();
-                drops.sort();
-                branch_entry_drops[bb_idx] = drops;
+        let mut edges = preds[bb_idx].iter().map(|pred_id| {
+            let terminator = &body.blocks[pred_id.0].terminator;
+            let mut unused = BTreeSet::new();
+            if terminator.successors().len() > 1 {
+                unused.clone_from(&live_out[pred_id.0]);
+                collect_terminator_uses(terminator, &vars, &mut unused);
+                unused.retain(|v| {
+                    vars.get(v).is_some_and(|m| m.is_owned_var) && !live_in[bb_idx].contains(v)
+                });
             }
-        }
+            unused
+        });
+        let Some(first) = edges.next() else {
+            continue;
+        };
+        let drops = edges.fold(first.clone(), |drops, edge| {
+            // Structured control flow leaves a loop with the same live values on every edge. An
+            // edge of its own would need a block to drop the rest in.
+            debug_assert_eq!(first, edge, "edges into bb{bb_idx} of '{}'", body.name);
+            &drops & &edge
+        });
+        branch_entry_drops[bb_idx] = drops.into_iter().collect();
     }
 
     // Rewrite each basic block with exact `dup(...)` and `drop(...)` insertions.

@@ -41,7 +41,7 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 
 ## List Mutation Ownership
 
-`push`, `insert`, `pop`, `remove`, `clear`는 먼저 변경 대상 List branch를 단독 소유로 만든다. `push`와 `insert`는 element buffer가 커질 수 있으므로 탈출 분석에서 List 객체를 힙에 둔다. `pop`, `remove`, `clear`는 유일한 branch 안의 slot만 고치며 비공유 stack List에서도 동작할 수 있다.
+`push`, `insert`, `pop`, `remove`, `clear`는 먼저 변경 대상 List branch를 단독 소유로 만든다. 탈출 분석은 이 메서드들의 수신자를 힙에 둔다. 스택 객체는 단독 소유로 판정되지 않아, 스택에 두면 고칠 때마다 해제되지 않는 힙 복사본이 생긴다. `b.items.push(v)`처럼 수신자가 필드나 원소면 그것을 담은 `b`도 힙에 둔다.
 
 런타임의 `insert_bytes`와 `remove_bytes`는 stride 크기만큼 slot을 raw move하고 참조 카운트를 조작하지 않는다. 호출자는 삽입할 참조 값의 List 소유권을 먼저 복제한다. 제거 결과는 slot의 소유권을 그대로 출력 값으로 이동한다. `clear`는 각 slot을 이동해 꺼낸 뒤 typed drop을 한 번 호출하고 List 길이를 0으로 만든다. 이 순서는 공유 원본을 바꾸지 않으며 이동한 slot을 이중 해제하지 않는다.
 

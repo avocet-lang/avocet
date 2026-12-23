@@ -1,0 +1,137 @@
+// A shared list or record that an update copies releases the copy and the original (run under
+// the strict allocation audit). The lists hold numbers and start as literals, which escape
+// analysis would keep on the stack if it missed the update.
+
+struct Bag {
+    items: [i64]
+}
+
+struct Outer {
+    bag: Bag
+}
+
+struct Point {
+    x: i64
+}
+
+struct Name {
+    text: str
+}
+
+fn kept_and_changed(kept: Bag, changed: Bag) -> i64 {
+    return kept.items.len * 100 + changed.items.len
+}
+
+test "every list mutation through a record field" {
+    let mut a = Bag { items: [1, 2] }
+    let kept = a
+    a.items.push(3)
+    assert kept_and_changed(kept, a) == 203
+
+    let mut b = Bag { items: [1, 2] }
+    let kept_b = b
+    b.items.insert(0, 3)
+    let shape_b = kept_b.items.len * 100 + b.items.len
+    assert shape_b == 203
+
+    let mut c = Bag { items: [1, 2] }
+    let kept_c = c
+    let popped = c.items.pop()
+    let shape_c = kept_c.items.len * 100 + c.items.len
+    assert shape_c == 201
+    assert popped == Some(2)
+
+    let mut d = Bag { items: [1, 2] }
+    let kept_d = d
+    let removed = d.items.remove(0)
+    let shape_d = kept_d.items.len * 100 + d.items.len
+    assert shape_d == 201
+    assert removed == Some(1)
+
+    let mut e = Bag { items: [1, 2] }
+    let kept_e = e
+    e.items.clear()
+    let shape_e = kept_e.items.len * 100 + e.items.len
+    assert shape_e == 200
+}
+
+test "a list literal moved into a record, and a nested record" {
+    let items: [i64] = [1, 2]
+    let mut bag = Bag { items: items }
+    bag.items.push(3)
+    let shape = items.len * 100 + bag.items.len
+    assert shape == 203
+
+    let mut outer = Outer { bag: Bag { items: [1, 2] } }
+    let kept = outer
+    outer.bag.items.push(3)
+    let nested = kept.bag.items.len * 100 + outer.bag.items.len
+    assert nested == 203
+}
+
+test "pop and remove on a local list literal" {
+    let mut alone: [i64] = [1, 2, 3]
+    let last = alone.pop()
+    let first = alone.remove(0)
+    let left = alone.len * 1
+    assert left == 1
+    assert last == Some(3)
+    assert first == Some(1)
+
+    let mut shared: [i64] = [1, 2]
+    let kept = shared
+    let gone = shared.pop()
+    let shape = kept.len * 100 + shared.len
+    assert shape == 201
+    assert gone == Some(2)
+}
+
+test "the source of a loop keeps its elements while the body mutates it" {
+    let mut bag = Bag { items: [1, 2, 3] }
+    let mut sum = 0
+    for x in bag.items {
+        let _gone = bag.items.pop()
+        sum = sum + x
+    }
+    assert sum == 6
+}
+
+// The updated value is dead after the loop: it is released where the range loop exits.
+fn updated_only_in_a_loop(n: i64) -> i64 {
+    let mut bag = Bag { items: [1] }
+    let kept = bag
+    let mut list: [i64] = [1]
+    let mut point = Point { x: 1 }
+    let kept_point = point
+    let mut name = Name { text: "a" + "b" }
+    let kept_name = name
+    for i in 0..n {
+        bag.items.push(i)
+        list.push(i)
+        point.x = i
+        name.text = "c" + "d"
+    }
+    return kept.items.len * 100 + kept_point.x * 10 + kept_name.text.len
+}
+
+fn leaves_the_loop_early(n: i64) -> i64 {
+    let mut bag = Bag { items: [1] }
+    for i in 0..n {
+        if i == 2 {
+            return i
+        }
+        bag.items.push(i)
+    }
+    return 9
+}
+
+test "a value updated only inside a range loop" {
+    assert updated_only_in_a_loop(3) == 112
+    assert updated_only_in_a_loop(0) == 112
+    assert leaves_the_loop_early(5) == 2
+    assert leaves_the_loop_early(1) == 9
+}
+
+pub fn main() {
+    println("{updated_only_in_a_loop(3)} {leaves_the_loop_early(5)}")
+}

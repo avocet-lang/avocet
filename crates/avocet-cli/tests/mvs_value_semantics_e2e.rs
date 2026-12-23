@@ -199,7 +199,7 @@ fn push_changes_only_the_list_it_names_natively_and_in_webassembly() {
     let report = output_lines(&native).join("\n");
     assert!(report.contains("1 passed; 0 failed"), "{report}");
 
-    // The values the native test asserts, and those of the two functions it leaves out.
+    // The values the native test asserts.
     let expected = [
         ("scalar_list", 102),
         ("spare_capacity", 203),
@@ -228,5 +228,28 @@ fn push_changes_only_the_list_it_names_natively_and_in_webassembly() {
             .map(|(name, value)| format!("{name} {value}"))
             .collect();
         assert_eq!(lines, expected);
+    }
+}
+
+#[test]
+fn copies_made_by_shared_container_updates_are_released() {
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let fixture = workspace_root().join("tests/ui/pass/shared_container_updates_release.avo");
+    let tests = Command::new(avocet)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    let report = output_lines(&tests).join("\n");
+    assert!(report.contains("5 passed; 0 failed"), "{report}");
+
+    for flags in [&["run"][..], &["run", "--release"][..]] {
+        let run = Command::new(avocet)
+            .args(flags)
+            .arg(&fixture)
+            .output()
+            .unwrap();
+        assert_eq!(output_lines(&run), ["112 2"], "{flags:?}");
     }
 }
