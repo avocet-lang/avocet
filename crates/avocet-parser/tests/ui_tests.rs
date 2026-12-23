@@ -146,3 +146,76 @@ fn ui_fail_syntax_suite_emits_e1xxx_ai_json_snapshots() {
         }
     });
 }
+
+/// The formatted form of `code`, which must parse without errors.
+fn formatted(code: &str) -> String {
+    let source = SourceFile::new("closing.avo", code);
+    let parsed = avocet_parser::parse(&source);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{code}: {:?}",
+        parsed.diagnostics
+    );
+    avocet_parser::format_program(&parsed.program)
+}
+
+#[test]
+fn joined_closing_tokens_parse_like_separated_ones() {
+    for (joined, separated) in [
+        ("fn f(x: A<B<i64>>) {}", "fn f(x: A<B<i64> >) {}"),
+        ("fn f(x: A<B<C<i64>>>) {}", "fn f(x: A<B<C<i64> > >) {}"),
+        ("fn f(x: A<i64, B<i64>>) {}", "fn f(x: A<i64, B<i64> >) {}"),
+        ("fn f() -> A<B<i64>> {}", "fn f() -> A<B<i64> > {}"),
+        (
+            "struct S {\n    x: A<B<i64>>\n}",
+            "struct S {\n    x: A<B<i64> >\n}",
+        ),
+        (
+            "fn f() {\n    let x: A<i64>= y\n}",
+            "fn f() {\n    let x: A<i64> = y\n}",
+        ),
+        (
+            "fn f() {\n    let x: A<B<i64>>= y\n}",
+            "fn f() {\n    let x: A<B<i64> > = y\n}",
+        ),
+        (
+            "fn f() {\n    g<A<i64>>(1)\n}",
+            "fn f() {\n    g<A<i64> >(1)\n}",
+        ),
+        (
+            "fn f() {\n    let h = g<A<i64>>\n}",
+            "fn f() {\n    let h = g<A<i64> >\n}",
+        ),
+        (
+            "fn f() {\n    let x = A<B<i64>> { v: 1 }\n}",
+            "fn f() {\n    let x = A<B<i64> > { v: 1 }\n}",
+        ),
+    ] {
+        assert_eq!(formatted(joined), formatted(separated), "{joined}");
+    }
+}
+
+#[test]
+fn a_shift_after_a_comparison_does_not_close_type_arguments() {
+    for (code, kept) in [
+        ("fn f() {\n    let x = a < b >> c\n}", "a < b >> c"),
+        (
+            "fn f() {\n    g(a < b, c < d >> (e + 1))\n}",
+            // The formatter drops the redundant parentheses.
+            "g(a < b, c < d >> e + 1)",
+        ),
+        ("fn f() {\n    x >>= 2\n}", "x >>= 2"),
+    ] {
+        let out = formatted(code);
+        assert!(out.contains(kept), "{out}");
+    }
+}
+
+#[test]
+fn an_unmatched_joined_closing_token_is_reported_at_its_own_half() {
+    let source = SourceFile::new("closing.avo", "fn f(x: A<i64>>) {}");
+    let parsed = avocet_parser::parse(&source);
+    let first = &parsed.diagnostics[0];
+    assert_eq!(first.code, "E1020", "{:?}", parsed.diagnostics);
+    assert_eq!(first.spans[0].col_start, 15, "{first:?}");
+}

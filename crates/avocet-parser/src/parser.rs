@@ -15,6 +15,8 @@ pub(crate) struct Parser<'a> {
     source: &'a SourceFile,
     tokens: Vec<Token>,
     pos: usize,
+    /// The span consumed last, which can be a part of a token (see `expect_generic_close`).
+    prev_span: ByteSpan,
     allow_struct_lit: bool,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -29,6 +31,7 @@ impl<'a> Parser<'a> {
             source,
             tokens,
             pos: 0,
+            prev_span: ByteSpan::point(0),
             allow_struct_lit: true,
             diagnostics,
         }
@@ -61,16 +64,13 @@ impl<'a> Parser<'a> {
         let tok = self.current().clone();
         if !matches!(tok.kind, TokenKind::Eof) {
             self.pos += 1;
+            self.prev_span = tok.span;
         }
         tok
     }
 
     fn prev_span(&self) -> ByteSpan {
-        if self.pos > 0 {
-            self.tokens[self.pos - 1].span
-        } else {
-            ByteSpan::point(0)
-        }
+        self.prev_span
     }
 
     fn check(&self, kind: &TokenKind) -> bool {
@@ -98,6 +98,33 @@ impl<'a> Parser<'a> {
             );
             None
         }
+    }
+
+    /// Whether the current token closes a type argument list. The lexer joins the closing `>`
+    /// with what follows it (`Gen<Gen<i64>>`, `let x: Gen<i64>= v`).
+    fn at_generic_close(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Gt | TokenKind::GtEq | TokenKind::Shr | TokenKind::ShrEq
+        )
+    }
+
+    /// Consumes the `>` closing a type argument list. Only the first `>` of a joined token is
+    /// consumed: the rest of it stays as the current token.
+    fn expect_generic_close(&mut self, open_span: ByteSpan) -> ByteSpan {
+        let rest = match self.peek_kind() {
+            TokenKind::Shr => TokenKind::Gt,
+            TokenKind::ShrEq => TokenKind::GtEq,
+            TokenKind::GtEq => TokenKind::Eq,
+            _ => return self.expect_closing(&TokenKind::Gt, open_span, "'<'"),
+        };
+        let token = &mut self.tokens[self.pos];
+        let close = ByteSpan::new(token.span.start, token.span.start + 1);
+        token.kind = rest;
+        token.span.start = close.end;
+        token.leading_newline = false;
+        self.prev_span = close;
+        close
     }
 
     fn expect_closing(
@@ -1487,13 +1514,13 @@ impl<'a> Parser<'a> {
                 let mut generic_args = Vec::new();
                 let mut end = path.span;
                 if let Some(open) = self.eat(&TokenKind::Lt) {
-                    while !self.is_eof() && !self.check(&TokenKind::Gt) {
+                    while !self.is_eof() && !self.at_generic_close() {
                         generic_args.push(self.parse_type());
                         if self.eat(&TokenKind::Comma).is_none() {
                             break;
                         }
                     }
-                    end = self.expect_closing(&TokenKind::Gt, open.span, "'<'");
+                    end = self.expect_generic_close(open.span);
                 }
                 if path.segments.len() == 1
                     && path.segments[0].name == "Self"
@@ -2045,7 +2072,7 @@ impl<'a> Parser<'a> {
             {
                 let lt_open = self.bump();
                 let mut generic_args = Vec::new();
-                while !self.is_eof() && !self.check(&TokenKind::Gt) {
+                while !self.is_eof() && !self.at_generic_close() {
                     let before = self.pos;
                     generic_args.push(self.parse_type());
                     if self.eat(&TokenKind::Comma).is_none() {
@@ -2055,7 +2082,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.expect_closing(&TokenKind::Gt, lt_open.span, "'<'");
+                self.expect_generic_close(lt_open.span);
                 // `Box<str> { value: "a" }`: a struct literal with explicit type arguments.
                 if self.check(&TokenKind::LBrace) {
                     let path = expr_to_path(&lhs)?;
@@ -2063,7 +2090,7 @@ impl<'a> Parser<'a> {
                 }
                 // `ident<i64>` without a call: the instantiated function as a value.
                 if !self.check(&TokenKind::LParen) || self.current().leading_newline {
-                    let span = lhs.span.merge(self.tokens[self.pos - 1].span);
+                    let span = lhs.span.merge(self.prev_span());
                     return Some(Expr {
                         kind: ExprKind::Instantiate {
                             base: Box::new(lhs),
@@ -2212,11 +2239,14 @@ impl<'a> Parser<'a> {
                 TokenKind::Lt => {
                     depth += 1;
                 }
-                TokenKind::Gt => {
-                    if depth == 0 {
+                // `>>` closes two lists. In `f(a < b, c < d >> (e))` it is a shift: only a `<`
+                // attached to its name opens type arguments that `>>` can close.
+                kind @ (TokenKind::Gt | TokenKind::Shr) => {
+                    let closes = if *kind == TokenKind::Shr { 2 } else { 1 };
+                    if depth < closes || (closes == 2 && !adjacent) {
                         return false;
                     }
-                    depth -= 1;
+                    depth -= closes;
                     if depth == 0 {
                         if offset <= 1 {
                             return false;
