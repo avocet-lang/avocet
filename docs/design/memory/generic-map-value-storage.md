@@ -3,120 +3,194 @@ title: 범용 Map 값 저장
 id: DESIGN-MEM-009
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: pending
 last-reviewed: 2026-12-24
-related: [RFC-0008, ADR-0018, DESIGN-MEM-006, DESIGN-MEM-002, DESIGN-CG-001, DESIGN-CG-002]
+related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, ADR-0023, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-010, DESIGN-CG-001, DESIGN-CG-002]
 ---
 
 # 범용 Map 값 저장
 
+Map 값의 저장 레이아웃, 소유권 계획, 런타임 저장소, 백엔드 하강 및 검증 계약의 단일 기준 문서다. 이전 0.1.5 이관 계획 문서([공통 Map 구현](common-map-implementation.md), `DESIGN-MEM-010`)의 승인된 구조와 결정(`D0`~`D5`)을 이 문서에 통합했다.
+
 ## Overview
 
-Map 엔트리에 복합 값과 다중 워드 값을 저장하면서 Avocet의 공통 Value Layout과 MVS 소유권을 보존한다. HIR의 구체화된 레이아웃과 MIR의 typed 소유권 연산으로 공통 ValueDescriptor를 만들고, Map은 이를 사용하는 첫 저장소다. 이후 List, Pool, Closure가 같은 계약을 사용할 수 있다.
+Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `ValueKind` 분기 없이 저장하면서 Avocet의 공통 Value Layout과 MVS/Perceus 소유권을 보존한다. 구체 타입 하나의 저장 크기·정렬·소유권 분류를 MIR의 `MapValuePlan` 한 곳에서 계산하고, `check`, Cranelift, LLVM, Runtime이 같은 계획과 `ValueDescriptorV1` / `avocet_map_*_v1` 계약을 사용한다. 이 descriptor 계약은 향후 List, Pool, Closure 등 다른 저장소도 재사용할 수 있도록 중립적으로 정의한다.
+
+```text
+          구체 타입 V
+              │
+   ┌──────────▼───────────┐
+   │ HIR  ValueLayouts    │  크기 · 정렬 · 표현 · 필드 오프셋
+   └──────────┬───────────┘
+   ┌──────────▼───────────┐
+   │ MIR  MapValuePlan    │  레이아웃 + 해제 그래프, 또는 구조적 거부 사유
+   └───┬──────┬───────┬───┘
+       │      │       │
+     check  Cranelift  LLVM
+       │      │  모듈당 (구체 타입, ABI v1) descriptor·callback 1벌
+       │      └───┬───┘
+       │   ┌──────▼──────────────────────────┐
+       │   │ avocet_map_*_v1                 │  값은 typed 주소로만 전달
+       │   │ NativeMap { descriptor, table } │  Map당 descriptor 1개
+       │   └─────────────────────────────────┘
+       └─ 거부 사유가 있으면 E4017 (source span + 구조적 사유)
+```
 
 ## Goals and Non-goals
 
-- 자료형별 `ValueKind` 저장 분기 없이 저장 가능한 값 조합을 처리한다.
-- 소유권을 복제, 이동, 해제하는 공통 연산과 초기화 상태 전이를 정의한다.
-- Cranelift와 LLVM이 같은 논리 런타임 계약을 사용한다.
-- 키 타입, 공개 Map API, JSON 직렬화 가능 타입, WIT ABI를 확대하지 않는다.
-- 초기 구현에서 클로저 환경 전체를 재작성하지 않는다.
+**목표**
+
+- 구체 타입 하나의 저장 결정을 `MapValuePlan` 한 곳에서 계산하고 `check`·Cranelift·LLVM이 같은 결과를 사용한다.
+- 지원 여부를 타입 이름이 아니라 `ValueLayouts`와 구조적 해제 계획으로 판정한다.
+- 생성·삽입·`[]`·`get`·`remove`·COW·해제를 `avocet_map_*_v1` 공통 ABI와 레이아웃 기반 load/store로 통합한다.
+- 스칼라 및 16바이트 이하 trivial 값에는 값별 힙 할당, callback 호출, RC 연산을 두지 않는다.
+- 두 백엔드가 생성한 Map을 함수·모듈·패키지 경계 양방향으로 전달·변경·해제할 수 있음을 정확한 소유권 횟수까지 검증한다.
+
+**비목표**
+
+- 공개 Map API, 키 타입(`i64`·`bool`·`str`), `ValueDescriptorV1` C ABI, JSON 직렬화 지원 범위를 확장하지 않는다.
+- Map 순회([RFC-0018](../../rfcs/0018-common-iteration-design.md))와 구조적 동등 비교([RFC-0019](../../rfcs/0019-structural-value-comparison.md))의 알고리즘을 재설계하지 않는다.
+- List·Pool·Closure 저장소 이관([RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)), 상자 없는 Optional(PERF-2), WASM Map 지원 확대(WASM-1), 다중 워드 Tuple·Enum·Closure payload 확장은 별도 작업으로 분리한다.
 
 ## Requirements
 
-- 기존 Map 키 동등성·해싱, 마지막 값 보관, `len`, 인덱스 부재 트랩과 CoW 의미를 유지한다.
-- 레이아웃은 [`Value Layout`](value-layout.md), 실행 표현은 [값 표현](../codegen/value-representation.md), 함수 경계는 [ABI 하강](../codegen/abi-lowering.md)을 따른다.
-- HIR/MIR 내부 Rust 타입 객체는 런타임에 전달하지 않는다.
-- 미지원 값 레이아웃 또는 타깃은 초기화 전 정확히 진단한다.
+- 기존 Map 키 동등성·해싱, 중복 키의 마지막 값 보관, `len`, 부재 키 인덱스 트랩(`E3099`), CoW 의미론을 유지한다.
+- 레이아웃은 [Value Layout](value-layout.md), 실행 표현은 [값 표현](../codegen/value-representation.md), 함수 경계는 [ABI 하강](../codegen/abi-lowering.md)을 따른다.
+- HIR/MIR 내부 Rust `Ty` 객체를 런타임에 노출하지 않는다.
+- 미지원 값 레이아웃 또는 타깃은 `check`·`run`·`build`가 동일한 위치와 구조적 사유로 `E4017`을 진단한다.
 
 ## Design Principles
 
-- Descriptor는 타입 레이아웃과 타입에 맞는 값 연산만 기술한다. 슬롯마다 달라지는 초기화 및 소유 상태는 저장소와 MIR 제어 흐름이 관리한다.
-- 저장 정책은 타입 이름이 아니라 크기와 정렬로 선택한다.
-- 모든 초기화된 저장 위치에는 단일 소유자만 둔다.
-- 키 부재는 슬롯 바이트나 null 값으로 표현하지 않는다.
+- **단일 저장 결정:** `ValueLayouts`가 크기·정렬·필드 오프셋의 유일한 출처이고, `MapValuePlan`([`map_value.rs`](../../../crates/avocet-mir/src/map_value.rs))이 소유권 분류와 지원 판정의 유일한 출처다.
+- **메모리와 레지스터 표현 분리:** `bool`(1/1), `u8`(1/1), `i32`/`f32`(4/4) 등은 메모리 표현 그대로 저장하고 load/store 경계에서만 SSA 표현으로 변환한다.
+- **상태와 메타데이터 분리:** Descriptor는 타입 레이아웃과 `clone_into`·`drop_at`만 기술한다. 슬롯 초기화 상태와 소유권 수명은 MIR 제어 흐름과 런타임(`NativeMap`, `OwnedSlot`)이 관리한다.
+- **크기·정렬 기반 저장 정책:** 저장 정책은 타입 이름이 아니라 `(size, align)`만으로 결정하며, 모든 초기화된 저장 위치에는 단일 소유자만 둔다.
+- **키 부재 분리:** 키 부재는 슬롯 바이트나 null로 추론하지 않고 `out_found` 및 엔트리 존재 상태로 구분한다.
 
 ## Invariants
 
-- `clone_into(dst, src)`는 초기화된 `src`와 미초기화 `dst`를 요구하고 둘 다 초기화 상태로 끝난다.
-- `move_into(dst, src)`는 같은 사전 조건을 요구하고 `src`를 미초기화, `dst`를 초기화 상태로 끝낸다. retain/dup을 하지 않으며 소스는 이후 해제하지 않는다.
-- `drop_at(slot)`은 초기화된 슬롯의 소유권 하나를 해제하고 슬롯을 논리적으로 미초기화 상태로 만든다.
-- 연산 대상 슬롯은 서로 겹치지 않는다. 초기화 여부를 값 바이트로 추측하지 않는다. 유효한 값 바이트만 읽고 padding은 관찰하지 않는다.
-- enum·Option·Result는 활성 payload만 해제한다. 두 워드 ID는 포인터로 해석하지 않는다.
-- 키 중복 시 기존의 동등 문자열 키는 유지한다. 입력 키와 기존 값은 각각 정확히 한 번 정리되고 새 값이 저장된다.
-- Map 생성 시 descriptor 버전, 예약 플래그, 정렬과 ABI 호환성을 인자 소유권 이전 전에 검증한다. 문자열 중복 키 삽입은 입력 키 문자열을 한 번 정리하고, 저장된 키는 유지하며 기존 값만 한 번 drop한다.
-- 소비형 런타임 진입 뒤에는 callee가 소비 입력을 소유한다. 복구 가능한 실패에서도 callee가 소비 입력과 부분 상태를 정리하고 호출자는 이를 다시 해제하지 않는다.
-- Map이 살아 있는 동안 descriptor와 typed 함수 코드가 유효하다. 초기 구현에서 이 수명은 프로그램 또는 JIT 세션 전체다.
+| ID | 불변식 | 보장 계층 | 검증 |
+| --- | --- | --- | --- |
+| I1 | 모든 살아 있는 Map에는 검증된 레이아웃과 `ValueDescriptorV1`(abi_version=1, flags=0, 2의 거듭제곱 align)이 있다 | `MapValuePlan`, `avocet_map_new_v1` | 백엔드 descriptor 일치 테스트, preflight 거부 테스트 |
+| I2 | 미초기화 슬롯은 복제하거나 해제하지 않는다 (`clone_into`/`move_into`는 초기화된 `src`와 미초기화 `dst`를 요구) | `NativeMap`, `OwnedSlot` | 상태 전이 단위 테스트, ASAN/LSan |
+| I3 | `move_into`로 이동한 원본은 미초기화되며 다시 해제하지 않는다 (RC 변화 0) | 런타임 `move_into`, MIR | 소유권 카운터, 엄격 할당 감사 |
+| I4 | `enum`·`Option`·`Result`는 활성 variant의 payload만 해제하며 비활성 영역을 읽지 않는다 | 백엔드 callback | variant별 회귀, LLVM `sanitize_address` |
+| I5 | 유효 바이트 밖의 padding·인접 바이트는 읽거나 덮어쓰지 않는다 | `load/store_layout_value`, `RawSlot` | 0B~32B 슬롯 오염·canary 테스트, `AVOCET_MAP_SLOT_CANARY=1` |
+| I6 | 빌린 조회(`contains`, `lookup_borrowed`, 순회, 동등 비교)는 값 복제·RC·COW 및 임시 문자열 키 할당을 하지 않는다 | `avocet-rt` | 소유권 카운터(복제 0), 전역 계수 할당기(할당 0) |
+| I7 | 소유 조회(`[]`, `get`)는 독립 소유권 하나만 만든다 (`clone_into` 1회) | `avocet_map_get_owned_v1` | 소유권 카운터 `B4` |
+| I8 | `remove`는 저장된 소유권을 결과로 이동한다 (추가 `clone_into` 0회, `raw_moves` +1) | `avocet_map_remove_owned_v1` | 소유권 카운터 `B5` |
+| I9 | 중복 키 교체는 기존 동등 문자열 키를 유지하고 입력 키와 기존 값을 각각 정확히 한 번 해제한다 | `avocet_map_insert_owned_v1` | 소유권 카운터 `B6`, 별도 힙 `str` 키 회귀 |
+| I10 | 독점 Map 변경은 COW 복사 없이 제자리 수행하고, 공유 Map 변경만 엔트리 수 n만큼 복제한다 | MIR `make_unique`, `avocet_map_cow_owned_v1` | 소유권 카운터 `B6`·`B7` |
+| I11 | 스냅샷은 원본 Map 변경과 무관하게 내용을 보존한다 | COW | 참조 모델 `proptest`, 행렬 `O7` |
+| I12 | descriptor callback 코드는 그 Map이 살아 있는 동안 유효하다 (초기 수명: 프로그램 또는 JIT 세션 전체) | Cranelift/LLVM 모듈, JIT 세션 | 세션 수명·모듈 캐시 회귀 |
+| I13 | preflight 실패는 caller 소유를 유지하고, 진입 후 복구 가능 실패(할당·부분 clone 실패)는 callee가 소비 입력과 부분 상태를 정리한다 | `avocet-rt` | preflight/clone/OOM 실패 주입 테스트 |
+| I14 | 동일 구체 타입의 `(size, align, clone 유무, drop 유무)`는 Cranelift·LLVM·JSON 어디서 만들든 같다 | `MapValuePlan`, JSON schema | 32개 타입 백엔드 descriptor 비교, 양방향 혼합 실행 |
+| I15 | `check`를 통과한 Map 값은 코드 생성에서 거부되지 않는다 | `MapValuePlanner::plan` | 32케이스 합성 타입 차등 `proptest`, `check`/`run`/`build` 일치 |
 
 ## Data Structures
 
-`ValueDescriptorV1`은 `abi_version`, 예약 `flags`, 저장 표현의 `size`·`align`, 선택적 `clone_into`·`drop_at` callback으로 구성한다. `clone_into` 성공은 미초기화 목적지를 초기화하고, 실패는 callback이 부분 복제 자원을 정리해 목적지를 미초기화로 남긴다. source는 보존한다. callback이 없는 clone/drop은 각각 bitwise clone 또는 trivial drop에만 허용한다. `move_into`는 callback이 아니라 겹치지 않는 정렬 슬롯 사이의 raw move와 source 미초기화 상태 전이다. descriptor는 `(concrete type, ABI version)`으로 캐시하고 Map보다 오래 유지한다.
+### 1. MIR `MapValuePlan` ([`map_value.rs`](../../../crates/avocet-mir/src/map_value.rs))
 
-Map 객체는 값 타입 descriptor 하나를 보유한다. Map 생성 시 크기와 정렬만으로 `ZeroSized`(0B), `Inline8`(1..=8B, align ≤ 8), `Inline16`(9..=16B, align ≤ 8), `Indirect`(그 외) 정책을 선택한다(S3 측정에서 `Inline8` 분리가 1M `i64` 기준 메모리 32.0% 절감 및 조회 19.6% 개선을 확인). 이 정책은 저장소 내부 구현이며 descriptor ABI에 고정 슬롯 폭을 추가하지 않는다.
+구체 타입을 `ReleaseId` 인덱스로 참조하는 유한 그래프다. 각 노드는 `MemoryLayout`(크기·정렬), `ValueRepresentation`, `ReleaseClass`를 갖는다.
+
+- `ReleaseClass::Trivial`: callback 없음(`clone_into = null`, `drop_at = null`), 바이트 복사. (`unit`, 모든 폭 정수·실수·`bool`, `time.Duration`, `Id<T>`, niche `Id<T>?`)
+- `ReleaseClass::Runtime(RuntimeRelease)`: `str`, `Map`, `Pool`, 함수 값, Python 핸들 등 런타임 공용 RC/해제.
+- `ReleaseClass::List(ReleaseId)`: 원소 해제 노드를 참조하는 리스트.
+- `ReleaseClass::Product { fields: Vec<(usize, ReleaseId)> }`: 필드 오프셋과 타입 노드를 갖는 레코드·튜플 상자.
+- `ReleaseClass::Variant { variants: Vec<Vec<ReleaseId>> }`: 태그별 payload 노드를 갖는 enum·`Result`·태그 `Option` 상자.
+
+재귀 타입의 같은 구체 타입은 같은 노드를 재사용해 무한 전개를 막는다. 다형 재귀의 무한 확장을 방지하기 위해 깊이 128 또는 노드 4096 초과 시 구조적 거부 사유를 반환한다.
+
+### 2. `ValueDescriptorV1`과 `NativeMap` ([`values.rs`](../../../runtime/avocet-rt/src/values.rs))
+
+`ValueDescriptorV1`은 `abi_version(1)`, `flags(0)`, `size`, `align`, 선택적 `clone_into`·`drop_at` callback을 담는다(C 서명: [RFC-0008 §3](../../rfcs/0008-generic-map-value-storage.md#3-런타임-abi와-소유권)).
+
+`NativeMap`은 Map 객체당 `ValueDescriptorV1` 하나만 보유하고, `(MapKeyKind, size, align)`에 따라 Map 단위의 `MapTable`을 선택한다. 테이블 내부 슬롯(`RawSlot`)은 항상 초기화된 상태이며, 테이블 밖 임시 슬롯은 RAII `OwnedSlot`이 초기화 상태와 descriptor를 함께 관리한다.
+
+| 저장 정책 | 선택 조건 | 64-bit 엔트리 크기 (스칼라 키 / 문자열 키) | 엔트리별 payload |
+| --- | --- | :---: | --- |
+| `ZeroSized` | `size == 0` | 8 B / 16 B | 없음 (키 존재와 초기화 상태로 표현) |
+| `Inline8` | `1..=8`B, `align <= 8` | 16 B / 24 B | 8B 정렬 inline 바이트열 |
+| `Inline16` | `9..=16`B, `align <= 8` | 24 B / 32 B | 8B 정렬 16B inline 바이트열 |
+| `Indirect` | `size > 16` 또는 `align > 8` | 16 B / 24 B | descriptor `(size, align)` 별도 할당 |
+
+`Inline8` 분리는 1M `i64` 기준 `Inline16` 대비 메모리 32.0% 절감 및 1M 조회 19.6% 개선이 실측되어 유지한다. 문자열 키 테이블은 `Box<[u8]>`를 소유하고 `Borrow<[u8]>`로 조회해 `get`·`contains`·`remove` 및 중복 키 교체의 임시 힙 할당을 0회로 유지한다.
+
+### 3. 두 워드 `Optional`·`Result` 태그 상자 (D2 부분 승인)
+
+[RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md) §2 중 `Optional`·`Result` 상자만 승인(D2)하여 `ValueLayouts::tagged_box_size` (`8 + round_up(max_payload, 8)`, 정렬 8)로 통합했다.
+
+- `0..=8`B payload: 기존 16바이트 상자(`avocet_tagged_new1`)와 비트 배치·성능 유지.
+- `9..=16`B payload (`Id<T>??`, `Result<Id<T>, E>`, `Result<T, Id<E>>`, `Result<Id<T>?, E>` 등): 24바이트 상자(`avocet_tagged_alloc(tag, 2)`). `Id<T>?` Map의 `get`/`remove`는 `none`(null), `Some(none)`(24B 상자, 0 payload), `Some(Some(id))`(24B 상자, `id` payload) 세 상태를 구분한다.
+- 다중 워드 enum·튜플·클로저 payload는 미승인 범위로 유지하며 `E4017`을 보고한다.
 
 ## Algorithms
 
-- **삽입:** 호출자는 키와 값을 소유한 채 평가한다. 소비형 삽입 진입에서 키와 값 소유권이 callee로 이전된다. Map은 문자열 키 내용을 독립 저장하고 입력 키 문자열을 정리한다. 새 키면 값을 초기화해 저장한다. 중복 키면 기존 키를 유지하고 기존 값을 typed drop한 뒤 새 값을 저장한다.
-- **조회:** 키와 Map은 빌린다. 키가 있으면 descriptor로 결과 저장소에 독립 소유 값을 초기화하고 `found=true`를 반환한다. 없으면 out은 미초기화 상태로 두고 false를 반환한다.
-- **복사/COW:** 엔트리 테이블은 독립 복사한다. 각 값은 descriptor clone으로 소유권 하나를 얻고 내부 힙 객체는 MVS 규칙에 따라 공유한다. 독점 Map은 그대로 사용하고 공유 Map은 복사한다.
-- **재배치:** HashMap 재배치에서는 descriptor move 계약에 따라 바이트와 소유권을 옮긴다. 이동된 소스 슬롯은 해제하지 않는다. 실제 런타임 구현은 Rust 컨테이너의 이동/Drop과 typed drop이 같은 값을 이중 해제하지 않도록 단일 소유자를 둔다.
-- **해제:** 마지막 Map 참조에서 초기화된 모든 값에 descriptor drop을 적용하고 키 및 테이블 저장소를 해제한다. 깊은 해제는 [deferred drop](deferred-drop.md)을 따른다.
-
-복구 가능한 런타임 실패는 소비된 입력과 부분 초기화 Map 상태를 callee에서 정리하고 실패를 반환한다. Map을 변경한 뒤 실패하는 경로는 변경을 롤백하거나 Map을 유효 상태로 정리해야 한다. 복구 불가능한 trap은 기존 런타임 종료 계약을 따른다.
+- **공통 하강 (`emit_map_insert_owned`, `emit_map_read`, `emit_map_make_some`):** Cranelift([`jit.rs`](../../../crates/avocet-codegen-cranelift/src/jit.rs))와 LLVM([`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)) 모두 `MapValuePlan`의 `(size, align)`으로 스택 스테이징 슬롯을 만들고, 삽입 시 `store_layout_value` → `avocet_map_insert_owned_v1`, 읽기·삭제 시 `avocet_map_get_owned_v1` / `avocet_map_remove_owned_v1` → `load_layout_value` → (`[]` 부재 트랩 또는 `make_some`) 순서로 하강한다.
+- **삽입·교체:** 커밋 전에 키/값 준비와 `try_reserve_exact`를 끝내고 커밋 뒤에는 실패 가능한 연산을 두지 않는다. 중복 키면 기존 키를 유지하고 기존 값만 `drop_at` 1회 호출 후 새 값을 이동한다.
+- **복사·COW:** 독점 Map(`ref_count == 0`)은 `avocet_map_cow_owned_v1`이 원본을 그대로 반환한다. 공유 Map은 새 `NativeMap`을 만들어 엔트리마다 `clone_into` 1회를 수행하며, 중간 실패 시 `NativeMap::drop`과 `OwnedSlot::drop`이 이미 초기화된 부분 복사본과 소비된 입력 Map을 모두 정리한다.
+- **재배치·해제:** HashMap 재배치는 raw move로 소유권을 이전한다. 마지막 참조 해제 시 모든 초기화된 엔트리에 `drop_at`을 적용하고 깊은 중첩 구조는 [지연 해제](deferred-drop.md)를 따른다.
 
 ## Interfaces and Contracts
 
-Map 런타임 ABI는 버전 suffix `_v1`을 사용하며 상태 함수는 0 성공, 비영 값 복구 가능 오류를 반환한다. `map_new`, `map_copy`의 out은 성공 때만 초기화한다. `map_get_owned`는 부재를 오류로 반환하지 않고 `found=false`와 미초기화 out을 둔다. `map_insert_owned`는 키와 값을 소비하고 Map은 호출자에게 남긴다. 진입 전 preflight 실패는 caller 소유를 유지한다. 소비 호출 내부의 복구 가능 실패는 callee가 입력과 부분 결과를 정리한다. 삽입은 commit 전에 키/값 준비와 reserve를 끝내고 commit 이후 fallible 작업을 두지 않는다. `map_cow_owned` 실패는 입력 Map 및 부분 복사본을 callee가 정리한다. 복구 불가능한 trap은 기존 runtime 종료 계약을 따른다. 구체적인 C 서명은 [RFC-0008](../../rfcs/0008-generic-map-value-storage.md#3-런타임-abi와-소유권)을 따른다.
+Map 런타임 ABI는 버전 suffix `_v1` 함수군(`avocet_map_new_v1`, `avocet_map_insert_owned_v1`, `avocet_map_get_owned_v1`, `avocet_map_remove_owned_v1`, `avocet_map_contains_v1`, `avocet_map_keys_v1`, `avocet_map_len_v1`, `avocet_map_copy_v1`, `avocet_map_cow_owned_v1`, `avocet_map_drop_v1`, `avocet_map_lookup_borrowed_v1`, `avocet_map_iter_*_v1`)만 제공하며 이전 레거시 Map 심볼과 타입별 descriptor factory는 모두 제거했다. `CORE_FNS` 서명 테스트로 모든 v1 시그니처를 고정한다.
 
-기존 Map ABI와 생성 코드 캐시는 버전이 구분되어야 한다. 구 호출자는 모두 새 계약 또는 동일 구현을 부르는 어댑터로 전환하고, 이전 ABI 오브젝트는 무효화하거나 거부한다. JSON의 빌린 값 조회는 맵 수명 및 재배치 전까지만 유효하다. JSON의 지원 타입은 별도 직렬화 계약을 유지한다.
+영구 오브젝트 캐시([ADR-0023](../../adr/0023-persistent-object-cache.md), [오브젝트 캐시 설계](../codegen/object-cache.md))는 저장 레이아웃 및 24B 태그 상자 변경에 맞춰 식별자(`avocet-cranelift-functions-tagged-box-v4`, `avocet-llvm-object-v5-tagged-box`)를 갱신해 이전 팩 재사용을 차단한다.
 
-## Error Handling and Edge Cases
-
-- 0바이트 유닛도 키가 존재하면 초기화된 값으로 취급한다. 슬롯 크기 0을 키 부재로 쓰지 않는다.
-- `none` 값은 성공한 조회 결과이며 키 부재와 구분한다.
-- 큰 크기 또는 정렬이 초기 저장 정책에서 지원되지 않으면 정확한 위치에서 진단한다.
-- 스택의 간접 값이 Map에 탈출하면 저장 전에 필요한 힙 승격을 한다.
-- 부분 clone 실패 시 이미 초기화된 요소만 drop하고 미초기화 슬롯은 건너뛴다.
-- 동적 JIT 모듈 해제는 초기 구현 범위가 아니다. Map이 JIT 세션을 넘어 생존하는 상태를 허용하지 않는다.
+JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `ValueLayouts` 저장 크기·정렬과 동일한 descriptor로 Map을 생성하고 빌린 조회 계약을 유지한다.
 
 ## Backend-specific Considerations
 
-- **Cranelift:** JIT/AOT에서 descriptor 크기·정렬로 임시 저장소를 만들고 SSA 표현과 typed storage 사이를 변환한다.
-- **LLVM:** MLIR lowering과 LLVM 런타임 선언은 Cranelift와 같은 논리 descriptor 및 소유권 계약을 사용한다. 혼합 모듈 간 Map 전달을 지원한다.
-- **WASM:** 네이티브 callback 주소를 사용하지 않는다. 선형 메모리 레이아웃과 타깃의 타입별 함수 인덱스 또는 정적 dispatch를 쓴다. 확장 지원은 WASM-1에서 검증한다.
+- **Cranelift:** [`MapDescriptorCache`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)가 모듈당 `(구체 타입, ABI v1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값에는 callback을 생성하지 않는다. 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`로 스테이징 슬롯 앞뒤 8B canary와 `0xA5` 오염을 검증할 수 있다(기본 비활성, 비용 0, 별도 캐시 식별자).
+- **LLVM:** `MapValuePlan`의 `value_size`/`value_align`과 `MlirAttr::Type`으로 모듈 상수 descriptor와 callback을 타입별 중복 제거해 생성하며 COW에 `avocet_map_cow_owned_v1`을 사용한다.
+- **혼합 실행 ABI:** Map은 생성 백엔드의 callback을 보유하고 소비 백엔드는 `ValueLayouts` 크기·정렬만 일치시킨다(I14). 함수·모듈·패키지 경계 양방향 호출에서 복제·해제·COW·RC 횟수가 예상과 일치한다.
+- **WASM:** 네이티브 callback 포인터를 사용하지 않으며 WASM-1 범위에서 정적 dispatch로 확장한다. 현재 `wasm32-wasip2` Map 연산·순회·`enumerate`는 정확한 source span에 `E4017`을 보고한다.
+
+### 승인된 설계 결정 (`D0`~`D5`)
+
+| ID | 결정 | 결과 |
+| --- | --- | --- |
+| D0 | P1·P2 정확성 결함 선행 수정 | `0.1.5-w1`에서 `ValueLayouts` 기반 저장 폭 통일로 해결 |
+| D1 | `MapValuePlan`을 Map 첫 사용자로 MIR에 도입 | `0.1.5-w2`에서 구현, 향후 RFC-0025 공유 가능한 구조 유지 |
+| D2 | 두 워드 태그 상자 범위 | `0.1.5-w5`에서 RFC-0025 §2 중 `Optional`·`Result` 24B 상자만 승인·구현(16B 1-word 상자 불변). Tuple·Enum·Closure는 후속 작업 |
+| D3 | PERF-5 성능·메모리 허용 기준 | `0.1.5-w8`(Windows) 및 `0.1.5-w9`(Linux)에서 전 항목 통과 |
+| D4 | 64-bit 엔트리 ≤40B 축소 및 할당 없는 문자열 조회 | `0.1.5-w4`에서 구현(8~32B 엔트리, 1M `i64` 35.65 B/entry, 문자열 조회 0 할당) |
+| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지 |
 
 ## Performance Considerations
 
-스칼라 및 기존 한 워드 객체에 값별 추가 힙 박싱을 하지 않는다. 16바이트 슬롯의 메모리·캐시 비용은 기존 Map 기준선과 비교한다. 측정은 스칼라 삽입·조회, 문자열 조회, 레코드 삽입, Optional 조회, COW, 중첩 drop 및 메모리 사용량을 분리한다. 기준선과 허용 기준은 검증 결과에 기록한다.
+승인된 D3 성능·메모리 기준과 Windows([`0.1.5-w8`](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md))·Linux([`0.1.5-w9`](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md)) 실측 결과:
+
+- **0.1.4 회귀 해소 (`v0.1.3` 대비):** Windows `map_int` −17.39%/−17.41%, `map_str` −5.04%/−5.20%; Linux `map_int` −11.86%/−19.33%, `map_str` −6.43%/−7.29% (목표 ≤ +5%).
+- **엔트리 크기·메모리:** 64-bit 8~32B(≤40B), 1M `i64` live memory 35.65 B/entry(기존 186.7 B/entry 대비 −80.9%, 동일 조건 Rust `HashMap<u64, u64>`와 동일).
+- **불필요 할당 0회:** 스칼라·`Id<T>` 값별 Avocet 힙 할당 0회, 문자열 키 `get`·`contains`·`remove` 임시 할당 0회.
+- **코드 크기:** 4종 복합 타입 × 10리터럴 기준 Cranelift 오브젝트 Windows −41.5%, Linux −32.8%; LLVM descriptor/callback 수 `3/6` 고정.
+- **후속 최적화 후보:** trivial 값 `map_cow_clone` 버퍼 직접 복제(Rust 대비 7.84×~8.11×), LLVM Map 빌린 순회(RFC-0018), `map[k].field` 빌린 투영, `get`/`remove`의 `Some` 상자 제거는 [성능 백로그](../../roadmap/backlog.md#성능-최적화)에서 추적한다.
 
 ## Testing and Verification
 
-구현 검증 행렬과 명령은 [RFC-0008 Verification](../../rfcs/0008-generic-map-value-storage.md#verification)에 둔다. 대표 회귀는 [`option_more_cases.avo`](../../../tests/option_test/option_more_cases.avo)와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)에서 시작한다. 추가할 검증에는 상태 전이, 동일 문자열 내용의 서로 다른 힙 키, 강제 재배치, 부분 실패 정리, Map 이동, 중첩 COW, 무작위 참조 모델 비교, JIT 세션 수명이 포함된다.
+대표 타입 23범주(`T1`~`T22` 26개 구체 타입 + `T23` 32B/16B 정렬 런타임 전용 Indirect) × 연산 9종(`O1`~`O9`) × 실행 방식 5종(JIT 엄격 감사, Debug AOT, 실제 LLVM Release, Cranelift→LLVM, LLVM→Cranelift)의 유한 검증 행렬을 자동화했다.
+
+- **대표 타입·연산 행렬 & 혼합 워크스페이스:** [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs) (10/10 통과, `AVOCET_MAP_SLOT_CANARY=1` 및 `option_more_cases.avo` 포함), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs).
+- **소유권 경계 카운터(`B1`~`B7`, `Rec`, `i64`, 3-패키지 워크스페이스) · 속성·차등·실패 주입:** [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs) (`--features map-counters`, 6/6 통과), [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs) (33개 레이아웃 256케이스 `proptest` + 실제 `GlobalAlloc` OOM 실패 주입), [`values.rs`](../../../runtime/avocet-rt/src/values.rs) (preflight/clone 실패, 0B~32B 슬롯 오염·canary), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs) (256케이스 깊이 3 합성 타입 `proptest`).
+- **메모리 안전성 (Linux `0.1.5-w9`):** [`0.1.5-w9-map-memory-safety.md`](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md) 및 [`tools/verify-map-asan.py`](../../../tools/verify-map-asan.py) — 엄격 할당 감사, Nightly ASAN+LSan (`detect_leaks=1`, 188/188), LLVM 생성 코드 `sanitize_address` ASAN+LSan(9/9), Cranelift canary ASAN+LSan(12/12), 혼합 단일·워크스페이스 ASAN+LSan(5/5) 모두 오류·누수 0건.
+- **성능·메모리 (Windows `0.1.5-w8`, Linux `0.1.5-w9`):** [`0.1.5-w8-map-perf5-windows.md`](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [`0.1.5-w9-map-perf5-linux.md`](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md).
 
 ## Implementation Status
 
-LANG-7 runtime implementation is in progress. `ValueDescriptorV1` and status-returning `_v1` Map creation, insertion, lookup, copy, COW, and drop entry points are implemented in `values.rs`. `avocet_map_contains_v1` performs borrowed key-presence lookup without cloning a value. Cranelift exposes `Map.contains(key)`, `Map.get(key) -> V?`, mutable `Map.remove(key) -> V?`, and `Map.keys() -> [K]` for supported key and value layouts. Missing keys become `none`; `get` clones present values and `remove` moves them into the owned `Some` result after making the receiver unique. Map removal preserves aliases through COW. `keys` creates owned string keys where needed and does not promise iteration order. Scalar values, strings, lists, nested Maps, `str?`, optional native records, and direct 128-bit `Id<T>` values are covered by current Cranelift lowering. Cranelift uses a trivial 16-byte descriptor and inline stack staging for `Id<T>` and niche `Id<T>?`; LLVM covers Map values of both types with the same trivial two-word descriptor. Optional-record Map descriptors use JIT-generated clone/drop callbacks specialized to the record scanner and release nested fields through deferred cleanup. LLVM now builds a common module-global `ValueDescriptorV1` from the concrete `ValueLayouts` size/alignment and typed release layout. LLVM and Cranelift pass a key-only `MapKeyKind` discriminator to Map creation; generic value storage uses `MapKeyKind` for keys; Cranelift and JSON still use legacy `ValueKind` descriptor factories for some values. `Entry?`, direct `Entry`, `(i64, str)`, `Result<i64, str>`, and the exercised `Change` enum pass strict JIT audit and actual LLVM Release execution for create, `[]` lookup, replacement, COW, and drop. Cranelift also releases owned record lookup temporaries after field projection, retaining reference fields before dropping the parent. `Map<i64, List<str>>` and `Map<i64, Map<i64, str>>` pass strict JIT audit and LLVM Release for creation, snapshot, replacement, lookup, nested length, and drop. LLVM composite fixture also checks `contains`, `keys`, and `len`, and removal on optional record values. Tuple, Result, enum, `List<str>`, and nested Map values also exercise owned `get` or `remove` results. LLVM lowers `Map.get(key)` through `avocet_map_get_owned_v1` and creates an owned Optional result. The composite fixture distinguishes a missing key from a present key whose stored value is `none`; `get` for `Id<T>?` Map values returns `Id<T>??`, which current native lowering rejects with `E4017`. Other nested value types and the full composite operation matrix remain unverified. Runtime descriptors cover over-aligned values, but the source language currently has no direct over-aligned value type to lower into a Map. The runtime copies descriptor metadata into each Map; callback code must remain valid while any Map using it is live. The initial lifetime policy is the whole program or JIT session. JSON Map creation and Cranelift creation, insertion, lookup, copy, and drop call sites use v1; LLVM creation, insertion, `[]` lookup, owned `get`, `contains`, `keys`, `remove`, and COW use v1 for the layouts currently lowered, while legacy entry points remain thin adapters where their signatures cannot return v1 status. LLVM's Id descriptor factory is runtime-registered; [`map_id_values.avo`](../../../tests/llvm_values/map_id_values.avo) checks 128-bit and optional-128-bit create/insert/get behavior, direct Id remove/COW/drop, actual LLVM function selection, and v1 IR calls. The `str?` path selects the runtime's `avocet_value_descriptor_v1_for_optional_str`; [`map_optional_str.avo`](../../../tests/llvm_values/map_optional_str.avo) checks create, lookup, `contains`, update, removal, COW, and drop. Its E2E checks the generated LLVM IR for the descriptor factory and Map v1 create, insert, get, remove, contains, and drop calls. [`map_remove_scalars.avo`](../../../tests/llvm_values/map_remove_scalars.avo) verifies that removal preserves `i64`, `bool`, `f32`, and `f64` payload bits. General operation and ownership verification remains outstanding.
+`0.1.5-w1`~`w9`(설계 단계 `S0`~`S6`)의 구현과 Linux 메모리 안전성·양 플랫폼(Windows·Linux) PERF-5 검증이 완료되었다.
 
-Runtime tests now cover two-word clone/move/drop, values larger than 16 bytes with 16-byte alignment, ZST presence, equal string keys from separate allocations, nested Map clone and COW, forced HashMap rehash, partial-copy failure cleanup, and invalid descriptor rejection. Counting callbacks pin the v1 ABI clone/drop behavior: owned get and Map copy invoke two clones, remove invokes no additional clone, final output and Map release invoke three drops, and shared Map COW invokes one clone and two final drops. The COW test also checks the shared Map header reference count transitions from unique to shared and back to unique after the owned reference is consumed. Avocet allocation stats confirm that creating and copying a Map with an Inline16 value allocates only the two Map heap objects, get/insert/remove allocate no separate Avocet payload object, and all Map objects are freed; Rust `HashMap` bucket allocations are not included in these stats. The `CORE_FNS` signature test pins every v1 entry point, and a descriptor version other than 1 is rejected before outputs are initialized. Inline slot assertions verify that scalar and two-word values do not receive a separate per-value payload allocation. Persistent Cranelift function and LLVM object caches also exist; their keys and compatibility requirements are described in [ADR-0023](../../adr/0023-persistent-object-cache.md) and [the common Map implementation](common-map-implementation.md). JSON and scalar Map compatibility are covered by `std_json_e2e` and `week97_llvm_pools_maps_e2e`.
-The week9 [`map_mixed.avo`](../../../tests/llvm_values/map_mixed.avo) and [`map_mixed workspace`](../../../tests/workspaces/map_mixed/Avocet.toml) regressions verify both directions of scalar, `(i64, str)`, and `{i64: str}` nested Map creation, return, and consumption across mixed backend function and package-module boundaries. The workspace mutates maps in both backend directions and checks that scalar, composite, and nested Map snapshots retain their original values, covering COW behavior and cleanup. It selects LLVM for 11/13 functions in 2/3 modules; Debug and Release output agree under strict JIT allocation audit, and the mixed workspace passes Linux nightly ASAN with `detect_leaks=0`. Exact per-operation clone/drop counts remain unverified.
-
-0.1.5-w1 aligns Cranelift Map descriptors and temporary value slots with `ValueLayouts`; the existing runtime descriptor factories supply ownership callbacks, while size and alignment come from the concrete type. JSON Map creation uses its schema's corresponding storage layout. Narrow `bool` and `f32` reads convert from memory to SSA without reading unused bytes, and the legacy one-word lookup zero-extends narrow values. Function and workspace mixed-backend regressions and the old-pack rejection test are in [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs), and [`object_cache.rs`](../../../crates/avocet-codegen-cranelift/src/object_cache.rs). The runtime slot test poisons bytes outside narrow values in [`values.rs`](../../../runtime/avocet-rt/src/values.rs).
-
-0.1.5-w2 and 0.1.5-w3 unify Map support decisions, descriptor generation, and operation lowering on `MapValuePlan` and the v1 runtime ABI. Cranelift caches read-only `ValueDescriptorV1` constants and generated callbacks per `(concrete type, ABI version)` in each module and shares unified `emit_map_insert_owned`, `emit_map_read`, and `emit_map_make_some` helpers. LLVM replaces `value_llvm_ty` string tables with `MlirAttr::Type` and `MapValuePlan` size/alignment attributes, shares unified insert/read/`make_some` lowering (including zero-sized `unit` slots), and lowers Map COW to `avocet_map_cow_owned_v1`. Legacy Map entry points (`avocet_map_new`, `avocet_map_insert`, `avocet_map_get`, `avocet_map_copy`, `avocet_map_drop`, `avocet_cow_map`) and typed descriptor factory symbols (`avocet_value_descriptor_v1_for_*`) have been removed from `avocet-rt` and `CORE_FNS`, and object cache identities were bumped to invalidate pre-v1 packs.
-
-0.1.5-w4 stores a single `ValueDescriptorV1` per `NativeMap`, separates initialized table storage (`RawSlot` + Map-level `MapTable` selecting `ZeroSized`/`Inline8`/`Inline16`/`Indirect` × `Scalar`/`String`) from RAII temporary `OwnedSlot`, and eliminates temporary key allocations in string-key `get`, `contains`, `remove`, and duplicate-key replacement. Entry sizes on 64-bit drop from 88 bytes to 8–24 bytes for scalar keys (16 bytes for `Inline8`) and 16–32 bytes for string keys (24 bytes for `Inline8`), reducing 1M `i64` live memory to 35.65 B/entry (Windows x64 `--release`, down from 186.7 B/entry). Zero-allocation string lookups, 1M memory/throughput comparisons of `Inline8` vs `Inline16`, and 128-case `proptest` reference-model checks are verified in [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs).
-
-0.1.5-w5 implements partial RFC-0025 §2 approval (D2) for two-word `Optional` and `Result` tagged boxes (`ValueLayouts::tagged_box_size`: 16 bytes via `avocet_tagged_new1` for 0..=8B payloads, 24 bytes via `avocet_tagged_alloc(tag, 2)` for 9..=16B payloads) across HIR, MIR, Cranelift, and LLVM. Both standalone and Map values of `(Id<T>?)?`, `((Id<T>?)?)?`, `Result<Id<T>, E>`, `Result<T, Id<E>>`, and `Result<Id<T>?, E>` — including Map `get`/`remove` distinguishing `none`, `Some(none)`, and `Some(Some(id))`, structural `==`/`!=`, cross-size 16B↔24B `Result` `?` propagation, FBIP records, lists, and bidirectional Cranelift↔LLVM boundaries — pass strict JIT audit, Debug, and actual LLVM Release (`week97_llvm_pools_maps_e2e.rs`), while unapproved multi-word enum payloads remain rejected with `E4017` and persistent object cache identities were bumped to invalidate pre-w5 packs.
-
-0.1.5-w6 adds the automated table-driven Map verification matrix in [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs), generating `O1`–`O9` plus bidirectional Cranelift↔LLVM tests from one template across all 26 concrete rows covering `T1`–`T22` (with `T23` Indirect tracked as runtime-only), verifying JIT strict allocation audit, Debug AOT, actual LLVM Release (with zero unintended Cranelift fallbacks and v1-only IR assertions), `O2` missing-key traps, `i64`/`bool`/distinct-heap-`str` keys, a 4-package mixed workspace (`types`, `clif_pkg`, `llvm_pkg`, `app`), `check`/`run`/`build` `E4017` parity, and WASM-1 `E4017` source spans. Two Cranelift gaps uncovered by the matrix (`specialize_cfg_records` skipping `Ty::Map`/`Ty::Fn` generic records and `index_list` rejecting `ConstStr` keys in string-keyed Map field projections) were fixed alongside it.
-
-0.1.5-w7 adds zero-release-cost feature-gated Map ownership counters (`map-counters` Cargo feature in `avocet-rt`/`avocet-cli`, `MapOwnershipStats`, `AVOCET_DUMP_MAP_COUNTERS=1`, and deterministic feature-marker artifact matching in `linker.rs`), exhaustive preflight/clone/OOM failure-injection tests (`values.rs` and thread-local `GlobalAlloc` OOM injection in `rt_map_storage_tests.rs`, fixing `alloc_owned_bytes` to use `try_reserve_exact`), expanded 256-case runtime property tests across all 33 valid `(size, align)` layouts with per-step live-entry and counter invariants, 256-case depth-3 composite-type planner property tests (`map_value_plan_tests.rs`), and [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs) verifying exact per-boundary ownership counts across JIT strict audit, Debug AOT, actual LLVM Release, Cranelift↔LLVM function and 3-package workspace boundaries, 32-case composite-type `check`/execution parity, random operation-sequence Cranelift-vs-LLVM differential execution, and `E3099`/`E4017` failure-behavior parity.
+- **완료된 구현:** 공통 `ValueLayouts` 저장 표현 및 P1~P4 결함 수정(`w1`·`w2`), MIR `MapValuePlan` 단일화(`w2`), Cranelift·LLVM v1 ABI 통합·descriptor/callback 모듈 단위 캐시·레거시 심볼 제거(`w3`), `NativeMap` 단일 descriptor·`MapTable`(8~32B 엔트리)·할당 없는 문자열 조회(`w4`), 2-word `Optional`/`Result` 24B 태그 상자 및 `Id<T>??`(`w5`), 자동 대표 타입·연산 검증 행렬(`w6`), `map-counters` 소유권 계측·속성/차등 테스트·OOM/clone/preflight 실패 주입(`w7`), Windows·Linux PERF-5 검증(`w8`·`w9`), Linux 엄격 할당 감사·Nightly ASAN+LSan·LLVM `sanitize_address` 계측·Cranelift `AVOCET_MAP_SLOT_CANARY=1` 및 `fbip.rs` 전이적 borrow UAF / `deferred.rs` Linux `atexit` TLS 수정(`w9`).
+- **최종 릴리스 게이트(`0.1.5-w10` 이관):** `w9` 수정분을 포함한 Windows 최종 통합 재검증과 `0.1.5` 릴리스 게이트 판정을 `0.1.5-w10`에서 마감한다.
 
 ## Known Limitations
 
-ABI v1 논리 계약은 정해졌으며 플랫폼별 ABI 적합성과 callback 재진입/deferred drop 상호작용은 구현 검증이 필요하다. 초기 16바이트 경계와 Indirect 정책의 비용은 기준선 측정 전이다. 동적 JIT 모듈 해제 및 WASM Map 지원 확대는 이 구현 단계의 범위가 아니다.
+- 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
+- 다중 워드 enum·튜플·클로저 payload(`Wrap(Id<i64>)` 등), `[{i64: str}]`, `fn(u64) -> ()`는 언어 공통 값 표현/ABI 제한으로 `E4017`을 유지한다.
+- WASM Map 연산·순회·`enumerate`는 `0.1.7`(`WASM-1`) 범위이며 현재 `E4017`을 보고한다.
+- 상자 없는 `Option`/`Result`(PERF-2), `map[k].field` 빌린 투영, LLVM Map 빌린 순회(RFC-0018), trivial `map_cow_clone` 버퍼 직접 복제는 0.1.5 이후 최적화 항목이다.
 
 ## Related Documents
 
-[공통 Map 구현](common-map-implementation.md) · [RFC-0008](../../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../../adr/0018-generic-map-value-storage.md) · [Value Layout](value-layout.md) · [값 표현](../codegen/value-representation.md) · [ABI 하강](../codegen/abi-lowering.md) · [Perceus](perceus.md) · [지연 해제](deferred-drop.md)
+[공통 Map 구현(대체됨)](common-map-implementation.md) · [RFC-0008](../../rfcs/0008-generic-map-value-storage.md) · [ADR-0018](../../adr/0018-generic-map-value-storage.md) · [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md) · [Value Layout](value-layout.md) · [Copy-on-Write](copy-on-write.md) · [지연 해제](deferred-drop.md) · [값 표현](../codegen/value-representation.md) · [ABI 하강](../codegen/abi-lowering.md) · [오브젝트 캐시](../codegen/object-cache.md) · [메모리 안전성 감사 (0.1.5-w9)](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md) · [Linux PERF-5](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md) · [Windows PERF-5](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md) · [0.1.5 일정](../../roadmap/schedule-0.1.5.md)

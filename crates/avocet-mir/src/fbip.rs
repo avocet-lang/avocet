@@ -457,29 +457,13 @@ fn find_elidable_rc_pair(
         let mut aliases: Vec<MirPlace> = Vec::new();
         let mut blocked = false;
         // A binding loaded out of another value (`xs = variant_field(h, 0)`, `n = m.next`)
-        // borrows from it: the pair's reference is what keeps it alive once the source is
-        // dropped or overwritten, so the pair stays.
-        let source = insts[..dup_idx].iter().rev().find_map(|prev| match prev {
-            MirInst::Assign { place, rvalue, .. } if place == dup_place => Some(match rvalue {
-                MirRvalue::VariantField {
-                    operand: MirOperand::Place(src),
-                    ..
-                }
-                | MirRvalue::UnwrapTry(MirOperand::Place(src)) => Some(root_place(src).clone()),
-                MirRvalue::Use(MirOperand::Place(
-                    src @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
-                )) => Some(root_place(src).clone()),
-                _ => None,
-            }),
-            _ => None,
-        });
-        let source = source.flatten();
+        // borrows transitively from every ancestor in that extraction chain: even if an
+        // intermediate temp's RC pair was already elided, dropping or mutating an outer
+        // ancestor would free the loaded value, so the pair must stay.
+        let sources = collect_borrow_sources(&insts[..dup_idx], dup_place);
 
         for (j, cur) in insts.iter().enumerate().skip(dup_idx + 1) {
-            if let Some(src) = &source
-                && let MirInst::Drop { place, .. } | MirInst::Assign { place, .. } = cur
-                && places_overlap(place, src)
-            {
+            if !sources.is_empty() && inst_invalidates_borrow_source(cur, &sources) {
                 blocked = true;
                 break;
             }
@@ -517,6 +501,87 @@ fn find_elidable_rc_pair(
         }
     }
     None
+}
+
+fn collect_borrow_sources(insts: &[MirInst], target: &MirPlace) -> Vec<MirPlace> {
+    let target_root = root_place(target);
+    let mut sources: Vec<MirPlace> = Vec::new();
+    let mut frontier: Vec<MirPlace> = vec![target_root.clone()];
+    for prev in insts.iter().rev() {
+        let MirInst::Assign { place, rvalue, .. } = prev else {
+            continue;
+        };
+        let Some(pos) = frontier.iter().position(|f| f == place) else {
+            continue;
+        };
+        frontier.swap_remove(pos);
+        let src = match rvalue {
+            MirRvalue::VariantField {
+                operand: MirOperand::Place(src),
+                ..
+            }
+            | MirRvalue::UnwrapTry(MirOperand::Place(src))
+            | MirRvalue::Use(MirOperand::Place(src)) => Some(root_place(src).clone()),
+            _ => None,
+        };
+        if let Some(src) = src
+            && src != *target_root
+            && !sources.contains(&src)
+        {
+            sources.push(src.clone());
+            frontier.push(src);
+        }
+        if frontier.is_empty() {
+            break;
+        }
+    }
+    sources
+}
+
+fn inst_invalidates_borrow_source(inst: &MirInst, sources: &[MirPlace]) -> bool {
+    let overlaps_source = |p: &MirPlace| sources.iter().any(|s| places_overlap(p, s));
+    match inst {
+        MirInst::Drop { place, .. }
+        | MirInst::MakeUnique { place, .. }
+        | MirInst::CompoundAssign { place, .. } => overlaps_source(place),
+        MirInst::ListMove { dst, src, .. } => overlaps_source(dst) || overlaps_source(src),
+        MirInst::Assign { place, rvalue, .. } => {
+            overlaps_source(place) || rvalue_invalidates_borrow_source(rvalue, sources)
+        }
+        MirInst::Eval { rvalue, .. } => rvalue_invalidates_borrow_source(rvalue, sources),
+        _ => false,
+    }
+}
+
+fn rvalue_invalidates_borrow_source(rvalue: &MirRvalue, sources: &[MirPlace]) -> bool {
+    match rvalue {
+        MirRvalue::DropReuse { place, .. } => sources.iter().any(|s| places_overlap(place, s)),
+        MirRvalue::Call { callee, args } => {
+            if let Some((receiver, method)) = callee.rsplit_once('.')
+                && matches!(
+                    method,
+                    "push" | "pop" | "insert" | "set" | "remove" | "clear"
+                )
+            {
+                if receiver.is_empty() {
+                    if args.first().is_some_and(|a| {
+                        matches!(&a.operand, MirOperand::Place(p)
+                            if sources.iter().any(|s| places_overlap(p, s)))
+                    }) {
+                        return true;
+                    }
+                } else if sources.iter().any(|s| callee_names_place(callee, s)) {
+                    return true;
+                }
+            }
+            args.iter().any(|a| {
+                a.pass_by_mut
+                    && matches!(&a.operand, MirOperand::Place(p)
+                        if sources.iter().any(|s| places_overlap(p, s)))
+            })
+        }
+        _ => false,
+    }
 }
 
 fn inst_is_safe_for_rc_elision(

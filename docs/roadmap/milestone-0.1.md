@@ -56,7 +56,7 @@
 
 - [ ] LANG-7 범용 맵 저장을 공통 값·소유권·ABI 계약에 맞춰 구현하고 복합 값, 다중 워드 값, LLVM 혼합 실행, 메모리 안전성과 성능을 검증한다.
 - [ ] 0.1.4에서 v0.1.3 대비 느려진 Map 삽입·조회 성능을 회복한다.
-- 근거: [주간 일정](schedule-0.1.5.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [공통 Map 구현 설계](../design/memory/common-map-implementation.md), [LANG-7](#작업-정의-및-완료-조건).
+- 근거: [주간 일정](schedule-0.1.5.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [LANG-7](#작업-정의-및-완료-조건).
 
 ### 0.1.6 — 미정
 

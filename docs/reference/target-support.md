@@ -1,6 +1,6 @@
 # 타깃 지원표
 
-0.1.4 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다. 0.1.4 기능의 검증 근거는 [0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md)에 있다.
+0.1.5-w9 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다. 0.1.4 기능의 검증 근거는 [0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md), 0.1.5 공통 Map 구현의 검증 근거는 [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md)와 [0.1.5-w9 메모리 안전성 감사](../reports/memory-audits/0.1.5-w9-map-memory-safety.md)에 있다.
 
 ## 플랫폼
 
@@ -35,9 +35,9 @@
 | 계약 | ● | ○ 아래 설명 참고 |
 | 구조적 `==`/`!=` | ○ 지원된 native plan 유형 | ○ scalar·Record/Tuple 일부; Map 미지원 |
 | `?` 전파, `defer`, 전역 `const` | ● | — |
-| 맵 생성, 조회, 변경 | ○ 값 타입 제한 | — |
-| 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 값 타입 제한 | — |
-| 맵 순회 (LANG-1) | ○ 값 타입 제한 | — `E4017` |
+| 맵 생성, 조회, 변경 | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
+| 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
+| 맵 순회 (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
 | 리스트 `pop`, `insert`, `remove`, `clear` (LANG-3) | ● | — `E4017` |
 | 수치 연산과 메서드 (LANG-4, [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)) | ● | ○ 아래 설명 참고 |
 | 정수 범위와 `enumerate()` (LANG-5) | ● | ○ 리스트와 범위. 맵과 `str.chars()`는 미지원 |
@@ -47,11 +47,9 @@
 | C와 Python FFI | ● | — |
 | GPU 디스패치 | ● | — |
 
-네이티브 맵의 값은 단어 크기 스칼라, `str`, 스칼라와 `str`의 리스트, 맵, 함수 값, Python 핸들이다.
+네이티브 맵(Cranelift JIT·Debug AOT, LLVM Release 및 양방향 혼합 모듈)은 `i64`·`bool`·`str` 키와 공통 [`MapValuePlan`](../design/memory/generic-map-value-storage.md)이 저장·해제를 기술할 수 있는 모든 구체 값 타입을 지원한다. 대표 타입 행렬(`T1`~`T22` 26개 구체 타입: `unit`, 모든 폭 정수·실수·`bool`, `time.Duration`, `str`, 레코드·튜플·제네릭/재귀 레코드, enum, `Option`, 중첩 `Option`, `Result`, 리스트·중첩 문자열 리스트·중첩 Map, 함수 값, `Id<T>`, `Id<T>?`)의 생성·삽입·`[]`·`get`·`contains`·교체·`remove`·`keys`·`len`·COW·해제·재배치와 `Id<T>?` Map의 `get`/`remove`(`none`·`Some(none)`·`Some(Some(id))` 3상태 구분, 24B 태그 상자)를 `avocet_map_*_v1` 공통 ABI로 검증했다([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs), [`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 다중 워드 enum payload(`Wrap(Id<i64>)`), `[{i64: str}]`, `fn(u64) -> ()` 등 언어 공통 값 표현/ABI 제한 대상은 `check`·`run`·`build` 모두 동일한 구조적 사유와 함께 `E4017`로 진단한다. Map 연산·순회·`enumerate`는 `wasm32-wasip2`에서 `0.1.7`(`WASM-1`) 범위이며 현재 정확한 source span에 `E4017`을 보고한다.
 
 LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`는 Map equality와 재귀 field가 여럿인 Record의 비교에서 비교 위치에 `E4017`을 낸다. ownership/performance instrumentation은 아직 완료되지 않았다. 자세한 테스트 범위는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
-
-0.1.4-w9 기준으로 LLVM Release는 스칼라·문자열·스칼라/문자열 리스트·중첩 Map, `str?`, `Id<T>` 및 niche `Id<T>?` Map 값에 v1 Map 런타임 ABI를 사용한다. LLVM 인덱스 조회, `get`, `contains`, `keys`, `len`, `remove`, COW 및 drop은 해당 lowering이 지원하는 레이아웃에서 검증했다. `get`은 `Entry?`에서 hit, 저장된 `none`, missing key를 구분한다. `Id<T>?` Map의 `get`은 결과 타입 `Id<T>??`가 현재 native lowering에서 `E4017`로 거부되어 미지원이다. 전체 복합 연산 행렬도 미완료다. Id 값은 trivial 16-byte descriptor를 사용한다. 새 공통 descriptor 경로의 `Entry?`, direct `Entry`, `(i64, str)`, `Result<i64, str>`, fixture enum, `Map<i64, List<str>>`, `Map<i64, Map<i64, str>>`는 지원되는 각 fixture 연산을 strict JIT audit와 실제 LLVM Release에서 검사한다. direct/optional Record·tuple·Result·enum·`List<str>`·nested Map 값의 owned `get`/`remove` 결과도 회귀에 포함한다. 지원된 LLVM 경로와 혼합 Cranelift/LLVM workspace 경계는 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) 및 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)에서 추적한다. Map 순회는 WASM에서 계속 미지원이며 iterable source에 `E4017`을 보고한다.
 
 ## 표준 라이브러리
 

@@ -16,22 +16,41 @@ Measures:
 
 import argparse
 import ctypes
-from ctypes import wintypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import tempfile
 import time
 
+if os.name == "nt":
+    from ctypes import wintypes
+
+    # --- Windows Peak Working Set (RSS) via GetProcessMemoryInfo ---
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
 ROOT = Path(__file__).resolve().parents[3]
 PERF5_DIR = Path(__file__).resolve().parent
 LANG_FEAT_DIR = ROOT / "tests/benchmarks/language_features"
 LLVM_FNS_RE = re.compile(r"\bllvm-fns=(\d+)/(\d+)\b")
+GNU_TIME = "/usr/bin/time" if os.name != "nt" and Path("/usr/bin/time").is_file() else shutil.which("time")
 
 
 def run(cmd, *, env=None, cwd=None):
@@ -48,22 +67,6 @@ def avocet_bin(release_dir: Path) -> Path:
         if cand.is_file():
             return cand
     raise FileNotFoundError(f"No avocet binary in {release_dir}")
-
-
-# --- Windows Peak Working Set (RSS) via GetProcessMemoryInfo ---
-class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-    _fields_ = [
-        ("cb", wintypes.DWORD),
-        ("PageFaultCount", wintypes.DWORD),
-        ("PeakWorkingSetSize", ctypes.c_size_t),
-        ("WorkingSetSize", ctypes.c_size_t),
-        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-        ("PagefileUsage", ctypes.c_size_t),
-        ("PeakPagefileUsage", ctypes.c_size_t),
-    ]
 
 
 def run_with_peak_rss(cmd):
@@ -90,6 +93,19 @@ def run_with_peak_rss(cmd):
         if psapi.GetProcessMemoryInfo(int(proc._handle), ctypes.byref(counters), counters.cb):
             peak_kb = counters.PeakWorkingSetSize // 1024
         return stdout_b.replace(b"\r\n", b"\n"), wall_ns, peak_kb
+
+    if GNU_TIME and Path(GNU_TIME).is_file():
+        with tempfile.NamedTemporaryFile(prefix="avocet_rss_", delete=False) as tf:
+            rss_file = Path(tf.name)
+        try:
+            t0 = time.perf_counter_ns()
+            res = run([GNU_TIME, "-f", "%M", "-o", str(rss_file), *cmd])
+            wall_ns = time.perf_counter_ns() - t0
+            raw_rss = rss_file.read_text(encoding="utf-8").strip()
+            peak_kb = int(raw_rss) if raw_rss.isdigit() else None
+            return res.stdout.replace(b"\r\n", b"\n"), wall_ns, peak_kb
+        finally:
+            rss_file.unlink(missing_ok=True)
 
     t0 = time.perf_counter_ns()
     res = run(cmd)

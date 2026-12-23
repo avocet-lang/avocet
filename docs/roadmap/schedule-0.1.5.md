@@ -200,34 +200,44 @@
 
 ### 0.1.5-w9 — 메모리 안전성 검증 및 문서 동기화 (S6-2)
 
-- [ ] **메모리 안전성:** 전체 네이티브 Map 회귀를 `AVOCET_STRICT_ALLOC_AUDIT=1`로 실행하고 누수 및 소유권 불변식 위반이 없는지 검증한다.
-- [ ] Linux nightly ASAN 및 LSan 전체 검증을 실행한다. 기존 ptrace 제약으로 미실행된 LSan은 지원되는 CI 환경에서 재검증한다.
-- [ ] Rust Runtime의 ASAN 검증과 LLVM 생성 코드의 ASAN 검증을 구분한다. 생성 코드의 직접 load/store는 LLVM ASAN 계측, 슬롯 오염 테스트 및 필요한 canary 검증으로 보완한다.
-- [ ] Linux와 Windows에서 각각 정확성·성능·메모리 게이트를 검증한다. `w9`에서 확보하지 못한 플랫폼 검증은 미완료 상태로 `0.1.5-w10` 통합 게이트에 이관한다.
-- [ ] [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), ADR-0018, Map 설계 문서, 영문·한국어 언어 명세, 타깃 지원표 및 기술 부채 문서를 실제 구현 결과와 동기화한다.
-- [ ] 공통 Map 구현 설계 승인 이후 기존 Map 값 저장 설계와 신규 설계의 중복 내용을 통합하고, Map 설계에 대한 단일 기준 문서를 유지한다.
-- [ ] 성능 측정 결과, 검증 행렬, 미지원 범위 및 남은 기술 부채를 보고서와 `0.1.5-w10` 통합 게이트에 반영한다.
+- [x] **메모리 안전성:** 전체 네이티브 Map 회귀를 `AVOCET_STRICT_ALLOC_AUDIT=1`로 실행하고 누수 및 소유권 불변식 위반이 없는지 검증한다.
+- [x] Linux nightly ASAN 및 LSan 전체 검증을 실행한다. 기존 ptrace 제약으로 미실행된 LSan은 지원되는 CI 환경에서 재검증한다.
+- [x] Rust Runtime의 ASAN 검증과 LLVM 생성 코드의 ASAN 검증을 구분한다. 생성 코드의 직접 load/store는 LLVM ASAN 계측, 슬롯 오염 테스트 및 필요한 canary 검증으로 보완한다.
+- [x] Linux와 Windows에서 각각 정확성·성능·메모리 게이트를 검증한다. `w9`에서 확보하지 못한 플랫폼 검증은 미완료 상태로 `0.1.5-w10` 통합 게이트에 이관한다.
+- [x] [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), ADR-0018, Map 설계 문서, 영문·한국어 언어 명세, 타깃 지원표 및 기술 부채 문서를 실제 구현 결과와 동기화한다.
+- [x] 공통 Map 구현 설계 승인 이후 기존 Map 값 저장 설계와 신규 설계의 중복 내용을 통합하고, Map 설계에 대한 단일 기준 문서를 유지한다.
+- [x] 성능 측정 결과, 검증 행렬, 미지원 범위 및 남은 기술 부채를 보고서와 `0.1.5-w10` 통합 게이트에 반영한다.
+
+검증 근거: [0.1.5-w9 메모리 안전성 감사 보고서](../reports/memory-audits/0.1.5-w9-map-memory-safety.md) 및 [0.1.5-w9 Linux PERF-5 보고서](../reports/benchmarks/0.1.5-w9-map-perf5-linux.md)([원시 JSON](../reports/benchmarks/0.1.5-w9-map-perf5-linux.json)).
+
+- **엄격 할당 감사 (Linux):** `AVOCET_STRICT_ALLOC_AUDIT=1` + `AVOCET_TEST_REQUIRE_LLVM=1`에서 핵심 4개 크레이트(`avocet-rt`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`), Map CLI E2E 10개 스위트(`map_matrix_e2e` 10/10, `map_ownership_e2e --features map-counters` 6/6, `week97`, `week94`, `week85`, `std_json`, `lang6`, `optional_time_values`, `week88`, `remediation_r1`) 및 [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo)(`check`·`run`·Debug·LLVM Release `13/13` 모두 `3, 12, 2, 2, 2, 4`) 통과.
+- **Nightly ASAN + LSan (`detect_leaks=1`, Linux):** `avocet-rt`(103), `avocet-mir`(67), `avocet-codegen-cranelift`(18) 총 188개 테스트 오류·누수 0건 통과.
+- **생성 코드 3계층 ASAN + LSan 및 슬롯 canary (`tools/verify-map-asan.py`):** Rust 런타임 ASAN과 구분해 LLVM 생성 IR 모든 `define`에 `sanitize_address` 주입 + `clang -O1 -fsanitize=address` + `nm -u` `__asan_report_*`/`__asan_stack_malloc*` 검증으로 9/9 통과(대표 타입 `T1`~`T22` 통합 `map_all_types_llvm` 70 `define` 포함), Cranelift AOT 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`(앞뒤 8B canary + `0xA5` 오염, 기본 비용 0, 캐시 키 분리) + ASAN 런타임 12/12 통과, 혼합 Cranelift(canary) + LLVM(`sanitize_address`) + ASAN 런타임 단일·워크스페이스(`map_mixed` 11/13 LLVM, `map_narrow_mixed` 5/9 LLVM 등) 5/5 통과. `avocet-rt`에 0B~32B/16B 정렬 7개 레이아웃 슬롯 오염·canary 단위 테스트 추가.
+- **감사 중 발견·수정한 결함 2건:** (1) Linux glibc `atexit` 종료 덤프가 `__cxa_thread_atexit` 이후 `DEFERRED_FREE_LIST` TLS에 접근해 abort하던 문제([`deferred.rs`](../../runtime/avocet-rt/src/deferred.rs)·[`values.rs`](../../runtime/avocet-rt/src/values.rs) `try_with` 수정), (2) [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo) 중첩 패턴 매칭 `(Some(Some(before)), Some(Some(after)))`에서 [`fbip.rs`](../../crates/avocet-mir/src/fbip.rs) `find_elidable_rc_pair`가 borrow 출처를 1단계만 추적해 바깥 튜플 해제 전에 `before`의 RC 쌍을 잘못 제거하던 UAF 결함(전이적 출처 추적 `collect_borrow_sources` / `inst_invalidates_borrow_source` 수정 및 [`mvs_copy_on_write_tests.rs`](../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)·[`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs) 회귀 고정).
+- **Linux PERF-5 교차 검증:** 15회 교대 측정으로 `v0.1.3` 대비 `map_int` −11.86%/−19.33%, `map_str` −6.43%/−7.29%, `1dee470` 대비 5개 워크로드 −29.7%~−62.3%, 1M `i64` 35.65 B/entry(Rust 대조군 동일), 스칼라/`Id`/문자열 조회 할당 0회, 11/11 벤치마크 Map 함수 실제 LLVM 실행으로 D3 전 항목 통과(Windows는 `w8`에서 통과).
+- **문서 단일화 및 동기화:** [`generic-map-value-storage.md`](../design/memory/generic-map-value-storage.md)(`DESIGN-MEM-009`)를 Map 단일 기준 설계 문서로 통합하고 [`common-map-implementation.md`](../design/memory/common-map-implementation.md)(`DESIGN-MEM-010`)를 `superseded`로 전환했다. [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), [ADR-0018](../adr/0018-generic-map-value-storage.md), 영문·한국어 명세, [타깃 지원표](../reference/target-support.md), [기술 부채](../roadmap/technical-debt.md), [백로그](../roadmap/backlog.md)를 동기화했다.
+- **`0.1.5-w10` 이관 항목:** `w9` 수정분(`fbip.rs`, `deferred.rs`, `AVOCET_MAP_SLOT_CANARY=1`, `option_more_cases`)을 포함한 Windows 최종 통합 재검증 및 `0.1.5` 릴리스 게이트 마감.
 
 ### 0.1.5-w10 — LANG-7 통합 검증 및 릴리스 게이트
 
-- [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다.
+- [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다. (`w9`에서 Linux 전체 및 Windows PERF-5 확보 완료; `w10`에서 `w9` 수정분 포함 Windows 최종 재검증 및 통합 릴리스 게이트 보고서 작성)
 - [ ] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
 
 #### 0.1.5 공통 Map 구현 완료 조건
 
-- [ ] 공통 Map 구현 설계가 승인되었으며 미해결 설계 결정과 RFC-0025 의존성이 정리되었다.
+- [x] 공통 Map 구현 설계가 승인되었으며 미해결 설계 결정(`D0`~`D5`)과 RFC-0025 의존성이 정리되고 [`generic-map-value-storage.md`](../design/memory/generic-map-value-storage.md)로 단일화되었다(`w1`~`w9`).
 - [x] P1~P4의 정확성 및 지원 판정 결함이 수정되었다(`w1`·`w2`).
 - [x] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
 - [x] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
 - [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
-- [x] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
-- [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
-- [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
-- [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w10`).
-- [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9`·`w10`).
-- [ ] 승인된 PERF-5 및 메모리 게이트를 통과했다(`w8`·`w10`).
-- [ ] 설계, 언어 명세, 지원표, RFC 검증표 및 구현 상태가 일치한다(`w9`·`w10`).
-- [ ] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 0.1.5를 완료 처리하지 않는다.
+- [x] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`·`w9`).
+- [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`·`w9`).
+- [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`·`w9`).
+- [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w9` 완료, `w10` Windows 최종 재검증 잔여).
+- [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9` Linux 전체 완료, `w10` Windows 최종 재검증 잔여).
+- [x] 승인된 PERF-5 및 메모리 게이트를 Windows(`w8`)와 Linux(`w9`) 모두 통과했다(`w8`·`w9`).
+- [x] 설계, 언어 명세, 지원표, RFC 검증표 및 구현 상태가 일치한다(`w9`).
+- [ ] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 0.1.5를 완료 처리하지 않는다(`w10` 릴리스 게이트 대기).
 
 ## 0.1.5 이후로 분리하는 작업
 
@@ -248,4 +258,4 @@
 
 ## Status
 
-제안 일정이다. 선행 구현과 기준선(0.1.4-w9 이관분)은 확보했다. `0.1.5-w1`~`w10`(S0~S6 및 통합 릴리스 게이트)은 시작하지 않았으며 [공통 Map 구현 설계](../design/memory/common-map-implementation.md)의 승인을 기다린다.
+`0.1.5-w1`~`w9`(설계 단계 `S0`~`S6`) 구현, Windows(`w8`)·Linux(`w9`) PERF-5 게이트, Linux 엄격 할당 감사·Nightly ASAN+LSan·LLVM `sanitize_address` 계측·Cranelift 슬롯 canary 감사 및 Map 단일 설계 문서([`generic-map-value-storage.md`](../design/memory/generic-map-value-storage.md)) 동기화를 완료했다. `0.1.5-w10`(Windows 최종 재검증 및 LANG-7 통합 릴리스 게이트)만 남아 있다.

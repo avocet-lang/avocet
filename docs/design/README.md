@@ -18,8 +18,8 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | 메모리 | [stack-promotion.md](memory/stack-promotion.md) | 탈출 분석과 스택 배치 |
 | 메모리 | [value-layout.md](memory/value-layout.md) | 크기, 정렬, 필드 오프셋, 원소 간격 |
 | 메모리 | [memory/README.md](memory/README.md) | 메모리 관리·저장 설계 문서 목록 |
-| 메모리 | [generic-map-value-storage.md](memory/generic-map-value-storage.md) | 공통 ValueDescriptor를 사용하는 Map 슬롯, 소유권 및 수명 계약 |
-| 메모리 | [common-map-implementation.md](memory/common-map-implementation.md) | Map의 계층별 구현 구조, 검증 행렬과 이관 순서(검토 대기) |
+| 메모리 | [generic-map-value-storage.md](memory/generic-map-value-storage.md) | 공통 `MapValuePlan`·`ValueDescriptorV1` 기반 Map 저장, 소유권, 혼합 ABI 및 검증 계약 (단일 기준) |
+| 메모리 | [common-map-implementation.md](memory/common-map-implementation.md) | 0.1.5 공통 Map 이관 설계안 (`generic-map-value-storage.md`로 통합·대체됨) |
 | 메모리 | [pool-and-handle.md](memory/pool-and-handle.md) | `Pool<T>`와 `Id<T>` |
 | 메모리 | [deferred-drop.md](memory/deferred-drop.md) | 깊은 구조의 반복 해제 |
 | 코드 생성 | [value-representation.md](codegen/value-representation.md) | SSA 값이 차지하는 워드와 포인터 여부 |

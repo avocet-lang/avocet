@@ -110,7 +110,10 @@ fn push_deferred(entry: DeferredEntry) {
 
 #[inline]
 fn pop_deferred() -> Option<DeferredEntry> {
-    DEFERRED_FREE_LIST.with(|q| q.borrow_mut().pop())
+    DEFERRED_FREE_LIST
+        .try_with(|q| q.borrow_mut().pop())
+        .ok()
+        .flatten()
 }
 
 /// Drains up to `max_nodes` objects from the thread-local deferred free-list iteratively

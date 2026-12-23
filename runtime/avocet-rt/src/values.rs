@@ -149,7 +149,7 @@ mod map_counters {
     }
 
     pub fn stats() -> MapOwnershipStats {
-        MAP_STATS.with(Cell::get)
+        MAP_STATS.try_with(Cell::get).unwrap_or_default()
     }
 
     pub fn reset() {
@@ -1647,6 +1647,112 @@ mod map_descriptor_tests {
                 assert!(actual[size..].iter().all(|&byte| byte == 0xA5));
                 assert_eq!(out[1], 0xA5A5A5A5);
             }
+            unsafe { avocet_map_drop_v1(map) };
+        }
+    }
+
+    #[test]
+    fn map_slot_poisoning_and_canary_preserve_surrounding_bytes_across_all_sizes() {
+        // Test ZST (0/1), narrow (1/1, 2/2, 4/4), 1-word (8/8), 2-word Inline16 (16/8),
+        // and Indirect (32/16): reads/removes must write ONLY `[0..size]` and never touch
+        // leading or trailing canary bytes; missing-key lookups must leave `out` poisoned.
+        const CANARY_LEAD: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+        const CANARY_TRAIL: u64 = 0x5A5A_5A5A_5A5A_5A5A;
+
+        #[repr(C, align(16))]
+        struct GuardedBuf([u8; 64]);
+
+        for (size, align) in [(0, 1), (1, 1), (2, 2), (4, 4), (8, 8), (16, 8), (32, 16)] {
+            let descriptor = ValueDescriptorV1::trivial(size, align);
+            let mut map = std::ptr::null_mut();
+            assert_eq!(
+                unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut map) },
+                MAP_OK
+            );
+
+            let mut src_buf = GuardedBuf([0xCC; 64]);
+            let payload_off = 16usize; // 16-byte aligned for all alignments <= 16
+            src_buf.0[payload_off - 8..payload_off].copy_from_slice(&CANARY_LEAD.to_ne_bytes());
+            for i in 0..size {
+                src_buf.0[payload_off + i] = (i as u8).wrapping_mul(17).wrapping_add(3);
+            }
+            src_buf.0[payload_off + size..payload_off + size + 8]
+                .copy_from_slice(&CANARY_TRAIL.to_ne_bytes());
+
+            let src_ptr = unsafe { src_buf.0.as_mut_ptr().add(payload_off).cast() };
+            assert_eq!(
+                unsafe { avocet_map_insert_owned_v1(map, 42, src_ptr) },
+                MAP_OK
+            );
+            assert_eq!(
+                &src_buf.0[payload_off - 8..payload_off],
+                &CANARY_LEAD.to_ne_bytes()
+            );
+            assert_eq!(
+                &src_buf.0[payload_off + size..payload_off + size + 8],
+                &CANARY_TRAIL.to_ne_bytes()
+            );
+
+            // Missing-key lookup must leave the entire poisoned buffer and canaries untouched.
+            let mut miss_buf = GuardedBuf([0xA5; 64]);
+            miss_buf.0[payload_off - 8..payload_off].copy_from_slice(&CANARY_LEAD.to_ne_bytes());
+            miss_buf.0[payload_off + size..payload_off + size + 8]
+                .copy_from_slice(&CANARY_TRAIL.to_ne_bytes());
+            let mut found = 99u8;
+            let miss_ptr = unsafe { miss_buf.0.as_mut_ptr().add(payload_off).cast() };
+            assert_eq!(
+                unsafe { avocet_map_get_owned_v1(map, 999, miss_ptr, &mut found) },
+                MAP_OK
+            );
+            assert_eq!(found, 0);
+            assert_eq!(
+                &miss_buf.0[payload_off - 8..payload_off],
+                &CANARY_LEAD.to_ne_bytes()
+            );
+            assert!(
+                miss_buf.0[payload_off..payload_off + size]
+                    .iter()
+                    .all(|&b| b == 0xA5)
+            );
+            assert_eq!(
+                &miss_buf.0[payload_off + size..payload_off + size + 8],
+                &CANARY_TRAIL.to_ne_bytes()
+            );
+
+            // Present `get` and `remove` must write exactly `[0..size]` and preserve both canaries.
+            for remove in [false, true] {
+                let mut out_buf = GuardedBuf([0xA5; 64]);
+                out_buf.0[payload_off - 8..payload_off].copy_from_slice(&CANARY_LEAD.to_ne_bytes());
+                out_buf.0[payload_off + size..payload_off + size + 8]
+                    .copy_from_slice(&CANARY_TRAIL.to_ne_bytes());
+                let out_ptr = unsafe { out_buf.0.as_mut_ptr().add(payload_off).cast() };
+                let mut found = 0u8;
+                let status = unsafe {
+                    if remove {
+                        avocet_map_remove_owned_v1(map, 42, out_ptr, &mut found)
+                    } else {
+                        avocet_map_get_owned_v1(map, 42, out_ptr, &mut found)
+                    }
+                };
+                assert_eq!(status, MAP_OK);
+                assert_eq!(found, 1);
+                assert_eq!(
+                    &out_buf.0[payload_off - 8..payload_off],
+                    &CANARY_LEAD.to_ne_bytes(),
+                    "leading canary corrupted for size={size} align={align} remove={remove}"
+                );
+                assert_eq!(
+                    &out_buf.0[payload_off..payload_off + size],
+                    &src_buf.0[payload_off..payload_off + size],
+                    "payload mismatch for size={size} align={align} remove={remove}"
+                );
+                assert_eq!(
+                    &out_buf.0[payload_off + size..payload_off + size + 8],
+                    &CANARY_TRAIL.to_ne_bytes(),
+                    "trailing canary corrupted for size={size} align={align} remove={remove}"
+                );
+            }
+
             unsafe { avocet_map_drop_v1(map) };
         }
     }

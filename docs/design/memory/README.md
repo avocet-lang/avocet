@@ -8,7 +8,7 @@
 | [Copy-on-Write](copy-on-write.md) | 공유 값 변경 전 복사 |
 | [스택 승격](stack-promotion.md) | 탈출 분석과 스택 배치 |
 | [Value Layout](value-layout.md) | 크기, 정렬, 필드 오프셋, 원소 간격 |
-| [범용 Map 값 저장](generic-map-value-storage.md) | 공통 descriptor, typed 소유권과 Map 슬롯 |
-| [공통 Map 구현](common-map-implementation.md) | 계층별 책임, 백엔드 공통화, 검증 행렬과 이관 순서(검토 대기) |
+| [범용 Map 값 저장](generic-map-value-storage.md) | 공통 `MapValuePlan`·`ValueDescriptorV1` 기반 Map 저장, 소유권, 혼합 ABI 및 검증 계약 (단일 기준) |
+| [공통 Map 구현](common-map-implementation.md) | 0.1.5 이관 설계안 (`generic-map-value-storage.md`로 통합·대체됨) |
 | [Pool과 Handle](pool-and-handle.md) | `Pool<T>`와 `Id<T>` |
 | [지연 해제](deferred-drop.md) | 깊은 구조의 반복 해제 |

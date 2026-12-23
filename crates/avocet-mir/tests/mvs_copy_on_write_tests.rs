@@ -399,3 +399,34 @@ fn both() -> i64 {{
         assert_eq!((first, second), (1, 1), "{name}: {dump}");
     }
 }
+
+#[test]
+fn rc_pairs_are_not_elided_across_transitive_nested_pattern_source_drop() {
+    let program = lower(
+        "struct Item {
+    id: i64
+    name: str
+}
+
+fn nested_pair_match() -> i64 {
+    let mut m: {str: Option<Item>} = {\"a\": Some(Item { id: 1, name: \"a\" })}
+    let found = m.get(\"a\")
+    m[\"a\"] = Some(Item { id: 2, name: \"b\" })
+    let removed = m.remove(\"a\")
+    return match (found, removed) {
+        (Some(Some(before)), Some(Some(after))) => before.id + after.id,
+        _ => 0,
+    }
+}
+",
+    );
+    let body = cfg(&program, "nested_pair_match");
+    let dump = body.dump();
+    // Both `before` and `after` are extracted through two nested `VariantField` hops out of
+    // the scrutinee tuple `(found, removed)`. Even if an intermediate temp's RC pair is elided,
+    // dropping the outer tuple before reading `before.id` must not drop `before` prematurely.
+    assert!(dump.contains("dup(before)"), "{dump}");
+    assert!(dump.contains("drop(before)"), "{dump}");
+    assert!(dump.contains("dup(after)"), "{dump}");
+    assert!(dump.contains("drop(after)"), "{dump}");
+}

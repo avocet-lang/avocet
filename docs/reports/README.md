@@ -28,6 +28,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.5-w9-map-memory-safety.md](memory-audits/0.1.5-w9-map-memory-safety.md) | 0.1.5 LANG-7 Map 엄격 할당 감사, Nightly ASAN·LSan, LLVM `sanitize_address` 계측 및 Cranelift 슬롯 canary 검증 (Linux) |
 | [week70-security-memory-fuzzing-audit.md](memory-audits/week70-security-memory-fuzzing-audit.md) | 보안, 메모리, 퍼징 |
 | [v0.1.0-alpha.3-perceus-memory-audit.md](memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md) | Perceus, 제자리 재사용, 지연 해제 |
 
@@ -35,6 +36,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.5-w9-map-perf5-linux.md](benchmarks/0.1.5-w9-map-perf5-linux.md) | PERF-5 8개 Map 워크로드, `v0.1.3`·`1dee470`·Rust `HashMap` 비교, 메모리·할당 분리 및 코드 크기 교차 검증 (Linux) |
 | [0.1.5-w8-map-perf5-windows.md](benchmarks/0.1.5-w8-map-perf5-windows.md) | PERF-5 8개 Map 워크로드, `v0.1.3`·`1dee470`·Rust `HashMap` 비교, 메모리·할당 분리 및 코드 크기 측정 (Windows) |
 | [0.1.5-w1-map-scalar-windows.md](benchmarks/0.1.5-w1-map-scalar-windows.md) | Windows LLVM Release 정수 Map 삽입·조회 30회 변경 전후 비교 |
 | [0.1.4-w5-numeric-performance.md](benchmarks/0.1.4-w5-numeric-performance.md) | RFC-0022 수치 workload의 JIT·Debug·LLVM 15회 paired 측정과 미통과 성능 게이트 |

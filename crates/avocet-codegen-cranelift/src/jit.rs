@@ -3397,6 +3397,100 @@ fn emit_map_make_some(
 }
 
 #[allow(clippy::too_many_arguments)]
+const MAP_SLOT_CANARY_LEAD: i64 = 0xA5A5_A5A5_A5A5_A5A5u64 as i64;
+const MAP_SLOT_CANARY_TRAIL: i64 = 0x5A5A_5A5A_5A5A_5A5Au64 as i64;
+
+/// Test-only Cranelift stack-slot canary & poisoning mode (`0.1.5-w9`).
+/// When unset (default), Map staging slots have zero extra size or instructions.
+pub(crate) fn map_slot_canary_enabled() -> bool {
+    std::env::var("AVOCET_MAP_SLOT_CANARY").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Allocates a Map value staging stack slot. When `AVOCET_MAP_SLOT_CANARY=1`, surrounds the
+/// `layout.size`-byte payload with 8-byte leading/trailing canaries and poisons payload bytes
+/// with `0xA5` so over-wide stores, over-wide loads, or runtime overruns are caught immediately.
+fn create_map_value_staging_slot(
+    builder: &mut FunctionBuilder<'_>,
+    layout: &avocet_hir::MemoryLayout,
+    ptr_ty: Type,
+) -> (Value, bool) {
+    if !map_slot_canary_enabled() {
+        let (slot_size, slot_align) = (
+            layout.size.max(1) as u32,
+            layout.align.trailing_zeros() as u8,
+        );
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            slot_size,
+            slot_align,
+        ));
+        return (builder.ins().stack_addr(ptr_ty, slot, 0), false);
+    }
+    let payload_off = layout.align.max(8) as u32;
+    let total_size = payload_off + (layout.size as u32) + 8;
+    let slot_align = layout.align.max(8).trailing_zeros() as u8;
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        total_size,
+        slot_align,
+    ));
+    let payload_ptr = builder.ins().stack_addr(ptr_ty, slot, payload_off as i32);
+    let lead = builder.ins().iconst(types::I64, MAP_SLOT_CANARY_LEAD);
+    let trail = builder.ins().iconst(types::I64, MAP_SLOT_CANARY_TRAIL);
+    let poison = builder.ins().iconst(types::I8, 0xA5u8 as i64);
+    builder.ins().store(MemFlags::new(), lead, payload_ptr, -8);
+    for byte_off in 0..layout.size {
+        builder
+            .ins()
+            .store(MemFlags::new(), poison, payload_ptr, byte_off as i32);
+    }
+    builder
+        .ins()
+        .store(MemFlags::new(), trail, payload_ptr, layout.size as i32);
+    (payload_ptr, true)
+}
+
+fn emit_verify_map_slot_canary(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    payload_ptr: Value,
+    payload_size: usize,
+    ret_clif_ty: Option<Type>,
+) {
+    let lead_val = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), payload_ptr, -8);
+    let trail_val = builder.ins().load(
+        types::I64,
+        MemFlags::new(),
+        payload_ptr,
+        payload_size as i32,
+    );
+    let lead_ok = builder
+        .ins()
+        .icmp_imm(IntCC::Equal, lead_val, MAP_SLOT_CANARY_LEAD);
+    let trail_ok = builder
+        .ins()
+        .icmp_imm(IntCC::Equal, trail_val, MAP_SLOT_CANARY_TRAIL);
+    let both_ok = builder.ins().band(lead_ok, trail_ok);
+    let ok_bb = builder.create_block();
+    let bad_bb = builder.create_block();
+    builder.ins().brif(both_ok, ok_bb, &[], bad_bb, &[]);
+    builder.switch_to_block(bad_bb);
+    let trap_id = builder.ins().iconst(
+        types::I64,
+        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+    );
+    builder.ins().call(rt.trap, &[trap_id]);
+    if let Some(ty) = ret_clif_ty {
+        let zero = zero_value(builder, ty);
+        builder.ins().return_(&[zero]);
+    } else {
+        builder.ins().jump(ok_bb, &[]);
+    }
+    builder.switch_to_block(ok_bb);
+}
+
 fn emit_map_read(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,
@@ -3413,16 +3507,7 @@ fn emit_map_read(
         .plan(value_ty)
         .map_err(|error| format!("unsupported Map value {error}"))?;
     let layout = &plan.root().layout;
-    let (slot_size, slot_align) = (
-        layout.size.max(1) as u32,
-        layout.align.trailing_zeros() as u8,
-    );
-    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-        StackSlotKind::ExplicitSlot,
-        slot_size,
-        slot_align,
-    ));
-    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+    let (out, canary) = create_map_value_staging_slot(builder, layout, ptr_ty);
     let found_slot =
         builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
     let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
@@ -3452,6 +3537,9 @@ fn emit_map_read(
     let zero = zero_value(builder, ret_clif_ty);
     builder.ins().return_(&[zero]);
     builder.switch_to_block(ok);
+    if canary {
+        emit_verify_map_slot_canary(builder, rt, out, layout.size, Some(ret_clif_ty));
+    }
     let found = builder.ins().stack_load(types::I8, found_slot, 0);
     match mode {
         MapReadMode::Index { missing_trap, .. } => {
@@ -3504,17 +3592,11 @@ fn emit_map_insert_owned(
         .map_err(|error| format!("unsupported Map value {error}"))?;
     let layout = &plan.root().layout;
     let val = jit_values::coerce_float(builder, val, value_ty);
-    let (slot_size, slot_align) = (
-        layout.size.max(1) as u32,
-        layout.align.trailing_zeros() as u8,
-    );
-    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-        StackSlotKind::ExplicitSlot,
-        slot_size,
-        slot_align,
-    ));
-    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+    let (value_ptr, canary) = create_map_value_staging_slot(builder, layout, ptr_ty);
     store_layout_value(builder, val, value_ptr, 0, value_ty);
+    if canary {
+        emit_verify_map_slot_canary(builder, rt, value_ptr, layout.size, None);
+    }
     let call = builder.ins().call(
         core_refs["avocet_map_insert_owned_v1"],
         &[map, key, value_ptr],
@@ -3532,6 +3614,9 @@ fn emit_map_insert_owned(
     builder.ins().call(rt.trap, &[trap_id]);
     builder.ins().jump(inserted, &[]);
     builder.switch_to_block(inserted);
+    if canary {
+        emit_verify_map_slot_canary(builder, rt, value_ptr, layout.size, None);
+    }
     Ok(())
 }
 
