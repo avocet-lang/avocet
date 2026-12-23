@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-23
 related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 ---
 
@@ -23,6 +23,7 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 - Map plan은 size를 먼저 보고 한쪽을 순회해 다른 쪽을 borrowed lookup한다. key 부재와 Optional value의 `none`은 found 상태로 구분하며 clone, move, RC 변경 및 COW 분리를 하지 않는다.
 - Float scalar는 RFC-0022 IEEE equality를 따른다. padding, inactive payload, indirect address는 equality 근거가 아니다.
 - 재귀 타입 plan 생성은 concrete type identity의 in-progress/cache 표식으로 순환을 닫는다. runtime 재귀 값 비교는 native call stack에 비례해 깊어지지 않는다.
+- CFG body의 plan은 그 위치의 비교 명령이 받는 피연산자 타입을 설명한다. 하강이 비교를 다른 표현으로 바꾸면 plan을 남기지 않는다. 문자열 순회 변수와 ASCII 한 글자의 비교는 바이트 정수 비교로 바뀌므로 plan이 없다([검사](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)).
 - `Id<T>`는 Pool/Slot/Generation identity plan을 쓴다. Pool COW 분기의 기존 shared identity와 post-copy collision 제한은 DESIGN-MEM-007 및 RFC-0023을 따른다.
 
 ## Plan Forms

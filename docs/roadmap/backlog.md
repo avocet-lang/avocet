@@ -55,12 +55,8 @@
 
 ## 검증
 
-- `hotfix` 브랜치(2026-12-23)에서 실패하는 테스트 8개 정리. 시간 타입 [Hotfix](../hotfix/2026-12-22-native-builtin-optional-support.md#검증-및-완료-조건) 전에도 같은 원인으로 실패했다.
-  - `remediation_r1_e2e`의 `checked_ui_fixtures_execute_inline_tests`: `remediation_r2_checked.avo`가 중단되면서 같은 샤드의 뒤 fixture를 가린다. 먼저 고친다.
-  - `remediation_r2_e2e`의 `character_loops_and_checked_field_updates_are_released`
-  - `ui_jit_tests`의 `utf8_iteration_allocates_only_required_string_values`
+- `hotfix` 브랜치(2026-12-23)에서 실패하는 테스트 4개 정리. 시간 타입 [Hotfix](../hotfix/2026-12-22-native-builtin-optional-support.md#검증-및-완료-조건) 전에도 같은 원인으로 실패했다.
   - `week88`의 `function_value_equality_and_printing_are_rejected`
-  - `week93`의 `utf8_iteration_compiles_every_function_with_llvm_and_matches_debug`
   - `week97`의 `list_mutation_matches_debug_and_preserves_cow_ownership`
   - `avocet-hir`의 `rejects_equality_on_types_without_value_equality`
   - `atomic_promotion_tests`의 `checks_stdlib_arena_avo_and_cyclic_graph_end_to_end`

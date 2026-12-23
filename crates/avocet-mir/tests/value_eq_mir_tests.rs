@@ -134,3 +134,24 @@ fn main() {
             })
     }));
 }
+
+#[test]
+fn a_character_compared_as_a_byte_has_no_equality_plan() {
+    let source = SourceFile::new(
+        "ascii_eq.avo",
+        "fn count(text: str, s: str) -> i64 {\n    let mut n = 0\n    for c in text {\n        if c == \"a\" { n += 1 }\n    }\n    if s == \"b\" { n += 1 }\n    return n\n}\n",
+    );
+    let parsed = avocet_parser::parse(&source);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&source, &hir.program);
+    let cfg = &mir.program.functions[0].cfg;
+    // The loop compares integers (`_t == 97`); a string plan there would make a backend read the
+    // byte as a string pointer. The other comparison keeps its plan.
+    let compared: Vec<&str> = cfg
+        .value_eq_plans
+        .keys()
+        .map(|span| &source.content()[span.start..span.end])
+        .collect();
+    assert_eq!(compared, ["s == \"b\""]);
+}
