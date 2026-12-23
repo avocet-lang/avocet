@@ -44,11 +44,129 @@ struct Observed {
     stderr: String,
 }
 
+/// Normalize only paths below this fixture, retaining their relative components.
+fn normalize_fixture_paths(text: &str, dir: &Path) -> String {
+    let mut roots = vec![dir.to_path_buf()];
+    if let Ok(canonical) = fs::canonicalize(dir) {
+        roots.push(canonical);
+    }
+    let mut result = text.to_string();
+    for root in roots {
+        let root = root.to_string_lossy().replace('\\', "/");
+        let root = root
+            .strip_prefix("//?/")
+            .unwrap_or(&root)
+            .trim_end_matches('/');
+        for prefix in [root.to_string(), format!("//?/{root}")]
+            .into_iter()
+            .flat_map(|p| [p.clone(), p.replace('/', "\\")])
+        {
+            let mut offset = 0;
+            loop {
+                let haystack = &result[offset..];
+                let found = if cfg!(windows) {
+                    haystack
+                        .to_ascii_lowercase()
+                        .find(&prefix.to_ascii_lowercase())
+                } else {
+                    haystack.find(&prefix)
+                };
+                let Some(found) = found else { break };
+                let start = offset + found;
+                let end = start + prefix.len();
+                if matches!(result.as_bytes().get(end), Some(b'/' | b'\\')) {
+                    let suffix_len = result[end..]
+                        .find(|c: char| c.is_whitespace() || matches!(c, ':' | '"' | '\''))
+                        .unwrap_or(result.len() - end);
+                    let suffix = result[end..end + suffix_len].replace('\\', "/");
+                    result.replace_range(start..end + suffix_len, &format!("<dir>{suffix}"));
+                    offset = start + "<dir>".len() + suffix.len();
+                } else {
+                    offset = end;
+                }
+            }
+        }
+    }
+    result
+}
+
+fn normalize_json_paths(text: &str, dir: &Path) -> Option<String> {
+    let mut report: serde_json::Value = serde_json::from_str(text).ok()?;
+    for diagnostic in report.get_mut("diagnostics")?.as_array_mut()? {
+        if let Some(spans) = diagnostic.get_mut("spans").and_then(|v| v.as_array_mut()) {
+            for span in spans {
+                normalize_json_file(span, dir);
+            }
+        }
+        if let Some(patches) = diagnostic.get_mut("patches").and_then(|v| v.as_array_mut()) {
+            for patch in patches {
+                if let Some(edits) = patch.get_mut("edits").and_then(|v| v.as_array_mut()) {
+                    for edit in edits {
+                        normalize_json_file(edit, dir);
+                    }
+                }
+            }
+        }
+    }
+    Some(serde_json::to_string(&report).unwrap())
+}
+
+fn normalize_json_file(value: &mut serde_json::Value, dir: &Path) {
+    if let Some(file) = value.get_mut("file")
+        && let Some(path) = file.as_str()
+    {
+        *file = normalize_fixture_paths(path, dir).into();
+    }
+}
+
+#[test]
+fn fixture_path_normalization_preserves_diagnostic_details() {
+    let root = temp_dir("normalization");
+    let nested = root.join("nested").join("prog.avo");
+    let other = root.join("other").join("prog.avo");
+    let outside = root.with_file_name("unrelated").join("prog.avo");
+    let report = serde_json::json!({"diagnostics": [{
+        "code": "E2041", "message": "keep this", "spans": [
+            {"file": nested, "line": 3, "col_start": 4},
+            {"file": other, "line": 5, "col_start": 6},
+            {"file": outside, "line": 7}
+        ], "patches": [{"edits": [{"file": nested, "replacement": "x.clone()"}]}]
+    }]});
+    let normalized: serde_json::Value =
+        serde_json::from_str(&normalize_json_paths(&report.to_string(), &root).unwrap()).unwrap();
+    assert_eq!(
+        normalized["diagnostics"][0]["spans"][0]["file"],
+        "<dir>/nested/prog.avo"
+    );
+    assert_eq!(
+        normalized["diagnostics"][0]["spans"][1]["file"],
+        "<dir>/other/prog.avo"
+    );
+    assert_eq!(
+        normalized["diagnostics"][0]["spans"][2]["file"],
+        outside.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        normalized["diagnostics"][0]["patches"][0]["edits"][0]["file"],
+        "<dir>/nested/prog.avo"
+    );
+    assert_eq!(
+        normalized["diagnostics"][0]["patches"][0]["edits"][0]["replacement"],
+        "x.clone()"
+    );
+    assert_eq!(normalized["diagnostics"][0]["code"], "E2041");
+    let text = format!("error at {}:3:4", nested.display());
+    assert_eq!(
+        normalize_fixture_paths(&text, &root),
+        "error at <dir>/nested/prog.avo:3:4"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn observe(output: &Output, dir: &Path, wasm: bool) -> Observed {
     let clean = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .replace("\r\n", "\n")
-            .replace(&dir.display().to_string(), "<dir>")
+        let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+        normalize_json_paths(&text, dir).unwrap_or_else(|| normalize_fixture_paths(&text, dir))
     };
     // `trap_id` numbers the code generator's trap sites, which inlining renumbers; it is not a
     // source location, and tools rely on the trap code instead (RFC-0009). Source locations
