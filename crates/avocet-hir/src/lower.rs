@@ -4944,7 +4944,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         (&l.ty, l.span)
                     };
                     if !compared_ty.is_error() {
-                        let deferred = self.lowerer.has_generic_type_param(compared_ty, span);
+                        // A comparison with `none` reads only the tag, so a generic one asks
+                        // nothing of its payload type, like the concrete case below.
+                        let deferred = !compares_none
+                            && !compares_inferred_ok_values
+                            && self.lowerer.has_generic_type_param(compared_ty, span);
                         self.lowerer.value_eq_requirements.insert(
                             span,
                             crate::value_eq::ValueEqRequirement {

@@ -21,6 +21,8 @@ related: [RFC-0019, RFC-0023, ADR-0021, DESIGN-MEM-007]
 - Record/Tuple은 선언 순서, List는 index 순서, Variant는 활성 payload만 비교한다. Map 순서는 지정하지 않는다.
 - 모든 variant payload가 비교 가능해야 Enum plan을 만들 수 있다. Function/Closure 또는 이를 포함하는 비교 불가능한 타입은 compile-time diagnostic이다.
 - Map plan은 size를 먼저 보고 한쪽을 순회해 다른 쪽을 borrowed lookup한다. key 부재와 Optional value의 `none`은 found 상태로 구분하며 clone, move, RC 변경 및 COW 분리를 하지 않는다.
+- `none` 리터럴과의 비교는 tag만 읽으므로 payload 타입의 plan을 요구하지 않는다. generic body에서도 같다.
+- generic 함수와 generic impl의 메서드는 template이다. 비교 요구는 타입 인자가 구체화된 instance에서만 검사한다.
 - Float scalar는 RFC-0022 IEEE equality를 따른다. padding, inactive payload, indirect address는 equality 근거가 아니다.
 - 재귀 타입 plan 생성은 concrete type identity의 in-progress/cache 표식으로 순환을 닫는다. runtime 재귀 값 비교는 native call stack에 비례해 깊어지지 않는다.
 - `Id<T>`는 Pool/Slot/Generation identity plan을 쓴다. Pool COW 분기의 기존 shared identity와 post-copy collision 제한은 DESIGN-MEM-007 및 RFC-0023을 따른다.

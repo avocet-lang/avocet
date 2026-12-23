@@ -134,3 +134,49 @@ fn main() {
             })
     }));
 }
+
+/// Lowers `code` and returns the messages of its MIR diagnostics.
+fn mir_messages(code: &str) -> Vec<String> {
+    let source = SourceFile::new("value_eq_generic_impl.avo", code);
+    let parsed = avocet_parser::parse(&source);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&source, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    avocet_mir::lower_and_check(&source, &hir.program)
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+const PAIR: &str = "struct Pair<T> {\n    a: T\n    b: T\n}\nfn eq<U>(a: U, b: U) -> bool { a == b }\nimpl<T> Pair<T> {\n    fn same(self) -> bool { self.a == self.b }\n    fn same_through_call(self) -> bool { eq(self.a, self.b) }\n}\nfn inc(x: i64) -> i64 { x + 1 }\n";
+
+#[test]
+fn generic_impl_equality_waits_for_concrete_type_arguments() {
+    for main in [
+        "fn main() {}\n",
+        "fn main() {\n    let pair = Pair { a: 1, b: 1 }\n    println(pair.same())\n    println(pair.same_through_call())\n}\n",
+    ] {
+        let messages = mir_messages(&format!("{PAIR}{main}"));
+        assert!(messages.is_empty(), "{messages:?}");
+    }
+}
+
+#[test]
+fn generic_impl_equality_rejects_an_incomparable_instance() {
+    for method in ["same", "same_through_call"] {
+        let messages = mir_messages(&format!(
+            "{PAIR}fn main() {{\n    let pair = Pair {{ a: inc, b: inc }}\n    println(pair.{method}())\n}}\n"
+        ));
+        assert_eq!(messages.len(), 1, "{method}: {messages:?}");
+        assert!(messages[0].contains("fn(i64) -> i64"), "{messages:?}");
+    }
+}
+
+#[test]
+fn generic_comparison_with_none_ignores_the_payload_type() {
+    let messages = mir_messages(
+        "enum Color {\n    Red\n}\nfn is_none<T>(value: T?) -> bool { value == none }\nfn main() {\n    let red: Color? = Some(Color.Red)\n    println(is_none(red))\n}\n",
+    );
+    assert!(messages.is_empty(), "{messages:?}");
+}
