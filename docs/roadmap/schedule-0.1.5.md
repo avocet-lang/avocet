@@ -2,28 +2,38 @@
 
 ## Objective
 
-[RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범용 Map 값 저장을 공통 구조로 완성하고 LLVM·Cranelift 혼합 실행, 메모리 안전성과 성능을 검증한다. 공통 값 계약, 런타임과 Cranelift 연결의 기반은 [0.1.4 일정](schedule-0.1.4.md)의 w2~w3에 있다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#015--공통-map-구현)에 둔다.
+[RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 범용 Map 값 저장 계약을 기반으로 HIR/MIR, Cranelift, LLVM 및 Runtime의 Map 구현을 공통화하고, 혼합 실행·메모리 안전성·성능을 검증한다. 자료형별 개별 저장 분기를 제거하고 공통 Value Layout과 소유권 계획을 통해 새로운 값 타입을 구조적으로 지원한다. 공통 값 계약, 런타임과 Cranelift 연결의 기반은 [0.1.4 일정](schedule-0.1.4.md)의 w2~w3에 있으며, patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#015--공통-map-구현)에 둔다.
 
-0.1.4 다음에 바로 진행하도록 0.1.6에서 앞당겼다. 0.1.4가 알려진 문제로 둔 Map 삽입·조회 성능 회귀([릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md), 정수 키 +70~74%, 문자열 키 +24~42%)를 이 patch의 성능 검증에서 해소한다.
+0.1.4 다음에 바로 진행하도록 0.1.6에서 앞당겼다. 0.1.4가 알려진 문제로 둔 Map 삽입·조회 성능 회귀([릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md), 정수 키 +70~74%, 문자열 키 +24~42%)를 이 patch의 성능 검증(`0.1.5-w8`)에서 해소한다.
+
+### 작업 순서 및 설계 단계 대응
+
+[공통 Map 구현 설계](../design/memory/common-map-implementation.md)의 단계(`S0`~`S6`)를 구현·검증 단위로 세분해 `0.1.5-w1`~`w9`에 배치하고, 최종 통합 검증 및 릴리스 게이트를 `0.1.5-w10`에 둔다.
+
+| 작업 | 설계 단계 | 핵심 범위 | 선행 조건 |
+| --- | --- | --- | --- |
+| `0.1.5-w1` | S0 | 저장 표현 통일 및 P1·P2 정확성 결함 수정 | — |
+| `0.1.5-w2` | S1 | 공통 `MapValuePlan`, 소유권 분류, 지원 판정 단일화(P3·P4) | `w1`, 설계 결정 D1 |
+| `0.1.5-w3` | S2 | 공통 Map 연산·descriptor 재사용·백엔드 lowering 통합 | `w2` |
+| `0.1.5-w4` | S3 | Runtime 저장소 개선(≤40B 엔트리, 할당 없는 문자열 조회) | `w1`, 설계 결정 D4 (`w2`·`w3`과 병렬 가능) |
+| `0.1.5-w5` | S4 | 다중 워드 payload 상자 및 `Id<T>??` 중첩 Optional 지원 | `w2`, 설계 결정 D2 (RFC-0025 승인 의존) |
+| `0.1.5-w6` | S5-1 | 대표 타입·연산 검증 행렬 및 혼합 실행 검증 자동화 | `w1`부터 점진 구축, `w3`·`w5` 이후 마감 |
+| `0.1.5-w7` | S5-2 | 소유권 계측, 속성·차등 테스트 및 실패 주입 | `w4`, `w6` (런타임 속성 테스트는 `w4`와 병렬 가능) |
+| `0.1.5-w8` | S6-1 | PERF-5 벤치마크·메모리 효율 측정 및 회귀 해소 | `w3`, `w4`, 설계 결정 D3 |
+| `0.1.5-w9` | S6-2 | 엄격 할당 감사·ASAN/LSan 및 명세·설계·보고서 동기화 | `w6`~`w8` |
+| `0.1.5-w10` | 통합 게이트 | Linux·Windows 통합 검증 및 LANG-7 릴리스 게이트 | `w1`~`w9` |
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0001](../rfcs/0001-memory-mvs-perceus.md) · [RFC-0008](../rfcs/0008-generic-map-value-storage.md) · [RFC-0018](../rfcs/0018-common-iteration-design.md) · [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md) · [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)
+- [ADR-0006](../adr/0006-common-value-layout.md) · [ADR-0018](../adr/0018-generic-map-value-storage.md)
 - [Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [공통 Map 구현 설계](../design/memory/common-map-implementation.md) · [공통 Value Layout](../design/memory/value-layout.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [성능 목표](../quality/performance-targets.md)
 - [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
 
-## Tasks
+## 선행 구현 및 기준선 확보
 
-w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검증한 결과다.
-
-### 0.1.5-w1 — LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합
-
-**목표:** RFC-0008의 범용 Map 값 저장 계약을 기반으로 HIR/MIR, Cranelift, LLVM 및 Runtime의 Map 구현을 공통화한다. 자료형별 개별 저장 분기를 제거하고, 공통 Value Layout과 소유권 계획을 통해 새로운 값 타입을 구조적으로 지원한다. 백엔드 간 저장 표현, 소유권 처리, 지원 판정 및 런타임 ABI의 일관성을 보장하고 정확성·메모리 안전성·성능을 검증한다.
-
-**관련 문서:** RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [공통 Map 구현 설계](../design/memory/common-map-implementation.md).
-
-#### 선행 구현 및 기준선 확보
+0.1.4-w9에서 이관한 선행 구현 및 기준선이다. 아래 항목은 공통 Map 구현을 위한 선행 성과이며, 새로운 공통 아키텍처의 완료 또는 전체 타입·연산 행렬의 통과를 의미하지 않는다.
 
 - [x] **범용 Map Runtime ABI:** `ValueDescriptorV1`과 상태 반환형 `avocet_map_*_v1` 함수군을 구현했다. 값의 크기·정렬, typed clone/drop callback, raw move, 초기화 상태 및 실패 시 소유권 처리의 기반을 확보했다.
 - [x] **LLVM descriptor 기반 구현:** concrete `ValueLayouts`의 크기·정렬과 typed release layout을 이용한 LLVM descriptor 상수 생성 및 callback 연결을 구현했다. 키 분류를 `MapKeyKind`로 분리하고 descriptor/callback의 프로그램 또는 JIT session 수명 계약을 확립했다.
@@ -36,11 +46,10 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [x] **성능 기준선:** Linux 동일 호스트에서 insert/lookup 및 순수 lookup workload를 각각 30회 교대 측정했다. 순수 lookup 중앙값 변화는 100k +0.8%, 1m +0.9%다.
 - [x] **메모리 안전성 기준선:** Linux nightly ASAN과 strict allocation audit에서 기존 Map 관련 회귀를 검증했다. LLVM 생성 코드 자체의 ASAN 계측, LSan 및 Windows 전체 검증은 미완료다.
 
-기존 완료 항목은 공통 Map 구현을 위한 선행 성과이며, 새로운 공통 아키텍처의 완료 또는 전체 타입·연산 행렬의 통과를 의미하지 않는다.
+## Tasks
 
-#### S0 — 저장 표현 통일 및 정확성 결함 수정
+### 0.1.5-w1 — 저장 표현 통일 및 정확성 결함 수정 (S0)
 
-- [ ] `develop`과 `llvm` 브랜치의 선행 구현 및 회귀 테스트를 통합하고 공통 Map 구현의 기준 커밋을 확정한다.
 - [ ] **공통 저장 레이아웃:** Cranelift, LLVM, Runtime 및 JSON Map 생성 경로가 동일한 `ValueLayouts` 저장 크기·정렬 계약을 따르도록 수정한다. 레지스터 표현과 메모리 표현을 명확히 분리하고 `bool`은 1-byte, `f32`는 4-byte 저장 표현을 사용한다.
 - [ ] **혼합 실행 정확성 결함(P1):** LLVM에서 생성한 `bool` Map의 `false`를 Cranelift에서 `true`로 읽는 문제와 반대 방향의 `bool`·`f32` 조회 실패를 수정한다.
 - [ ] **JSON 호환성 결함(P2):** `json.decode<{str: bool}>` 등 JSON에서 생성한 Map과 LLVM Map의 descriptor 불일치를 제거한다. 기존 JSON 지원 타입 및 직렬화 계약은 유지한다.
@@ -49,7 +58,7 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] 저장 표현 변경 이전에 생성된 오브젝트가 persistent object cache에서 재사용되지 않도록 캐시 호환성 및 무효화를 검증한다.
 - [ ] 기존 스칼라 Map 성능 기준선과 비교하여 정확성 수정으로 인한 성능 회귀를 확인한다.
 
-#### S1 — 공통 MapValuePlan 및 소유권 분류
+### 0.1.5-w2 — 공통 MapValuePlan 및 소유권 분류 (S1)
 
 - [ ] **공통 저장 계획:** concrete 타입의 `MemoryLayout`, `ValueRepresentation`, typed release 계획을 포함하는 `MapValuePlan`을 MIR에 도입한다.
 - [ ] `ValueLayouts`를 값의 크기·정렬·필드 오프셋·저장 표현에 대한 단일 기준으로 사용한다. Map 전용 레이아웃 계산 및 타입 이름 기반 예외 처리를 제거한다.
@@ -63,7 +72,7 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] 기존 지원 타입의 지원 범위가 축소되지 않도록 회귀를 추가하고, 미지원 타입은 정확한 source span과 구조적 거부 사유를 포함하는 `E4017`을 반환하도록 한다.
 - [ ] RFC-0025의 공통 값 저장·해제 계획과 호환되는 구조를 유지하되, 승인되지 않은 언어 전체의 저장 표현 변경은 적용하지 않는다.
 
-#### S2 — 공통 Map 연산 및 백엔드 lowering 통합
+### 0.1.5-w3 — 공통 Map 연산 및 백엔드 lowering 통합 (S2)
 
 - [ ] **공통 descriptor 생성:** `MapValuePlan`을 이용해 Cranelift와 LLVM이 동일한 저장 크기·정렬·소유권 동작을 갖는 `ValueDescriptorV1`을 생성하도록 한다.
 - [ ] descriptor 및 typed callback을 `(concrete type, ABI version)` 단위로 모듈 내에서 재사용하고 Map 리터럴마다 중복 생성하지 않도록 한다.
@@ -78,7 +87,7 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] **백엔드 일치:** 동일 concrete 타입의 size, align, callback 유무 및 소유권 동작이 Cranelift와 LLVM에서 일치하는지 검증한다.
 - [ ] 실제 LLVM IR의 v1 ABI 호출, descriptor/callback 중복 제거 및 함수별 LLVM 선택을 검사한다. Cranelift fallback을 LLVM 구현 완료로 간주하지 않는다.
 
-#### S3 — Runtime Map 저장소 및 메모리 효율 개선
+### 0.1.5-w4 — Runtime Map 저장소 및 메모리 효율 개선 (S3)
 
 - [ ] **Descriptor 단일 저장:** 엔트리마다 저장되는 `ValueDescriptorV1`을 Map 객체당 하나로 통합한다.
 - [ ] `NativeMap`, `SlotStorage`, `OwnedSlot` 등의 책임을 분리하고 초기화 상태 및 typed drop의 단일 소유자를 명확히 한다.
@@ -92,7 +101,7 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] 독점 Map의 변경에는 불필요한 COW가 없고 공유 Map의 변경에서만 필요한 복제가 수행되는지 검증한다.
 - [ ] 기존 `ValueDescriptorV1` ABI와 공개 Map API를 유지한다.
 
-#### S4 — 다중 워드 payload 및 중첩 Optional 지원
+### 0.1.5-w5 — 다중 워드 payload 및 중첩 Optional 지원 (S4)
 
 - [ ] **공통 상자 표현 변경 승인:** RFC-0025 또는 승인된 관련 설계에서 두 워드 payload의 저장·해제 계약을 확정한다. 승인 전에는 언어 전체의 tagged box 표현을 변경하지 않는다.
 - [ ] 기존 한 워드 payload에 고정된 tagged box 생성·읽기·해제 경로를 실제 payload 크기와 정렬에 기반한 구조적 레이아웃으로 확장한다.
@@ -102,9 +111,9 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] 다중 워드 payload의 clone/drop, 활성 variant 처리, FBIP 재사용 크기 조건 및 캐시 호환성을 검증한다.
 - [ ] `Result`의 다중 워드 payload는 승인된 범위에 따라 지원하고, Tuple·Enum·Closure의 추가 확장은 RFC-0025에서 정한 범위에 따른다.
 - [ ] Map 밖에서도 지원되지 않는 복합 값 표현은 Map 전용 예외로 구현하지 않는다. 언어 공통 값 표현의 제한으로 관리한다.
-- [ ] S4가 승인되지 않거나 0.1.5 범위에서 제외되는 경우 해당 타입의 미지원 진단, 후속 마일스톤 및 w1 완료 조건 변경을 명시적으로 승인받는다.
+- [ ] S4가 승인되지 않거나 0.1.5 범위에서 제외되는 경우 해당 타입의 미지원 진단, 후속 마일스톤 및 0.1.5 완료 조건 변경을 명시적으로 승인받는다.
 
-#### S5 — 유한 검증 행렬 및 혼합 실행 검증 자동화
+### 0.1.5-w6 — 대표 타입·연산 검증 행렬 및 혼합 실행 자동화 (S5-1)
 
 - [ ] **대표 타입 검증 행렬:** 모든 타입 조합을 수작업으로 나열하는 대신 저장 크기·정렬, SSA/메모리 표현, 소유권 분류, Optional 결과 표현 및 payload 구조를 기준으로 대표 타입을 선정한다.
   - [ ] ZST 및 좁은 스칼라: `unit`, `bool`, `u8`, `i32`, `f32`.
@@ -128,6 +137,13 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] 키 타입 `i64`, `bool`, `str`의 독립적인 경로를 검증하고 동일 내용을 갖는 서로 다른 문자열 객체의 키 동등성을 확인한다.
 - [ ] **실행 방식 검증:** 각 대표 타입과 연산을 JIT strict allocation audit, Debug/AOT, 실제 LLVM Release, Cranelift→LLVM 및 LLVM→Cranelift의 다섯 실행 방식에서 검증한다.
 - [ ] **혼합 모듈 경계:** 함수·모듈·패키지 단위 양방향 Map 생성·전달·반환·변경·해제를 검증한다.
+- [ ] **자동화된 fixture 생성:** 대표 타입 표와 공통 연산 템플릿을 사용해 검증 코드를 생성한다. 새 타입 지원 시 전체 연산 테스트를 개별적으로 다시 작성하지 않도록 한다.
+- [ ] `check`·`run`·`build`의 지원 판정 일치와 실제 LLVM 함수 선택 및 v1 ABI 호출을 자동 검증한다.
+- [ ] WASM Map 및 순회·enumerate의 미지원 범위는 WASM-1로 유지하고 정확한 source span의 `E4017`을 검증한다.
+- [ ] 전체 검증 행렬의 각 항목을 통과, 승인된 미지원, 실패 또는 미실행으로 구분한다. 미실행을 통과로 처리하지 않는다.
+
+### 0.1.5-w7 — 소유권 계측, 속성·차등 테스트 및 실패 주입 (S5-2)
+
 - [ ] **소유권 계측:** 테스트 전용 카운터를 통해 clone, drop, RC, COW, allocation 및 raw move의 동작을 연산별 예상 횟수와 비교한다.
   - [ ] 빌린 조회 및 `contains`에서 불필요한 값 복제·RC·COW가 없다.
   - [ ] 소유 조회에서 필요한 소유권 하나만 생성한다.
@@ -136,18 +152,14 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
   - [ ] 독점 Map 변경에서 COW가 발생하지 않는다.
   - [ ] 공유 Map 변경에서 필요한 엔트리 복제만 수행한다.
   - [ ] 마지막 Map 해제에서 모든 소유 값이 정확히 한 번 정리된다.
-- [ ] **자동화된 fixture 생성:** 대표 타입 표와 공통 연산 템플릿을 사용해 검증 코드를 생성한다. 새 타입 지원 시 전체 연산 테스트를 개별적으로 다시 작성하지 않도록 한다.
 - [ ] **속성 기반 테스트:** 유효한 크기·정렬 조합, 복합 타입 구조 및 무작위 Map 연산열을 생성하고 참조 모델과 결과를 비교한다.
 - [ ] **차등 검증:** 동일 프로그램의 Cranelift 및 LLVM 실행 결과, 진단, 소유권 상태 및 실패 동작을 비교한다.
 - [ ] **실패 주입:** descriptor 검증 실패, 부분 clone 실패, 저장소 할당 실패 및 COW 실패에서 소비 입력과 초기화된 부분 상태가 정확히 정리되는지 확인한다.
 - [ ] 실패한 속성 테스트의 seed와 최소 재현 사례를 보존하고 회귀 테스트로 추가한다.
-- [ ] `check`·`run`·`build`의 지원 판정 일치와 실제 LLVM 함수 선택 및 v1 ABI 호출을 자동 검증한다.
-- [ ] WASM Map 및 순회·enumerate의 미지원 범위는 WASM-1로 유지하고 정확한 source span의 `E4017`을 검증한다.
-- [ ] 전체 검증 행렬의 각 항목을 통과, 승인된 미지원, 실패 또는 미실행으로 구분한다. 미실행을 통과로 처리하지 않는다.
 
-#### S6 — PERF-5, 메모리 안전성 및 문서 동기화
+### 0.1.5-w8 — PERF-5 성능 및 메모리 효율 검증 (S6-1)
 
-- [ ] **성능 기준 확정:** RFC-0008과 기존 성능 정책에 따라 Map 전용 성능·메모리 허용 기준을 승인받는다.
+- [ ] **성능 기준 확정:** RFC-0008과 기존 성능 정책에 따라 Map 전용 성능·메모리 허용 기준(D3)을 승인받는다.
 - [ ] 다음 벤치마크를 동일 Release 환경에서 기준선 및 후보 구현과 비교한다.
   - [ ] `map_scalar_insert`
   - [ ] `map_scalar_lookup`
@@ -162,38 +174,46 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [ ] Avocet heap allocation과 Rust HashMap bucket allocation을 분리하여 측정한다.
 - [ ] 엔트리 크기, 테이블 용량, load factor, Inline/Indirect 저장 분포 및 원소당 live memory를 측정한다. 프로세스 RSS는 보조 지표로 기록한다.
 - [ ] descriptor/callback 중복 제거에 따른 생성 코드 크기와 컴파일 시간 변화를 측정한다.
-- [ ] 다음 성능·메모리 기준안을 검토하고 승인된 기준으로 최종 판정한다.
+- [ ] 다음 성능·메모리 기준안을 검토하고 승인된 기준으로 최종 판정한다. 0.1.4의 알려진 Map 삽입·조회 성능 회귀 해소를 확인한다.
   - [ ] 실행 시간 중앙값 회귀 5% 이내를 목표로 하며, 10% 초과는 실패로 처리한다. 5~10% 회귀는 원인 분석 및 별도 승인을 요구한다.
   - [ ] 스칼라 및 16-byte 이하 trivial Id 값의 추가 값별 할당 0회.
   - [ ] 문자열 키 `get`·`contains`·`remove`의 임시 키 할당 0회.
   - [ ] 64-bit 환경에서 16-byte 이하 값의 Map 엔트리 크기 40-byte 이하.
   - [ ] 100만 `i64` 엔트리의 원소당 메모리 사용량을 기존 구현의 50% 이하로 감소.
   - [ ] PERF-5 대상 Map 읽기 벤치마크의 요구 함수가 모두 실제 LLVM으로 실행된다.
+
+### 0.1.5-w9 — 메모리 안전성 검증 및 문서 동기화 (S6-2)
+
 - [ ] **메모리 안전성:** 전체 네이티브 Map 회귀를 `AVOCET_STRICT_ALLOC_AUDIT=1`로 실행하고 누수 및 소유권 불변식 위반이 없는지 검증한다.
 - [ ] Linux nightly ASAN 및 LSan 전체 검증을 실행한다. 기존 ptrace 제약으로 미실행된 LSan은 지원되는 CI 환경에서 재검증한다.
 - [ ] Rust Runtime의 ASAN 검증과 LLVM 생성 코드의 ASAN 검증을 구분한다. 생성 코드의 직접 load/store는 LLVM ASAN 계측, 슬롯 오염 테스트 및 필요한 canary 검증으로 보완한다.
-- [ ] Linux와 Windows에서 각각 정확성·성능·메모리 게이트를 검증한다. w1에서 확보하지 못한 플랫폼 검증은 미완료 상태로 w2 통합 게이트에 이관한다.
+- [ ] Linux와 Windows에서 각각 정확성·성능·메모리 게이트를 검증한다. `w9`에서 확보하지 못한 플랫폼 검증은 미완료 상태로 `0.1.5-w10` 통합 게이트에 이관한다.
 - [ ] [RFC-0008 검증표](../rfcs/0008-generic-map-value-storage.md#verification), ADR-0018, Map 설계 문서, 영문·한국어 언어 명세, 타깃 지원표 및 기술 부채 문서를 실제 구현 결과와 동기화한다.
 - [ ] 공통 Map 구현 설계 승인 이후 기존 Map 값 저장 설계와 신규 설계의 중복 내용을 통합하고, Map 설계에 대한 단일 기준 문서를 유지한다.
-- [ ] 성능 측정 결과, 검증 행렬, 미지원 범위 및 남은 기술 부채를 보고서와 w2 통합 게이트에 반영한다.
+- [ ] 성능 측정 결과, 검증 행렬, 미지원 범위 및 남은 기술 부채를 보고서와 `0.1.5-w10` 통합 게이트에 반영한다.
 
-#### w1 완료 조건
+### 0.1.5-w10 — LANG-7 통합 검증 및 릴리스 게이트
+
+- [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다.
+- [ ] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+
+#### 0.1.5 공통 Map 구현 완료 조건
 
 - [ ] 공통 Map 구현 설계가 승인되었으며 미해결 설계 결정과 RFC-0025 의존성이 정리되었다.
-- [ ] P1~P4의 정확성 및 지원 판정 결함이 수정되었다.
-- [ ] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다.
-- [ ] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다.
-- [ ] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다.
-- [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다.
-- [ ] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다.
-- [ ] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다.
-- [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다.
-- [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다.
-- [ ] 승인된 PERF-5 및 메모리 게이트를 통과했다.
-- [ ] 설계, 언어 명세, 지원표, RFC 검증표 및 구현 상태가 일치한다.
-- [ ] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 w1을 완료 처리하지 않는다.
+- [ ] P1~P4의 정확성 및 지원 판정 결함이 수정되었다(`w1`·`w2`).
+- [ ] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
+- [ ] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
+- [ ] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
+- [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
+- [ ] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
+- [ ] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
+- [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w10`).
+- [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9`·`w10`).
+- [ ] 승인된 PERF-5 및 메모리 게이트를 통과했다(`w8`·`w10`).
+- [ ] 설계, 언어 명세, 지원표, RFC 검증표 및 구현 상태가 일치한다(`w9`·`w10`).
+- [ ] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 0.1.5를 완료 처리하지 않는다.
 
-#### 0.1.5 이후로 분리하는 작업
+## 0.1.5 이후로 분리하는 작업
 
 - RFC-0018 기반 Map borrowed iteration의 추가 최적화.
 - `map[key].field`의 borrowed projection 및 불필요한 owned lookup 제거.
@@ -204,11 +224,6 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - 승인 범위를 넘어서는 다중 워드 Tuple·Enum·Closure payload 지원.
 - Map 저장 및 소유권 불변식의 정형 검증.
 
-### 0.1.5-w2 — LANG-7 통합 검증 및 릴리스 게이트
-
-- [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다.
-- [ ] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
-
 ## Acceptance Criteria
 
 - [RFC-0008의 Verification](../rfcs/0008-generic-map-value-storage.md#verification) 중 LANG-7 범위의 필수 검증에 재현 명령과 통과 근거가 있다. 특정 Optional 타입 예외, 트리 방출기 우회, 묵시적 LLVM fallback은 완료 근거로 인정하지 않는다.
@@ -217,4 +232,4 @@ w1은 0.1.4-w9에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 
 ## Status
 
-제안 일정이다. w1의 선행 구현과 기준선은 확보했다. S0~S6은 시작하지 않았으며 [공통 Map 구현 설계](../design/memory/common-map-implementation.md)의 승인을 기다린다.
+제안 일정이다. 선행 구현과 기준선(0.1.4-w9 이관분)은 확보했다. `0.1.5-w1`~`w10`(S0~S6 및 통합 릴리스 게이트)은 시작하지 않았으며 [공통 Map 구현 설계](../design/memory/common-map-implementation.md)의 승인을 기다린다.

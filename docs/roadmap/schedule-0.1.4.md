@@ -100,11 +100,11 @@ LANG-6 구조적 동등 비교는 완료 기록을 포함해 [0.1.7-w1](schedule
 
 ### 0.1.4-w9 — 0.1.5로 이동
 
-LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함해 [0.1.5-w1](schedule-0.1.5.md#015-w1--lang-7-공통-map-구현-및-llvmcranelift-통합)로 옮겼다. 보고서와 RFC의 `0.1.4-w9` 표기는 이동 전에 실행한 작업을 가리킨다.
+LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함해 [0.1.5 일정](schedule-0.1.5.md#선행-구현-및-기준선-확보)으로 옮겼다. 보고서와 RFC의 `0.1.4-w9` 표기는 이동 전에 실행한 작업을 가리킨다.
 
 ### 0.1.4-w10 — LANG-1·3~6 통합 검증 및 릴리스 게이트
 
-- [ ] LANG-1·3~5와 LANG-6 Attribute의 경계·상호작용 회귀를 통합 검증한다. LANG-6 구조적 동등 비교의 통합 검증은 [0.1.7 일정](schedule-0.1.7.md)에서 한다. LANG-7의 통합 검증은 [0.1.5-w2](schedule-0.1.5.md#015-w2--lang-7-통합-검증-및-릴리스-게이트)에서 한다. LANG-4 수치 연산의 승인 계약을 WASM에서 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+- [ ] LANG-1·3~5와 LANG-6 Attribute의 경계·상호작용 회귀를 통합 검증한다. LANG-6 구조적 동등 비교의 통합 검증은 [0.1.7 일정](schedule-0.1.7.md)에서 한다. LANG-7의 통합 검증은 [0.1.5-w10](schedule-0.1.5.md#015-w10--lang-7-통합-검증-및-릴리스-게이트)에서 한다. LANG-4 수치 연산의 승인 계약을 WASM에서 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
   - [x] LANG-4 WASM 현황 조사: 정수 산술·비트 연산·`abs`/`min`/`max`·부동소수점 산술과 비교는 JIT와 일치했다. 시프트, `clamp`, `i64`/`u64`/`f32`/`f64` 변환, 실수·`u64` 형식화, `to_fixed`는 빌드에서 거부됐고 `println(u32)`는 부호 있는 값으로 출력됐다.
   - [x] WASM에 RFC-0022 시프트(`E3024`), `clamp`(`E3025`), `i64`·`u64`·`f32`·`f64` 변환과 복합 시프트 대입을 구현하고 `print`의 `u32` 출력을 고쳤다. [`numeric_contract.avo`](../../tests/wasm/numeric_contract.avo)의 112줄 출력이 JIT·Debug·실제 LLVM Release(10/10)·WASM에서 같고, 트랩 16건이 JIT와 같은 코드를 낸다([`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
   - [x] WASM의 실수·`u64` 형식화, `to_fixed`, 실수 `to_str`는 구현하지 않고 빌드 오류를 회귀로 고정했다. 진단 필드 미전달과 함께 [기술 부채](technical-debt.md)에 기록했다.
