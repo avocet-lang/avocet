@@ -162,12 +162,40 @@ impl<'a> CfgLoweringContext<'a> {
 
 type PatternPayload<'a> = Vec<(usize, &'a HirPattern, Ty)>;
 
+/// Names the locals of one body so that a name identifies one binding. CFG MIR spells the
+/// receiver of a builtin method, and an index inside it, by name (`b.items.push`, `t[i].push`),
+/// so two bindings of one source name would be indistinguishable there.
+///
+/// Parameters keep their source names, which contract text refers to. A later binding of a name
+/// already in use, or one spelled like a temporary (`_t0`), becomes `name#id`; `#` cannot occur
+/// in a source identifier.
+fn unique_local_names(params: &[MirCfgParam], locals: &[LocalInfo]) -> Vec<String> {
+    let mut used: HashSet<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    let is_temp_spelling = |name: &str| {
+        name.strip_prefix("_t")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    locals
+        .iter()
+        .map(|l| {
+            let is_param = params.iter().any(|p| p.local == l.id);
+            if is_param || (!is_temp_spelling(&l.name) && used.insert(&l.name)) {
+                l.name.clone()
+            } else {
+                format!("{}#{}", l.name, l.id.0)
+            }
+        })
+        .collect()
+}
+
 struct CfgFnBuilder<'a> {
     ctx: &'a CfgLoweringContext<'a>,
     name: String,
     params: Vec<MirCfgParam>,
     return_type: Ty,
     locals: &'a [LocalInfo],
+    /// The CFG name of each local (see [`unique_local_names`]).
+    local_names: Vec<String>,
     contracts: &'a [HirContract],
     temps: Vec<MirTempInfo>,
     blocks: Vec<BasicBlock>,
@@ -201,12 +229,14 @@ impl<'a> CfgFnBuilder<'a> {
             insts: Vec::new(),
             terminator: MirTerminator::Unreachable,
         };
+        let local_names = unique_local_names(&params, locals);
         Self {
             ctx,
             name,
             params,
             return_type,
             locals,
+            local_names,
             contracts,
             temps: Vec::new(),
             blocks: vec![entry],
@@ -229,9 +259,10 @@ impl<'a> CfgFnBuilder<'a> {
         let cfg_locals = self
             .locals
             .iter()
-            .map(|l| MirCfgLocal {
+            .zip(self.local_names)
+            .map(|(l, name)| MirCfgLocal {
                 id: l.id,
-                name: l.name.clone(),
+                name,
                 ty: l.ty.clone(),
                 is_mut: l.is_mut,
                 is_param: param_ids.contains(&l.id),
@@ -2722,9 +2753,10 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     fn local_name(&self, id: LocalId) -> String {
-        self.locals
+        self.local_names
             .get(id.0)
-            .map_or_else(|| format!("_local{}", id.0), |l| l.name.clone())
+            .cloned()
+            .unwrap_or_else(|| format!("_local{}", id.0))
     }
 
     fn place_ty(&self, place: &MirPlace) -> Option<Ty> {

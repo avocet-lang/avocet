@@ -629,6 +629,12 @@ fn process_body(
                 && let Some(promotes) = cfg_promotions_by_span.remove(&span)
             {
                 for (id, name, ty, promote_fn) in promotes {
+                    // The CFG name of a shadowed binding differs from its source name.
+                    let name = cfg
+                        .locals
+                        .iter()
+                        .find(|l| l.id == id)
+                        .map_or(name, |l| l.name.clone());
                     new_insts.push(MirInst::PromoteAtomic {
                         place: MirPlace::Local { id, name },
                         ty,

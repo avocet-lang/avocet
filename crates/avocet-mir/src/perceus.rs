@@ -681,7 +681,7 @@ fn collect_operand_uses(
 /// receiver is spelled inside the callee string (`"s.contains"`), not as an argument. The
 /// call still reads the receiver, so its root variable must stay live until the call;
 /// otherwise its `drop` lands before the call and frees the value the call reads.
-/// Same-named locals in different scopes are all kept live, which can only delay a drop.
+/// A CFG name identifies one binding, so a shadowed binding is not kept live with it.
 fn collect_callee_receiver_uses(
     callee: &str,
     vars: &BTreeMap<VarKey, VarMeta>,

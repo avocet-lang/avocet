@@ -392,6 +392,10 @@ fn both() -> i64 {{
     let dump = body.dump();
     // Each pattern binding borrows its payload from the box that `drop(h)` / `drop(m)` may free
     // before `xs.len()` / `v.items.len()` reads it: the pair's reference keeps it alive.
-    assert_eq!(dump.matches("dup(xs)").count(), 2, "{dump}");
-    assert_eq!(dump.matches("dup(v)").count(), 2, "{dump}");
+    // The second binding of each name is spelled `name#id`.
+    for name in ["xs", "v"] {
+        let first = dump.matches(&format!("dup({name})")).count();
+        let second = dump.matches(&format!("dup({name}#")).count();
+        assert_eq!((first, second), (1, 1), "{name}: {dump}");
+    }
 }

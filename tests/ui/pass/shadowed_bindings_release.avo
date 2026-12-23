@@ -1,0 +1,58 @@
+// Shadowed bindings are released once each (run under the strict allocation audit): through
+// `defer`, through mutations WebAssembly does not compile, and when a task captures one.
+
+struct Bag {
+    items: [i64]
+}
+
+fn deferred(k: i64) -> i64 {
+    let mut b = Bag { items: [k] }
+    defer { println("outer {b.items.len}") }
+    let kept = b
+    if k > 0 {
+        let mut b = Bag { items: [k, k] }
+        defer { println("inner {b.items.len}") }
+        b.items.push(k)
+    }
+    b.items.push(1)
+    return b.items.len + kept.items.len
+}
+
+async fn captured(k: i64) -> i64 {
+    let mut b = Bag { items: [k] }
+    let kept = b
+    let mut inner = 0
+    if k > 0 {
+        let b = Bag { items: [k, k, k] }
+        inner = await task.scope(|s| async {
+            let t = s.spawn(|| b.items.len)
+            return await t
+        })
+    }
+    b.items.push(1)
+    return b.items.len * 100 + kept.items.len * 10 + inner
+}
+
+test "insert, remove and clear through a shadowed record" {
+    let mut b = Bag { items: [1, 2, 3] }
+    let kept = b
+    if kept.items.len > 1 {
+        let mut b = Bag { items: [7, 8] }
+        let kept_inner = b
+        b.items.insert(0, 4)
+        let removed = b.items.remove(1)
+        assert removed == Some(7)
+        assert b.items.len == 2
+        b.items.clear()
+        let shape = kept_inner.items.len * 10 + b.items.len
+        assert shape == 20
+    }
+    b.items.clear()
+    let shape = kept.items.len * 10 + b.items.len
+    assert shape == 30
+}
+
+async fn main() {
+    println(deferred(1))
+    println(await captured(1))
+}

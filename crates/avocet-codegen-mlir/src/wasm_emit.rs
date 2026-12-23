@@ -2861,7 +2861,10 @@ impl<'a> WasmFnCompiler<'a> {
                     {
                         self.emit_enum(res, tag, operands);
                     } else {
-                        self.unsupported.push(format!("builtin call to {callee}"));
+                        self.unsupported.push(format!(
+                            "builtin call to {}",
+                            avocet_mir::source_callee(callee)
+                        ));
                     }
                 }
                 _ => self.unsupported.push(op_name.clone()),

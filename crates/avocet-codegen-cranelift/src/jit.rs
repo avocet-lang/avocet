@@ -226,7 +226,6 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         collect_local_consts(source_body, &mut env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
-        jit_ownership::resolve_shadowed_receivers(cfg);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
             if let avocet_mir::MirOperand::ConstRef(name) = op
                 && let Some(literal) = local_literals

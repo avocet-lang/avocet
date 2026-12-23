@@ -581,15 +581,8 @@ impl<'a> FnLowerer<'a> {
         }
 
         // A spelling such as `xs.push` can survive CFG lowering without a receiver operand.
-        // Use it only for unambiguous local names. Explicit receiver operands carry a LocalId.
-        let mut wasm_named_receivers = HashMap::new();
-        let mut ambiguous = HashSet::new();
-        for l in &cfg.locals {
-            if wasm_named_receivers.insert(l.name.clone(), l.id).is_some() {
-                ambiguous.insert(l.name.as_str());
-            }
-        }
-        wasm_named_receivers.retain(|name, _| !ambiguous.contains(name.as_str()));
+        // A CFG name identifies one local. Explicit receiver operands carry a LocalId.
+        let wasm_named_receivers = cfg.locals.iter().map(|l| (l.name.clone(), l.id)).collect();
 
         // Determine which locals/temps/ReturnSlot need entry-block `alloca` slots:
         // Any variable written > 1 time, written in a non-entry block (`bb_idx > 0`),

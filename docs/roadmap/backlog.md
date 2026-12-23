@@ -6,7 +6,6 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- 안쪽 블록에서 같은 이름으로 가린 변수의 필드에 `push`하면 네이티브 실행 파일이 세그먼트 폴트로 끝날 수 있다. `let mut b = Bag { .. }`, `let c = b` 뒤의 `if` 안에 다시 `let mut b = Bag { .. }`를 두고 `b.items.push(1)`, 블록 밖에서 `b.items.push(5)`를 부르면 재현된다. Perceus가 `b.items.push`의 수신자를 이름으로만 찾아 두 `b`를 모두 살아 있는 것으로 보고 해제한다. 호출의 수신자를 이름이 아닌 `LocalId`로 전달해야 한다.
 - 비동기 함수 본문에 `match`가 있으면 `check`는 통과하지만 `run`이 컴파일러 panic으로 끝난다(`jit.rs`의 `Return` 하강, "no entry found for key"). 같은 자리의 `if`는 정상이다.
 - `Pool<Id<T>>`는 `check`를 통과하지만 코드 생성이 Cranelift 검증 오류로 실패한다. [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 적용하기 전에는 `E4017`로 거부해야 한다.
 - `Option<Gen<i64>>`처럼 `>>`로 끝나는 타입 일부를 파서가 `E1025`로 거부한다. `> >`로 띄어 쓰면 통과한다. 식의 `Pool.new<Gen<i64>>()`도 같다.

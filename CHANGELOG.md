@@ -27,6 +27,7 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 ### Fixed
 
+- A binding that shadows another of the same name is a separate value in every backend. A native program could crash when an inner `b` and an outer `b` both called a mutating method such as `b.items.push(v)`, `wasm32-wasip2` rejected builtin methods on such names as unsupported, and an `ensures` clause in Release and WebAssembly read a local that shadowed the parameter it names, so a correct function could fail its contract.
 - Native programs release the copy a list mutation makes. `push`, `insert`, `pop`, `remove` and `clear` through a record field (`b.items.push(v)`), and `pop` and `remove` on a local list literal, leaked the copied list each time the record or list had started on the stack.
 - Native programs release a value that only the body of a `for` loop over a range updates. It leaked once per loop, whether the body changed a list, a field or a string.
 - On `wasm32-wasip2`, `push` changes only the list it names. It used to write into the shared list, so after `let ys = xs` a `xs.push(2)` also grew `ys`, whether the list was a binding, a record field, a tuple element or a parameter. A push into a list that another binding shares now copies it first, as native code does.

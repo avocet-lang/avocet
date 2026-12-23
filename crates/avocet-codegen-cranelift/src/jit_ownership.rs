@@ -1992,7 +1992,10 @@ fn unsupported_binding(
     if t.ty == Ty::Error
         && let Some((MirRvalue::Call { callee, .. }, span)) = assigned
     {
-        return Some((format!("the call '{callee}'"), Some(span)));
+        return Some((
+            format!("the call '{}'", avocet_mir::source_callee(callee)),
+            Some(span),
+        ));
     }
     Some((
         format!("a value of type '{}'", t.ty),
@@ -2022,7 +2025,7 @@ fn describe_inst(
         MirRvalue::Call { callee, .. } => match super::jit_values::closure_target(callee) {
             Some(target) if target.starts_with('$') => "this lambda".to_string(),
             Some(target) => format!("the function value '{target}'"),
-            None => format!("the call '{callee}'"),
+            None => format!("the call '{}'", avocet_mir::source_callee(callee)),
         },
         _ => match place.and_then(|p| cfg_place_ty(cfg, meta, p)) {
             Some(ty) => format!("this operation producing '{ty}'"),
@@ -2037,8 +2040,8 @@ fn describe_inst(
 /// A resolved method call reaches CFG MIR as callee `.method` with the receiver first.
 /// A builtin method on a `str` or list binding is a dynamic callee instead: the receiver is
 /// spelled inside the callee (`"s.trim"`) and the arguments omit it. The receiver is then
-/// recovered only when the spelling names exactly one binding of this body and no module
-/// function of the same path exists.
+/// recovered only when the spelling names a binding of this body and no module function of the
+/// same path exists.
 pub(super) fn method_call<'a>(
     cfg: &avocet_mir::MirCfgBody,
     meta: &ProgramMeta<'_>,
@@ -2060,36 +2063,29 @@ pub(super) fn method_call<'a>(
     {
         return None;
     }
-    // A binding by its unique name, or a temp by its `_tN` spelling.
-    let binding = |name: &str| unique_binding(cfg, name);
-    receiver_path(callee, args, &binding)
+    receiver_path(cfg, callee, args)
 }
 
-/// A local by its name when no other local shares it (see `resolve_shadowed_receivers`), or
-/// a temp by its `_tN` spelling.
-fn unique_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
-    let mut named = cfg.locals.iter().filter(|l| l.name == name);
-    match (named.next(), named.next()) {
-        (Some(local), None) => Some(MirPlace::Local {
+/// A local by its CFG name, which identifies one binding, or a temp by its `_tN` spelling.
+fn named_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
+    if let Some(local) = cfg.locals.iter().find(|l| l.name == name) {
+        return Some(MirPlace::Local {
             id: local.id,
             name: local.name.clone(),
-        }),
-        (None, None) => {
-            let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-            cfg.temps.get(id)?;
-            let place = MirPlace::Temp(avocet_mir::TempId(id));
-            (place.to_string() == name).then_some(place)
-        }
-        _ => None,
+        });
     }
+    let id: usize = name.strip_prefix("_t")?.parse().ok()?;
+    cfg.temps.get(id)?;
+    let place = MirPlace::Temp(avocet_mir::TempId(id));
+    (place.to_string() == name).then_some(place)
 }
 
 /// The method and receiver of a builtin method callee that names its receiver, such as
-/// `s.label.len` or `rows[i].name.len`, with `binding` resolving the names it spells.
+/// `s.label.len` or `rows[i].name.len`.
 fn receiver_path<'a>(
+    cfg: &avocet_mir::MirCfgBody,
     callee: &'a str,
     args: &'a [avocet_mir::MirCfgArg],
-    binding: &dyn Fn(&str) -> Option<MirPlace>,
 ) -> Option<(&'a str, avocet_mir::MirCfgArg, &'a [avocet_mir::MirCfgArg])> {
     let (root, rest) = callee.split_once('.')?;
     if root.is_empty() || rest.contains('[') {
@@ -2107,15 +2103,15 @@ fn receiver_path<'a>(
             let index = if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
                 MirOperand::ConstInt(index.to_string())
             } else {
-                MirOperand::Place(binding(index)?)
+                MirOperand::Place(named_binding(cfg, index)?)
             };
             MirPlace::Index {
                 site: (0, 0),
-                base: Box::new(binding(list)?),
+                base: Box::new(named_binding(cfg, list)?),
                 index: Box::new(index),
             }
         }
-        None => binding(root)?,
+        None => named_binding(cfg, root)?,
     };
     let place = fields
         .into_iter()
@@ -2128,112 +2124,6 @@ fn receiver_path<'a>(
         pass_by_mut: false,
     };
     Some((method, receiver, args))
-}
-
-/// Rewrites a builtin method callee that spells a receiver by a name several locals share
-/// (`v.items.len` where two `match` arms bind `v`) as `.len(v.items)`, naming the local whose
-/// storage is live at the call. The tree translator reads the structured body, so only CFG
-/// consumers see the change; a call whose receiver stays ambiguous is left as it is.
-pub(super) fn resolve_shadowed_receivers(cfg: &mut avocet_mir::MirCfgBody) {
-    use avocet_hir::LocalId;
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for local in &cfg.locals {
-        *counts.entry(local.name.as_str()).or_default() += 1;
-    }
-    let shadowed: HashSet<String> = counts
-        .into_iter()
-        .filter(|&(_, n)| n > 1)
-        .map(|(name, _)| name.to_string())
-        .collect();
-    if shadowed.is_empty() {
-        return;
-    }
-    let step = |live: &mut HashSet<LocalId>, inst: &MirInst| match inst {
-        MirInst::StorageLive { local, .. } => {
-            live.insert(*local);
-        }
-        MirInst::StorageDead { local, .. } => {
-            live.remove(local);
-        }
-        _ => {}
-    };
-    // Locals whose storage may be live on entry to each block.
-    let mut entry: Vec<HashSet<LocalId>> = vec![HashSet::new(); cfg.blocks.len()];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (idx, bb) in cfg.blocks.iter().enumerate() {
-            let mut live = entry[idx].clone();
-            for inst in &bb.insts {
-                step(&mut live, inst);
-            }
-            for succ in bb.terminator.successors() {
-                let Some(target) = entry.get_mut(succ.0) else {
-                    continue;
-                };
-                let before = target.len();
-                target.extend(live.iter().copied());
-                changed |= target.len() != before;
-            }
-        }
-    }
-    let locals = cfg.locals.clone();
-    let temps = cfg.temps.len();
-    for (idx, bb) in cfg.blocks.iter_mut().enumerate() {
-        let mut live = entry[idx].clone();
-        for inst in &mut bb.insts {
-            step(&mut live, inst);
-            let (MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. }) = inst else {
-                continue;
-            };
-            let MirRvalue::Call { callee, args } = rvalue else {
-                continue;
-            };
-            let names_shadowed = callee
-                .split(['.', '[', ']'])
-                .any(|part| shadowed.contains(part));
-            if callee.starts_with('.')
-                || callee.contains("::")
-                || builtin_callee(&locals, callee)
-                || !names_shadowed
-            {
-                continue;
-            }
-            let binding = |name: &str| {
-                let mut named = locals.iter().filter(|l| l.name == name);
-                let first = named.next();
-                if first.is_some() && named.next().is_some() {
-                    return locals
-                        .iter()
-                        .filter(|l| l.name == name && live.contains(&l.id))
-                        .max_by_key(|l| l.id.0)
-                        .map(|l| MirPlace::Local {
-                            id: l.id,
-                            name: l.name.clone(),
-                        });
-                }
-                match first {
-                    Some(l) => Some(MirPlace::Local {
-                        id: l.id,
-                        name: l.name.clone(),
-                    }),
-                    None => {
-                        let id: usize = name.strip_prefix("_t")?.parse().ok()?;
-                        (id < temps).then_some(())?;
-                        let place = MirPlace::Temp(avocet_mir::TempId(id));
-                        (place.to_string() == name).then_some(place)
-                    }
-                }
-            };
-            if let Some((method, receiver, rest)) = receiver_path(callee, args, &binding) {
-                let new_args: Vec<_> = std::iter::once(receiver)
-                    .chain(rest.iter().cloned())
-                    .collect();
-                *callee = format!(".{method}");
-                *args = new_args;
-            }
-        }
-    }
 }
 
 /// Whether `callee` names a call the compiler emits itself (`value.__invoke`,

@@ -866,7 +866,7 @@ fn live_at_updates(body: &MirCfgBody, tracked: &HashSet<VarKey>) -> HashSet<VarK
 /// a heap copy that no stack object releases.
 ///
 /// CFG MIR spells the receiver in the callee (`b.items.push`, without an argument for it) or
-/// passes it first (`.push`). A spelled name marks every binding of that name, shadowed or not.
+/// passes it first (`.push`).
 fn mark_mutated_receiver(
     rvalue: &MirRvalue,
     body: &MirCfgBody,

@@ -157,7 +157,10 @@ fn node_output(name: &str, fixture: &str, expression: &str) -> Option<Vec<String
     let lines = node_ok.then(|| {
         let script = format!(
             "import fs from 'node:fs';
-             const {{ instance }} = await WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {{}});
+             // Exports are called without `main`, so the WASI imports only have to exist.
+             const wasi_snapshot_preview1 = new Proxy({{}}, {{ get: () => () => 0 }});
+             const {{ instance }} = await WebAssembly.instantiate(
+                 fs.readFileSync(process.argv[1]), {{ wasi_snapshot_preview1 }});
              const e = instance.exports;
              console.log({expression});"
         );
@@ -251,5 +254,46 @@ fn copies_made_by_shared_container_updates_are_released() {
             .output()
             .unwrap();
         assert_eq!(output_lines(&run), ["112 2"], "{flags:?}");
+    }
+}
+
+#[test]
+fn a_shadowed_binding_is_updated_and_released_on_its_own() {
+    let avocet = env!("CARGO_BIN_EXE_avocet");
+    let values = "tests/wasm/shadowed_bindings.avo";
+    let releases = "tests/ui/pass/shadowed_bindings_release.avo";
+    for fixture in [values, releases] {
+        let tests = Command::new(avocet)
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .arg("test")
+            .arg(workspace_root().join(fixture))
+            .output()
+            .unwrap();
+        let report = output_lines(&tests).join("\n");
+        assert!(report.contains("1 passed; 0 failed"), "{report}");
+    }
+    // Executables, because a receiver released twice crashed only there.
+    for flags in [&["run"][..], &["run", "--release"][..]] {
+        for (fixture, expected) in [
+            (values, &["232 124 151 36", "1224 124 4"][..]),
+            (releases, &["inner 3", "outer 2", "3", "213"][..]),
+        ] {
+            let run = Command::new(avocet)
+                .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+                .args(flags)
+                .arg(workspace_root().join(fixture))
+                .output()
+                .unwrap();
+            assert_eq!(output_lines(&run), expected, "{flags:?} {fixture}");
+        }
+    }
+    let lines = node_output(
+        "shadowed",
+        values,
+        "`${e.record_field()} ${e.same_block()} ${e.nested_loops()} ${e.early_return()} \
+          ${e.index_name()} ${e.another_type()} ${e.contract_parameter()}`",
+    );
+    if let Some(lines) = lines {
+        assert_eq!(lines, ["232 124 151 36 1224 124 4"]);
     }
 }
