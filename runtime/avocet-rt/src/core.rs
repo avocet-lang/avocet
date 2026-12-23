@@ -24,8 +24,8 @@ use std::ptr;
 use crate::arena::{
     avocet_arena_clear, avocet_arena_clone, avocet_arena_contains, avocet_arena_drop,
     avocet_arena_get, avocet_arena_insert, avocet_arena_len, avocet_arena_new,
-    avocet_arena_new_owned, avocet_arena_owns, avocet_arena_remove, avocet_arena_replace,
-    avocet_arena_set, avocet_cow_pool,
+    avocet_arena_new_owned, avocet_arena_new_sized, avocet_arena_owns, avocet_arena_remove,
+    avocet_arena_replace, avocet_arena_set, avocet_cow_pool,
 };
 use crate::collections::{
     AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_insert_bytes, avocet_list_len,
@@ -324,6 +324,7 @@ core_fns! {
     avocet_arena_len(I64) -> I64;
     avocet_arena_clear(I64);
     avocet_arena_new_owned(I64, I64, I64, I64) -> I64;
+    avocet_arena_new_sized(I64, I64, I64) -> I64;
     avocet_arena_replace(I64, I64, I64, I64) -> I64;
     avocet_arena_drop(I64);
     avocet_arena_owns(I64) -> I64;

@@ -4143,8 +4143,10 @@ fn compile_native_cfg_body<M: Module>(
     }
 
     // A native pool records how it releases its values: `(kind, size, scanner)` per value type
-    // (see `avocet_arena_new_owned`).
+    // (see `avocet_arena_new_owned`), or the sizer and scanner of an enum, whose box size
+    // differs by variant (see `avocet_arena_new_sized`).
     let mut pool_layouts: HashMap<String, (i64, i64, Option<FuncRef>)> = HashMap::new();
+    let mut pool_enum_layouts: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
     let pool_types = cfg
         .locals
         .iter()
@@ -4157,7 +4159,24 @@ fn compile_native_cfg_body<M: Module>(
             continue;
         };
         uses_pools = true;
-        if pool_layouts.contains_key(&elem.to_string()) {
+        let key = elem.to_string();
+        if pool_layouts.contains_key(&key) || pool_enum_layouts.contains_key(&key) {
+            continue;
+        }
+        if matches!(elem, Ty::Named { .. })
+            && meta.struct_def(&elem).is_none()
+            && jit_ownership::tagged_variants(meta, &elem).is_some()
+        {
+            let sizer = jit_ownership::compile_tagged_sizer(module, meta, &elem, ptr_ty)?;
+            let scan =
+                jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
+            pool_enum_layouts.insert(
+                key,
+                (
+                    module.declare_func_in_func(sizer, &mut ctx.func),
+                    scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
+                ),
+            );
             continue;
         }
         let layout = if elem == Ty::Str {
@@ -4190,16 +4209,21 @@ fn compile_native_cfg_body<M: Module>(
                 None
             };
             (2, meta.struct_payload_size(&def.name) as i64, scan)
+        } else if avocet_mir::needs_rc(&elem) {
+            return Err(format!(
+                "no release layout for the values of 'Pool<{elem}>'"
+            ));
         } else {
             (0, 0, None)
         };
         let (kind, size, scan) = layout;
         let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        pool_layouts.insert(elem.to_string(), (kind, size, scan));
+        pool_layouts.insert(key, (kind, size, scan));
     }
     if uses_pools {
         for symbol in [
             "avocet_arena_new_owned",
+            "avocet_arena_new_sized",
             "avocet_arena_drop",
             "avocet_arena_set",
             "avocet_arena_contains",
@@ -6964,7 +6988,6 @@ fn compile_native_cfg_body<M: Module>(
                                 };
                                 let elem = jit_ownership::pool_elem(&dest_ty)
                                     .ok_or("Pool constructor outside a Pool binding")?;
-                                let (kind, size, scan) = pool_layouts[&elem.to_string()];
                                 // A negative capacity request is treated as "no pre-allocation".
                                 let cap = match args.first() {
                                     Some(arg) => {
@@ -6982,16 +7005,32 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => builder.ins().iconst(types::I64, 0),
                                 };
-                                let kind = builder.ins().iconst(types::I64, kind);
-                                let size = builder.ins().iconst(types::I64, size);
-                                let scan = match scan {
-                                    Some(f) => builder.ins().func_addr(ptr_ty, f),
-                                    None => builder.ins().iconst(ptr_ty, 0),
+                                let key = elem.to_string();
+                                let scan_addr =
+                                    |builder: &mut FunctionBuilder<'_>, scan: Option<FuncRef>| {
+                                        match scan {
+                                            Some(f) => builder.ins().func_addr(ptr_ty, f),
+                                            None => builder.ins().iconst(ptr_ty, 0),
+                                        }
+                                    };
+                                let call = if let Some(&(sizer, scan)) = pool_enum_layouts.get(&key)
+                                {
+                                    let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_sized"],
+                                        &[cap, sizer, scan],
+                                    )
+                                } else {
+                                    let (kind, size, scan) = pool_layouts[&key];
+                                    let kind = builder.ins().iconst(types::I64, kind);
+                                    let size = builder.ins().iconst(types::I64, size);
+                                    let scan = scan_addr(&mut builder, scan);
+                                    builder.ins().call(
+                                        core_refs["avocet_arena_new_owned"],
+                                        &[cap, kind, size, scan],
+                                    )
                                 };
-                                let call = builder.ins().call(
-                                    core_refs["avocet_arena_new_owned"],
-                                    &[cap, kind, size, scan],
-                                );
                                 builder.inst_results(call)[0]
                             }
                             MirRvalue::Call { callee, args }

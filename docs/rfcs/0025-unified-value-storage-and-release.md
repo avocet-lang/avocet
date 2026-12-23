@@ -29,7 +29,7 @@ Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한�
 | 한 워드 값이 일부 위치에서만 거부된다. | `(1, time.ms(3))`과 enum payload `u8?`은 `E4017`이다. `Duration?` 레코드 필드도 같은 이유로 0.1.2에서 `E4017`이 되었다. |
 | 제네릭 레코드의 옵션을 필드에 둘 수 없다. | `struct H { g: Gen<i64>? }` |
 | 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` |
-| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않는다. `pool_layouts`의 마지막 분기가 "해제 없음"이기 때문이다. |
+| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). |
 | `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. |
 
 LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나로 재귀적으로 분류한다. 이 제안은 그 방식을 두 백엔드의 공통 계약으로 옮긴다.
@@ -78,7 +78,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 | 저장소 | 지금 | 제안 |
 | --- | --- | --- |
 | 맵 | `ValueDescriptorV1` | 유지. descriptor를 해제 계획에서 만든다. 남은 값 타입은 LANG-7에서 다룬다. |
-| 풀 | `avocet_arena_new_owned(cap, kind, size, scan)`, 한 워드 슬롯, 고정 크기 상자 | descriptor를 받는 생성 함수와 descriptor 크기의 슬롯. `drop_at`이 태그를 읽으므로 enum 상자의 크기를 런타임이 알 필요가 없다. |
+| 풀 | `avocet_arena_new_owned(cap, kind, size, scan)`과 enum용 `avocet_arena_new_sized(cap, sizer, scan)`, 한 워드 슬롯 | descriptor를 받는 생성 함수와 descriptor 크기의 슬롯. `drop_at`이 태그를 읽으므로 enum 상자의 크기를 런타임이 알 필요가 없다. |
 | 클로저 | 한 워드 `CaptureSlot`, `ValueKind`와 해제 함수 등록 | 캡처마다 descriptor를 두어 두 워드 캡처를 허용한다. |
 | 리스트 | 원소 종류별 해제 함수, `avocet_list_drop_sized` | 유지. 원소 간격과 크기 함수로 필요한 형태를 이미 표현하고, 간접 호출이 성능에 직접 영향을 준다. |
 
@@ -87,7 +87,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 - 삽입은 값을 소비한다. 교체와 제거는 이전 값의 소유권을 호출자에게 돌려준다. COW 복사는 원소마다 `clone_into`를 한 번 부른다. 지금 풀의 소유권 규칙과 같다.
 - `drop_at`은 자식을 지연 해제 목록에 넣고 재귀하지 않는다. [지연 해제](../design/memory/deferred-drop.md)
 - `Pool<T>`가 다른 값의 자식일 때는 `Runtime(avocet_arena_drop)`이다. 해제 중에 불린 `avocet_drain_deferred`는 바로 반환하고 바깥쪽 호출이 목록을 비운다. 이 경로는 아직 검증하지 않았으므로 구현할 때 테스트를 먼저 추가한다.
-- 호출자를 모두 옮긴 뒤 `avocet_arena_new_owned`를 지운다. 이전 ABI로 만든 캐시 오브젝트는 거부한다.
+- 호출자를 모두 옮긴 뒤 `avocet_arena_new_owned`와 `avocet_arena_new_sized`를 지운다. 이전 ABI로 만든 캐시 오브젝트는 거부한다.
 
 ### 4. 스코프에 묶인 값
 
@@ -107,7 +107,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 4. 상자의 payload 오프셋을 바꾸고 클로저 캡처를 descriptor로 옮긴다. `Id<T>`를 상자와 캡처에 허용한다.
 5. 프런트엔드 진단을 추가하고 명세를 고친다.
 
-1단계와 3단계 사이에는 지금 누수되면서 실행되는 `Pool<enum>` 프로그램이 `E4017`로 바뀐다. 두 단계를 같은 릴리스에 넣어 사용자가 이 상태를 보지 않게 한다.
+`Pool<enum>`은 3단계 전까지 크기 함수로 해제하므로 1단계에서 거부하지 않는다.
 
 ## Compatibility
 
@@ -136,6 +136,6 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 - 타입과 위치의 조합을 표로 만들어 테스트를 생성한다. 타입은 스칼라, 좁은 정수, `str`, 시간 타입, `Id<T>`, 레코드, 제네릭 레코드, 튜플, enum, 리스트, 맵, 풀, 함수 값과 이들의 옵션·`Result`다. 위치는 지역 변수, 매개변수, 반환값, 레코드 필드, 튜플, enum payload, 리스트, 맵, 풀, 클로저 캡처다. 모든 칸이 실행되거나 문서화한 이유로 `check`에서 거부된다.
 - 실행되는 모든 칸이 strict allocation audit와 ASAN·LSAN을 통과한다. JIT, Debug, LLVM Release의 결과가 같다.
 - 첫 번째 불변식을 계획을 도출할 수 있는 위 타입 전체에서 검사한다.
-- `Pool<Msg>`를 100만 번 만들고 버려도 최대 메모리가 늘지 않는다. 지금은 약 58 MB가 남는다.
+- `Pool<Msg>`를 100만 번 만들고 버려도 최대 메모리가 늘지 않는다. 크기 함수를 넣기 전에는 약 58 MB가 남았다.
 - 풀, 리스트, 클로저 벤치마크를 단계 전후로 같은 환경에서 측정하고 차이를 보고서로 남긴다.
 - Motivation의 표에 있는 Cranelift 분류 함수가 없어지거나 계획을 읽기만 한다.
