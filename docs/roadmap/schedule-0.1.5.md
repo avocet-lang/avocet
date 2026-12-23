@@ -125,32 +125,34 @@
 
 ### 0.1.5-w6 — 대표 타입·연산 검증 행렬 및 혼합 실행 자동화 (S5-1)
 
-- [ ] **대표 타입 검증 행렬:** 모든 타입 조합을 수작업으로 나열하는 대신 저장 크기·정렬, SSA/메모리 표현, 소유권 분류, Optional 결과 표현 및 payload 구조를 기준으로 대표 타입을 선정한다.
-  - [ ] ZST 및 좁은 스칼라: `unit`, `bool`, `u8`, `i32`, `f32`.
-  - [ ] 한 워드 스칼라: `i64`, `f64`, `time.Duration`.
-  - [ ] 관리 값: `str`, 함수 값.
-  - [ ] Product: Record, Tuple, 제네릭 Record, 재귀 Record.
-  - [ ] Variant: Enum, Optional, Result, 중첩 Optional.
-  - [ ] 컨테이너: List, nested List, nested Map.
-  - [ ] 다중 워드 값: `Id<T>`, `Id<T>?` 및 승인된 중첩 Optional 결과.
-  - [ ] 큰 크기·정렬: 현재 소스 언어로 표현할 수 없는 Indirect 값은 Runtime 단위 테스트로 검증한다.
-- [ ] **연산 검증 행렬:** 대표 타입마다 다음 연산을 공통 fixture로 검증한다.
-  - [ ] 생성, 새 키 삽입, `len`.
-  - [ ] 인덱스 조회 적중 및 부재 트랩.
-  - [ ] `get` 적중·부재 및 저장된 `none`.
-  - [ ] `contains` 적중·부재.
-  - [ ] 중복 키 교체 및 인덱스 대입.
-  - [ ] `remove` 적중·부재.
-  - [ ] 복사, 스냅샷 및 COW 별칭 보존.
-  - [ ] 결과값의 독립 수명, 조기 반환 및 마지막 해제.
-  - [ ] HashMap 확장 및 슬롯 재배치.
-- [ ] 키 타입 `i64`, `bool`, `str`의 독립적인 경로를 검증하고 동일 내용을 갖는 서로 다른 문자열 객체의 키 동등성을 확인한다.
-- [ ] **실행 방식 검증:** 각 대표 타입과 연산을 JIT strict allocation audit, Debug/AOT, 실제 LLVM Release, Cranelift→LLVM 및 LLVM→Cranelift의 다섯 실행 방식에서 검증한다.
-- [ ] **혼합 모듈 경계:** 함수·모듈·패키지 단위 양방향 Map 생성·전달·반환·변경·해제를 검증한다.
-- [ ] **자동화된 fixture 생성:** 대표 타입 표와 공통 연산 템플릿을 사용해 검증 코드를 생성한다. 새 타입 지원 시 전체 연산 테스트를 개별적으로 다시 작성하지 않도록 한다.
-- [ ] `check`·`run`·`build`의 지원 판정 일치와 실제 LLVM 함수 선택 및 v1 ABI 호출을 자동 검증한다.
-- [ ] WASM Map 및 순회·enumerate의 미지원 범위는 WASM-1로 유지하고 정확한 source span의 `E4017`을 검증한다.
-- [ ] 전체 검증 행렬의 각 항목을 통과, 승인된 미지원, 실패 또는 미실행으로 구분한다. 미실행을 통과로 처리하지 않는다.
+- [x] **대표 타입 검증 행렬:** 모든 타입 조합을 수작업으로 나열하는 대신 저장 크기·정렬, SSA/메모리 표현, 소유권 분류, Optional 결과 표현 및 payload 구조를 기준으로 대표 타입을 선정한다.
+  - [x] ZST 및 좁은 스칼라: `unit`, `bool`, `u8`, `i32`, `f32`.
+  - [x] 한 워드 스칼라: `i64`, `f64`, `time.Duration`.
+  - [x] 관리 값: `str`, 함수 값.
+  - [x] Product: Record, Tuple, 제네릭 Record, 재귀 Record.
+  - [x] Variant: Enum, Optional, Result, 중첩 Optional.
+  - [x] 컨테이너: List, nested List, nested Map.
+  - [x] 다중 워드 값: `Id<T>`, `Id<T>?` 및 승인된 중첩 Optional 결과.
+  - [x] 큰 크기·정렬: 현재 소스 언어로 표현할 수 없는 Indirect 값은 Runtime 단위 테스트로 검증한다.
+- [x] **연산 검증 행렬:** 대표 타입마다 다음 연산을 공통 fixture로 검증한다.
+  - [x] 생성, 새 키 삽입, `len`.
+  - [x] 인덱스 조회 적중 및 부재 트랩.
+  - [x] `get` 적중·부재 및 저장된 `none`.
+  - [x] `contains` 적중·부재.
+  - [x] 중복 키 교체 및 인덱스 대입.
+  - [x] `remove` 적중·부재.
+  - [x] 복사, 스냅샷 및 COW 별칭 보존.
+  - [x] 결과값의 독립 수명, 조기 반환 및 마지막 해제.
+  - [x] HashMap 확장 및 슬롯 재배치.
+- [x] 키 타입 `i64`, `bool`, `str`의 독립적인 경로를 검증하고 동일 내용을 갖는 서로 다른 문자열 객체의 키 동등성을 확인한다.
+- [x] **실행 방식 검증:** 각 대표 타입과 연산을 JIT strict allocation audit, Debug/AOT, 실제 LLVM Release, Cranelift→LLVM 및 LLVM→Cranelift의 다섯 실행 방식에서 검증한다.
+- [x] **혼합 모듈 경계:** 함수·모듈·패키지 단위 양방향 Map 생성·전달·반환·변경·해제를 검증한다.
+- [x] **자동화된 fixture 생성:** 대표 타입 표와 공통 연산 템플릿을 사용해 검증 코드를 생성한다. 새 타입 지원 시 전체 연산 테스트를 개별적으로 다시 작성하지 않도록 한다.
+- [x] `check`·`run`·`build`의 지원 판정 일치와 실제 LLVM 함수 선택 및 v1 ABI 호출을 자동 검증한다.
+- [x] WASM Map 및 순회·enumerate의 미지원 범위는 WASM-1로 유지하고 정확한 source span의 `E4017`을 검증한다.
+- [x] 전체 검증 행렬의 각 항목을 통과, 승인된 미지원, 실패 또는 미실행으로 구분한다. 미실행을 통과로 처리하지 않는다.
+
+검증 근거: [`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 단일 대표 타입 표(`MATRIX_SPEC`, `T1`~`T22` 26개 구체 항목 `Pass` + `T23` 32B/16B-align Indirect `RuntimeOnly`)와 공통 템플릿 생성기(`render_type_functions`)로 `O1`~`O9` 및 양방향 혼합 함수를 자동 생성해 5개 실행 방식(`AVOCET_STRICT_ALLOC_AUDIT=1` JIT, Debug AOT, 실제 LLVM Release, Cranelift→LLVM, LLVM→Cranelift)을 검증했다(`AVOCET_TEST_REQUIRE_LLVM=1`, 8/8 통과). 생성된 모든 `llvm_*` 함수와 `run_batch`가 의도하지 않은 Cranelift fallback 없이 LLVM으로 컴파일되고 IR에 `@avocet_map_*_v1` 호출만 존재하며 레거시 심볼이 없음을 자동 검사한다. `o2_missing_map_key_traps_across_representative_categories_and_backends`는 8개 저장 범주의 부재 키 트랩을 JIT·Debug·LLVM Release에서, `key_kinds_matrix_covers_i64_bool_and_distinct_heap_str_keys`는 `i64`·`bool`·동일 내용의 별도 힙 `str` 키를 5개 실행 방식에서, `mixed_workspace_package_boundaries_cover_composite_optional_and_id_maps`는 4-패키지 워크스페이스(`types`·`clif_pkg`·`llvm_pkg`·`app`) 양방향 경계(`u8`, `Rec`, `Id<Item>?`, `(i64?)?`, `Result<i64, str>`)를 JIT·Debug·실제 LLVM Release(`llvm-modules >= 2`)에서, `check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract`는 승인된 미지원 타입(`Wrap(Id<i64>)`, `[{i64: str}]`, `fn(u64) -> ()`)의 `check`/`run`/`build` `E4017` 일치 및 `wasm32-wasip2` Map 순회·enumerate의 정확한 줄 번호 `E4017`을 검증한다. 자동 행렬 검증 중 Cranelift에서 발견된 두 결함(`jit_ownership.rs`의 `specialize_cfg_records`가 `Ty::Map`/`Ty::Fn` 내부 제네릭 레코드를 누락하던 문제, `jit.rs`의 `index_list`가 필드 투영 `m["a"].x`의 문자열 상수 키를 거부하던 문제)을 함께 수정했다.
 
 ### 0.1.5-w7 — 소유권 계측, 속성·차등 테스트 및 실패 주입 (S5-2)
 
@@ -215,7 +217,7 @@
 - [x] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
 - [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
 - [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
-- [ ] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
+- [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
 - [ ] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).
 - [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w10`).
 - [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9`·`w10`).

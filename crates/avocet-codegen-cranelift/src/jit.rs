@@ -4649,6 +4649,7 @@ fn compile_native_cfg_body<M: Module>(
                           ty: &Ty,
                           index: &MirOperand,
                           site: (u32, u32),
+                          strings: &mut LocalStringSource<'_>,
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -4657,9 +4658,7 @@ fn compile_native_cfg_body<M: Module>(
                     MirOperand::ConstInt(raw) => {
                         builder.ins().iconst(types::I64, parse_int_literal(raw)?)
                     }
-                    MirOperand::ConstStr(_) => {
-                        return Err("unsupported CFG map string index".to_string());
-                    }
+                    MirOperand::ConstStr(s) => strings.emit_static_string(builder, ptr_ty, s)?,
                     MirOperand::ConstBool(value) => {
                         builder.ins().iconst(types::I64, i64::from(*value))
                     }
@@ -4753,6 +4752,7 @@ fn compile_native_cfg_body<M: Module>(
                           base: &MirPlace,
                           index: &MirOperand,
                           site: (u32, u32),
+                          strings: &mut LocalStringSource<'_>,
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -4781,7 +4781,16 @@ fn compile_native_cfg_body<M: Module>(
                 list = load_layout_value(&mut *builder, list, offset as i32, &fty);
                 list_ty = fty.clone();
             }
-            index_list(builder, list, &list_ty, index, site, local_vars, temp_vars)
+            index_list(
+                builder,
+                list,
+                &list_ty,
+                index,
+                site,
+                strings,
+                local_vars,
+                temp_vars,
+            )
         };
 
         // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
@@ -4899,6 +4908,7 @@ fn compile_native_cfg_body<M: Module>(
         let eval_field = |builder: &mut FunctionBuilder<'_>,
                           base: &MirPlace,
                           field: &String,
+                          strings: &mut LocalStringSource<'_>,
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -4922,7 +4932,15 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 // `xs[i].name`: a field of a record element.
                 MirPlace::Index { base, index, site } => {
-                    eval_index(builder, base.as_ref(), index, *site, local_vars, temp_vars)?
+                    eval_index(
+                        builder,
+                        base.as_ref(),
+                        index,
+                        *site,
+                        strings,
+                        local_vars,
+                        temp_vars,
+                    )?
                 }
                 other => {
                     return Err(format!("unsupported CFG field base: {other}"));
@@ -5004,6 +5022,7 @@ fn compile_native_cfg_body<M: Module>(
 
         let eval_place = |builder: &mut FunctionBuilder<'_>,
                           place: &MirPlace,
+                          strings: &mut LocalStringSource<'_>,
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
@@ -5018,7 +5037,7 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 MirPlace::ReturnSlot => Ok((builder.use_var(ret_var), cfg.return_type.clone())),
                 MirPlace::Field { base, field } => {
-                    eval_field(builder, base, field, local_vars, temp_vars)
+                    eval_field(builder, base, field, strings, local_vars, temp_vars)
                 }
                 // `r.items[i]`: an element of a list field.
                 MirPlace::Index { base, index, site } => match base.as_ref() {
@@ -5026,8 +5045,11 @@ fn compile_native_cfg_body<M: Module>(
                         base: record,
                         field,
                     } => {
-                        let (list, ty) = eval_field(builder, record, field, local_vars, temp_vars)?;
-                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
+                        let (list, ty) =
+                            eval_field(builder, record, field, strings, local_vars, temp_vars)?;
+                        index_list(
+                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
+                        )
                     }
                     // `xss[i][j]`: an element of an inner list.
                     MirPlace::Index {
@@ -5040,12 +5062,15 @@ fn compile_native_cfg_body<M: Module>(
                             outer,
                             outer_index,
                             *outer_site,
+                            strings,
                             local_vars,
                             temp_vars,
                         )?;
-                        index_list(builder, list, &ty, index, *site, local_vars, temp_vars)
+                        index_list(
+                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
+                        )
                     }
-                    _ => eval_index(builder, base, index, *site, local_vars, temp_vars),
+                    _ => eval_index(builder, base, index, *site, strings, local_vars, temp_vars),
                 },
             }
         };
@@ -5057,7 +5082,7 @@ fn compile_native_cfg_body<M: Module>(
                        temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
             match op {
-                MirOperand::Place(p) => eval_place(builder, p, local_vars, temp_vars),
+                MirOperand::Place(p) => eval_place(builder, p, strings, local_vars, temp_vars),
                 MirOperand::ConstInt(s) => Ok((
                     builder.ins().iconst(types::I64, parse_int_literal(s)?),
                     Ty::I64,
@@ -5153,10 +5178,11 @@ fn compile_native_cfg_body<M: Module>(
         // (`avocet_mir::uniqueness`).
         let emit_make_unique = |builder: &mut FunctionBuilder<'_>,
                                 place: &MirPlace,
+                                strings: &mut LocalStringSource<'_>,
                                 local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                                 temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(), String> {
-            let (old, ty) = eval_place(builder, place, local_vars, temp_vars)?;
+            let (old, ty) = eval_place(builder, place, strings, local_vars, temp_vars)?;
             let (_, done) = jit_cow::branch_if_shared(builder, old);
             let copy = jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty)?;
             emit_value_drop(builder, old, &ty);
@@ -5164,7 +5190,8 @@ fn compile_native_cfg_body<M: Module>(
                 MirPlace::Local { id, .. } => write_local(builder, id.0, copy, local_vars),
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
                 MirPlace::Field { base, field } => {
-                    let (record, record_ty) = eval_place(builder, base, local_vars, temp_vars)?;
+                    let (record, record_ty) =
+                        eval_place(builder, base, strings, local_vars, temp_vars)?;
                     let offset = meta
                         .record_slot(&record_ty, field)
                         .map(|(offset, _)| offset)
@@ -5174,12 +5201,14 @@ fn compile_native_cfg_body<M: Module>(
                         .store(MemFlags::new(), copy, record, offset as i32);
                 }
                 MirPlace::Index { base, index, .. } => {
-                    let (list, _) = eval_place(builder, base, local_vars, temp_vars)?;
+                    let (list, _) = eval_place(builder, base, strings, local_vars, temp_vars)?;
                     let index = match index.as_ref() {
                         MirOperand::ConstInt(raw) => {
                             builder.ins().iconst(types::I64, parse_int_literal(raw)?)
                         }
-                        MirOperand::Place(p) => eval_place(builder, p, local_vars, temp_vars)?.0,
+                        MirOperand::Place(p) => {
+                            eval_place(builder, p, strings, local_vars, temp_vars)?.0
+                        }
                         other => return Err(format!("unsupported copy-on-write index {other}")),
                     };
                     let Ty::List(elem_ty) = jit_ownership::cfg_place_ty(cfg, meta, base)
@@ -6335,7 +6364,14 @@ fn compile_native_cfg_body<M: Module>(
                         // `field_assign` checks name the changed record; `construct` checks the
                         // temp the struct literal built.
                         let ptr = if let Some(MirOperand::Place(record)) = record {
-                            eval_place(&mut builder, record, &local_vars, &temp_vars)?.0
+                            eval_place(
+                                &mut builder,
+                                record,
+                                &mut local_strings,
+                                &local_vars,
+                                &temp_vars,
+                            )?
+                            .0
                         } else {
                             let temp: usize = target
                                 .strip_prefix("_t")
@@ -6389,7 +6425,13 @@ fn compile_native_cfg_body<M: Module>(
                     | MirInst::ContractCheck { .. }
                     | MirInst::DeferCleanup { .. } => {}
                     MirInst::Dup { place, .. } => {
-                        let (val, _) = eval_place(&mut builder, place, &local_vars, &temp_vars)?;
+                        let (val, _) = eval_place(
+                            &mut builder,
+                            place,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         builder.ins().call(rt.dup, &[val]);
                     }
                     MirInst::Drop { place, ty } => {
@@ -6398,11 +6440,23 @@ fn compile_native_cfg_body<M: Module>(
                         {
                             continue;
                         }
-                        let (val, _) = eval_place(&mut builder, place, &local_vars, &temp_vars)?;
+                        let (val, _) = eval_place(
+                            &mut builder,
+                            place,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         emit_value_drop(&mut builder, val, ty);
                     }
                     MirInst::MakeUnique { place, .. } => {
-                        emit_make_unique(&mut builder, place, &local_vars, &temp_vars)?;
+                        emit_make_unique(
+                            &mut builder,
+                            place,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                     }
                     MirInst::ListMove {
                         dst,
@@ -6412,8 +6466,20 @@ fn compile_native_cfg_body<M: Module>(
                         site,
                         ..
                     } => {
-                        let (dst_list, _) = eval_place(&mut builder, dst, &local_vars, &temp_vars)?;
-                        let (src_list, _) = eval_place(&mut builder, src, &local_vars, &temp_vars)?;
+                        let (dst_list, _) = eval_place(
+                            &mut builder,
+                            dst,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        let (src_list, _) = eval_place(
+                            &mut builder,
+                            src,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         let (dst_idx, _) = eval_op(
                             &mut builder,
                             dst_index,
@@ -6481,8 +6547,13 @@ fn compile_native_cfg_body<M: Module>(
                         operand,
                         ..
                     } => {
-                        let (base_ptr, base_ty) =
-                            eval_place(&mut builder, field_base, &local_vars, &temp_vars)?;
+                        let (base_ptr, base_ty) = eval_place(
+                            &mut builder,
+                            field_base,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         let (field_offset, fty) = meta
                             .record_slot(&base_ty, field)
                             .ok_or_else(|| format!("unknown field '{field}' of {base_ty}"))?;
@@ -6563,8 +6634,13 @@ fn compile_native_cfg_body<M: Module>(
                         operand,
                         ..
                     } => {
-                        let (lhs, elem_ty) =
-                            eval_place(&mut builder, place, &local_vars, &temp_vars)?;
+                        let (lhs, elem_ty) = eval_place(
+                            &mut builder,
+                            place,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -6623,7 +6699,13 @@ fn compile_native_cfg_body<M: Module>(
                                 check,
                             );
                         }
-                        let (list, _) = eval_place(&mut builder, base, &local_vars, &temp_vars)?;
+                        let (list, _) = eval_place(
+                            &mut builder,
+                            base,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         let (index, _) = eval_op(
                             &mut builder,
                             index,
@@ -6706,7 +6788,13 @@ fn compile_native_cfg_body<M: Module>(
                     // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.
                     MirInst::FfiPin { .. } | MirInst::FfiUnpin { .. } => {}
                     MirInst::PromoteAtomic { place, ty, .. } => {
-                        let (val, _) = eval_place(&mut builder, place, &local_vars, &temp_vars)?;
+                        let (val, _) = eval_place(
+                            &mut builder,
+                            place,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
                         jit_task::promote_capture(
                             meta,
                             &mut builder,
@@ -6793,7 +6881,13 @@ fn compile_native_cfg_body<M: Module>(
                             &args,
                         ) {
                             for step in jit_cow::place_path(receiver) {
-                                emit_make_unique(&mut builder, step, &local_vars, &temp_vars)?;
+                                emit_make_unique(
+                                    &mut builder,
+                                    step,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
                             }
                         }
                         let mut values = Vec::with_capacity(args.len());
@@ -7418,6 +7512,7 @@ fn compile_native_cfg_body<M: Module>(
                                         emit_make_unique(
                                             &mut builder,
                                             step,
+                                            &mut local_strings,
                                             &local_vars,
                                             &temp_vars,
                                         )?;
@@ -7692,8 +7787,13 @@ fn compile_native_cfg_body<M: Module>(
                                 place: old_p,
                                 type_name,
                             } => {
-                                let (old_ptr, old_ty) =
-                                    eval_place(&mut builder, old_p, &local_vars, &temp_vars)?;
+                                let (old_ptr, old_ty) = eval_place(
+                                    &mut builder,
+                                    old_p,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
                                 let heap_fields =
                                     reuse_released_fields(cfg, meta, place, type_name);
                                 let token = if is_aot {
@@ -8189,8 +8289,13 @@ fn compile_native_cfg_body<M: Module>(
                             // A field of a heap record (see `cfg_body_supported`): a heap field
                             // takes the owned value and releases the one it displaces.
                             MirPlace::Field { base, field } => {
-                                let (base_ptr, base_ty) =
-                                    eval_place(&mut builder, base, &local_vars, &temp_vars)?;
+                                let (base_ptr, base_ty) = eval_place(
+                                    &mut builder,
+                                    base,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
                                 let (field_offset, field_ty) =
                                     meta.record_slot(&base_ty, field).ok_or_else(|| {
                                         format!("unknown field '{field}' of {base_ty}")
@@ -8214,8 +8319,13 @@ fn compile_native_cfg_body<M: Module>(
                             }
                             // An element of a list (see `cfg_body_supported`).
                             MirPlace::Index { base, index, site } => {
-                                let (list, list_ty) =
-                                    eval_place(&mut builder, base, &local_vars, &temp_vars)?;
+                                let (list, list_ty) = eval_place(
+                                    &mut builder,
+                                    base,
+                                    &mut local_strings,
+                                    &local_vars,
+                                    &temp_vars,
+                                )?;
                                 let (index, key_ty) = eval_op(
                                     &mut builder,
                                     index,
@@ -8312,7 +8422,13 @@ fn compile_native_cfg_body<M: Module>(
             }
 
             if let Some((tok_place, old_p, reuse_bb, cow_bb)) = fused_reuse {
-                let (old_ptr, _) = eval_place(&mut builder, old_p, &local_vars, &temp_vars)?;
+                let (old_ptr, _) = eval_place(
+                    &mut builder,
+                    old_p,
+                    &mut local_strings,
+                    &local_vars,
+                    &temp_vars,
+                )?;
                 let hdr = builder.ins().load(types::I64, MemFlags::new(), old_ptr, -8);
                 let zero = builder.ins().iconst(types::I64, 0);
                 let is_unique = builder.ins().icmp(IntCC::Equal, hdr, zero);

@@ -467,6 +467,14 @@ pub(super) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
                 visit(ok);
                 visit(err);
             }
+            Ty::Map { key, value } => {
+                visit(key);
+                visit(value);
+            }
+            Ty::Fn { params, ret } => {
+                params.iter_mut().for_each(&mut visit);
+                visit(ret);
+            }
             Ty::Named { name, args } => {
                 let Some(template) = templates.get(name) else {
                     args.iter_mut().for_each(visit);

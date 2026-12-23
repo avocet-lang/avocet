@@ -543,16 +543,14 @@ Map 구현이 관찰하는 값의 성질은 다섯 가지다. 크기 분류, 메
 
 ### 현재 상태
 
-`llvm`에서 `i64` 키로 JIT와 LLVM Release를 확인한 결과다. "`get`·`remove`만 미지원"은 저장과 `[]`는 된다는 뜻이다.
+`0.1.5-w6` 기준 [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 자동 검증 행렬 결과(`AVOCET_TEST_REQUIRE_LLVM=1`)다.
 
-| 상태 | 타입 |
-| --- | --- |
-| 단일 백엔드에서 동작 | T1~T17, T19~T22, `Gen<i64>?`, enum의 Optional |
-| 혼합 좁은 스칼라 회귀 통과 | T2, T3([P1](#확인된-결함), 0.1.5-w1) |
-| `get`·`remove`만 미지원 | T18, `[i64?]`, `[(i64, str)]` |
-| Map과 무관하게 미지원 | `(Id<T>, i64)`, `Result<Id<T>, str>`, `[{i64: str}]` |
-
-T4, T20~T22, `Gen<i64>?`, enum의 Optional은 0.1.5-w2에서 생성·`[]`·대입·COW를 JIT 엄격 할당 감사와 실제 LLVM Release로 확인했다. 동작한다고 적은 타입도 O1~O9 전체와 혼합 양방향을 모두 통과했다는 뜻은 아니다. 그 판정은 S5에서 한다.
+| 상태 | 타입 | 근거 |
+| --- | --- | --- |
+| 통과(`O1`~`O9` × 5개 실행 방식) | T1~T22 전체(26개 구체 항목: `i64`, `bool`, `f32`, `i32`, `u8`, `f64`, `unit`, `str`, `Rec`, `(i64, str)`, `Choice`, `Result<i64, str>`, `str?`, `i64?`, `(i64?)?`, `[str]`, `[Rec]`, `{i64: str}`, `fn(i64) -> i64`, `Id<Item>`, `Id<Item>?`, `Chain`, `Gen<i64>`, `Gen<str>`, `time.Duration`, `[[str]]`) | `map_matrix_e2e.rs` (`matrix_batch1..3`, `o2_missing_map_key_traps`, `key_kinds_matrix`, `mixed_workspace_package_boundaries`) |
+| 런타임 전용 통과 | T23 (32바이트, 16 정렬 Indirect) | `avocet-rt` (`values.rs`, `rt_map_storage_tests.rs`) — 직접 소스 타입 없음 |
+| 승인된 미지원(`E4017`, `check`/`run`/`build` 일치) | 다중 워드 enum payload(`Wrap(Id<i64>)`), `[{i64: str}]`, `fn(u64) -> ()`, WASM-1 Map 순회·enumerate | `map_matrix_e2e.rs` (`check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract`) |
+| 미실행(후속 단계) | 생성 코드 혼합 경계의 정확한 clone/drop/RC 횟수 계측·속성·실패 주입(`w7`), PERF-5(`w8`), ASAN/LSan(`w9`~`w10`) | `0.1.5-w7`~`w10`에서 검증 |
 
 ## 테스트 자동화 및 검증 계획
 
@@ -782,7 +780,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 
 ## Implementation Status
 
-S0~S4(`0.1.5-w1`~`w5`)가 구현되어 있으며 S5~S6은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
+S0~S5-1(`0.1.5-w1`~`w6`)이 구현되어 있으며 S5-2(`w7`)와 S6(`w8`~`w10`)은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
 
 ## Related Documents
 
