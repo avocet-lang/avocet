@@ -5,7 +5,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_avocet"));
@@ -18,8 +21,9 @@ fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let seq = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "avocet-object-cache-{label}-{}-{nonce}",
+        "avocet-object-cache-{label}-{}-{nonce}-{seq}",
         std::process::id()
     ));
     fs::create_dir_all(&dir).unwrap();
@@ -166,9 +170,8 @@ impl Drop for Workspace {
     }
 }
 
-#[test]
-fn edits_recompile_only_the_functions_whose_code_changes() {
-    let ws = Workspace::new("edits");
+fn assert_edit_steps(label: &str, steps: &[(&str, &str, usize, &str, &str)]) {
+    let ws = Workspace::new(label);
     let (clean, context) = ws.build(&[]);
     let all = clean.defined;
     assert!(all > API_FUNCTIONS, "{context}");
@@ -176,33 +179,6 @@ fn edits_recompile_only_the_functions_whose_code_changes() {
     assert_eq!(clean.output, "6 7 16", "{context}");
     assert_eq!(clean.warnings, ["W4025"], "{context}");
 
-    // (edit, recompiled functions, program output, warnings)
-    let steps: &[(&str, &str, usize, &str, &str)] = &[
-        // Nothing changed.
-        ("", "", 0, "6 7 16", "W4025"),
-        // Only the API status: new diagnostics, the same code.
-        (
-            "@deprecated(since: \"0.1.0\")",
-            "@experimental",
-            0,
-            "6 7 16",
-            "W4026",
-        ),
-        // One body, with one more trap site: other functions keep their code.
-        ("return x * 3", "return x * 3 + 2", 1, "8 7 16", "W4026"),
-        // `@inline`: the callers inline `twice`; `twice` itself is unchanged.
-        ("fn twice", "@inline\nfn twice", 2, "8 7 16", "W4026"),
-        // The inlined body: `twice` and both callers that inline it.
-        ("return x + x", "return x * 2", 3, "8 7 16", "W4026"),
-        // A line shift: these functions hold no source position (an overflow report has none).
-        (
-            "@experimental",
-            "// moved\n\n@experimental",
-            0,
-            "8 7 16",
-            "W4026",
-        ),
-    ];
     for (from, to, recompiled, output, warning) in steps {
         if !from.is_empty() {
             ws.edit_api(from, to);
@@ -216,6 +192,66 @@ fn edits_recompile_only_the_functions_whose_code_changes() {
         };
         assert_eq!(build, expected, "after {from:?} -> {to:?}\n{context}");
     }
+}
+
+#[test]
+fn unchanged_and_status_only_edits_reuse_all_cached_functions() {
+    assert_edit_steps(
+        "edits-status",
+        &[
+            // Nothing changed.
+            ("", "", 0, "6 7 16", "W4025"),
+            // Only the API status: new diagnostics, the same code.
+            (
+                "@deprecated(since: \"0.1.0\")",
+                "@experimental",
+                0,
+                "6 7 16",
+                "W4026",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn body_edit_recompiles_only_the_changed_function() {
+    assert_edit_steps(
+        "edits-body",
+        &[
+            // One body, with one more trap site: other functions keep their code.
+            ("return x * 3", "return x * 3 + 2", 1, "8 7 16", "W4025"),
+        ],
+    );
+}
+
+#[test]
+fn inline_hint_and_inlined_body_edits_recompile_only_affected_functions() {
+    assert_edit_steps(
+        "edits-inline",
+        &[
+            // `@inline`: the callers inline `twice`; `twice` itself is unchanged.
+            ("fn twice", "@inline\nfn twice", 2, "6 7 16", "W4025"),
+            // The inlined body: `twice` and both callers that inline it.
+            ("return x + x", "return x * 2", 3, "6 7 16", "W4025"),
+        ],
+    );
+}
+
+#[test]
+fn comment_line_shift_without_position_constants_reuses_all_functions() {
+    assert_edit_steps(
+        "edits-line-shift",
+        &[
+            // A line shift: these functions hold no source position (an overflow report has none).
+            (
+                "@deprecated(since: \"0.1.0\")",
+                "// moved\n\n@deprecated(since: \"0.1.0\")",
+                0,
+                "6 7 16",
+                "W4025",
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -264,43 +300,68 @@ fn a_cached_build_matches_a_clean_build() {
     );
 }
 
-#[test]
-fn a_damaged_foreign_or_unwritable_pack_only_costs_a_recompile() {
-    let ws = Workspace::new("damage");
+fn assert_damaged_pack_recompiles_module(label: &str, corrupt: impl FnOnce(&[u8]) -> Vec<u8>) {
+    let ws = Workspace::new(&format!("damage-{label}"));
     let (clean, context) = ws.build(&[]);
     let all = clean.defined;
     let pack = ws.api_pack();
     let intact = fs::read(&pack).unwrap_or_else(|e| panic!("{e}: {context}"));
 
-    let mut flipped = intact.clone();
-    let middle = flipped.len() / 2;
-    flipped[middle] ^= 0x40;
-    let mut foreign = b"AVOCETPK".to_vec();
-    foreign.extend_from_slice(&u32::MAX.to_le_bytes());
-    foreign.extend_from_slice(&intact[12..]);
-    let damages: [(&str, Vec<u8>); 4] = [
-        ("flipped byte", flipped),
-        ("truncated", intact[..intact.len() - 7].to_vec()),
-        ("other format", foreign),
-        ("empty", Vec::new()),
-    ];
-    for (label, bytes) in damages {
-        fs::write(&pack, bytes).unwrap();
-        let (build, context) = ws.build(&[]);
-        assert_eq!(build.output, "6 7 16", "{label}\n{context}");
-        assert_eq!(
-            (build.reused, build.defined),
-            (all - API_FUNCTIONS, all),
-            "{label}\n{context}"
-        );
-        // The build wrote the pack again.
-        let (again, context) = ws.build(&[]);
-        assert_eq!(
-            (again.reused, again.output.as_str()),
-            (all, "6 7 16"),
-            "{label}\n{context}"
-        );
-    }
+    fs::write(&pack, corrupt(&intact)).unwrap();
+    let (build, context) = ws.build(&[]);
+    assert_eq!(build.output, "6 7 16", "{label}\n{context}");
+    assert_eq!(
+        (build.reused, build.defined),
+        (all - API_FUNCTIONS, all),
+        "{label}\n{context}"
+    );
+    // The build wrote the pack again.
+    let (again, context) = ws.build(&[]);
+    assert_eq!(
+        (again.reused, again.output.as_str()),
+        (all, "6 7 16"),
+        "{label}\n{context}"
+    );
+}
+
+#[test]
+fn a_flipped_byte_pack_only_costs_a_recompile() {
+    assert_damaged_pack_recompiles_module("flipped", |intact| {
+        let mut flipped = intact.to_vec();
+        let middle = flipped.len() / 2;
+        flipped[middle] ^= 0x40;
+        flipped
+    });
+}
+
+#[test]
+fn a_truncated_pack_only_costs_a_recompile() {
+    assert_damaged_pack_recompiles_module("truncated", |intact| {
+        intact[..intact.len() - 7].to_vec()
+    });
+}
+
+#[test]
+fn a_foreign_format_pack_only_costs_a_recompile() {
+    assert_damaged_pack_recompiles_module("foreign", |intact| {
+        let mut foreign = b"AVOCETPK".to_vec();
+        foreign.extend_from_slice(&u32::MAX.to_le_bytes());
+        foreign.extend_from_slice(&intact[12..]);
+        foreign
+    });
+}
+
+#[test]
+fn an_empty_pack_only_costs_a_recompile() {
+    assert_damaged_pack_recompiles_module("empty", |_| Vec::new());
+}
+
+#[test]
+fn an_unwritable_pack_only_costs_a_recompile() {
+    let ws = Workspace::new("damage-unwritable");
+    let (clean, _) = ws.build(&[]);
+    let all = clean.defined;
+    let pack = ws.api_pack();
 
     // A pack that cannot be read or replaced: the build compiles and succeeds every time.
     fs::remove_file(&pack).unwrap();

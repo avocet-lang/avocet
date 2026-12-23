@@ -62,7 +62,7 @@ fn write(path: &Path, contents: &str) {
 }
 
 #[test]
-fn numeric_w5_traps_and_normal_paths_match_across_backends() {
+fn numeric_w5_normal_paths_match_across_backends() {
     let dir = scratch();
     let valid = dir.join("valid.avo");
     write(
@@ -98,121 +98,150 @@ fn numeric_w5_traps_and_normal_paths_match_across_backends() {
     } else {
         assert!(std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none());
     }
+    let _ = fs::remove_dir_all(dir);
+}
 
-    for (name, test_source, main_source, code, jit_details, runtime_details) in [
-        (
-            "shift",
-            "test \"bad shift\" {\n    let count: i64 = 64\n    assert (i8(1) << count) == 0\n}\n",
-            "pub fn main() {\n    let count: i64 = 64\n    println(i8(1) << count)\n}\n",
-            "E3024",
-            "64 (i64) for i8",
-            "64 (i64) for i8 (8-bit operand)",
-        ),
-        (
-            "shift_unsigned_max",
-            "test \"bad unsigned shift\" {\n    let count: u64 = 18446744073709551615\n    assert (u8(1) << count) == 0\n}\n",
-            "pub fn main() {\n    let count: u64 = 18446744073709551615\n    println(u8(1) << count)\n}\n",
-            "E3024",
-            "18446744073709551615 (u64) for u8",
-            "18446744073709551615 (u64) for u8 (8-bit operand)",
-        ),
-        (
-            "shift_assign",
-            "test \"bad shift assignment\" {\n    let mut value: u8 = 1\n    let count: i64 = 8\n    value <<= count\n}\n",
-            "pub fn main() {\n    let mut value: u8 = 1\n    let count: i64 = 8\n    value <<= count\n}\n",
-            "E3024",
-            "8 (i64) for u8",
-            "8 (i64) for u8 (8-bit operand)",
-        ),
-        (
-            "clamp_reversed",
-            "test \"bad clamp\" {\n    assert 1.0.clamp(3.0, 2.0) == 2.0\n}\n",
-            "pub fn main() {\n    println(1.0.clamp(3.0, 2.0))\n}\n",
-            "E3025",
-            "lo=3 (f64), hi=2 (f64)",
-            "lo=3, hi=2 (f64)",
-        ),
-        (
-            "clamp_nan",
-            "test \"NaN clamp\" {\n    let nan: f64 = 0.0 / 0.0\n    assert 1.0.clamp(nan, 2.0) == 1.0\n}\n",
-            "pub fn main() {\n    let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0))\n}\n",
-            "E3025",
-            "lo=NaN (f64), hi=2 (f64)",
-            "lo=NaN, hi=2 (f64)",
-        ),
-    ] {
-        let test_path = dir.join(format!("{name}_test.avo"));
-        write(&test_path, test_source);
-        let jit = avocet()
-            .args(["test", "--error-format=ai-json"])
-            .arg(&test_path)
-            .output()
-            .unwrap();
-        assert!(!jit.status.success(), "{}", text(&jit));
-        let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
-        assert_eq!(report["diagnostics"][0]["code"], code, "{}", text(&jit));
-        assert!(
-            report["diagnostics"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains(jit_details)
-        );
-        let primary = &report["diagnostics"][0]["spans"][0];
-        let snippet = primary["snippet"].as_str().unwrap_or_default();
-        if code == "E3024" {
-            let width =
-                primary["col_end"].as_u64().unwrap() - primary["col_start"].as_u64().unwrap();
-            assert_eq!(
-                width,
-                if name == "shift_assign" { 3 } else { 2 },
-                "{}",
-                text(&jit)
-            );
-            assert!(snippet.contains(if name == "shift_assign" { "<<=" } else { "<<" }));
-        } else {
-            assert!(snippet.contains(".clamp"), "{}", text(&jit));
-        }
-
-        let main_path = dir.join(format!("{name}_main.avo"));
-        write(&main_path, main_source);
-        let debug = dir.join(format!("{name}_debug"));
-        build(&main_path, &debug, false);
-        let debug_run = Command::new(&debug).output().unwrap();
-        assert_eq!(debug_run.status.code(), Some(101), "{}", text(&debug_run));
-        assert!(
-            String::from_utf8_lossy(&debug_run.stderr).contains(code),
+fn assert_numeric_w5_trap(
+    name: &str,
+    test_source: &str,
+    main_source: &str,
+    code: &str,
+    jit_details: &str,
+    runtime_details: &str,
+) {
+    let dir = scratch();
+    let test_path = dir.join(format!("{name}_test.avo"));
+    write(&test_path, test_source);
+    let jit = avocet()
+        .args(["test", "--error-format=ai-json"])
+        .arg(&test_path)
+        .output()
+        .unwrap();
+    assert!(!jit.status.success(), "{}", text(&jit));
+    let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["code"], code, "{}", text(&jit));
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(jit_details)
+    );
+    let primary = &report["diagnostics"][0]["spans"][0];
+    let snippet = primary["snippet"].as_str().unwrap_or_default();
+    if code == "E3024" {
+        let width = primary["col_end"].as_u64().unwrap() - primary["col_start"].as_u64().unwrap();
+        assert_eq!(
+            width,
+            if name == "shift_assign" { 3 } else { 2 },
             "{}",
-            text(&debug_run)
+            text(&jit)
+        );
+        assert!(snippet.contains(if name == "shift_assign" { "<<=" } else { "<<" }));
+    } else {
+        assert!(snippet.contains(".clamp"), "{}", text(&jit));
+    }
+
+    let main_path = dir.join(format!("{name}_main.avo"));
+    write(&main_path, main_source);
+    let debug = dir.join(format!("{name}_debug"));
+    build(&main_path, &debug, false);
+    let debug_run = Command::new(&debug).output().unwrap();
+    assert_eq!(debug_run.status.code(), Some(101), "{}", text(&debug_run));
+    assert!(
+        String::from_utf8_lossy(&debug_run.stderr).contains(code),
+        "{}",
+        text(&debug_run)
+    );
+    assert!(
+        String::from_utf8_lossy(&debug_run.stderr).contains(runtime_details),
+        "{}",
+        text(&debug_run)
+    );
+
+    if avocet_codegen_mlir::find_llvm_o3_compiler().is_some() {
+        let release = dir.join(format!("{name}_release"));
+        build(&main_path, &release, true);
+        let release_run = Command::new(&release).output().unwrap();
+        assert_eq!(
+            release_run.status.code(),
+            Some(101),
+            "{}",
+            text(&release_run)
         );
         assert!(
-            String::from_utf8_lossy(&debug_run.stderr).contains(runtime_details),
+            String::from_utf8_lossy(&release_run.stderr).contains(code),
             "{}",
-            text(&debug_run)
+            text(&release_run)
         );
-
-        if avocet_codegen_mlir::find_llvm_o3_compiler().is_some() {
-            let release = dir.join(format!("{name}_release"));
-            build(&main_path, &release, true);
-            let release_run = Command::new(&release).output().unwrap();
-            assert_eq!(
-                release_run.status.code(),
-                Some(101),
-                "{}",
-                text(&release_run)
-            );
-            assert!(
-                String::from_utf8_lossy(&release_run.stderr).contains(code),
-                "{}",
-                text(&release_run)
-            );
-            assert!(
-                String::from_utf8_lossy(&release_run.stderr).contains(runtime_details),
-                "{}",
-                text(&release_run)
-            );
-        }
+        assert!(
+            String::from_utf8_lossy(&release_run.stderr).contains(runtime_details),
+            "{}",
+            text(&release_run)
+        );
+    } else {
+        assert!(std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none());
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn numeric_w5_shift_trap_matches_across_backends() {
+    assert_numeric_w5_trap(
+        "shift",
+        "test \"bad shift\" {\n    let count: i64 = 64\n    assert (i8(1) << count) == 0\n}\n",
+        "pub fn main() {\n    let count: i64 = 64\n    println(i8(1) << count)\n}\n",
+        "E3024",
+        "64 (i64) for i8",
+        "64 (i64) for i8 (8-bit operand)",
+    );
+}
+
+#[test]
+fn numeric_w5_shift_unsigned_max_trap_matches_across_backends() {
+    assert_numeric_w5_trap(
+        "shift_unsigned_max",
+        "test \"bad unsigned shift\" {\n    let count: u64 = 18446744073709551615\n    assert (u8(1) << count) == 0\n}\n",
+        "pub fn main() {\n    let count: u64 = 18446744073709551615\n    println(u8(1) << count)\n}\n",
+        "E3024",
+        "18446744073709551615 (u64) for u8",
+        "18446744073709551615 (u64) for u8 (8-bit operand)",
+    );
+}
+
+#[test]
+fn numeric_w5_shift_assign_trap_matches_across_backends() {
+    assert_numeric_w5_trap(
+        "shift_assign",
+        "test \"bad shift assignment\" {\n    let mut value: u8 = 1\n    let count: i64 = 8\n    value <<= count\n}\n",
+        "pub fn main() {\n    let mut value: u8 = 1\n    let count: i64 = 8\n    value <<= count\n}\n",
+        "E3024",
+        "8 (i64) for u8",
+        "8 (i64) for u8 (8-bit operand)",
+    );
+}
+
+#[test]
+fn numeric_w5_clamp_reversed_trap_matches_across_backends() {
+    assert_numeric_w5_trap(
+        "clamp_reversed",
+        "test \"bad clamp\" {\n    assert 1.0.clamp(3.0, 2.0) == 2.0\n}\n",
+        "pub fn main() {\n    println(1.0.clamp(3.0, 2.0))\n}\n",
+        "E3025",
+        "lo=3 (f64), hi=2 (f64)",
+        "lo=3, hi=2 (f64)",
+    );
+}
+
+#[test]
+fn numeric_w5_clamp_nan_trap_matches_across_backends() {
+    assert_numeric_w5_trap(
+        "clamp_nan",
+        "test \"NaN clamp\" {\n    let nan: f64 = 0.0 / 0.0\n    assert 1.0.clamp(nan, 2.0) == 1.0\n}\n",
+        "pub fn main() {\n    let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0))\n}\n",
+        "E3025",
+        "lo=NaN (f64), hi=2 (f64)",
+        "lo=NaN, hi=2 (f64)",
+    );
 }
 
 fn repo_numeric_fixture() -> PathBuf {

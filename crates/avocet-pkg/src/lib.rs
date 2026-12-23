@@ -505,6 +505,7 @@ impl ResolvedWorkspace {
     }
 
     #[cfg(windows)]
+    #[allow(unsafe_code)]
     fn replace_file(temp: &Path, destination: &Path) -> Result<(), String> {
         use std::os::windows::ffi::OsStrExt;
         #[link(name = "Kernel32")]
@@ -519,6 +520,7 @@ impl ResolvedWorkspace {
             .collect();
         const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
         const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        // SAFETY: both paths are NUL-terminated UTF-16 and point to live buffers.
         let ok = unsafe {
             MoveFileExW(
                 from.as_ptr(),

@@ -140,37 +140,45 @@ fn check_case(
     }
 }
 
-fn boundaries(ty: &str, min: &str, max: &str, signed: bool) {
-    let dir = std::env::temp_dir().join(format!("avocet_cor6_{ty}_{}", std::process::id()));
+fn check_binop(
+    dir: &Path,
+    ty: &str,
+    name: &str,
+    expr: (&str, &str, &str),
+    expected: Option<&str>,
+    code: Option<&str>,
+) {
+    let (op, lhs, rhs) = expr;
+    let function = format!("fn calc(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b }}");
+    check_case(
+        dir,
+        ty,
+        name,
+        &function,
+        &format!("calc({lhs}, {rhs})"),
+        expected,
+        code,
+    );
+}
+
+fn boundary_dir(ty: &str, group: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("avocet_cor6_{ty}_{group}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let check =
-        |name: &str, op: &str, lhs: &str, rhs: &str, expected: Option<&str>, code: Option<&str>| {
-            let function = format!("fn calc(a: {ty}, b: {ty}) -> {ty} {{ return a {op} b }}");
-            check_case(
-                &dir,
-                ty,
-                name,
-                &function,
-                &format!("calc({lhs}, {rhs})"),
-                expected,
-                code,
-            );
-        };
-    check("add_max", "+", max, "0", Some(max), None);
-    check("add_over", "+", max, "1", None, Some("E3021"));
-    check("sub_under", "-", min, "1", None, Some("E3021"));
-    check("mul_over", "*", max, "2", None, Some("E3021"));
-    check("div_zero", "/", max, "0", None, Some("E3020"));
-    check("rem_zero", "%", max, "0", None, Some("E3020"));
-    check("div_valid", "/", max, "1", Some(max), None);
-    if !signed {
-        let half = (max.parse::<u64>().unwrap() / 2).to_string();
-        check("div_high", "/", max, "2", Some(&half), None);
-        check("rem_high", "%", max, "2", Some("1"), None);
-    }
+    dir
+}
+
+fn add_sub_boundaries(ty: &str, min: &str, max: &str) {
+    let dir = boundary_dir(ty, "add_sub");
+    check_binop(&dir, ty, "add_max", ("+", max, "0"), Some(max), None);
+    check_binop(&dir, ty, "add_over", ("+", max, "1"), None, Some("E3021"));
+    check_binop(&dir, ty, "sub_under", ("-", min, "1"), None, Some("E3021"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn mul_and_misc_boundaries(ty: &str, min: &str, max: &str, signed: bool) {
+    let dir = boundary_dir(ty, "mul_misc");
+    check_binop(&dir, ty, "mul_over", ("*", max, "2"), None, Some("E3021"));
     if signed {
-        check("div_over", "/", min, "-1", None, Some("E3021"));
-        check("rem_min", "%", min, "-1", Some("0"), None);
         check_case(
             &dir,
             ty,
@@ -205,38 +213,73 @@ fn boundaries(ty: &str, min: &str, max: &str, signed: bool) {
     }
     fs::remove_dir_all(dir).unwrap();
 }
-#[test]
-fn i8_boundaries() {
-    boundaries("i8", "-128", "127", true);
+
+fn div_boundaries(ty: &str, min: &str, max: &str, signed: bool) {
+    let dir = boundary_dir(ty, "div");
+    check_binop(&dir, ty, "div_zero", ("/", max, "0"), None, Some("E3020"));
+    check_binop(&dir, ty, "div_valid", ("/", max, "1"), Some(max), None);
+    if signed {
+        check_binop(&dir, ty, "div_over", ("/", min, "-1"), None, Some("E3021"));
+    } else {
+        let half = (max.parse::<u64>().unwrap() / 2).to_string();
+        check_binop(&dir, ty, "div_high", ("/", max, "2"), Some(&half), None);
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
-#[test]
-fn i16_boundaries() {
-    boundaries("i16", "-32768", "32767", true);
+
+fn rem_boundaries(ty: &str, min: &str, max: &str, signed: bool) {
+    let dir = boundary_dir(ty, "rem");
+    check_binop(&dir, ty, "rem_zero", ("%", max, "0"), None, Some("E3020"));
+    if signed {
+        check_binop(&dir, ty, "rem_min", ("%", min, "-1"), Some("0"), None);
+    } else {
+        check_binop(&dir, ty, "rem_high", ("%", max, "2"), Some("1"), None);
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
-#[test]
-fn i32_boundaries() {
-    boundaries("i32", "-2147483648", "2147483647", true);
+
+macro_rules! integer_boundary_tests {
+    ($mod_name:ident, $ty:literal, $min:literal, $max:literal, $signed:expr) => {
+        mod $mod_name {
+            use super::*;
+
+            #[test]
+            fn add_sub() {
+                add_sub_boundaries($ty, $min, $max);
+            }
+
+            #[test]
+            fn mul_and_misc() {
+                mul_and_misc_boundaries($ty, $min, $max, $signed);
+            }
+
+            #[test]
+            fn div() {
+                div_boundaries($ty, $min, $max, $signed);
+            }
+
+            #[test]
+            fn rem() {
+                rem_boundaries($ty, $min, $max, $signed);
+            }
+        }
+    };
 }
-#[test]
-fn i64_boundaries() {
-    boundaries("i64", "-9223372036854775808", "9223372036854775807", true);
-}
-#[test]
-fn u8_boundaries() {
-    boundaries("u8", "0", "255", false);
-}
-#[test]
-fn u16_boundaries() {
-    boundaries("u16", "0", "65535", false);
-}
-#[test]
-fn u32_boundaries() {
-    boundaries("u32", "0", "4294967295", false);
-}
-#[test]
-fn u64_boundaries() {
-    boundaries("u64", "0", "18446744073709551615", false);
-}
+
+integer_boundary_tests!(i8_boundaries, "i8", "-128", "127", true);
+integer_boundary_tests!(i16_boundaries, "i16", "-32768", "32767", true);
+integer_boundary_tests!(i32_boundaries, "i32", "-2147483648", "2147483647", true);
+integer_boundary_tests!(
+    i64_boundaries,
+    "i64",
+    "-9223372036854775808",
+    "9223372036854775807",
+    true
+);
+integer_boundary_tests!(u8_boundaries, "u8", "0", "255", false);
+integer_boundary_tests!(u16_boundaries, "u16", "0", "65535", false);
+integer_boundary_tests!(u32_boundaries, "u32", "0", "4294967295", false);
+integer_boundary_tests!(u64_boundaries, "u64", "0", "18446744073709551615", false);
 
 #[test]
 fn llvm_checked_integer_ir_keeps_all_arithmetic_functions() {
@@ -349,9 +392,8 @@ test "overflow" { println(sum()) }
 }
 
 #[test]
-fn unsigned_negation_and_wide_compound_operations_trap() {
-    let dir = std::env::temp_dir().join(format!("avocet_cor6_extra_{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+fn unsigned_negation_traps() {
+    let dir = boundary_dir("unsigned", "neg");
     for ty in ["u8", "u16", "u32", "u64"] {
         check_case(
             &dir,
@@ -363,14 +405,12 @@ fn unsigned_negation_and_wide_compound_operations_trap() {
             Some("E3021"),
         );
     }
-    for (ty, name, op, lhs, rhs, code) in [
-        ("i64", "sub", "-=", "-9223372036854775808", "1", "E3021"),
-        ("i64", "mul", "*=", "9223372036854775807", "2", "E3021"),
-        ("i64", "div", "/=", "-9223372036854775808", "-1", "E3021"),
-        ("u64", "sub", "-=", "0", "1", "E3021"),
-        ("u64", "mul", "*=", "18446744073709551615", "2", "E3021"),
-        ("u64", "div", "/=", "1", "0", "E3020"),
-    ] {
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn check_wide_compound_traps(ty: &str, cases: &[(&str, &str, &str, &str, &str)]) {
+    let dir = boundary_dir(ty, "compound");
+    for (name, op, lhs, rhs, code) in cases {
         check_case(
             &dir,
             ty,
@@ -384,6 +424,30 @@ fn unsigned_negation_and_wide_compound_operations_trap() {
         );
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn i64_compound_operations_trap() {
+    check_wide_compound_traps(
+        "i64",
+        &[
+            ("sub", "-=", "-9223372036854775808", "1", "E3021"),
+            ("mul", "*=", "9223372036854775807", "2", "E3021"),
+            ("div", "/=", "-9223372036854775808", "-1", "E3021"),
+        ],
+    );
+}
+
+#[test]
+fn u64_compound_operations_trap() {
+    check_wide_compound_traps(
+        "u64",
+        &[
+            ("sub", "-=", "0", "1", "E3021"),
+            ("mul", "*=", "18446744073709551615", "2", "E3021"),
+            ("div", "/=", "1", "0", "E3020"),
+        ],
+    );
 }
 
 #[test]

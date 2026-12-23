@@ -55,7 +55,7 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 
 ## Testing and Verification
 
-패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_and_released_on_its_own`이 WASM까지 확인한다.
+패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_on_its_own`과 `a_shadowed_binding_is_released_on_its_own`이 WASM까지 확인한다.
 
 UTF-8 순회의 값 및 할당은 [JIT 실행 검사](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)와 [Debug·LLVM 실행 검사](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)가 확인한다.
 

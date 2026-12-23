@@ -82,9 +82,9 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 
 | 검증 | 테스트 |
 | --- | --- |
-| 적중한 `build`·`run`이 사람용·AI-JSON 형식 모두에서 처음 빌드와 같은 경고를 출력하고 프런트엔드를 실행하지 않음 | [`build_cache_hits_replay_the_warnings_of_the_cached_build`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs) |
+| 적중한 `build`·`run`이 사람용·AI-JSON 형식 모두에서 처음 빌드와 같은 경고를 출력하고 프런트엔드를 실행하지 않음 | `build_cache_hits_replay_warnings_for_*` ([`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs)) |
 | 상태만 바꾸면 빗나가고 새 경고를 보고하며, 다음 적중은 새 경고를 다시 출력 | 같은 테스트 |
-| 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | [`release_object_cache_ignores_status_and_tracks_inline`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs) |
+| 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs)) |
 
 ## Implementation Status
 

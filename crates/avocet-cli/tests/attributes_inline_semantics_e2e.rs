@@ -11,7 +11,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
 fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_avocet"));
@@ -24,8 +27,9 @@ fn temp_dir(label: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let seq = NEXT_TEMP_DIR.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "avocet-inline-{label}-{}-{nonce}",
+        "avocet-inline-{label}-{}-{nonce}-{seq}",
         std::process::id()
     ));
     fs::create_dir_all(&dir).unwrap();
@@ -109,81 +113,106 @@ fn wasmtime_available() -> bool {
     available
 }
 
-/// Runs `source` (in its own directory `dir`) on every path and returns what each observed.
-fn run_everywhere(dir: &Path, source: &Path, with_tests: bool) -> Vec<(&'static str, Observed)> {
+#[derive(Clone, Copy)]
+enum ExecutionPath {
+    RunAndTest,
+    DebugBuild,
+    ReleaseBuild,
+    Wasm,
+}
+
+/// Runs `source` (in its own directory `dir`) on `exec_path` and returns what it observed.
+fn run_path(
+    dir: &Path,
+    source: &Path,
+    exec_path: ExecutionPath,
+    with_tests: bool,
+) -> Vec<(&'static str, Observed)> {
     let mut seen = Vec::new();
-    let run = cli().arg("run").arg(source).output().unwrap();
-    seen.push(("run", observe(&run, dir, false)));
-    if with_tests {
-        let test = cli()
-            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-            .arg("test")
-            .arg(source)
-            .output()
-            .unwrap();
-        let mut observed = observe(&test, dir, false);
-        // Only the timings differ between runs.
-        observed.stdout = observed
-            .stdout
-            .lines()
-            .map(|line| line.split(" (").next().unwrap_or(line))
-            .collect::<Vec<_>>()
-            .join("\n");
-        seen.push(("test", observed));
-    }
-    for (label, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
-        let exe = dir.join(format!("{label}{}", std::env::consts::EXE_SUFFIX));
-        let build = cli()
-            .arg("build")
-            .args(flags)
-            .arg("-o")
-            .arg(&exe)
-            .arg(source)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{label} build: {build:?}");
-        if label == "release" {
-            check_release_backend(&build, &source.display().to_string());
+    match exec_path {
+        ExecutionPath::RunAndTest => {
+            let run = cli().arg("run").arg(source).output().unwrap();
+            seen.push(("run", observe(&run, dir, false)));
+            if with_tests {
+                let test = cli()
+                    .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+                    .arg("test")
+                    .arg(source)
+                    .output()
+                    .unwrap();
+                let mut observed = observe(&test, dir, false);
+                // Only the timings differ between runs.
+                observed.stdout = observed
+                    .stdout
+                    .lines()
+                    .map(|line| line.split(" (").next().unwrap_or(line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                seen.push(("test", observed));
+            }
         }
-        let output = Command::new(&exe).output().unwrap();
-        seen.push((label, observe(&output, dir, false)));
-    }
-    let wasm = dir.join("prog.wasm");
-    let build = cli()
-        .args(["build", "--target", "wasm32-wasip2", "-o"])
-        .arg(&wasm)
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(build.status.success(), "wasm build: {build:?}");
-    if wasmtime_available() {
-        let output = Command::new("wasmtime")
-            .args([
-                "run",
-                "-C",
-                "cache=n",
-                "--invoke",
-                "wasi:cli/run.run@0.2.3()",
-            ])
-            .arg(dir.join("prog.component.wasm"))
-            .output()
-            .unwrap();
-        let mut observed = observe(&output, dir, true);
-        // `--invoke` prints the result of a completed `run` after the program output.
-        if let Some(stripped) = observed.stdout.strip_suffix("ok\n") {
-            observed.stdout = stripped.to_string();
+        ExecutionPath::DebugBuild | ExecutionPath::ReleaseBuild => {
+            let (label, flags) = match exec_path {
+                ExecutionPath::DebugBuild => ("debug", &[][..]),
+                ExecutionPath::ReleaseBuild => ("release", &["--release"][..]),
+                _ => unreachable!(),
+            };
+            let exe = dir.join(format!("{label}{}", std::env::consts::EXE_SUFFIX));
+            let build = cli()
+                .arg("build")
+                .args(flags)
+                .arg("-o")
+                .arg(&exe)
+                .arg(source)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{label} build: {build:?}");
+            if label == "release" {
+                check_release_backend(&build, &source.display().to_string());
+            }
+            let output = Command::new(&exe).output().unwrap();
+            seen.push((label, observe(&output, dir, false)));
         }
-        seen.push(("wasm", observed));
+        ExecutionPath::Wasm => {
+            let wasm = dir.join("prog.wasm");
+            let build = cli()
+                .args(["build", "--target", "wasm32-wasip2", "-o"])
+                .arg(&wasm)
+                .arg(source)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "wasm build: {build:?}");
+            if wasmtime_available() {
+                let output = Command::new("wasmtime")
+                    .args([
+                        "run",
+                        "-C",
+                        "cache=n",
+                        "--invoke",
+                        "wasi:cli/run.run@0.2.3()",
+                    ])
+                    .arg(dir.join("prog.component.wasm"))
+                    .output()
+                    .unwrap();
+                let mut observed = observe(&output, dir, true);
+                // `--invoke` prints the result of a completed `run` after the program output.
+                if let Some(stripped) = observed.stdout.strip_suffix("ok\n") {
+                    observed.stdout = stripped.to_string();
+                }
+                seen.push(("wasm", observed));
+            }
+        }
     }
     seen
 }
 
 /// Writes `program` and its unhinted copy (blank `@inline` lines) under `root` and returns
-/// what both observed on every path, checking that the two agree path by path.
+/// what both observed on `exec_path`, checking that the two agree path by path.
 fn compare_hinted_and_plain(
     root: &Path,
     name: &str,
     program: &str,
+    exec_path: ExecutionPath,
     with_tests: bool,
 ) -> Vec<(&'static str, Observed)> {
     assert!(program.contains("@inline"), "{name} has no hint");
@@ -203,7 +232,7 @@ fn compare_hinted_and_plain(
         fs::create_dir_all(&dir).unwrap();
         let source = dir.join("prog.avo");
         fs::write(&source, text).unwrap();
-        results.push(run_everywhere(&dir, &source, with_tests));
+        results.push(run_path(&dir, &source, exec_path, with_tests));
     }
     let plain = results.pop().unwrap();
     let hinted = results.pop().unwrap();
@@ -290,10 +319,9 @@ test "ownership through hinted helpers" {
 }
 "#;
 
-#[test]
-fn inline_keeps_evaluation_order_and_value_semantics_on_every_path() {
-    let root = temp_dir("semantics");
-    let seen = compare_hinted_and_plain(&root, "semantics", SEMANTICS, true);
+fn assert_inline_semantics(label: &str, exec_path: ExecutionPath) {
+    let root = temp_dir(&format!("semantics-{label}"));
+    let seen = compare_hinted_and_plain(&root, "semantics", SEMANTICS, exec_path, true);
     for (path, observed) in &seen {
         match *path {
             "test" => assert!(
@@ -310,53 +338,108 @@ fn inline_keeps_evaluation_order_and_value_semantics_on_every_path() {
     fs::remove_dir_all(root).ok();
 }
 
+#[test]
+fn inline_keeps_evaluation_order_and_value_semantics_in_run_and_test() {
+    assert_inline_semantics("run-test", ExecutionPath::RunAndTest);
+}
+
+#[test]
+fn inline_keeps_evaluation_order_and_value_semantics_in_debug_build() {
+    assert_inline_semantics("debug", ExecutionPath::DebugBuild);
+}
+
+#[test]
+fn inline_keeps_evaluation_order_and_value_semantics_in_release_build() {
+    assert_inline_semantics("release", ExecutionPath::ReleaseBuild);
+}
+
+#[test]
+fn inline_keeps_evaluation_order_and_value_semantics_in_wasm() {
+    assert_inline_semantics("wasm", ExecutionPath::Wasm);
+}
+
 /// A trap inside a hinted helper: the program output before it, the exit status and the trap
 /// report (code and message) match the unhinted program on every path. `test` reports the
 /// same failed test.
-#[test]
-fn inline_keeps_traps_and_contract_failures_on_every_path() {
-    const CASES: &[(&str, &str, &str)] = &[
-        (
-            "overflow",
-            "@inline\nfn grow(x: i64) -> i64 {\n    return x * 4 + 1\n}\n",
-            "grow(big())",
-        ),
-        (
-            "index",
-            "@inline\nfn at(xs: [i64], i: i64) -> i64 {\n    return xs[i]\n}\n",
-            "at([1, 2], small())",
-        ),
-        (
-            "requires",
-            "@inline\nfn half(x: i64) -> i64\n    requires x > 0\n{\n    return x / 2\n}\n",
-            "half(0 - small())",
-        ),
-        (
-            "ensures",
-            "@inline\nfn bump(x: i64) -> i64\n    ensures result > x\n{\n    return x\n}\n",
-            "bump(small())",
-        ),
-    ];
-    let root = temp_dir("traps");
-    for (name, helper, call) in CASES {
-        // The operands come from loops so no static check can decide the trap.
-        let program = format!(
-            "{helper}\nfn big() -> i64 {{\n    let mut n = 1\n    let mut i = 0\n    while i < 62 {{\n        n = n * 2\n        i += 1\n    }}\n    return n\n}}\n\nfn small() -> i64 {{\n    let mut n = 0\n    while n < 3 {{\n        n += 1\n    }}\n    return n\n}}\n\nfn main() {{\n    print(\"start \")\n    print(\"{{{call}}}\")\n}}\n\ntest \"trap\" {{\n    assert {call} != 7\n}}\n"
+fn assert_inline_trap(name: &str, helper: &str, call: &str, exec_path: ExecutionPath) {
+    let root = temp_dir(&format!("trap-{name}"));
+    // The operands come from loops so no static check can decide the trap.
+    let program = format!(
+        "{helper}\nfn big() -> i64 {{\n    let mut n = 1\n    let mut i = 0\n    while i < 62 {{\n        n = n * 2\n        i += 1\n    }}\n    return n\n}}\n\nfn small() -> i64 {{\n    let mut n = 0\n    while n < 3 {{\n        n += 1\n    }}\n    return n\n}}\n\nfn main() {{\n    print(\"start \")\n    print(\"{{{call}}}\")\n}}\n\ntest \"trap\" {{\n    assert {call} != 7\n}}\n"
+    );
+    let seen = compare_hinted_and_plain(&root, name, &program, exec_path, true);
+    for (path, observed) in &seen {
+        assert_ne!(
+            observed.code,
+            Some(0),
+            "{name} {path} must fail: {observed:?}"
         );
-        let seen = compare_hinted_and_plain(&root, name, &program, true);
-        for (path, observed) in &seen {
-            assert_ne!(
-                observed.code,
-                Some(0),
-                "{name} {path} must fail: {observed:?}"
-            );
-            if *path != "test" {
-                assert_eq!(observed.stdout, "start ", "{name} {path}: {observed:?}");
-            }
+        if *path != "test" {
+            assert_eq!(observed.stdout, "start ", "{name} {path}: {observed:?}");
         }
     }
     fs::remove_dir_all(root).ok();
 }
+
+const OVERFLOW_HELPER: &str = "@inline\nfn grow(x: i64) -> i64 {\n    return x * 4 + 1\n}\n";
+const INDEX_HELPER: &str = "@inline\nfn at(xs: [i64], i: i64) -> i64 {\n    return xs[i]\n}\n";
+const REQUIRES_HELPER: &str =
+    "@inline\nfn half(x: i64) -> i64\n    requires x > 0\n{\n    return x / 2\n}\n";
+const ENSURES_HELPER: &str =
+    "@inline\nfn bump(x: i64) -> i64\n    ensures result > x\n{\n    return x\n}\n";
+
+macro_rules! trap_path_tests {
+    ($mod_name:ident, $name:literal, $helper:expr, $call:literal) => {
+        mod $mod_name {
+            use super::*;
+
+            #[test]
+            fn run_and_test() {
+                assert_inline_trap($name, $helper, $call, ExecutionPath::RunAndTest);
+            }
+
+            #[test]
+            fn debug_build() {
+                assert_inline_trap($name, $helper, $call, ExecutionPath::DebugBuild);
+            }
+
+            #[test]
+            fn release_build() {
+                assert_inline_trap($name, $helper, $call, ExecutionPath::ReleaseBuild);
+            }
+
+            #[test]
+            fn wasm() {
+                assert_inline_trap($name, $helper, $call, ExecutionPath::Wasm);
+            }
+        }
+    };
+}
+
+trap_path_tests!(
+    inline_keeps_overflow_trap,
+    "overflow",
+    OVERFLOW_HELPER,
+    "grow(big())"
+);
+trap_path_tests!(
+    inline_keeps_index_trap,
+    "index",
+    INDEX_HELPER,
+    "at([1, 2], small())"
+);
+trap_path_tests!(
+    inline_keeps_requires_contract_failure,
+    "requires",
+    REQUIRES_HELPER,
+    "half(0 - small())"
+);
+trap_path_tests!(
+    inline_keeps_ensures_contract_failure,
+    "ensures",
+    ENSURES_HELPER,
+    "bump(small())"
+);
 
 /// `check` reports the same diagnostics, with the same spans, for a program with a hinted
 /// helper whether or not the hint is present: API status warnings and an MVS error in a

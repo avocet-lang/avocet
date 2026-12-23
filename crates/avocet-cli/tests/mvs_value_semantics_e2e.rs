@@ -257,36 +257,33 @@ fn copies_made_by_shared_container_updates_are_released() {
     }
 }
 
-#[test]
-fn a_shadowed_binding_is_updated_and_released_on_its_own() {
+fn verify_shadowed_fixture(fixture: &str, expected: &[&str]) {
     let avocet = env!("CARGO_BIN_EXE_avocet");
-    let values = "tests/wasm/shadowed_bindings.avo";
-    let releases = "tests/ui/pass/shadowed_bindings_release.avo";
-    for fixture in [values, releases] {
-        let tests = Command::new(avocet)
+    let tests = Command::new(avocet)
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(workspace_root().join(fixture))
+        .output()
+        .unwrap();
+    let report = output_lines(&tests).join("\n");
+    assert!(report.contains("1 passed; 0 failed"), "{report}");
+
+    // Executables, because a receiver released twice crashed only there.
+    for flags in [&["run"][..], &["run", "--release"][..]] {
+        let run = Command::new(avocet)
             .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-            .arg("test")
+            .args(flags)
             .arg(workspace_root().join(fixture))
             .output()
             .unwrap();
-        let report = output_lines(&tests).join("\n");
-        assert!(report.contains("1 passed; 0 failed"), "{report}");
+        assert_eq!(output_lines(&run), expected, "{flags:?} {fixture}");
     }
-    // Executables, because a receiver released twice crashed only there.
-    for flags in [&["run"][..], &["run", "--release"][..]] {
-        for (fixture, expected) in [
-            (values, &["232 124 151 36", "1224 124 4"][..]),
-            (releases, &["inner 3", "outer 2", "3", "213"][..]),
-        ] {
-            let run = Command::new(avocet)
-                .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
-                .args(flags)
-                .arg(workspace_root().join(fixture))
-                .output()
-                .unwrap();
-            assert_eq!(output_lines(&run), expected, "{flags:?} {fixture}");
-        }
-    }
+}
+
+#[test]
+fn a_shadowed_binding_is_updated_on_its_own() {
+    let values = "tests/wasm/shadowed_bindings.avo";
+    verify_shadowed_fixture(values, &["232 124 151 36", "1224 124 4"]);
     let lines = node_output(
         "shadowed",
         values,
@@ -296,4 +293,12 @@ fn a_shadowed_binding_is_updated_and_released_on_its_own() {
     if let Some(lines) = lines {
         assert_eq!(lines, ["232 124 151 36 1224 124 4"]);
     }
+}
+
+#[test]
+fn a_shadowed_binding_is_released_on_its_own() {
+    verify_shadowed_fixture(
+        "tests/ui/pass/shadowed_bindings_release.avo",
+        &["inner 3", "outer 2", "3", "213"],
+    );
 }
