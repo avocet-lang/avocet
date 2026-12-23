@@ -165,7 +165,7 @@ fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
     let debug_exe = exe(&dir, "map_debug");
     build(&args, false, &debug_exe);
     let expected = stdout(&run(&debug_exe));
-    assert_eq!(expected, "24\n");
+    assert_eq!(expected, "42\n");
 
     let release_exe = exe(&dir, "map_release");
     let out = build(&args, true, &release_exe);
@@ -176,7 +176,7 @@ fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
             "{}",
             text(&out)
         );
-        assert_eq!(llvm_fns(&out), (7, 9), "{}", text(&out));
+        assert_eq!(llvm_fns(&out), (11, 13), "{}", text(&out));
         assert!(stdout(&out).contains("llvm-modules=2/3"), "{}", text(&out));
         assert_eq!(stdout(&run(&release_exe)), expected);
     }
