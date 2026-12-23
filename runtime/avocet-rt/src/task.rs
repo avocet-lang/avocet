@@ -1253,12 +1253,7 @@ mod timeout_cancellation_tests {
                         assert_eq!(frame.resumed_after_cancel.load(Ordering::Acquire), 0);
                         assert_eq!(
                             *frame.events.lock().unwrap(),
-                            vec![
-                                "entered",
-                                "defer_registered",
-                                "cleaned",
-                                "timeout_returned",
-                            ]
+                            vec!["entered", "defer_registered", "cleaned", "timeout_returned"]
                         );
                     }
                 }));

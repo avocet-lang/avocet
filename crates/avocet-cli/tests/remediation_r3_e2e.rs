@@ -82,13 +82,7 @@ fn async_functions_without_await_compile_and_finish() {
         assert_eq!(
             lines,
             [
-                "19",
-                "got a-1",
-                "nothing",
-                "value 1",
-                "no value",
-                "plain",
-                "value 2"
+                "19", "got a-1", "nothing", "value 1", "no value", "plain", "value 2"
             ],
             "{profile}"
         );
