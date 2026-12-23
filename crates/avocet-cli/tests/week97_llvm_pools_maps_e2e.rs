@@ -1534,3 +1534,249 @@ fn remaining_ui_pass_fallbacks_are_pinned_with_their_reasons() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cranelift_and_llvm_map_descriptors_match_across_concrete_types() {
+    use avocet_diag::SourceFile;
+    use avocet_hir::{Ty, ValueLayouts};
+
+    let src = SourceFile::new(
+        "map_descriptor_parity.avo",
+        r#"
+struct Item { id: i64, name: str }
+struct Gen<T> { value: T }
+struct Node { value: i64, next: Node? }
+enum Change { None, Num(i64), Txt(str) }
+"#,
+    );
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+
+    let layouts = ValueLayouts::new(&hir.program.structs);
+    let enums = &hir.program.enums;
+    let named = |name: &str, args: Vec<Ty>| Ty::Named {
+        name: name.into(),
+        args,
+    };
+    let item = named("Item", vec![]);
+    let id_item = named("std.arena.Id", vec![item.clone()]);
+    let cases = vec![
+        Ty::Unit,
+        Ty::Bool,
+        Ty::I8,
+        Ty::U8,
+        Ty::I16,
+        Ty::U16,
+        Ty::I32,
+        Ty::U32,
+        Ty::I64,
+        Ty::U64,
+        Ty::F32,
+        Ty::F64,
+        named("std.time.Duration", vec![]),
+        Ty::Str,
+        Ty::Optional(Box::new(Ty::Str)),
+        Ty::Optional(Box::new(Ty::I64)),
+        Ty::Optional(Box::new(Ty::Optional(Box::new(Ty::I64)))),
+        id_item.clone(),
+        Ty::Optional(Box::new(id_item)),
+        item.clone(),
+        Ty::Optional(Box::new(item)),
+        Ty::Tuple(vec![Ty::I64, Ty::Str]),
+        named("Change", vec![]),
+        Ty::Result {
+            ok: Box::new(Ty::I64),
+            err: Box::new(Ty::Str),
+        },
+        Ty::List(Box::new(Ty::I64)),
+        Ty::List(Box::new(Ty::Str)),
+        Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
+        Ty::Map {
+            key: Box::new(Ty::I64),
+            value: Box::new(Ty::Str),
+        },
+        Ty::Fn {
+            params: vec![Ty::I64],
+            ret: Box::new(Ty::I64),
+        },
+        named("Gen", vec![Ty::I64]),
+        named("Gen", vec![Ty::Str]),
+        named("Node", vec![]),
+    ];
+
+    for ty in &cases {
+        let clif = avocet_codegen_cranelift::map_descriptor_summary(&layouts, enums, ty)
+            .unwrap_or_else(|e| panic!("Cranelift descriptor failed for {ty}: {e}"));
+        let llvm = avocet_codegen_mlir::llvm_map_descriptor_summary(&layouts, enums, ty)
+            .unwrap_or_else(|| panic!("LLVM descriptor missing for {ty}"));
+        assert_eq!(
+            (
+                clif.abi_version,
+                clif.flags,
+                clif.size,
+                clif.align,
+                clif.has_clone,
+                clif.has_drop,
+            ),
+            (
+                llvm.abi_version,
+                llvm.flags,
+                llvm.size,
+                llvm.align,
+                llvm.has_clone,
+                llvm.has_drop,
+            ),
+            "descriptor mismatch for {ty}"
+        );
+    }
+}
+
+#[test]
+fn llvm_map_v1_unifies_descriptors_cow_and_eliminates_legacy_calls() {
+    let dir = scratch("map_v1_unified_src");
+    let source = dir.join("map_v1_unified.avo");
+    fs::write(
+        &source,
+        r#"
+struct Item { id: i64, label: str }
+
+fn build_first() -> {str: Item?} {
+    let first: {str: Item?} = {"a": Some(Item { id: 1, label: "one" }), "b": none}
+    let second: {str: Item?} = {"c": Some(Item { id: 2, label: "two" })}
+    if second.contains("c") {
+        return first
+    }
+    return second
+}
+
+fn exercise_maps() -> i64 {
+    let mut m = build_first()
+    let snap = m
+    let third: {str: Item?} = {"x": Some(Item { id: 3, label: "three" })}
+    m["a"] = Some(Item { id: 10, label: "updated" })
+    m["z"] = none
+    let mut score = 0
+    match m.get("a") {
+        Some(Some(item)) => { score += item.id }
+        _ => {}
+    }
+    match m.get("b") {
+        Some(none) => { score += 100 }
+        _ => {}
+    }
+    match m.get("missing") {
+        none => { score += 1000 }
+        _ => {}
+    }
+    match snap.get("a") {
+        Some(Some(item)) => { score += item.id }
+        _ => {}
+    }
+    match m.remove("a") {
+        Some(Some(item)) => { score += item.id }
+        _ => {}
+    }
+    let keys = m.keys()
+    score += keys.len + third.len
+
+    let mut units: {i64: ()} = {1: (), 2: ()}
+    let unit_snap = units
+    units[3] = ()
+    let _u = units[1]
+    match units.get(2) {
+        Some(_) => { score += 10000 }
+        none => {}
+    }
+    match units.get(99) {
+        none => { score += 100000 }
+        Some(_) => {}
+    }
+    match units.remove(2) {
+        Some(_) => { score += 1000000 }
+        none => {}
+    }
+    score += units.len + unit_snap.len
+    return score
+}
+
+fn main() {
+    println(exercise_maps())
+}
+
+test "unified v1 map ops and unit values" {
+    assert exercise_maps() == 1111128
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    debug_and_release("map_v1_unified", &source, 3, 3, &[], Some("1111128\n"));
+
+    let ir_path = dir.join("map_v1_unified.ll");
+    let release = exe(&dir, "release_ir");
+    let out = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&release)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        assert_eq!(count(&out, "llvm-fns"), (3, 3), "{}", text(&out));
+        let ir = fs::read_to_string(&ir_path).unwrap();
+        for required in [
+            "call i32 @avocet_map_new_v1(",
+            "call i32 @avocet_map_insert_owned_v1(",
+            "call i32 @avocet_map_get_owned_v1(",
+            "call i32 @avocet_map_remove_owned_v1(",
+            "call i64 @avocet_map_contains_v1(",
+            "call ptr @avocet_map_keys_v1(",
+            "call i64 @avocet_map_len(",
+            "call i32 @avocet_map_cow_owned_v1(",
+            "call void @avocet_map_drop_v1(",
+            "{ i32 1, i32 0, i64 0, i64 1, ptr null, ptr null }",
+        ] {
+            assert!(ir.contains(required), "missing {required} in IR\n{ir}");
+        }
+        for forbidden in [
+            "@avocet_cow_map",
+            "@avocet_map_new(",
+            "@avocet_map_insert(",
+            "@avocet_map_get(",
+            "@avocet_map_copy(",
+            "@avocet_map_drop(",
+            "@avocet_value_descriptor_v1_for_",
+        ] {
+            assert!(!ir.contains(forbidden), "unexpected legacy {forbidden} in IR\n{ir}");
+        }
+        // Three `{str: Item?}` literals across two functions share one descriptor and one callback pair.
+        assert_eq!(
+            ir.matches("= internal constant { i32, i32, i64, i64, ptr, ptr }").count(),
+            2,
+            "expected exactly two descriptors (Item? and unit)\n{ir}"
+        );
+        assert_eq!(
+            ir.matches("define internal i32 @avocet.map.clone.").count(),
+            1,
+            "expected one deduplicated clone callback\n{ir}"
+        );
+        assert_eq!(
+            ir.matches("define internal void @avocet.map.drop.").count(),
+            1,
+            "expected one deduplicated drop callback\n{ir}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

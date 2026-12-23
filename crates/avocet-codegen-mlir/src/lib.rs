@@ -30,6 +30,7 @@ mod wasm_pool;
 mod wasm_system;
 pub mod wit;
 
+pub use lower::{LlvmMapDescriptorSummary, llvm_map_descriptor_summary};
 pub use contract_opt::{ContractOptStats, RangeEnv, SymTerm, run_contract_range_opt_pass};
 pub use dialect::{
     ArithFloatBinOp, ArithIntBinOp, CmpFPred, CmpIPred, DialectOpCounts, MlirAttr, MlirBlock,

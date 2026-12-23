@@ -437,6 +437,36 @@ fn map_key_kind(ty: &Ty) -> Option<avocet_rt::MapKeyKind> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LlvmMapDescriptorSummary {
+    pub abi_version: u32,
+    pub flags: u32,
+    pub size: usize,
+    pub align: usize,
+    pub has_clone: bool,
+    pub has_drop: bool,
+}
+
+/// Computes the LLVM `ValueDescriptorV1` summary for a concrete Map value type using the shared
+/// MIR `MapValuePlan` and LLVM release encoder.
+pub fn llvm_map_descriptor_summary(
+    layouts: &ValueLayouts<'_>,
+    enums: &[avocet_hir::HirEnum],
+    ty: &Ty,
+) -> Option<LlvmMapDescriptorSummary> {
+    let enum_defs: EnumDefs = enums.iter().map(|e| (e.name.clone(), e.clone())).collect();
+    let (size, align, release) = map_descriptor_attrs(layouts, &enum_defs, ty)?;
+    let managed = release != "w";
+    Some(LlvmMapDescriptorSummary {
+        abi_version: 1,
+        flags: 0,
+        size,
+        align,
+        has_clone: managed,
+        has_drop: managed,
+    })
+}
+
 fn map_descriptor_attrs(
     layouts: &ValueLayouts<'_>,
     enums: &EnumDefs,
@@ -452,6 +482,14 @@ fn map_descriptor_attrs(
         return None;
     }
     Some((layout.size, layout.align, release))
+}
+
+fn map_value_layout_attrs(size: usize, align: usize, value_ty: &Ty) -> Vec<(String, MlirAttr)> {
+    vec![
+        ("value_size".into(), MlirAttr::Int(size as i64)),
+        ("value_align".into(), MlirAttr::Int(align as i64)),
+        ("value_ty".into(), MlirAttr::Type(ty_to_mlir(value_ty))),
+    ]
 }
 
 /// Encode the shared ownership graph for the existing LLVM callback generator. The encoding
@@ -1989,11 +2027,27 @@ impl<'a> FnLowerer<'a> {
                 let (map_v, map_ty) = self.lower_place_read(base, ops);
                 let key = self.lower_operand(index, ops);
                 let key_str = key.1 == MlirType::AvocetStr;
+                let mut attrs = vec![("key_str".to_string(), MlirAttr::Bool(key_str))];
+                let (val, val_ty) = match self.place_avo_ty(base) {
+                    Some(Ty::Map { value, .. }) => {
+                        if let Some((size, align, _)) =
+                            map_descriptor_attrs(self.value_layouts, self.enum_defs, &value)
+                        {
+                            attrs.extend(map_value_layout_attrs(size, align, &value));
+                            let expected_ty = ty_to_mlir(&value);
+                            let coerced = self.coerce_type(val, &val_ty, &expected_ty, ops);
+                            (coerced, expected_ty)
+                        } else {
+                            (val, val_ty)
+                        }
+                    }
+                    _ => (val, val_ty),
+                };
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.map_insert".to_string(),
                     result: None,
                     operands: vec![(map_v, map_ty), key, (val, val_ty)],
-                    attrs: vec![("key_str".to_string(), MlirAttr::Bool(key_str))],
+                    attrs,
                 });
             }
             MirPlace::Index { base, index, site } => {
@@ -2995,12 +3049,13 @@ impl<'a> FnLowerer<'a> {
                 }
                 let res = self.fresh_val();
                 let attrs = kinds
-                    .map(|(key, (size, align, release), _)| {
+                    .map(|(key, (size, align, release), value_mlir_ty)| {
                         vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
                             ("value_size".to_string(), MlirAttr::Int(size as i64)),
                             ("value_align".to_string(), MlirAttr::Int(align as i64)),
                             ("value_release".to_string(), MlirAttr::Str(release)),
+                            ("value_ty".to_string(), MlirAttr::Type(value_mlir_ty)),
                         ]
                     })
                     .unwrap_or_default();
@@ -3342,7 +3397,8 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
+                    && let Some((size, align, _)) =
+                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
                 {
                     let result = self.fresh_val();
                     let result_ty = Ty::Optional(value.clone());
@@ -3351,26 +3407,20 @@ impl<'a> FnLowerer<'a> {
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
                     ];
+                    let mut attrs = map_value_layout_attrs(size, align, value);
+                    attrs.push((
+                        "value_signed".into(),
+                        MlirAttr::Bool(matches!(value.as_ref(), Ty::I8 | Ty::I16 | Ty::I32)),
+                    ));
+                    attrs.push((
+                        "niche_optional".into(),
+                        MlirAttr::Bool(avocet_hir::is_niche_optional(&result_ty)),
+                    ));
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_try_get".into(),
                         result: Some((result.clone(), result_mlir_ty.clone())),
                         operands,
-                        attrs: vec![
-                            (
-                                "value_llvm_ty".into(),
-                                MlirAttr::Str(
-                                    crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
-                                        .into_owned(),
-                                ),
-                            ),
-                            (
-                                "value_signed".into(),
-                                MlirAttr::Bool(matches!(
-                                    value.as_ref(),
-                                    Ty::I8 | Ty::I16 | Ty::I32
-                                )),
-                            ),
-                        ],
+                        attrs,
                     });
                     return (result, result_mlir_ty);
                 }
@@ -3380,7 +3430,8 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
+                    && let Some((size, align, _)) =
+                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
                 {
                     let result = self.fresh_val();
                     let ty = ty_to_mlir(value);
@@ -3392,7 +3443,7 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.map_get".into(),
                         result: Some((result.clone(), ty.clone())),
                         operands,
-                        attrs: Vec::new(),
+                        attrs: map_value_layout_attrs(size, align, value),
                     });
                     // A narrow integer value reads into a word by its signedness, as a list
                     // element does (`widen_int_types`).
@@ -3410,37 +3461,33 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
+                    && let Some((size, align, _)) =
+                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
                 {
                     let result = self.fresh_val();
+                    let opt_ty = Ty::Optional(value.clone());
                     let result_ty = expected_ty
                         .cloned()
-                        .unwrap_or_else(|| ty_to_mlir(&Ty::Optional(value.clone())));
+                        .unwrap_or_else(|| ty_to_mlir(&opt_ty));
                     let (unique_map, unique_map_ty) = self.lower_wasm_make_unique(place, &ty, ops);
                     let operands = vec![
                         (unique_map, unique_map_ty),
                         self.lower_operand(&key.operand, ops),
                     ];
+                    let mut attrs = map_value_layout_attrs(size, align, value);
+                    attrs.push((
+                        "value_signed".into(),
+                        MlirAttr::Bool(matches!(value.as_ref(), Ty::I8 | Ty::I16 | Ty::I32)),
+                    ));
+                    attrs.push((
+                        "niche_optional".into(),
+                        MlirAttr::Bool(avocet_hir::is_niche_optional(&opt_ty)),
+                    ));
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_remove".into(),
                         result: Some((result.clone(), result_ty.clone())),
                         operands,
-                        attrs: vec![
-                            (
-                                "value_llvm_ty".into(),
-                                MlirAttr::Str(
-                                    crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
-                                        .into_owned(),
-                                ),
-                            ),
-                            (
-                                "value_signed".into(),
-                                MlirAttr::Bool(matches!(
-                                    value.as_ref(),
-                                    Ty::I8 | Ty::I16 | Ty::I32
-                                )),
-                            ),
-                        ],
+                        attrs,
                     });
                     return (result, result_ty);
                 }

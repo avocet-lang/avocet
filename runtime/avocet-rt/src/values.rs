@@ -230,7 +230,7 @@ impl Drop for CaptureSlot {
                     avocet_list_drop_str(ptr);
                 }
                 ValueKind::Map => {
-                    avocet_map_drop(ptr);
+                    avocet_map_drop_v1(ptr);
                 }
                 ValueKind::Closure => {
                     avocet_closure_drop(ptr);
@@ -455,8 +455,8 @@ unsafe extern "C" fn drop_string(slot: *mut u8) {
     unsafe { avocet_str_drop(slot.cast::<*mut u8>().read()) };
 }
 
-unsafe extern "C" fn drop_optional_string(slot: *mut u8) {
-    unsafe { crate::collections::avocet_optional_str_drop(slot.cast::<*mut u8>().read()) };
+unsafe extern "C" fn drop_map(slot: *mut u8) {
+    unsafe { avocet_map_drop_v1(slot.cast::<*mut u8>().read()) };
 }
 
 unsafe extern "C" fn drop_list(slot: *mut u8) {
@@ -465,10 +465,6 @@ unsafe extern "C" fn drop_list(slot: *mut u8) {
 
 unsafe extern "C" fn drop_string_list(slot: *mut u8) {
     unsafe { avocet_list_drop_str(slot.cast::<*mut u8>().read()) };
-}
-
-unsafe extern "C" fn drop_map(slot: *mut u8) {
-    unsafe { avocet_map_drop(slot.cast::<*mut u8>().read()) };
 }
 
 unsafe extern "C" fn drop_closure(slot: *mut u8) {
@@ -483,139 +479,50 @@ unsafe extern "C" fn drop_python_error(slot: *mut u8) {
     unsafe { crate::python::avocet_py_error_drop(slot.cast::<*mut u8>().read()) };
 }
 
-fn legacy_descriptor(kind: ValueKind) -> ValueDescriptorV1 {
+pub(crate) fn value_descriptor_for_kind(
+    kind: ValueKind,
+    size: usize,
+    align: usize,
+) -> ValueDescriptorV1 {
+    let base = ValueDescriptorV1::trivial(size, align);
     match kind {
-        ValueKind::Scalar | ValueKind::Released => ValueDescriptorV1::trivial(8, 8),
+        ValueKind::Scalar | ValueKind::Released => base,
         ValueKind::String => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_string),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::List => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_list),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::StringList => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_string_list),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::Map => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_map),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::Closure => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_closure),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::PythonObject => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_python_object),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
         ValueKind::PythonError => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_python_error),
-            ..ValueDescriptorV1::trivial(8, 8)
+            ..base
         },
     }
-}
-
-static DESC_SCALAR: ValueDescriptorV1 = ValueDescriptorV1::trivial(8, 8);
-static DESC_RELEASED: ValueDescriptorV1 = ValueDescriptorV1::trivial(8, 8);
-static DESC_STRING: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_string),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_OPTIONAL_STRING: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_optional_string),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_ID: ValueDescriptorV1 = ValueDescriptorV1::trivial(16, 8);
-static DESC_LIST: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_list),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_STRING_LIST: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_string_list),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_MAP: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_map),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_CLOSURE: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_closure),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_PY_OBJECT: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_python_object),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-static DESC_PY_ERROR: ValueDescriptorV1 = ValueDescriptorV1 {
-    clone_into: Some(clone_pointer),
-    drop_at: Some(drop_python_error),
-    ..ValueDescriptorV1::trivial(8, 8)
-};
-
-fn legacy_descriptor_ref(kind: ValueKind) -> &'static ValueDescriptorV1 {
-    match kind {
-        ValueKind::Scalar => &DESC_SCALAR,
-        ValueKind::String => &DESC_STRING,
-        ValueKind::List => &DESC_LIST,
-        ValueKind::StringList => &DESC_STRING_LIST,
-        ValueKind::Map => &DESC_MAP,
-        ValueKind::Closure => &DESC_CLOSURE,
-        ValueKind::PythonObject => &DESC_PY_OBJECT,
-        ValueKind::PythonError => &DESC_PY_ERROR,
-        ValueKind::Released => &DESC_RELEASED,
-    }
-}
-
-/// Returns a process-lifetime descriptor for one of the legacy one-word runtime kinds.
-/// New compiler code should construct a concrete `ValueDescriptorV1` instead.
-#[unsafe(no_mangle)]
-pub extern "C" fn avocet_value_descriptor_v1_for_legacy_kind(
-    kind: u64,
-) -> *const ValueDescriptorV1 {
-    let Some(kind) = u32::try_from(kind).ok() else {
-        return std::ptr::null();
-    };
-    match kind {
-        x if x == ValueKind::Scalar as u32 => Some(ValueKind::Scalar),
-        x if x == ValueKind::String as u32 => Some(ValueKind::String),
-        x if x == ValueKind::List as u32 => Some(ValueKind::List),
-        x if x == ValueKind::StringList as u32 => Some(ValueKind::StringList),
-        x if x == ValueKind::Map as u32 => Some(ValueKind::Map),
-        x if x == ValueKind::Closure as u32 => Some(ValueKind::Closure),
-        x if x == ValueKind::PythonObject as u32 => Some(ValueKind::PythonObject),
-        x if x == ValueKind::PythonError as u32 => Some(ValueKind::PythonError),
-        x if x == ValueKind::Released as u32 => Some(ValueKind::Released),
-        _ => None,
-    }
-    .map_or(std::ptr::null(), |kind| legacy_descriptor_ref(kind))
-}
-
-/// Returns the process-lifetime descriptor for the native `str?` representation.
-#[unsafe(no_mangle)]
-pub extern "C" fn avocet_value_descriptor_v1_for_optional_str() -> *const ValueDescriptorV1 {
-    &DESC_OPTIONAL_STRING
-}
-
-/// Returns the process-lifetime trivial descriptor for a two-word `Id<T>` value.
-#[unsafe(no_mangle)]
-pub extern "C" fn avocet_value_descriptor_v1_for_id() -> *const ValueDescriptorV1 {
-    &DESC_ID
 }
 
 fn parse_key_kind(kind: u32) -> Option<MapKeyKind> {
@@ -623,47 +530,6 @@ fn parse_key_kind(kind: u32) -> Option<MapKeyKind> {
         x if x == MapKeyKind::Scalar as u32 => Some(MapKeyKind::Scalar),
         x if x == MapKeyKind::String as u32 => Some(MapKeyKind::String),
         _ => None,
-    }
-}
-
-/// Legacy adapter used by JSON and existing native code until their call sites use `*_v1`.
-#[unsafe(no_mangle)]
-pub extern "C" fn avocet_map_new(key_kind: ValueKind, value_kind: ValueKind) -> *mut u8 {
-    let key_kind = match key_kind {
-        ValueKind::Scalar => MapKeyKind::Scalar,
-        ValueKind::String => MapKeyKind::String,
-        _ => return std::ptr::null_mut(),
-    };
-    unsafe { map_new(key_kind, legacy_descriptor(value_kind)) }
-}
-
-/// Legacy one-word owned insertion adapter.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_map_insert(map: *mut u8, key: u64, value: u64) {
-    let mut word = value;
-    let status = unsafe { avocet_map_insert_owned_v1(map, key, (&mut word as *mut u64).cast()) };
-    debug_assert_eq!(status, MAP_OK);
-}
-
-/// Legacy one-word lookup adapter.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_map_get(map: *const u8, key: u64, out: *mut u64) -> i64 {
-    if out.is_null() {
-        return 0;
-    }
-    let descriptor = unsafe { &*map.cast::<NativeMap>() }.value_descriptor;
-    if descriptor.size > 8 || descriptor.align > 8 {
-        return 0;
-    }
-    let mut word = 0u64;
-    let mut found = 0u8;
-    let status =
-        unsafe { avocet_map_get_owned_v1(map, key, (&mut word as *mut u64).cast(), &mut found) };
-    if status == MAP_OK && found != 0 {
-        unsafe { out.write(word) };
-        1
-    } else {
-        0
     }
 }
 
@@ -851,7 +717,9 @@ pub unsafe extern "C" fn avocet_map_len(map: *const u8) -> i64 {
 /// Releases a map reference using the v1 symbol family.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_drop_v1(map: *mut u8) {
-    unsafe { avocet_map_drop(map) }
+    if let Some(map) = NonNull::new(map.cast::<NativeMap>()) {
+        unsafe { drop_typed(map) };
+    }
 }
 
 /// Makes an independent table and clones every initialized value through its descriptor.
@@ -901,47 +769,11 @@ pub unsafe extern "C" fn avocet_map_cow_owned_v1(owned_map: *mut u8, out_map: *m
     }
     let mut copy = std::ptr::null_mut();
     let status = unsafe { avocet_map_copy_v1(owned_map, &mut copy) };
-    unsafe { avocet_map_drop(owned_map) };
+    unsafe { avocet_map_drop_v1(owned_map) };
     if status == MAP_OK {
         unsafe { out_map.write(copy) };
     }
     status
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_map_drop(map: *mut u8) {
-    if let Some(map) = NonNull::new(map.cast::<NativeMap>()) {
-        unsafe { drop_typed(map) };
-    }
-}
-
-/// MVS copy-on-write of a map for the LLVM IR of the MLIR pipeline (Week 97): `map` itself if
-/// it is unique, otherwise a copy ([`avocet_map_copy`]) after releasing the caller's reference
-/// to the original, which keeps its other owners.
-///
-/// # Safety
-/// `map` must be null or a live map.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_cow_map(map: *mut u8) -> *mut u8 {
-    if map.is_null() {
-        return map;
-    }
-    let hdr = unsafe { &*crate::alloc::header_ptr_const(map) };
-    if hdr.is_unique() {
-        return map;
-    }
-    let copy = unsafe { avocet_map_copy(map) };
-    let _ = hdr.drop_ref();
-    copy
-}
-
-/// Makes an independent map, retaining one reference to each value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_map_copy(map: *const u8) -> *mut u8 {
-    let mut copy = std::ptr::null_mut();
-    let status = unsafe { avocet_map_copy_v1(map, &mut copy) };
-    debug_assert_eq!(status, MAP_OK);
-    copy
 }
 
 /// Releases one reference to a heap value of a type the runtime does not classify itself.
@@ -1075,11 +907,6 @@ mod map_descriptor_tests {
                 byte.write(0xA5);
             }
             assert_eq!(slot.read_word(), u64::from(input));
-            let mut legacy_out = u64::MAX;
-            assert_eq!(unsafe { avocet_map_get(map, 7, &mut legacy_out) }, 1);
-            assert_eq!(legacy_out, u64::from(input));
-            assert_eq!(unsafe { avocet_map_get(map, 8, &mut legacy_out) }, 0);
-            assert_eq!(legacy_out, u64::from(input));
             for remove in [false, true] {
                 let mut out = [0xA5A5A5A5u32; 2];
                 let mut found = 0;
@@ -1099,17 +926,6 @@ mod map_descriptor_tests {
             }
             unsafe { avocet_map_drop_v1(map) };
         }
-    }
-
-    #[test]
-    fn id_descriptor_is_a_trivial_two_word_value() {
-        let descriptor = avocet_value_descriptor_v1_for_id();
-        assert!(!descriptor.is_null());
-        let descriptor = unsafe { &*descriptor };
-        assert_eq!(descriptor.abi_version, 1);
-        assert_eq!((descriptor.size, descriptor.align), (16, 8));
-        assert!(descriptor.clone_into.is_none());
-        assert!(descriptor.drop_at.is_none());
     }
 
     #[test]
@@ -1508,7 +1324,7 @@ mod map_descriptor_tests {
             MAP_OK
         );
 
-        let nested = legacy_descriptor(ValueKind::Map);
+        let nested = value_descriptor_for_kind(ValueKind::Map, 8, 8);
         let mut outer = std::ptr::null_mut();
         assert_eq!(
             unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &nested, &mut outer) },
@@ -1649,5 +1465,54 @@ mod map_descriptor_tests {
         }
         assert_eq!(CLONES.load(Ordering::SeqCst), 1);
         assert_eq!(DROPS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn v1_cow_cleans_partial_copy_and_consumes_owned_input_on_clone_failure() {
+        let _guard = DROP_TEST_LOCK.lock().unwrap();
+        crate::alloc::reset_alloc_stats();
+        DROPS.store(0, Ordering::SeqCst);
+        let descriptor = ValueDescriptorV1 {
+            clone_into: Some(clone_failing_after_one),
+            drop_at: Some(drop_word),
+            ..ValueDescriptorV1::trivial(8, 8)
+        };
+        let mut original = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { avocet_map_new_v1(MapKeyKind::Scalar as u32, &descriptor, &mut original) },
+            MAP_OK
+        );
+        let mut first = 11u64;
+        let mut second = 22u64;
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(original, 1, (&mut first as *mut u64).cast()) },
+            MAP_OK
+        );
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(original, 2, (&mut second as *mut u64).cast()) },
+            MAP_OK
+        );
+        let header = unsafe { &*crate::alloc::header_ptr_const(original) };
+        unsafe { avocet_dup(original) };
+        assert_eq!(header.ref_count(), 1);
+        let shared = original;
+
+        CLONES_BEFORE_FAILURE.store(1, Ordering::SeqCst);
+        let mut out = std::ptr::dangling_mut::<u8>();
+        assert_eq!(
+            unsafe { avocet_map_cow_owned_v1(original, &mut out) },
+            MAP_CLONE
+        );
+        assert_eq!(out, std::ptr::dangling_mut::<u8>());
+        // Partial copy entry dropped, and owned input reference released so `shared` is unique.
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        assert_eq!(header.ref_count(), 0);
+        assert_eq!(unsafe { avocet_map_len(shared) }, 2);
+
+        unsafe { avocet_map_drop_v1(shared) };
+        assert_eq!(DROPS.load(Ordering::SeqCst), 3);
+        let stats = crate::alloc::alloc_stats();
+        assert_eq!((stats.live_objects, stats.live_bytes), (0, 0));
+        CLONES_BEFORE_FAILURE.store(usize::MAX, Ordering::SeqCst);
     }
 }

@@ -21,9 +21,10 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use crate::jit::{
-    ConstVal, NativeExport, ProgramMeta, StringSource, clif_val_ty, compile_fbip_unique_leaf_fn,
-    compile_native_cfg_fn, compile_user_fn, declare_runtime_funcs, eval_consts,
-    is_leaf_fbip_candidate, jit_contracts, static_string_data, target_type_name, use_fbip_cfg_path,
+    ConstVal, MapDescriptorCache, NativeExport, ProgramMeta, StringSource, clif_val_ty,
+    compile_fbip_unique_leaf_fn, compile_native_cfg_fn, compile_user_fn, declare_runtime_funcs,
+    eval_consts, is_leaf_fbip_candidate, jit_contracts, static_string_data, target_type_name,
+    use_fbip_cfg_path,
 };
 use crate::runtime::TrapTable;
 
@@ -326,6 +327,7 @@ pub(crate) fn compile_to_object(
 
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
+    let mut map_descriptors = MapDescriptorCache::default();
 
     // Compile all concrete user functions (using native FBIP CFG codegen when reuse_sites > 0).
     for (idx, f) in mir.functions.iter().enumerate() {
@@ -379,6 +381,7 @@ pub(crate) fn compile_to_object(
                 &rt_funcs,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         } else {
@@ -393,6 +396,7 @@ pub(crate) fn compile_to_object(
                 &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         }
@@ -411,6 +415,7 @@ pub(crate) fn compile_to_object(
             &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
+            &mut map_descriptors,
             ptr_ty,
         )?;
     }
@@ -725,6 +730,7 @@ pub(crate) fn compile_module_object(
 
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
+    let mut map_descriptors = MapDescriptorCache::default();
 
     // Each function numbers its own trap sites from 0: an AOT trap reports only its kind and
     // number, and a function's code then does not change when another function gains or loses
@@ -753,6 +759,7 @@ pub(crate) fn compile_module_object(
                 &rt_funcs,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         } else {
@@ -767,6 +774,7 @@ pub(crate) fn compile_module_object(
                 &const_values,
                 &mut TrapTable::default(),
                 StringSource::Aot(&string_data_ids),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         }
@@ -787,6 +795,7 @@ pub(crate) fn compile_module_object(
             &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
+            &mut map_descriptors,
             ptr_ty,
         )?;
     }
@@ -1044,6 +1053,7 @@ pub(crate) fn compile_single_unit_object(
 
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
+    let mut map_descriptors = MapDescriptorCache::default();
 
     if use_fbip_cfg_path(target_fn) {
         compile_native_cfg_fn(
@@ -1056,6 +1066,7 @@ pub(crate) fn compile_single_unit_object(
             &rt_funcs,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
+            &mut map_descriptors,
             ptr_ty,
         )?;
     } else {
@@ -1070,6 +1081,7 @@ pub(crate) fn compile_single_unit_object(
             &const_values,
             &mut TrapTable::default(),
             StringSource::Aot(&string_data_ids),
+            &mut map_descriptors,
             ptr_ty,
         )?;
     }

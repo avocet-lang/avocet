@@ -3935,16 +3935,132 @@ fn compile_planned_release<M: Module>(
 }
 
 /// Builds pointer-slot Map callbacks from the concrete shared ownership plan.
-pub(super) fn compile_map_value_callbacks<M: Module>(
+pub(crate) const MAP_DESCRIPTOR_ABI_V1: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapDescriptorSummary {
+    pub abi_version: u32,
+    pub flags: u32,
+    pub size: usize,
+    pub align: usize,
+    pub has_clone: bool,
+    pub has_drop: bool,
+}
+
+/// Computes the Cranelift `ValueDescriptorV1` contract for a concrete Map value type from the
+/// shared MIR `MapValuePlan`.
+pub fn map_descriptor_summary(
+    layouts: &avocet_hir::ValueLayouts<'_>,
+    enums: &[avocet_hir::HirEnum],
+    ty: &Ty,
+) -> Result<MapDescriptorSummary, String> {
+    let plan = avocet_mir::MapValuePlanner::new(layouts, enums)
+        .plan(ty)
+        .map_err(|error| format!("unsupported Map value {error}"))?;
+    let root = plan.root();
+    let managed = !matches!(root.release, avocet_mir::ReleaseClass::Trivial);
+    Ok(MapDescriptorSummary {
+        abi_version: MAP_DESCRIPTOR_ABI_V1,
+        flags: 0,
+        size: root.layout.size,
+        align: root.layout.align,
+        has_clone: managed,
+        has_drop: managed,
+    })
+}
+
+/// Module-lifetime cache of read-only `ValueDescriptorV1` constants and typed callbacks,
+/// keyed by `(concrete_type, abi_version)`.
+#[derive(Default)]
+pub(crate) struct MapDescriptorCache {
+    descriptors: HashMap<(Ty, u32), cranelift_module::DataId>,
+    clone_ptr_callback: Option<FuncId>,
+    drop_callbacks: HashMap<(Ty, u32), FuncId>,
+}
+
+impl MapDescriptorCache {
+    #[cfg(test)]
+    pub(crate) fn descriptor_count(&self) -> usize {
+        self.descriptors.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn callback_count(&self) -> usize {
+        usize::from(self.clone_ptr_callback.is_some()) + self.drop_callbacks.len()
+    }
+
+    /// Returns the module-lifetime `DataId` for `ty`'s `ValueDescriptorV1` and its validated
+    /// `MapValuePlan`, defining the descriptor and any required callbacks at most once per
+    /// `(concrete type, ABI version)` in the module.
+    pub(crate) fn get_or_define<M: Module>(
+        &mut self,
+        module: &mut M,
+        rt: &RtFuncs,
+        meta: &ProgramMeta<'_>,
+        ty: &Ty,
+        ptr_ty: Type,
+    ) -> Result<(cranelift_module::DataId, avocet_mir::MapValuePlan), String> {
+        let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+        let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
+            .plan(ty)
+            .map_err(|error| format!("unsupported Map value {error}"))?;
+        let key = (ty.clone(), MAP_DESCRIPTOR_ABI_V1);
+        if let Some(&data_id) = self.descriptors.get(&key) {
+            return Ok((data_id, plan));
+        }
+        let layout = &plan.root().layout;
+        let callbacks = if matches!(plan.root().release, avocet_mir::ReleaseClass::Trivial) {
+            None
+        } else {
+            if layout.size != 8 || layout.align != 8 {
+                return Err(format!(
+                    "managed Map value '{ty}' must have 8-byte pointer layout, got {}/{}",
+                    layout.size, layout.align
+                ));
+            }
+            let clone_id = match self.clone_ptr_callback {
+                Some(id) => id,
+                None => {
+                    let id = compile_map_ptr_clone_callback(module, rt, ptr_ty)?;
+                    self.clone_ptr_callback = Some(id);
+                    id
+                }
+            };
+            let drop_id = compile_map_value_drop_callback(module, rt, &layouts, &plan, ptr_ty)?;
+            self.drop_callbacks.insert(key.clone(), drop_id);
+            Some((clone_id, drop_id))
+        };
+
+        let mut bytes = [0u8; 40];
+        bytes[0..4].copy_from_slice(&MAP_DESCRIPTOR_ABI_V1.to_ne_bytes());
+        bytes[4..8].copy_from_slice(&0u32.to_ne_bytes());
+        bytes[8..16].copy_from_slice(&(layout.size as u64).to_ne_bytes());
+        bytes[16..24].copy_from_slice(&(layout.align as u64).to_ne_bytes());
+        let mut desc = cranelift_module::DataDescription::new();
+        desc.set_align(8);
+        desc.define(bytes.into());
+        if let Some((clone_id, drop_id)) = callbacks {
+            let clone_ref = module.declare_func_in_data(clone_id, &mut desc);
+            let drop_ref = module.declare_func_in_data(drop_id, &mut desc);
+            desc.write_function_addr(24, clone_ref);
+            desc.write_function_addr(32, drop_ref);
+        }
+        let data_id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| e.to_string())?;
+        module
+            .define_data(data_id, &desc)
+            .map_err(|e| e.to_string())?;
+        self.descriptors.insert(key, data_id);
+        Ok((data_id, plan))
+    }
+}
+
+fn compile_map_ptr_clone_callback<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
-    meta: &ProgramMeta<'_>,
-    plan: &avocet_mir::MapValuePlan,
     ptr_ty: Type,
-) -> Result<(FuncId, FuncId), String> {
-    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
-    let release = compile_planned_release(module, rt, &layouts, plan, ptr_ty)?;
-
+) -> Result<FuncId, String> {
     let mut clone_sig = module.make_signature();
     clone_sig
         .params
@@ -3976,7 +4092,17 @@ pub(super) fn compile_map_value_callbacks<M: Module>(
     module
         .define_function(clone_id, &mut clone_ctx)
         .map_err(|e| e.to_string())?;
+    Ok(clone_id)
+}
 
+fn compile_map_value_drop_callback<M: Module>(
+    module: &mut M,
+    rt: &RtFuncs,
+    layouts: &avocet_hir::ValueLayouts<'_>,
+    plan: &avocet_mir::MapValuePlan,
+    ptr_ty: Type,
+) -> Result<FuncId, String> {
+    let release = compile_planned_release(module, rt, layouts, plan, ptr_ty)?;
     let mut drop_sig = module.make_signature();
     drop_sig.params.push(AbiParam::new(ptr_ty));
     let drop_id = module
@@ -3999,7 +4125,7 @@ pub(super) fn compile_map_value_callbacks<M: Module>(
     module
         .define_function(drop_id, &mut drop_ctx)
         .map_err(|e| e.to_string())?;
-    Ok((clone_id, drop_id))
+    Ok(drop_id)
 }
 
 /// What a tagged box stores in one payload slot, as far as releasing it is concerned.
@@ -4767,4 +4893,115 @@ pub(super) fn compile_tagged_scanner<M: Module>(
         .define_function(id, &mut ctx)
         .map_err(|e| e.to_string())?;
     Ok(Some(id))
+}
+
+#[cfg(test)]
+mod map_descriptor_cache_tests {
+    use super::*;
+    use avocet_diag::SourceFile;
+    use cranelift_codegen::settings::{self, Configurable};
+    use cranelift_object::{ObjectBuilder, ObjectModule};
+
+    #[test]
+    fn map_descriptor_cache_reuses_descriptors_and_callbacks_per_concrete_type() {
+        let mut flag_builder = settings::builder();
+        flag_builder.set("use_colocated_libcalls", "false").unwrap();
+        flag_builder.set("is_pic", "false").unwrap();
+        let isa_builder = cranelift_native::builder().unwrap();
+        let isa = isa_builder
+            .finish(settings::Flags::new(flag_builder))
+            .unwrap();
+        let ptr_ty = isa.pointer_type();
+        let obj_builder = ObjectBuilder::new(
+            isa,
+            "map_descriptor_cache_test",
+            cranelift_module::default_libcall_names(),
+        )
+        .unwrap();
+        let mut module = ObjectModule::new(obj_builder);
+        let rt = super::super::declare_runtime_funcs(&mut module, true, false, false).unwrap();
+        let src = SourceFile::new("cache_test.avo", "struct Item { id: i64, name: str }\n");
+        let parsed = avocet_parser::parse(&src);
+        assert!(parsed.diagnostics.is_empty());
+        let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+        assert!(hir.diagnostics.is_empty());
+        let owned_imports = std::collections::BTreeSet::new();
+        let mut struct_by_name = HashMap::new();
+        struct_by_name.insert("Item".into(), 0);
+        let meta = ProgramMeta {
+            gpu_sites: HashMap::new(),
+            structs: &hir.program.structs,
+            struct_by_name,
+            enums: &hir.program.enums,
+            enum_by_name: HashMap::new(),
+            methods: HashMap::new(),
+            imported_fns: HashMap::new(),
+            fn_ids: vec![],
+            foreign_fns: Default::default(),
+            owned_cfg_fns: HashSet::new(),
+            cfg_callees: HashMap::new(),
+            owned_params: vec![],
+            owned_method_params: HashMap::new(),
+            imported_native: HashMap::new(),
+            owned_imports: &owned_imports,
+        };
+        let mut cache = MapDescriptorCache::default();
+
+        // Trivial types allocate one descriptor each and zero callbacks.
+        let trivial_types = [
+            Ty::Unit,
+            Ty::Bool,
+            Ty::F32,
+            Ty::I64,
+            Ty::Named {
+                name: "std.arena.Id".into(),
+                args: vec![Ty::Named {
+                    name: "Item".into(),
+                    args: vec![],
+                }],
+            },
+        ];
+        for ty in &trivial_types {
+            let (first, _) = cache
+                .get_or_define(&mut module, &rt, &meta, ty, ptr_ty)
+                .unwrap();
+            let (second, _) = cache
+                .get_or_define(&mut module, &rt, &meta, ty, ptr_ty)
+                .unwrap();
+            assert_eq!(first, second, "descriptor should be reused for {ty}");
+        }
+        assert_eq!(cache.descriptor_count(), trivial_types.len());
+        assert_eq!(cache.callback_count(), 0);
+
+        // Managed types share one clone callback and compile one drop callback per concrete type.
+        let item_ty = Ty::Named {
+            name: "Item".into(),
+            args: vec![],
+        };
+        let managed_types = [
+            Ty::Str,
+            Ty::Optional(Box::new(item_ty.clone())),
+            Ty::Map {
+                key: Box::new(Ty::I64),
+                value: Box::new(Ty::Str),
+            },
+        ];
+        for ty in &managed_types {
+            let (first, _) = cache
+                .get_or_define(&mut module, &rt, &meta, ty, ptr_ty)
+                .unwrap();
+            for _ in 0..3 {
+                let (again, _) = cache
+                    .get_or_define(&mut module, &rt, &meta, ty, ptr_ty)
+                    .unwrap();
+                assert_eq!(first, again, "managed descriptor should be reused for {ty}");
+            }
+        }
+        assert_eq!(
+            cache.descriptor_count(),
+            trivial_types.len() + managed_types.len()
+        );
+        // 1 shared pointer-clone callback + 1 drop callback per distinct managed type.
+        assert_eq!(cache.callback_count(), 1 + managed_types.len());
+    }
 }

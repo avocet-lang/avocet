@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: pending
-last-reviewed: 2026-12-21
+last-reviewed: 2026-12-23
 related: [RFC-0008, ADR-0018, DESIGN-MEM-006, DESIGN-MEM-002, DESIGN-CG-001, DESIGN-CG-002]
 ---
 
@@ -102,6 +102,8 @@ Runtime tests now cover two-word clone/move/drop, values larger than 16 bytes wi
 The week9 [`map_mixed.avo`](../../../tests/llvm_values/map_mixed.avo) and [`map_mixed workspace`](../../../tests/workspaces/map_mixed/Avocet.toml) regressions verify both directions of scalar, `(i64, str)`, and `{i64: str}` nested Map creation, return, and consumption across mixed backend function and package-module boundaries. The workspace mutates maps in both backend directions and checks that scalar, composite, and nested Map snapshots retain their original values, covering COW behavior and cleanup. It selects LLVM for 11/13 functions in 2/3 modules; Debug and Release output agree under strict JIT allocation audit, and the mixed workspace passes Linux nightly ASAN with `detect_leaks=0`. Exact per-operation clone/drop counts remain unverified.
 
 0.1.5-w1 aligns Cranelift Map descriptors and temporary value slots with `ValueLayouts`; the existing runtime descriptor factories supply ownership callbacks, while size and alignment come from the concrete type. JSON Map creation uses its schema's corresponding storage layout. Narrow `bool` and `f32` reads convert from memory to SSA without reading unused bytes, and the legacy one-word lookup zero-extends narrow values. Function and workspace mixed-backend regressions and the old-pack rejection test are in [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs), and [`object_cache.rs`](../../../crates/avocet-codegen-cranelift/src/object_cache.rs). The runtime slot test poisons bytes outside narrow values in [`values.rs`](../../../runtime/avocet-rt/src/values.rs).
+
+0.1.5-w2 and 0.1.5-w3 unify Map support decisions, descriptor generation, and operation lowering on `MapValuePlan` and the v1 runtime ABI. Cranelift caches read-only `ValueDescriptorV1` constants and generated callbacks per `(concrete type, ABI version)` in each module and shares unified `emit_map_insert_owned`, `emit_map_read`, and `emit_map_make_some` helpers. LLVM replaces `value_llvm_ty` string tables with `MlirAttr::Type` and `MapValuePlan` size/alignment attributes, shares unified insert/read/`make_some` lowering (including zero-sized `unit` slots), and lowers Map COW to `avocet_map_cow_owned_v1`. Legacy Map entry points (`avocet_map_new`, `avocet_map_insert`, `avocet_map_get`, `avocet_map_copy`, `avocet_map_drop`, `avocet_cow_map`) and typed descriptor factory symbols (`avocet_value_descriptor_v1_for_*`) have been removed from `avocet-rt` and `CORE_FNS`, and object cache identities were bumped to invalidate pre-v1 packs.
 
 ## Known Limitations
 

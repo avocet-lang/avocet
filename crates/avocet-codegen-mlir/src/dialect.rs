@@ -164,6 +164,7 @@ pub enum MlirAttr {
     Int(i64),
     Bool(bool),
     StrArray(Vec<String>),
+    Type(MlirType),
 }
 
 impl fmt::Display for MlirAttr {
@@ -182,6 +183,7 @@ impl fmt::Display for MlirAttr {
                 }
                 write!(f, "]")
             }
+            MlirAttr::Type(ty) => write!(f, "{ty}"),
         }
     }
 }

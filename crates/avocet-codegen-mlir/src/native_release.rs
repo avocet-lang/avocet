@@ -1069,6 +1069,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ["key_kind", "value_size", "value_align", "value_release"]
                         .iter()
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
+                        && crate::llvm_lower::type_attr(attrs, "value_ty").is_some()
                         && operands.iter().all(|(_, ty)| {
                             box_payload(ty)
                                 || matches!(
@@ -1084,50 +1085,40 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             (_, MlirType::AvocetObj),
                             (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
                         ]
-                    ) && result.as_ref().is_some_and(|(_, ty)| {
-                        box_payload(ty)
-                            || *ty == MlirType::I128
-                            || matches!(
-                                ty,
-                                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::F32
-                            )
-                    })
+                    ) && ["value_size", "value_align"]
+                        .iter()
+                        .all(|key| attrs.iter().any(|(name, _)| name == key))
+                        && crate::llvm_lower::type_attr(attrs, "value_ty").is_some()
+                        && result.as_ref().is_some_and(|(_, ty)| {
+                            box_payload(ty)
+                                || *ty == MlirType::I128
+                                || matches!(
+                                    ty,
+                                    MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::F32
+                                )
+                        })
                 }
-                "avocet.map_try_get" => {
+                "avocet.map_try_get" | "avocet.map_remove" => {
                     matches!(
                         operands.as_slice(),
                         [
                             (_, MlirType::AvocetObj),
                             (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
                         ]
-                    ) && string_attr(attrs, "value_llvm_ty").is_some()
+                    ) && ["value_size", "value_align"]
+                        .iter()
+                        .all(|key| attrs.iter().any(|(name, _)| name == key))
+                        && crate::llvm_lower::type_attr(attrs, "value_ty").is_some_and(|ty| {
+                            box_payload(ty)
+                                || *ty == MlirType::I128
+                                || matches!(
+                                    ty,
+                                    MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::F32
+                                )
+                        })
                         && result
                             .as_ref()
                             .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
-                }
-                "avocet.map_remove" => {
-                    matches!(
-                        operands.as_slice(),
-                        [
-                            (_, MlirType::AvocetObj),
-                            (_, MlirType::I64 | MlirType::I1 | MlirType::AvocetStr)
-                        ]
-                    ) && result
-                        .as_ref()
-                        .is_some_and(|(_, ty)| matches!(ty, MlirType::AvocetObj | MlirType::I128))
-                        && matches!(
-                            string_attr(attrs, "value_llvm_ty"),
-                            Some(
-                                "i1" | "i8"
-                                    | "i16"
-                                    | "i32"
-                                    | "i64"
-                                    | "i128"
-                                    | "float"
-                                    | "double"
-                                    | "ptr"
-                            )
-                        )
                 }
                 "avocet.map_contains" => {
                     matches!(
@@ -1156,12 +1147,23 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             _ => false,
                         }
                 }
-                "avocet.map_insert" => matches!(
-                    operands.as_slice(),
-                    [(_, MlirType::AvocetObj), (_, key), (_, value)]
-                        if box_payload(key) && (box_payload(value) || *value == MlirType::I128
-                            || matches!(value, MlirType::I8 | MlirType::I16 | MlirType::I32))
-                ),
+                "avocet.map_insert" => {
+                    ["value_size", "value_align"]
+                        .iter()
+                        .all(|key| attrs.iter().any(|(name, _)| name == key))
+                        && crate::llvm_lower::type_attr(attrs, "value_ty").is_some()
+                        && matches!(
+                            operands.as_slice(),
+                            [(_, MlirType::AvocetObj), (_, key), (_, value)]
+                                if box_payload(key)
+                                    && (box_payload(value)
+                                        || *value == MlirType::I128
+                                        || matches!(
+                                            value,
+                                            MlirType::I8 | MlirType::I16 | MlirType::I32
+                                        ))
+                        )
+                }
                 // An element of a list of heap values: replaced and released, or written back
                 // after `make_unique` (Week 97). Scalar lists store through memrefs.
                 "avocet.index_set" => {
@@ -1326,7 +1328,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     },
                     // `avocet_cow_record` copies `cow_words` 8-byte words and dups the words
                     // of `cow_mask`: a record or tuple whose layout aligns to words (Week 97).
-                    // `avocet_cow_map` copies a shared map (Week 97).
+                    // `avocet_map_cow_owned_v1` copies a shared map via the v1 status ABI.
                     Some("map" | "pool") => {
                         matches!(operands.as_slice(), [(_, MlirType::AvocetObj)])
                     }

@@ -665,6 +665,9 @@ impl LocalStringSource<'_> {
     }
 }
 
+pub(crate) use jit_ownership::MapDescriptorCache;
+pub use jit_ownership::{MapDescriptorSummary, map_descriptor_summary};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeExport {
     pub return_type: Ty,
@@ -1558,6 +1561,7 @@ pub(crate) fn compile_and_run_tests(
 
     let mut traps = TrapTable::default();
     let mut string_pool = StringPool::default();
+    let mut map_descriptors = MapDescriptorCache::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = module.make_context();
 
@@ -1577,6 +1581,7 @@ pub(crate) fn compile_and_run_tests(
                 &rt_funcs,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         } else {
@@ -1591,6 +1596,7 @@ pub(crate) fn compile_and_run_tests(
                 &const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         }
@@ -1609,6 +1615,7 @@ pub(crate) fn compile_and_run_tests(
             &const_values,
             &mut traps,
             StringSource::Jit(&mut string_pool),
+            &mut map_descriptors,
             ptr_ty,
         )?;
     }
@@ -1626,6 +1633,7 @@ pub(crate) fn compile_and_run_tests(
             &rt_funcs,
             &mut traps,
             &mut string_pool,
+            &mut map_descriptors,
             ptr_ty,
         )
         .map_err(|err| {
@@ -2049,6 +2057,7 @@ pub(crate) fn compile_and_run_project_tests(
             &mut meta.owned_method_params,
         );
         meta.select_owned_cfg(&mir.functions, &mir.impls);
+        let mut map_descriptors = MapDescriptorCache::default();
 
         for (idx, f) in mir.functions.iter().enumerate() {
             let Some(func_id) = meta.fn_ids[idx] else {
@@ -2065,6 +2074,7 @@ pub(crate) fn compile_and_run_project_tests(
                 &decl.const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         }
@@ -2081,6 +2091,7 @@ pub(crate) fn compile_and_run_project_tests(
                 &decl.const_values,
                 &mut traps,
                 StringSource::Jit(&mut string_pool),
+                &mut map_descriptors,
                 ptr_ty,
             )?;
         }
@@ -2096,6 +2107,7 @@ pub(crate) fn compile_and_run_project_tests(
                 &rt_funcs,
                 &mut traps,
                 &mut string_pool,
+                &mut map_descriptors,
                 ptr_ty,
             )
             .map_err(|err| {
@@ -3225,6 +3237,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
     rt_funcs: &RtFuncs,
     traps: &mut TrapTable,
     string_src: StringSource<'_>,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(), String> {
     if mir_fn.sig.is_async {
@@ -3246,6 +3259,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
             rt_funcs,
             traps,
             string_src,
+            map_descriptors,
             ptr_ty,
             true,
         )?;
@@ -3314,6 +3328,7 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
         rt_funcs,
         traps,
         string_src,
+        map_descriptors,
         ptr_ty,
         false,
     )
@@ -3322,6 +3337,172 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
 // The frame starts with the result and the resume state, followed by locals and temporaries.
 fn frame_var_offset(index: u32) -> i32 {
     16 + (index as i32) * 8
+}
+
+enum MapReadMode<'a> {
+    Index {
+        missing_trap: i64,
+        ret_clif_ty: Type,
+    },
+    Optional {
+        runtime_fn: &'static str,
+        result_ty: &'a Ty,
+        ret_clif_ty: Type,
+    },
+}
+
+fn emit_map_make_some(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    result_ty: &Ty,
+    value: Value,
+) -> Value {
+    if jit_ffi::is_niche_optional(result_ty) {
+        value
+    } else {
+        let payload = float_to_word(builder, value);
+        let tag = builder.ins().iconst(types::I64, 1);
+        let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
+        builder.inst_results(some_call)[0]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_map_read(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    core_refs: &HashMap<&str, FuncRef>,
+    meta: &ProgramMeta<'_>,
+    map: Value,
+    key: Value,
+    value_ty: &Ty,
+    mode: MapReadMode<'_>,
+    ptr_ty: Type,
+) -> Result<Value, String> {
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
+        .plan(value_ty)
+        .map_err(|error| format!("unsupported Map value {error}"))?;
+    let layout = &plan.root().layout;
+    let (slot_size, slot_align) = (
+        layout.size.max(1) as u32,
+        layout.align.trailing_zeros() as u8,
+    );
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        slot_size,
+        slot_align,
+    ));
+    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
+    let found_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
+    let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+    let runtime_fn = match mode {
+        MapReadMode::Index { .. } => "avocet_map_get_owned_v1",
+        MapReadMode::Optional { runtime_fn, .. } => runtime_fn,
+    };
+    let call = builder
+        .ins()
+        .call(core_refs[runtime_fn], &[map, key, out, found_out]);
+    let status = builder.inst_results(call)[0];
+    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+    let ok = builder.create_block();
+    let failed = builder.create_block();
+    builder.ins().brif(succeeded, ok, &[], failed, &[]);
+    builder.switch_to_block(failed);
+    let trap_id = builder.ins().iconst(
+        types::I64,
+        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+    );
+    builder.ins().call(rt.trap, &[trap_id]);
+    let ret_clif_ty = match mode {
+        MapReadMode::Index { ret_clif_ty, .. } | MapReadMode::Optional { ret_clif_ty, .. } => {
+            ret_clif_ty
+        }
+    };
+    let zero = zero_value(builder, ret_clif_ty);
+    builder.ins().return_(&[zero]);
+    builder.switch_to_block(ok);
+    let found = builder.ins().stack_load(types::I8, found_slot, 0);
+    match mode {
+        MapReadMode::Index { missing_trap, .. } => {
+            let present = builder.create_block();
+            let absent = builder.create_block();
+            builder.ins().brif(found, present, &[], absent, &[]);
+            builder.switch_to_block(absent);
+            let trap = builder.ins().iconst(types::I64, missing_trap);
+            builder.ins().call(rt.trap, &[trap]);
+            let zero = zero_value(builder, ret_clif_ty);
+            builder.ins().return_(&[zero]);
+            builder.switch_to_block(present);
+            Ok(load_layout_value(builder, out, 0, value_ty))
+        }
+        MapReadMode::Optional { result_ty, .. } => {
+            let map_result_ty = clif_val_ty(result_ty);
+            let has_value = builder.create_block();
+            let no_value = builder.create_block();
+            let join = builder.create_block();
+            builder.append_block_param(join, map_result_ty);
+            builder.ins().brif(found, has_value, &[], no_value, &[]);
+            builder.switch_to_block(has_value);
+            let value = load_layout_value(builder, out, 0, value_ty);
+            let some = emit_map_make_some(builder, rt, result_ty, value);
+            builder.ins().jump(join, &[some]);
+            builder.switch_to_block(no_value);
+            let none = zero_value(builder, map_result_ty);
+            builder.ins().jump(join, &[none]);
+            builder.switch_to_block(join);
+            Ok(builder.block_params(join)[0])
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_map_insert_owned(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    core_refs: &HashMap<&str, FuncRef>,
+    meta: &ProgramMeta<'_>,
+    map: Value,
+    key: Value,
+    val: Value,
+    value_ty: &Ty,
+    ptr_ty: Type,
+) -> Result<(), String> {
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
+        .plan(value_ty)
+        .map_err(|error| format!("unsupported Map value {error}"))?;
+    let layout = &plan.root().layout;
+    let val = jit_values::coerce_float(builder, val, value_ty);
+    let (slot_size, slot_align) = (
+        layout.size.max(1) as u32,
+        layout.align.trailing_zeros() as u8,
+    );
+    let slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        slot_size,
+        slot_align,
+    ));
+    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+    store_layout_value(builder, val, value_ptr, 0, value_ty);
+    let call = builder
+        .ins()
+        .call(core_refs["avocet_map_insert_owned_v1"], &[map, key, value_ptr]);
+    let status = builder.inst_results(call)[0];
+    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+    let inserted = builder.create_block();
+    let failed = builder.create_block();
+    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
+    builder.switch_to_block(failed);
+    let trap_id = builder.ins().iconst(
+        types::I64,
+        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+    );
+    builder.ins().call(rt.trap, &[trap_id]);
+    builder.ins().jump(inserted, &[]);
+    builder.switch_to_block(inserted);
+    Ok(())
 }
 
 /// Emits one CFG body (a function or an inline `test`) with native ownership lowering.
@@ -3337,6 +3518,7 @@ fn compile_native_cfg_body<M: Module>(
     rt_funcs: &RtFuncs,
     traps: &mut TrapTable,
     mut string_src: StringSource<'_>,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
     polling: bool,
 ) -> Result<(), String> {
@@ -3436,6 +3618,7 @@ fn compile_native_cfg_body<M: Module>(
                 rt_funcs,
                 traps,
                 string_src.reborrow(),
+                map_descriptors,
                 ptr_ty,
             )?;
             spawn_adapters.insert(callee.clone(), adapters);
@@ -4051,11 +4234,7 @@ fn compile_native_cfg_body<M: Module>(
     for symbol in [
         "avocet_py_object_drop",
         "avocet_py_error_drop",
-        "avocet_map_new",
-        "avocet_map_insert",
-        "avocet_map_get",
         "avocet_map_len",
-        "avocet_map_drop",
         "avocet_map_new_v1",
         "avocet_map_insert_owned_v1",
         "avocet_map_get_owned_v1",
@@ -4066,7 +4245,6 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
-        "avocet_value_descriptor_v1_for_optional_str",
         "avocet_optional_str_drop",
         "avocet_json_encode",
         "avocet_json_decode",
@@ -4464,54 +4642,20 @@ fn compile_native_cfg_body<M: Module>(
                     MirOperand::Place(MirPlace::Temp(id)) => builder.use_var(temp_vars[&id.0].0),
                     other => return Err(format!("unsupported CFG map index {other}")),
                 };
-                let layout = avocet_hir::ValueLayouts::new(meta.structs).memory_layout(value)?;
-                let (slot_size, slot_align) = (
-                    layout.size.max(1) as u32,
-                    layout.align.trailing_zeros() as u8,
-                );
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    slot_size,
-                    slot_align,
-                ));
-                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    1,
-                    0,
-                ));
-                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
-                let call = builder.ins().call(
-                    core_refs["avocet_map_get_owned_v1"],
-                    &[list, index, out, found_out],
-                );
-                let status = builder.inst_results(call)[0];
-                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                let ok = builder.create_block();
-                let failed = builder.create_block();
-                builder.ins().brif(succeeded, ok, &[], failed, &[]);
-                builder.switch_to_block(failed);
-                let trap_id = builder.ins().iconst(
-                    types::I64,
-                    avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                );
-                builder.ins().call(rt.trap, &[trap_id]);
-                builder.ins().jump(ok, &[]);
-                builder.switch_to_block(ok);
-                let found = builder.ins().stack_load(types::I8, found_slot, 0);
-                let present = builder.create_block();
-                let absent = builder.create_block();
-                builder.ins().brif(found, present, &[], absent, &[]);
-                builder.switch_to_block(absent);
-                let trap_id = builder.ins().iconst(
-                    types::I64,
-                    avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
-                );
-                builder.ins().call(rt.trap, &[trap_id]);
-                let zero = zero_value(builder, clif_val_ty(value));
-                builder.ins().return_(&[zero]);
-                builder.switch_to_block(present);
-                let result = load_layout_value(builder, out, 0, value);
+                let result = emit_map_read(
+                    builder,
+                    &rt,
+                    &core_refs,
+                    meta,
+                    list,
+                    index,
+                    value,
+                    MapReadMode::Index {
+                        missing_trap: avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+                        ret_clif_ty,
+                    },
+                    ptr_ty,
+                )?;
                 return Ok((result, value.as_ref().clone()));
             }
             let Ty::List(elem) = ty else {
@@ -5346,46 +5490,7 @@ fn compile_native_cfg_body<M: Module>(
                 else {
                     return Err("invalid map lookup".into());
                 };
-                let layout =
-                    avocet_hir::ValueLayouts::new(meta.structs).memory_layout(stored_ty)?;
-                let (slot_size, slot_align) = (
-                    layout.size.max(1) as u32,
-                    layout.align.trailing_zeros() as u8,
-                );
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    slot_size,
-                    slot_align,
-                ));
-                let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    1,
-                    0,
-                ));
-                let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
-                let call = builder.ins().call(
-                    core_refs["avocet_map_get_owned_v1"],
-                    &[*map, *key, out, found_out],
-                );
-                let status = builder.inst_results(call)[0];
-                let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                let ok = builder.create_block();
-                let failed = builder.create_block();
-                builder.ins().brif(succeeded, ok, &[], failed, &[]);
-                builder.switch_to_block(failed);
-                let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
-                let trap_id = builder.ins().iconst(types::I64, trap_id);
-                builder.ins().call(rt.trap, &[trap_id]);
-                let zero = zero_value(builder, ret_clif_ty);
-                builder.ins().return_(&[zero]);
-                builder.switch_to_block(ok);
-                let found = builder.ins().stack_load(types::I8, found_slot, 0);
-                let present = builder.create_block();
-                let absent = builder.create_block();
-                builder.ins().brif(found, present, &[], absent, &[]);
-                builder.switch_to_block(absent);
-                let trap = if is_aot {
+                let missing_trap = if is_aot {
                     avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0)
                 } else {
                     i64::from(traps.register_assertion(
@@ -5394,13 +5499,20 @@ fn compile_native_cfg_body<M: Module>(
                         Some("map key not found".into()),
                     ))
                 };
-                let trap = builder.ins().iconst(types::I64, trap);
-                builder.ins().call(rt.trap, &[trap]);
-                let zero = zero_value(builder, ret_clif_ty);
-                builder.ins().return_(&[zero]);
-                builder.switch_to_block(present);
-                let value = load_layout_value(builder, out, 0, stored_ty);
-                return Ok(value);
+                return emit_map_read(
+                    builder,
+                    &rt,
+                    &core_refs,
+                    meta,
+                    *map,
+                    *key,
+                    stored_ty,
+                    MapReadMode::Index {
+                        missing_trap,
+                        ret_clif_ty,
+                    },
+                    ptr_ty,
+                );
             }
             if let Some((kind @ ("spawn" | "timeout"), target)) = jit_task::closure_call(callee) {
                 let (poll, cleanup) = spawn_refs[callee];
@@ -5947,72 +6059,31 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let layout =
-                        avocet_hir::ValueLayouts::new(meta.structs).memory_layout(value)?;
-                    let (slot_size, slot_align) = (
-                        layout.size.max(1) as u32,
-                        layout.align.trailing_zeros() as u8,
-                    );
-                    let map_result_ty = clif_val_ty(result_ty);
                     let map = if kind == NativeMethod::MapRemove {
                         builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
                     } else {
                         *map
                     };
-                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        slot_size,
-                        slot_align,
-                    ));
-                    let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                    let found_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        1,
-                        0,
-                    ));
-                    let found_out = builder.ins().stack_addr(ptr_ty, found_slot, 0);
-                    let call = builder.ins().call(
-                        core_refs[if kind == NativeMethod::MapGet {
-                            "avocet_map_get_owned_v1"
-                        } else {
-                            "avocet_map_remove_owned_v1"
-                        }],
-                        &[map, *key, out, found_out],
-                    );
-                    let status = builder.inst_results(call)[0];
-                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                    let success = builder.create_block();
-                    let failed = builder.create_block();
-                    builder.ins().brif(succeeded, success, &[], failed, &[]);
-                    builder.switch_to_block(failed);
-                    let trap_id = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
-                    let trap_id = builder.ins().iconst(types::I64, trap_id);
-                    builder.ins().call(rt.trap, &[trap_id]);
-                    let zero = zero_value(builder, ret_clif_ty);
-                    builder.ins().return_(&[zero]);
-                    builder.switch_to_block(success);
-                    let found = builder.ins().stack_load(types::I8, found_slot, 0);
-                    let has_value = builder.create_block();
-                    let no_value = builder.create_block();
-                    let join = builder.create_block();
-                    builder.append_block_param(join, map_result_ty);
-                    builder.ins().brif(found, has_value, &[], no_value, &[]);
-                    builder.switch_to_block(has_value);
-                    let some = if jit_ffi::is_niche_optional(result_ty) {
-                        builder.ins().stack_load(map_result_ty, slot, 0)
+                    let runtime_fn = if kind == NativeMethod::MapGet {
+                        "avocet_map_get_owned_v1"
                     } else {
-                        let payload = load_layout_value(builder, out, 0, value);
-                        let payload = float_to_word(builder, payload);
-                        let tag = builder.ins().iconst(types::I64, 1);
-                        let some_call = builder.ins().call(rt.tagged_new1, &[tag, payload]);
-                        builder.inst_results(some_call)[0]
+                        "avocet_map_remove_owned_v1"
                     };
-                    builder.ins().jump(join, &[some]);
-                    builder.switch_to_block(no_value);
-                    let none = zero_value(builder, map_result_ty);
-                    builder.ins().jump(join, &[none]);
-                    builder.switch_to_block(join);
-                    return Ok(builder.block_params(join)[0]);
+                    return emit_map_read(
+                        builder,
+                        &rt,
+                        &core_refs,
+                        meta,
+                        map,
+                        *key,
+                        value,
+                        MapReadMode::Optional {
+                            runtime_fn,
+                            result_ty,
+                            ret_clif_ty,
+                        },
+                        ptr_ty,
+                    );
                 }
                 let function = match kind {
                     NativeMethod::StrLen => rt.str_len,
@@ -7745,45 +7816,12 @@ fn compile_native_cfg_body<M: Module>(
                                 let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
-                                let layouts = avocet_hir::ValueLayouts::new(meta.structs);
-                                let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
-                                    .plan(&value)
-                                    .map_err(|error| format!("unsupported Map value {error}"))?;
-                                let layout = &plan.root().layout;
-                                let (clone_addr, drop_addr) = if matches!(
-                                    plan.root().release,
-                                    avocet_mir::ReleaseClass::Trivial
-                                ) {
-                                    let null = builder.ins().iconst(ptr_ty, 0);
-                                    (null, null)
-                                } else {
-                                    let (clone_id, drop_id) =
-                                        jit_ownership::compile_map_value_callbacks(
-                                            module, rt_funcs, meta, &plan, ptr_ty,
-                                        )?;
-                                    let clone_ref =
-                                        module.declare_func_in_func(clone_id, builder.func);
-                                    let drop_ref =
-                                        module.declare_func_in_func(drop_id, builder.func);
-                                    (
-                                        builder.ins().func_addr(ptr_ty, clone_ref),
-                                        builder.ins().func_addr(ptr_ty, drop_ref),
-                                    )
-                                };
-                                let descriptor = builder.create_sized_stack_slot(
-                                    StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
-                                );
-                                let abi = builder.ins().iconst(types::I32, 1);
-                                let flags = builder.ins().iconst(types::I32, 0);
-                                let size = builder.ins().iconst(types::I64, layout.size as i64);
-                                let align = builder.ins().iconst(types::I64, layout.align as i64);
-                                builder.ins().stack_store(abi, descriptor, 0);
-                                builder.ins().stack_store(flags, descriptor, 4);
-                                builder.ins().stack_store(size, descriptor, 8);
-                                builder.ins().stack_store(align, descriptor, 16);
-                                builder.ins().stack_store(clone_addr, descriptor, 24);
-                                builder.ins().stack_store(drop_addr, descriptor, 32);
-                                let descriptor = builder.ins().stack_addr(ptr_ty, descriptor, 0);
+                                let (desc_data_id, _plan) = map_descriptors.get_or_define(
+                                    module, rt_funcs, meta, &value, ptr_ty,
+                                )?;
+                                let desc_gv =
+                                    module.declare_data_in_func(desc_data_id, builder.func);
+                                let descriptor = builder.ins().symbol_value(ptr_ty, desc_gv);
                                 let map_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                     StackSlotKind::ExplicitSlot,
                                     8,
@@ -7832,36 +7870,17 @@ fn compile_native_cfg_body<M: Module>(
                                         )?
                                         .0
                                     };
-                                    let word = jit_values::coerce_float(&mut builder, word, &value);
-                                    let (slot_size, slot_align) = (
-                                        layout.size.max(1) as u32,
-                                        layout.align.trailing_zeros() as u8,
-                                    );
-                                    let word_slot =
-                                        builder.create_sized_stack_slot(StackSlotData::new(
-                                            StackSlotKind::ExplicitSlot,
-                                            slot_size,
-                                            slot_align,
-                                        ));
-                                    let value_ptr = builder.ins().stack_addr(ptr_ty, word_slot, 0);
-                                    store_layout_value(&mut builder, word, value_ptr, 0, &value);
-                                    let insert = builder.ins().call(
-                                        core_refs["avocet_map_insert_owned_v1"],
-                                        &[map, key, value_ptr],
-                                    );
-                                    let status = builder.inst_results(insert)[0];
-                                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                                    let inserted = builder.create_block();
-                                    let failed = builder.create_block();
-                                    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
-                                    builder.switch_to_block(failed);
-                                    let trap_id = builder.ins().iconst(
-                                        types::I64,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                    );
-                                    builder.ins().call(rt.trap, &[trap_id]);
-                                    builder.ins().jump(inserted, &[]);
-                                    builder.switch_to_block(inserted);
+                                    emit_map_insert_owned(
+                                        &mut builder,
+                                        &rt,
+                                        &core_refs,
+                                        meta,
+                                        map,
+                                        key,
+                                        word,
+                                        &value,
+                                        ptr_ty,
+                                    )?;
                                 }
                                 map
                             }
@@ -8151,37 +8170,17 @@ fn compile_native_cfg_body<M: Module>(
                                     if key_ty == Ty::Str {
                                         builder.ins().call(rt.dup, &[index]);
                                     }
-                                    let val = jit_values::coerce_float(&mut builder, val, value);
-                                    let layout = avocet_hir::ValueLayouts::new(meta.structs)
-                                        .memory_layout(value)?;
-                                    let (slot_size, slot_align) = (
-                                        layout.size.max(1) as u32,
-                                        layout.align.trailing_zeros() as u8,
-                                    );
-                                    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                                        StackSlotKind::ExplicitSlot,
-                                        slot_size,
-                                        slot_align,
-                                    ));
-                                    let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
-                                    store_layout_value(&mut builder, val, value_ptr, 0, value);
-                                    let call = builder.ins().call(
-                                        core_refs["avocet_map_insert_owned_v1"],
-                                        &[list, index, value_ptr],
-                                    );
-                                    let status = builder.inst_results(call)[0];
-                                    let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
-                                    let inserted = builder.create_block();
-                                    let failed = builder.create_block();
-                                    builder.ins().brif(succeeded, inserted, &[], failed, &[]);
-                                    builder.switch_to_block(failed);
-                                    let trap_id = builder.ins().iconst(
-                                        types::I64,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                    );
-                                    builder.ins().call(rt.trap, &[trap_id]);
-                                    builder.ins().jump(inserted, &[]);
-                                    builder.switch_to_block(inserted);
+                                    emit_map_insert_owned(
+                                        &mut builder,
+                                        &rt,
+                                        &core_refs,
+                                        meta,
+                                        list,
+                                        index,
+                                        val,
+                                        value,
+                                        ptr_ty,
+                                    )?;
                                     continue;
                                 }
                                 // Reads and writes share the same unsigned bounds test; a
@@ -9047,6 +9046,7 @@ pub(crate) fn compile_user_fn<M: Module>(
     const_values: &HashMap<String, ConstVal>,
     traps: &mut TrapTable,
     mut string_src: StringSource<'_>,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(), String> {
     // An FBIP method that native bodies may call releases its values like an FBIP function;
@@ -9068,6 +9068,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             rt_funcs,
             traps,
             string_src,
+            map_descriptors,
             ptr_ty,
         );
     }
@@ -9095,6 +9096,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             rt_funcs,
             traps,
             string_src.reborrow(),
+            map_descriptors,
             ptr_ty,
         )?;
         native_body = Some(body_id);
@@ -9110,6 +9112,7 @@ pub(crate) fn compile_user_fn<M: Module>(
                 rt_funcs,
                 traps,
                 string_src,
+                map_descriptors,
                 ptr_ty,
             );
         }
@@ -9137,6 +9140,7 @@ pub(crate) fn compile_user_fn<M: Module>(
             rt_funcs,
             traps,
             string_src.reborrow(),
+            map_descriptors,
             ptr_ty,
         )?;
         native_body = Some(body_id);
@@ -9181,6 +9185,7 @@ fn compile_test_fn(
     rt_funcs: &RtFuncs,
     traps: &mut TrapTable,
     string_pool: &mut StringPool,
+    map_descriptors: &mut MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<bool, String> {
     if !jit_ownership::use_owned_cfg_test(&test.cfg, meta) {
@@ -9200,6 +9205,7 @@ fn compile_test_fn(
         rt_funcs,
         traps,
         StringSource::Jit(string_pool),
+        map_descriptors,
         ptr_ty,
         false,
     )?;

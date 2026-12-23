@@ -78,18 +78,20 @@
 
 ### 0.1.5-w3 — 공통 Map 연산 및 백엔드 lowering 통합 (S2)
 
-- [ ] **공통 descriptor 생성:** `MapValuePlan`을 이용해 Cranelift와 LLVM이 동일한 저장 크기·정렬·소유권 동작을 갖는 `ValueDescriptorV1`을 생성하도록 한다.
-- [ ] descriptor 및 typed callback을 `(concrete type, ABI version)` 단위로 모듈 내에서 재사용하고 Map 리터럴마다 중복 생성하지 않도록 한다.
-- [ ] trivial 값은 null clone/drop callback을 사용하고, 관리 값은 공통 소유권 계획에서 callback을 생성한다.
-- [ ] **공통 생성·삽입 경로:** Map 생성, 리터럴 초기화, 인덱스 대입 및 중복 키 교체를 공통 v1 ABI와 typed storage 경로로 통합한다.
-- [ ] **공통 읽기·삭제 경로:** 인덱스 조회, `get`, `remove`가 동일한 레이아웃 기반 결과 슬롯 및 typed load/store 경로를 사용하도록 한다.
-- [ ] `get`과 `remove`의 Optional 결과 생성을 공통 `make_some` 경로로 통합하고 키 부재, 저장된 `none`, 저장된 실제 값을 구분한다.
-- [ ] `contains`, `keys`, `len`, COW 및 drop이 공통 Runtime 계약을 사용하도록 정리한다.
-- [ ] LLVM COW를 상태 반환형 `avocet_map_cow_owned_v1` 경로로 전환하고 복사 실패 및 소비 입력 정리 계약을 검증한다.
-- [ ] 기존 Map 순회 및 구조적 동등 비교가 RFC-0018과 RFC-0019의 계약을 유지하도록 회귀를 검증한다. 순회 및 비교 알고리즘의 재설계는 이번 작업에 포함하지 않는다.
-- [ ] legacy Map 함수와 타입별 descriptor factory의 호출자를 제거하고, 호환성 및 캐시 이관 계약에 따라 불필요한 이전 ABI를 정리한다.
-- [ ] **백엔드 일치:** 동일 concrete 타입의 size, align, callback 유무 및 소유권 동작이 Cranelift와 LLVM에서 일치하는지 검증한다.
-- [ ] 실제 LLVM IR의 v1 ABI 호출, descriptor/callback 중복 제거 및 함수별 LLVM 선택을 검사한다. Cranelift fallback을 LLVM 구현 완료로 간주하지 않는다.
+- [x] **공통 descriptor 생성:** `MapValuePlan`을 이용해 Cranelift와 LLVM이 동일한 저장 크기·정렬·소유권 동작을 갖는 `ValueDescriptorV1`을 생성하도록 한다.
+- [x] descriptor 및 typed callback을 `(concrete type, ABI version)` 단위로 모듈 내에서 재사용하고 Map 리터럴마다 중복 생성하지 않도록 한다.
+- [x] trivial 값은 null clone/drop callback을 사용하고, 관리 값은 공통 소유권 계획에서 callback을 생성한다.
+- [x] **공통 생성·삽입 경로:** Map 생성, 리터럴 초기화, 인덱스 대입 및 중복 키 교체를 공통 v1 ABI와 typed storage 경로로 통합한다.
+- [x] **공통 읽기·삭제 경로:** 인덱스 조회, `get`, `remove`가 동일한 레이아웃 기반 결과 슬롯 및 typed load/store 경로를 사용하도록 한다.
+- [x] `get`과 `remove`의 Optional 결과 생성을 공통 `make_some` 경로로 통합하고 키 부재, 저장된 `none`, 저장된 실제 값을 구분한다.
+- [x] `contains`, `keys`, `len`, COW 및 drop이 공통 Runtime 계약을 사용하도록 정리한다.
+- [x] LLVM COW를 상태 반환형 `avocet_map_cow_owned_v1` 경로로 전환하고 복사 실패 및 소비 입력 정리 계약을 검증한다.
+- [x] 기존 Map 순회 및 구조적 동등 비교가 RFC-0018과 RFC-0019의 계약을 유지하도록 회귀를 검증한다. 순회 및 비교 알고리즘의 재설계는 이번 작업에 포함하지 않는다.
+- [x] legacy Map 함수와 타입별 descriptor factory의 호출자를 제거하고, 호환성 및 캐시 이관 계약에 따라 불필요한 이전 ABI를 정리한다.
+- [x] **백엔드 일치:** 동일 concrete 타입의 size, align, callback 유무 및 소유권 동작이 Cranelift와 LLVM에서 일치하는지 검증한다.
+- [x] 실제 LLVM IR의 v1 ABI 호출, descriptor/callback 중복 제거 및 함수별 LLVM 선택을 검사한다. Cranelift fallback을 LLVM 구현 완료로 간주하지 않는다.
+
+검증 근거: Cranelift는 [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)의 모듈 수명 `MapDescriptorCache`로 `(구체 타입, ABI 버전 1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값은 callback을 생성하지 않는다(`map_descriptor_cache_reuses_descriptors_and_callbacks_per_concrete_type`). Cranelift [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs)는 `emit_map_insert_owned`·`emit_map_read`·`emit_map_make_some`으로 생성·대입·`[]`·`get`·`remove`를 통합했다. LLVM은 `value_llvm_ty` 문자열 표를 `MlirAttr::Type`과 `MapValuePlan`의 `value_size`/`value_align`으로 대체하고 [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs)의 `emit_map_insert_owned`·`emit_map_read`·`emit_map_make_some`(0바이트 `unit` 슬롯 안전 처리 포함)으로 통합했으며, Map COW를 `avocet_map_cow_owned_v1`로 전환했다. 런타임 [`values.rs`](../../runtime/avocet-rt/src/values.rs)와 [`core.rs`](../../runtime/avocet-rt/src/core.rs)에서 `avocet_map_new/insert/get/copy/drop`, `avocet_cow_map`, `avocet_value_descriptor_v1_for_*`를 제거하고, `v1_cow_cleans_partial_copy_and_consumes_owned_input_on_clone_failure`와 `CORE_FNS` 서명·부재 검증을 추가했다. 오브젝트 캐시 식별자를 갱신하고 [`object_cache.rs`](../../crates/avocet-codegen-cranelift/src/object_cache.rs) 및 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)의 `old_map_layout_workspace_caches_are_rebuilt`로 이전 캐시 무효화를 확인했다. [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `cranelift_and_llvm_map_descriptors_match_across_concrete_types`는 32개 구체 타입의 두 백엔드 descriptor 일치를 확인하고, `llvm_map_v1_unifies_descriptors_cow_and_eliminates_legacy_calls`는 JIT 엄격 할당 감사, Debug, 실제 LLVM Release(`3/3` 함수 선택) 및 LLVM IR의 v1 호출·`avocet_map_cow_owned_v1`·descriptor/callback 중복 제거·레거시 심볼 부재·`unit` Map 연산을 검증한다. 기존 Map 순회(RFC-0018), 구조적 동등 비교([`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs), RFC-0019), JSON([`std_json_e2e.rs`](../../crates/avocet-cli/tests/std_json_e2e.rs)), 혼합 워크스페이스 회귀를 `AVOCET_TEST_REQUIRE_LLVM=1`로 통과했다.
 
 ### 0.1.5-w4 — Runtime Map 저장소 및 메모리 효율 개선 (S3)
 
@@ -206,8 +208,8 @@
 - [ ] 공통 Map 구현 설계가 승인되었으며 미해결 설계 결정과 RFC-0025 의존성이 정리되었다.
 - [x] P1~P4의 정확성 및 지원 판정 결함이 수정되었다(`w1`·`w2`).
 - [x] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
-- [ ] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
-- [ ] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
+- [x] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
+- [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
 - [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).
 - [ ] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`).
 - [ ] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`).

@@ -10,7 +10,7 @@ mod runtime;
 
 pub use aot::{AotObjectArtifact, ObjectOptions};
 pub use incremental::{IncrementalBuildReport, IncrementalProject};
-pub use jit::NativeExport;
+pub use jit::{MapDescriptorSummary, NativeExport, map_descriptor_summary};
 
 /// The MIR the Cranelift object compiler works on: generics instantiated, every sized integer
 /// a 64-bit word with a range check after narrow arithmetic, and constants inlined. A Release

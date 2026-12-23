@@ -15,8 +15,8 @@ use crate::collections::{
     avocet_str_new, avocet_tagged_field, avocet_tagged_new1,
 };
 use crate::values::{
-    avocet_map_drop_v1, avocet_map_insert_owned_v1, avocet_map_new_v1,
-    avocet_value_descriptor_v1_for_legacy_kind, string_map_entries,
+    avocet_map_drop_v1, avocet_map_insert_owned_v1, avocet_map_new_v1, string_map_entries,
+    value_descriptor_for_kind,
 };
 use crate::{MapKeyKind, ValueKind};
 
@@ -472,12 +472,8 @@ impl<'a, 'de> Visitor<'de> for Seed<'a> {
                 )
             }
             JsonType::Map(elem) => {
-                let descriptor = avocet_value_descriptor_v1_for_legacy_kind(elem.map_kind() as u64);
-                if descriptor.is_null() {
-                    return Err(de::Error::custom("unsupported JSON map value descriptor"));
-                }
-                let mut descriptor = unsafe { *descriptor };
-                (descriptor.size, descriptor.align) = value_layout(elem);
+                let (size, align) = value_layout(elem);
+                let descriptor = value_descriptor_for_kind(elem.map_kind(), size, align);
                 let mut map = std::ptr::null_mut();
                 let status =
                     unsafe { avocet_map_new_v1(MapKeyKind::String as u32, &descriptor, &mut map) };

@@ -95,6 +95,7 @@ pub(super) fn compile_adapters<M: Module>(
     rt: &RtFuncs,
     traps: &mut TrapTable,
     strings: StringSource<'_>,
+    map_descriptors: &mut super::MapDescriptorCache,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
     let mut drop_sig = module.make_signature();
@@ -166,6 +167,7 @@ pub(super) fn compile_adapters<M: Module>(
         rt,
         traps,
         strings,
+        map_descriptors,
         ptr_ty,
         false,
     )?;
