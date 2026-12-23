@@ -6,6 +6,7 @@ Avocet 내부 구현의 단일 원본이다. 코드는 여기에 적힌 불변 �
 | --- | --- | --- |
 | 프런트엔드 | [generics-and-type-inference.md](frontend/generics-and-type-inference.md) | 단형화, 모듈 간 인스턴스, 기대 타입 추론, 선언 기본값 |
 | 프런트엔드 | [language-attributes.md](frontend/language-attributes.md) | 선언 Attribute의 검증, API 상태 진단, 인라인 힌트 전달 (미구현) |
+| 프런트엔드 | [structural-equality-lowering.md](frontend/structural-equality-lowering.md) | 구조적 `==`/`!=`를 concrete 타입별 MIR 비교 함수로 생성하는 구현 (초안) |
 | MIR | [optimization-pipeline.md](mir/optimization-pipeline.md) | 검사와 변환 패스의 순서와 이유 |
 | MIR | [sort-merge-element-moves.md](mir/sort-merge-element-moves.md) | `sort_by` 병합의 참조 카운트 없는 원소 이동 (미구현) |
 | MIR | [iteration-plan.md](mir/iteration-plan.md) | 공통 반복 source, adapter, borrow 및 cleanup contract |

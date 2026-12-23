@@ -59,6 +59,16 @@ enum MaybeCall {
     Yes(fn(i64) -> i64)
 }
 
+struct MapRecord {
+    value: i64
+    label: str
+}
+
+enum MapEvent {
+    Empty
+    Changed(MapRecord)
+}
+
 fn main() {}
 "#,
     );
@@ -89,6 +99,32 @@ fn main() {}
     )
     .unwrap();
     assert!(list_map.validate_current_lowering().is_ok());
+    let record_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::Named {
+                name: "MapRecord".into(),
+                args: Vec::new(),
+            }),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(record_map.validate_current_lowering().is_ok());
+    let enum_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::Named {
+                name: "MapEvent".into(),
+                args: Vec::new(),
+            }),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(enum_map.validate_current_lowering().is_ok());
     let error = ValueEqPlan::build(
         &avocet_hir::Ty::Map {
             key: Box::new(avocet_hir::Ty::F64),
@@ -111,8 +147,13 @@ fn main() {}
     assert!(optional_map.validate_current_lowering().is_ok());
     let unsupported_optional_map = ValueEqPlan::build(
         &avocet_hir::Ty::Map {
-            key: Box::new(avocet_hir::Ty::Str),
-            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::I64))),
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::List(
+                Box::new(avocet_hir::Ty::Named {
+                    name: "MapRecord".into(),
+                    args: Vec::new(),
+                }),
+            )))),
         },
         &hir.structs,
         &hir.enums,
@@ -134,8 +175,33 @@ fn main() {}
         &hir.enums,
     )
     .unwrap();
-    let error = result_map.validate_current_lowering().unwrap_err();
-    assert!(error.to_string().contains("Map value"));
+    assert!(result_map.validate_current_lowering().is_ok());
+    let nested_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::Map {
+                key: Box::new(avocet_hir::Ty::Str),
+                value: Box::new(avocet_hir::Ty::I64),
+            }),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested_map.validate_current_lowering().is_ok());
+    let optional_record_map = ValueEqPlan::build(
+        &avocet_hir::Ty::Map {
+            key: Box::new(avocet_hir::Ty::I64),
+            value: Box::new(avocet_hir::Ty::Optional(Box::new(avocet_hir::Ty::Named {
+                name: "MapRecord".into(),
+                args: Vec::new(),
+            }))),
+        },
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(optional_record_map.validate_current_lowering().is_ok());
 
     let call_ty = avocet_hir::Ty::Named {
         name: "MaybeCall".into(),

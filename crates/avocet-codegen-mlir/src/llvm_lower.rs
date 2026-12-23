@@ -1593,6 +1593,16 @@ impl LlvmIrEmitter {
                 &right_item,
                 false,
             )?,
+            avocet_hir::ValueEqKind::SequenceEq { .. } => self.emit_composite_list_eq(
+                out,
+                cur_label,
+                plan,
+                layouts,
+                element,
+                &left_item,
+                &right_item,
+                false,
+            )?,
             _ => return None,
         };
         let _ = writeln!(
@@ -1615,19 +1625,69 @@ impl LlvmIrEmitter {
         cur_label: &mut String,
         plan: &avocet_hir::ValueEqPlan,
         value_id: avocet_hir::ValueEqPlanId,
+        layouts: &[Vec<usize>],
         left: &str,
         right: &str,
         negate: bool,
     ) -> Option<String> {
         use avocet_hir::{Ty, ValueEqKind};
         let value = plan.node(value_id);
-        let optional_string = matches!(
+        let variant_scalar = matches!(
             (&value.ty, &value.kind),
-            (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+            (
+                Ty::Optional(_) | Ty::Result { .. },
+                ValueEqKind::VariantEq { variants },
+            ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+                matches!(plan.node(*field).kind, ValueEqKind::ScalarEq)
+            }))
+        );
+        let variant_aggregate = matches!(
+            (&value.ty, &value.kind),
+            (
+                Ty::Optional(_) | Ty::Result { .. },
+                ValueEqKind::VariantEq { variants },
+            ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+                matches!(
+                    plan.node(*field).kind,
+                    ValueEqKind::ScalarEq
+                        | ValueEqKind::RecordEq { .. }
+                        | ValueEqKind::TupleEq { .. }
+                        | ValueEqKind::VariantEq { .. }
+                )
+            }))
         );
         let list_value = matches!(value.kind, ValueEqKind::SequenceEq { .. })
             && plan.sequence_eq_kind(value_id).is_some();
-        if !matches!(value.kind, ValueEqKind::ScalarEq) && !optional_string && !list_value {
+        let composite_list_value = match &value.kind {
+            ValueEqKind::SequenceEq { element } => matches!(
+                (&plan.node(*element).ty, &plan.node(*element).kind),
+                (
+                    _,
+                    ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+                ) | (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+            ),
+            _ => false,
+        };
+        let aggregate_value = matches!(
+            value.kind,
+            ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+        );
+        let enum_value = matches!(
+            (&value.ty, &value.kind),
+            (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+        );
+        let identity_value = matches!(value.kind, ValueEqKind::IdentityEq);
+        let nested_map_value = matches!(value.kind, ValueEqKind::MapEq { .. });
+        if !matches!(value.kind, ValueEqKind::ScalarEq)
+            && !variant_scalar
+            && !variant_aggregate
+            && !list_value
+            && !composite_list_value
+            && !aggregate_value
+            && !enum_value
+            && !identity_value
+            && !nested_map_value
+        {
             return None;
         }
         self.decls.insert("declare i64 @avocet_map_len(ptr)".into());
@@ -1721,11 +1781,8 @@ impl LlvmIrEmitter {
             out,
             "  {left_len} = call i64 @avocet_map_len(ptr {left})\n  {right_len} = call i64 @avocet_map_len(ptr {right})\n  {same_len} = icmp eq i64 {left_len}, {right_len}\n  br i1 {same_len}, label %{start}, label %{len_mismatch}\n{start}:\n  {iter_ptr} = getelementptr [64 x i8], ptr {iter_state}, i64 0, i64 0\n  {key_word_ptr} = getelementptr i64, ptr {key_word_slot}, i64 0\n  {key_bytes_ptr} = getelementptr ptr, ptr {key_bytes_slot}, i64 0\n  {key_len_ptr} = getelementptr i64, ptr {key_len_slot}, i64 0\n  {left_value_ptr} = getelementptr ptr, ptr {left_value_slot}, i64 0\n  {right_value_ptr} = getelementptr ptr, ptr {right_value_slot}, i64 0\n  {found_ptr} = getelementptr i8, ptr {found_slot}, i64 0\n  {begin_status} = call i32 @avocet_map_iter_begin_v1(ptr {left}, ptr {iter_ptr})\n  br label %{head}\n{head}:\n  {next_status} = call i32 @avocet_map_iter_next_v1(ptr {iter_ptr}, ptr {key_word_ptr}, ptr {key_bytes_ptr}, ptr {key_len_ptr}, ptr {left_value_ptr}, ptr {found_ptr})\n  {found_iter} = load i8, ptr {found_ptr}, align 1\n  {has_entry} = icmp ne i8 {found_iter}, 0\n  br i1 {has_entry}, label %{lookup_label}, label %{done}\n{lookup_label}:\n  {key_word} = load i64, ptr {key_word_ptr}, align 8\n  {key_bytes} = load ptr, ptr {key_bytes_ptr}, align 8\n  {key_len} = load i64, ptr {key_len_ptr}, align 8\n  {lookup_status} = call i32 @avocet_map_lookup_borrowed_v1(ptr {right}, i64 {key_word}, ptr {key_bytes}, i64 {key_len}, ptr {right_value_ptr}, ptr {found_ptr})\n  {found_lookup} = load i8, ptr {found_ptr}, align 1\n  {found_key} = icmp ne i8 {found_lookup}, 0\n  br i1 {found_key}, label %{compare_label}, label %{mismatch}\n{compare_label}:\n  {left_slot} = load ptr, ptr {left_value_ptr}, align 8\n  {right_slot} = load ptr, ptr {right_value_ptr}, align 8",
         );
-        let optional_string = matches!(
-            (&value.ty, &value.kind),
-            (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
-        );
-        if optional_string {
+        *cur_label = compare_label.clone();
+        if variant_scalar {
             let left_bits = self.fresh("map_eq_optional_left_bits");
             let right_bits = self.fresh("map_eq_optional_right_bits");
             let left_optional = self.fresh("map_eq_optional_left");
@@ -1738,16 +1795,55 @@ impl LlvmIrEmitter {
                 out,
                 cur_label,
                 plan,
-                &[],
+                layouts,
                 value_id,
                 &left_optional,
                 &right_optional,
-                true,
+                matches!(value.ty, Ty::Optional(_)),
             )?;
             let _ = writeln!(
                 out,
                 "  br i1 {value_equal}, label %{head}, label %{mismatch}"
             );
+        } else if variant_aggregate {
+            let left_bits = self.fresh("map_eq_variant_left_bits");
+            let right_bits = self.fresh("map_eq_variant_right_bits");
+            let left_variant = self.fresh("map_eq_variant_left");
+            let right_variant = self.fresh("map_eq_variant_right");
+            let _ = writeln!(
+                out,
+                "  {left_bits} = load i64, ptr {left_slot}, align 8\n  {right_bits} = load i64, ptr {right_slot}, align 8\n  {left_variant} = inttoptr i64 {left_bits} to ptr\n  {right_variant} = inttoptr i64 {right_bits} to ptr"
+            );
+            let value_equal = self.emit_variant_eq_node(
+                out,
+                cur_label,
+                plan,
+                layouts,
+                value_id,
+                &left_variant,
+                &right_variant,
+                matches!(value.ty, Ty::Optional(_)),
+            )?;
+            let _ = writeln!(
+                out,
+                "  br i1 {value_equal}, label %{head}, label %{mismatch}"
+            );
+        } else if nested_map_value {
+            let left_bits = self.fresh("map_eq_nested_left_bits");
+            let right_bits = self.fresh("map_eq_nested_right_bits");
+            let left_map = self.fresh("map_eq_nested_left");
+            let right_map = self.fresh("map_eq_nested_right");
+            let _ = writeln!(
+                out,
+                "  {left_bits} = load i64, ptr {left_slot}, align 8\n  {right_bits} = load i64, ptr {right_slot}, align 8\n  {left_map} = inttoptr i64 {left_bits} to ptr\n  {right_map} = inttoptr i64 {right_bits} to ptr"
+            );
+            let ValueEqKind::MapEq { value, .. } = &value.kind else {
+                unreachable!()
+            };
+            let equal = self.emit_scalar_map_eq(
+                out, cur_label, plan, *value, layouts, &left_map, &right_map, false,
+            )?;
+            let _ = writeln!(out, "  br i1 {equal}, label %{head}, label %{mismatch}");
         } else if list_value {
             let left_bits = self.fresh("map_eq_list_left_bits");
             let right_bits = self.fresh("map_eq_list_right_bits");
@@ -1761,6 +1857,80 @@ impl LlvmIrEmitter {
             let _ = writeln!(
                 out,
                 "  {left_bits} = load i64, ptr {left_slot}, align 8\n  {right_bits} = load i64, ptr {right_slot}, align 8\n  {left_list} = inttoptr i64 {left_bits} to ptr\n  {right_list} = inttoptr i64 {right_bits} to ptr\n  {list_eq_word} = call i64 @avocet_list_eq(ptr {left_list}, ptr {right_list}, i64 {list_eq_kind})\n  {list_equal} = icmp ne i64 {list_eq_word}, 0\n  br i1 {list_equal}, label %{head}, label %{mismatch}"
+            );
+        } else if composite_list_value {
+            let left_bits = self.fresh("map_eq_composite_list_left_bits");
+            let right_bits = self.fresh("map_eq_composite_list_right_bits");
+            let left_list = self.fresh("map_eq_composite_list_left");
+            let right_list = self.fresh("map_eq_composite_list_right");
+            let _ = writeln!(
+                out,
+                "  {left_bits} = load i64, ptr {left_slot}, align 8\n  {right_bits} = load i64, ptr {right_slot}, align 8\n  {left_list} = inttoptr i64 {left_bits} to ptr\n  {right_list} = inttoptr i64 {right_bits} to ptr"
+            );
+            let ValueEqKind::SequenceEq { element } = value.kind else {
+                unreachable!()
+            };
+            let list_equal = self.emit_composite_list_eq(
+                out,
+                cur_label,
+                plan,
+                layouts,
+                element,
+                &left_list,
+                &right_list,
+                false,
+            )?;
+            let _ = writeln!(
+                out,
+                "  br i1 {list_equal}, label %{head}, label %{mismatch}"
+            );
+        } else if aggregate_value || enum_value {
+            let left_bits = self.fresh("map_eq_composite_left_bits");
+            let right_bits = self.fresh("map_eq_composite_right_bits");
+            let left_value = self.fresh("map_eq_composite_left");
+            let right_value = self.fresh("map_eq_composite_right");
+            let _ = writeln!(
+                out,
+                "  {left_bits} = load i64, ptr {left_slot}, align 8\n  {right_bits} = load i64, ptr {right_slot}, align 8\n  {left_value} = inttoptr i64 {left_bits} to ptr\n  {right_value} = inttoptr i64 {right_bits} to ptr"
+            );
+            let value_equal = if aggregate_value {
+                self.emit_aggregate_eq_node(
+                    out,
+                    plan,
+                    layouts,
+                    value_id,
+                    &left_value,
+                    &right_value,
+                )?
+            } else {
+                self.emit_variant_eq_node(
+                    out,
+                    cur_label,
+                    plan,
+                    layouts,
+                    value_id,
+                    &left_value,
+                    &right_value,
+                    false,
+                )?
+            };
+            let _ = writeln!(
+                out,
+                "  br i1 {value_equal}, label %{head}, label %{mismatch}"
+            );
+        } else if identity_value {
+            let left_first = self.fresh("map_eq_identity_left_first");
+            let right_first = self.fresh("map_eq_identity_right_first");
+            let left_second_ptr = self.fresh("map_eq_identity_left_second_ptr");
+            let right_second_ptr = self.fresh("map_eq_identity_right_second_ptr");
+            let left_second = self.fresh("map_eq_identity_left_second");
+            let right_second = self.fresh("map_eq_identity_right_second");
+            let first_equal = self.fresh("map_eq_identity_first_equal");
+            let second_equal = self.fresh("map_eq_identity_second_equal");
+            let both_equal = self.fresh("map_eq_identity_both_equal");
+            let _ = writeln!(
+                out,
+                "  {left_first} = load i64, ptr {left_slot}, align 8\n  {right_first} = load i64, ptr {right_slot}, align 8\n  {left_second_ptr} = getelementptr i8, ptr {left_slot}, i64 8\n  {right_second_ptr} = getelementptr i8, ptr {right_slot}, i64 8\n  {left_second} = load i64, ptr {left_second_ptr}, align 8\n  {right_second} = load i64, ptr {right_second_ptr}, align 8\n  {first_equal} = icmp eq i64 {left_first}, {right_first}\n  {second_equal} = icmp eq i64 {left_second}, {right_second}\n  {both_equal} = and i1 {first_equal}, {second_equal}\n  br i1 {both_equal}, label %{head}, label %{mismatch}"
             );
         } else {
             let scalar_ty = match value.ty {
@@ -3678,6 +3848,11 @@ impl LlvmIrEmitter {
                         else {
                             continue;
                         };
+                        let Some(layouts) = string_attr(attrs, "layouts")
+                            .and_then(|raw| serde_json::from_str::<Vec<Vec<usize>>>(raw).ok())
+                        else {
+                            continue;
+                        };
                         let left = self.resolve_val(left, remap);
                         let right = self.resolve_val(right, remap);
                         let Some(eq) = self.emit_scalar_map_eq(
@@ -3685,6 +3860,7 @@ impl LlvmIrEmitter {
                             cur_label,
                             &plan,
                             *value,
+                            &layouts,
                             &left,
                             &right,
                             bool_attr(attrs, "negate"),

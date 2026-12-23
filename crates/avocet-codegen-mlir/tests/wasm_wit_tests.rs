@@ -501,6 +501,29 @@ pub fn nested_eq(a: Nested, b: Nested) -> bool { return a == b }
 }
 
 #[test]
+fn wasm_map_equality_reports_a_target_specific_error() {
+    let mir = compile_mir(
+        "wasm_map_eq.avo",
+        r#"
+pub fn main() {
+    let left = {1: 2}
+    let right = {1: 2}
+    assert left == right
+}
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_map_eq".to_string(),
+        include_tests: false,
+    };
+    let error = emit_wasm_component(&mir, &opts).unwrap_err();
+    assert!(
+        error.contains("Map equality is not supported by the WASM target"),
+        "{error}"
+    );
+}
+
+#[test]
 fn wasm_lowers_id_values_as_two_i64_function_lanes() {
     let src = r#"
 struct Node {

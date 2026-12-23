@@ -299,6 +299,20 @@ fn map_equality_uses_borrowed_lookup_and_ignores_iteration_order() {
     fs::write(
         &source,
         r#"
+struct MapRecord {
+    value: i64
+    label: str
+}
+
+struct MapIdItem {
+    value: i64
+}
+
+enum MapEvent {
+    Empty
+    Changed(MapRecord)
+}
+
 fn same_optional_string_map(left: {i64: str?}, right: {i64: str?}) -> bool {
     return left == right
 }
@@ -308,6 +322,50 @@ fn same_integer_list_map(left: {i64: [i64]}, right: {i64: [i64]}) -> bool {
 }
 
 fn same_string_list_map(left: {i64: [str]}, right: {i64: [str]}) -> bool {
+    return left == right
+}
+
+fn same_record_map(left: {i64: MapRecord}, right: {i64: MapRecord}) -> bool {
+    return left == right
+}
+
+fn same_tuple_map(left: {i64: (i64, str)}, right: {i64: (i64, str)}) -> bool {
+    return left == right
+}
+
+fn same_enum_map(left: {i64: MapEvent}, right: {i64: MapEvent}) -> bool {
+    return left == right
+}
+
+fn same_id_map(left: {i64: Id<MapIdItem>}, right: {i64: Id<MapIdItem>}) -> bool {
+    return left == right
+}
+
+fn same_optional_integer_map(left: {i64: i64?}, right: {i64: i64?}) -> bool {
+    return left == right
+}
+
+fn same_result_map(left: {i64: Result<i64, str>}, right: {i64: Result<i64, str>}) -> bool {
+    return left == right
+}
+
+fn same_optional_record_map(left: {i64: MapRecord?}, right: {i64: MapRecord?}) -> bool {
+    return left == right
+}
+
+fn same_result_record_map(left: {i64: Result<MapRecord, str>}, right: {i64: Result<MapRecord, str>}) -> bool {
+    return left == right
+}
+
+fn same_nested_map(left: {i64: {i64: i64}}, right: {i64: {i64: i64}}) -> bool {
+    return left == right
+}
+
+fn same_record_list_map(left: {i64: [MapRecord]}, right: {i64: [MapRecord]}) -> bool {
+    return left == right
+}
+
+fn same_enum_list_map(left: {i64: [MapEvent]}, right: {i64: [MapEvent]}) -> bool {
     return left == right
 }
 
@@ -330,6 +388,35 @@ pub fn main() {
     println(same_integer_list_map({1: [2, 3]}, {1: [2, 4]}))
     println(same_string_list_map({1: ["a", "b"]}, {1: ["a", "b"]}))
     println(same_string_list_map({1: ["a", "b"]}, {1: ["a", "c"]}))
+    println(same_record_map({1: MapRecord { value: 7, label: "same" }}, {1: MapRecord { value: 7, label: "same" }}))
+    println(same_record_map({1: MapRecord { value: 7, label: "same" }}, {1: MapRecord { value: 8, label: "same" }}))
+    println(same_tuple_map({1: (4, "tuple")}, {1: (4, "tuple")}))
+    println(same_tuple_map({1: (4, "tuple")}, {1: (4, "other")}))
+    println(same_enum_map({1: MapEvent.Changed(MapRecord { value: 9, label: "event" })}, {1: MapEvent.Changed(MapRecord { value: 9, label: "event" })}))
+    println(same_enum_map({1: MapEvent.Empty}, {1: MapEvent.Changed(MapRecord { value: 9, label: "event" })}))
+    let mut pool = Pool.new<MapIdItem>()
+    let first = pool.insert(MapIdItem { value: 1 })
+    let second = pool.insert(MapIdItem { value: 2 })
+    println(same_id_map({1: first}, {1: first}))
+    println(same_id_map({1: first}, {1: second}))
+    println(same_optional_integer_map({1: none}, {1: none}))
+    println(same_optional_integer_map({1: none}, {}))
+    println(same_result_map({1: Ok(3)}, {1: Ok(3)}))
+    println(same_result_map({1: Ok(3)}, {1: Err("3")}))
+    println(same_record_list_map({1: [MapRecord { value: 5, label: "list" }]}, {1: [MapRecord { value: 5, label: "list" }]}))
+    println(same_record_list_map({1: [MapRecord { value: 5, label: "list" }]}, {1: [MapRecord { value: 6, label: "list" }]}))
+    println(same_enum_list_map({1: [MapEvent.Changed(MapRecord { value: 5, label: "list" })]}, {1: [MapEvent.Changed(MapRecord { value: 5, label: "list" })]}))
+    println(same_enum_list_map({1: [MapEvent.Empty]}, {1: [MapEvent.Changed(MapRecord { value: 5, label: "list" })]}))
+    println(same_record_list_map({1: []}, {1: []}))
+    println(same_enum_list_map({1: []}, {1: []}))
+    println(same_optional_record_map({1: Some(MapRecord { value: 5, label: "optional" })}, {1: Some(MapRecord { value: 5, label: "optional" })}))
+    println(same_optional_record_map({1: none}, {1: none}))
+    println(same_optional_record_map({1: none}, {1: Some(MapRecord { value: 5, label: "optional" })}))
+    println(same_result_record_map({1: Ok(MapRecord { value: 5, label: "result" })}, {1: Ok(MapRecord { value: 5, label: "result" })}))
+    println(same_result_record_map({1: Err("bad")}, {1: Ok(MapRecord { value: 5, label: "result" })}))
+    println(same_nested_map({1: {2: 3, 4: 5}}, {1: {4: 5, 2: 3}}))
+    println(same_nested_map({1: {2: 3}}, {1: {2: 4}}))
+    println(same_nested_map({1: {2: 3}}, {1: {3: 3}}))
 }
 "#,
     )
@@ -355,7 +442,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=4/4"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=15/15"), "{}", text(&build));
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(ir.contains("@avocet_map_iter_next_v1"), "{ir}");
     assert!(ir.contains("@avocet_map_lookup_borrowed_v1"), "{ir}");
@@ -369,7 +456,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\n"
+        "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\nfalse\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

@@ -2583,7 +2583,7 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::I1);
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && let Some(plan) = self.value_eq_plans.get(&span)
                     && matches!(
@@ -2591,6 +2591,20 @@ impl<'a> FnLowerer<'a> {
                         avocet_hir::ValueEqKind::MapEq { .. }
                     )
                 {
+                    let layouts: Vec<Vec<usize>> = plan
+                        .nodes
+                        .iter()
+                        .map(|node| match node.kind {
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                self.value_layouts
+                                    .record_layout(&node.ty)
+                                    .expect("validated Map equality aggregate has a layout")
+                                    .field_offsets
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect();
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.value_eq_map".into(),
@@ -2602,6 +2616,13 @@ impl<'a> FnLowerer<'a> {
                                 MlirAttr::Str(
                                     serde_json::to_string(plan)
                                         .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            (
+                                "layouts".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layouts)
+                                        .expect("Map aggregate layouts are serializable"),
                                 ),
                             ),
                             ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),

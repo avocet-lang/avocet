@@ -234,7 +234,9 @@ impl ValueEqPlan {
                 ty,
                 Ty::I64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit
             ) || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
-                || matches!(ty, Ty::List(inner) if matches!(inner.as_ref(), Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit))
+                || matches!(ty, Ty::Optional(_) | Ty::Result { .. })
+                || matches!(ty, Ty::List(_))
+                || matches!(ty, Ty::Tuple(_) | Ty::Named { .. } | Ty::Map { .. })
         }
 
         fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
@@ -390,15 +392,66 @@ impl ValueEqPlan {
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
                 ValueEqKind::MapEq { key, value } => {
                     let value_node = plan.node(*value);
-                    let optional_string = matches!(
+                    let variant_scalar = matches!(
                         (&value_node.ty, &value_node.kind),
-                        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+                        (
+                            Ty::Optional(_) | Ty::Result { .. },
+                            ValueEqKind::VariantEq { variants },
+                        ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+                            matches!(plan.node(*field).kind, ValueEqKind::ScalarEq)
+                                && scalar_supported(&plan.node(*field).ty)
+                        }))
+                    );
+                    let variant_aggregate = matches!(
+                        (&value_node.ty, &value_node.kind),
+                        (
+                            Ty::Optional(_) | Ty::Result { .. },
+                            ValueEqKind::VariantEq { variants },
+                        ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+                            matches!(
+                                plan.node(*field).kind,
+                                ValueEqKind::ScalarEq
+                                    | ValueEqKind::RecordEq { .. }
+                                    | ValueEqKind::TupleEq { .. }
+                                    | ValueEqKind::VariantEq { .. }
+                            )
+                        }))
                     );
                     let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
                         && plan.sequence_eq_kind(*value).is_some();
+                    let composite_list_value = match &value_node.kind {
+                        ValueEqKind::SequenceEq { element } => matches!(
+                            (&plan.node(*element).ty, &plan.node(*element).kind),
+                            (
+                                _,
+                                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+                            ) | (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+                        ),
+                        _ => false,
+                    };
+                    let aggregate_value = matches!(
+                        value_node.kind,
+                        ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+                    );
+                    let enum_value = matches!(
+                        (&value_node.ty, &value_node.kind),
+                        (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+                    );
+                    let identity_value = matches!(
+                        (&value_node.ty, &value_node.kind),
+                        (Ty::Named { name, .. }, ValueEqKind::IdentityEq)
+                            if name == "std.arena.Id"
+                    );
+                    let nested_map_value = matches!(value_node.kind, ValueEqKind::MapEq { .. });
                     let value_kind_supported = matches!(value_node.kind, ValueEqKind::ScalarEq)
-                        || optional_string
-                        || list_value;
+                        || variant_scalar
+                        || variant_aggregate
+                        || list_value
+                        || composite_list_value
+                        || aggregate_value
+                        || enum_value
+                        || identity_value;
+                    let value_kind_supported = value_kind_supported || nested_map_value;
                     if !matches!(plan.node(*key).kind, ValueEqKind::ScalarEq)
                         || !value_kind_supported
                         || !map_key_supported(&plan.node(*key).ty)
@@ -422,7 +475,11 @@ impl ValueEqPlan {
                     check(plan, *key, path, visited, false)?;
                     path.pop();
                     path.push("Map value".into());
-                    let result = check(plan, *value, path, visited, false);
+                    let result = if aggregate_value {
+                        check_aggregate(plan, *value, path, &mut std::collections::HashSet::new())
+                    } else {
+                        check(plan, *value, path, visited, false)
+                    };
                     path.pop();
                     result
                 }

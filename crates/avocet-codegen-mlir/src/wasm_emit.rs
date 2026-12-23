@@ -2603,6 +2603,10 @@ impl<'a> WasmFnCompiler<'a> {
                         }
                     }
                 }
+                "avocet.value_eq_map" => {
+                    self.unsupported
+                        .push("Map equality is not supported by the WASM target".into());
+                }
                 "avocet.cmp_eq" if operands.iter().all(|(_, ty)| *ty == MlirType::AvocetStr) => {
                     if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
                     {

@@ -1373,6 +1373,16 @@ pub(crate) fn emit_list_aggregate_eq(
             element_id,
             structs,
         )?,
+        avocet_hir::ValueEqKind::SequenceEq { .. } => emit_list_aggregate_eq(
+            builder,
+            str_eq,
+            list_eq,
+            left_element,
+            right_element,
+            plan,
+            element_id,
+            structs,
+        )?,
         _ => return Err("unsupported composite List equality element".into()),
     };
     let next_index = builder.ins().iadd_imm(index, 1);
@@ -1408,16 +1418,66 @@ pub(crate) fn emit_scalar_map_eq(
     rhs: Value,
     plan: &avocet_hir::ValueEqPlan,
     value_id: avocet_hir::ValueEqPlanId,
+    structs: &[avocet_hir::HirStruct],
 ) -> Result<Value, String> {
     use avocet_hir::{Ty, ValueEqKind};
     let value_node = plan.node(value_id);
-    let optional_string = matches!(
+    let variant_scalar = matches!(
         (&value_node.ty, &value_node.kind),
-        (Ty::Optional(inner), ValueEqKind::VariantEq { .. }) if **inner == Ty::Str
+        (
+            Ty::Optional(_) | Ty::Result { .. },
+            ValueEqKind::VariantEq { variants },
+        ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+            matches!(plan.node(*field).kind, ValueEqKind::ScalarEq)
+        }))
+    );
+    let variant_aggregate = matches!(
+        (&value_node.ty, &value_node.kind),
+        (
+            Ty::Optional(_) | Ty::Result { .. },
+            ValueEqKind::VariantEq { variants },
+        ) if variants.iter().all(|(_, fields)| fields.iter().all(|field| {
+            matches!(
+                plan.node(*field).kind,
+                ValueEqKind::ScalarEq
+                    | ValueEqKind::RecordEq { .. }
+                    | ValueEqKind::TupleEq { .. }
+                    | ValueEqKind::VariantEq { .. }
+            )
+        }))
     );
     let list_value = matches!(value_node.kind, ValueEqKind::SequenceEq { .. })
         && plan.sequence_eq_kind(value_id).is_some();
-    if !matches!(value_node.kind, ValueEqKind::ScalarEq) && !optional_string && !list_value {
+    let composite_list_value = match &value_node.kind {
+        ValueEqKind::SequenceEq { element } => matches!(
+            (&plan.node(*element).ty, &plan.node(*element).kind),
+            (
+                _,
+                ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+            ) | (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+        ),
+        _ => false,
+    };
+    let aggregate_value = matches!(
+        value_node.kind,
+        ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+    );
+    let enum_value = matches!(
+        (&value_node.ty, &value_node.kind),
+        (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+    );
+    let identity_value = matches!(value_node.kind, ValueEqKind::IdentityEq);
+    let nested_map_value = matches!(value_node.kind, ValueEqKind::MapEq { .. });
+    if !matches!(value_node.kind, ValueEqKind::ScalarEq)
+        && !variant_scalar
+        && !variant_aggregate
+        && !list_value
+        && !composite_list_value
+        && !aggregate_value
+        && !enum_value
+        && !identity_value
+        && !nested_map_value
+    {
         return Err(format!(
             "unsupported Map equality value '{}'",
             value_node.ty
@@ -1539,19 +1599,90 @@ pub(crate) fn emit_scalar_map_eq(
     let right_value = builder
         .ins()
         .load(ptr_ty, MemFlags::new(), right_value_ptr, 0);
-    let left = load_layout_value(builder, left_value, 0, &value_node.ty);
-    let right = load_layout_value(builder, right_value, 0, &value_node.ty);
-    let equal = if optional_string || list_value {
-        emit_boxed_eq(builder, str_eq, list_eq, left, right, &value_node.ty)
-    } else if value_node.ty == Ty::Str {
-        let call = builder.ins().call(str_eq, &[left, right]);
-        builder.inst_results(call)[0]
-    } else if value_node.ty.is_float() {
-        let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
-        builder.ins().uextend(types::I64, equal)
+    let equal = if identity_value {
+        let left_first = builder
+            .ins()
+            .load(types::I64, MemFlags::new(), left_value, 0);
+        let right_first = builder
+            .ins()
+            .load(types::I64, MemFlags::new(), right_value, 0);
+        let left_second = builder
+            .ins()
+            .load(types::I64, MemFlags::new(), left_value, 8);
+        let right_second = builder
+            .ins()
+            .load(types::I64, MemFlags::new(), right_value, 8);
+        let first_equal = builder.ins().icmp(IntCC::Equal, left_first, right_first);
+        let second_equal = builder.ins().icmp(IntCC::Equal, left_second, right_second);
+        let both_equal = builder.ins().band(first_equal, second_equal);
+        builder.ins().uextend(types::I64, both_equal)
+    } else if nested_map_value {
+        let left = load_layout_value(builder, left_value, 0, &value_node.ty);
+        let right = load_layout_value(builder, right_value, 0, &value_node.ty);
+        let ValueEqKind::MapEq { value, .. } = &value_node.kind else {
+            unreachable!()
+        };
+        emit_scalar_map_eq(
+            builder, map_len, iter_begin, iter_next, iter_end, lookup, str_eq, list_eq, left,
+            right, plan, *value, structs,
+        )?
     } else {
-        let equal = builder.ins().icmp(IntCC::Equal, left, right);
-        builder.ins().uextend(types::I64, equal)
+        let left = load_layout_value(builder, left_value, 0, &value_node.ty);
+        let right = load_layout_value(builder, right_value, 0, &value_node.ty);
+        if variant_scalar || list_value {
+            emit_boxed_eq(builder, str_eq, list_eq, left, right, &value_node.ty)
+        } else if variant_aggregate {
+            if matches!(value_node.ty, Ty::Optional(_))
+                && !jit_ffi::is_niche_optional(&value_node.ty)
+            {
+                let left_null = builder.ins().icmp_imm(IntCC::Equal, left, 0);
+                let right_null = builder.ins().icmp_imm(IntCC::Equal, right, 0);
+                let either_null = builder.ins().bor(left_null, right_null);
+                let both_null = builder.ins().band(left_null, right_null);
+                let both_null = builder.ins().uextend(types::I64, both_null);
+                let merge = builder.create_block();
+                builder.append_block_param(merge, types::I64);
+                let compare = builder.create_block();
+                builder
+                    .ins()
+                    .brif(either_null, merge, &[both_null], compare, &[]);
+                builder.switch_to_block(compare);
+                builder.seal_block(compare);
+                let tagged = emit_enum_plan_eq(
+                    builder, str_eq, list_eq, left, right, plan, value_id, structs,
+                )?;
+                builder.ins().jump(merge, &[tagged]);
+                builder.switch_to_block(merge);
+                builder.seal_block(merge);
+                builder.block_params(merge)[0]
+            } else {
+                emit_enum_plan_eq(
+                    builder, str_eq, list_eq, left, right, plan, value_id, structs,
+                )?
+            }
+        } else if composite_list_value {
+            let ValueEqKind::SequenceEq { element } = value_node.kind else {
+                unreachable!()
+            };
+            emit_list_aggregate_eq(
+                builder, str_eq, list_eq, left, right, plan, element, structs,
+            )?
+        } else if aggregate_value {
+            emit_scalar_aggregate_eq(builder, str_eq, left, right, plan, value_id, structs)?
+        } else if enum_value {
+            emit_enum_plan_eq(
+                builder, str_eq, list_eq, left, right, plan, value_id, structs,
+            )?
+        } else if value_node.ty == Ty::Str {
+            let call = builder.ins().call(str_eq, &[left, right]);
+            builder.inst_results(call)[0]
+        } else if value_node.ty.is_float() {
+            let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
+            builder.ins().uextend(types::I64, equal)
+        } else {
+            let equal = builder.ins().icmp(IntCC::Equal, left, right);
+            builder.ins().uextend(types::I64, equal)
+        }
     };
     let equal = builder.ins().icmp_imm(IntCC::NotEqual, equal, 0);
     builder.ins().brif(equal, head, &[], value_mismatch, &[]);
@@ -7831,6 +7962,7 @@ fn compile_native_cfg_body<M: Module>(
                                             rv,
                                             plan,
                                             *value,
+                                            meta.structs,
                                         )?
                                     } else if let Some(plan) = planned_structural_eq.filter(|plan| {
                                         matches!(

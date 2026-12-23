@@ -33,6 +33,7 @@
 | 문자열 | ● | ○ 보간과 연결. `split`, `trim` 같은 메서드와 실수 형식화는 미지원 |
 | 제네릭 | ● | ○ 트레이트 메서드 호출 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
+| 구조적 `==`/`!=` | ○ 지원된 native plan 유형 | ○ scalar·Record/Tuple 일부; Map 미지원 |
 | `?` 전파, `defer`, 전역 `const` | ● | — |
 | 맵 생성, 조회, 변경 | ○ 값 타입 제한 | — |
 | 맵 순회 | — | — |
@@ -42,6 +43,8 @@
 | GPU 디스패치 | ● | — |
 
 네이티브 맵의 값은 단어 크기 스칼라, `str`, 스칼라와 `str`의 리스트, 맵, 함수 값, Python 핸들이다.
+
+LANG-6 equality의 native Map value는 scalar, scalar-payload Optional/Result, Record, Tuple, Enum, `Id<T>`, scalar/string List, composite Optional/Result 및 nested Map을 지원한다. WASM Map equality는 `build --target wasm32-wasip2`에서 Map equality 전용 target diagnostic을 낸다. 전체 plan 조합, 재귀 복합 List와 ownership/performance instrumentation은 아직 완료되지 않았다. 자세한 테스트 범위는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
 
 0.1.4-w9 기준으로 LLVM Release는 스칼라·문자열·스칼라/문자열 리스트·중첩 Map, `str?`, `Id<T>` 및 niche `Id<T>?` Map 값에 v1 Map 런타임 ABI를 사용한다. LLVM 인덱스 조회, `get`, `contains`, `keys`, `len`, `remove`, COW 및 drop은 해당 lowering이 지원하는 레이아웃에서 검증했다. `get`은 `Entry?`에서 hit, 저장된 `none`, missing key를 구분한다. `Id<T>?` Map의 `get`은 결과 타입 `Id<T>??`가 현재 native lowering에서 `E4017`로 거부되어 미지원이다. 전체 복합 연산 행렬도 미완료다. Id 값은 trivial 16-byte descriptor를 사용한다. 새 공통 descriptor 경로의 `Entry?`, direct `Entry`, `(i64, str)`, `Result<i64, str>`, fixture enum, `Map<i64, List<str>>`, `Map<i64, Map<i64, str>>`는 지원되는 각 fixture 연산을 strict JIT audit와 실제 LLVM Release에서 검사한다. direct/optional Record·tuple·Result·enum·`List<str>`·nested Map 값의 owned `get`/`remove` 결과도 회귀에 포함한다. 지원된 LLVM 경로와 혼합 Cranelift/LLVM workspace 경계는 [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) 및 [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)에서 추적한다. Map 순회는 WASM에서 계속 미지원이며 iterable source에 `E4017`을 보고한다.
 
