@@ -35,6 +35,17 @@
 - WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드에서 거부한다.
 - `check`에 타깃을 지정하는 방법. 지금은 WASI 미지원을 빌드할 때만 알 수 있다.
 
+## 성능 최적화
+
+위에 있을수록 우선순위가 높다. 이미 목표에 미달한 기존 회귀·부채는 [기술 부채](technical-debt.md)에, 버전이 배정된 `Option`·`Result` 무할당 표현은 [0.2 마일스톤](milestone-0.2.md)에 둔다. 착수 시 설계나 RFC를 먼저 검토하고 [성능 목표](../quality/performance-targets.md)의 측정 규칙으로 검증한다.
+
+1. **Map COW trivial 값 테이블 직접 복제(재해싱 제거):** `map_cow_clone`은 0.1.5에서 `1dee470` 대비 −76.86% 개선됐으나 Rust `HashMap::clone()` 대비 8.11×다([0.1.5-w8 측정 보고서](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md)). `clone_into == null`인 `ZeroSized`·`Inline8`·`Inline16` 테이블에 한해 재해싱 없이 원시 버퍼를 복제하도록 최적화한다.
+2. **LLVM Map 빌린 순회([RFC-0018](../rfcs/0018-common-iteration-design.md)) 전환:** 현재 LLVM Map 순회는 `keys` 목록을 만들고 항목마다 값을 복제·튜플 할당한다([공통 Map 구현 설계](../design/memory/common-map-implementation.md#정확성안전성성능-부채)). `avocet_map_iter_*_v1` 빌린 반복자 경로로 전환해 항목별 할당을 0회로 줄인다.
+3. **`map[key].field`·`map[key].len` 빌린 투영:** 필드·길이만 읽을 때 소유 조회(`avocet_map_get_owned_v1`)와 임시 값 해제를 생략하고 `avocet_map_lookup_borrowed_v1`을 사용한다. LLVM에서 `m[k].len` 체이닝이 Cranelift로 전환되는 경로도 함께 해소한다.
+4. **`Map.get`·`remove`의 `Some` 상자 할당 제거:** `match m.get(k)`·`??` 소비 지점과 부재 분기를 결합해 임시 `Some` 힙 상자를 생략한다. 근본 표현 개선은 [0.2.0 마일스톤](milestone-0.2.md)의 상자 없는 `Option`·`Result`와 연계한다.
+5. **Map 조회·정렬 핫 패스 오버헤드 축소:** 스칼라·문자열·Optional Map 조회(Rust 대비 1.47×~1.88×, [0.1.5-w8 측정 보고서](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md))의 런타임 호출·인라인 경계 비용과 `PERF-6` 정렬 미달 항목([기술 부채](technical-debt.md))의 범위 분석·병합 루프를 개선한다.
+6. **`List`·`Pool`·`Closure`의 공통 값 저장·해제 이관:** [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md) 승인 후 Map에서 검증한 descriptor·인라인 저장 정책을 다른 컨테이너로 확장한다.
+
 ## 표준 라이브러리
 
 확장 전에 정할 계약은 [API 호환성](../design/stdlib/api-compatibility.md#interfaces-and-contracts), 검토 배경은 [0.1.0 동결 전 검토](../archive/historical-plans/stdlib-api-review-before-v0.1.0-freeze.md)에 있다.
