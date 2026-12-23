@@ -60,16 +60,16 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 
 1. [x] `avocet-hir`: 허용된 비교를 거부 목록에서 뺐다(`3e0c439`).
 2. [x] `week88`: 새 문구와 실패 경로를 검사한다(`3e0c439`).
-3. [ ] `week97`: 옵션 `==`의 LLVM 하강을 구현한다. RFC-0019가 실제 LLVM 실행을 요구하므로 우선 이 방법을 검토한다. 범위가 크면 마일스톤으로 옮기고, 그동안 테스트가 전환을 명시적으로 기대하게 한다.
+3. [x] `week97`: 옵션 `==`의 LLVM 하강을 구현한다. RFC-0019가 실제 LLVM 실행을 요구하므로 우선 이 방법을 검토한다. 범위가 크면 마일스톤으로 옮기고, 그동안 테스트가 전환을 명시적으로 기대하게 한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
 | 진단 테스트 둘 | 위 재현 명령 | 통과 | 통과 |
-| `week97` | 위 재현 명령 | LLVM 필수 설정에서 통과 | 실패: 옵션 `==`가 여전히 Cranelift로 전환된다 |
+| `week97` | 위 재현 명령 | LLVM 필수 설정에서 통과 | 통과: `avocet.none_eq`로 LLVM이 컴파일한다(`29ed681`) |
 | 음성 대조 | 거부해야 하는 비교 하나를 허용하도록 바꿔 실행 | 테스트가 실패한다 | 미실행 |
-| 전체 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run --workspace` | 새 실패 없음 | 미실행 |
+| 전체 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run --workspace` | 새 실패 없음 | `cargo test --workspace`(LLVM·wasmtime 필수) 760개 통과 |
 
 ## 위험과 복구
 
@@ -78,4 +78,4 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 
 ## 결과
 
-진단 테스트 둘은 `llvm` 브랜치의 `3e0c439`로 정리됐다. `week97`은 옵션 `==`의 LLVM 하강이 남아 있어 계속 실패한다.
+진단 테스트 둘은 `llvm` 브랜치의 `3e0c439`로 정리됐다. `week97`은 `equality` 브랜치의 `29ed681`에서 `avocet.none_eq`로 옵션 `==`를 LLVM으로 내려 통과한다. 음성 대조는 아직 실행하지 않았다.

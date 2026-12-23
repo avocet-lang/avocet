@@ -4,7 +4,7 @@ id: DESIGN-FE-003
 type: design
 status: active
 implementation: partial
-since: v0.1.4
+since: v0.1.7
 last-reviewed: 2026-12-23
 related: [RFC-0019, ADR-0021, ADR-0024, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
 ---
@@ -233,7 +233,7 @@ child 비교 규칙은 셋이다.
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 남은 완료 조건은 allocation/clone/RC/COW 계측 테스트와 Pool/Id·COW 행렬이며, [schedule-0.1.4](../../roadmap/schedule-0.1.4.md)의 LANG-6 항목에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 남은 완료 조건은 allocation/clone/RC/COW 계측 테스트와 Pool/Id·COW 행렬이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w1에서 추적한다.
 
 ## Known Limitations
 

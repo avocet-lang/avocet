@@ -4,7 +4,7 @@ id: ADR-0024
 type: adr
 status: active
 implementation: partial
-since: v0.1.4
+since: v0.1.7
 last-reviewed: 2026-12-23
 related: [ADR-0021, RFC-0019, DESIGN-FE-003, DESIGN-MIR-004, ADR-0023]
 ---
