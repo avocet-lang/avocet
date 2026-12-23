@@ -55,7 +55,9 @@ const FN_STR_EQ: u32 = FN_POOL_CLEAR + 1;
 const FN_CONTRACT_TRAP: u32 = FN_STR_EQ + 1;
 const FN_OVERFLOW_TRAP: u32 = FN_CONTRACT_TRAP + 1;
 const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
-const FN_BOUNDS_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_SHIFT_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
+const FN_CLAMP_TRAP: u32 = FN_SHIFT_TRAP + 1;
+const FN_BOUNDS_TRAP: u32 = FN_CLAMP_TRAP + 1;
 const FN_WRITE_STDOUT: u32 = FN_BOUNDS_TRAP + 1; // only present when the module imports fd_write
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
@@ -266,7 +268,13 @@ pub(crate) fn emit_wasm_module(
         params: vec![],
         results: vec![],
     });
-    for _ in [FN_CONTRACT_TRAP, FN_OVERFLOW_TRAP, FN_DIV_ZERO_TRAP] {
+    for _ in [
+        FN_CONTRACT_TRAP,
+        FN_OVERFLOW_TRAP,
+        FN_DIV_ZERO_TRAP,
+        FN_SHIFT_TRAP,
+        FN_CLAMP_TRAP,
+    ] {
         func_type_indices.push(trap_sig);
         // A host may reuse an instance after a bounds trap.
         code_bodies.push(vec![0, 0x41, 0, 0x24, 6, 0x00, 0x0B]); // clear bounds code; unreachable
@@ -486,11 +494,13 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     let mut names = Vec::new();
-    write_u32_leb(&mut names, 4);
+    write_u32_leb(&mut names, 6);
     for (index, name) in [
         (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
         (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
         (FN_DIV_ZERO_TRAP, "E3020: division_by_zero"),
+        (FN_SHIFT_TRAP, "E3024: invalid_shift_count"),
+        (FN_CLAMP_TRAP, "E3025: invalid_clamp_bounds"),
         (FN_BOUNDS_TRAP, "E3023: index_out_of_bounds"),
     ] {
         write_u32_leb(&mut names, imports + index);
@@ -1485,6 +1495,80 @@ impl<'a> WasmFnCompiler<'a> {
         write_i64_leb(&mut self.code, value);
     }
 
+    /// RFC-0022 shift on 64-bit words that MLIR widened with their signedness. Any count
+    /// outside `0..width` is `E3024`: read as unsigned, a negative count is also too large,
+    /// and the check comes before the shift so WASM's count masking never applies. A left
+    /// shift keeps the low `width` bits, re-extended for a signed type.
+    fn emit_checked_shift(
+        &mut self,
+        result: &MlirValue,
+        lhs: &MlirValue,
+        rhs: &MlirValue,
+        width: i64,
+        signed: bool,
+        shl: bool,
+    ) {
+        const WORD: WasmValType = WasmValType::I64;
+        self.emit_get(rhs, WORD);
+        self.emit_i64_const(width);
+        self.code.push(0x5A); // i64.ge_u
+        self.emit_integer_trap_if(FN_SHIFT_TRAP);
+        self.emit_get(lhs, WORD);
+        self.emit_get(rhs, WORD);
+        self.code.push(match (shl, signed) {
+            (true, _) => 0x86,      // i64.shl
+            (false, true) => 0x87,  // i64.shr_s
+            (false, false) => 0x88, // i64.shr_u
+        });
+        if shl && width < 64 {
+            self.emit_i64_const((1_i64 << width) - 1);
+            self.code.push(0x83); // i64.and
+            if signed {
+                self.emit_i64_const(64 - width);
+                self.code.push(0x86);
+                self.emit_i64_const(64 - width);
+                self.code.push(0x87);
+            }
+        }
+        self.emit_set(result, WORD);
+    }
+
+    /// RFC-0022 `clamp(lo, hi)`: `E3025` unless `lo <= hi` (a NaN bound fails the float
+    /// comparison), then `x < lo ? lo : (x > hi ? hi : x)`, so a NaN receiver stays NaN.
+    /// Integers are 64-bit words that MLIR widened with their signedness.
+    fn emit_checked_clamp(
+        &mut self,
+        result: &MlirValue,
+        ty: &MlirType,
+        [value, lo, hi]: [&MlirValue; 3],
+        unsigned: bool,
+        bounds_proven_valid: bool,
+    ) {
+        let wt = mlir_ty_to_wasm(ty);
+        let (lt, gt, le) = match wt {
+            WasmValType::F32 => (0x5D, 0x5E, 0x5F),
+            WasmValType::F64 => (0x63, 0x64, 0x65),
+            _ if unsigned => (0x54, 0x56, 0x58),
+            _ => (0x53, 0x55, 0x57),
+        };
+        if !bounds_proven_valid {
+            self.emit_get(lo, wt);
+            self.emit_get(hi, wt);
+            self.code.extend([le, 0x45]); // le; i32.eqz
+            self.emit_integer_trap_if(FN_CLAMP_TRAP);
+        }
+        self.emit_get(lo, wt);
+        self.emit_get(hi, wt);
+        self.emit_get(value, wt);
+        self.emit_get(value, wt);
+        self.emit_get(hi, wt);
+        self.code.extend([gt, 0x1B]); // x > hi; select
+        self.emit_get(value, wt);
+        self.emit_get(lo, wt);
+        self.code.extend([lt, 0x1B]); // x < lo; select
+        self.emit_set(result, wt);
+    }
+
     /// WASM has no overflow flags. For multiplication, verify the quotient of
     /// the product, excluding zero and the signed exceptional division first.
     fn emit_checked_int(
@@ -2110,6 +2194,33 @@ impl<'a> WasmFnCompiler<'a> {
                     } else {
                         self.unsupported
                             .push("invalid checked integer operation".into());
+                    }
+                }
+                "avocet.checked_shift" => {
+                    if let (Some((res, _)), [(lhs, _), (rhs, _)]) = (result, operands.as_slice()) {
+                        let width = attr_int(attrs, "width").unwrap_or(64);
+                        let signed =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('i'));
+                        let shl = attr_str(attrs, "operation") == Some("shl");
+                        self.emit_checked_shift(res, lhs, rhs, width, signed, shl);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked shift operation".into());
+                    }
+                }
+                "avocet.checked_clamp" => {
+                    if let (Some((res, _)), [(value, ty), (lo, _), (hi, _)]) =
+                        (result, operands.as_slice())
+                    {
+                        let unsigned =
+                            attr_str(attrs, "value_type").is_some_and(|ty| ty.starts_with('u'));
+                        let proven = attrs.iter().any(|(key, value)| {
+                            key == "bounds_proven_valid" && *value == MlirAttr::Bool(true)
+                        });
+                        self.emit_checked_clamp(res, ty, [value, lo, hi], unsigned, proven);
+                    } else {
+                        self.unsupported
+                            .push("invalid checked clamp operation".into());
                     }
                 }
                 "avocet.wasm_rc_inc" => {

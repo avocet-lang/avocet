@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.17
+spec_version: 0.4.18
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -253,7 +253,7 @@ The native codec supports unit as `null`, booleans, strings, integers through `i
 
 Record fields encode in declaration order, and map keys encode in bytewise order. Decode requires every record field, including fields with declaration defaults, and rejects unknown or duplicate fields, duplicate map keys, malformed input, and out-of-range numbers. `JsonError` exposes `msg: str`, `line: i64`, and `column: i64` from the parser. Non-finite float values encode as `null`. Decoded records run their construction invariants before returning, and a failed invariant raises the usual `E3014` contract trap.
 
-Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, signed integers, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, and pools. Full heap reclamation, floating-point output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
+Core WebAssembly sends `print` and `println` output to WASI Preview 1 `fd_write`. The WASI Preview 2 component adapts that output to the Preview 2 stdout stream and exposes public functions through the canonical ABI. Both functions support strings, integers other than `u64`, and booleans on WebAssembly. The guest uses growable linear memory for lists, strings, enum payloads, and pools. Full heap reclamation, floating-point and `u64` output, explicit interpolation formats, and WASM `std.par` kernels remain future work.
 
 ```avocet
 let names = scores.filter(|s| s.points > 5).sort_by(|a, b| a.points > b.points).map(|s| s.name)

@@ -6,6 +6,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [v0.1.4-release-gate.md](release-validation/v0.1.4-release-gate.md) | 0.1.4 LANG-1·3~6 통합 검증, RFC-0022 WASM 검증, v0.1.3 대비 성능과 Map 회귀 원인, 릴리스 보류 판정 |
 | [0.1.4-w8-language-attributes.md](release-validation/0.1.4-w8-language-attributes.md) | LANG-6 Attribute의 RFC-0020 검증 항목별 결과, 백엔드별 인라인 적용 범위, WASM 성능 원인과 수정, 경고 보고와 캐시 재출력 |
 | [rfc-0009-list-index-out-of-bounds.md](release-validation/rfc-0009-list-index-out-of-bounds.md) | 리스트 읽기의 정적 검사, 백엔드 진단과 PERF-3 재측정 |
 | [v0.1.2-release-gate.md](release-validation/v0.1.2-release-gate.md) | 0.1.2 후보 검증과 배포 판정 |

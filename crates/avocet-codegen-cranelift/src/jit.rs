@@ -4605,6 +4605,117 @@ fn compile_native_cfg_body<M: Module>(
             index_list(builder, list, &list_ty, index, site, local_vars, temp_vars)
         };
 
+        // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
+        let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
+            let Some((scanner, variants, is_enum)) = tagged_layouts.get(&ty.to_string()) else {
+                return false;
+            };
+            let size = jit_ownership::emit_tagged_size(builder, variants, *is_enum, val);
+            let align = builder.ins().iconst(types::I64, 8);
+            match scanner {
+                Some(scanner) => {
+                    let scanner = builder.ins().func_addr(ptr_ty, *scanner);
+                    builder
+                        .ins()
+                        .call(rt.drop_deferred, &[val, size, align, scanner]);
+                }
+                None => {
+                    builder.ins().call(rt.drop, &[val, size, align]);
+                }
+            }
+            true
+        };
+
+        // Releases one reference to `val`, a heap value of type `ty`, through its layout.
+        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
+            if let Some(symbol) = jit_values::drop_symbol(ty) {
+                builder.ins().call(core_refs[symbol], &[val]);
+                return;
+            }
+            if jit_ownership::pool_elem(ty).is_some() {
+                let drop = core_refs["avocet_arena_drop"];
+                builder.ins().call(drop, &[val]);
+                return;
+            }
+            if emit_tagged_drop(builder, val, ty) {
+                return;
+            }
+            if let Some(&(size, scan)) = list_elems.get(&ty.to_string()) {
+                let size = builder.ins().iconst(types::I64, size);
+                let scan = match scan {
+                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
+                    None => builder.ins().iconst(ptr_ty, 0),
+                };
+                builder.ins().call(rt.list_drop_boxed, &[val, size, scan]);
+                return;
+            }
+            if let Some(&(sizer, scan)) = list_enum_elems.get(&ty.to_string()) {
+                let sizer = builder.ins().func_addr(ptr_ty, sizer);
+                let scan = match scan {
+                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
+                    None => builder.ins().iconst(ptr_ty, 0),
+                };
+                builder
+                    .ins()
+                    .call(core_refs["avocet_list_drop_sized"], &[val, sizer, scan]);
+                return;
+            }
+            // `[[i64]]` / `[[str]]`: each inner list loses the outer list's reference.
+            if let Ty::List(elem) = ty
+                && let Ty::List(inner) = elem.as_ref()
+            {
+                let strings = builder
+                    .ins()
+                    .iconst(types::I8, i64::from(**inner == Ty::Str));
+                builder.ins().call(rt.list_drop_lists, &[val, strings]);
+                return;
+            }
+            if *ty == Ty::Str || matches!(ty, Ty::List(_)) {
+                let drop = match ty {
+                    Ty::Str => rt.str_drop,
+                    Ty::List(elem) if **elem == Ty::Str => rt.list_drop_str,
+                    _ => rt.list_drop,
+                };
+                builder.ins().call(drop, &[val]);
+                return;
+            }
+            if let Ty::Tuple(elems) = ty {
+                let tuple_ty = Ty::Tuple(elems.clone());
+                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
+                    .record_layout(&tuple_ty)
+                    .map_or(elems.len() * 8, |layout| layout.size);
+                let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
+                let al_v = builder.ins().iconst(types::I64, 8);
+                if let Some(&scanner) = tuple_scanners.get(&ty.to_string()) {
+                    let scanner = builder.ins().func_addr(ptr_ty, scanner);
+                    builder
+                        .ins()
+                        .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
+                } else {
+                    builder.ins().call(rt.drop, &[val, sz_v, al_v]);
+                }
+                return;
+            }
+            let name = target_type_name(optional_inner(ty));
+            let is_optional = matches!(ty, Ty::Optional(_));
+            let size = if is_optional {
+                16
+            } else {
+                meta.struct_payload_size(&name)
+            } as i64;
+            let sz_v = builder.ins().iconst(types::I64, size);
+            let al_v = builder.ins().iconst(types::I64, 8);
+            if let Some(&(record, optional)) = struct_scanners.get(&name) {
+                let scanner = if is_optional { optional } else { record };
+                let scanner = builder.ins().func_addr(ptr_ty, scanner);
+                builder
+                    .ins()
+                    .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
+            } else {
+                builder.ins().call(rt.drop, &[val, sz_v, al_v]);
+            }
+        };
+
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
         let eval_field = |builder: &mut FunctionBuilder<'_>,
                           base: &MirPlace,
@@ -4621,7 +4732,6 @@ fn compile_native_cfg_body<M: Module>(
             }
             let owned_index_base = matches!(root, MirPlace::Index { base, .. }
                 if matches!(jit_ownership::cfg_place_ty(cfg, meta, base), Some(Ty::Map { .. })));
-            let owned_direct_index_base = owned_index_base && path.is_empty();
             let (mut base_ptr, mut base_ty) = match root {
                 MirPlace::Local { id, .. } => (
                     read_local(builder, id.0, local_vars),
@@ -4637,6 +4747,15 @@ fn compile_native_cfg_body<M: Module>(
                 }
                 other => {
                     return Err(format!("unsupported CFG field base: {other}"));
+                }
+            };
+            // `map[key]` is an owned copy (`avocet_map_get_owned_v1`). The Map place still holds
+            // its value, so what the projection reads stays alive once the copy is released.
+            let owned_root = (owned_index_base && avocet_mir::needs_rc(&base_ty))
+                .then(|| (base_ptr, base_ty.clone()));
+            let release_root = |builder: &mut FunctionBuilder<'_>| {
+                if let Some((root, root_ty)) = &owned_root {
+                    emit_value_drop(builder, *root, root_ty);
                 }
             };
             for step in path.into_iter().rev() {
@@ -4673,7 +4792,9 @@ fn compile_native_cfg_body<M: Module>(
                 };
                 if let Some(function) = function {
                     let call = builder.ins().call(function, &[base_ptr]);
-                    return Ok((builder.inst_results(call)[0], Ty::I64));
+                    let len = builder.inst_results(call)[0];
+                    release_root(builder);
+                    return Ok((len, Ty::I64));
                 }
             }
             if let Ty::Tuple(elems) = &base_ty
@@ -4686,6 +4807,7 @@ fn compile_native_cfg_body<M: Module>(
             {
                 let (offset, ety) = ety;
                 let val = load_layout_value(builder, base_ptr, offset as i32, ety);
+                release_root(builder);
                 return Ok((val, ety.clone()));
             }
             let (field_offset, fty) = meta
@@ -4693,23 +4815,7 @@ fn compile_native_cfg_body<M: Module>(
                 .ok_or_else(|| format!("unknown field '{sname}.{field}' in FBIP"))?;
             let offset = field_offset as i32;
             let val = load_layout_value(&mut *builder, base_ptr, offset, &fty);
-            if owned_direct_index_base && meta.struct_def(&base_ty).is_some() {
-                if avocet_mir::needs_rc(&fty) {
-                    builder.ins().call(rt.dup, &[val]);
-                }
-                let size = builder
-                    .ins()
-                    .iconst(types::I64, meta.struct_payload_size(&sname) as i64);
-                let align = builder.ins().iconst(types::I64, 8);
-                if let Some(&(record_scan, _)) = struct_scanners.get(&sname) {
-                    let scan = builder.ins().func_addr(ptr_ty, record_scan);
-                    builder
-                        .ins()
-                        .call(rt.drop_deferred, &[base_ptr, size, align, scan]);
-                } else {
-                    builder.ins().call(rt.drop, &[base_ptr, size, align]);
-                }
-            }
+            release_root(builder);
             // A narrow field is read into a word (see `cfg_body_supported`).
             if jit_ownership::narrow_int(&fty) {
                 return Ok((val, Ty::I64));
@@ -4861,117 +4967,6 @@ fn compile_native_cfg_body<M: Module>(
                 return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
             }
             emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
-        };
-
-        // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
-        let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            let Some((scanner, variants, is_enum)) = tagged_layouts.get(&ty.to_string()) else {
-                return false;
-            };
-            let size = jit_ownership::emit_tagged_size(builder, variants, *is_enum, val);
-            let align = builder.ins().iconst(types::I64, 8);
-            match scanner {
-                Some(scanner) => {
-                    let scanner = builder.ins().func_addr(ptr_ty, *scanner);
-                    builder
-                        .ins()
-                        .call(rt.drop_deferred, &[val, size, align, scanner]);
-                }
-                None => {
-                    builder.ins().call(rt.drop, &[val, size, align]);
-                }
-            }
-            true
-        };
-
-        // Releases one reference to `val`, a heap value of type `ty`, through its layout.
-        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            if let Some(symbol) = jit_values::drop_symbol(ty) {
-                builder.ins().call(core_refs[symbol], &[val]);
-                return;
-            }
-            if jit_ownership::pool_elem(ty).is_some() {
-                let drop = core_refs["avocet_arena_drop"];
-                builder.ins().call(drop, &[val]);
-                return;
-            }
-            if emit_tagged_drop(builder, val, ty) {
-                return;
-            }
-            if let Some(&(size, scan)) = list_elems.get(&ty.to_string()) {
-                let size = builder.ins().iconst(types::I64, size);
-                let scan = match scan {
-                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
-                    None => builder.ins().iconst(ptr_ty, 0),
-                };
-                builder.ins().call(rt.list_drop_boxed, &[val, size, scan]);
-                return;
-            }
-            if let Some(&(sizer, scan)) = list_enum_elems.get(&ty.to_string()) {
-                let sizer = builder.ins().func_addr(ptr_ty, sizer);
-                let scan = match scan {
-                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
-                    None => builder.ins().iconst(ptr_ty, 0),
-                };
-                builder
-                    .ins()
-                    .call(core_refs["avocet_list_drop_sized"], &[val, sizer, scan]);
-                return;
-            }
-            // `[[i64]]` / `[[str]]`: each inner list loses the outer list's reference.
-            if let Ty::List(elem) = ty
-                && let Ty::List(inner) = elem.as_ref()
-            {
-                let strings = builder
-                    .ins()
-                    .iconst(types::I8, i64::from(**inner == Ty::Str));
-                builder.ins().call(rt.list_drop_lists, &[val, strings]);
-                return;
-            }
-            if *ty == Ty::Str || matches!(ty, Ty::List(_)) {
-                let drop = match ty {
-                    Ty::Str => rt.str_drop,
-                    Ty::List(elem) if **elem == Ty::Str => rt.list_drop_str,
-                    _ => rt.list_drop,
-                };
-                builder.ins().call(drop, &[val]);
-                return;
-            }
-            if let Ty::Tuple(elems) = ty {
-                let tuple_ty = Ty::Tuple(elems.clone());
-                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
-                    .record_layout(&tuple_ty)
-                    .map_or(elems.len() * 8, |layout| layout.size);
-                let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
-                let al_v = builder.ins().iconst(types::I64, 8);
-                if let Some(&scanner) = tuple_scanners.get(&ty.to_string()) {
-                    let scanner = builder.ins().func_addr(ptr_ty, scanner);
-                    builder
-                        .ins()
-                        .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
-                } else {
-                    builder.ins().call(rt.drop, &[val, sz_v, al_v]);
-                }
-                return;
-            }
-            let name = target_type_name(optional_inner(ty));
-            let is_optional = matches!(ty, Ty::Optional(_));
-            let size = if is_optional {
-                16
-            } else {
-                meta.struct_payload_size(&name)
-            } as i64;
-            let sz_v = builder.ins().iconst(types::I64, size);
-            let al_v = builder.ins().iconst(types::I64, 8);
-            if let Some(&(record, optional)) = struct_scanners.get(&name) {
-                let scanner = if is_optional { optional } else { record };
-                let scanner = builder.ins().func_addr(ptr_ty, scanner);
-                builder
-                    .ins()
-                    .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
-            } else {
-                builder.ins().call(rt.drop, &[val, sz_v, al_v]);
-            }
         };
 
         // MVS copy-on-write: before an in-place update writes into the record, tuple, list or

@@ -833,3 +833,219 @@ fn multiline_concatenation_and_stdout_agree_across_targets() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+fn wasmtime_cli_available(gate: &str) -> bool {
+    let available = Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    assert!(
+        available || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+        "Wasmtime CLI is required for {gate}"
+    );
+    available
+}
+
+fn run_core_wasm(wasm: &Path) -> std::process::Output {
+    Command::new("wasmtime")
+        .args(["run", "-C", "cache=n"])
+        .arg(wasm)
+        .output()
+        .unwrap()
+}
+
+/// RFC-0022 on `wasm32-wasip2` (0.1.4-w10): the WASM output of the numeric matrix equals
+/// the JIT output, each trap has the native code, and what WASM cannot format yet is a
+/// build error rather than a different result.
+#[test]
+fn numeric_contract_matches_native_on_wasm32_wasip2() {
+    let temp = TestTempDir::new("numeric_contract");
+    let source = workspace_root().join("tests/wasm/numeric_contract.avo");
+    let wasm = temp.join("numeric_contract.wasm");
+    build_wasip2(&source, &wasm);
+    let jit = Command::new(avocet_bin())
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{jit:?}");
+    let available = wasmtime_cli_available("the RFC-0022 WASM gate");
+    if available {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&jit.stdout)
+        );
+    }
+
+    let case = temp.join("trap.avo");
+    let case_wasm = temp.join("trap.wasm");
+    for (body, code, name) in [
+        (
+            "let n: i64 = -1\n    println(u8(1) << n)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        (
+            "let n: i64 = 8\n    println(u8(1) << n)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        (
+            "let n: u8 = 64\n    println(i64(1) >> n)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        (
+            "let n: u64 = 18446744073709551615\n    println(i32(1) << n)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        (
+            "let n: i32 = -2147483648\n    println(u16(1) << n)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        (
+            "let mut v: u8 = 1\n    let n: i64 = 8\n    v <<= n\n    println(v)",
+            "E3024",
+            "invalid_shift_count",
+        ),
+        ("println(i8(1) << 8)", "E3024", "invalid_shift_count"),
+        (
+            "let lo: i64 = 3\n    println(5.clamp(lo, 2))",
+            "E3025",
+            "invalid_clamp_bounds",
+        ),
+        (
+            "let lo: u32 = 4000000000\n    println(u32(5).clamp(lo, u32(1)))",
+            "E3025",
+            "invalid_clamp_bounds",
+        ),
+        (
+            "let nan: f64 = 0.0 / 0.0\n    println(1.0.clamp(nan, 2.0) > 0.0)",
+            "E3025",
+            "invalid_clamp_bounds",
+        ),
+        (
+            "let nan: f32 = f32(0.0) / f32(0.0)\n    println(f32(1.0).clamp(f32(0.0), nan) > f32(0.0))",
+            "E3025",
+            "invalid_clamp_bounds",
+        ),
+        (
+            "let a: i8 = 127\n    println(a + i8(1))",
+            "E3021",
+            "integer_overflow",
+        ),
+        (
+            "let a: u32 = 0\n    println(a - u32(1))",
+            "E3021",
+            "integer_overflow",
+        ),
+        (
+            "let a: i8 = -128\n    println(a.abs())",
+            "E3021",
+            "integer_overflow",
+        ),
+        (
+            "let a: i64 = -9223372036854775807 - 1\n    let m: i64 = -1\n    println(a / m)",
+            "E3021",
+            "integer_overflow",
+        ),
+        (
+            "let z: u8 = 0\n    println(u8(5) % z)",
+            "E3020",
+            "division_by_zero",
+        ),
+    ] {
+        fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
+        let native = Command::new(avocet_bin())
+            .arg("run")
+            .arg(&case)
+            .output()
+            .unwrap();
+        assert!(!native.status.success(), "{body}");
+        assert!(
+            String::from_utf8_lossy(&native.stderr).contains(code),
+            "{body}: {native:?}"
+        );
+        build_wasip2(&case, &case_wasm);
+        if available {
+            let run = run_core_wasm(&case_wasm);
+            assert!(!run.status.success(), "{body}");
+            assert!(
+                String::from_utf8_lossy(&run.stderr).contains(&format!("{code}: {name}")),
+                "{body}: {run:?}"
+            );
+        }
+    }
+
+    for (body, operation) in [
+        (
+            "let x: f64 = 1.5\n    println(x)",
+            "formatting f64 as a string",
+        ),
+        ("let x: f32 = f32(1.5)\n    println(\"{x}\")", "f32"),
+        ("println((1.25).to_fixed(1))", "__to_fixed"),
+        ("let x: u64 = 1\n    println(x)", "__fmt"),
+    ] {
+        fs::write(&case, format!("fn main() {{\n    {body}\n}}\n")).unwrap();
+        let build = Command::new(avocet_bin())
+            .args(["build", "--target=wasm32-wasip2", "-o"])
+            .arg(&case_wasm)
+            .arg(&case)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(!build.status.success(), "{body}");
+        assert!(
+            stderr.contains("unsupported wasm32-wasip2 operations") && stderr.contains(operation),
+            "{body}: {stderr}"
+        );
+    }
+}
+
+/// List mutation is native-only in 0.1.4: a WASM build reports `E4017` at each call before
+/// emission, and `push`, which WASM supports, is not reported.
+#[test]
+fn wasm_list_mutation_reports_e4017_at_each_call() {
+    let temp = TestTempDir::new("list_mutation_e4017");
+    let source = temp.join("mutation.avo");
+    fs::write(
+        &source,
+        "fn main() {\n    let mut xs = [1, 2, 3]\n    xs.push(4)\n    println(xs.pop() ?? 0)\n    xs.insert(0, 9)\n    println(xs.remove(1) ?? 0)\n    xs.clear()\n}\n",
+    )
+    .unwrap();
+    let build = Command::new(avocet_bin())
+        .args([
+            "build",
+            "--target=wasm32-wasip2",
+            "--error-format=ai-json",
+            "-o",
+        ])
+        .arg(temp.join("mutation.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!build.status.success(), "{build:?}");
+    let report: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
+    let messages: Vec<(String, u64)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            assert_eq!(d["code"], "E4017", "{report}");
+            (
+                d["message"].as_str().unwrap().to_string(),
+                d["spans"][0]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let expected = [("pop", 4), ("insert", 5), ("remove", 6), ("clear", 7)];
+    assert_eq!(messages.len(), expected.len(), "{report}");
+    for ((message, line), (method, expected_line)) in messages.iter().zip(expected) {
+        assert!(message.contains(&format!("List.{method}")), "{report}");
+        assert_eq!(*line, expected_line, "{report}");
+    }
+}

@@ -389,49 +389,51 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 map_expr(right, source, reported, out);
             }
             MirExprKind::Call { callee, args } => {
-                match callee {
+                // A List method is `Dynamic(receiver.method)` after HIR lowering; `Method`
+                // covers a call written against a user method of the same name.
+                let list_method = match callee {
                     MirCallee::Method {
                         receiver, method, ..
-                    } => {
-                        if matches!(receiver.ty, Ty::List(_))
-                            && matches!(
-                                method.as_str(),
-                                "push"
-                                    | "pop"
-                                    | "__pop"
-                                    | "insert"
-                                    | "remove"
-                                    | "__remove"
-                                    | "clear"
-                            )
-                            && reported.insert(expr.span)
-                        {
-                            let public_method = match method.as_str() {
-                                "__pop" => "pop",
-                                "__remove" => "remove",
-                                other => other,
-                            };
-                            out.push(
-                                Diagnostic::builder(
-                                    ErrorCode::E4017,
-                                    format!("Target 'wasm32-wasip2' does not support List.{public_method} yet."),
-                                )
-                                .with_span(source.diagnostic_span(
-                                    expr.span,
-                                    SpanRole::Primary,
-                                    Some("List mutation requires a native target".into()),
-                                    true,
-                                ))
-                                .with_patch(Patch::review_unsupported_operation(
-                                    "Use a native target for List mutation",
-                                    "List mutation methods are not available on wasm32-wasip2 in 0.1.4. Use a native target or rewrite the operation with supported list construction and iteration.",
-                                ))
-                                .build(),
-                            );
-                        }
-                        map_expr(receiver, source, reported, out);
-                    }
-                    MirCallee::Dynamic(receiver) => {
+                    } => Some((receiver.as_ref(), method.as_str())),
+                    MirCallee::Dynamic(inner) => match &inner.kind {
+                        MirExprKind::Field { base, field } => Some((base.as_ref(), field.as_str())),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((receiver, method)) = list_method
+                    && matches!(receiver.ty, Ty::List(_))
+                    && matches!(
+                        method,
+                        "pop" | "__pop" | "insert" | "remove" | "__remove" | "clear"
+                    )
+                    && reported.insert(expr.span)
+                {
+                    let public_method = match method {
+                        "__pop" => "pop",
+                        "__remove" => "remove",
+                        other => other,
+                    };
+                    out.push(
+                        Diagnostic::builder(
+                            ErrorCode::E4017,
+                            format!("Target 'wasm32-wasip2' does not support List.{public_method} yet."),
+                        )
+                        .with_span(source.diagnostic_span(
+                            expr.span,
+                            SpanRole::Primary,
+                            Some("List mutation requires a native target".into()),
+                            true,
+                        ))
+                        .with_patch(Patch::review_unsupported_operation(
+                            "Use a native target for List mutation",
+                            "List mutation methods are not available on wasm32-wasip2 in 0.1.4. Use a native target or rewrite the operation with supported list construction and iteration.",
+                        ))
+                        .build(),
+                    );
+                }
+                match callee {
+                    MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
                         map_expr(receiver, source, reported, out);
                     }
                     _ => {}

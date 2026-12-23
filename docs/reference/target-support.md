@@ -1,6 +1,6 @@
 # 타깃 지원표
 
-0.1.1 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다.
+0.1.4 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다. 0.1.4 기능의 검증 근거는 [0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md)에 있다.
 
 ## 플랫폼
 
@@ -30,13 +30,18 @@
 | 값 의미론, 리스트, 레코드, 열거형 | ● | ● |
 | `Pool`/`Id` 기본 연산 | ● | ● |
 | `Pool` generation 소진 slot 폐기와 `E3026` | — 구현 예정 | — 구현 예정 |
-| 문자열 | ● | ○ 보간과 연결. `split`, `trim` 같은 메서드와 실수 형식화는 미지원 |
+| 문자열 | ● | ○ 보간과 연결. `split`, `trim`, `chars` 같은 메서드와 실수·`u64` 형식화는 미지원 |
 | 제네릭 | ● | ○ 트레이트 메서드 호출 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
 | 구조적 `==`/`!=` | ○ 지원된 native plan 유형 | ○ scalar·Record/Tuple 일부; Map 미지원 |
 | `?` 전파, `defer`, 전역 `const` | ● | — |
 | 맵 생성, 조회, 변경 | ○ 값 타입 제한 | — |
-| 맵 순회 | — | — |
+| 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 값 타입 제한 | — |
+| 맵 순회 (LANG-1) | ○ 값 타입 제한 | — `E4017` |
+| 리스트 `pop`, `insert`, `remove`, `clear` (LANG-3) | ● | — `E4017` |
+| 수치 연산과 메서드 (LANG-4, [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)) | ● | ○ 아래 설명 참고 |
+| 정수 범위와 `enumerate()` (LANG-5) | ● | ○ 리스트와 범위. 맵과 `str.chars()`는 미지원 |
+| `@inline`, `@deprecated`, `@experimental` (LANG-6) | ● | ● |
 | 함수 값과 클로저 | ● | — |
 | `task.scope`와 비동기 | ● | — |
 | C와 Python FFI | ● | — |
@@ -60,6 +65,8 @@ LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 b
 
 WASM 열은 0.1.1의 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 빌드한 결과다. 지원하지 않는 함수 값은 `E4017`로, 나머지는 함수와 연산의 이름을 담은 빌드 오류로 보고한다. `check`는 타깃을 받지 않으므로 이 오류는 `build`에서만 보인다.
 
-WASM의 트랩은 진단 코드 없이 실행을 중단한다. `ensures`, `assert`, 경계 초과, 0으로 나누기는 중단하지만 **`requires` 위반과 좁은 정수의 오버플로는 검사하지 않는다.** `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
+WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`ensures`·`assert` 위반(`E3012`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3023`만 실패한 값과 위치를 전역에 남긴다. `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
+
+WASM의 RFC-0022 수치 연산은 모든 정수 폭의 검사 산술, `~`·`&`·`^`·`|`·`<<`·`>>`와 복합 대입, `abs`·`min`·`max`·`clamp`, 부동소수점 산술·비교와 특수값, `i64`·`u64`·`f32`·`f64`를 포함한 명시적 변환이 네이티브와 같은 결과와 트랩 코드를 낸다. `f32`·`f64`·`u64`의 출력과 보간, `to_fixed`, 실수 `to_str`, 전역 `const` 참조는 빌드 오류로 거부한다.
 
 백엔드별 이유는 [LLVM](../design/codegen/llvm.md), [WASM](../design/codegen/wasm.md) 설계에 있다.

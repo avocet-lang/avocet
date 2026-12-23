@@ -562,6 +562,32 @@ fn list_mutation_matches_debug_and_preserves_cow_ownership() {
     );
 }
 
+/// 0.1.4-w10: LANG-1 Map API and iteration, LANG-3 List mutation, LANG-4 shifts and
+/// `clamp`, LANG-5 Range and `enumerate` and LANG-6 attributes in one program. The
+/// attributed functions warn but compile, and every function stays in LLVM.
+#[test]
+fn lang_features_compose_across_jit_debug_and_llvm() {
+    let source = repo().join("tests/llvm_values/lang_integration.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    let warnings = stdout(&jit);
+    assert!(
+        warnings.contains("W4025") && warnings.contains("W4026"),
+        "{}",
+        text(&jit)
+    );
+    let expected = "1945810880\n10\n21\n6\n6\n2\n22\n6\ntrue\n16\n4\n2\n16\n15\n0\n255\n0\n42\n0\n";
+    let run = avocet().arg("run").arg(&source).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), expected, "{}", text(&run));
+    debug_and_release("lang_integration", &source, 7, 7, &[], Some(expected));
+}
+
 #[test]
 fn list_insert_out_of_bounds_traps_in_debug_and_release() {
     let dir = scratch("list_insert_bounds");

@@ -2448,24 +2448,14 @@ impl<'a> FnLowerer<'a> {
                 } = rvalue
                 {
                     let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.checked_shift".into(),
-                        result: Some((res.clone(), result_ty.clone())),
-                        operands: vec![(lv, lty), (rv, rty)],
-                        attrs: vec![
-                            (
-                                "operation".into(),
-                                MlirAttr::Str(
-                                    if *op == BinaryOp::Shl { "shl" } else { "shr" }.into(),
-                                ),
-                            ),
-                            ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
-                            ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
-                            ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
-                        ],
-                    });
-                    return (res, result_ty);
+                    return self.lower_checked_shift(
+                        *op == BinaryOp::Shl,
+                        (lv, lty),
+                        (rv, rty),
+                        (left_ty, right_ty),
+                        result_ty,
+                        ops,
+                    );
                 }
                 if self.wasm
                     && matches!(
@@ -3074,21 +3064,38 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirRvalue::Call { callee, args } => {
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
                     && let Some(ty) = Ty::from_primitive_name(type_name)
                     && let [x, lo, hi] = args.as_slice()
                 {
-                    let operands = vec![
+                    let mut operands = vec![
                         self.lower_operand(&x.operand, ops),
                         self.lower_operand(&lo.operand, ops),
                         self.lower_operand(&hi.operand, ops),
                     ];
                     let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&ty));
+                    // WASM compares integers as 64-bit words widened with their signedness.
+                    let mut clamp_ty = result_ty.clone();
+                    if self.wasm
+                        && matches!(result_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                    {
+                        for (value, value_ty) in &mut operands {
+                            *value = self.coerce_int(
+                                value.clone(),
+                                value_ty,
+                                &MlirType::I64,
+                                int_signed(&ty),
+                                ops,
+                            );
+                            *value_ty = MlirType::I64;
+                        }
+                        clamp_ty = MlirType::I64;
+                    }
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.checked_clamp".into(),
-                        result: Some((res.clone(), result_ty.clone())),
+                        result: Some((res.clone(), clamp_ty.clone())),
                         operands,
                         attrs: vec![
                             ("value_type".into(), MlirAttr::Str(ty.to_string())),
@@ -3102,6 +3109,10 @@ impl<'a> FnLowerer<'a> {
                             ),
                         ],
                     });
+                    if clamp_ty != result_ty {
+                        let narrow = self.coerce_type(res, &clamp_ty, &result_ty, ops);
+                        return (narrow, result_ty);
+                    }
                     return (res, result_ty);
                 }
                 if self.native_release
@@ -3288,6 +3299,35 @@ impl<'a> FnLowerer<'a> {
                         self.int_range_assert(&wide, 0, CmpIPred::Sge, &target, ops);
                     }
                     return self.check_wasm_narrow_result(wide, &target, ops);
+                }
+                // `i64`, `u64`, `f32` and `f64` conversions convert as Cranelift's
+                // `emit_numeric_conversion` does: a narrow integer widens with its signedness,
+                // a float saturates to `i64`, and a 64-bit word converts as `i64` without a
+                // range check (`u64` included).
+                if self.wasm
+                    && matches!(callee.as_str(), "i64" | "u64" | "f32" | "f64")
+                    && let [arg] = args.as_slice()
+                {
+                    let target = if callee.starts_with('f') {
+                        ty_to_mlir(&Ty::from_primitive_name(callee).expect("float type"))
+                    } else {
+                        MlirType::I64
+                    };
+                    let (mut value, mut ty) = self.lower_operand(&arg.operand, ops);
+                    if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
+                        let signed = self.operand_signed(&arg.operand);
+                        value = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
+                        ty = MlirType::I64;
+                    }
+                    let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
+                    let value = self.coerce_type(value, &ty, &target, ops);
+                    if float_source
+                        && target == MlirType::I64
+                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+                    {
+                        attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+                    }
+                    return (value, target);
                 }
                 // A function value (Week 95): `value.__closure$f(captures)` builds a runtime
                 // closure whose entry is an adapter of `f`; `value.__invoke(c, args)` calls
@@ -3901,6 +3941,22 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
 
+                // WASM formats an integer from its 64-bit word, and an `i32` word does not say
+                // whether it holds a `u32`: widen narrow integers with their signedness first.
+                let mut lowered_args = lowered_args;
+                if self.wasm && matches!(callee.as_str(), "$print" | "$println") {
+                    for (arg, lowered) in args.iter().zip(lowered_args.iter_mut()) {
+                        let (value, ty) = lowered.clone();
+                        if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                            && let Some(signed) = self.operand_signed(&arg.operand)
+                        {
+                            let wide =
+                                self.coerce_int(value, &ty, &MlirType::I64, Some(signed), ops);
+                            *lowered = (wide, MlirType::I64);
+                        }
+                    }
+                }
+
                 // External / builtin call (`Ok`, `Err`, `Some`, `print`, `std.*`, casts)
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
@@ -3949,6 +4005,47 @@ impl<'a> FnLowerer<'a> {
     ) -> MlirValue {
         let wide = self.coerce_int(value, ty, &MlirType::I64, Some(true), ops);
         self.coerce_type(wide, &MlirType::I64, ty, ops)
+    }
+
+    /// RFC-0022 `<<`/`>>` with the `E3024` count check. WASM shifts 64-bit words: each
+    /// operand widens with its signedness, so the check sees the count's value, and the
+    /// result narrows back to `result_ty`.
+    fn lower_checked_shift(
+        &mut self,
+        shl: bool,
+        (lv, lty): (MlirValue, MlirType),
+        (rv, rty): (MlirValue, MlirType),
+        (left_ty, right_ty): (&Ty, &Ty),
+        result_ty: MlirType,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        let (lv, lty, rv, rty, shift_ty) = if self.wasm {
+            let lv = self.coerce_int(lv, &lty, &MlirType::I64, int_signed(left_ty), ops);
+            let rv = self.coerce_int(rv, &rty, &MlirType::I64, int_signed(right_ty), ops);
+            (lv, MlirType::I64, rv, MlirType::I64, MlirType::I64)
+        } else {
+            (lv, lty, rv, rty, result_ty.clone())
+        };
+        let res = self.fresh_val();
+        ops.push(MlirOp::AvocetGeneric {
+            op_name: "avocet.checked_shift".into(),
+            result: Some((res.clone(), shift_ty.clone())),
+            operands: vec![(lv, lty), (rv, rty)],
+            attrs: vec![
+                (
+                    "operation".into(),
+                    MlirAttr::Str(if shl { "shl" } else { "shr" }.into()),
+                ),
+                ("value_type".into(), MlirAttr::Str(left_ty.to_string())),
+                ("count_type".into(), MlirAttr::Str(right_ty.to_string())),
+                ("width".into(), MlirAttr::Int(i64::from(int_width(left_ty)))),
+            ],
+        });
+        if shift_ty == result_ty {
+            return (res, result_ty);
+        }
+        let narrow = self.coerce_type(res, &shift_ty, &result_ty, ops);
+        (narrow, result_ty)
     }
 
     fn check_wasm_narrow_result(
@@ -5400,33 +5497,18 @@ fn lower_cfg_body(
                 } => {
                     let (cur_v, cur_ty) = lowerer.lower_place_read(place, &mut ops);
                     let (rhs_v, rhs_ty) = lowerer.lower_operand(operand, &mut ops);
-                    if native_release && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign) {
-                        let result = lowerer.fresh_val();
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.checked_shift".into(),
-                            result: Some((result.clone(), cur_ty.clone())),
-                            operands: vec![(cur_v, cur_ty.clone()), (rhs_v, rhs_ty)],
-                            attrs: vec![
-                                (
-                                    "operation".into(),
-                                    MlirAttr::Str(
-                                        if *op == AssignOp::ShlAssign {
-                                            "shl"
-                                        } else {
-                                            "shr"
-                                        }
-                                        .into(),
-                                    ),
-                                ),
-                                ("value_type".into(), MlirAttr::Str(place_ty.to_string())),
-                                ("count_type".into(), MlirAttr::Str(operand_ty.to_string())),
-                                (
-                                    "width".into(),
-                                    MlirAttr::Int(i64::from(int_width(place_ty))),
-                                ),
-                            ],
-                        });
-                        lowerer.write_place(place, result, cur_ty, &mut ops);
+                    if (native_release || lowerer.wasm)
+                        && matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
+                    {
+                        let (result, result_ty) = lowerer.lower_checked_shift(
+                            *op == AssignOp::ShlAssign,
+                            (cur_v, cur_ty.clone()),
+                            (rhs_v, rhs_ty),
+                            (place_ty, operand_ty),
+                            cur_ty,
+                            &mut ops,
+                        );
+                        lowerer.write_place(place, result, result_ty, &mut ops);
                         continue;
                     }
                     let bin_op = match op {
