@@ -932,6 +932,56 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
+                "avocet.value_eq_list" => {
+                    matches!(
+                        (operands.as_slice(), result),
+                        ([_, _], Some((_, MlirType::I1)))
+                    ) && operands
+                        .iter()
+                        .all(|(_, ty)| is_scalar_list(ty) || *ty == MlirType::AvocetList)
+                        && attrs
+                            .iter()
+                            .any(|(key, value)| key == "plan" && matches!(value, MlirAttr::Str(_)))
+                        && attrs.iter().any(|(key, value)| {
+                            key == "kind" && matches!(value, MlirAttr::Int(0..=3))
+                        })
+                        && attrs.iter().any(|(key, value)| {
+                            key == "negate" && matches!(value, MlirAttr::Bool(_))
+                        })
+                }
+                "avocet.value_eq_aggregate" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    let offsets = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "offsets" => {
+                            serde_json::from_str::<Vec<usize>>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan, offsets),
+                        (
+                            [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                            Some(ref offsets),
+                        ) if matches!(
+                            plan.node(plan.root).kind,
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                                | avocet_hir::ValueEqKind::TupleEq { .. }
+                        ) && offsets.len() == match &plan.node(plan.root).kind {
+                            avocet_hir::ValueEqKind::RecordEq { fields } => fields.len(),
+                            avocet_hir::ValueEqKind::TupleEq { elements } => elements.len(),
+                            _ => 0,
+                        } && plan.validate_current_lowering().is_ok()
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
                 "avocet.utf8_byte" | "avocet.utf8_char" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::I64)]

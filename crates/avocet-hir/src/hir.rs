@@ -318,6 +318,14 @@ pub struct HirProgram {
     /// `@deprecated` / `@experimental` status of this module's declarations (RFC-0020).
     #[serde(default)]
     pub api_status: crate::attributes::ApiStatusTable,
+    /// Concrete equality plans keyed by the source span of `==` / `!=` expressions.
+    #[serde(default)]
+    pub value_eq_plans: std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqPlan>,
+    /// Typed equality requests, including generic comparisons whose plans are deferred to
+    /// monomorphization.
+    #[serde(default)]
+    pub value_eq_requirements:
+        std::collections::HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
 }
 
 impl HirProgram {

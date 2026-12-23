@@ -168,6 +168,10 @@ pub(crate) struct Lowerer<'a> {
     inline_decls: HashSet<ByteSpan>,
     /// References to declarations with a status, merged into diagnostics at the end.
     api_uses: Vec<ApiUse>,
+    /// Concrete equality plans produced while checking equality expressions.
+    value_eq_plans: HashMap<ByteSpan, crate::value_eq::ValueEqPlan>,
+    /// Typed equality requirements, including generic sites deferred to monomorphization.
+    value_eq_requirements: HashMap<ByteSpan, crate::value_eq::ValueEqRequirement>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -210,6 +214,8 @@ impl<'a> Lowerer<'a> {
             api_status: ApiStatusTable::new(),
             inline_decls: HashSet::new(),
             api_uses: Vec::new(),
+            value_eq_plans: HashMap::new(),
+            value_eq_requirements: HashMap::new(),
         }
     }
 
@@ -1001,6 +1007,8 @@ impl<'a> Lowerer<'a> {
             tests,
             imported_structs,
             imported_enums,
+            value_eq_plans: std::mem::take(&mut self.value_eq_plans),
+            value_eq_requirements: std::mem::take(&mut self.value_eq_requirements),
         }
     }
 
@@ -2043,6 +2051,98 @@ impl<'a> Lowerer<'a> {
             },
             ast::TypeKind::Error => Ty::Error,
         }
+    }
+
+    fn equality_type_definitions(&self) -> (Vec<HirStruct>, Vec<HirEnum>) {
+        let mut structs: Vec<_> = self
+            .structs
+            .iter()
+            .map(|def| HirStruct {
+                id: def.id,
+                is_pub: false,
+                name: def.name.clone(),
+                generic_params: def.generic_params.clone(),
+                fields: def
+                    .fields
+                    .iter()
+                    .map(|field| HirStructField {
+                        is_pub: false,
+                        name: field.name.clone(),
+                        ty: field.ty.clone(),
+                        default: None,
+                        span: field.span,
+                    })
+                    .collect(),
+                invariants: Vec::new(),
+                span: def.span,
+            })
+            .collect();
+        let mut enums: Vec<_> = self
+            .enums
+            .iter()
+            .map(|def| HirEnum {
+                id: def.id,
+                is_pub: false,
+                name: def.name.clone(),
+                generic_params: def.generic_params.clone(),
+                variants: def
+                    .variants
+                    .iter()
+                    .map(|variant| HirEnumVariant {
+                        name: variant.name.clone(),
+                        kind: match &variant.kind {
+                            EnumVariantMetaKind::Unit => HirEnumVariantKind::Unit,
+                            EnumVariantMetaKind::Tuple(types) => {
+                                HirEnumVariantKind::Tuple(types.clone())
+                            }
+                            EnumVariantMetaKind::Struct(fields) => HirEnumVariantKind::Struct(
+                                fields
+                                    .iter()
+                                    .map(|field| HirStructField {
+                                        is_pub: false,
+                                        name: field.name.clone(),
+                                        ty: field.ty.clone(),
+                                        default: None,
+                                        span: field.span,
+                                    })
+                                    .collect(),
+                            ),
+                        },
+                        span: variant.span,
+                    })
+                    .collect(),
+                span: def.span,
+            })
+            .collect();
+        let (imported_structs, imported_enums) = self.imported_types();
+        structs.extend(imported_structs);
+        enums.extend(imported_enums);
+        (structs, enums)
+    }
+
+    fn has_generic_type_param(&self, ty: &Ty, span: ByteSpan) -> bool {
+        let names: HashSet<&str> = self
+            .generic_scopes
+            .iter()
+            .filter(|(scope, _)| scope.start <= span.start && span.end <= scope.end)
+            .flat_map(|(_, params)| params.iter().map(|param| param.name.as_str()))
+            .collect();
+        fn contains(ty: &Ty, names: &HashSet<&str>) -> bool {
+            match ty {
+                Ty::Named { name, args } => {
+                    names.contains(name.as_str()) || args.iter().any(|arg| contains(arg, names))
+                }
+                Ty::List(item) | Ty::Optional(item) => contains(item, names),
+                Ty::Map { key, value } => contains(key, names) || contains(value, names),
+                Ty::Tuple(items) => items.iter().any(|item| contains(item, names)),
+                Ty::Result { ok, err } => contains(ok, names) || contains(err, names),
+                Ty::Fn { params, ret } => {
+                    params.iter().any(|param| contains(param, names)) || contains(ret, names)
+                }
+                _ => false,
+            }
+        }
+        contains(ty, &names)
     }
 
     fn lookup_struct_info(
@@ -4822,26 +4922,65 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let l = self.check_expr(left, None);
                 let r = self.check_expr(right, Some(&l.ty));
-                let against_none = matches!(l.kind, HirExprKind::NoneLit)
-                    || matches!(r.kind, HirExprKind::NoneLit);
-                if !against_none && l.ty.is_assignable_from(&r.ty) {
-                    let unsupported = if !supports_value_eq(&l.ty) {
-                        Some((&l.ty, l.span))
-                    } else if !supports_value_eq(&r.ty) {
-                        Some((&r.ty, r.span))
+                if l.ty.is_assignable_from(&r.ty) {
+                    let compares_none = matches!(&l.kind, HirExprKind::NoneLit)
+                        || matches!(&r.kind, HirExprKind::NoneLit);
+                    let compares_inferred_ok_values = matches!(
+                        (&l.kind, &r.kind),
+                        (
+                            HirExprKind::Call {
+                                callee: HirCallee::BuiltinOk,
+                                ..
+                            },
+                            HirExprKind::Call {
+                                callee: HirCallee::BuiltinOk,
+                                ..
+                            }
+                        )
+                    ) && matches!(&l.ty, Ty::Result { err, .. } if err.is_error());
+                    let (compared_ty, err_span) = if matches!(l.kind, HirExprKind::NoneLit) {
+                        (&r.ty, r.span)
                     } else {
-                        None
+                        (&l.ty, l.span)
                     };
-                    if let Some((ty, err_span)) = unsupported {
-                        let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
-                        self.lowerer.emit_error(
-                            ErrorCode::E4001,
-                            format!(
-                                "Equality operator '{op_str}' is not supported on type '{ty}'; compare fields or use 'match' instead."
-                            ),
-                            err_span,
-                            format!("'{ty}' does not support value equality"),
+                    if !compared_ty.is_error() {
+                        let deferred = self.lowerer.has_generic_type_param(compared_ty, span);
+                        self.lowerer.value_eq_requirements.insert(
+                            span,
+                            crate::value_eq::ValueEqRequirement {
+                                op,
+                                operand_ty: compared_ty.clone(),
+                                span,
+                                deferred,
+                            },
                         );
+                    }
+                    if !compared_ty.is_error()
+                        && !self.lowerer.has_generic_type_param(compared_ty, span)
+                    {
+                        if !compares_none && !compares_inferred_ok_values {
+                            let (structs, enums) = self.lowerer.equality_type_definitions();
+                            match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
+                                .and_then(|plan| {
+                                    plan.validate_current_lowering()?;
+                                    Ok(plan)
+                                }) {
+                                Ok(plan) => {
+                                    self.lowerer.value_eq_plans.insert(span, plan);
+                                }
+                                Err(error) => {
+                                    let op_str = if op == ast::BinaryOp::Eq { "==" } else { "!=" };
+                                    self.lowerer.emit_error(
+                                        ErrorCode::E4001,
+                                        format!(
+                                            "Equality operator '{op_str}' is not supported: {error}."
+                                        ),
+                                        err_span,
+                                        error.to_string(),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 self.expect_assignable(&l.ty, &r.ty, r.span, "equality comparison");
@@ -7822,69 +7961,6 @@ fn collect_let_bindings(
         _ => {
             refutable.get_or_insert(pat.span);
         }
-    }
-}
-
-/// Whether `==` and `!=` compare values of `ty` rather than heap addresses.
-///
-/// Code generation supports value equality on scalars, `str`, flat lists of scalars/`str`,
-/// `Option<T>` and `Result<T, E>` (recursively). Structs, enums, non-empty tuples, maps,
-/// closures and nested containers do not have per-type equality helpers, so HIR rejects them
-/// (comparisons against `none` are handled separately in `check_binary`).
-fn supports_value_eq(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Optional(inner) => supports_value_eq(inner),
-        Ty::Result { ok, err } => supports_value_eq(ok) && supports_value_eq(err),
-        Ty::List(elem) => is_flat_eq_elem(elem),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        Ty::Map { .. } | Ty::Fn { .. } => false,
-    }
-}
-
-/// Element types that `avocet_list_eq` compares by value (8-byte scalars, `str`, `f64`, `f32`).
-fn is_flat_eq_elem(ty: &Ty) -> bool {
-    match ty {
-        Ty::Error
-        | Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Str
-        | Ty::Unit => true,
-        Ty::Tuple(elems) => elems.is_empty(),
-        Ty::Named { name, .. } => {
-            std_sys::is_time_scalar(ty) || name == "std.arena.Id" || ffi::is_ffi_ptr(ty)
-        }
-        // Niche optionals (`ffi.Ptr<T>?`, `std.arena.Id<T>?`) are stored inline as one 8-byte word.
-        Ty::Optional(inner) => {
-            matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id")
-                || ffi::is_ffi_ptr(inner)
-        }
-        Ty::List(_) | Ty::Map { .. } | Ty::Result { .. } | Ty::Fn { .. } => false,
     }
 }
 

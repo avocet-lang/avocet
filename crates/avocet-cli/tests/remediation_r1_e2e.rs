@@ -133,6 +133,27 @@ fn structural_comparisons_with_u64_bindings_pass_strict_audit() {
         assert!(output.status.success(), "{report}");
         assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
     }
+
+    let root = std::env::temp_dir().join(format!("avocet_structural_eq_{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let executable = root.join(if cfg!(windows) { "eq.exe" } else { "eq" });
+    let source = ui_pass_dir().join("structural_eq_conditions.avo");
+    for (profile, flags) in [("debug", &[][..]), ("release", &["--release"][..])] {
+        let build = avocet()
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&executable)
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{profile}: {}", report(&build));
+        let run = Command::new(&executable).output().unwrap();
+        assert!(run.status.success(), "{profile}: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "structural-eq-ok");
+    }
+    fs::remove_dir_all(root).ok();
 }
 
 #[test]

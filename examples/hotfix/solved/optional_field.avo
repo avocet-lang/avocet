@@ -1,0 +1,46 @@
+use std.time
+
+pub struct struct1 {
+    d: time.Duration
+}
+
+// pub struct struct2 {
+//     delay: time.Duration ? = none
+// }
+
+pub struct struct3 {
+    i: time.Instant
+}
+
+pub struct struct4 {
+    i: time.Instant ? = none
+}
+
+pub fn main() {
+    let t1 = struct1 { d: time.sec(1) }
+
+    println("seconds = {t1.d.as_secs()}")
+    println("millis = {t1.d.as_millis()}")
+
+    let t3 = struct3 { i: time.now() }
+
+    let d1 = t3.i.plus(t1.d)
+
+    println("now + 1 sec = {d1.elapsed().as_secs()}")
+}
+
+test "struct1" {
+    let t = struct1 { d: time.sec(1) }
+
+    assert t.d.as_secs() == 1
+    assert t.d.as_millis() == 1000
+}
+
+test "optional integer" {
+    let a: i32? = none
+}
+
+// test "Transition2" {
+//     let t2 = Transition2 { delay: 1 }
+//     println("t2 = {t2.delay}")
+// }

@@ -40,6 +40,11 @@ const SEC_CODE: u8 = 10;
 const SEC_DATA: u8 = 11;
 
 pub(super) const FN_ALLOC: u32 = 1;
+/// The header of a stack-promoted record or list, which linear memory holds like any other.
+/// MIR counts no references to it, so it never says it is unique and an update that needs a
+/// unique object copies it. A negative count stays negative through `__avocet_rc_inc`, and
+/// `__avocet_rc_dec` leaves it alone.
+const STATIC_HEADER: i64 = i64::MIN;
 pub(super) const FN_RC_INC: u32 = 2;
 pub(super) const FN_RC_DEC: u32 = 3;
 pub(super) const FN_LIST_NEW: u32 = 4;
@@ -2183,6 +2188,9 @@ impl<'a> WasmFnCompiler<'a> {
                         );
                         self.call_runtime(FN_LIST_NEW);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_list" {
+                            self.emit_static_header(res);
+                        }
                         for (index, (value, ty)) in operands.iter().enumerate() {
                             let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
                             let elem_addr = self.alloc_anon_local(WasmValType::I32);
@@ -2310,6 +2318,9 @@ impl<'a> WasmFnCompiler<'a> {
                         write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
                         self.emit_set(res, WasmValType::I32);
+                        if op_name == "avocet.stack_struct" {
+                            self.emit_static_header(res);
+                        }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
                             let offset = attr_int(attrs, &format!("field_offset_{fi}"))
                                 .unwrap_or((fi * 8) as i64)
@@ -2510,8 +2521,14 @@ impl<'a> WasmFnCompiler<'a> {
                 "avocet.wasm_eq" => {
                     if let (Some((res, _)), [(left, left_ty), (right, right_ty)]) =
                         (result, operands.as_slice())
-                        && let Some(ty) =
-                            attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
+                        && let Some(ty) = attr_str(attrs, "plan")
+                            .and_then(|plan| {
+                                serde_json::from_str::<avocet_hir::ValueEqPlan>(plan).ok()
+                            })
+                            .map(|plan| plan.node(plan.root).ty.clone())
+                            .or_else(|| {
+                                attr_str(attrs, "type").and_then(|ty| serde_json::from_str(ty).ok())
+                            })
                     {
                         if is_two_word_id(&ty) {
                             match (*left_ty == MlirType::I128, *right_ty == MlirType::I128) {
@@ -2546,6 +2563,62 @@ impl<'a> WasmFnCompiler<'a> {
                             self.code.push(0x45);
                         }
                         self.emit_set(res, WasmValType::I32);
+                    }
+                }
+                "avocet.value_eq_aggregate" => {
+                    if let (Some((res, _)), [(left, _), (right, _)]) = (result, operands.as_slice())
+                    {
+                        let plan = attr_str(attrs, "plan").and_then(|raw| {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        });
+                        let offsets = attr_str(attrs, "offsets")
+                            .and_then(|raw| serde_json::from_str::<Vec<u32>>(raw).ok());
+                        if let (Some(plan), Some(offsets)) = (plan, offsets) {
+                            let children: Vec<_> = match &plan.node(plan.root).kind {
+                                avocet_hir::ValueEqKind::RecordEq { fields } => {
+                                    fields.iter().map(|(_, id)| *id).collect()
+                                }
+                                avocet_hir::ValueEqKind::TupleEq { elements } => elements.clone(),
+                                _ => {
+                                    self.unsupported
+                                        .push("aggregate equality has a non-aggregate plan".into());
+                                    return;
+                                }
+                            };
+                            let mut first = true;
+                            for (index, child) in children.into_iter().enumerate() {
+                                let ty = &plan.node(child).ty;
+                                if *ty == avocet_hir::Ty::Unit {
+                                    continue;
+                                }
+                                let field_mlir_ty = crate::lower::ty_to_mlir(ty);
+                                let field_ty = mlir_ty_to_wasm(&field_mlir_ty);
+                                let locals = [left, right].map(|value| {
+                                    self.emit_get(value, WasmValType::I32);
+                                    self.emit_wasm_load_typed(&field_mlir_ty, offsets[index]);
+                                    let local = self.alloc_anon_local(field_ty);
+                                    wasm_indexed(&mut self.code, 0x21, local);
+                                    local
+                                });
+                                self.emit_value_eq(ty, locals[0], locals[1]);
+                                if !first {
+                                    self.code.push(0x71); // i32.and
+                                }
+                                first = false;
+                            }
+                            if first {
+                                wasm_i32(&mut self.code, 1);
+                            }
+                            if attrs.iter().any(|(key, value)| {
+                                key == "negate" && matches!(value, MlirAttr::Bool(true))
+                            }) {
+                                self.code.push(0x45); // i32.eqz
+                            }
+                            self.emit_set(res, WasmValType::I32);
+                        } else {
+                            self.unsupported
+                                .push("aggregate equality has invalid plan or offsets".into());
+                        }
                     }
                 }
                 "avocet.cmp_eq" if operands.iter().all(|(_, ty)| *ty == MlirType::AvocetStr) => {
@@ -2879,6 +2952,11 @@ impl<'a> WasmFnCompiler<'a> {
                 self.code.push(0x05);
                 wasm_i32(&mut self.code, 0);
                 self.code.push(0x0B);
+            }
+            Ty::Named { name, .. } if name == "ffi.Ptr" => {
+                wasm_indexed(&mut self.code, 0x20, a);
+                wasm_indexed(&mut self.code, 0x20, b);
+                self.code.push(0x46); // i32.eq
             }
             Ty::Tuple(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } | Ty::Error => {
                 self.unsupported
@@ -3543,6 +3621,16 @@ impl<'a> WasmFnCompiler<'a> {
             WasmValType::I32 => self.code.push(0xAD),
             WasmValType::I64 => {}
         }
+    }
+
+    /// Marks the object `res` as stack promoted (see [`STATIC_HEADER`]).
+    fn emit_static_header(&mut self, res: &MlirValue) {
+        self.emit_get(res, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6B); // i32.sub
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, STATIC_HEADER);
+        self.emit_wasm_store(WasmValType::I64, 0);
     }
 
     fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {

@@ -197,12 +197,7 @@ fn release_kind(
     let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
     let layout = match ty {
         // Niche optionals hold the handle itself: nothing to release.
-        Ty::Optional(inner)
-            if matches!(inner.as_ref(), Ty::Named { name, .. }
-                if name == "std.arena.Id" || name.starts_with("ffi.")) =>
-        {
-            Some("w".into())
-        }
+        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Some("w".into()),
         Ty::Optional(inner) => kind(inner).map(|k| format!("O#{id}({k})")),
         Ty::Result { ok, err } => (|| Some(format!("X#{id}({};{})", kind(ok)?, kind(err)?)))(),
         Ty::Tuple(_) | Ty::Named { .. } if layouts.record_layout(ty).is_ok() => (|| {
@@ -515,6 +510,7 @@ struct FnLowerer<'a> {
     struct_fields: &'a StructFieldTys,
     value_layouts: &'a ValueLayouts<'a>,
     enum_defs: &'a EnumDefs,
+    value_eq_plans: &'a HashMap<ByteSpan, avocet_hir::ValueEqPlan>,
     /// Avocet-level types of locals and temps (for struct field projections).
     avo_tys: HashMap<SlotKey, Ty>,
     next_ssa: usize,
@@ -768,6 +764,7 @@ impl<'a> FnLowerer<'a> {
             struct_fields,
             value_layouts,
             enum_defs,
+            value_eq_plans: &cfg.value_eq_plans,
             avo_tys,
             next_ssa: 0,
             local_tys,
@@ -2510,14 +2507,97 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.wasm_eq".into(),
                         result: Some((res.clone(), MlirType::I1)),
                         operands: vec![(lv, lty), (rv, rty)],
+                        attrs: {
+                            let mut attrs = vec![
+                                (
+                                    "type".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(&ty).expect("Ty is serializable"),
+                                    ),
+                                ),
+                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                            ];
+                            if let Some(plan) = self.value_eq_plans.get(&span) {
+                                attrs.push((
+                                    "plan".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(plan)
+                                            .expect("ValueEqPlan is serializable"),
+                                    ),
+                                ));
+                            }
+                            attrs
+                        },
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release || self.wasm {
+                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                        && let Some(plan) = self.value_eq_plans.get(&span)
+                        && matches!(
+                            plan.node(plan.root).kind,
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                                | avocet_hir::ValueEqKind::TupleEq { .. }
+                        )
+                    {
+                        let layout = self
+                            .value_layouts
+                            .record_layout(&plan.node(plan.root).ty)
+                            .expect("validated aggregate equality has a value layout");
+                        let res = self.fresh_val();
+                        ops.push(MlirOp::AvocetGeneric {
+                            op_name: "avocet.value_eq_aggregate".into(),
+                            result: Some((res.clone(), MlirType::I1)),
+                            operands: vec![(lv, lty), (rv, rty)],
+                            attrs: vec![
+                                (
+                                    "plan".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(plan)
+                                            .expect("ValueEqPlan is serializable"),
+                                    ),
+                                ),
+                                (
+                                    "offsets".into(),
+                                    MlirAttr::Str(
+                                        serde_json::to_string(&layout.field_offsets)
+                                            .expect("field offsets are serializable"),
+                                    ),
+                                ),
+                                ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                            ],
+                        });
+                        return (res, MlirType::I1);
+                    }
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
+                        &plan.node(plan.root).kind
+                {
+                    let element_ty = &plan.node(*element).ty;
+                    let kind = match element_ty {
+                        Ty::Str => 1,
+                        Ty::F64 => 2,
+                        Ty::F32 => 3,
+                        _ => 0,
+                    };
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_list".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
                         attrs: vec![
+                            ("kind".into(), MlirAttr::Int(kind)),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
                             (
-                                "type".into(),
+                                "plan".into(),
                                 MlirAttr::Str(
-                                    serde_json::to_string(&ty).expect("Ty is serializable"),
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
                                 ),
                             ),
-                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
                         ],
                     });
                     return (res, MlirType::I1);
@@ -3393,11 +3473,10 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (res, MlirType::AvocetObj);
                 }
-                // Keep the general list mutation lowering available to native LLVM too.
-                // The remaining method rewrites below are WASI-specific builtins.
-                if !self.wasm
-                    && let Some((receiver, method, method_args)) =
-                        Self::wasm_method(&self.wasm_named_receivers, callee, args)
+                // `xs.push(v)` on every target. The other list mutations and the remaining method
+                // rewrites below are native-specific or WASI-specific.
+                if let Some((receiver, method, method_args)) =
+                    Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && let Some(Ty::List(elem)) = self.place_avo_ty(&receiver)
                     && method == "push"
                     && let [arg] = method_args
@@ -3709,28 +3788,6 @@ impl<'a> FnLowerer<'a> {
                             attrs: vec![],
                         });
                         return (res, MlirType::I64);
-                    }
-                    if let Ty::List(elem) = &ty
-                        && method == "push"
-                        && let [arg] = method_args
-                    {
-                        let value = self.lower_operand(&arg.operand, ops);
-                        let list = self.lower_place_read(&receiver, ops);
-                        if avocet_mir::needs_rc(elem) {
-                            ops.push(MlirOp::AvocetDup {
-                                value: value.0.clone(),
-                                ty: value.1.clone(),
-                                avocet_ty: elem.to_string(),
-                            });
-                        }
-                        let attrs = self.list_push_attrs(elem);
-                        ops.push(MlirOp::AvocetGeneric {
-                            op_name: "avocet.list_push".into(),
-                            result: None,
-                            operands: vec![list, value],
-                            attrs,
-                        });
-                        return (self.emit_default_value(&MlirType::I64, ops), MlirType::I64);
                     }
                     if let Ty::Named {
                         name,
@@ -4791,7 +4848,9 @@ impl<'a> FnLowerer<'a> {
                 }
                 (res, oty)
             }
-            MirExprKind::Binary { op, left, right } => {
+            MirExprKind::Binary {
+                op, left, right, ..
+            } => {
                 let (lv, lty) = self.lower_par_kernel_expr(
                     left,
                     param_map,
@@ -5022,6 +5081,7 @@ fn can_speculate_kernel_expr(expr: &MirExpr) -> bool {
             op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
             left,
             right,
+            ..
         } => can_speculate_kernel_expr(left) && can_speculate_kernel_expr(right),
         MirExprKind::Call {
             callee: MirCallee::BuiltinCast(_),

@@ -760,6 +760,9 @@ fn cfg_body_supported(
     // Values a native `Pool<T>` stores and releases (see `pool_release`).
     let storable = |ty: &Ty| value(ty) || *ty == Ty::Str || boxed_elem(ty);
     let supported_ty = |ty: &Ty| {
+        if !map_optional_described(meta, ty) {
+            return false;
+        }
         pool_elem(ty).is_some_and(|elem| storable(&elem))
             || super::jit_values::drop_symbol(ty).is_some()
             || matches!(ty, Ty::Map { key, value } if super::jit_values::map_key(key)
@@ -1762,6 +1765,19 @@ fn cfg_body_supported(
                                 // element, as in the tree translator.
                                 (Some(lhs), Some(rhs))
                                     if lhs == rhs && super::needs_structural_eq(&lhs) =>
+                                {
+                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                }
+                                (Some(lhs), Some(rhs))
+                                    if lhs == rhs
+                                        && cfg.value_eq_plans.values().any(|plan| {
+                                            plan.node(plan.root).ty == lhs
+                                                && matches!(
+                                                    plan.node(plan.root).kind,
+                                                    avocet_hir::ValueEqKind::RecordEq { .. }
+                                                        | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                )
+                                        }) =>
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
@@ -2966,6 +2982,21 @@ fn on_cycle(cfg: &avocet_mir::MirCfgBody, start: usize) -> bool {
     false
 }
 
+/// Whether a map holding `T?` of a named type has a value descriptor: only optional native
+/// records do (`compile_optional_record_map_callbacks`). `jit_values::map_value_supported` has
+/// no type definitions, so it also admits an optional enum or `Duration?`.
+fn map_optional_described(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
+    match ty {
+        Ty::Map { value, .. } => match value.as_ref() {
+            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()) => {
+                optional_record(meta, value).is_some()
+            }
+            value => map_optional_described(meta, value),
+        },
+        _ => true,
+    }
+}
+
 pub(super) fn optional_inner(ty: &Ty) -> &Ty {
     match ty {
         Ty::Optional(inner) => inner,
@@ -3990,8 +4021,14 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
     if let Some(symbol) = super::jit_values::drop_symbol(ty) {
         return Some(Payload::Managed(symbol));
     }
+    if let Some(strings) = list_field(ty) {
+        return Some(Payload::List(strings));
+    }
     match ty {
         Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Unit => Some(Payload::Scalar),
+        // One word Perceus does not count. The other `plain_word`s stay out: an `Id<T>` takes two
+        // words, and FFI and task handles are capabilities a box would let escape their scope.
+        ty if time_value(ty) => Some(Payload::Scalar),
         other if narrow_int(other) => Some(Payload::Scalar),
         Ty::Str => Some(Payload::Str),
         Ty::Optional(inner) if **inner == Ty::Str => {
@@ -4005,9 +4042,6 @@ pub(super) fn payload_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<Payload> {
             Some(Payload::Tagged(ty.clone()))
         }
         Ty::List(elem) => match elem.as_ref() {
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool => Some(Payload::List(false)),
-            other if narrow_int(other) => Some(Payload::List(false)),
-            Ty::Str => Some(Payload::List(true)),
             Ty::Named { .. } if meta.struct_def(elem).is_none() => {
                 leaf_enum_instance(meta, elem).map(|_| Payload::EnumList(elem.as_ref().clone()))
             }

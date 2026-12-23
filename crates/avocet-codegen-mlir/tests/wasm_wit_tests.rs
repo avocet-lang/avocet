@@ -448,6 +448,56 @@ fn wit_generator_rejects_types_without_a_component_representation() {
 }
 
 #[test]
+fn wasm_equality_lowering_carries_the_typed_plan() {
+    let mir = compile_mir(
+        "wasm_value_eq_plan.avo",
+        r#"
+pub fn main() {
+    let left: [i64] = []
+    let right: [i64] = []
+    assert left == right
+}
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_value_eq_plan".to_string(),
+        include_tests: false,
+    };
+    let report =
+        emit_wasm_component(&mir, &opts).expect("plan-carrying WASM equality should lower");
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    assert!(text.contains("avocet.wasm_eq"), "{text}");
+    assert!(text.contains("SequenceEq"), "{text}");
+}
+
+#[test]
+fn wasm_flat_aggregate_equality_consumes_record_and_tuple_plans() {
+    let mir = compile_mir(
+        "wasm_value_eq_aggregate.avo",
+        r#"
+pub struct Pair { pub left: i64, pub right: f64 }
+pub fn record_eq(a: Pair, b: Pair) -> bool { return a == b }
+pub fn tuple_eq(a: (i64, str), b: (i64, str)) -> bool { return a == b }
+pub fn tuple_ne(a: (i64, str), b: (i64, str)) -> bool { return a != b }
+"#,
+    );
+    let opts = MlirLowerOptions {
+        module_name: "wasm_value_eq_aggregate".to_string(),
+        include_tests: false,
+    };
+    let report = emit_wasm_component(&mir, &opts)
+        .expect("flat Record/Tuple ValueEqPlans should lower to WASM");
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    assert!(text.contains("avocet.value_eq_aggregate"), "{text}");
+    assert!(text.contains("RecordEq"), "{text}");
+    assert!(text.contains("TupleEq"), "{text}");
+}
+
+#[test]
 fn wasm_lowers_id_values_as_two_i64_function_lanes() {
     let src = r#"
 struct Node {

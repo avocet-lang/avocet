@@ -259,6 +259,28 @@ impl Show for P {
 }
 
 #[test]
+fn function_equality_is_rejected_at_the_operand_with_a_type_error() {
+    let src = SourceFile::new(
+        "unsupported-equality.avo",
+        "fn same(a: fn() -> i64, b: fn() -> i64) -> bool {\n    return a == b\n}\n",
+    );
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let hir = lower_and_check(&src, &parsed.program);
+    let diagnostic = hir
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == "E4001")
+        .expect("function equality must be rejected during HIR checking");
+    assert!(
+        diagnostic.message.contains("Equality operator '==' is not supported")
+            && diagnostic.message.contains("fn() -> i64"),
+        "{diagnostic:#?}"
+    );
+    assert_eq!(diagnostic.spans[0].line, 2, "{diagnostic:#?}");
+}
+
+#[test]
 fn inline_sets_the_signature_hint() {
     let src = SourceFile::new(
         "main.avo",

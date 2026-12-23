@@ -867,6 +867,52 @@ fn pkg_add_failure_restores_manifest_and_lock() {
 }
 
 #[test]
+fn pkg_remove_failure_restores_manifest_and_lock() {
+    let root = temp_workspace_dir("pkg_remove_failure_restore");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nremove-me = { path = \"remove-me\" }\nbroken = { path = \"broken\" }\n",
+    );
+    write_file(&root.join("src/main.avo"), "fn main() {}\n");
+    for name in ["remove-me", "broken"] {
+        write_file(
+            &root.join(name).join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n"
+            ),
+        );
+        write_file(&root.join(name).join("src/lib.avo"), "pub fn value() {}\n");
+    }
+    let locked = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(locked.status.success(), "{locked:?}");
+    let manifest_before = fs::read(&manifest).unwrap();
+    let lock_path = root.join("Avocet.lock");
+    let lock_before = fs::read(&lock_path).unwrap();
+
+    fs::remove_dir_all(root.join("broken")).unwrap();
+    let failed_remove = Command::new(avocet_bin())
+        .args(["pkg", "remove", "remove-me"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!failed_remove.status.success());
+    assert!(
+        String::from_utf8_lossy(&failed_remove.stderr)
+            .contains("path dependency 'broken' does not exist"),
+        "{}",
+        String::from_utf8_lossy(&failed_remove.stderr)
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), manifest_before);
+    assert_eq!(fs::read(&lock_path).unwrap(), lock_before);
+    assert!(!root.join(".avocet/transactions/manifest-lock").exists());
+}
+
+#[test]
 fn locked_resolution_rejects_missing_or_stale_lock_without_writing() {
     let root = temp_workspace_dir("locked_resolution");
     let manifest = root.join("Avocet.toml");
@@ -914,6 +960,172 @@ fn locked_resolution_rejects_missing_or_stale_lock_without_writing() {
     assert!(!stale_lock.status.success());
     assert!(String::from_utf8_lossy(&stale_lock.stderr).contains("LOCK_OUT_OF_DATE"));
     assert_eq!(fs::read(root.join("Avocet.lock")).unwrap(), old_lock);
+}
+
+#[test]
+fn resolution_policy_flags_apply_to_every_package_graph_command() {
+    let root = temp_workspace_dir("resolution_policy_commands");
+    write_file(
+        &root.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    );
+    write_file(
+        &root.join("src/main.avo"),
+        "fn main() {}\ntest \"policy smoke\" { assert 1 == 1 }\n",
+    );
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+
+    let commands: &[&[&str]] = &[
+        &["check"],
+        &["build"],
+        &["run"],
+        &["test"],
+        &["doc", "--output", "target/policy-doc"],
+        &["pkg", "tree"],
+        &["pkg", "lock"],
+    ];
+    for policy in ["--locked", "--offline", "--frozen"] {
+        for command in commands {
+            let output = Command::new(avocet_bin())
+                .args(*command)
+                .arg(policy)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{} {policy} failed:\nstdout: {}\nstderr: {}",
+                command.join(" "),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    let rejected_commands: &[(&[&str], &str)] = &[
+        (&["pkg", "add", "dep", "--path", "../dep"], "do not apply"),
+        (&["pkg", "remove", "dep"], "do not apply"),
+        (&["pkg", "update"], "do not apply"),
+        (&["pkg", "init", "new-package"], "do not apply"),
+        (
+            &["pkg", "publish", "--registry", "registry"],
+            "do not apply",
+        ),
+        (&["fmt", "src/main.avo"], "apply only to package resolution"),
+        (&["spec"], "apply only to package resolution"),
+        (
+            &["emit-mlir", "src/main.avo"],
+            "apply only to package resolution",
+        ),
+        (&["mcp"], "apply only to package resolution"),
+        (&["lsp"], "apply only to package resolution"),
+    ];
+    for policy in ["--locked", "--offline", "--frozen"] {
+        for (command, reason) in rejected_commands {
+            let output = Command::new(avocet_bin())
+                .args(*command)
+                .arg(policy)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                !output.status.success(),
+                "{} {policy} unexpectedly passed",
+                command.join(" ")
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(reason),
+                "{} {policy} had the wrong diagnostic: {}",
+                command.join(" "),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn lock_and_transaction_errors_keep_distinct_diagnostics() {
+    let root = temp_workspace_dir("lock_error_categories");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n",
+    );
+    write_file(&root.join("src/main.avo"), "fn main() {}\n");
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+
+    fs::write(root.join("Avocet.lock"), "not a valid lockfile\n").unwrap();
+    let invalid_lock = Command::new(avocet_bin())
+        .args(["check", "--locked"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!invalid_lock.status.success());
+    assert!(String::from_utf8_lossy(&invalid_lock.stderr).contains("LOCK_INVALID"));
+
+    fs::write(
+        root.join("Avocet.lock"),
+        "lockfile_version = 2\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = \"path:.\"\nchecksum = \"sha256:bad\"\ndeclaration_fingerprint = \"sha256:bad\"\ndependencies = []\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join(".avocet/transactions/manifest-lock")).unwrap();
+    let incomplete_transaction = Command::new(avocet_bin())
+        .args(["check"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!incomplete_transaction.status.success());
+    assert!(
+        String::from_utf8_lossy(&incomplete_transaction.stderr).contains("TRANSACTION_INCOMPLETE")
+    );
+    assert!(
+        !String::from_utf8_lossy(&incomplete_transaction.stderr).contains("LOCK_OUT_OF_DATE"),
+        "a transaction journal must take precedence over ordinary lock staleness"
+    );
+}
+
+#[test]
+fn dependency_conflict_is_reported_as_resolution_error() {
+    let root = temp_workspace_dir("dependency_conflict");
+    write_file(
+        &root.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nfirst = { path = \"first\" }\nsecond = { path = \"second\" }\n",
+    );
+    write_file(&root.join("src/main.avo"), "fn main() {}\n");
+    for (path, dependency) in [("first", "shared-a"), ("second", "shared-b")] {
+        write_file(
+            &root.join(path).join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"{path}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n\n[dependencies]\nshared = {{ path = \"../{dependency}\" }}\n"
+            ),
+        );
+        write_file(&root.join(path).join("src/lib.avo"), "pub fn value() {}\n");
+    }
+    for path in ["shared-a", "shared-b"] {
+        write_file(
+            &root.join(path).join("Avocet.toml"),
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+        );
+        write_file(&root.join(path).join("src/lib.avo"), "pub fn value() {}\n");
+    }
+    let output = Command::new(avocet_bin())
+        .args(["check"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("conflicting package 'shared'"), "{stderr}");
 }
 
 #[test]
@@ -1109,6 +1321,264 @@ fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
 
 #[cfg(unix)]
 #[test]
+fn selected_update_preserves_unselected_sha_and_reuses_shared_git_ref_candidate() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_workspace_dir("update_shared_candidate");
+    let shared_repo = root.join("shared-repo");
+    let other_repo = root.join("other-repo");
+    let app = root.join("app");
+    let git_at = |repo: &Path, args: &[&str]| -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    let init_git_package = |repo: &Path, name: &str, source: &str| {
+        write_file(
+            &repo.join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n"
+            ),
+        );
+        write_file(&repo.join("src/lib.avo"), source);
+        git_at(repo, &["init", "--quiet", "--initial-branch=main"]);
+        git_at(repo, &["config", "user.email", "ci@avocet.dev"]);
+        git_at(repo, &["config", "user.name", "Avocet CI"]);
+        git_at(repo, &["add", "."]);
+        git_at(repo, &["commit", "--quiet", "-m", "initial"]);
+        git_at(repo, &["rev-parse", "HEAD"])
+    };
+    let shared_old = init_git_package(
+        &shared_repo,
+        "shared",
+        "pub fn value() -> i64 { return 0 }\n",
+    );
+    let other_old = init_git_package(
+        &other_repo,
+        "other",
+        "pub fn value() -> i64 { return 10 }\n",
+    );
+    let shared_url = shared_repo.to_string_lossy().replace('\\', "/");
+    let other_url = other_repo.to_string_lossy().replace('\\', "/");
+    write_file(
+        &app.join("Avocet.toml"),
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nfirst = {{ path = \"first\" }}\nsecond = {{ path = \"second\" }}\nother = {{ git = \"{other_url}\", branch = \"main\" }}\n"
+        ),
+    );
+    write_file(&app.join("src/main.avo"), "fn main() {}\n");
+    for name in ["first", "second"] {
+        write_file(
+            &app.join(name).join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n\n[dependencies]\nshared = {{ git = \"{shared_url}\", branch = \"main\" }}\n"
+            ),
+        );
+        write_file(&app.join(name).join("src/lib.avo"), "pub fn value() {}\n");
+    }
+
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let shared_repo = fs::canonicalize(shared_repo).unwrap();
+    let shared_new = {
+        write_file(
+            &shared_repo.join("src/lib.avo"),
+            "pub fn value() -> i64 { return 1 }\n",
+        );
+        git_at(&shared_repo, &["add", "."]);
+        git_at(&shared_repo, &["commit", "--quiet", "-m", "first update"]);
+        let first_candidate = git_at(&shared_repo, &["rev-parse", "HEAD"]);
+        write_file(
+            &shared_repo.join("src/lib.avo"),
+            "pub fn value() -> i64 { return 2 }\n",
+        );
+        git_at(&shared_repo, &["add", "."]);
+        git_at(&shared_repo, &["commit", "--quiet", "-m", "later update"]);
+        let later_head = git_at(&shared_repo, &["rev-parse", "HEAD"]);
+        git_at(
+            &shared_repo,
+            &["update-ref", "refs/heads/main", &first_candidate],
+        );
+        (first_candidate, later_head)
+    };
+    write_file(
+        &other_repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 11 }\n",
+    );
+    git_at(&other_repo, &["add", "."]);
+    git_at(
+        &other_repo,
+        &["commit", "--quiet", "-m", "unselected update"],
+    );
+    let unselected_head = git_at(&other_repo, &["rev-parse", "HEAD"]);
+
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("find system Git executable");
+    let shell_quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let wrapper_dir = root.join("git-wrapper");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let advanced = root.join("advanced-ref");
+    let wrapper = format!(
+        "#!/bin/sh\n{} \"$@\"\nstatus=$?\nif [ \"$status\" -ne 0 ]; then exit \"$status\"; fi\nfor arg in \"$@\"; do\n  if [ \"$arg\" = fetch ] && [ ! -e {} ]; then\n    : > {}\n    {} -C {} update-ref refs/heads/main {} || exit 98\n    break\n  fi\ndone\nexit \"$status\"\n",
+        shell_quote(&real_git.to_string_lossy()),
+        shell_quote(&advanced.to_string_lossy()),
+        shell_quote(&advanced.to_string_lossy()),
+        shell_quote(&real_git.to_string_lossy()),
+        shell_quote(&shared_repo.to_string_lossy()),
+        shell_quote(&shared_new.1)
+    );
+    let git_wrapper = wrapper_dir.join("git");
+    write_file(&git_wrapper, &wrapper);
+    fs::set_permissions(&git_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let child_path = std::env::join_paths(
+        std::iter::once(wrapper_dir)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let update = Command::new(avocet_bin())
+        .args(["pkg", "update", "shared"])
+        .current_dir(&app)
+        .env("PATH", child_path)
+        .output()
+        .unwrap();
+    assert!(
+        update.status.success(),
+        "selected update failed:\n{}",
+        String::from_utf8_lossy(&update.stderr)
+    );
+    assert!(
+        advanced.exists(),
+        "the test did not advance the remote ref mid-update"
+    );
+    let lock_text = fs::read_to_string(app.join("Avocet.lock")).unwrap();
+    assert!(lock_text.contains(&shared_new.0));
+    assert!(!lock_text.contains(&shared_new.1));
+    assert!(lock_text.contains(&other_old));
+    assert!(!lock_text.contains(&unselected_head));
+    assert!(!lock_text.contains(&shared_old));
+
+    let update_all = Command::new(avocet_bin())
+        .args(["pkg", "update"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        update_all.status.success(),
+        "full update failed:\n{}",
+        String::from_utf8_lossy(&update_all.stderr)
+    );
+    let full_lock = fs::read_to_string(app.join("Avocet.lock")).unwrap();
+    assert!(full_lock.contains(&shared_new.1));
+    assert!(full_lock.contains(&unselected_head));
+    assert!(!full_lock.contains(&other_old));
+}
+
+#[test]
+fn shared_transitive_update_ref_conflict_keeps_old_lock() {
+    let root = temp_workspace_dir("update_shared_ref_conflict");
+    let repo = root.join("shared-repo");
+    let app = root.join("app");
+    let git_at = |cwd: &Path, args: &[&str]| -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    write_file(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 0 }\n",
+    );
+    git_at(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    git_at(&repo, &["config", "user.email", "ci@avocet.dev"]);
+    git_at(&repo, &["config", "user.name", "Avocet CI"]);
+    git_at(&repo, &["add", "."]);
+    git_at(&repo, &["commit", "--quiet", "-m", "common base"]);
+    let common = git_at(&repo, &["rev-parse", "HEAD"]);
+    git_at(&repo, &["branch", "stable", &common]);
+    let url = repo.to_string_lossy().replace('\\', "/");
+
+    write_file(
+        &app.join("Avocet.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\nfirst = { path = \"first\" }\nsecond = { path = \"second\" }\n",
+    );
+    write_file(&app.join("src/main.avo"), "fn main() {}\n");
+    for (name, branch) in [("first", "main"), ("second", "stable")] {
+        write_file(
+            &app.join(name).join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n\n[dependencies]\nshared = {{ git = \"{url}\", branch = \"{branch}\" }}\n"
+            ),
+        );
+        write_file(&app.join(name).join("src/lib.avo"), "pub fn value() {}\n");
+    }
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+    let old_lock = fs::read(app.join("Avocet.lock")).unwrap();
+
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 1 }\n",
+    );
+    git_at(&repo, &["add", "."]);
+    git_at(&repo, &["commit", "--quiet", "-m", "advance main"]);
+    git_at(&repo, &["checkout", "--quiet", "stable"]);
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 2 }\n",
+    );
+    git_at(&repo, &["add", "."]);
+    git_at(&repo, &["commit", "--quiet", "-m", "advance stable"]);
+
+    let update = Command::new(avocet_bin())
+        .args(["pkg", "update", "shared"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(!update.status.success());
+    let stderr = String::from_utf8_lossy(&update.stderr);
+    assert!(stderr.contains("conflicting package 'shared'"), "{stderr}");
+    assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), old_lock);
+}
+
+#[cfg(unix)]
+#[test]
 fn build_and_update_overlap_without_replacing_the_in_use_snapshot() {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
@@ -1293,4 +1763,93 @@ fn build_and_update_overlap_without_replacing_the_in_use_snapshot() {
         "pub fn value() -> i64 { return 1 }\n"
     );
     let _ = fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_cached_git_resolution_does_not_start_network_git_commands() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_workspace_dir("warm_cache_network");
+    let repo = root.join("repo");
+    let app = root.join("app");
+    write_file(
+        &repo.join("Avocet.toml"),
+        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+    );
+    write_file(
+        &repo.join("src/lib.avo"),
+        "pub fn value() -> i64 { return 42 }\n",
+    );
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["config", "user.email", "ci@avocet.dev"]);
+    git(&["config", "user.name", "Avocet CI"]);
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "warm source"]);
+    write_file(
+        &app.join("Avocet.toml"),
+        &format!(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ngreeter = {{ git = \"{}\", branch = \"main\" }}\n",
+            repo.to_string_lossy().replace('\\', "/")
+        ),
+    );
+    write_file(
+        &app.join("src/main.avo"),
+        "use greeter\nfn main() { println(greeter.value()) }\n",
+    );
+    let lock = Command::new(avocet_bin())
+        .args(["pkg", "lock"])
+        .current_dir(&app)
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{lock:?}");
+
+    let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("find system Git executable");
+    let shell_quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+    let wrapper_dir = root.join("git-wrapper");
+    fs::create_dir_all(&wrapper_dir).unwrap();
+    let network_attempt = root.join("network-git-command");
+    let wrapper = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in clone|fetch|ls-remote) : > {}; exit 97;; esac\ndone\nexec {} \"$@\"\n",
+        shell_quote(&network_attempt.to_string_lossy()),
+        shell_quote(&real_git.to_string_lossy())
+    );
+    let git_wrapper = wrapper_dir.join("git");
+    write_file(&git_wrapper, &wrapper);
+    fs::set_permissions(&git_wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let child_path = std::env::join_paths(
+        std::iter::once(wrapper_dir)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let warm_build = Command::new(avocet_bin())
+        .args(["build"])
+        .current_dir(&app)
+        .env("PATH", child_path)
+        .output()
+        .unwrap();
+    assert!(
+        warm_build.status.success(),
+        "warm-cache build failed:\n{}",
+        String::from_utf8_lossy(&warm_build.stderr)
+    );
+    assert!(
+        !network_attempt.exists(),
+        "warm-cache resolution attempted a network Git operation"
+    );
 }

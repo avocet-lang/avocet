@@ -15,89 +15,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub use avocet_hir::needs_rc;
 use avocet_hir::{LocalId, Ty};
 
 use crate::cfg::{
     BlockId, MirCfgBody, MirInst, MirOperand, MirPlace, MirRvalue, MirTerminator, ParamOwnership,
 };
 use crate::mir::MirProgram;
-
-/// Returns `true` if values of type `ty` are heap-managed under Perceus RC.
-///
-/// Stack scalars (`i8..i64`, `u8..u64`, `f32`, `f64`, `bool`, `()`, `!`) never require RC.
-pub fn needs_rc(ty: &Ty) -> bool {
-    match ty {
-        Ty::I8
-        | Ty::I16
-        | Ty::I32
-        | Ty::I64
-        | Ty::U8
-        | Ty::U16
-        | Ty::U32
-        | Ty::U64
-        | Ty::F32
-        | Ty::F64
-        | Ty::Bool
-        | Ty::Unit
-        | Ty::Error => false,
-        // `std.arena.Id<T>` is an inline pool identity and slot handle. It owns no heap object,
-        // so it needs no RC (docs/design/memory/pool-and-handle.md).
-        Ty::Named { name, .. } if name == "std.arena.Id" => false,
-        Ty::Named { name, .. } if matches!(name.as_str(), "TaskScope" | "TaskHandle") => false,
-        // Week 50 `std.time.Duration` / `Instant` are signed / monotonic nanosecond counts.
-        Ty::Named { name, .. } if name == "std.time.Duration" || name == "std.time.Instant" => {
-            false
-        }
-        // RFC-0004 FFI handles are raw machine words, never Perceus-managed: `ffi.Ptr<T>` and
-        // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
-        // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
-        Ty::Named { name, .. } if name.starts_with("ffi.") => false,
-        // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
-        // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record
-        // like any other. Python stub types stay unmanaged.
-        Ty::Named { name, .. }
-            if avocet_ffi::is_foreign_module(name)
-                && !name.starts_with(avocet_ffi::C_MODULE_PREFIX) =>
-        {
-            false
-        }
-        // RFC-0004 짠3 Python handles: `py.Object` owns a CPython reference and `PyError` a boxed
-        // exception record. The native layout releases both through the Python runtime.
-        Ty::Str | Ty::List(_) | Ty::Map { .. } | Ty::Named { .. } | Ty::Fn { .. } => true,
-        // `Some`/`Ok`/`Err` allocate a tagged box even around a plain scalar payload.
-        // A component nothing gives a type (the error side of `let r = Ok(1)`) never holds a
-        // value and is stored inline like `()`; the box around the other side is still owned.
-        Ty::Optional(inner) => needs_rc(inner) || inline_payload(inner),
-        Ty::Result { ok, err } => {
-            needs_rc(ok) || needs_rc(err) || (inline_payload(ok) && inline_payload(err))
-        }
-        // Code generation allocates every non-empty tuple, even one of scalars.
-        Ty::Tuple(elems) => !elems.is_empty(),
-    }
-}
-
-fn inline_payload(ty: &Ty) -> bool {
-    is_plain_scalar(ty) || ty.is_error()
-}
-
-/// Numbers, `bool` and `()`: payloads that a tagged box stores inline.
-fn is_plain_scalar(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::I8
-            | Ty::I16
-            | Ty::I32
-            | Ty::I64
-            | Ty::U8
-            | Ty::U16
-            | Ty::U32
-            | Ty::U64
-            | Ty::F32
-            | Ty::F64
-            | Ty::Bool
-            | Ty::Unit
-    )
-}
 
 /// Ordered key identifying an RC-tracked local or compiler temporary inside a [`MirCfgBody`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -408,32 +332,34 @@ fn transform_body(
     // Backward fixed-point liveness analysis (`live_in[bb]`, `live_out[bb]`).
     let (live_in, live_out) = compute_liveness(body, &vars, &overwrites);
 
-    // Precompute entry drops for single-predecessor branch targets where an owned RC var
-    // was live in the predecessor (at branch point) but dead in this branch.
+    // A branch that leaves a value unused drops it on entering the target: an owned RC var live
+    // at the end of the predecessor (or read by its terminator) that is not live in the target.
+    // A target with several predecessors (the exit of a `for` over a range) does so for what
+    // every edge into it leaves unused; a plain `goto` edge leaves nothing unused.
     let mut branch_entry_drops: Vec<Vec<VarKey>> = vec![Vec::new(); n];
     for bb_idx in 0..n {
-        if preds[bb_idx].len() == 1 {
-            let pred_id = preds[bb_idx][0];
-            let pred_bb = &body.blocks[pred_id.0];
-            let succs = pred_bb.terminator.successors();
-            if succs.len() > 1 {
-                // Any owned RC var live at the end of `pred` (live_out[pred] or read by pred's terminator)
-                // that is NOT live_in to this branch must be dropped immediately on entering this branch!
-                let mut pred_live_at_branch = live_out[pred_id.0].clone();
-                collect_terminator_uses(&pred_bb.terminator, &vars, &mut pred_live_at_branch);
-
-                // If `pred` is a loop header (`while.cond` / `for.header`), do not drop locals
-                // that weren't live in the loop; only drop vars live in at least one sibling or read at terminator.
-                let mut drops: Vec<VarKey> = pred_live_at_branch
-                    .into_iter()
-                    .filter(|v| {
-                        vars.get(v).is_some_and(|m| m.is_owned_var) && !live_in[bb_idx].contains(v)
-                    })
-                    .collect();
-                drops.sort();
-                branch_entry_drops[bb_idx] = drops;
+        let mut edges = preds[bb_idx].iter().map(|pred_id| {
+            let terminator = &body.blocks[pred_id.0].terminator;
+            let mut unused = BTreeSet::new();
+            if terminator.successors().len() > 1 {
+                unused.clone_from(&live_out[pred_id.0]);
+                collect_terminator_uses(terminator, &vars, &mut unused);
+                unused.retain(|v| {
+                    vars.get(v).is_some_and(|m| m.is_owned_var) && !live_in[bb_idx].contains(v)
+                });
             }
-        }
+            unused
+        });
+        let Some(first) = edges.next() else {
+            continue;
+        };
+        let drops = edges.fold(first.clone(), |drops, edge| {
+            // Structured control flow leaves a loop with the same live values on every edge. An
+            // edge of its own would need a block to drop the rest in.
+            debug_assert_eq!(first, edge, "edges into bb{bb_idx} of '{}'", body.name);
+            &drops & &edge
+        });
+        branch_entry_drops[bb_idx] = drops.into_iter().collect();
     }
 
     // Rewrite each basic block with exact `dup(...)` and `drop(...)` insertions.

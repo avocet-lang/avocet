@@ -1612,7 +1612,13 @@ fn recover_transaction(manifest_path: &Path) -> Result<(), String> {
             return finalize_transaction(&journal);
         }
     }
-    restore_transaction(&journal, manifest_path, &parent.join(LOCKFILE_NAME))
+    restore_transaction(&journal, manifest_path, &parent.join(LOCKFILE_NAME)).map_err(|error| {
+        if error.contains("TRANSACTION_INCOMPLETE") {
+            error
+        } else {
+            format!("TRANSACTION_INCOMPLETE: {error}")
+        }
+    })
 }
 
 fn transaction_test_crash(point: &str) {
@@ -2640,18 +2646,7 @@ fn materialize_git_snapshot(
         }
         let rel = std::str::from_utf8(&record[tab + 1..])
             .map_err(|_| "non-UTF-8 Git paths are not supported")?;
-        let rel_path = Path::new(rel);
-        if rel.contains('\\')
-            || rel_path.is_absolute()
-            || rel_path.components().any(|part| {
-                matches!(
-                    part,
-                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
-                )
-            })
-        {
-            return Err("Git source path escapes package root".into());
-        }
+        let rel_path = validate_git_source_relative_path(rel)?;
         let object = git_command()
             .arg("-C")
             .arg(repository)
@@ -2680,6 +2675,22 @@ fn materialize_git_snapshot(
         }
     }
     Ok(())
+}
+
+fn validate_git_source_relative_path(rel: &str) -> Result<&Path, String> {
+    let path = Path::new(rel);
+    if rel.contains('\\')
+        || path.is_absolute()
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Git source path escapes package root".into());
+    }
+    Ok(path)
 }
 
 fn make_snapshot_read_only(root: &Path) -> Result<(), String> {
@@ -4201,6 +4212,23 @@ mod tests {
         assert_eq!(
             sanitize_git_url("git@example.test:group/repo.git"),
             "example.test:group/repo.git"
+        );
+    }
+
+    #[test]
+    fn git_source_paths_reject_root_escape_forms() {
+        for path in [
+            "../outside.avo",
+            "src/../../outside.avo",
+            "/outside.avo",
+            "src\\..\\outside.avo",
+        ] {
+            let error = validate_git_source_relative_path(path).unwrap_err();
+            assert!(error.contains("escapes package root"), "{path}: {error}");
+        }
+        assert_eq!(
+            validate_git_source_relative_path("src/nested/lib.avo").unwrap(),
+            Path::new("src/nested/lib.avo")
         );
     }
 

@@ -11,6 +11,7 @@ mod lower;
 pub mod modules;
 pub mod stdlib;
 pub mod ty;
+pub mod value_eq;
 pub mod value_layout;
 
 use std::collections::HashMap;
@@ -33,7 +34,14 @@ pub use index::{
 };
 pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
 pub use ty::{Ty, int_literal_value};
-pub use value_layout::{AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation};
+pub use value_eq::{
+    EqualityProperties, OrderingProperties, ProofState, ValueEqInstantiationError, ValueEqKind,
+    ValueEqPlan, ValueEqPlanError, ValueEqPlanId, ValueEqPlanNode, ValueEqProperties,
+    ValueEqRequirement,
+};
+pub use value_layout::{
+    AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation, is_niche_optional, needs_rc,
+};
 
 /// A resolved source reference and the declaration it denotes.
 #[derive(Clone, Debug, PartialEq, Eq)]

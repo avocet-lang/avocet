@@ -1,0 +1,25 @@
+struct Revision {
+    content: str
+}
+
+pub struct Document {
+    current: Revision
+    history: [Revision] = []
+    current_index: i64 = 0
+}
+
+pub fn restore_revision(document: mut Document) {
+    document.current = document.history[document.current_index]
+}
+
+test "restore the selected revision" {
+    let mut document = Document {
+        current: Revision { content: "draft" },
+        history: [Revision { content: "saved" }],
+        current_index: 0,
+    }
+
+    assert document.current.content == "draft"
+    restore_revision(document)
+    assert document.current.content == "saved"
+}

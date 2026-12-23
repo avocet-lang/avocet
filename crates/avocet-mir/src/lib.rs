@@ -22,7 +22,7 @@ pub mod promote;
 mod task_outline;
 pub mod uniqueness;
 
-use avocet_diag::{AiJsonReport, Diagnostic, Severity, SourceFile};
+use avocet_diag::{AiJsonReport, Diagnostic, ErrorCode, Severity, SourceFile, SpanRole};
 use avocet_hir::HirProgram;
 
 pub use aliasing::*;
@@ -111,6 +111,29 @@ fn lower_with_imports(
     kernel_safety::run_kernel_safety_pass(source, &program, &mut builder.diagnostics);
     let roots = cross_module::instance_roots(&program, generics);
     monomorphize_with_cfgs(source, &mut program, &roots);
+    for failure in &program.value_eq_errors {
+        let op = if failure.op == avocet_parser::BinaryOp::Eq {
+            "=="
+        } else {
+            "!="
+        };
+        builder.diagnostics.push(
+            Diagnostic::builder(
+                ErrorCode::E4001,
+                format!(
+                    "Equality operator '{op}' is not supported for concrete type '{}': {}.",
+                    failure.operand_ty, failure.error
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                failure.span,
+                SpanRole::Primary,
+                Some(failure.error.to_string()),
+                true,
+            ))
+            .build(),
+        );
+    }
     let requests = cross_module::rewrite_imported_generic_calls(&mut program, generics);
     if !requests.is_empty() && !for_codegen {
         rebuild_cfgs(source, &mut program, false);
