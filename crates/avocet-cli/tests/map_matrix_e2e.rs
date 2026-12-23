@@ -490,16 +490,10 @@ const MATRIX_SPEC: &[TypeSpec] = &[
     },
 ];
 
-fn assert_opt_some(expr: &str, check: &str, match_optional: bool) -> String {
-    if match_optional {
-        format!(
-            "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
-        )
-    } else {
-        format!(
-            "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
-        )
-    }
+fn assert_opt_some(expr: &str, check: &str, _match_optional: bool) -> String {
+    format!(
+        "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
+    )
 }
 
 fn assert_opt_none(expr: &str) -> String {

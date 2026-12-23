@@ -3491,6 +3491,7 @@ fn emit_verify_map_slot_canary(
     builder.switch_to_block(ok_bb);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_map_read(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,

@@ -845,6 +845,11 @@ pub extern "C" fn avocet_map_iter_state_size_v1() -> u64 {
 
 /// Initializes a borrowed iterator in caller-owned storage. The caller keeps the map alive,
 /// does not mutate it, and calls `avocet_map_iter_end_v1` exactly once after a successful begin.
+///
+/// # Safety
+/// `map` must be null or point to a live `NativeMap` that remains alive and unmutated until
+/// `avocet_map_iter_end_v1` is called. `state` must be null or point to at least
+/// `avocet_map_iter_state_size_v1()` writable bytes aligned to `align_of::<NativeMapIter>()`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_iter_begin_v1(map: *const u8, state: *mut u8) -> i32 {
     if map.is_null()
@@ -910,6 +915,11 @@ pub unsafe extern "C" fn avocet_map_iter_begin_v1(map: *const u8, state: *mut u8
 
 /// Returns the next borrowed key/value. String keys are represented as a borrowed byte slice;
 /// scalar keys use `key_word`. `found` is zero at end and one when outputs were written.
+///
+/// # Safety
+/// `state` must have been initialized by `avocet_map_iter_begin_v1` and not yet ended, and the
+/// iterated map must still be live and unmutated. Every non-null output pointer must be valid
+/// and properly aligned for writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_iter_next_v1(
     state: *mut u8,
@@ -982,6 +992,10 @@ pub unsafe extern "C" fn avocet_map_iter_next_v1(
 }
 
 /// Ends a successfully initialized borrowed map iterator.
+///
+/// # Safety
+/// `state` must be null or point to an iterator initialized by `avocet_map_iter_begin_v1` that
+/// has not already been ended.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_iter_end_v1(state: *mut u8) {
     if !state.is_null() && (state as usize) % std::mem::align_of::<NativeMapIter>() == 0 {
@@ -990,6 +1004,11 @@ pub unsafe extern "C" fn avocet_map_iter_end_v1(state: *mut u8) {
 }
 
 /// Finds a value by a borrowed scalar word or string byte slice. It never clones the value.
+///
+/// # Safety
+/// `map` must be null or point to a live `NativeMap`. When the map uses string keys and
+/// `key_len > 0`, `key_bytes` must be valid for reads of `key_len` bytes. `value` and `found`
+/// must be valid writable pointers when non-null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_lookup_borrowed_v1(
     map: *const u8,
@@ -1182,11 +1201,19 @@ unsafe fn map_new(key_kind: MapKeyKind, descriptor: ValueDescriptorV1) -> *mut u
 }
 
 /// Returns the current hash table capacity of a live native map (for memory efficiency tests).
+///
+/// # Safety
+/// `map` must point to a live `NativeMap` created by `avocet_map_new_v1` or `avocet_map_copy_v1`.
 pub unsafe fn map_table_capacity(map: *const u8) -> usize {
     unsafe { &*map.cast::<NativeMap>() }.table.capacity()
 }
 
 /// Creates a map using the common typed value descriptor ABI.
+///
+/// # Safety
+/// `descriptor` must be null or point to a valid, aligned `ValueDescriptorV1` whose callback
+/// pointers (if any) outlive the created map. `out_map` must be null or a valid, aligned
+/// writable pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_new_v1(
     key_kind: u32,
@@ -1213,7 +1240,12 @@ pub unsafe extern "C" fn avocet_map_new_v1(
     MAP_OK
 }
 
-/// `map` must be live. Consumes one key and value reference.
+/// Inserts or replaces an entry, consuming one owned key and value reference.
+///
+/// # Safety
+/// `map` must be null or point to a live, uniquely owned `NativeMap`. For string keys, `key`
+/// must be an owned Avocet string pointer. `value` must point to an initialized value matching
+/// the map descriptor's size and alignment (or may be null when `size == 0`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_insert_owned_v1(map: *mut u8, key: u64, value: *mut u8) -> i32 {
     if map.is_null() {
@@ -1238,7 +1270,12 @@ pub unsafe extern "C" fn avocet_map_insert_owned_v1(map: *mut u8, key: u64, valu
     }
 }
 
-/// `map` and `key` must be live. On success writes one owned value to `out`.
+/// Looks up `key` and, when present, initializes `out` with an independent owned value copy.
+///
+/// # Safety
+/// `map` must be null or point to a live `NativeMap`. For string keys, `key` must be a live
+/// borrowed Avocet string pointer. `out` must point to uninitialized storage matching the map
+/// descriptor's size and alignment, and `found` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_get_owned_v1(
     map: *const u8,
@@ -1289,6 +1326,11 @@ pub unsafe extern "C" fn avocet_map_get_owned_v1(
 
 /// Removes a key and moves its initialized value to `out`. A missing key leaves `out` untouched.
 /// The key is borrowed; the removed map entry's stored key is released by the callee.
+///
+/// # Safety
+/// `map` must be null or point to a live, uniquely owned `NativeMap`. For string keys, `key`
+/// must be a live borrowed Avocet string pointer. `out` must point to uninitialized storage
+/// matching the map descriptor's size and alignment, and `found` must be writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_remove_owned_v1(
     map: *mut u8,
@@ -1350,7 +1392,10 @@ pub unsafe extern "C" fn avocet_map_remove_owned_v1(
 }
 
 /// Tests key presence without cloning or borrowing a value beyond the call.
-/// `map` and a string `key` must be live for the duration of the call.
+///
+/// # Safety
+/// `map` must point to a live `NativeMap`, and for string keys `key` must be a live borrowed
+/// Avocet string pointer for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_contains_v1(map: *const u8, key: u64) -> i64 {
     map_counters::record(|s| s.contains_calls += 1);
@@ -1375,6 +1420,9 @@ pub unsafe extern "C" fn avocet_map_contains_v1(map: *const u8, key: u64) -> i64
 /// Copies the map keys into a new list using the requested inline key stride. The returned list
 /// owns each copied string key when `key_kind` is `String`; scalar keys are copied as bytes.
 /// Map iteration order is intentionally unspecified.
+///
+/// # Safety
+/// `map` must point to a live `NativeMap`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -> *mut u8 {
     let map = unsafe { &*map.cast::<NativeMap>() };
@@ -1387,7 +1435,7 @@ pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -
     let push_scalar = |word: &u64| unsafe {
         avocet_list_push_bytes(keys, (word as *const u64).cast(), key_stride);
     };
-    let push_string = |bytes: &Box<[u8]>| {
+    let push_string = |bytes: &[u8]| {
         debug_assert_eq!(map.key_kind, MapKeyKind::String);
         let string = unsafe { avocet_str_new(bytes.as_ptr(), bytes.len()) };
         unsafe { avocet_list_push_bytes(keys, (&string as *const *mut u8).cast(), 8) };
@@ -1397,20 +1445,28 @@ pub unsafe extern "C" fn avocet_map_keys_v1(map: *const u8, key_stride: usize) -
         MapTable::ScalarInline8(m) => m.keys().for_each(push_scalar),
         MapTable::ScalarInline16(m) => m.keys().for_each(push_scalar),
         MapTable::ScalarIndirect(m) => m.keys().for_each(push_scalar),
-        MapTable::StringZero(m) => m.keys().for_each(push_string),
-        MapTable::StringInline8(m) => m.keys().for_each(push_string),
-        MapTable::StringInline16(m) => m.keys().for_each(push_string),
-        MapTable::StringIndirect(m) => m.keys().for_each(push_string),
+        MapTable::StringZero(m) => m.keys().for_each(|k| push_string(k)),
+        MapTable::StringInline8(m) => m.keys().for_each(|k| push_string(k)),
+        MapTable::StringInline16(m) => m.keys().for_each(|k| push_string(k)),
+        MapTable::StringIndirect(m) => m.keys().for_each(|k| push_string(k)),
     }
     keys
 }
 
+/// Returns the number of entries in a live `NativeMap`.
+///
+/// # Safety
+/// `map` must point to a live `NativeMap`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_len(map: *const u8) -> i64 {
     unsafe { &*map.cast::<NativeMap>() }.table.len() as i64
 }
 
 /// Releases a map reference using the v1 symbol family.
+///
+/// # Safety
+/// `map` must be null or an owned `NativeMap` pointer created by `avocet_map_new_v1` or
+/// `avocet_map_copy_v1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_drop_v1(map: *mut u8) {
     if let Some(map) = NonNull::new(map.cast::<NativeMap>()) {
@@ -1423,6 +1479,10 @@ pub unsafe extern "C" fn avocet_map_drop_v1(map: *mut u8) {
 }
 
 /// Makes an independent table and clones every initialized value through its descriptor.
+///
+/// # Safety
+/// `map` must be null or point to a live `NativeMap`. `out_copy` must be null or a valid,
+/// aligned writable pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_copy_v1(map: *const u8, out_copy: *mut *mut u8) -> i32 {
     if map.is_null()
@@ -1470,6 +1530,10 @@ pub unsafe extern "C" fn avocet_map_copy_v1(map: *const u8, out_copy: *mut *mut 
 
 /// Consumes one map reference. A failed copy also consumes the input, as required by the owned
 /// COW ABI; `out_map` remains untouched on failure.
+///
+/// # Safety
+/// `owned_map` must be null or an owned `NativeMap` pointer. `out_map` must be null or a valid,
+/// aligned writable pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_map_cow_owned_v1(owned_map: *mut u8, out_map: *mut *mut u8) -> i32 {
     if owned_map.is_null()

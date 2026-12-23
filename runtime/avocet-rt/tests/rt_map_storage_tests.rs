@@ -391,8 +391,8 @@ struct AlignedBuf([u8; 32]);
 
 fn encode_value(size: usize, val: u64) -> AlignedBuf {
     let mut buf = AlignedBuf([0u8; 32]);
-    for i in 0..size {
-        buf.0[i] = val.wrapping_add((i as u64).wrapping_mul(31)) as u8;
+    for (i, slot) in buf.0.iter_mut().enumerate().take(size) {
+        *slot = val.wrapping_add((i as u64).wrapping_mul(31)) as u8;
     }
     buf
 }
