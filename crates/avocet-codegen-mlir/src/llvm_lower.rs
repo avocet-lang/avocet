@@ -1585,14 +1585,8 @@ impl LlvmIrEmitter {
                 let _ = writeln!(out, "  {equal} = icmp eq i64 {left_word}, {right_word}");
                 Some(equal)
             }
-            ValueEqKind::SequenceEq { element } => {
-                let element_ty = &plan.node(*element).ty;
-                let kind = match element_ty {
-                    Ty::Str => 1,
-                    Ty::F64 => 2,
-                    Ty::F32 => 3,
-                    _ => 0,
-                };
+            ValueEqKind::SequenceEq { .. } => {
+                let kind = plan.sequence_eq_kind(child)?;
                 let left_list = self.fresh("variant_list_l");
                 let right_list = self.fresh("variant_list_r");
                 let word = self.fresh("variant_list_eq_word");

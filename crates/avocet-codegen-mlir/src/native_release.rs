@@ -652,10 +652,7 @@ fn variant_eq_payload_supported(
     };
     match &node.kind {
         avocet_hir::ValueEqKind::ScalarEq => scalar(&node.ty),
-        avocet_hir::ValueEqKind::SequenceEq { element } => {
-            let item = plan.node(*element);
-            matches!(item.kind, avocet_hir::ValueEqKind::ScalarEq) && scalar(&item.ty)
-        }
+        avocet_hir::ValueEqKind::SequenceEq { .. } => plan.sequence_eq_kind(id).is_some(),
         avocet_hir::ValueEqKind::RecordEq { fields } => fields
             .iter()
             .all(|(_, child)| variant_eq_payload_supported(plan, *child)),
@@ -979,6 +976,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                     | MlirType::AvocetStr
                                     | MlirType::AvocetObj
                                     | MlirType::AvocetList
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
                             )
                         });
                     let stride = attrs.iter().find_map(|(key, value)| match value {
@@ -1009,7 +1008,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             .iter()
                             .any(|(key, value)| key == "plan" && matches!(value, MlirAttr::Str(_)))
                         && attrs.iter().any(|(key, value)| {
-                            key == "kind" && matches!(value, MlirAttr::Int(0..=3))
+                            key == "kind" && matches!(value, MlirAttr::Int(kind) if *kind >= 0)
                         })
                         && attrs.iter().any(|(key, value)| {
                             key == "negate" && matches!(value, MlirAttr::Bool(_))

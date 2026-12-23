@@ -143,6 +143,27 @@ impl ValueEqPlan {
         &self.nodes[id.0 as usize]
     }
 
+    /// Encodes a flat or nested List plan for the runtime equality helper. The low two bits
+    /// select the scalar leaf equality and each higher two-bit group counts one nested List.
+    pub fn sequence_eq_kind(&self, id: ValueEqPlanId) -> Option<i64> {
+        let ValueEqKind::SequenceEq { element } = &self.node(id).kind else {
+            return None;
+        };
+        let mut element = *element;
+        let mut depth = 0i64;
+        while let ValueEqKind::SequenceEq { element: child } = &self.node(element).kind {
+            depth += 1;
+            element = *child;
+        }
+        let leaf = match &self.node(element).ty {
+            Ty::Str => 1,
+            Ty::F64 => 2,
+            Ty::F32 => 3,
+            _ => 0,
+        };
+        Some((depth << 2) | leaf)
+    }
+
     /// Checks whether the legacy backend path can lower every node in this plan today.
     /// Structural plan forms remain representable before all backends implement them.
     pub fn validate_current_lowering(&self) -> Result<(), ValueEqPlanError> {
@@ -253,6 +274,14 @@ impl ValueEqPlan {
                     if flat_element_supported(plan.node(*element)) =>
                 {
                     Ok(())
+                }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(plan.node(*element).kind, ValueEqKind::SequenceEq { .. }) =>
+                {
+                    path.push("nested list element".into());
+                    let result = check(plan, *element, path, visited, false);
+                    path.pop();
+                    result
                 }
                 ValueEqKind::VariantEq { variants }
                     if matches!(

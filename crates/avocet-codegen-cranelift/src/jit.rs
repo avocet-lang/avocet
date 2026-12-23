@@ -1143,6 +1143,23 @@ pub(crate) fn needs_structural_eq(ty: &Ty) -> bool {
     }
 }
 
+fn list_eq_kind(ty: &Ty) -> i64 {
+    let Ty::List(element) = ty else { return 0 };
+    let mut element = element.as_ref();
+    let mut depth = 0i64;
+    while let Ty::List(inner) = element {
+        depth += 1;
+        element = inner;
+    }
+    let leaf = match element {
+        Ty::Str => 1,
+        Ty::F64 => 2,
+        Ty::F32 => 3,
+        _ => 0,
+    };
+    (depth << 2) | leaf
+}
+
 /// `1` when two values of type `ty`, in their boxed 8-byte form, are equal: strings by
 /// content, floats numerically, `T?` / `Result<T, E>` by variant and payload, lists element
 /// by element, and everything else by its 8-byte value. Shared by both translators.
@@ -1184,14 +1201,7 @@ pub(crate) fn emit_boxed_eq(
             })
         }
         Ty::List(elem) => {
-            // 0: 8-byte values, 1: strings, 2: f64, 3: f32. Nested containers compare by
-            // their 8-byte value.
-            let kind = match elem.as_ref() {
-                Ty::Str => 1,
-                Ty::F64 => 2,
-                Ty::F32 => 3,
-                _ => 0,
-            };
+            let kind = list_eq_kind(&Ty::List(elem.clone()));
             let k = builder.ins().iconst(types::I64, kind);
             let c = builder.ins().call(list_eq, &[lhs, rhs, k]);
             builder.inst_results(c)[0]

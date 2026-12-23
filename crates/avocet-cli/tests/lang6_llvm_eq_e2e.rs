@@ -36,6 +36,8 @@ fn llvm_release_consumes_value_eq_plans_for_lists_records_and_tuples() {
         r#"
 fn same(left: [i64], right: [i64]) -> bool { return left == right }
 fn different(left: [i64], right: [i64]) -> bool { return left != right }
+fn same_nested_list(left: [[f64]], right: [[f64]]) -> bool { return left == right }
+fn different_nested_list(left: [[f64]], right: [[f64]]) -> bool { return left != right }
 fn same_float(left: f64, right: f64) -> bool { return left == right }
 fn different_float(left: f64, right: f64) -> bool { return left != right }
 struct Flat { id: i64, value: f64, label: str }
@@ -73,7 +75,11 @@ pub fn main() {
     println(same([1, 2], [1, 3]))
     println(same([], []))
     println(different([1, 2], [1, 3]))
+    println(same_nested_list([[1.0, -0.0], [2.0]], [[1.0, 0.0], [2.0]]))
+    println(different_nested_list([[1.0], [2.0]], [[1.0, 2.0]]))
     let nan = 0.0 / 0.0
+    println(same_nested_list([[nan]], [[nan]]))
+    println(different_nested_list([[nan]], [[nan]]))
     println(same_float(nan, nan))
     println(different_float(nan, nan))
     println(same_float(-0.0, 0.0))
@@ -141,7 +147,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=21/21"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=23/23"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -157,7 +163,7 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
+        "true\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

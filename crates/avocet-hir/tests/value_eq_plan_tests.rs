@@ -248,6 +248,17 @@ fn main() {}
     .unwrap();
     assert!(tuple.validate_current_lowering().is_ok());
 
+    let nested_list = ValueEqPlan::build(
+        &avocet_hir::Ty::List(Box::new(avocet_hir::Ty::List(Box::new(
+            avocet_hir::Ty::F64,
+        )))),
+        &hir.structs,
+        &hir.enums,
+    )
+    .unwrap();
+    assert!(nested_list.validate_current_lowering().is_ok());
+    assert_eq!(nested_list.sequence_eq_kind(nested_list.root), Some(6));
+
     let nested = ValueEqPlan::build(
         &avocet_hir::Ty::Named {
             name: "Nested".into(),

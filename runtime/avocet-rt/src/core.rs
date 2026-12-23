@@ -965,8 +965,9 @@ pub unsafe extern "C" fn avocet_list_sorted_str(list: *const u8) -> *mut u8 {
     })
 }
 
-/// `a == b` on lists, element by element. `kind`: 0 compares 8-byte values, 1 strings by
-/// content, 2 `f64` and 3 `f32` numerically (stored as bits).
+/// `a == b` on lists, element by element. The low two bits of `kind` select the leaf equality:
+/// 0 compares 8-byte values, 1 strings by content, 2 `f64` and 3 `f32` numerically (stored as
+/// bits). Higher bits encode nested List depth, so kind 6 compares a List of List<f64>.
 ///
 /// # Safety
 /// `a` and `b` must be null or valid Avocet lists whose elements match `kind`.
@@ -1017,11 +1018,22 @@ pub unsafe extern "C" fn avocet_list_eq(a: *const u8, b: *const u8, kind: i64) -
     if xs.len() != ys.len() {
         return 0;
     }
-    let eq = xs.iter().zip(&ys).all(|(&x, &y)| match kind {
-        1 => unsafe { avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8) },
-        2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
-        3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
-        _ => x == y,
+    let depth = kind >> 2;
+    let leaf_kind = kind & 3;
+    let eq = xs.iter().zip(&ys).all(|(&x, &y)| {
+        if depth > 0 {
+            let nested_kind = ((depth - 1) << 2) | leaf_kind;
+            unsafe { avocet_list_eq(x as *const u8, y as *const u8, nested_kind) != 0 }
+        } else {
+            match leaf_kind {
+                1 => unsafe {
+                    avocet_str_bytes(x as *const u8) == avocet_str_bytes(y as *const u8)
+                },
+                2 => f64::from_bits(x as u64) == f64::from_bits(y as u64),
+                3 => f32::from_bits(x as u32) == f32::from_bits(y as u32),
+                _ => x == y,
+            }
+        }
     });
     i64::from(eq)
 }
@@ -1229,6 +1241,29 @@ mod tests {
             assert_eq!(actual, b);
             avocet_list_get_bytes(sliced, 0, actual.as_mut_ptr().cast(), 16);
             assert_eq!(actual, b);
+        }
+    }
+
+    #[test]
+    fn nested_list_equality_uses_leaf_ieee_equality() {
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            let inner_a = new_list(&[1.0f64.to_bits() as i64, (-0.0f64).to_bits() as i64]);
+            let inner_b = new_list(&[1.0f64.to_bits() as i64, 0.0f64.to_bits() as i64]);
+            let inner_short = new_list(&[1.0f64.to_bits() as i64]);
+            let outer_a = new_list(&[inner_a as i64]);
+            let outer_b = new_list(&[inner_b as i64]);
+            let outer_short = new_list(&[inner_short as i64]);
+
+            assert_eq!(avocet_list_eq(outer_a, outer_b, 6), 1);
+            assert_eq!(avocet_list_eq(outer_a, outer_short, 6), 0);
+
+            let nan = f64::NAN.to_bits() as i64;
+            let inner_nan_a = new_list(&[nan]);
+            let inner_nan_b = new_list(&[nan]);
+            let outer_nan_a = new_list(&[inner_nan_a as i64]);
+            let outer_nan_b = new_list(&[inner_nan_b as i64]);
+            assert_eq!(avocet_list_eq(outer_nan_a, outer_nan_b, 6), 0);
         }
     }
 
