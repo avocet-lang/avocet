@@ -1676,9 +1676,6 @@ impl<'a> CfgFnBuilder<'a> {
                 value_eq_plan,
                 ..
             } => {
-                if let Some(plan) = value_eq_plan {
-                    self.value_eq_plans.insert(expr.span, plan.clone());
-                }
                 if let Some((id, ascii)) = string_for::ascii_comparison(expr)
                     && let Some(byte) = self.ascii_comparison_bytes.get(&id).cloned()
                 {
@@ -1691,6 +1688,11 @@ impl<'a> CfgFnBuilder<'a> {
                         },
                         expr.span,
                     );
+                }
+                // The byte comparison above has integer operands, so the `str` plan of this
+                // expression must not reach the backends for it.
+                if let Some(plan) = value_eq_plan {
+                    self.value_eq_plans.insert(expr.span, plan.clone());
                 }
                 let lhs = self.lower_expr(left);
                 let rhs = self.lower_expr(right);
