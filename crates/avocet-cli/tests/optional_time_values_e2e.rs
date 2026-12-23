@@ -113,10 +113,10 @@ fn comparison_temporaries_are_dropped_in_mir() {
     assert_eq!(body.matches("drop(limit)").count(), 1, "{body}");
 }
 
-/// A map has no value descriptor for these optionals, so `check` reports it instead of leaving
-/// code generation to fail.
+/// `Duration?` and enum optionals are boxed variants in the shared Map value plan, so a Map
+/// stores, copies and releases them (0.1.5-w2, P3).
 #[test]
-fn maps_of_optionals_without_a_descriptor_are_diagnosed() {
+fn maps_of_optional_durations_and_enums_run() {
     let dir = scratch("maps");
     for (name, ty, value) in [
         ("duration", "time.Duration?", "Some(time.ms(1))"),
@@ -126,16 +126,22 @@ fn maps_of_optionals_without_a_descriptor_are_diagnosed() {
         fs::write(
             &source,
             format!(
-                "use std.time\nenum Msg {{ Quit, Set(i64) }}\nfn size() -> i64 {{\n    let m: {{str: {ty}}} = {{\"a\": {value}}}\n    return m.len\n}}\npub fn main() {{ println(\"{{size()}} {{time.ms(1)}}\") }}\n"
+                "use std.time\nenum Msg {{ Quit, Set(i64) }}\nfn size() -> i64 {{\n    let m: {{str: {ty}}} = {{\"a\": {value}}}\n    let snapshot = m\n    return m.len + snapshot.len\n}}\npub fn main() {{ println(\"{{size()}} {{time.ms(1)}}\") }}\n"
             ),
         )
         .unwrap();
-        let check = avocet().arg("check").arg(&source).output().unwrap();
-        assert_eq!(check.status.code(), Some(1), "{name}: {}", text(&check));
-        assert!(
-            text(&check).contains("error[E4017]"),
+        let run = avocet()
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .arg("run")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{name}: {}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            "2 1ms\n",
             "{name}: {}",
-            text(&check)
+            text(&run)
         );
     }
     fs::remove_dir_all(dir).unwrap();

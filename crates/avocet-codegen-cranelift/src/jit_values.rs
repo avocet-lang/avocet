@@ -13,9 +13,7 @@ pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
         Ty::Str => Some(ValueKind::String),
         Ty::List(elem) if **elem == Ty::Str => Some(ValueKind::StringList),
         Ty::List(elem) if !avocet_mir::needs_rc(elem) => Some(ValueKind::List),
-        Ty::Map { key, value } if map_key(key) && map_value_supported(value) => {
-            Some(ValueKind::Map)
-        }
+        Ty::Map { key, .. } if map_key(key) => Some(ValueKind::Map),
         Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
             Some(ValueKind::Closure)
         }
@@ -34,47 +32,12 @@ pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
     }
 }
 
-/// Map descriptors currently available without a compiler-generated release scanner.
-pub(super) fn map_value_supported(ty: &Ty) -> bool {
-    value_kind(ty).is_some()
-        || matches!(ty, Ty::Optional(inner) if **inner == Ty::Str)
-        || matches!(ty, Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()))
-        || map_inline_layout(ty).is_some()
-        || matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value))
-        // Composite boxed values use compiler-generated ValueDescriptorV1 callbacks. The JIT
-        // ownership pass validates concrete record/enum layouts before code generation.
-        || matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. } | Ty::Named { .. })
-        || matches!(ty, Ty::List(elem) if map_value_supported(elem))
-}
-
-/// Direct multiword values kept inline in a Map slot. `Id<T>` and its niche optional use the
-/// same two-word representation, so their descriptor is trivial and does not need callbacks.
-pub(super) fn map_inline_layout(ty: &Ty) -> Option<(u32, u8)> {
-    let is_id = |ty: &Ty| matches!(ty, Ty::Named { name, .. } if name == super::jit_core::ARENA_ID);
-    if is_id(ty) || matches!(ty, Ty::Optional(inner) if is_id(inner)) {
-        Some((16, 3))
-    } else {
-        None
-    }
-}
-
 /// A parameter or return type of a function value: one machine word (an integer but `u64`, float,
 /// `bool`, `()` or a pointer to a heap value) or an `std.arena.Id` handle (two words, `i128`).
 /// An indirect call passes arguments borrowed and the adapter takes the references an
 /// `owned` parameter needs, so a heap value of any layout follows the direct-call rules.
 pub(super) fn callable_word(ty: &Ty) -> bool {
-    match ty {
-        Ty::Fn { .. } => value_kind(ty).is_some(),
-        Ty::List(elem) | Ty::Optional(elem) => callable_word(elem),
-        Ty::Map { key, value } => callable_word(key) && callable_word(value),
-        Ty::Tuple(elems) => elems.iter().all(callable_word),
-        Ty::Result { ok, err } => callable_word(ok) && callable_word(err),
-        Ty::Named { args, .. } => args.iter().all(callable_word),
-        // Keep the supported function-value signatures distinct from direct calls.
-        Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 => true,
-        Ty::F32 | Ty::F64 | Ty::Bool | Ty::Unit | Ty::Str => true,
-        _ => false,
-    }
+    avocet_mir::map_value::native_callable_value(ty)
 }
 
 pub(super) fn map_key(ty: &Ty) -> bool {
@@ -117,7 +80,7 @@ pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
     {
         return Some("avocet_net_drop");
     }
-    if matches!(ty, Ty::Map { key, value } if map_key(key) && map_value_supported(value)) {
+    if matches!(ty, Ty::Map { key, .. } if map_key(key)) {
         return Some("avocet_map_drop_v1");
     }
     match value_kind(ty)? {

@@ -131,15 +131,15 @@ impl<'a> ValueLayouts<'a> {
                     .structs
                     .get(name.as_str())
                     .ok_or_else(|| format!("no record definition for '{name}'"))?;
-                let subst: HashMap<&str, &Ty> = def
+                let subst: HashMap<String, Ty> = def
                     .generic_params
                     .iter()
-                    .map(String::as_str)
-                    .zip(args.iter())
+                    .cloned()
+                    .zip(args.iter().cloned())
                     .collect();
                 def.fields
                     .iter()
-                    .map(|field| substitute(&field.ty, &subst))
+                    .map(|field| field.ty.substitute(&subst))
                     .collect()
             }
             _ => return Err(format!("{ty} has no inline record fields")),
@@ -239,26 +239,6 @@ fn align_up(value: usize, align: usize) -> usize {
     value.div_ceil(align) * align
 }
 
-fn substitute(ty: &Ty, subst: &HashMap<&str, &Ty>) -> Ty {
-    match ty {
-        Ty::Named { name, args } if args.is_empty() && subst.contains_key(name.as_str()) => {
-            (*subst[name.as_str()]).clone()
-        }
-        Ty::List(t) => Ty::List(Box::new(substitute(t, subst))),
-        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| substitute(t, subst)).collect()),
-        Ty::Optional(t) => Ty::Optional(Box::new(substitute(t, subst))),
-        Ty::Result { ok, err } => Ty::Result {
-            ok: Box::new(substitute(ok, subst)),
-            err: Box::new(substitute(err, subst)),
-        },
-        Ty::Named { name, args } => Ty::Named {
-            name: name.clone(),
-            args: args.iter().map(|t| substitute(t, subst)).collect(),
-        },
-        other => other.clone(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +316,60 @@ mod tests {
         let layout = layouts.record_layout(&record).unwrap();
         assert_eq!(layout.field_offsets, vec![0, 8]);
         assert_eq!((layout.size, layout.align, layout.stride), (24, 8, 24));
+    }
+
+    #[test]
+    fn generic_record_fields_substitute_map_and_function_types() {
+        let parameter = Ty::Named {
+            name: "T".into(),
+            args: vec![],
+        };
+        let fields = vec![
+            Ty::Map {
+                key: Box::new(Ty::Str),
+                value: Box::new(parameter.clone()),
+            },
+            Ty::Fn {
+                params: vec![parameter.clone()],
+                ret: Box::new(parameter),
+            },
+        ];
+        let structs = vec![HirStruct {
+            id: StructId(0),
+            is_pub: false,
+            name: "Generic".into(),
+            generic_params: vec!["T".into()],
+            fields: fields
+                .into_iter()
+                .enumerate()
+                .map(|(index, ty)| HirStructField {
+                    is_pub: false,
+                    name: format!("field_{index}"),
+                    ty,
+                    default: None,
+                    span: ByteSpan::default(),
+                })
+                .collect(),
+            invariants: vec![],
+            span: ByteSpan::default(),
+        }];
+        let ty = Ty::Named {
+            name: "Generic".into(),
+            args: vec![Ty::I64],
+        };
+        assert_eq!(
+            ValueLayouts::new(&structs).record_field_types(&ty).unwrap(),
+            vec![
+                Ty::Map {
+                    key: Box::new(Ty::Str),
+                    value: Box::new(Ty::I64)
+                },
+                Ty::Fn {
+                    params: vec![Ty::I64],
+                    ret: Box::new(Ty::I64)
+                },
+            ]
+        );
     }
 
     #[test]

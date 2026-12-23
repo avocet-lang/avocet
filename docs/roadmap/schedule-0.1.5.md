@@ -62,17 +62,19 @@
 
 ### 0.1.5-w2 — 공통 MapValuePlan 및 소유권 분류 (S1)
 
-- [ ] **공통 저장 계획:** concrete 타입의 `MemoryLayout`, `ValueRepresentation`, typed release 계획을 포함하는 `MapValuePlan`을 MIR에 도입한다.
-- [ ] `ValueLayouts`를 값의 크기·정렬·필드 오프셋·저장 표현에 대한 단일 기준으로 사용한다. Map 전용 레이아웃 계산 및 타입 이름 기반 예외 처리를 제거한다.
-- [ ] **공통 소유권 분류:** trivial, runtime-managed, boxed product/variant, List 등 구조적 소유권 분류를 도입하고 clone/drop callback 생성에 활용한다.
-- [ ] Record, Tuple, Enum, Optional, Result, List, Map, Id 및 제네릭 구체화 타입의 저장 가능 여부를 구조적 레이아웃과 소유권 계획으로 판단한다.
-- [ ] 재귀 타입의 계획이 무한히 확장되지 않도록 타입 식별자 기반 참조 및 계획 재사용 구조를 적용한다.
-- [ ] Cranelift와 LLVM의 `map_value_supported`, `map_optional_described`, `map_inline_layout`, `map_value_layout` 등 중복 분류를 공통 계획으로 전환하고 불필요한 기존 분류를 제거한다.
-- [ ] **지원 판정 단일화:** `check`, `run`, `build`, Cranelift 및 LLVM이 동일한 계획과 미지원 사유를 사용하도록 한다.
-- [ ] `check` 통과 후 callback 생성 또는 lowering에서 실패하는 `time.Duration`, `Gen<i64>?`, nested List 등의 결함(P3)을 수정한다.
-- [ ] 필드 표현식 등 일반적인 키 표현식을 사용하는 Map 인덱스 대입 결함(P4)을 수정한다.
-- [ ] 기존 지원 타입의 지원 범위가 축소되지 않도록 회귀를 추가하고, 미지원 타입은 정확한 source span과 구조적 거부 사유를 포함하는 `E4017`을 반환하도록 한다.
-- [ ] RFC-0025의 공통 값 저장·해제 계획과 호환되는 구조를 유지하되, 승인되지 않은 언어 전체의 저장 표현 변경은 적용하지 않는다.
+- [x] **공통 저장 계획:** concrete 타입의 `MemoryLayout`, `ValueRepresentation`, typed release 계획을 포함하는 `MapValuePlan`을 MIR에 도입한다. [구현](../../crates/avocet-mir/src/map_value.rs) · [계획 단위 테스트](../../crates/avocet-mir/tests/map_value_plan_tests.rs)
+- [x] `ValueLayouts`를 값의 크기·정렬·필드 오프셋·저장 표현에 대한 단일 기준으로 사용한다. Map 전용 레이아웃 계산 및 타입 이름 기반 예외 처리를 제거한다.
+- [x] **공통 소유권 분류:** trivial, runtime-managed, boxed product/variant, List 등 구조적 소유권 분류를 도입하고 clone/drop callback 생성에 활용한다.
+- [x] Record, Tuple, Enum, Optional, Result, List, Map, Id 및 제네릭 구체화 타입의 저장 가능 여부를 구조적 레이아웃과 소유권 계획으로 판단한다.
+- [x] 재귀 타입의 계획이 무한히 확장되지 않도록 타입 식별자 기반 참조 및 계획 재사용 구조를 적용한다. [재귀·확장 거부 테스트](../../crates/avocet-mir/tests/map_value_plan_tests.rs)
+- [x] Cranelift와 LLVM의 `map_value_supported`, `map_optional_described`, `map_inline_layout`, `map_value_layout` 등 중복 분류를 공통 계획으로 전환하고 불필요한 기존 분류를 제거한다.
+- [x] **지원 판정 단일화:** `check`, `run`, `build`, Cranelift 및 LLVM이 동일한 계획과 미지원 사유를 사용하도록 한다.
+- [x] `check` 통과 후 callback 생성 또는 lowering에서 실패하는 `time.Duration`, `Gen<i64>?`, nested List 등의 결함(P3)을 수정한다.
+- [x] 필드 표현식 등 일반적인 키 표현식을 사용하는 Map 인덱스 대입 결함(P4)을 수정한다.
+- [x] 기존 지원 타입의 지원 범위가 축소되지 않도록 회귀를 추가하고, 미지원 타입은 정확한 source span과 구조적 거부 사유를 포함하는 `E4017`을 반환하도록 한다.
+- [x] RFC-0025의 공통 값 저장·해제 계획과 호환되는 구조를 유지하되, 승인되지 않은 언어 전체의 저장 표현 변경은 적용하지 않는다.
+
+검증 근거: [`map_value.rs`](../../crates/avocet-mir/src/map_value.rs)의 계획을 Cranelift의 지원 판정·callback 생성과 LLVM의 descriptor 생성이 함께 사용하므로 `check`·`run`·`build`가 같은 미지원 사유를 표시한다. LLVM이 표현하지 못하는 계획은 함수 단위로 Cranelift가 처리한다. [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `maps_store_duration_and_nested_string_lists`, `map_optional_generic_record_uses_a_concrete_release_plan`, `map_list_of_variable_sized_enum_values_releases_snapshots`는 P3 사례, `map_assignment_accepts_field_expression_keys`는 필드·리스트 원소 필드·Map 조회 키의 P4 사례, `narrow_integer_map_get_and_remove_match_storage_layout`은 좁은 정수의 조회·삭제·대입, `unsupported_map_value_reports_its_structural_reason`은 세 명령의 `E4017` 위치와 구조적 사유를 확인한다. 각 회귀는 JIT 엄격 할당 감사, Debug, 실제 LLVM Release 실행을 포함하며 `AVOCET_TEST_REQUIRE_LLVM=1`로 실행했다. 다중 워드 태그 payload는 `w5`까지 미지원이다. 검증 중 두 결함을 함께 고쳤다. FBIP가 `values[key.value] = v`의 키 피연산자를 읽기로 보지 않아 `key`를 먼저 재사용하던 문제는 [`perceus_fbip_tests.rs`](../../crates/avocet-mir/tests/perceus_fbip_tests.rs)에서, LLVM의 Map 직접 조회가 `u8` 등 부호 없는 좁은 정수를 부호 확장하던 문제는 위 좁은 정수 회귀에서 확인한다. w2 이전의 미지원 진단을 고정하던 `optional_time_values_e2e.rs`, `week85_check_build_parity_e2e.rs`, `week88_function_storage_e2e.rs`, `remediation_r1_e2e.rs`의 사례는 실행 검증 또는 아직 미지원인 `Id<T>??` 진단으로 바꿨다.
 
 ### 0.1.5-w3 — 공통 Map 연산 및 백엔드 lowering 통합 (S2)
 
@@ -202,8 +204,8 @@
 #### 0.1.5 공통 Map 구현 완료 조건
 
 - [ ] 공통 Map 구현 설계가 승인되었으며 미해결 설계 결정과 RFC-0025 의존성이 정리되었다.
-- [ ] P1~P4의 정확성 및 지원 판정 결함이 수정되었다(`w1`·`w2`).
-- [ ] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
+- [x] P1~P4의 정확성 및 지원 판정 결함이 수정되었다(`w1`·`w2`).
+- [x] Map 값의 저장 크기·정렬·소유권·지원 여부를 공통 `MapValuePlan`에서 결정한다(`w2`).
 - [ ] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
 - [ ] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
 - [ ] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`).

@@ -437,18 +437,194 @@ fn map_key_kind(ty: &Ty) -> Option<avocet_rt::MapKeyKind> {
     })
 }
 
-fn map_value_layout(
+fn map_descriptor_attrs(
     layouts: &ValueLayouts<'_>,
     enums: &EnumDefs,
     ty: &Ty,
 ) -> Option<(usize, usize, String)> {
-    let layout = layouts.memory_layout(ty).ok()?;
-    let release = release_layout(layouts, enums, ty)?;
+    let plan = avocet_mir::MapValuePlanner::new(layouts, enums.values())
+        .plan(ty)
+        .ok()?;
+    let layout = &plan.root().layout;
+    let release = map_release_layout(layouts, &plan)?;
     let llvm_ty = crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(ty));
     if layout.align == 0 || (!matches!(llvm_ty.as_ref(), "ptr") && release != "w") {
         return None;
     }
     Some((layout.size, layout.align, release))
+}
+
+/// Encode the shared ownership graph for the existing LLVM callback generator. The encoding
+/// remains local to LLVM; the choice of ownership and concrete fields comes from MIR.
+fn map_release_layout(
+    layouts: &ValueLayouts<'_>,
+    plan: &avocet_mir::MapValuePlan,
+) -> Option<String> {
+    fn encode(
+        layouts: &ValueLayouts<'_>,
+        plan: &avocet_mir::MapValuePlan,
+        id: usize,
+        stack: &mut Vec<(usize, usize)>,
+        next: &mut usize,
+    ) -> Option<String> {
+        use avocet_mir::{ReleaseClass, RuntimeRelease};
+        if let Some((_, label)) = stack.iter().find(|(node, _)| *node == id) {
+            return Some(format!("^{label}"));
+        }
+        let node = &plan.nodes[id];
+        match &node.release {
+            ReleaseClass::Trivial => return Some("w".into()),
+            ReleaseClass::Runtime(RuntimeRelease::String) => return Some("s".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Map) => return Some("H".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Pool) => return Some("P".into()),
+            ReleaseClass::Runtime(RuntimeRelease::PythonObject) => return Some("o".into()),
+            ReleaseClass::Runtime(RuntimeRelease::PythonError) => return Some("e".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Tensor) => return Some("t".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Database) => return Some("d".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Network) => return Some("n".into()),
+            ReleaseClass::Runtime(RuntimeRelease::Closure) => {
+                return match &node.ty {
+                    Ty::Fn { params, ret } if fn_value_words(params, ret) => Some("c".into()),
+                    _ => None,
+                };
+            }
+            ReleaseClass::List(child) => {
+                let elem = &plan.nodes[*child];
+                if elem.ty == Ty::Str {
+                    return Some("L".into());
+                }
+                if matches!(elem.release, ReleaseClass::Trivial) {
+                    return Some("l".into());
+                }
+                if matches!(&elem.ty, Ty::Fn { params, ret } if fn_value_words(params, ret)) {
+                    return Some("C".into());
+                }
+                if let ReleaseClass::List(inner) = elem.release {
+                    let inner = &plan.nodes[inner];
+                    if inner.ty == Ty::Str {
+                        return Some("M".into());
+                    }
+                    if matches!(inner.release, ReleaseClass::Trivial) {
+                        return Some("N".into());
+                    }
+                }
+                let kind = encode(layouts, plan, *child, stack, next)?;
+                return matches!(kind.chars().next(), Some('R' | 'O' | 'X' | 'E' | '^'))
+                    .then(|| format!("B({kind})"));
+            }
+            ReleaseClass::Product { .. } | ReleaseClass::Variant { .. } => {}
+        }
+        let label = *next;
+        *next += 1;
+        stack.push((id, label));
+        let encoded = match &node.release {
+            ReleaseClass::Product { fields } => {
+                let size = layouts.record_layout(&node.ty).ok()?.size;
+                let mut parts = Vec::new();
+                for (offset, child) in fields {
+                    let kind = encode(layouts, plan, *child, stack, next)?;
+                    if kind != "w" {
+                        parts.push(format!("{kind}@{offset}"));
+                    }
+                }
+                Some(format!("R#{label}({size};{})", parts.join(",")))
+            }
+            ReleaseClass::Variant { variants } => match &node.ty {
+                Ty::Optional(_) => {
+                    let child = *variants.get(1)?.first()?;
+                    Some(format!(
+                        "O#{label}({})",
+                        encode(layouts, plan, child, stack, next)?
+                    ))
+                }
+                Ty::Result { .. } => {
+                    let ok = *variants.first()?.first()?;
+                    let err = *variants.get(1)?.first()?;
+                    Some(format!(
+                        "X#{label}({};{})",
+                        encode(layouts, plan, ok, stack, next)?,
+                        encode(layouts, plan, err, stack, next)?
+                    ))
+                }
+                _ => {
+                    let variants = variants
+                        .iter()
+                        .map(|fields| {
+                            fields
+                                .iter()
+                                .map(|child| encode(layouts, plan, *child, stack, next))
+                                .collect::<Option<Vec<_>>>()
+                                .map(|fields| fields.join(","))
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    Some(format!("E#{label}({})", variants.join("|")))
+                }
+            },
+            _ => unreachable!(),
+        };
+        stack.pop();
+        encoded
+    }
+    encode(layouts, plan, plan.root, &mut Vec::new(), &mut 0)
+}
+
+#[cfg(test)]
+mod map_release_plan_tests {
+    use super::*;
+
+    #[test]
+    fn planned_map_release_matches_existing_callback_encoding() {
+        let layouts = ValueLayouts::new(&[]);
+        let enums = EnumDefs::new();
+        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
+        let cases = vec![
+            Ty::Bool,
+            Ty::F32,
+            Ty::Str,
+            Ty::List(Box::new(Ty::I64)),
+            Ty::List(Box::new(Ty::Str)),
+            Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
+            Ty::Tuple(vec![Ty::I64, Ty::Str]),
+            Ty::Optional(Box::new(Ty::Str)),
+            Ty::Result {
+                ok: Box::new(Ty::Str),
+                err: Box::new(Ty::I64),
+            },
+            Ty::Map {
+                key: Box::new(Ty::Str),
+                value: Box::new(Ty::I64),
+            },
+        ];
+        for ty in cases {
+            let plan = planner.plan(&ty).unwrap();
+            assert_eq!(
+                map_release_layout(&layouts, &plan),
+                release_layout(&layouts, &enums, &ty),
+                "{ty}"
+            );
+        }
+    }
+
+    #[test]
+    fn planned_runtime_handles_have_distinct_release_encodings() {
+        let layouts = ValueLayouts::new(&[]);
+        let enums = EnumDefs::new();
+        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
+        for (name, code) in [
+            (avocet_ffi::PY_OBJECT, "o"),
+            (avocet_ffi::PY_ERROR, "e"),
+            (avocet_hir::ty::TENSOR, "t"),
+            ("std.db.Pool", "d"),
+            ("std.net.Stream", "n"),
+        ] {
+            let ty = Ty::Named {
+                name: name.into(),
+                args: vec![],
+            };
+            let plan = planner.plan(&ty).unwrap();
+            assert_eq!(map_release_layout(&layouts, &plan).as_deref(), Some(code));
+        }
+    }
 }
 
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
@@ -2797,7 +2973,11 @@ impl<'a> FnLowerer<'a> {
                 let kinds = match expected_avo_ty {
                     Some(Ty::Map { key, value }) => map_key_kind(key)
                         .filter(|_| matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str))
-                        .zip(map_value_layout(self.value_layouts, self.enum_defs, value))
+                        .zip(map_descriptor_attrs(
+                            self.value_layouts,
+                            self.enum_defs,
+                            value,
+                        ))
                         .map(|(key_kind, descriptor)| (key_kind, descriptor, ty_to_mlir(value))),
                     _ => None,
                 };
@@ -3162,7 +3342,7 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let result_ty = Ty::Optional(value.clone());
@@ -3175,13 +3355,22 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.map_try_get".into(),
                         result: Some((result.clone(), result_mlir_ty.clone())),
                         operands,
-                        attrs: vec![(
-                            "value_llvm_ty".into(),
-                            MlirAttr::Str(
-                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
-                                    .into_owned(),
+                        attrs: vec![
+                            (
+                                "value_llvm_ty".into(),
+                                MlirAttr::Str(
+                                    crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
+                                        .into_owned(),
+                                ),
                             ),
-                        )],
+                            (
+                                "value_signed".into(),
+                                MlirAttr::Bool(matches!(
+                                    value.as_ref(),
+                                    Ty::I8 | Ty::I16 | Ty::I32
+                                )),
+                            ),
+                        ],
                     });
                     return (result, result_mlir_ty);
                 }
@@ -3191,7 +3380,7 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let ty = ty_to_mlir(value);
@@ -3205,6 +3394,14 @@ impl<'a> FnLowerer<'a> {
                         operands,
                         attrs: Vec::new(),
                     });
+                    // A narrow integer value reads into a word by its signedness, as a list
+                    // element does (`widen_int_types`).
+                    if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                        && let Some(signed) = int_signed(value)
+                    {
+                        let wide = self.coerce_int(result, &ty, &MlirType::I64, Some(signed), ops);
+                        return (wide, MlirType::I64);
+                    }
                     return (result, ty);
                 }
                 if self.native_release
@@ -3213,7 +3410,7 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let result_ty = expected_ty
@@ -3228,13 +3425,22 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.map_remove".into(),
                         result: Some((result.clone(), result_ty.clone())),
                         operands,
-                        attrs: vec![(
-                            "value_llvm_ty".into(),
-                            MlirAttr::Str(
-                                crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
-                                    .into_owned(),
+                        attrs: vec![
+                            (
+                                "value_llvm_ty".into(),
+                                MlirAttr::Str(
+                                    crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(value))
+                                        .into_owned(),
+                                ),
                             ),
-                        )],
+                            (
+                                "value_signed".into(),
+                                MlirAttr::Bool(matches!(
+                                    value.as_ref(),
+                                    Ty::I8 | Ty::I16 | Ty::I32
+                                )),
+                            ),
+                        ],
                     });
                     return (result, result_ty);
                 }
@@ -3266,7 +3472,7 @@ impl<'a> FnLowerer<'a> {
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { key, value } = &ty
-                    && map_value_layout(self.value_layouts, self.enum_defs, value).is_some()
+                    && map_descriptor_attrs(self.value_layouts, self.enum_defs, value).is_some()
                 {
                     let result = self.fresh_val();
                     let list_ty = ty_to_mlir(&Ty::List(key.clone()));

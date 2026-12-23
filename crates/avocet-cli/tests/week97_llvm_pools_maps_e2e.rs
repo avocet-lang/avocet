@@ -158,6 +158,315 @@ fn maps_and_nested_lists_compile_with_llvm_and_match_debug() {
 }
 
 #[test]
+fn map_assignment_accepts_field_expression_keys() {
+    let dir = scratch("map_field_key");
+    let source = dir.join("map_field_key.avo");
+    fs::write(
+        &source,
+        r#"struct Key { value: i64 }
+fn main() {
+    let lines = ["a", "b"]
+    let key = Key { value: 3 }
+    let indices = [4, 5]
+    let keys = [Key { value: 6 }, Key { value: 7 }]
+    let lookup = {1: 8}
+    let mut values = {2: 10}
+    let snapshot = values
+    values[lines.len] = 20
+    values[key.value] = 30
+    values[indices[0]] = 40
+    values[keys[1].value] = 50
+    values[lookup[1]] = 60
+    println("{values[2]} {values[3]} {values[4]} {values[7]} {values[8]} {snapshot[2]}")
+}
+
+"#,
+    )
+    .unwrap();
+    let check = avocet().arg("check").arg(&source).output().unwrap();
+    assert!(check.status.success(), "{}", text(&check));
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "20 30 40 50 60 10\n", "{}", text(&run));
+    let executable = exe(&dir, "debug");
+    build(&source, false, &executable);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "20 30 40 50 60 10\n", "{}", text(&run));
+    let executable = exe(&dir, "release");
+    let release = build(&source, true, &executable);
+    let _ = used_llvm(&release);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "20 30 40 50 60 10\n", "{}", text(&run));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn maps_store_duration_and_nested_string_lists() {
+    let dir = scratch("map_duration_nested_lists");
+    let source = dir.join("map_duration_nested_lists.avo");
+    fs::write(
+        &source,
+        r#"use std.time
+fn duration_value(first: time.Duration, second: time.Duration) -> time.Duration {
+    let mut durations = {1: first}
+    let saved = durations
+    durations[1] = second
+    assert saved[1] == first
+    return durations[1]
+}
+fn list_value() -> str {
+    let mut lists = {1: [["a", "b"], ["c"]]}
+    let snapshot = lists
+    lists[1] = [["new"]]
+    let current = lists[1]
+    let previous = snapshot[1]
+    assert previous[0][1] == "b"
+    return current[0][0]
+}
+fn main() {
+    let first = time.ms(5)
+    let value = duration_value(first, time.ms(9))
+    let text = list_value()
+    println("{value.as_millis()} {first.as_millis()} {text}")
+}
+"#,
+    )
+    .unwrap();
+    let check = avocet().arg("check").arg(&source).output().unwrap();
+    assert!(check.status.success(), "{}", text(&check));
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "9 5 new\n", "{}", text(&run));
+    let executable = exe(&dir, "debug");
+    build(&source, false, &executable);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "9 5 new\n", "{}", text(&run));
+    let executable = exe(&dir, "release");
+    let release = build(&source, true, &executable);
+    if used_llvm(&release) {
+        assert_eq!(count(&release, "llvm-fns"), (2, 3), "{}", text(&release));
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "9 5 new\n", "{}", text(&run));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn map_optional_generic_record_uses_a_concrete_release_plan() {
+    let dir = scratch("map_generic_optional");
+    let source = dir.join("map_generic_optional.avo");
+    fs::write(
+        &source,
+        r#"struct Gen<T> { value: T }
+fn main() {
+    let value: Gen<i64>? = Some(Gen { value: 7 })
+    let mut values: {i64: Gen<i64>?} = {1: value}
+    let snapshot = values
+    values[1] = none
+    let found = snapshot[1]
+    let name = "name {7}"
+    let text: Gen<str>? = Some(Gen { value: name })
+    let mut texts: {i64: Gen<str>?} = {1: text}
+    let saved = texts
+    texts[1] = none
+    let saved_text = saved[1]
+    let row: Gen<[str]>? = Some(Gen { value: ["item {8}"] })
+    let mut rows: {i64: Gen<[str]>?} = {1: row}
+    let row_snapshot = rows
+    rows[1] = none
+    let saved_row = row_snapshot[1]
+    println("{found == none} {values[1] == none} {saved_text == none} {texts[1] == none} {saved_row == none}")
+}
+"#,
+    )
+    .unwrap();
+    let check = avocet().arg("check").arg(&source).output().unwrap();
+    assert!(check.status.success(), "{}", text(&check));
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "false true false true false\n",
+        "{}",
+        text(&run)
+    );
+    let executable = exe(&dir, "debug");
+    build(&source, false, &executable);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "false true false true false\n",
+        "{}",
+        text(&run)
+    );
+    let executable = exe(&dir, "release");
+    let release = build(&source, true, &executable);
+    if used_llvm(&release) {
+        assert_eq!(count(&release, "llvm-fns"), (1, 1), "{}", text(&release));
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "false true false true false\n",
+        "{}",
+        text(&run)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn narrow_integer_map_get_and_remove_match_storage_layout() {
+    let dir = scratch("map_narrow_integer");
+    let source = dir.join("map_narrow_integer.avo");
+    fs::write(&source, r#"fn main() {
+    let mut values: {i64: u8} = {1: 2, 2: 255}
+    let snapshot = values
+    let found = values.get(2)
+    let removed = values.remove(1)
+    let mut signed: {i64: i8} = {0: -3}
+    let signed_value = signed[0]
+    let signed_found = signed.get(0)
+    let signed_removed = signed.remove(0)
+    let narrow: i8 = -7
+    signed[1] = narrow
+    signed[2] = -8
+    values[3] = 200
+    println("{found == Some(255)} {removed == Some(2)} {snapshot[1]} {signed_value} {signed_found == Some(-3)} {signed_removed == Some(-3)} {signed[1]} {signed[2]} {values[3]}")
+}
+"#).unwrap();
+    let check = avocet().arg("check").arg(&source).output().unwrap();
+    assert!(check.status.success(), "{}", text(&check));
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "true true 2 -3 true true -7 -8 200\n",
+        "{}",
+        text(&run)
+    );
+    let executable = exe(&dir, "debug");
+    build(&source, false, &executable);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "true true 2 -3 true true -7 -8 200\n",
+        "{}",
+        text(&run)
+    );
+    let executable = exe(&dir, "release");
+    let release = build(&source, true, &executable);
+    if used_llvm(&release) {
+        assert_eq!(count(&release, "llvm-fns"), (3, 3), "{}", text(&release));
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(
+        stdout(&run),
+        "true true 2 -3 true true -7 -8 200\n",
+        "{}",
+        text(&run)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn map_list_of_variable_sized_enum_values_releases_snapshots() {
+    let dir = scratch("map_list_enum_sizes");
+    let source = dir.join("map_list_enum_sizes.avo");
+    fs::write(
+        &source,
+        r#"enum Event { Empty, Message(str), Pair(i64, str) }
+fn main() {
+    let message = "message {7}"
+    let pair = "pair {8}"
+    let mut values: {i64: [Event]} = {1: [Event.Empty, Event.Message(message), Event.Pair(9, pair)]}
+    let snapshot = values
+    values[1] = [Event.Empty]
+    let previous = snapshot[1]
+    let current = values[1]
+    println("{previous.len} {current.len}")
+}
+"#,
+    )
+    .unwrap();
+    let check = avocet().arg("check").arg(&source).output().unwrap();
+    assert!(check.status.success(), "{}", text(&check));
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "3 1\n", "{}", text(&run));
+    let executable = exe(&dir, "debug");
+    build(&source, false, &executable);
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "3 1\n", "{}", text(&run));
+    let executable = exe(&dir, "release");
+    let release = build(&source, true, &executable);
+    if used_llvm(&release) {
+        assert_eq!(count(&release, "llvm-fns"), (1, 1), "{}", text(&release));
+    }
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "3 1\n", "{}", text(&run));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unsupported_map_value_reports_its_structural_reason() {
+    let dir = scratch("map_unsupported_value");
+    let source = dir.join("map_unsupported_value.avo");
+    fs::write(&source, "use std.arena\nfn main() {\n    let values: {i64: (arena.Id<i64>?)?} = {:}\n    println(\"{values.len}\")\n}\n").unwrap();
+    for command in ["check", "run", "build"] {
+        let mut cmd = avocet();
+        cmd.arg(command);
+        if command == "build" {
+            cmd.arg("-o").arg(exe(&dir, "unsupported"));
+        }
+        let out = cmd.arg(&source).output().unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
+        assert!(diagnostic.contains("E4017"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("tagged payload exceeds the current one-word storage"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("let values:"), "{diagnostic}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn optional_string_map_values_use_the_v1_descriptor_in_llvm() {
     let source = repo().join("tests/llvm_values/map_optional_str.avo");
     let jit = avocet()

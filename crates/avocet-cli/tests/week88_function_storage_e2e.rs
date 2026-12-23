@@ -185,11 +185,11 @@ fn function_value_equality_and_printing_are_rejected() {
 
 #[test]
 fn unsupported_native_bodies_name_the_value_location_and_target() {
-    let source = "enum Color { Red }\nfn inc(x: i64) -> i64 {\n    return x + 1\n}\n\ntest \"unsupported map value\" {\n    let f = inc\n    let m: {i64: Color?} = {1: Some(Color.Red)}\n    assert f(1) == 2\n}\n";
+    let source = "use std.arena\nfn inc(x: i64) -> i64 {\n    return x + 1\n}\n\ntest \"unsupported map value\" {\n    let f = inc\n    let m: {i64: (arena.Id<i64>?)?} = {:}\n    assert f(1) == 2\n}\n";
     let out = check_fails(source, "e4017");
     assert!(out.contains("E4017"), "{out}");
     assert!(
-        out.contains("does not support the binding 'm' of type '{i64: Color?}' in this body yet"),
+        out.contains("does not support the binding 'm' of type '{i64: std.arena.Id<i64>??}' (std.arena.Id<i64>?: tagged payload exceeds the current one-word storage) in this body yet"),
         "{out}"
     );
     assert!(out.contains("main.avo:8:5"), "{out}");
@@ -210,7 +210,7 @@ fn unsupported_native_bodies_name_the_value_location_and_target() {
     let test = avocet().arg("test").arg(&path).output().unwrap();
     let test = text(&test);
     assert!(
-        test.contains("does not support the binding 'm' of type '{i64: Color?}' in this test yet"),
+        test.contains("does not support the binding 'm' of type '{i64: std.arena.Id<i64>??}' (std.arena.Id<i64>?: tagged payload exceeds the current one-word storage) in this test yet"),
         "{test}"
     );
     assert!(!test.contains("cross-module"), "{test}");

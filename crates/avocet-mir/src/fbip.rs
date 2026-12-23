@@ -667,9 +667,23 @@ fn root_place(p: &MirPlace) -> &MirPlace {
     }
 }
 
+/// Whether evaluating `place` reads `target` through an index operand, such as `key` in
+/// `values[key.value]`. The root of `place` is not included.
+fn index_reads_place(place: &MirPlace, target: &MirPlace) -> bool {
+    match place {
+        MirPlace::Field { base, .. } => index_reads_place(base, target),
+        MirPlace::Index { base, index, .. } => {
+            index_reads_place(base, target)
+                || matches!(index.as_ref(), MirOperand::Place(p)
+                    if places_overlap(p, target) || index_reads_place(p, target))
+        }
+        _ => false,
+    }
+}
+
 fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     let op_reads = |op: &MirOperand| match op {
-        MirOperand::Place(p) => places_overlap(p, target),
+        MirOperand::Place(p) => places_overlap(p, target) || index_reads_place(p, target),
         _ => false,
     };
     let rv_reads = |rv: &MirRvalue| match rv {
@@ -705,9 +719,13 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     };
 
     match inst {
-        MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => rv_reads(rvalue),
+        // A destination such as `values[key.value] = v` reads its index operands.
+        MirInst::Assign { place, rvalue, .. } => {
+            index_reads_place(place, target) || rv_reads(rvalue)
+        }
+        MirInst::Eval { rvalue, .. } => rv_reads(rvalue),
         MirInst::CompoundAssign { place, operand, .. } => {
-            places_overlap(place, target) || op_reads(operand)
+            places_overlap(place, target) || index_reads_place(place, target) || op_reads(operand)
         }
         MirInst::Dup { place, .. } => places_overlap(place, target),
         _ => false,

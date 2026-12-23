@@ -3,7 +3,7 @@ title: 공통 Map 구현
 id: DESIGN-MEM-010
 type: design
 status: review
-implementation: not-started
+implementation: partial
 since: pending
 last-reviewed: 2026-12-23
 related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-009, DESIGN-CG-001, DESIGN-CG-002]
@@ -11,7 +11,7 @@ related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, 
 
 # 공통 Map 구현
 
-> 검토와 승인을 기다리는 설계다. 여기 적은 변경은 아직 구현하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
+> 검토 중인 설계다. S0와 S1이 구현되어 있으며 S2 이후는 구현하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
 
 ## 목적과 범위
 
@@ -96,7 +96,7 @@ Cranelift 분류 코드는 [`jit_values.rs`](../../../crates/avocet-codegen-cran
 
 ### 확인된 결함
 
-아래 증상은 기준 커밋의 debug 빌드와 Clang 18에서 재현한 것이다. P1·P2는 0.1.5-w1에서 저장 폭과 읽기·쓰기 변환을 수정했다. P3·P4는 S1의 미해결 항목이다.
+아래 증상은 기준 커밋의 debug 빌드와 Clang 18에서 재현한 것이다. P1·P2는 0.1.5-w1에서 저장 폭과 읽기·쓰기 변환을 수정했다. P3·P4는 0.1.5-w2에서 수정했다. P3는 지원 판정과 callback 생성이 같은 `MapValuePlan`을 쓰게 해서, P4는 Map 키를 일반 피연산자 읽기 규칙으로 판정해서 고쳤다.
 
 | ID | 증상 | 원인 |
 | --- | --- | --- |
@@ -219,27 +219,29 @@ LLVM의 COW는 이전 함수 `avocet_cow_map`을 부른다. 이 함수는 복사
 
 ### 핵심 자료 구조
 
-`MapValuePlan`은 [`crates/avocet-mir`](../../../crates/avocet-mir/src/)에 둔다. 두 백엔드가 이미 이 crate에 의존하며 `ValueLayouts`를 볼 수 있다.
+`MapValuePlan`은 [`crates/avocet-mir`](../../../crates/avocet-mir/src/map_value.rs)에 둔다. 두 백엔드가 이미 이 crate에 의존하며 `ValueLayouts`를 볼 수 있다. 구현은 구체 타입을 인덱스로 참조하는 그래프를 사용한다. 각 노드에 저장 레이아웃, 값 표현 및 해제 분류가 있고 product의 필드 오프셋과 variant의 payload도 같은 그래프를 참조한다. 재귀 타입의 같은 구체 타입은 같은 노드를 가리킨다. 타입 인자가 계속 커지는 다형 재귀에서 계획이 끝없이 확장되지 않도록 현재 깊이 128 또는 노드 4096을 넘으면 구조적 거부 이유를 반환한다. 이 한도는 언어 전체의 타입 깊이 제한이 아니라 현재 Map 계획기의 구현 한계다.
 
 ```rust
 pub struct MapValuePlan {
-    pub layout: MemoryLayout,          // ValueLayouts의 값을 그대로 쓴다
-    pub repr: ValueRepresentation,     // Unit | Word | TwoWords | Indirect
-    pub release: ReleaseClass,         // 복제와 해제 방법
+    pub root: ReleaseId,
+    pub nodes: Vec<ReleaseNode>,       // concrete type마다 한 노드
 }
 
 pub enum ReleaseClass {
-    None,                              // callback 없음, 바이트 복사
-    Runtime(RuntimeDrop),              // str, Map, Pool, 함수 값, Python 핸들
-    Boxed(TypeId),                     // 상자의 RC. 자식은 마지막 해제에서만 방문
-    List(Box<ReleaseClass>),
+    Trivial,                           // callback 없음, 바이트 복사
+    Runtime(RuntimeRelease),           // str, Map, Pool, 함수 값, Python 핸들
+    List(ReleaseId),
+    Product { fields: Vec<(usize, ReleaseId)> }, // 필드 오프셋과 타입
+    Variant { variants: Vec<Vec<ReleaseId>> },  // 태그별 payload 타입
 }
 
-pub fn map_value_plan(layouts: &ValueLayouts, ty: &Ty)
-    -> Result<MapValuePlan, Unsupported>;   // Unsupported { ty, reason }
+pub fn MapValuePlanner::plan(&self, ty: &Ty)
+    -> Result<MapValuePlan, UnsupportedMapValue>; // 거부된 타입과 이유
 ```
 
 `ReleaseClass`의 형태는 RFC-0025의 해제 계획과 같다. 이 설계는 Map만 사용자로 둔다. RFC-0025가 승인되면 다른 저장소가 같은 타입을 쓰고, 거부되면 Map 안에서만 유지한다. 새 언어 의미론이나 ABI가 없으므로 이 부분에는 새 RFC가 필요하지 않다고 본다. RFC-0008 §4가 이미 "공통 레이아웃·소유권 descriptor 생성 가능 여부"로 판정하도록 요구한다.
+
+현재 공통 계획기가 네이티브 callback으로 표현할 수 없는 리스트 원소를 거부한다. Cranelift는 지원하는 Map 값의 callback을 그래프에서 만들고, LLVM은 Map의 저장 크기·정렬과 callback용 해제 표현을 계획에서 만든다. 전체 타입 조합에 대한 백엔드 일치 검증은 아직 완료되지 않았다. 계획의 재귀·제네릭·다중 워드 거부 검사는 [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), 실제 Map 실행은 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)에서 검증한다.
 
 런타임은 descriptor를 Map으로 옮긴다.
 
@@ -545,15 +547,12 @@ Map 구현이 관찰하는 값의 성질은 다섯 가지다. 크기 분류, 메
 
 | 상태 | 타입 |
 | --- | --- |
-| 단일 백엔드에서 동작 | T1, T2, T3, T5~T17, T19 |
+| 단일 백엔드에서 동작 | T1~T17, T19~T22, `Gen<i64>?`, enum의 Optional |
 | 혼합 좁은 스칼라 회귀 통과 | T2, T3([P1](#확인된-결함), 0.1.5-w1) |
 | `get`·`remove`만 미지원 | T18, `[i64?]`, `[(i64, str)]` |
-| Map에서만 `E4017` | T4, enum의 Optional |
-| `get`·`remove`는 되고 `[]`가 `E4017` | T20 |
-| `check` 통과 뒤 실패 | T21, T22(Cranelift), `Gen<i64>?` |
 | Map과 무관하게 미지원 | `(Id<T>, i64)`, `Result<Id<T>, str>`, `[{i64: str}]` |
 
-동작한다고 적은 타입도 O1~O9 전체와 혼합 양방향을 모두 통과했다는 뜻은 아니다. 그 판정은 S5에서 한다.
+T4, T20~T22, `Gen<i64>?`, enum의 Optional은 0.1.5-w2에서 생성·`[]`·대입·COW를 JIT 엄격 할당 감사와 실제 LLVM Release로 확인했다. 동작한다고 적은 타입도 O1~O9 전체와 혼합 양방향을 모두 통과했다는 뜻은 아니다. 그 판정은 S5에서 한다.
 
 ## 테스트 자동화 및 검증 계획
 

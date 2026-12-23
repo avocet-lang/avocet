@@ -2787,13 +2787,15 @@ impl LlvmIrEmitter {
                             let key = self.emit_bits_word(out, &key, key_ty);
                             let value_ty = string_attr(attrs, "value_llvm_ty").unwrap_or("ptr");
                             let value_ty = match value_ty {
-                                "i1" | "i64" | "i128" | "float" | "double" => value_ty,
+                                "i1" | "i8" | "i16" | "i32" | "i64" | "i128" | "float"
+                                | "double" => value_ty,
                                 _ => "ptr",
                             };
                             let value_align = match value_ty {
                                 "i128" => 16,
                                 "i64" | "double" => 8,
-                                "i1" => 1,
+                                "i1" | "i8" => 1,
+                                "i16" => 2,
                                 "i32" | "float" => 4,
                                 _ => 8,
                             };
@@ -2848,6 +2850,14 @@ impl LlvmIrEmitter {
                                     )
                                 }
                                 "i1" => format!("{word} = zext i1 {value} to i64"),
+                                "i8" | "i16" | "i32" => {
+                                    let op = if bool_attr(attrs, "value_signed") {
+                                        "sext"
+                                    } else {
+                                        "zext"
+                                    };
+                                    format!("{word} = {op} {value_ty} {value} to i64")
+                                }
                                 _ => format!("{word} = add i64 {value}, 0"),
                             };
                             let boxed = self.fresh("map_get_some_box");
@@ -2870,7 +2880,8 @@ impl LlvmIrEmitter {
                             let key = self.emit_bits_word(out, &key, key_ty);
                             let value_ty = string_attr(attrs, "value_llvm_ty").unwrap_or("ptr");
                             let value_ty = match value_ty {
-                                "i1" | "i64" | "i128" | "float" | "double" => value_ty,
+                                "i1" | "i8" | "i16" | "i32" | "i64" | "i128" | "float"
+                                | "double" => value_ty,
                                 _ => "ptr",
                             };
                             self.decls.insert(
@@ -2930,6 +2941,14 @@ impl LlvmIrEmitter {
                                     )
                                 }
                                 "i1" => format!("{word} = zext i1 {value} to i64"),
+                                "i8" | "i16" | "i32" => {
+                                    let op = if bool_attr(attrs, "value_signed") {
+                                        "sext"
+                                    } else {
+                                        "zext"
+                                    };
+                                    format!("{word} = {op} {value_ty} {value} to i64")
+                                }
                                 _ => format!("{word} = add i64 {value}, 0"),
                             };
                             let _ = writeln!(
@@ -5336,6 +5355,11 @@ impl LlvmIrEmitter {
     ) {
         let direct = match rel {
             Release::Word => return,
+            Release::Managed(symbol) => {
+                self.decls.insert(format!("declare void @{symbol}(ptr)"));
+                let _ = writeln!(out, "  call void @{symbol}(ptr {value})");
+                return;
+            }
             Release::Closure | Release::ClosureList | Release::Map => {
                 let symbol = match rel {
                     Release::Closure => "avocet_closure_drop",
@@ -6529,6 +6553,7 @@ fn llvm_zero_literal(lty: &str) -> &'static str {
 #[derive(Clone, Debug)]
 enum Release {
     Word,
+    Managed(&'static str),
     Str,
     List,
     StrList,
@@ -6623,6 +6648,11 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'M' => Release::Lists(true),
                 b'H' => Release::Map,
                 b'P' => Release::Pool,
+                b'o' => Release::Managed("avocet_py_object_drop"),
+                b'e' => Release::Managed("avocet_py_error_drop"),
+                b't' => Release::Managed("avocet_tensor_drop"),
+                b'd' => Release::Managed("avocet_db_drop"),
+                b'n' => Release::Managed("avocet_net_drop"),
                 b'^' => Release::Ref(usize::try_from(self.num()?).ok()?),
                 b'B' => {
                     self.eat(b'(')?;
@@ -6810,5 +6840,25 @@ mod c_abi_tests {
                 "{ float, float, float }".to_string()
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod map_runtime_release_tests {
+    use super::{Release, parse_release};
+
+    #[test]
+    fn runtime_handle_encodings_select_their_release_functions() {
+        for (code, expected) in [
+            ("o", "avocet_py_object_drop"),
+            ("e", "avocet_py_error_drop"),
+            ("t", "avocet_tensor_drop"),
+            ("d", "avocet_db_drop"),
+            ("n", "avocet_net_drop"),
+        ] {
+            assert!(
+                matches!(parse_release(code), Some(Release::Managed(symbol)) if symbol == expected)
+            );
+        }
     }
 }

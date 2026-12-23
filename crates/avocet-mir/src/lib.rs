@@ -13,6 +13,7 @@ pub mod ffi_safety;
 pub mod incremental;
 pub mod inline;
 pub mod kernel_safety;
+pub mod map_value;
 pub mod mir;
 pub mod monomorph;
 mod mvs;
@@ -46,6 +47,9 @@ pub use incremental::{
 };
 pub use inline::{InliningStats, MAX_INLINE_EXPR_NODES, MAX_INLINE_STMTS, run_hot_inlining_pass};
 pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
+pub use map_value::{
+    MapValuePlan, MapValuePlanner, ReleaseClass, ReleaseNode, RuntimeRelease, UnsupportedMapValue,
+};
 pub use mir::*;
 pub use monomorph::monomorphize_program;
 pub use perceus::{needs_rc, run_perceus_pass};

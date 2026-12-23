@@ -448,3 +448,28 @@ fn read_before(i: i64) -> i64 {
         mir.program.dump_cfg()
     );
 }
+
+/// A key such as `key.value` in `values[key.value] = v` reads `key`, so FBIP must not release
+/// `key` for reuse by a later `Key { .. }` before that assignment (0.1.5-w2).
+#[test]
+fn fbip_keeps_a_record_read_by_a_map_key_until_the_assignment() {
+    let src = SourceFile::new(
+        "map_key_reuse.avo",
+        "struct Key { value: i64 }\nfn main() {\n    let key = Key { value: 3 }\n    let keys = [Key { value: 6 }]\n    let mut values = {2: 10}\n    values[key.value] = 30\n    println(\"{values.len} {keys.len}\")\n}\n".to_string(),
+    );
+    let parsed = avocet_parser::parse(&src);
+    assert!(parsed.diagnostics.is_empty());
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+
+    let dump = mir.program.dump_cfg();
+    let assign_at = dump
+        .find("values[key.value] = 30")
+        .unwrap_or_else(|| panic!("missing Map assignment in\n{dump}"));
+    assert!(
+        !dump[..assign_at].contains("drop_reuse(key)") && !dump[..assign_at].contains("drop(key)"),
+        "key is released before the Map assignment reads it:\n{dump}"
+    );
+}

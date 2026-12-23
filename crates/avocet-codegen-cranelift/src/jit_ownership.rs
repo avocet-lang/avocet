@@ -695,9 +695,7 @@ fn cfg_body_supported(
         for step in path.into_iter().rev() {
             ty = match &ty {
                 Ty::Tuple(elems) => elems.get(step.parse::<usize>().ok()?)?.clone(),
-                _ => meta
-                    .struct_field_index(&target_type_name(&ty), step)
-                    .map(|(_, fty)| widened(fty))?,
+                _ => meta.record_slot(&ty, step).map(|(_, fty)| widened(&fty))?,
             };
         }
         Some(ty)
@@ -715,8 +713,8 @@ fn cfg_body_supported(
             } else {
                 // A field is read into a binding of the widened type: a narrow integer into a
                 // word, as a narrow list element is, and `u8?` into the `i64?` its box holds.
-                meta.struct_field_index(&target_type_name(&base_ty), field)
-                    .map(|(_, ty)| widened(ty))
+                meta.record_slot(&base_ty, field)
+                    .map(|(_, ty)| widened(&ty))
             }
         }
         MirOperand::Place(MirPlace::Index { base, .. }) => match path_ty(base)? {
@@ -766,13 +764,11 @@ fn cfg_body_supported(
             && (value(ty) || *ty == Ty::Str || boxed_elem(ty))
     };
     let supported_ty = |ty: &Ty| {
-        if !map_optional_described(meta, ty) {
-            return false;
+        if let Ty::Map { key, value } = ty {
+            return map_value_rejection(meta, key, value).is_none();
         }
         pool_elem(ty).is_some_and(|elem| storable(&elem))
             || super::jit_values::drop_symbol(ty).is_some()
-            || matches!(ty, Ty::Map { key, value } if super::jit_values::map_key(key)
-                && super::jit_values::map_value_supported(value))
             || value(ty)
             || *ty == Ty::Str
             || matches!(ty, Ty::List(elem) if value(elem) || narrow_int(elem) || **elem == Ty::Str || boxed_elem(elem)
@@ -898,7 +894,7 @@ fn cfg_body_supported(
             .iter()
             .any(|t| !supported_ty(&t.ty) && !special_temps.contains(&t.id.0))
     {
-        if let Some((what, span)) = unsupported_binding(cfg, &supported_ty, &special_temps) {
+        if let Some((what, span)) = unsupported_binding(cfg, meta, &supported_ty, &special_temps) {
             record_rejection(cfg, what, span);
         }
         return false;
@@ -1467,7 +1463,12 @@ fn cfg_body_supported(
                 let elem_ty = operand_ty(&MirOperand::Place(place.clone()));
                 let is_none_opt = matches!(op, MirOperand::ConstNone)
                     && matches!(elem_ty, Some(Ty::Optional(_)));
-                place_supported(place)
+                // A Map key is evaluated by the general operand reader, so any readable key
+                // (`m[r.k]`, `m[xs[i].k]`, `m[other[k]]`) is accepted.
+                (place_supported(place)
+                    || matches!(place, MirPlace::Index { index, .. }
+                        if matches!(operand_ty(&MirOperand::Place((**base).clone())), Some(Ty::Map { .. }))
+                            && op_supported(index)))
                     && matches!(root, MirPlace::Local { .. })
                     // A list field (`r.items[0]`) lives in a heap record made unique first.
                     && (matches!(**base, MirPlace::Local { .. })
@@ -1487,7 +1488,12 @@ fn cfg_body_supported(
                         }
                         _ => false,
                     }
-                    && (operand_ty(op) == elem_ty || is_none_opt)
+                    && (operand_ty(op) == elem_ty
+                        || is_none_opt
+                        // A narrow Map value comes from a word (`widen_int_types`) and is
+                        // stored at its `ValueLayouts` width, as a narrow list element is.
+                        || elem_ty.as_ref().is_some_and(narrow_int)
+                            && operand_ty(op) == Some(Ty::I64))
                     && op_supported(op)
             }
             MirInst::CompoundAssign {
@@ -1957,19 +1963,44 @@ fn assignment<'a>(
 }
 
 /// The first parameter, binding or temporary whose type the native path does not hold.
+fn map_value_rejection(meta: &ProgramMeta<'_>, key: &Ty, value: &Ty) -> Option<String> {
+    if !super::jit_values::map_key(key) {
+        return Some(format!("unsupported Map key type '{key}'"));
+    }
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
+        .plan(value)
+        .err()
+        .map(|error| error.to_string())
+}
+
 fn unsupported_binding(
     cfg: &avocet_mir::MirCfgBody,
+    meta: &ProgramMeta<'_>,
     supported_ty: &dyn Fn(&Ty) -> bool,
     reuse_tokens: &HashSet<usize>,
 ) -> Option<(String, Option<ByteSpan>)> {
+    let reason = |ty: &Ty| match ty {
+        Ty::Map { key, value } => map_value_rejection(meta, key, value)
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
     if !supported_ty(&cfg.return_type) {
         return Some((
-            format!("a return value of type '{}'", cfg.return_type),
+            format!(
+                "a return value of type '{}'{}",
+                cfg.return_type,
+                reason(&cfg.return_type)
+            ),
             None,
         ));
     }
     if let Some(p) = cfg.params.iter().find(|p| !supported_ty(&p.ty)) {
-        return Some((format!("a parameter of type '{}'", p.ty), None));
+        return Some((
+            format!("a parameter of type '{}'{}", p.ty, reason(&p.ty)),
+            None,
+        ));
     }
     if let Some(l) = cfg.locals.iter().find(|l| !supported_ty(&l.ty)) {
         let place = MirPlace::Local {
@@ -1977,7 +2008,12 @@ fn unsupported_binding(
             name: l.name.clone(),
         };
         return Some((
-            format!("the binding '{}' of type '{}'", l.name, l.ty),
+            format!(
+                "the binding '{}' of type '{}'{}",
+                l.name,
+                l.ty,
+                reason(&l.ty)
+            ),
             assignment(cfg, &place).map(|(_, span)| span),
         ));
     }
@@ -1996,7 +2032,7 @@ fn unsupported_binding(
         ));
     }
     Some((
-        format!("a value of type '{}'", t.ty),
+        format!("a value of type '{}'{}", t.ty, reason(&t.ty)),
         assigned.map(|(_, span)| span),
     ))
 }
@@ -2201,6 +2237,17 @@ pub(super) fn cfg_place_ty(
     meta: &ProgramMeta<'_>,
     place: &MirPlace,
 ) -> Option<Ty> {
+    if let MirPlace::Field { base, field } = place {
+        let base_ty = cfg_place_ty(cfg, meta, base)?;
+        return meta.record_slot(&base_ty, field).map(|(_, ty)| ty);
+    }
+    if let MirPlace::Index { base, .. } = place {
+        return match cfg_place_ty(cfg, meta, base)? {
+            Ty::List(elem) => Some(*elem),
+            Ty::Map { value, .. } => Some(*value),
+            _ => None,
+        };
+    }
     cfg_place_ty_with(cfg, place, &|name, field| {
         // A tuple field points to the tuple its binding built, whose narrow elements are
         // words (`small: (i32, u8)` holds an `(i64, i64)` box). A narrow scalar field keeps
@@ -2225,6 +2272,7 @@ pub(super) fn cfg_place_ty_with(
         },
         MirPlace::Index { base, .. } => match cfg_place_ty_with(cfg, base, struct_field)? {
             Ty::List(elem) => Some(*elem),
+            Ty::Map { value, .. } => Some(*value),
             _ => None,
         },
         MirPlace::ReturnSlot => Some(cfg.return_type.clone()),
@@ -2558,22 +2606,14 @@ pub(super) fn native_method(
                 &[MapKey],
                 Ty::Bool,
             )),
-            "get"
-                if super::jit_values::map_key(key)
-                    && super::jit_values::map_value_supported(value) =>
-            {
+            "get" if super::jit_values::map_key(key) => {
                 Some((NativeMethod::MapGet, &[MapKey], Ty::Optional(value.clone())))
             }
-            "remove"
-                if super::jit_values::map_key(key)
-                    && super::jit_values::map_value_supported(value) =>
-            {
-                Some((
-                    NativeMethod::MapRemove,
-                    &[MapKey],
-                    Ty::Optional(value.clone()),
-                ))
-            }
+            "remove" if super::jit_values::map_key(key) => Some((
+                NativeMethod::MapRemove,
+                &[MapKey],
+                Ty::Optional(value.clone()),
+            )),
             "keys" if super::jit_values::map_key(key) => {
                 let stride = if **key == Ty::Bool { 1 } else { 8 };
                 Some((NativeMethod::MapKeys(stride), &[], Ty::List(key.clone())))
@@ -2867,21 +2907,6 @@ fn on_cycle(cfg: &avocet_mir::MirCfgBody, start: usize) -> bool {
         stack.extend(cfg.blocks[bb].terminator.successors().iter().map(|b| b.0));
     }
     false
-}
-
-/// Whether a map holding `T?` of a named type has a value descriptor: only optional native
-/// records do (`compile_optional_record_map_callbacks`). `jit_values::map_value_supported` has
-/// no type definitions, so it also admits an optional enum or `Duration?`.
-fn map_optional_described(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
-    match ty {
-        Ty::Map { value, .. } => match value.as_ref() {
-            Ty::Optional(inner) if matches!(inner.as_ref(), Ty::Named { args, .. } if args.is_empty()) => {
-                optional_record(meta, value).is_some()
-            }
-            value => map_optional_described(meta, value),
-        },
-        _ => true,
-    }
 }
 
 pub(super) fn optional_inner(ty: &Ty) -> &Ty {
@@ -3632,16 +3657,293 @@ pub(super) fn compile_record_scanners<M: Module>(
     Ok((record, optional))
 }
 
-/// Builds pointer-slot Map callbacks from the same typed release path used by owned captures.
-/// This covers records, tuples, tagged values, and lists without a per-type runtime adapter.
+fn compile_planned_variant_sizer<M: Module>(
+    module: &mut M,
+    variants: &[Vec<usize>],
+    ptr_ty: Type,
+) -> Result<FuncId, String> {
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_ty));
+    sig.returns.push(AbiParam::new(types::I64));
+    let id = module
+        .declare_anonymous_function(&sig)
+        .map_err(|e| e.to_string())?;
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let mut builder_ctx = FunctionBuilderContext::new();
+    let mut b = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let value = b.block_params(entry)[0];
+    let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
+    let mut size = b.ins().iconst(
+        types::I64,
+        variants.first().map_or(8, |v| (1 + v.len()) * 8) as i64,
+    );
+    for (tag_value, fields) in variants.iter().enumerate().skip(1) {
+        let matches = b.ins().icmp_imm(IntCC::Equal, tag, tag_value as i64);
+        let variant_size = b.ins().iconst(types::I64, ((1 + fields.len()) * 8) as i64);
+        size = b.ins().select(matches, variant_size, size);
+    }
+    b.ins().return_(&[size]);
+    b.seal_all_blocks();
+    b.finalize();
+    module
+        .define_function(id, &mut ctx)
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Generate release functions and child scanners for a finite plan graph. Declare every
+/// function first so a recursive record can refer back to its own scanner without expanding it.
+fn compile_planned_release<M: Module>(
+    module: &mut M,
+    rt: &RtFuncs,
+    layouts: &avocet_hir::ValueLayouts<'_>,
+    plan: &avocet_mir::MapValuePlan,
+    ptr_ty: Type,
+) -> Result<FuncId, String> {
+    use avocet_mir::{ReleaseClass, RuntimeRelease};
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_ty));
+    let mut releases = Vec::with_capacity(plan.nodes.len());
+    let mut scanners = Vec::with_capacity(plan.nodes.len());
+    for node in &plan.nodes {
+        releases.push(
+            module
+                .declare_anonymous_function(&sig)
+                .map_err(|e| e.to_string())?,
+        );
+        scanners.push(
+            if matches!(
+                node.release,
+                ReleaseClass::Product { .. } | ReleaseClass::Variant { .. }
+            ) {
+                Some(
+                    module
+                        .declare_anonymous_function(&sig)
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            },
+        );
+    }
+    for (index, node) in plan.nodes.iter().enumerate() {
+        if let Some(scanner) = scanners[index] {
+            let mut ctx = module.make_context();
+            ctx.func.signature = sig.clone();
+            let refs: Vec<_> = releases
+                .iter()
+                .map(|id| module.declare_func_in_func(*id, &mut ctx.func))
+                .collect();
+            let mut builder_ctx = FunctionBuilderContext::new();
+            let mut b = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            let payload = b.block_params(entry)[0];
+            let emit_fields = |b: &mut FunctionBuilder<'_>, fields: &[(usize, usize)]| {
+                for &(offset, child) in fields {
+                    if !matches!(plan.nodes[child].release, ReleaseClass::Trivial) {
+                        let value = b
+                            .ins()
+                            .load(ptr_ty, MemFlags::new(), payload, offset as i32);
+                        b.ins().call(refs[child], &[value]);
+                    }
+                }
+            };
+            match &node.release {
+                ReleaseClass::Product { fields } => emit_fields(&mut b, fields),
+                ReleaseClass::Variant { variants } => {
+                    let tag = b.ins().load(types::I64, MemFlags::new(), payload, 0);
+                    let done = b.create_block();
+                    for (variant, children) in variants.iter().enumerate() {
+                        let selected = b.create_block();
+                        let next = b.create_block();
+                        let equal = b.ins().icmp_imm(IntCC::Equal, tag, variant as i64);
+                        b.ins().brif(equal, selected, &[], next, &[]);
+                        b.switch_to_block(selected);
+                        let fields: Vec<_> = children
+                            .iter()
+                            .enumerate()
+                            .map(|(i, child)| (8 + i * 8, *child))
+                            .collect();
+                        emit_fields(&mut b, &fields);
+                        b.ins().jump(done, &[]);
+                        b.switch_to_block(next);
+                    }
+                    b.ins().jump(done, &[]);
+                    b.switch_to_block(done);
+                }
+                _ => unreachable!(),
+            }
+            b.ins().return_(&[]);
+            b.seal_all_blocks();
+            b.finalize();
+            module
+                .define_function(scanner, &mut ctx)
+                .map_err(|e| e.to_string())?;
+        }
+
+        let mut ctx = module.make_context();
+        ctx.func.signature = sig.clone();
+        let drop_str = module.declare_func_in_func(rt.str_drop, &mut ctx.func);
+        let drop_list = module.declare_func_in_func(rt.list_drop, &mut ctx.func);
+        let drop_str_list = module.declare_func_in_func(rt.list_drop_str, &mut ctx.func);
+        let drop_lists = module.declare_func_in_func(rt.list_drop_lists, &mut ctx.func);
+        let drop_boxed = module.declare_func_in_func(rt.list_drop_boxed, &mut ctx.func);
+        let drop_deferred = module.declare_func_in_func(rt.drop_deferred, &mut ctx.func);
+        let scan = scanners[index].map(|id| module.declare_func_in_func(id, &mut ctx.func));
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        let value = b.block_params(entry)[0];
+        match &node.release {
+            ReleaseClass::Trivial => {}
+            ReleaseClass::Runtime(RuntimeRelease::String) => {
+                b.ins().call(drop_str, &[value]);
+            }
+            ReleaseClass::Runtime(kind) => {
+                let symbol = match kind {
+                    RuntimeRelease::String => unreachable!(),
+                    RuntimeRelease::Map => "avocet_map_drop_v1",
+                    RuntimeRelease::Closure => "avocet_closure_drop",
+                    RuntimeRelease::Pool => "avocet_arena_drop",
+                    RuntimeRelease::PythonObject => "avocet_py_object_drop",
+                    RuntimeRelease::PythonError => "avocet_py_error_drop",
+                    RuntimeRelease::Tensor => "avocet_tensor_drop",
+                    RuntimeRelease::Database => "avocet_db_drop",
+                    RuntimeRelease::Network => "avocet_net_drop",
+                };
+                let core = avocet_rt::core_fn_index(symbol)
+                    .ok_or_else(|| format!("missing runtime release {symbol}"))?;
+                let drop = module.declare_func_in_func(rt.core[core], b.func);
+                b.ins().call(drop, &[value]);
+            }
+            ReleaseClass::List(child) => match plan.nodes[*child].release {
+                ReleaseClass::Trivial => {
+                    b.ins().call(drop_list, &[value]);
+                }
+                ReleaseClass::Runtime(RuntimeRelease::String) => {
+                    b.ins().call(drop_str_list, &[value]);
+                }
+                ReleaseClass::Runtime(RuntimeRelease::Closure) => {
+                    let core = avocet_rt::core_fn_index("avocet_list_drop_closures")
+                        .ok_or("missing runtime release avocet_list_drop_closures")?;
+                    let drop = module.declare_func_in_func(rt.core[core], b.func);
+                    b.ins().call(drop, &[value]);
+                }
+                ReleaseClass::List(inner) => {
+                    let strings = matches!(
+                        plan.nodes[inner].release,
+                        ReleaseClass::Runtime(RuntimeRelease::String)
+                    );
+                    let strings = b.ins().iconst(types::I8, i64::from(strings));
+                    b.ins().call(drop_lists, &[value, strings]);
+                }
+                ReleaseClass::Product { .. } | ReleaseClass::Variant { .. } => {
+                    let elem = &plan.nodes[*child];
+                    let scan = module
+                        .declare_func_in_func(scanners[*child].expect("element scanner"), b.func);
+                    let scan = b.ins().func_addr(ptr_ty, scan);
+                    let fixed_size = match &elem.release {
+                        ReleaseClass::Product { .. } => Some(layouts.record_layout(&elem.ty)?.size),
+                        ReleaseClass::Variant { .. }
+                            if matches!(elem.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                        {
+                            Some(16)
+                        }
+                        ReleaseClass::Variant { variants }
+                            if variants
+                                .iter()
+                                .all(|v| v.len() == variants.first().map_or(0, Vec::len)) =>
+                        {
+                            Some((1 + variants.first().map_or(0, Vec::len)) * 8)
+                        }
+                        _ => None,
+                    };
+                    if let Some(size) = fixed_size {
+                        let size = b.ins().iconst(types::I64, size as i64);
+                        b.ins().call(drop_boxed, &[value, size, scan]);
+                    } else {
+                        let ReleaseClass::Variant { variants } = &elem.release else {
+                            unreachable!()
+                        };
+                        let sizer = compile_planned_variant_sizer(module, variants, ptr_ty)?;
+                        let sizer = module.declare_func_in_func(sizer, b.func);
+                        let sizer = b.ins().func_addr(ptr_ty, sizer);
+                        let core = avocet_rt::core_fn_index("avocet_list_drop_sized")
+                            .ok_or("missing runtime release avocet_list_drop_sized")?;
+                        let drop = module.declare_func_in_func(rt.core[core], b.func);
+                        b.ins().call(drop, &[value, sizer, scan]);
+                    }
+                }
+                _ => return Err(format!("unsupported planned list release for {}", node.ty)),
+            },
+            ReleaseClass::Product { .. } | ReleaseClass::Variant { .. } => {
+                // An enum's size depends on its active tag, so do not inspect a null optional.
+                let live = b.create_block();
+                let done = b.create_block();
+                let non_null = b.ins().icmp_imm(IntCC::NotEqual, value, 0);
+                b.ins().brif(non_null, live, &[], done, &[]);
+                b.switch_to_block(live);
+                let size = match &node.release {
+                    ReleaseClass::Product { .. } => {
+                        let layout = layouts.record_layout(&node.ty)?;
+                        b.ins().iconst(types::I64, layout.size as i64)
+                    }
+                    ReleaseClass::Variant { variants }
+                        if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
+                    {
+                        b.ins().iconst(types::I64, 16)
+                    }
+                    ReleaseClass::Variant { variants } => {
+                        let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
+                        let mut size = b.ins().iconst(
+                            types::I64,
+                            variants.first().map_or(8, |v| (1 + v.len()) * 8) as i64,
+                        );
+                        for (tag_value, fields) in variants.iter().enumerate().skip(1) {
+                            let matches = b.ins().icmp_imm(IntCC::Equal, tag, tag_value as i64);
+                            let variant_size =
+                                b.ins().iconst(types::I64, ((1 + fields.len()) * 8) as i64);
+                            size = b.ins().select(matches, variant_size, size);
+                        }
+                        size
+                    }
+                    _ => unreachable!(),
+                };
+                let align = b.ins().iconst(types::I64, 8);
+                let scan = b.ins().func_addr(ptr_ty, scan.expect("box scanner"));
+                b.ins().call(drop_deferred, &[value, size, align, scan]);
+                b.ins().jump(done, &[]);
+                b.switch_to_block(done);
+            }
+        }
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+        module
+            .define_function(releases[index], &mut ctx)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(releases[plan.root])
+}
+
+/// Builds pointer-slot Map callbacks from the concrete shared ownership plan.
 pub(super) fn compile_map_value_callbacks<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     meta: &ProgramMeta<'_>,
-    ty: &Ty,
+    plan: &avocet_mir::MapValuePlan,
     ptr_ty: Type,
 ) -> Result<(FuncId, FuncId), String> {
-    let release = compile_value_release(module, rt, meta, ty, ptr_ty)?;
+    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+    let release = compile_planned_release(module, rt, &layouts, plan, ptr_ty)?;
 
     let mut clone_sig = module.make_signature();
     clone_sig

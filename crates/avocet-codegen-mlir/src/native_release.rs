@@ -1069,9 +1069,13 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ["key_kind", "value_size", "value_align", "value_release"]
                         .iter()
                         .all(|key| attrs.iter().any(|(name, _)| name == key))
-                        && operands
-                            .iter()
-                            .all(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                        && operands.iter().all(|(_, ty)| {
+                            box_payload(ty)
+                                || matches!(
+                                    ty,
+                                    MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I128
+                                )
+                        })
                 }
                 "avocet.map_get" => {
                     matches!(
@@ -1113,7 +1117,16 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         .is_some_and(|(_, ty)| matches!(ty, MlirType::AvocetObj | MlirType::I128))
                         && matches!(
                             string_attr(attrs, "value_llvm_ty"),
-                            Some("i1" | "i64" | "i128" | "float" | "double" | "ptr")
+                            Some(
+                                "i1" | "i8"
+                                    | "i16"
+                                    | "i32"
+                                    | "i64"
+                                    | "i128"
+                                    | "float"
+                                    | "double"
+                                    | "ptr"
+                            )
                         )
                 }
                 "avocet.map_contains" => {

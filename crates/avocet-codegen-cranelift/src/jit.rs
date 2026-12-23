@@ -911,15 +911,15 @@ impl<'a> ProgramMeta<'a> {
                 elems.get(idx).map(|ty| (offset, ty.clone()))
             }
             ty => {
-                let (idx, field_ty) = self.struct_field_index(&target_type_name(ty), field)?;
-                let offset = avocet_hir::ValueLayouts::new(self.structs)
-                    .field_offset(ty, idx)
-                    .ok()?;
+                let (idx, _) = self.struct_field_index(&target_type_name(ty), field)?;
+                let layouts = avocet_hir::ValueLayouts::new(self.structs);
+                let offset = layouts.field_offset(ty, idx).ok()?;
+                let field_ty = layouts.record_field_types(ty).ok()?.get(idx)?.clone();
                 // A tuple field points to the tuple its binding built, whose narrow elements
                 // are words (see `jit_ownership::cfg_place_ty`).
-                let field_ty = match field_ty {
-                    Ty::Tuple(_) => jit_ownership::widened(field_ty),
-                    _ => field_ty.clone(),
+                let field_ty = match &field_ty {
+                    Ty::Tuple(_) => jit_ownership::widened(&field_ty),
+                    _ => field_ty,
                 };
                 Some((offset, field_ty))
             }
@@ -4066,7 +4066,6 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
-        "avocet_value_descriptor_v1_for_legacy_kind",
         "avocet_value_descriptor_v1_for_optional_str",
         "avocet_optional_str_drop",
         "avocet_json_encode",
@@ -5335,11 +5334,20 @@ fn compile_native_cfg_body<M: Module>(
                 return Ok(result);
             }
             if callee == "value.__map_get" {
-                let [(map, _), (key, _)] = args else {
+                let [
+                    (
+                        map,
+                        Ty::Map {
+                            value: stored_ty, ..
+                        },
+                    ),
+                    (key, _),
+                ] = args
+                else {
                     return Err("invalid map lookup".into());
                 };
                 let layout =
-                    avocet_hir::ValueLayouts::new(meta.structs).memory_layout(result_ty)?;
+                    avocet_hir::ValueLayouts::new(meta.structs).memory_layout(stored_ty)?;
                 let (slot_size, slot_align) = (
                     layout.size.max(1) as u32,
                     layout.align.trailing_zeros() as u8,
@@ -5391,7 +5399,7 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(present);
-                let value = load_layout_value(builder, out, 0, result_ty);
+                let value = load_layout_value(builder, out, 0, stored_ty);
                 return Ok(value);
             }
             if let Some((kind @ ("spawn" | "timeout"), target)) = jit_task::closure_call(callee) {
@@ -7737,28 +7745,21 @@ fn compile_native_cfg_body<M: Module>(
                                 let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
-                                let layout = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .memory_layout(&value)?;
-                                let (clone_addr, drop_addr) = if let Some(value_kind) =
-                                    jit_values::value_kind(&value)
-                                {
-                                    let kind = builder.ins().iconst(types::I64, value_kind as i64);
-                                    let call = builder.ins().call(
-                                        core_refs["avocet_value_descriptor_v1_for_legacy_kind"],
-                                        &[kind],
-                                    );
-                                    let legacy = builder.inst_results(call)[0];
-                                    (
-                                        builder.ins().load(ptr_ty, MemFlags::new(), legacy, 24),
-                                        builder.ins().load(ptr_ty, MemFlags::new(), legacy, 32),
-                                    )
-                                } else if jit_values::map_inline_layout(&value).is_some() {
+                                let layouts = avocet_hir::ValueLayouts::new(meta.structs);
+                                let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
+                                    .plan(&value)
+                                    .map_err(|error| format!("unsupported Map value {error}"))?;
+                                let layout = &plan.root().layout;
+                                let (clone_addr, drop_addr) = if matches!(
+                                    plan.root().release,
+                                    avocet_mir::ReleaseClass::Trivial
+                                ) {
                                     let null = builder.ins().iconst(ptr_ty, 0);
                                     (null, null)
                                 } else {
                                     let (clone_id, drop_id) =
                                         jit_ownership::compile_map_value_callbacks(
-                                            module, rt_funcs, meta, &value, ptr_ty,
+                                            module, rt_funcs, meta, &plan, ptr_ty,
                                         )?;
                                     let clone_ref =
                                         module.declare_func_in_func(clone_id, builder.func);
