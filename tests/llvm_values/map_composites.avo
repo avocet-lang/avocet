@@ -58,6 +58,16 @@ fn tuple_map_value() -> i64 {
     values[1] = (5, "updated")
     let previous = snapshot[1]
     let current = values[1]
+    let fetched = values.get(1)
+    let removed = values.remove(1)
+    assert match fetched {
+        Some(value) => value.0 == 5 and value.1 == "updated",
+        none => false
+    }
+    assert match removed {
+        Some(value) => value.0 == 5 and value.1 == "updated",
+        none => false
+    }
     return previous.0 + current.0
 }
 
@@ -81,6 +91,12 @@ fn result_map_value() -> i64 {
         Some(Err(message)) => message.len(),
         Some(Ok(_)) => 0,
         none => 0
+    }
+    let removed = values.remove(2)
+    assert match removed {
+        Some(Err(message)) => message == "failure",
+        Some(Ok(_)) => false,
+        none => false
     }
     assert match missing {
         none => true,
@@ -111,6 +127,12 @@ fn enum_map_value() -> i64 {
         Change.Removed(value) => value,
         _ => 0
     }
+    let removed_entry = values.remove(2)
+    assert match removed_entry {
+        Some(Change.Removed(value)) => value == 19,
+        Some(_) => false,
+        none => false
+    }
     return previous + removed
 }
 
@@ -134,7 +156,17 @@ fn list_map_value() -> i64 {
     let mut values: {i64: [str]} = {1: ["a", "bb"]}
     let snapshot = values
     values[1] = ["ccc"]
+    let fetched = values.get(1)
+    assert match fetched {
+        Some(items) => items.len() == 1 and items[0] == "ccc",
+        none => false
+    }
     let saved = snapshot[1]
+    let removed = values.remove(1)
+    assert match removed {
+        Some(items) => items.len() == 1 and items[0] == "ccc",
+        none => false
+    }
     return saved.len()
 }
 

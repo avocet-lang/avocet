@@ -314,6 +314,30 @@ fn llvm_maps_use_generated_descriptors_for_composite_values() {
 }
 
 #[test]
+fn nested_optional_id_map_get_reports_the_current_native_limit() {
+    let dir = scratch("nested_optional_id_get");
+    let source = dir.join("nested_optional_id_get.avo");
+    fs::write(
+        &source,
+        "struct Item { value: i64 }\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 42 })\n    let values: {i64: Id<Item>?} = {1: Some(id)}\n    let fetched = values.get(1)\n    println(fetched == Some(Some(id)))\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .arg("check")
+        .arg("--error-format")
+        .arg("ai-json")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E4017", "{report}");
+    assert!(diagnostic.to_string().contains("Id<Item>??"), "{report}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn cranelift_drops_owned_record_lookup_after_field_projection() {
     let source = repo().join("tests/llvm_values/map_record_projection.avo");
     let output = avocet()

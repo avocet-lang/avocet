@@ -863,6 +863,7 @@ mod map_descriptor_tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    static CLONES: AtomicUsize = AtomicUsize::new(0);
     static DROPS: AtomicUsize = AtomicUsize::new(0);
     static CLONES_BEFORE_FAILURE: AtomicUsize = AtomicUsize::new(usize::MAX);
     static DROP_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -892,6 +893,7 @@ mod map_descriptor_tests {
     }
 
     unsafe extern "C" fn clone_16(dst: *mut u8, src: *const u8) -> i32 {
+        CLONES.fetch_add(1, Ordering::SeqCst);
         unsafe { std::ptr::copy_nonoverlapping(src, dst, 16) };
         MAP_OK
     }
@@ -907,6 +909,7 @@ mod map_descriptor_tests {
     #[test]
     fn v1_moves_clones_and_drops_a_two_word_value() {
         let _guard = DROP_TEST_LOCK.lock().unwrap();
+        CLONES.store(0, Ordering::SeqCst);
         DROPS.store(0, Ordering::SeqCst);
         let descriptor = ValueDescriptorV1 {
             clone_into: Some(clone_16),
@@ -923,8 +926,10 @@ mod map_descriptor_tests {
             unsafe { avocet_map_insert_owned_v1(map, 4, (&mut source as *mut Pair).cast()) },
             MAP_OK
         );
+        assert_eq!(CLONES.load(Ordering::SeqCst), 0);
         assert_eq!(unsafe { avocet_map_contains_v1(map, 4) }, 1);
         assert_eq!(unsafe { avocet_map_contains_v1(map, 5) }, 0);
+        assert_eq!(CLONES.load(Ordering::SeqCst), 0);
 
         let mut out = Pair([0, 0]);
         let mut found = 0;
@@ -934,6 +939,7 @@ mod map_descriptor_tests {
         );
         assert_eq!(found, 1);
         assert_eq!(out, Pair([11, 29]));
+        assert_eq!(CLONES.load(Ordering::SeqCst), 1);
         let native = unsafe { &*map.cast::<NativeMap>() };
         assert!(matches!(
             &native.entries.get(&Key::Scalar(4)).unwrap().storage,
@@ -942,9 +948,28 @@ mod map_descriptor_tests {
 
         let mut copied = std::ptr::null_mut();
         assert_eq!(unsafe { avocet_map_copy_v1(map, &mut copied) }, MAP_OK);
+        assert_eq!(CLONES.load(Ordering::SeqCst), 2);
+        let mut removed = Pair([0, 0]);
+        let mut removed_found = 0;
+        assert_eq!(
+            unsafe {
+                avocet_map_remove_owned_v1(
+                    map,
+                    4,
+                    (&mut removed as *mut Pair).cast(),
+                    &mut removed_found,
+                )
+            },
+            MAP_OK
+        );
+        assert_eq!(removed_found, 1);
+        assert_eq!(removed, Pair([11, 29]));
+        assert_eq!(CLONES.load(Ordering::SeqCst), 2);
         unsafe { drop_16((&mut out as *mut Pair).cast()) };
+        unsafe { drop_16((&mut removed as *mut Pair).cast()) };
         unsafe { avocet_map_drop_v1(map) };
         unsafe { avocet_map_drop_v1(copied) };
+        assert_eq!(CLONES.load(Ordering::SeqCst), 2);
         assert_eq!(DROPS.load(Ordering::SeqCst), 3);
     }
 
@@ -1213,18 +1238,29 @@ mod map_descriptor_tests {
 
     #[test]
     fn v1_cow_consumes_the_owned_reference_and_preserves_the_shared_map() {
-        let descriptor = ValueDescriptorV1::trivial(8, 8);
+        let _guard = DROP_TEST_LOCK.lock().unwrap();
+        CLONES.store(0, Ordering::SeqCst);
+        DROPS.store(0, Ordering::SeqCst);
+        let descriptor = ValueDescriptorV1 {
+            clone_into: Some(clone_16),
+            drop_at: Some(drop_16),
+            ..ValueDescriptorV1::trivial(16, 8)
+        };
         let mut original = std::ptr::null_mut();
         assert_eq!(
             unsafe { avocet_map_new_v1(ValueKind::Scalar as u32, &descriptor, &mut original) },
             MAP_OK
         );
-        let mut value = 91u64;
+        let mut value = [91u64, 17];
         assert_eq!(
-            unsafe { avocet_map_insert_owned_v1(original, 7, (&mut value as *mut u64).cast()) },
+            unsafe { avocet_map_insert_owned_v1(original, 7, value.as_mut_ptr().cast()) },
             MAP_OK
         );
+        let original_header = unsafe { &*crate::alloc::header_ptr_const(original) };
+        assert_eq!(original_header.ref_count(), 0);
         unsafe { avocet_dup(original) };
+        assert_eq!(original_header.ref_count(), 1);
+        assert_eq!(CLONES.load(Ordering::SeqCst), 0);
         let shared = original;
         let mut unique = std::ptr::null_mut();
         assert_eq!(
@@ -1232,11 +1268,19 @@ mod map_descriptor_tests {
             MAP_OK
         );
         assert_ne!(unique, shared);
+        assert_eq!(original_header.ref_count(), 0);
+        assert_eq!(
+            unsafe { &*crate::alloc::header_ptr_const(unique) }.ref_count(),
+            0
+        );
+        assert_eq!(CLONES.load(Ordering::SeqCst), 1);
         assert_eq!(unsafe { avocet_map_len(unique) }, 1);
         assert_eq!(unsafe { avocet_map_len(shared) }, 1);
         unsafe {
             avocet_map_drop_v1(unique);
             avocet_map_drop_v1(shared);
         }
+        assert_eq!(CLONES.load(Ordering::SeqCst), 1);
+        assert_eq!(DROPS.load(Ordering::SeqCst), 2);
     }
 }

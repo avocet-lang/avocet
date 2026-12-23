@@ -8,3 +8,14 @@ pub fn read(map: mut {str: i64}) -> i64 {
     map["from-consumer"] = map["from-consumer"] + 1
     return map["from-consumer"] + lines.len
 }
+
+pub fn make_composite() -> {i64: (i64, str)} {
+    return {1: (4, "producer")}
+}
+
+pub fn read_composite(map: mut {i64: (i64, str)}) -> i64 {
+    let before = map[1]
+    map[1] = (before.0 + 1, "producer-updated")
+    let after = map[1]
+    return after.0
+}
