@@ -47,18 +47,20 @@
 ### 0.1.4 — 기본 기능
 
 - [ ] LANG-1, LANG-3~6: 맵 조작과 순회, 리스트 조작, 수학 함수, 범위 반복과 컴파일 타임 Attribute의 범위 및 규칙을 확정하고 구현한다. LANG-6 중 구조적 동등 비교는 0.1.7로 옮겼다.
-- [ ] LANG-7의 공통 값 계약, 런타임과 Cranelift 연결(w2~w3)을 마친다. 공통 Map 구현과 LLVM 통합은 0.1.6에서 진행한다.
+- [ ] LANG-7의 공통 값 계약, 런타임과 Cranelift 연결(w2~w3)을 마친다. 공통 Map 구현과 LLVM 통합은 0.1.5에서 진행한다.
+- [ ] 0.1.4는 v0.1.3 대비 Map 삽입·조회 성능이 저하된 상태(정수 키 +70~74%, 문자열 키 +24~42%)를 알려진 문제로 명시하고, 해소는 0.1.5에서 한다.
 - [ ] LANG-2 (`break`·`continue`)는 [ADR-0017](../adr/0017-defer-lang-2-until-iteration-rfc-review.md)에 따라 보류한다. 함수형 반복 연산 대안은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 범위와 버전을 정한다.
 - 근거: [주간 일정](schedule-0.1.4.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [ADR-0018](../adr/0018-generic-map-value-storage.md), [Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md).
 
-### 0.1.5 — 미정
-
-범위를 정하지 않았다. 이전의 빌드와 배포 도구 작업은 0.1.8로 옮겼다. [0.1.5 일정](schedule-0.1.5.md)
-
-### 0.1.6 — 공통 Map 구현
+### 0.1.5 — 공통 Map 구현
 
 - [ ] LANG-7 범용 맵 저장을 공통 값·소유권·ABI 계약에 맞춰 구현하고 복합 값, 다중 워드 값, LLVM 혼합 실행, 메모리 안전성과 성능을 검증한다.
-- 근거: [주간 일정](schedule-0.1.6.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [공통 Map 구현 설계](../design/memory/common-map-implementation.md), [LANG-7](#작업-정의-및-완료-조건).
+- [ ] 0.1.4에서 v0.1.3 대비 느려진 Map 삽입·조회 성능을 회복한다.
+- 근거: [주간 일정](schedule-0.1.5.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [공통 Map 구현 설계](../design/memory/common-map-implementation.md), [LANG-7](#작업-정의-및-완료-조건).
+
+### 0.1.6 — 미정
+
+범위를 정하지 않았다. 이전의 빌드와 배포 도구 작업은 0.1.8로 옮겼다. [0.1.6 일정](schedule-0.1.6.md)
 
 ### 0.1.7 — WASM과 LLVM 지원
 
@@ -101,7 +103,7 @@
 | LANG-4 | 0.1.4 | 수학 연산자와 메서드를 추가하고 우선순위, 결합 방향, 지원 타입과 시프트 범위를 정한다. |
 | LANG-5 | 0.1.4 | 정수 범위 반복과 `enumerate`의 범위 및 동작을 정한다. |
 | LANG-6 | 0.1.4, 0.1.7 | 선언 Attribute(`@inline`, `@deprecated`, `@experimental`)는 0.1.4, 구조적 동등 비교는 0.1.7에 추가한다. Attribute의 적용 대상·인자·진단은 [RFC-0020](../rfcs/0020-language-attributes.md)이 정하며 조건부 컴파일은 제외한다. 구조적 동등 비교는 [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 Verification, 실제 LLVM 선택과 WASM 지원 범위를 검증한다. |
-| LANG-7 | 0.1.6 | 범용 맵 저장을 구현한다. RFC-0008 검증 행렬, 실제 LLVM 혼합 실행과 엄격 할당 감사를 통과한다. |
+| LANG-7 | 0.1.5 | 범용 맵 저장을 구현한다. RFC-0008 검증 행렬, 실제 LLVM 혼합 실행과 엄격 할당 감사를 통과한다. |
 | TOOL-1 | 0.1.8 | `println`만 사용하는 실행 파일이 1 MB 이하가 되도록 미사용 런타임을 제외한다. |
 | TOOL-2 | 0.1.8 | 작은 파일의 Debug 빌드 링크 시간이 150 ms 이하가 되도록 개선한다. |
 | TOOL-3 | 0.1.8 | 일반 CI에서 배포 패키지 스모크 검사를 수행한다. |

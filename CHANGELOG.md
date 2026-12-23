@@ -7,6 +7,10 @@ Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
 Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its validation is in the [release gate](docs/reports/release-validation/v0.1.4-release-gate.md). The compact language specification is `v0.4.18`.
 
+### Known issues
+
+- **Map performance regressed.** Inserting into and looking up a native Map is slower than in 0.1.3: 70–74% with integer keys and 24–42% with string keys in the release gate benchmarks. The cause is the generic Map value storage ABI. Release 0.1.5 restores the performance with the common Map implementation.
+
 ### Added
 
 - **Map queries and iteration (LANG-1).** `m.contains(key)`, `m.get(key) -> V?`, `m.remove(key) -> V?` and `m.keys()` work on native targets. `for (key, value) in map` visits each entry of the Map as it was when the loop started exactly once, in no defined order; the body may change the Map.

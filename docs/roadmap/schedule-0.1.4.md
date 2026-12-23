@@ -2,7 +2,7 @@
 
 ## Objective
 
-LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장의 기반(w2~w3)을 구현·검증한다. LANG-7의 공통 Map 구현과 LLVM·Cranelift 통합은 [0.1.6 일정](schedule-0.1.6.md)에서, LANG-6 중 구조적 동등 비교는 [0.1.7 일정](schedule-0.1.7.md)에서 진행한다. 이 patch의 LANG-6은 선언 Attribute다. `break`·`continue`인 LANG-2는 보류하며 함수형 반복 연산은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 별도로 범위와 버전을 정한다. LANG-7은 특정 Optional 타입의 예외 처리가 아니라 [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 일반 계약을 구현하고 검증한다.
+LANG-1, LANG-3~6의 기능과 LANG-7 범용 Map 저장의 기반(w2~w3)을 구현·검증한다. LANG-7의 공통 Map 구현과 LLVM·Cranelift 통합은 [0.1.5 일정](schedule-0.1.5.md)에서, LANG-6 중 구조적 동등 비교는 [0.1.7 일정](schedule-0.1.7.md)에서 진행한다. 이 patch의 LANG-6은 선언 Attribute다. `break`·`continue`인 LANG-2는 보류하며 함수형 반복 연산은 [RFC-0017](../rfcs/0017-functional-iteration-and-early-termination.md) 검토 후 별도로 범위와 버전을 정한다. LANG-7은 특정 Optional 타입의 예외 처리가 아니라 [RFC-0008](../rfcs/0008-generic-map-value-storage.md)의 일반 계약을 구현하고 검증한다.
 
 ## Related Documents
 
@@ -98,13 +98,13 @@ LANG-6 구조적 동등 비교는 완료 기록을 포함해 [0.1.7-w1](schedule
   - [x] Debug·Release 증분 빌드 성능 측정(최초 빌드, 변경 없는 재빌드, 단일 함수 변경, API 상태 변경)과 보고서 기록.
   - [x] 설계·RFC·ADR·명세·보고서 일관성 확인, 문서 검사(문제 0), 신규 소스·테스트·문서 파일의 git 추적.
 
-### 0.1.4-w9 — 0.1.6으로 이동
+### 0.1.4-w9 — 0.1.5로 이동
 
-LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함해 [0.1.6-w1](schedule-0.1.6.md#016-w1--lang-7-공통-map-구현-및-llvmcranelift-통합)로 옮겼다. 보고서와 RFC의 `0.1.4-w9` 표기는 이동 전에 실행한 작업을 가리킨다.
+LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함해 [0.1.5-w1](schedule-0.1.5.md#015-w1--lang-7-공통-map-구현-및-llvmcranelift-통합)로 옮겼다. 보고서와 RFC의 `0.1.4-w9` 표기는 이동 전에 실행한 작업을 가리킨다.
 
 ### 0.1.4-w10 — LANG-1·3~6 통합 검증 및 릴리스 게이트
 
-- [ ] LANG-1·3~5와 LANG-6 Attribute의 경계·상호작용 회귀를 통합 검증한다. LANG-6 구조적 동등 비교의 통합 검증은 [0.1.7 일정](schedule-0.1.7.md)에서 한다. LANG-7의 통합 검증은 [0.1.6-w2](schedule-0.1.6.md#016-w2--lang-7-통합-검증-및-릴리스-게이트)에서 한다. LANG-4 수치 연산의 승인 계약을 WASM에서 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+- [ ] LANG-1·3~5와 LANG-6 Attribute의 경계·상호작용 회귀를 통합 검증한다. LANG-6 구조적 동등 비교의 통합 검증은 [0.1.7 일정](schedule-0.1.7.md)에서 한다. LANG-7의 통합 검증은 [0.1.5-w2](schedule-0.1.5.md#015-w2--lang-7-통합-검증-및-릴리스-게이트)에서 한다. LANG-4 수치 연산의 승인 계약을 WASM에서 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
   - [x] LANG-4 WASM 현황 조사: 정수 산술·비트 연산·`abs`/`min`/`max`·부동소수점 산술과 비교는 JIT와 일치했다. 시프트, `clamp`, `i64`/`u64`/`f32`/`f64` 변환, 실수·`u64` 형식화, `to_fixed`는 빌드에서 거부됐고 `println(u32)`는 부호 있는 값으로 출력됐다.
   - [x] WASM에 RFC-0022 시프트(`E3024`), `clamp`(`E3025`), `i64`·`u64`·`f32`·`f64` 변환과 복합 시프트 대입을 구현하고 `print`의 `u32` 출력을 고쳤다. [`numeric_contract.avo`](../../tests/wasm/numeric_contract.avo)의 112줄 출력이 JIT·Debug·실제 LLVM Release(10/10)·WASM에서 같고, 트랩 16건이 JIT와 같은 코드를 낸다([`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
   - [x] WASM의 실수·`u64` 형식화, `to_fixed`, 실수 `to_str`는 구현하지 않고 빌드 오류를 회귀로 고정했다. 진단 필드 미전달과 함께 [기술 부채](technical-debt.md)에 기록했다.
@@ -116,7 +116,7 @@ LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함�
   - [x] 전체 워크스페이스 회귀(LLVM·Wasmtime 필수) 757 통과, 환경 원인 9건은 Python Wasmtime 경로로 재실행해 통과. `cargo fmt --check`, Clippy, `tools/check-docs.py` 통과.
   - [x] CI 동등 검사: `wasm_cli_e2e` 16/16, 공개 예제 31개·데모 12경로(건너뜀 0), Python 프로토타입 비교 12/12, 포매터·퍼즈, C 콜백·CPython 테스트.
   - [x] v0.1.3 대비 언어 기능 18개 입력과 `numeric_loop`(+1.08%)를 15회 교대 측정했다([비교 JSON](../reports/benchmarks/0.1.4-w10-language-feature-comparison.json)).
-  - [ ] Map 삽입·조회 회귀(정수 키 +70~74%, 문자열 키 +24~42%) 해소. `git bisect`로 0.1.4-w2의 `23f82b6`(v1 Map ABI)이 원인임을 확인했고 함수 단위 원인은 미확인이다. [기술 부채](technical-debt.md)에 기록했다.
+  - [x] Map 삽입·조회 회귀(정수 키 +70~74%, 문자열 키 +24~42%)를 0.1.4의 알려진 문제로 `CHANGELOG.md`와 [릴리스 문서](releases/v0.1.4.md)에 명시하고, 해소를 [0.1.5 일정](schedule-0.1.5.md)으로 옮겼다. `git bisect`로 0.1.4-w2의 `23f82b6`(v1 Map ABI)이 원인임을 확인했고 함수 단위 원인은 미확인이다. [기술 부채](technical-debt.md)에 기록했다.
   - [x] Linux x86-64 배포 아카이브 `--smoke` 통과.
   - [x] [릴리스 게이트 보고서](../reports/release-validation/v0.1.4-release-gate.md)와 [v0.1.4 릴리스 문서](releases/v0.1.4.md)를 작성했다. 판정은 릴리스 보류다.
   - [ ] 태그 커밋의 원격 CI, 비Linux 배포 아카이브 스모크, `v0.1.4` 태그. 이 환경에서 수행하지 않는다.
@@ -128,4 +128,4 @@ LANG-7 공통 Map 구현 및 LLVM·Cranelift 통합은 완료 기록을 포함�
 
 ## Status
 
-제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2~w3의 LANG-7 공통 값 계약, 런타임과 Cranelift 연결은 큰 정렬 타입의 lowering 검증만 남았다. 이후 LANG-7 작업은 [0.1.6 일정](schedule-0.1.6.md)에 있다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐다. 구조적 비교의 구현·회귀·성능 검증은 [0.1.7 일정](schedule-0.1.7.md)으로 옮겼다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. w10 통합 검증과 RFC-0022 WASM 검증은 통과했으나 v1 Map ABI의 Map 성능 회귀와 원격 CI·다른 플랫폼 미확인으로 [릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md) 판정은 보류다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
+제안 일정이다. w1 기준선과 RFC-0008 승인은 완료했고, w2~w3의 LANG-7 공통 값 계약, 런타임과 Cranelift 연결은 큰 정렬 타입의 lowering 검증만 남았다. 이후 LANG-7 작업은 [0.1.5 일정](schedule-0.1.5.md)에 있다. LANG-4 W5의 수치 연산 의미론, JIT·Debug·실제 LLVM Release 회귀 및 성능 게이트는 RFC-0022와 [W5 성능 보고서](../reports/benchmarks/0.1.4-w5-numeric-performance.md)의 근거에 따라 완료했다. 런타임과 backend 호출부는 RFC-0008 논리 ABI로 이관했다. 반복 의미론은 승인된 RFC-0018·ADR-0019·IterationPlan 설계에 반영되었다. 메모리 자원 고갈 최적화 정책 RFC-0021은 Draft이고, Pool/Id identity 안정성 RFC-0023과 구조적 비교 RFC-0019는 승인됐다. 구조적 비교의 구현·회귀·성능 검증은 [0.1.7 일정](schedule-0.1.7.md)으로 옮겼다. Attribute RFC-0020은 승인되어 ADR-0020과 설계에 따라 구현했고, RFC Verification 항목별 검증을 w8 보고서로 완료했다. w10 통합 검증과 RFC-0022 WASM 검증은 통과했다. v1 Map ABI의 Map 성능 회귀는 0.1.4의 알려진 문제로 명시하고 해소를 [0.1.5 일정](schedule-0.1.5.md)으로 옮겼다. 원격 CI·다른 플랫폼 미확인으로 [릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md) 판정은 보류다. LANG-2 및 함수형 조기 종료 범위는 RFC-0017 검토 후 별도로 결정한다. 0.1.2 사전 검토는 LANG-7 구현과 별도 범위로 유지한다.
