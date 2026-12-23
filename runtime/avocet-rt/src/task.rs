@@ -1045,3 +1045,227 @@ pub unsafe extern "C" fn avocet_task_scope_close(scope_ptr: *mut u8) -> u64 {
     }
     trap
 }
+
+#[cfg(test)]
+mod timeout_cancellation_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// RAII guard ensuring a native scope is always cancelled and joined before the test frame
+    /// it references is dropped, even if an assertion or watchdog fails.
+    struct ScopeGuard(*mut u8);
+
+    impl ScopeGuard {
+        fn enter() -> Self {
+            Self(avocet_task_scope_enter())
+        }
+
+        fn ptr(&self) -> *mut u8 {
+            self.0
+        }
+
+        fn close(mut self) -> u64 {
+            let ptr = std::mem::replace(&mut self.0, std::ptr::null_mut());
+            unsafe { avocet_task_scope_close(ptr) }
+        }
+    }
+
+    impl Drop for ScopeGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                let ptr = std::mem::replace(&mut self.0, std::ptr::null_mut());
+                unsafe {
+                    avocet_task_scope_cancel(ptr);
+                    avocet_task_scope_close(ptr);
+                }
+            }
+        }
+    }
+
+    struct SlowFrame {
+        state: AtomicUsize,
+        body_entered: AtomicUsize,
+        defer_runs: AtomicUsize,
+        resumed_after_cancel: AtomicUsize,
+        defer_ready: (Mutex<bool>, Condvar),
+        events: Mutex<Vec<&'static str>>,
+    }
+
+    impl SlowFrame {
+        fn new() -> Self {
+            Self {
+                state: AtomicUsize::new(0),
+                body_entered: AtomicUsize::new(0),
+                defer_runs: AtomicUsize::new(0),
+                resumed_after_cancel: AtomicUsize::new(0),
+                defer_ready: (Mutex::new(false), Condvar::new()),
+                events: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// Bounded wait for `defer` registration so a runtime regression fails promptly
+        /// instead of hanging; `ScopeGuard` guarantees safe cleanup on timeout/panic.
+        fn wait_until_defer_registered(&self, timeout: Duration) -> bool {
+            let (lock, cv) = &self.defer_ready;
+            let guard = lock.lock().unwrap();
+            let (ready, _) = cv
+                .wait_timeout_while(guard, timeout, |ready| !*ready)
+                .unwrap();
+            *ready
+        }
+    }
+
+    /// Mirrors a lowered `async fn` that registers `defer` and parks indefinitely until
+    /// cancelled (`while not task.is_cancelled() { await task.sleep_ms(...) }`), so it can
+    /// never complete normally before cancellation arrives.
+    unsafe extern "C" fn park_until_cancelled_poll(raw: *mut u8) -> i64 {
+        let frame = unsafe { &*raw.cast::<SlowFrame>() };
+        match frame.state.load(Ordering::Acquire) {
+            0 => {
+                frame.body_entered.fetch_add(1, Ordering::AcqRel);
+                frame.events.lock().unwrap().push("entered");
+                frame.state.store(1, Ordering::Release);
+                frame.events.lock().unwrap().push("defer_registered");
+                let (lock, cv) = &frame.defer_ready;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+                // Park in 24-hour chunks; state 1 stays parked until cancellation.
+                86_400_000
+            }
+            1 => {
+                if avocet_task_current_cancelled() != 0 {
+                    frame.state.store(2, Ordering::Release);
+                    frame.defer_runs.fetch_add(1, Ordering::AcqRel);
+                    frame.events.lock().unwrap().push("cleaned");
+                    -1
+                } else {
+                    // Spurious wakeup without cancellation: remain parked rather than completing.
+                    86_400_000
+                }
+            }
+            _ => {
+                frame.resumed_after_cancel.fetch_add(1, Ordering::AcqRel);
+                frame.events.lock().unwrap().push("resumed");
+                -1
+            }
+        }
+    }
+
+    /// Closure adapter matching Cranelift's `avocet_task_spawn_words` lowering: drives
+    /// `park_until_cancelled_poll` via `avocet_task_run` (`drive_poll`).
+    unsafe extern "C" fn slow_adapter_poll(words: *mut u8) -> i64 {
+        let raw_ptr = unsafe { *words.cast::<u64>().add(2) } as *mut u8;
+        let completed = unsafe { avocet_task_run(park_until_cancelled_poll, raw_ptr) };
+        if completed != 0 { 0 } else { -1 }
+    }
+
+    unsafe extern "C" fn noop_cleanup(_words: *mut u8) {}
+
+    #[test]
+    fn cancellation_before_first_poll_never_enters_body_or_runs_defer() {
+        // 1. Pre-cancelled scope submitted via `avocet_task_spawn_words` + `avocet_task_timeout_words`.
+        //    Declare `frame` before `scope` so `ScopeGuard::drop` always joins before `frame` frees.
+        let frame = Box::new(SlowFrame::new());
+        let capture = std::ptr::from_ref(frame.as_ref()) as u64;
+        let scope = ScopeGuard::enter();
+        unsafe { avocet_task_scope_cancel(scope.ptr()) };
+        let handle = unsafe {
+            avocet_task_spawn_words(scope.ptr(), slow_adapter_poll, noop_cleanup, &capture, 1)
+        };
+        let mut out = [0u64; 2];
+        let ready =
+            unsafe { avocet_task_timeout_words(scope.ptr(), handle, 5_000, out.as_mut_ptr()) };
+        let trap = scope.close();
+
+        assert_eq!(ready, 0);
+        assert_eq!(trap, 0);
+        assert_eq!(frame.body_entered.load(Ordering::Acquire), 0);
+        assert_eq!(frame.defer_runs.load(Ordering::Acquire), 0);
+        assert_eq!(frame.resumed_after_cancel.load(Ordering::Acquire), 0);
+        assert!(frame.events.lock().unwrap().is_empty());
+
+        // 2. Queued task whose token is cancelled before `poll_once` runs (exact CI race
+        //    reproduced deterministically without relying on timers).
+        let queued_frame = Box::new(SlowFrame::new());
+        let mut words = [0u64, 0u64, std::ptr::from_ref(queued_frame.as_ref()) as u64];
+        let token = CancelToken::new();
+        let completion: Completion = Arc::new((Mutex::new(None), Condvar::new()));
+        let job = ScheduledTask {
+            poll: slow_adapter_poll,
+            frame: words.as_mut_ptr().cast::<u8>().expose_provenance(),
+            token: token.clone(),
+            scope_token: None,
+            audit: crate::alloc::TaskAudit::default(),
+            completion: Arc::clone(&completion),
+            suspended_at: Instant::now(),
+            delay: Duration::ZERO,
+        };
+        token.cancel();
+        job.poll_once(TaskPool::shared());
+
+        assert_eq!(*completion.0.lock().unwrap(), Some(false));
+        assert_eq!(queued_frame.body_entered.load(Ordering::Acquire), 0);
+        assert_eq!(queued_frame.defer_runs.load(Ordering::Acquire), 0);
+        assert_eq!(queued_frame.resumed_after_cancel.load(Ordering::Acquire), 0);
+        assert!(queued_frame.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancellation_after_defer_registration_runs_defer_once_before_timeout_returns() {
+        // Explicit Condvar rendezvous guarantees `defer` is registered before
+        // `avocet_task_timeout_words` triggers cancellation, verifying cleanup-before-return
+        // ordering even under parallel load.
+        thread::scope(|s| {
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                handles.push(s.spawn(|| {
+                    for _ in 0..16 {
+                        // `frame` outlives `scope`: on any panic/watchdog expiry, `ScopeGuard`
+                        // cancels and joins the worker before `frame` is deallocated.
+                        let frame = Box::new(SlowFrame::new());
+                        let capture = std::ptr::from_ref(frame.as_ref()) as u64;
+                        let scope = ScopeGuard::enter();
+                        let handle = unsafe {
+                            avocet_task_spawn_words(
+                                scope.ptr(),
+                                slow_adapter_poll,
+                                noop_cleanup,
+                                &capture,
+                                1,
+                            )
+                        };
+                        assert!(
+                            frame.wait_until_defer_registered(Duration::from_secs(5)),
+                            "worker did not register defer within 5s watchdog"
+                        );
+
+                        let mut out = [0u64; 2];
+                        let ready = unsafe {
+                            avocet_task_timeout_words(scope.ptr(), handle, 1, out.as_mut_ptr())
+                        };
+                        frame.events.lock().unwrap().push("timeout_returned");
+                        let trap = scope.close();
+
+                        assert_eq!(ready, 0);
+                        assert_eq!(trap, 0);
+                        assert_eq!(frame.body_entered.load(Ordering::Acquire), 1);
+                        assert_eq!(frame.defer_runs.load(Ordering::Acquire), 1);
+                        assert_eq!(frame.resumed_after_cancel.load(Ordering::Acquire), 0);
+                        assert_eq!(
+                            *frame.events.lock().unwrap(),
+                            vec![
+                                "entered",
+                                "defer_registered",
+                                "cleaned",
+                                "timeout_returned",
+                            ]
+                        );
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+    }
+}
