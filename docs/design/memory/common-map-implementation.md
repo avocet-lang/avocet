@@ -11,7 +11,7 @@ related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, 
 
 # 공통 Map 구현
 
-> 검토 중인 설계다. S0~S2가 구현되어 있으며 S3 이후는 구현하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
+> 검토 중인 설계다. S0~S3가 구현되어 있으며 S4 이후는 구현하지 않았다. 측정값은 "실측", 설계에서 계산한 값은 "설계 예상"으로 표시한다.
 
 ## 목적과 범위
 
@@ -782,7 +782,7 @@ S3는 런타임 내부만 바꾸므로 S1·S2와 병렬로 할 수 있다.
 
 ## Implementation Status
 
-S0~S2(`0.1.5-w1`~`w3`)가 구현되어 있으며 S3~S6은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
+S0~S3(`0.1.5-w1`~`w4`)가 구현되어 있으며 S4~S6은 아직 시작하지 않았다. 현재 Map의 구현 상태는 [범용 Map 값 저장](generic-map-value-storage.md#implementation-status)에 있다.
 
 ## Related Documents
 

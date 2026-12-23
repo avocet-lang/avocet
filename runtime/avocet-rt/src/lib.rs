@@ -108,4 +108,9 @@ pub use task::{
 mod values;
 pub use values::{
     AVOCET_MAP_ITER_STATE_BYTES, CloneIntoV1, DropAtV1, MapKeyKind, ValueDescriptorV1, ValueKind,
+    avocet_map_contains_v1, avocet_map_copy_v1, avocet_map_cow_owned_v1, avocet_map_drop_v1,
+    avocet_map_get_owned_v1, avocet_map_insert_owned_v1, avocet_map_iter_begin_v1,
+    avocet_map_iter_end_v1, avocet_map_iter_next_v1, avocet_map_iter_state_size_v1,
+    avocet_map_keys_v1, avocet_map_len, avocet_map_lookup_borrowed_v1, avocet_map_new_v1,
+    avocet_map_remove_owned_v1, map_table_capacity,
 };

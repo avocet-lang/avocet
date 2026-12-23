@@ -95,17 +95,19 @@
 
 ### 0.1.5-w4 — Runtime Map 저장소 및 메모리 효율 개선 (S3)
 
-- [ ] **Descriptor 단일 저장:** 엔트리마다 저장되는 `ValueDescriptorV1`을 Map 객체당 하나로 통합한다.
-- [ ] `NativeMap`, `SlotStorage`, `OwnedSlot` 등의 책임을 분리하고 초기화 상태 및 typed drop의 단일 소유자를 명확히 한다.
-- [ ] Map 내부 슬롯은 초기화된 값만 보유하고, Map 외부 임시 슬롯은 명시적인 초기화 상태와 descriptor를 이용해 관리하도록 한다.
-- [ ] ZST, 좁은 trivial 값, 한 워드 값, 두 워드 값 및 Indirect 값에 대한 공통 저장 정책을 적용한다.
-- [ ] 16-byte 이하 trivial 값은 별도의 값별 힙 할당, clone/drop callback 호출 및 RC 연산 없이 저장한다.
-- [ ] **엔트리 메모리 축소:** 64-bit 환경에서 기존 88-byte 엔트리를 40-byte 이하로 축소하는 설계를 구현하고 실제 `size_of`, 테이블 용량 및 원소당 메모리 사용량을 측정한다.
-- [ ] Inline8과 Inline16을 별도로 유지할 필요가 있는지 실제 메모리·캐시·실행 성능을 측정하여 결정한다.
-- [ ] **할당 없는 문자열 키 조회:** `get`, `contains`, `remove`가 임시 소유 문자열 키를 만들지 않고 borrowed key lookup을 사용하도록 한다.
-- [ ] 중복 문자열 키 교체, HashMap 재배치, 부분 복사 실패, 중첩 Map 해제 및 deferred drop에서 소유권 누락과 중복 해제가 발생하지 않도록 한다.
-- [ ] 독점 Map의 변경에는 불필요한 COW가 없고 공유 Map의 변경에서만 필요한 복제가 수행되는지 검증한다.
-- [ ] 기존 `ValueDescriptorV1` ABI와 공개 Map API를 유지한다.
+- [x] **Descriptor 단일 저장:** 엔트리마다 저장되는 `ValueDescriptorV1`을 Map 객체당 하나로 통합한다.
+- [x] `NativeMap`, `SlotStorage`, `OwnedSlot` 등의 책임을 분리하고 초기화 상태 및 typed drop의 단일 소유자를 명확히 한다.
+- [x] Map 내부 슬롯은 초기화된 값만 보유하고, Map 외부 임시 슬롯은 명시적인 초기화 상태와 descriptor를 이용해 관리하도록 한다.
+- [x] ZST, 좁은 trivial 값, 한 워드 값, 두 워드 값 및 Indirect 값에 대한 공통 저장 정책을 적용한다.
+- [x] 16-byte 이하 trivial 값은 별도의 값별 힙 할당, clone/drop callback 호출 및 RC 연산 없이 저장한다.
+- [x] **엔트리 메모리 축소:** 64-bit 환경에서 기존 88-byte 엔트리를 40-byte 이하로 축소하는 설계를 구현하고 실제 `size_of`, 테이블 용량 및 원소당 메모리 사용량을 측정한다.
+- [x] Inline8과 Inline16을 별도로 유지할 필요가 있는지 실제 메모리·캐시·실행 성능을 측정하여 결정한다.
+- [x] **할당 없는 문자열 키 조회:** `get`, `contains`, `remove`가 임시 소유 문자열 키를 만들지 않고 borrowed key lookup을 사용하도록 한다.
+- [x] 중복 문자열 키 교체, HashMap 재배치, 부분 복사 실패, 중첩 Map 해제 및 deferred drop에서 소유권 누락과 중복 해제가 발생하지 않도록 한다.
+- [x] 독점 Map의 변경에는 불필요한 COW가 없고 공유 Map의 변경에서만 필요한 복제가 수행되는지 검증한다.
+- [x] 기존 `ValueDescriptorV1` ABI와 공개 Map API를 유지한다.
+
+검증 근거: [`values.rs`](../../runtime/avocet-rt/src/values.rs)에서 `ValueDescriptorV1`을 `NativeMap`당 하나로 통합하고 `RawSlot` (`ZeroSizedSlot`·`Inline8Slot`·`Inline16Slot`·`IndirectSlot`), RAII `OwnedSlot`, Map 단위 `MapTable`(스칼라 `u64` / 문자열 `Box<[u8]>`)로 책임을 분리했다. 64-bit 엔트리 `size_of`는 `(u64, ZeroSized/Inline8/Inline16/Indirect)`가 각각 8·16·24·16B, `(Box<[u8]>, ZeroSized/Inline8/Inline16/Indirect)`가 16·24·32·24B로 모두 40B 이하이다(`entry_sizes_fit_within_the_40_byte_budget_on_64_bit`). 전역 계수 할당기 통합 테스트 [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)에서 문자열 키의 `get`·`contains`·`remove`·`lookup_borrowed` 및 중복 키 교체의 힙 할당 0회(`string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations`)와 8개 레이아웃 × 2종 키의 128케이스 `proptest` 참조 모델 일치(`map_operations_match_reference_model_across_all_storage_policies`)를 검증했다. Windows x64 `--release` 실측(`measure_1m_memory_and_inline8_vs_inline16_throughput`, n=1,000,000)에서 `Inline8`(16B 엔트리)은 `cap=1,835,008`, `35.65 B/entry`(기존 186.7 B/entry 대비 −80.9%), `insert=93.95ns`, `get=106.64ns`, `copy=55.64ms`, `drop=3.26ms`였고 `Inline16`(24B 엔트리)은 `52.43 B/entry`, `insert=107.89ns`, `get=132.66ns`, `copy=64.54ms`, `drop=3.77ms`로 측정되어 `Inline8` 분리가 메모리 32.0% 절감 및 1M 조회 19.6% 개선을 제공함을 확인했다. 20B 문자열 키 100k 조회는 `get=78.09ns`, `borrowed=48.32ns`, `contains=59.17ns` 모두 할당 0회다. 독점 COW 무복사(`unique_map_cow_returns_original_without_cloning_or_allocating`), Indirect 교체·삭제·재배치·부분 복사 실패 정리(`indirect_values_handle_replace_remove_rehash_and_partial_copy_failure`), 중첩 Map과 deferred drop 재진입 해제(`nested_map_and_deferred_drop_reentrancy_release_every_entry_once`) 및 `avocet-rt` 전체(95개)와 CLI E2E(`AVOCET_TEST_REQUIRE_LLVM=1`) 회귀를 통과했다.
 
 ### 0.1.5-w5 — 다중 워드 payload 및 중첩 Optional 지원 (S4)
 
