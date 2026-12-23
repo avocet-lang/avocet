@@ -225,6 +225,17 @@ impl ValueEqPlan {
             )
         }
 
+        fn map_key_supported(ty: &Ty) -> bool {
+            matches!(ty, Ty::I64 | Ty::Bool | Ty::Str)
+        }
+
+        fn map_value_supported(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::I64 | Ty::Bool | Ty::F32 | Ty::F64 | Ty::Str | Ty::Unit
+            )
+        }
+
         fn flat_element_supported(node: &ValueEqPlanNode) -> bool {
             scalar_supported(&node.ty)
                 || matches!(
@@ -323,6 +334,33 @@ impl ValueEqPlan {
                     path.pop();
                     result
                 }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(
+                        plan.node(*element).kind,
+                        ValueEqKind::RecordEq { .. } | ValueEqKind::TupleEq { .. }
+                    ) =>
+                {
+                    path.push("list aggregate element".into());
+                    let result = check_aggregate(
+                        plan,
+                        *element,
+                        path,
+                        &mut std::collections::HashSet::new(),
+                    );
+                    path.pop();
+                    result
+                }
+                ValueEqKind::SequenceEq { element }
+                    if matches!(
+                        (&plan.node(*element).ty, &plan.node(*element).kind),
+                        (Ty::Named { .. }, ValueEqKind::VariantEq { .. })
+                    ) =>
+                {
+                    path.push("list enum element".into());
+                    let result = check(plan, *element, path, visited, false);
+                    path.pop();
+                    result
+                }
                 ValueEqKind::VariantEq { variants }
                     if matches!(
                         node.ty,
@@ -349,6 +387,34 @@ impl ValueEqPlan {
                     Ok(())
                 }
                 ValueEqKind::TupleEq { elements } if elements.is_empty() => Ok(()),
+                ValueEqKind::MapEq { key, value } => {
+                    if !matches!(plan.node(*key).kind, ValueEqKind::ScalarEq)
+                        || !matches!(plan.node(*value).kind, ValueEqKind::ScalarEq)
+                        || !map_key_supported(&plan.node(*key).ty)
+                        || !map_value_supported(&plan.node(*value).ty)
+                    {
+                        let is_key = !map_key_supported(&plan.node(*key).ty);
+                        path.push(if is_key { "Map key" } else { "Map value" }.into());
+                        let value_node = if is_key {
+                            plan.node(*key)
+                        } else {
+                            plan.node(*value)
+                        };
+                        let error = ValueEqPlanError {
+                            ty: value_node.ty.clone(),
+                            path: path.clone(),
+                        };
+                        path.pop();
+                        return Err(error);
+                    }
+                    path.push("Map key".into());
+                    check(plan, *key, path, visited, false)?;
+                    path.pop();
+                    path.push("Map value".into());
+                    let result = check(plan, *value, path, visited, false);
+                    path.pop();
+                    result
+                }
                 ValueEqKind::TupleEq { .. } | ValueEqKind::RecordEq { .. }
                     if allow_aggregate_root =>
                 {
@@ -441,7 +507,10 @@ impl PlanBuilder<'_> {
             }
             Ty::Map { key, value } => {
                 if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
-                    return Err(self.error(key));
+                    self.path.push("Map key".into());
+                    let error = self.error(key);
+                    self.path.pop();
+                    return Err(error);
                 }
                 let key = self.plan(key)?;
                 self.path.push("Map value".into());

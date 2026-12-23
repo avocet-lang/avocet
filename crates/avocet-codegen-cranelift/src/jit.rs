@@ -1294,6 +1294,291 @@ pub(crate) fn emit_scalar_aggregate_eq(
     emit_node(builder, str_eq, lhs, rhs, plan, node_id, &layouts)
 }
 
+/// Compares Lists whose elements are boxed Record/Tuple values using their shared aggregate plan.
+pub(crate) fn emit_list_aggregate_eq(
+    builder: &mut FunctionBuilder<'_>,
+    str_eq: FuncRef,
+    list_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    element_id: avocet_hir::ValueEqPlanId,
+    structs: &[avocet_hir::HirStruct],
+) -> Result<Value, String> {
+    let len_at = |builder: &mut FunctionBuilder<'_>, list: Value| {
+        let field = builder
+            .ins()
+            .iadd_imm(list, avocet_rt::AVOCET_LIST_LEN_OFFSET as i64);
+        builder.ins().load(types::I64, MemFlags::new(), field, 0)
+    };
+    let left_len = len_at(builder, lhs);
+    let right_len = len_at(builder, rhs);
+    let same_len = builder.ins().icmp(IntCC::Equal, left_len, right_len);
+    let head = builder.create_block();
+    builder.append_block_param(head, types::I64);
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let mismatch = builder.create_block();
+    let merge = builder.create_block();
+    builder.append_block_param(merge, types::I64);
+    let zero = builder.ins().iconst(types::I64, 0);
+    builder.ins().brif(same_len, head, &[zero], mismatch, &[]);
+
+    builder.switch_to_block(head);
+    let index = builder.block_params(head)[0];
+    let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, index, left_len);
+    builder.ins().brif(in_bounds, body, &[], done, &[]);
+
+    builder.switch_to_block(body);
+    let left_data_field = builder
+        .ins()
+        .iadd_imm(lhs, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+    let right_data_field = builder
+        .ins()
+        .iadd_imm(rhs, avocet_rt::AVOCET_LIST_DATA_OFFSET as i64);
+    let left_data = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), left_data_field, 0);
+    let right_data = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), right_data_field, 0);
+    let offset = builder.ins().imul_imm(index, 8);
+    let left_slot = builder.ins().iadd(left_data, offset);
+    let right_slot = builder.ins().iadd(right_data, offset);
+    let left_element = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), left_slot, 0);
+    let right_element = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), right_slot, 0);
+    let equal = match plan.node(element_id).kind {
+        avocet_hir::ValueEqKind::RecordEq { .. } | avocet_hir::ValueEqKind::TupleEq { .. } => {
+            emit_scalar_aggregate_eq(
+                builder,
+                str_eq,
+                left_element,
+                right_element,
+                plan,
+                element_id,
+                structs,
+            )?
+        }
+        avocet_hir::ValueEqKind::VariantEq { .. } => emit_enum_plan_eq(
+            builder,
+            str_eq,
+            list_eq,
+            left_element,
+            right_element,
+            plan,
+            element_id,
+            structs,
+        )?,
+        _ => return Err("unsupported composite List equality element".into()),
+    };
+    let next_index = builder.ins().iadd_imm(index, 1);
+    builder
+        .ins()
+        .brif(equal, head, &[next_index], mismatch, &[]);
+
+    builder.seal_block(head);
+    builder.seal_block(body);
+    builder.switch_to_block(mismatch);
+    builder.seal_block(mismatch);
+    builder.ins().jump(merge, &[zero]);
+    builder.switch_to_block(done);
+    builder.seal_block(done);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder.ins().jump(merge, &[one]);
+    builder.switch_to_block(merge);
+    builder.seal_block(merge);
+    Ok(builder.block_params(merge)[0])
+}
+
+pub(crate) fn emit_scalar_map_eq(
+    builder: &mut FunctionBuilder<'_>,
+    map_len: FuncRef,
+    iter_begin: FuncRef,
+    iter_next: FuncRef,
+    iter_end: FuncRef,
+    lookup: FuncRef,
+    str_eq: FuncRef,
+    lhs: Value,
+    rhs: Value,
+    plan: &avocet_hir::ValueEqPlan,
+    value_id: avocet_hir::ValueEqPlanId,
+) -> Result<Value, String> {
+    use avocet_hir::{Ty, ValueEqKind};
+    let value_node = plan.node(value_id);
+    if !matches!(value_node.kind, ValueEqKind::ScalarEq) {
+        return Err(format!(
+            "unsupported Map equality value '{}'",
+            value_node.ty
+        ));
+    }
+    let left_len_call = builder.ins().call(map_len, &[lhs]);
+    let right_len_call = builder.ins().call(map_len, &[rhs]);
+    let left_len = builder.inst_results(left_len_call)[0];
+    let right_len = builder.inst_results(right_len_call)[0];
+    let same_len = builder.ins().icmp(IntCC::Equal, left_len, right_len);
+    let zero = builder.ins().iconst(types::I64, 0);
+    let begin = builder.create_block();
+    let len_mismatch = builder.create_block();
+    let head = builder.create_block();
+    let body = builder.create_block();
+    let done = builder.create_block();
+    let value_mismatch = builder.create_block();
+    let lookup_mismatch = builder.create_block();
+    let merge = builder.create_block();
+    builder.append_block_param(merge, types::I64);
+    builder.ins().brif(same_len, begin, &[], len_mismatch, &[]);
+
+    builder.switch_to_block(begin);
+    let iter_slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        avocet_rt::AVOCET_MAP_ITER_STATE_BYTES as u32,
+        3,
+    ));
+    let key_word_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_bytes_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let key_len_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let left_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let right_value_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let found_slot =
+        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 1, 0));
+    let ptr_ty = builder.func.dfg.value_type(lhs);
+    let iter_ptr = builder.ins().stack_addr(ptr_ty, iter_slot, 0);
+    let key_word_ptr = builder.ins().stack_addr(ptr_ty, key_word_slot, 0);
+    let key_bytes_ptr = builder.ins().stack_addr(ptr_ty, key_bytes_slot, 0);
+    let key_len_ptr = builder.ins().stack_addr(ptr_ty, key_len_slot, 0);
+    let left_value_ptr = builder.ins().stack_addr(ptr_ty, left_value_slot, 0);
+    let right_value_ptr = builder.ins().stack_addr(ptr_ty, right_value_slot, 0);
+    let found_ptr = builder.ins().stack_addr(ptr_ty, found_slot, 0);
+    let _ = builder.ins().call(iter_begin, &[lhs, iter_ptr]);
+    builder.ins().jump(head, &[]);
+
+    builder.switch_to_block(head);
+    let zero_word = builder.ins().iconst(types::I64, 0);
+    let zero_byte = builder.ins().iconst(types::I8, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_word_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_bytes_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, key_len_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_word, left_value_ptr, 0);
+    builder
+        .ins()
+        .store(MemFlags::new(), zero_byte, found_ptr, 0);
+    let next_status = builder.ins().call(
+        iter_next,
+        &[
+            iter_ptr,
+            key_word_ptr,
+            key_bytes_ptr,
+            key_len_ptr,
+            left_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(next_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let has_entry = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    builder.ins().brif(has_entry, body, &[], done, &[]);
+
+    builder.switch_to_block(body);
+    let key_word = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_word_ptr, 0);
+    let key_bytes = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_bytes_ptr, 0);
+    let key_len = builder
+        .ins()
+        .load(types::I64, MemFlags::new(), key_len_ptr, 0);
+    let lookup_status = builder.ins().call(
+        lookup,
+        &[
+            rhs,
+            key_word,
+            key_bytes,
+            key_len,
+            right_value_ptr,
+            found_ptr,
+        ],
+    );
+    let _ = builder.inst_results(lookup_status)[0];
+    let found = builder.ins().load(types::I8, MemFlags::new(), found_ptr, 0);
+    let found_key = builder.ins().icmp_imm(IntCC::NotEqual, found, 0);
+    let compare = builder.create_block();
+    builder
+        .ins()
+        .brif(found_key, compare, &[], lookup_mismatch, &[]);
+
+    builder.switch_to_block(compare);
+    let left_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), left_value_ptr, 0);
+    let right_value = builder
+        .ins()
+        .load(ptr_ty, MemFlags::new(), right_value_ptr, 0);
+    let left = load_layout_value(builder, left_value, 0, &value_node.ty);
+    let right = load_layout_value(builder, right_value, 0, &value_node.ty);
+    let equal = if value_node.ty == Ty::Str {
+        let call = builder.ins().call(str_eq, &[left, right]);
+        builder.inst_results(call)[0]
+    } else if value_node.ty.is_float() {
+        let equal = builder.ins().fcmp(FloatCC::Equal, left, right);
+        builder.ins().uextend(types::I64, equal)
+    } else {
+        let equal = builder.ins().icmp(IntCC::Equal, left, right);
+        builder.ins().uextend(types::I64, equal)
+    };
+    let equal = builder.ins().icmp_imm(IntCC::NotEqual, equal, 0);
+    builder.ins().brif(equal, head, &[], value_mismatch, &[]);
+
+    builder.switch_to_block(done);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    let one = builder.ins().iconst(types::I64, 1);
+    builder.ins().jump(merge, &[one]);
+
+    builder.switch_to_block(value_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(lookup_mismatch);
+    let _ = builder.ins().call(iter_end, &[iter_ptr]);
+    builder.ins().jump(merge, &[zero]);
+
+    builder.switch_to_block(len_mismatch);
+    builder.ins().jump(merge, &[zero]);
+
+    for block in [
+        begin,
+        head,
+        body,
+        compare,
+        done,
+        value_mismatch,
+        lookup_mismatch,
+        len_mismatch,
+    ] {
+        builder.seal_block(block);
+    }
+    builder.switch_to_block(merge);
+    builder.seal_block(merge);
+    Ok(builder.block_params(merge)[0])
+}
+
 /// Compares a user enum through its typed variant plan. A tag is checked before any payload
 /// field is read; each field is loaded only in the matching variant block.
 fn emit_enum_plan_eq(
@@ -4184,6 +4469,10 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_new_v1",
         "avocet_map_insert_owned_v1",
         "avocet_map_get_owned_v1",
+        "avocet_map_iter_begin_v1",
+        "avocet_map_iter_end_v1",
+        "avocet_map_iter_next_v1",
+        "avocet_map_lookup_borrowed_v1",
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
@@ -7350,12 +7639,14 @@ fn compile_native_cfg_body<M: Module>(
                                                 | avocet_hir::ValueEqKind::VariantEq { .. }
                                                 | avocet_hir::ValueEqKind::RecordEq { .. }
                                                 | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                | avocet_hir::ValueEqKind::MapEq { .. }
                                         ) && (needs_structural_eq(&plan.node(plan.root).ty)
                                             || matches!(
                                                 plan.node(plan.root).kind,
                                                 avocet_hir::ValueEqKind::RecordEq { .. }
                                                     | avocet_hir::ValueEqKind::TupleEq { .. }
                                                     | avocet_hir::ValueEqKind::VariantEq { .. }
+                                                    | avocet_hir::ValueEqKind::MapEq { .. }
                                             ))
                                     });
                                 let scalar_eq_ty = cfg.value_eq_plans.get(span).and_then(|plan| {
@@ -7373,7 +7664,66 @@ fn compile_native_cfg_body<M: Module>(
                                     let eq_ty = planned_structural_eq
                                         .map(|plan| &plan.node(plan.root).ty)
                                         .unwrap_or(&lty);
-                                    let eq = if let Some(plan) =
+                                    let eq = if let Some(plan) = planned_structural_eq.filter(|plan| {
+                                        matches!(
+                                            &plan.node(plan.root).kind,
+                                            avocet_hir::ValueEqKind::MapEq { .. }
+                                        )
+                                    }) {
+                                        let avocet_hir::ValueEqKind::MapEq { value, .. } =
+                                            &plan.node(plan.root).kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        emit_scalar_map_eq(
+                                            &mut builder,
+                                            core_refs["avocet_map_len"],
+                                            core_refs["avocet_map_iter_begin_v1"],
+                                            core_refs["avocet_map_iter_next_v1"],
+                                            core_refs["avocet_map_iter_end_v1"],
+                                            core_refs["avocet_map_lookup_borrowed_v1"],
+                                            rt.str_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            *value,
+                                        )?
+                                    } else if let Some(plan) = planned_structural_eq.filter(|plan| {
+                                        matches!(
+                                            &plan.node(plan.root).kind,
+                                            avocet_hir::ValueEqKind::SequenceEq { element }
+                                                if matches!(
+                                                    (
+                                                        &plan.node(*element).ty,
+                                                        &plan.node(*element).kind
+                                                    ),
+                                                    (
+                                                        _,
+                                                        avocet_hir::ValueEqKind::RecordEq { .. }
+                                                            | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                    ) | (
+                                                        Ty::Named { .. },
+                                                        avocet_hir::ValueEqKind::VariantEq { .. }
+                                                    )
+                                                )
+                                        )
+                                    }) {
+                                        let avocet_hir::ValueEqKind::SequenceEq { element } =
+                                            &plan.node(plan.root).kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        emit_list_aggregate_eq(
+                                            &mut builder,
+                                            rt.str_eq,
+                                            list_eq,
+                                            lv,
+                                            rv,
+                                            plan,
+                                            *element,
+                                            meta.structs,
+                                        )?
+                                    } else if let Some(plan) =
                                         planned_structural_eq.filter(|plan| {
                                             matches!(
                                                 plan.node(plan.root).kind,

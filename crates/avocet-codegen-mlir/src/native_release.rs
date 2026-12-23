@@ -1051,6 +1051,78 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         .iter()
                         .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
                 }
+                "avocet.value_eq_list_composite" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    let layouts = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "layouts" => {
+                            serde_json::from_str::<Vec<Vec<usize>>>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    let plan_supported = plan.as_ref().is_some_and(|plan| {
+                        let avocet_hir::ValueEqKind::SequenceEq { element } =
+                            &plan.node(plan.root).kind
+                        else {
+                            return false;
+                        };
+                        matches!(
+                            (&plan.node(*element).ty, &plan.node(*element).kind),
+                            (
+                                _,
+                                avocet_hir::ValueEqKind::RecordEq { .. }
+                                    | avocet_hir::ValueEqKind::TupleEq { .. }
+                            ) | (
+                                avocet_hir::Ty::Named { .. },
+                                avocet_hir::ValueEqKind::VariantEq { .. }
+                            )
+                        ) && plan.validate_current_lowering().is_ok()
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan, layouts),
+                        (
+                            [(_, MlirType::AvocetList), (_, MlirType::AvocetList)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                            Some(ref layouts),
+                        ) if plan_supported && layouts.len() == plan.nodes.len()
+                            && layouts.iter().enumerate().all(|(index, offsets)| {
+                                let count = match &plan.node(avocet_hir::ValueEqPlanId(index as u32)).kind {
+                                    avocet_hir::ValueEqKind::RecordEq { fields } => fields.len(),
+                                    avocet_hir::ValueEqKind::TupleEq { elements } => elements.len(),
+                                    _ => 0,
+                                };
+                                offsets.len() == count
+                            })
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
+                "avocet.value_eq_map" => {
+                    let plan = attrs.iter().find_map(|(key, value)| match value {
+                        MlirAttr::Str(raw) if key == "plan" => {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }
+                        _ => None,
+                    });
+                    matches!(
+                        (operands.as_slice(), result, plan),
+                        (
+                            [(_, MlirType::AvocetObj), (_, MlirType::AvocetObj)],
+                            Some((_, MlirType::I1)),
+                            Some(ref plan),
+                        ) if matches!(
+                            plan.node(plan.root).kind,
+                            avocet_hir::ValueEqKind::MapEq { .. }
+                        ) && plan.validate_current_lowering().is_ok()
+                    ) && attrs
+                        .iter()
+                        .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
+                }
                 "avocet.value_eq_variant" => {
                     let plan = attrs.iter().find_map(|(key, value)| match value {
                         MlirAttr::Str(raw) if key == "plan" => {

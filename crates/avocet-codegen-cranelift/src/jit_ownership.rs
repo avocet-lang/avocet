@@ -1772,6 +1772,7 @@ fn cfg_body_supported(
                                                     plan.node(plan.root).kind,
                                                     avocet_hir::ValueEqKind::RecordEq { .. }
                                                         | avocet_hir::ValueEqKind::TupleEq { .. }
+                                                        | avocet_hir::ValueEqKind::MapEq { .. }
                                                 )
                                                 || plan.node(plan.root).ty == lhs
                                                     && matches!(

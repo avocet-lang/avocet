@@ -59,14 +59,23 @@ enum Token {
     NestedValues([[f64]])
     NestedStrings([[str]])
 }
+
 enum Wrapper {
     Empty
     Value(Token)
 }
 fn same_flat(left: Flat, right: Flat) -> bool { return left == right }
 fn different_flat(left: Flat, right: Flat) -> bool { return left != right }
+fn same_flat_list(left: [Flat], right: [Flat]) -> bool { return left == right }
+fn different_flat_list(left: [Flat], right: [Flat]) -> bool { return left != right }
 fn same_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left == right }
 fn different_tuple(left: (i64, f64, str), right: (i64, f64, str)) -> bool { return left != right }
+fn same_tuple_list(left: [(i64, str)], right: [(i64, str)]) -> bool { return left == right }
+fn different_tuple_list(left: [(i64, str)], right: [(i64, str)]) -> bool { return left != right }
+fn same_generic_list<T>(left: [T], right: [T]) -> bool { return left == right }
+fn different_generic_list<T>(left: [T], right: [T]) -> bool { return left != right }
+fn same_token_list(left: [Token], right: [Token]) -> bool { return left == right }
+fn different_token_list(left: [Token], right: [Token]) -> bool { return left != right }
 fn nested_same(left: (Flat, (i64, str)), right: (Flat, (i64, str))) -> bool { return left == right }
 fn nested_different(left: (Flat, (i64, str)), right: (Flat, (i64, str))) -> bool { return left != right }
 fn same_optional(left: f64?, right: f64?) -> bool { return left == right }
@@ -145,6 +154,18 @@ pub fn main() {
     println(different_token(Token.NestedStrings([["a"]]), Token.NestedStrings([["b"]])))
     println(same_wrapper(Wrapper.Value(Token.Pair(4, "nested")), Wrapper.Value(Token.Pair(4, "nested"))))
     println(different_wrapper(Wrapper.Value(Token.Empty), Wrapper.Value(Token.Number(1.0))))
+    println(same_flat_list([Flat { id: 7, value: 0.0, label: "row" }], [Flat { id: 7, value: -0.0, label: "row" }]))
+    println(different_flat_list([Flat { id: 7, value: 0.0, label: "row" }], [Flat { id: 7, value: 1.0, label: "row" }]))
+    println(same_tuple_list([(3, "a"), (4, "b")], [(3, "a"), (4, "b")]))
+    println(different_tuple_list([(3, "a")], [(3, "b")]))
+    println(same_generic_list([Flat { id: 8, value: 2.0, label: "generic" }], [Flat { id: 8, value: 2.0, label: "generic" }]))
+    println(different_generic_list([Flat { id: 8, value: 2.0, label: "generic" }], [Flat { id: 8, value: 3.0, label: "generic" }]))
+    println(same_generic_list([(9, "generic")], [(9, "generic")]))
+    println(different_generic_list([(9, "generic")], [(10, "generic")]))
+    println(same_token_list([Token.Number(2.0), Token.Empty], [Token.Number(2.0), Token.Empty]))
+    println(different_token_list([Token.Number(2.0)], [Token.Empty]))
+    println(same_generic_list([Token.Pair(5, "generic enum")], [Token.Pair(5, "generic enum")]))
+    println(different_generic_list([Token.Empty], [Token.Number(0.0)]))
 }
 
 "#,
@@ -171,7 +192,7 @@ pub fn main() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    assert!(summary.contains("llvm-fns=31/31"), "{}", text(&build));
+    assert!(summary.contains("llvm-fns=43/43"), "{}", text(&build));
 
     let ir = fs::read_to_string(&llvm_ir).unwrap();
     assert!(
@@ -187,7 +208,145 @@ pub fn main() {
     let release_stdout = String::from_utf8(run.stdout).unwrap();
     assert_eq!(
         release_stdout,
-        "true\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n"
+        "true
+false
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+false
+true
+false
+true
+true
+true
+false
+true
+true
+true
+true
+true
+true
+false
+true
+true
+false
+true
+true
+true
+false
+true
+false
+true
+true
+false
+false
+true
+true
+true
+false
+true
+true
+true
+true
+true
+true
+true
+false
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+"
+    );
+    let debug = avocet().args(["run"]).arg(&source).output().unwrap();
+    assert!(debug.status.success(), "{}", text(&debug));
+    assert_eq!(release_stdout, String::from_utf8(debug.stdout).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn map_equality_uses_borrowed_lookup_and_ignores_iteration_order() {
+    let dir = scratch("map_borrowed");
+    let source = dir.join("map_eq.avo");
+    let executable = dir.join(format!("map_eq{}", std::env::consts::EXE_SUFFIX));
+    let llvm_ir = dir.join("map_eq.ll");
+    fs::write(
+        &source,
+        r#"
+pub fn main() {
+    println({1: 10, 2: 20} == {2: 20, 1: 10})
+    println({1: 10, 2: 20} != {2: 20, 1: 10})
+    println({1: 10} == {1: 11})
+    println({1: 10} == {1: 10, 2: 20})
+    println({"a": "one", "b": "two"} == {"b": "two", "a": "one"})
+    println({"a": "one"} != {"a": "two"})
+    println({1: -0.0, 2: 3.0} == {2: 3.0, 1: 0.0})
+    let nan = 0.0 / 0.0
+    println({1: nan} == {1: nan})
+    println({1: nan} != {1: nan})
+}
+"#,
+    )
+    .unwrap();
+
+    let build = avocet()
+        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .arg(&llvm_ir)
+        .arg("-o")
+        .arg(&executable)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    let summary = String::from_utf8_lossy(&build.stdout);
+    let uses_llvm = summary.contains("LLVM -O3:");
+    if !uses_llvm {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&build)
+        );
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    assert!(summary.contains("llvm-fns=1/1"), "{}", text(&build));
+    let ir = fs::read_to_string(&llvm_ir).unwrap();
+    assert!(ir.contains("@avocet_map_iter_next_v1"), "{ir}");
+    assert!(ir.contains("@avocet_map_lookup_borrowed_v1"), "{ir}");
+    assert!(ir.contains("fcmp oeq double"), "{ir}");
+
+    let run = Command::new(&executable).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    let release_stdout = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(
+        release_stdout,
+        "true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\n"
     );
     let debug = avocet().args(["run"]).arg(&source).output().unwrap();
     assert!(debug.status.success(), "{}", text(&debug));

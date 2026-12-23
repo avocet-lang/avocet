@@ -2596,6 +2596,85 @@ impl<'a> FnLowerer<'a> {
                     && let Some(plan) = self.value_eq_plans.get(&span)
                     && matches!(
                         plan.node(plan.root).kind,
+                        avocet_hir::ValueEqKind::MapEq { .. }
+                    )
+                {
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_map".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && let avocet_hir::ValueEqKind::SequenceEq { element } =
+                        &plan.node(plan.root).kind
+                    && matches!(
+                        (&plan.node(*element).ty, &plan.node(*element).kind),
+                        (
+                            _,
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                                | avocet_hir::ValueEqKind::TupleEq { .. }
+                        ) | (Ty::Named { .. }, avocet_hir::ValueEqKind::VariantEq { .. })
+                    )
+                {
+                    let layouts: Vec<Vec<usize>> = plan
+                        .nodes
+                        .iter()
+                        .map(|node| match node.kind {
+                            avocet_hir::ValueEqKind::RecordEq { .. }
+                            | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                                self.value_layouts
+                                    .record_layout(&node.ty)
+                                    .expect("validated list aggregate equality has a layout")
+                                    .field_offsets
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect();
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.value_eq_list_composite".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![(lv, lty), (rv, rty)],
+                        attrs: vec![
+                            (
+                                "plan".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(plan)
+                                        .expect("ValueEqPlan is serializable"),
+                                ),
+                            ),
+                            (
+                                "layouts".into(),
+                                MlirAttr::Str(
+                                    serde_json::to_string(&layouts)
+                                        .expect("aggregate layouts are serializable"),
+                                ),
+                            ),
+                            ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
+                if self.native_release
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some(plan) = self.value_eq_plans.get(&span)
+                    && matches!(
+                        plan.node(plan.root).kind,
                         avocet_hir::ValueEqKind::VariantEq { .. }
                     )
                     && matches!(
@@ -2653,8 +2732,7 @@ impl<'a> FnLowerer<'a> {
                 if self.native_release
                     && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                     && let Some(plan) = self.value_eq_plans.get(&span)
-                    && let avocet_hir::ValueEqKind::SequenceEq { .. } =
-                        &plan.node(plan.root).kind
+                    && let avocet_hir::ValueEqKind::SequenceEq { .. } = &plan.node(plan.root).kind
                 {
                     let kind = plan
                         .sequence_eq_kind(plan.root)

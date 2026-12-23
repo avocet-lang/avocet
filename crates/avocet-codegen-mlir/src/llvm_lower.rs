@@ -1480,6 +1480,250 @@ impl LlvmIrEmitter {
         }
     }
 
+    fn emit_composite_list_eq(
+        &mut self,
+        out: &mut String,
+        cur_label: &mut String,
+        plan: &avocet_hir::ValueEqPlan,
+        layouts: &[Vec<usize>],
+        element: avocet_hir::ValueEqPlanId,
+        left: &str,
+        right: &str,
+        negate: bool,
+    ) -> Option<String> {
+        let left_len_ptr = self.fresh("list_aggregate_left_len_ptr");
+        let right_len_ptr = self.fresh("list_aggregate_right_len_ptr");
+        let left_len = self.fresh("list_aggregate_left_len");
+        let right_len = self.fresh("list_aggregate_right_len");
+        let same_len = self.fresh("list_aggregate_same_len");
+        let left_data_ptr = self.fresh("list_aggregate_left_data_ptr");
+        let right_data_ptr = self.fresh("list_aggregate_right_data_ptr");
+        let left_data = self.fresh("list_aggregate_left_data");
+        let right_data = self.fresh("list_aggregate_right_data");
+        let head = self
+            .fresh("list_aggregate_head")
+            .trim_start_matches('%')
+            .to_string();
+        let body = self
+            .fresh("list_aggregate_body")
+            .trim_start_matches('%')
+            .to_string();
+        let advance = self
+            .fresh("list_aggregate_advance")
+            .trim_start_matches('%')
+            .to_string();
+        let done = self
+            .fresh("list_aggregate_done")
+            .trim_start_matches('%')
+            .to_string();
+        let mismatch = self
+            .fresh("list_aggregate_mismatch")
+            .trim_start_matches('%')
+            .to_string();
+        let merge = self
+            .fresh("list_aggregate_merge")
+            .trim_start_matches('%')
+            .to_string();
+        let index = self.fresh("list_aggregate_index");
+        let in_bounds = self.fresh("list_aggregate_in_bounds");
+        let left_slot = self.fresh("list_aggregate_left_slot");
+        let right_slot = self.fresh("list_aggregate_right_slot");
+        let left_word = self.fresh("list_aggregate_left_word");
+        let right_word = self.fresh("list_aggregate_right_word");
+        let left_item = self.fresh("list_aggregate_left_item");
+        let right_item = self.fresh("list_aggregate_right_item");
+        let next_index = self.fresh("list_aggregate_next_index");
+        let loop_eq = self.fresh("list_aggregate_loop_eq");
+        let result = self.fresh("list_aggregate_result");
+        let _ = writeln!(
+            out,
+            "  {left_len_ptr} = getelementptr i8, ptr {left}, i64 {}\n  {right_len_ptr} = getelementptr i8, ptr {right}, i64 {}\n  {left_len} = load i64, ptr {left_len_ptr}, align 8\n  {right_len} = load i64, ptr {right_len_ptr}, align 8\n  {same_len} = icmp eq i64 {left_len}, {right_len}\n  {left_data_ptr} = getelementptr i8, ptr {left}, i64 {}\n  {right_data_ptr} = getelementptr i8, ptr {right}, i64 {}\n  {left_data} = load ptr, ptr {left_data_ptr}, align 8\n  {right_data} = load ptr, ptr {right_data_ptr}, align 8\n  br i1 {same_len}, label %{head}, label %{mismatch}\n{head}:\n  {index} = phi i64 [ 0, %{cur_label} ], [ {next_index}, %{advance} ]\n  {in_bounds} = icmp ult i64 {index}, {left_len}\n  br i1 {in_bounds}, label %{body}, label %{done}\n{body}:\n  {left_slot} = getelementptr i64, ptr {left_data}, i64 {index}\n  {right_slot} = getelementptr i64, ptr {right_data}, i64 {index}\n  {left_word} = load i64, ptr {left_slot}, align 8\n  {right_word} = load i64, ptr {right_slot}, align 8\n  {left_item} = inttoptr i64 {left_word} to ptr\n  {right_item} = inttoptr i64 {right_word} to ptr",
+            avocet_rt::AVOCET_LIST_LEN_OFFSET,
+            avocet_rt::AVOCET_LIST_LEN_OFFSET,
+            avocet_rt::AVOCET_LIST_DATA_OFFSET,
+            avocet_rt::AVOCET_LIST_DATA_OFFSET,
+        );
+        let item_eq = match &plan.node(element).kind {
+            avocet_hir::ValueEqKind::RecordEq { .. } | avocet_hir::ValueEqKind::TupleEq { .. } => {
+                self.emit_aggregate_eq_node(out, plan, layouts, element, &left_item, &right_item)?
+            }
+            avocet_hir::ValueEqKind::VariantEq { .. } => self.emit_variant_eq_node(
+                out,
+                cur_label,
+                plan,
+                layouts,
+                element,
+                &left_item,
+                &right_item,
+                false,
+            )?,
+            _ => return None,
+        };
+        let _ = writeln!(
+            out,
+            "  br i1 {item_eq}, label %{advance}, label %{mismatch}\n{advance}:\n  {next_index} = add i64 {index}, 1\n  br label %{head}\n{done}:\n  br label %{merge}\n{mismatch}:\n  br label %{merge}\n{merge}:\n  {loop_eq} = phi i1 [ true, %{done} ], [ false, %{mismatch} ]"
+        );
+        *cur_label = merge;
+        if negate {
+            let _ = writeln!(out, "  {result} = xor i1 {loop_eq}, true");
+        } else {
+            let _ = writeln!(out, "  {result} = or i1 {loop_eq}, false");
+        }
+        Some(result)
+    }
+
+    fn emit_scalar_map_eq(
+        &mut self,
+        out: &mut String,
+        cur_label: &mut String,
+        plan: &avocet_hir::ValueEqPlan,
+        value_id: avocet_hir::ValueEqPlanId,
+        left: &str,
+        right: &str,
+        negate: bool,
+    ) -> Option<String> {
+        use avocet_hir::{Ty, ValueEqKind};
+        let value = plan.node(value_id);
+        if !matches!(value.kind, ValueEqKind::ScalarEq) {
+            return None;
+        }
+        self.decls.insert("declare i64 @avocet_map_len(ptr)".into());
+        self.decls
+            .insert("declare i32 @avocet_map_iter_begin_v1(ptr, ptr)".into());
+        self.decls
+            .insert("declare i32 @avocet_map_iter_next_v1(ptr, ptr, ptr, ptr, ptr, ptr)".into());
+        self.decls
+            .insert("declare void @avocet_map_iter_end_v1(ptr)".into());
+        self.decls.insert(
+            "declare i32 @avocet_map_lookup_borrowed_v1(ptr, i64, ptr, i64, ptr, ptr)".into(),
+        );
+        let left_len = self.fresh("map_eq_left_len");
+        let right_len = self.fresh("map_eq_right_len");
+        let same_len = self.fresh("map_eq_same_len");
+        let iter_state = self.fresh("map_eq_iter_state");
+        let key_word_slot = self.fresh("map_eq_key_word_slot");
+        let key_bytes_slot = self.fresh("map_eq_key_bytes_slot");
+        let key_len_slot = self.fresh("map_eq_key_len_slot");
+        let left_value_slot = self.fresh("map_eq_left_value_slot");
+        let right_value_slot = self.fresh("map_eq_right_value_slot");
+        let found_slot = self.fresh("map_eq_found_slot");
+        for (slot, ty) in [
+            (&iter_state, "[64 x i8]"),
+            (&key_word_slot, "i64"),
+            (&key_bytes_slot, "ptr"),
+            (&key_len_slot, "i64"),
+            (&left_value_slot, "ptr"),
+            (&right_value_slot, "ptr"),
+            (&found_slot, "i8"),
+        ] {
+            let _ = writeln!(self.entry_allocas, "  {slot} = alloca {ty}, align 8");
+        }
+        let start = self
+            .fresh("map_eq_start")
+            .trim_start_matches('%')
+            .to_string();
+        let head = self
+            .fresh("map_eq_head")
+            .trim_start_matches('%')
+            .to_string();
+        let lookup_label = self
+            .fresh("map_eq_lookup")
+            .trim_start_matches('%')
+            .to_string();
+        let compare_label = self
+            .fresh("map_eq_compare")
+            .trim_start_matches('%')
+            .to_string();
+        let done = self
+            .fresh("map_eq_done")
+            .trim_start_matches('%')
+            .to_string();
+        let mismatch = self
+            .fresh("map_eq_mismatch")
+            .trim_start_matches('%')
+            .to_string();
+        let len_mismatch = self
+            .fresh("map_eq_len_mismatch")
+            .trim_start_matches('%')
+            .to_string();
+        let merge = self
+            .fresh("map_eq_merge")
+            .trim_start_matches('%')
+            .to_string();
+        let iter_ptr = self.fresh("map_eq_iter_ptr");
+        let key_word_ptr = self.fresh("map_eq_key_word_ptr");
+        let key_bytes_ptr = self.fresh("map_eq_key_bytes_ptr");
+        let key_len_ptr = self.fresh("map_eq_key_len_ptr");
+        let left_value_ptr = self.fresh("map_eq_left_value_ptr");
+        let right_value_ptr = self.fresh("map_eq_right_value_ptr");
+        let found_ptr = self.fresh("map_eq_found_ptr");
+        let begin_status = self.fresh("map_eq_begin_status");
+        let next_status = self.fresh("map_eq_next_status");
+        let found_iter = self.fresh("map_eq_found_iter");
+        let has_entry = self.fresh("map_eq_has_entry");
+        let key_word = self.fresh("map_eq_key_word");
+        let key_bytes = self.fresh("map_eq_key_bytes");
+        let key_len = self.fresh("map_eq_key_len");
+        let lookup_status = self.fresh("map_eq_lookup_status");
+        let found_lookup = self.fresh("map_eq_found_lookup");
+        let found_key = self.fresh("map_eq_found_key");
+        let left_slot = self.fresh("map_eq_left_slot");
+        let right_slot = self.fresh("map_eq_right_slot");
+        let left_scalar = self.fresh("map_eq_left_scalar");
+        let right_scalar = self.fresh("map_eq_right_scalar");
+        let equal = self.fresh("map_eq_value_equal");
+        let bool_equal = self.fresh("map_eq_value_bool");
+        let result = self.fresh("map_eq_result");
+        let _ = writeln!(
+            out,
+            "  {left_len} = call i64 @avocet_map_len(ptr {left})\n  {right_len} = call i64 @avocet_map_len(ptr {right})\n  {same_len} = icmp eq i64 {left_len}, {right_len}\n  br i1 {same_len}, label %{start}, label %{len_mismatch}\n{start}:\n  {iter_ptr} = getelementptr [64 x i8], ptr {iter_state}, i64 0, i64 0\n  {key_word_ptr} = getelementptr i64, ptr {key_word_slot}, i64 0\n  {key_bytes_ptr} = getelementptr ptr, ptr {key_bytes_slot}, i64 0\n  {key_len_ptr} = getelementptr i64, ptr {key_len_slot}, i64 0\n  {left_value_ptr} = getelementptr ptr, ptr {left_value_slot}, i64 0\n  {right_value_ptr} = getelementptr ptr, ptr {right_value_slot}, i64 0\n  {found_ptr} = getelementptr i8, ptr {found_slot}, i64 0\n  {begin_status} = call i32 @avocet_map_iter_begin_v1(ptr {left}, ptr {iter_ptr})\n  br label %{head}\n{head}:\n  {next_status} = call i32 @avocet_map_iter_next_v1(ptr {iter_ptr}, ptr {key_word_ptr}, ptr {key_bytes_ptr}, ptr {key_len_ptr}, ptr {left_value_ptr}, ptr {found_ptr})\n  {found_iter} = load i8, ptr {found_ptr}, align 1\n  {has_entry} = icmp ne i8 {found_iter}, 0\n  br i1 {has_entry}, label %{lookup_label}, label %{done}\n{lookup_label}:\n  {key_word} = load i64, ptr {key_word_ptr}, align 8\n  {key_bytes} = load ptr, ptr {key_bytes_ptr}, align 8\n  {key_len} = load i64, ptr {key_len_ptr}, align 8\n  {lookup_status} = call i32 @avocet_map_lookup_borrowed_v1(ptr {right}, i64 {key_word}, ptr {key_bytes}, i64 {key_len}, ptr {right_value_ptr}, ptr {found_ptr})\n  {found_lookup} = load i8, ptr {found_ptr}, align 1\n  {found_key} = icmp ne i8 {found_lookup}, 0\n  br i1 {found_key}, label %{compare_label}, label %{mismatch}\n{compare_label}:\n  {left_slot} = load ptr, ptr {left_value_ptr}, align 8\n  {right_slot} = load ptr, ptr {right_value_ptr}, align 8",
+        );
+        let scalar_ty = match value.ty {
+            Ty::Bool | Ty::I8 | Ty::U8 => "i8",
+            Ty::I16 | Ty::U16 => "i16",
+            Ty::I32 | Ty::U32 => "i32",
+            Ty::I64 | Ty::U64 | Ty::Named { .. } => "i64",
+            Ty::F32 => "float",
+            Ty::F64 => "double",
+            Ty::Str => "ptr",
+            _ => return None,
+        };
+        let _ = writeln!(
+            out,
+            "  {left_scalar} = load {scalar_ty}, ptr {left_slot}, align 1\n  {right_scalar} = load {scalar_ty}, ptr {right_slot}, align 1"
+        );
+        if value.ty == Ty::Str {
+            self.decls
+                .insert("declare i64 @avocet_str_eq(ptr, ptr)".into());
+            let word = self.fresh("map_eq_str_word");
+            let _ = writeln!(
+                out,
+                "  {word} = call i64 @avocet_str_eq(ptr {left_scalar}, ptr {right_scalar})\n  {equal} = icmp ne i64 {word}, 0\n  br i1 {equal}, label %{head}, label %{mismatch}"
+            );
+        } else if value.ty.is_float() {
+            let _ = writeln!(
+                out,
+                "  {equal} = fcmp oeq {scalar_ty} {left_scalar}, {right_scalar}\n  br i1 {equal}, label %{head}, label %{mismatch}"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  {equal} = icmp eq {scalar_ty} {left_scalar}, {right_scalar}\n  br i1 {equal}, label %{head}, label %{mismatch}"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "{done}:\n  call void @avocet_map_iter_end_v1(ptr {iter_ptr})\n  br label %{merge}\n{mismatch}:\n  call void @avocet_map_iter_end_v1(ptr {iter_ptr})\n  br label %{merge}\n{len_mismatch}:\n  br label %{merge}\n{merge}:\n  {bool_equal} = phi i1 [ true, %{done} ], [ false, %{mismatch} ], [ false, %{len_mismatch} ]"
+        );
+        *cur_label = merge;
+        if negate {
+            let _ = writeln!(out, "  {result} = xor i1 {bool_equal}, true");
+        } else {
+            let _ = writeln!(out, "  {result} = or i1 {bool_equal}, false");
+        }
+        Some(result)
+    }
+
     fn emit_variant_payload_eq(
         &mut self,
         out: &mut String,
@@ -3103,6 +3347,72 @@ impl LlvmIrEmitter {
                         } else {
                             let _ = writeln!(out, "  {result} = or i1 {eq}, false");
                         }
+                    }
+                    "avocet.value_eq_list_composite"
+                        if self.executable
+                            && let (Some((res, _)), [(left, _), (right, _)]) =
+                                (result, operands.as_slice()) =>
+                    {
+                        let Some(plan) = string_attr(attrs, "plan").and_then(|raw| {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }) else {
+                            continue;
+                        };
+                        let Some(layouts) = string_attr(attrs, "layouts")
+                            .and_then(|raw| serde_json::from_str::<Vec<Vec<usize>>>(raw).ok())
+                        else {
+                            continue;
+                        };
+                        let avocet_hir::ValueEqKind::SequenceEq { element } =
+                            &plan.node(plan.root).kind
+                        else {
+                            continue;
+                        };
+                        let left = self.resolve_val(left, remap);
+                        let right = self.resolve_val(right, remap);
+                        let Some(eq) = self.emit_composite_list_eq(
+                            out,
+                            cur_label,
+                            &plan,
+                            &layouts,
+                            *element,
+                            &left,
+                            &right,
+                            bool_attr(attrs, "negate"),
+                        ) else {
+                            continue;
+                        };
+                        let _ = writeln!(out, "  {} = or i1 {eq}, false", format_llvm_val(res));
+                    }
+                    "avocet.value_eq_map"
+                        if self.executable
+                            && let (Some((res, _)), [(left, _), (right, _)]) =
+                                (result, operands.as_slice()) =>
+                    {
+                        let Some(plan) = string_attr(attrs, "plan").and_then(|raw| {
+                            serde_json::from_str::<avocet_hir::ValueEqPlan>(raw).ok()
+                        }) else {
+                            continue;
+                        };
+                        let avocet_hir::ValueEqKind::MapEq { value, .. } =
+                            &plan.node(plan.root).kind
+                        else {
+                            continue;
+                        };
+                        let left = self.resolve_val(left, remap);
+                        let right = self.resolve_val(right, remap);
+                        let Some(eq) = self.emit_scalar_map_eq(
+                            out,
+                            cur_label,
+                            &plan,
+                            *value,
+                            &left,
+                            &right,
+                            bool_attr(attrs, "negate"),
+                        ) else {
+                            continue;
+                        };
+                        let _ = writeln!(out, "  {} = or i1 {eq}, false", format_llvm_val(res));
                     }
                     "avocet.value_eq_variant"
                         if self.executable
