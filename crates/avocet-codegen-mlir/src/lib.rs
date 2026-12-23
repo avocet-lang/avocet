@@ -30,7 +30,6 @@ mod wasm_pool;
 mod wasm_system;
 pub mod wit;
 
-pub use lower::{LlvmMapDescriptorSummary, llvm_map_descriptor_summary};
 pub use contract_opt::{ContractOptStats, RangeEnv, SymTerm, run_contract_range_opt_pass};
 pub use dialect::{
     ArithFloatBinOp, ArithIntBinOp, CmpFPred, CmpIPred, DialectOpCounts, MlirAttr, MlirBlock,
@@ -63,6 +62,7 @@ pub use llvm_lower::{
     find_llvm_o3_compiler, lower_to_llvm_ir, lower_to_llvm_ir_for_target, mlir_ty_to_llvm_ir,
     verify_llvm_ir,
 };
+pub use lower::{LlvmMapDescriptorSummary, llvm_map_descriptor_summary};
 pub use lower::{MlirLowerOptions, lower_mir_to_mlir, ty_to_mlir};
 pub use native_release::{
     NativeRelease, WorkspaceModule, native_release_ir, prepare_native_release,

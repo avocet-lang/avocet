@@ -47,10 +47,8 @@ fn stdout(out: &Output) -> String {
 
 fn scratch(name: &str) -> PathBuf {
     let seq = CASE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "avocet_map_w7_{name}_{}_{seq}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("avocet_map_w7_{name}_{}_{seq}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -122,7 +120,10 @@ mod ownership_counters {
 
     impl CounterReport {
         fn from_json(v: &serde_json::Value) -> Self {
-            let u = |k: &str| v[k].as_u64().unwrap_or_else(|| panic!("missing {k} in {v}"));
+            let u = |k: &str| {
+                v[k].as_u64()
+                    .unwrap_or_else(|| panic!("missing {k} in {v}"))
+            };
             Self {
                 label: v["label"].as_str().map(str::to_string),
                 clone_callbacks: u("clone_callbacks"),
@@ -543,7 +544,10 @@ fn main() {
         assert_eq!(c.live_objects, 0, "leak in {ctx}");
         assert_eq!(c.live_bytes, 0, "leaked bytes in {ctx}");
         assert_eq!(c.alloc_count, c.free_count, "alloc/free mismatch in {ctx}");
-        assert_eq!(c.indirect_allocs, c.indirect_frees, "indirect mismatch in {ctx}");
+        assert_eq!(
+            c.indirect_allocs, c.indirect_frees,
+            "indirect mismatch in {ctx}"
+        );
         assert_eq!(c.cow_failed_copies, 0, "unexpected COW failure in {ctx}");
         assert_eq!(
             c.map_final_drops,
@@ -694,7 +698,11 @@ fn main() {
             .arg(&source)
             .output()
             .unwrap();
-        assert!(dbg_build.status.success(), "Debug build:\n{}", text(&dbg_build));
+        assert!(
+            dbg_build.status.success(),
+            "Debug build:\n{}",
+            text(&dbg_build)
+        );
 
         // 3. Actual LLVM Release + Mixed Cranelift<->LLVM boundaries.
         let rel_exe = exe(&dir, "rel");
@@ -704,7 +712,11 @@ fn main() {
             .arg(&source)
             .output()
             .unwrap();
-        assert!(rel_build.status.success(), "Release build:\n{}", text(&rel_build));
+        assert!(
+            rel_build.status.success(),
+            "Release build:\n{}",
+            text(&rel_build)
+        );
         let has_llvm = used_llvm(&rel_build);
         if has_llvm {
             let stderr = String::from_utf8_lossy(&rel_build.stderr);
@@ -968,7 +980,12 @@ pub fn main() {
         assert!(rel_b.status.success(), "{}", text(&rel_b));
         if used_llvm(&rel_b) {
             let stderr = String::from_utf8_lossy(&rel_b.stderr);
-            for llvm_fn in ["make_str_map", "mutate_from_clif", "run_ws_boundaries", "main"] {
+            for llvm_fn in [
+                "make_str_map",
+                "mutate_from_clif",
+                "run_ws_boundaries",
+                "main",
+            ] {
                 assert!(
                     !stderr.contains(&format!("'{llvm_fn}' (")),
                     "expected LLVM for '{llvm_fn}':\n{}",
@@ -984,7 +1001,10 @@ pub fn main() {
             assert_eq!(stdout(&rel_run), "6\n");
             let rel_c = single_counter(&rel_run, "workspace LLVM Release");
             check_ws_counts("LLVM Release (mixed packages)", &rel_c);
-            assert_eq!(rel_c.cow_shared_copies, 1, "llvm_pkg COW must use v1 COW: {rel_c:?}");
+            assert_eq!(
+                rel_c.cow_shared_copies, 1,
+                "llvm_pkg COW must use v1 COW: {rel_c:?}"
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1279,7 +1299,14 @@ fn render_diff_key(kind: DiffKeyKind, raw: u8, salt: usize) -> (String, u8) {
         }
         DiffKeyKind::Bool => {
             let k = raw % 2;
-            (if k == 0 { "false".into() } else { "true".into() }, k)
+            (
+                if k == 0 {
+                    "false".into()
+                } else {
+                    "true".into()
+                },
+                k,
+            )
         }
         DiffKeyKind::Str => {
             let k = raw % 6;
@@ -1349,7 +1376,13 @@ impl DiffValKind {
     fn expected_score(self, tag: u8) -> i64 {
         let t = tag % 4;
         match self {
-            Self::Bool => if t % 2 == 0 { 1 } else { 2 },
+            Self::Bool => {
+                if t % 2 == 0 {
+                    1
+                } else {
+                    2
+                }
+            }
             _ => i64::from(t) + 1,
         }
     }
@@ -1359,15 +1392,27 @@ impl DiffValKind {
         match self {
             Self::I64 => "val",
             Self::Bool => "if val { 2 } else { 1 }",
-            Self::F32 => "if val == f32(0.5) { 1 } else if val == f32(1.5) { 2 } else if val == f32(2.5) { 3 } else { 4 }",
+            Self::F32 => {
+                "if val == f32(0.5) { 1 } else if val == f32(1.5) { 2 } else if val == f32(2.5) { 3 } else { 4 }"
+            }
             Self::U8 => "i64(val) - 9",
-            Self::Str => "if val == \"v0!\" { 1 } else if val == \"v1!\" { 2 } else if val == \"v2!\" { 3 } else { 4 }",
+            Self::Str => {
+                "if val == \"v0!\" { 1 } else if val == \"v1!\" { 2 } else if val == \"v2!\" { 3 } else { 4 }"
+            }
             Self::Rec => "val.x",
             Self::Tuple => "val.0",
-            Self::OptStr => "match val { none => 1, Some(s) => if s == \"o1!\" { 2 } else if s == \"o2!\" { 3 } else { 4 } }",
-            Self::ResultI64Str => "match val { Ok(n) => n, Err(s) => if s == \"e1!\" { 2 } else { 4 } }",
-            Self::OptId => "match val { none => 1, Some(x) => if x == id1 { 2 } else if x == id2 { 3 } else { 4 } }",
-            Self::NestedMap => "if val[1] == \"m0!\" { 1 } else if val[1] == \"m1!\" { 2 } else if val[1] == \"m2!\" { 3 } else { 4 }",
+            Self::OptStr => {
+                "match val { none => 1, Some(s) => if s == \"o1!\" { 2 } else if s == \"o2!\" { 3 } else { 4 } }"
+            }
+            Self::ResultI64Str => {
+                "match val { Ok(n) => n, Err(s) => if s == \"e1!\" { 2 } else { 4 } }"
+            }
+            Self::OptId => {
+                "match val { none => 1, Some(x) => if x == id1 { 2 } else if x == id2 { 3 } else { 4 } }"
+            }
+            Self::NestedMap => {
+                "if val[1] == \"m0!\" { 1 } else if val[1] == \"m1!\" { 2 } else if val[1] == \"m2!\" { 3 } else { 4 }"
+            }
         }
     }
 }

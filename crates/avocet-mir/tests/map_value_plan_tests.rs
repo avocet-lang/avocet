@@ -147,7 +147,10 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
         panic!("expected nested optional variant")
     };
     assert_eq!(nested_plan.nodes[variants[1][0]].ty, niche);
-    assert_eq!(nested_plan.nodes[variants[1][0]].release, ReleaseClass::Trivial);
+    assert_eq!(
+        nested_plan.nodes[variants[1][0]].release,
+        ReleaseClass::Trivial
+    );
     let res_id = Ty::Result {
         ok: Box::new(id.clone()),
         err: Box::new(Ty::Str),
@@ -159,9 +162,7 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     assert_eq!(res_plan.nodes[variants[0][0]].ty, id);
     assert_eq!(res_plan.nodes[variants[1][0]].ty, Ty::Str);
     // Enum multi-word payloads remain out of scope (D2: Optional and Result only).
-    let error = planner
-        .plan(&named("Choice", vec![id]))
-        .unwrap_err();
+    let error = planner.plan(&named("Choice", vec![id])).unwrap_err();
     assert!(error.reason.contains("one-word"));
     assert!(planner.plan(&named("Missing", vec![])).is_err());
     let map_list = Ty::List(Box::new(Ty::Map {

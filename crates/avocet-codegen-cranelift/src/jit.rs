@@ -3515,9 +3515,10 @@ fn emit_map_insert_owned(
     ));
     let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
     store_layout_value(builder, val, value_ptr, 0, value_ty);
-    let call = builder
-        .ins()
-        .call(core_refs["avocet_map_insert_owned_v1"], &[map, key, value_ptr]);
+    let call = builder.ins().call(
+        core_refs["avocet_map_insert_owned_v1"],
+        &[map, key, value_ptr],
+    );
     let status = builder.inst_results(call)[0];
     let succeeded = builder.ins().icmp_imm(IntCC::Equal, status, 0);
     let inserted = builder.create_block();
@@ -4786,14 +4787,7 @@ fn compile_native_cfg_body<M: Module>(
                 list_ty = fty.clone();
             }
             index_list(
-                builder,
-                list,
-                &list_ty,
-                index,
-                site,
-                strings,
-                local_vars,
-                temp_vars,
+                builder, list, &list_ty, index, site, strings, local_vars, temp_vars,
             )
         };
 
@@ -4935,17 +4929,15 @@ fn compile_native_cfg_body<M: Module>(
                     (builder.use_var(v), ty.clone())
                 }
                 // `xs[i].name`: a field of a record element.
-                MirPlace::Index { base, index, site } => {
-                    eval_index(
-                        builder,
-                        base.as_ref(),
-                        index,
-                        *site,
-                        strings,
-                        local_vars,
-                        temp_vars,
-                    )?
-                }
+                MirPlace::Index { base, index, site } => eval_index(
+                    builder,
+                    base.as_ref(),
+                    index,
+                    *site,
+                    strings,
+                    local_vars,
+                    temp_vars,
+                )?,
                 other => {
                     return Err(format!("unsupported CFG field base: {other}"));
                 }
@@ -6056,7 +6048,8 @@ fn compile_native_cfg_body<M: Module>(
                         builder.ins().stack_load(ret_clif_ty, slot, 0)
                     } else if stride > 8 {
                         let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
-                        let box_size = jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(24);
+                        let box_size =
+                            jit_ownership::tagged_box_size(meta, result_ty).unwrap_or(24);
                         emit_tagged_box_new(builder, &rt, box_size, 1, payload)
                     } else {
                         let payload = builder.ins().stack_load(types::I64, slot, 0);
@@ -7114,13 +7107,7 @@ fn compile_native_cfg_body<M: Module>(
                                         builder.ins().call(rt.dup, &[err_payload]);
                                     }
                                     emit_value_drop(&mut builder, value, &source_ty);
-                                    emit_tagged_box_new(
-                                        &mut builder,
-                                        &rt,
-                                        dst_size,
-                                        1,
-                                        err_payload,
-                                    )
+                                    emit_tagged_box_new(&mut builder, &rt, dst_size, 1, err_payload)
                                 } else {
                                     value
                                 }
@@ -7977,9 +7964,8 @@ fn compile_native_cfg_body<M: Module>(
                                 let key = jit_values::map_key_kind(&key)
                                     .ok_or("unsupported map key type")?;
                                 let key_kind = builder.ins().iconst(types::I32, key as i64);
-                                let (desc_data_id, _plan) = map_descriptors.get_or_define(
-                                    module, rt_funcs, meta, &value, ptr_ty,
-                                )?;
+                                let (desc_data_id, _plan) = map_descriptors
+                                    .get_or_define(module, rt_funcs, meta, &value, ptr_ty)?;
                                 let desc_gv =
                                     module.declare_data_in_func(desc_data_id, builder.func);
                                 let descriptor = builder.ins().symbol_value(ptr_ty, desc_gv);

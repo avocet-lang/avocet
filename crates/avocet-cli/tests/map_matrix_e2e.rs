@@ -41,10 +41,7 @@ fn stdout(out: &Output) -> String {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "avocet_map_matrix_{name}_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("avocet_map_matrix_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -577,7 +574,11 @@ fn render_type_functions(spec: &TypeSpec) -> String {
     let _ = writeln!(out, "    let val = m[2]");
     let _ = writeln!(out, "    assert {}", spec.check_v2);
     // O3: get hit, miss, stored none
-    out.push_str(&assert_opt_some("m.get(1)", spec.check_v1, spec.match_optional));
+    out.push_str(&assert_opt_some(
+        "m.get(1)",
+        spec.check_v1,
+        spec.match_optional,
+    ));
     out.push_str(&assert_opt_none("m.get(999)"));
     if spec.has_stored_none {
         out.push_str(&assert_opt_stored_none("m.get(3)"));
@@ -590,10 +591,18 @@ fn render_type_functions(spec: &TypeSpec) -> String {
     let _ = writeln!(out, "    let val = m[1]");
     let _ = writeln!(out, "    assert {}", spec.check_v2);
     let _ = writeln!(out, "    m[1] = {v1}");
-    let _ = writeln!(out, "    assert m.len == {}", if spec.has_stored_none { 3 } else { 2 });
+    let _ = writeln!(
+        out,
+        "    assert m.len == {}",
+        if spec.has_stored_none { 3 } else { 2 }
+    );
     // O6: remove miss, hit, stored none
     out.push_str(&assert_opt_none("m.remove(999)"));
-    out.push_str(&assert_opt_some("m.remove(2)", spec.check_v2, spec.match_optional));
+    out.push_str(&assert_opt_some(
+        "m.remove(2)",
+        spec.check_v2,
+        spec.match_optional,
+    ));
     let _ = writeln!(out, "    assert not m.contains(2)");
     if spec.has_stored_none {
         out.push_str(&assert_opt_stored_none("m.remove(3)"));
@@ -614,9 +623,15 @@ fn render_type_functions(spec: &TypeSpec) -> String {
         let _ = writeln!(out, "    llvm_early_return_{id}(true{extra_args})");
         let _ = writeln!(out, "    llvm_early_return_{id}(false{extra_args})");
     } else {
-        let _ = writeln!(out, "    let val = llvm_early_return_{id}(true{extra_args})");
+        let _ = writeln!(
+            out,
+            "    let val = llvm_early_return_{id}(true{extra_args})"
+        );
         let _ = writeln!(out, "    assert {}", spec.check_v1);
-        let _ = writeln!(out, "    let val = llvm_early_return_{id}(false{extra_args})");
+        let _ = writeln!(
+            out,
+            "    let val = llvm_early_return_{id}(false{extra_args})"
+        );
         let _ = writeln!(out, "    assert {}", spec.check_v2);
     }
     // O9: HashMap growth & slot rehashing (>= 64 entries)
@@ -675,14 +690,22 @@ fn render_type_functions(spec: &TypeSpec) -> String {
         let _ = writeln!(out, "    assert m.contains(1)");
         let _ = writeln!(out, "    let val = m[1]");
         let _ = writeln!(out, "    assert {}", spec.check_v1);
-        out.push_str(&assert_opt_some("m.get(2)", spec.check_v2, spec.match_optional));
+        out.push_str(&assert_opt_some(
+            "m.get(2)",
+            spec.check_v2,
+            spec.match_optional,
+        ));
         if spec.has_stored_none {
             out.push_str(&assert_opt_stored_none("m.get(3)"));
         }
         // COW mutation + removal across backend boundary
         let _ = writeln!(out, "    m[1] = {v2}");
         let _ = writeln!(out, "    m[4] = {v2}");
-        out.push_str(&assert_opt_some("m.remove(2)", spec.check_v2, spec.match_optional));
+        out.push_str(&assert_opt_some(
+            "m.remove(2)",
+            spec.check_v2,
+            spec.match_optional,
+        ));
         let _ = writeln!(out, "    let val = snap[1]");
         let _ = writeln!(out, "    assert {}", spec.check_v1);
         let _ = writeln!(out, "    let val = snap[2]");
@@ -766,7 +789,9 @@ fn generate_batch_source(batch: u8) -> (String, Vec<String>, i64) {
 
     let main_body = match batch {
         1 => "    let d1 = time.ms(15)\n    let d2 = time.ms(45)\n    return run_batch(d1, d2)\n",
-        3 => "    let mut pool = Pool.new<Item>()\n    let id1 = pool.insert(Item { value: 11 })\n    let id2 = pool.insert(Item { value: 22 })\n    return run_batch(id1, id2)\n",
+        3 => {
+            "    let mut pool = Pool.new<Item>()\n    let id1 = pool.insert(Item { value: 11 })\n    let id2 = pool.insert(Item { value: 22 })\n    return run_batch(id1, id2)\n"
+        }
         _ => "    return run_batch()\n",
     };
     let _ = writeln!(
@@ -815,7 +840,11 @@ fn verify_batch(batch: u8) {
         text(&dbg_run)
     );
     let expected_stdout = format!("{expected_total}\n");
-    assert_eq!(stdout(&dbg_run), expected_stdout, "batch {batch} Debug stdout");
+    assert_eq!(
+        stdout(&dbg_run),
+        expected_stdout,
+        "batch {batch} Debug stdout"
+    );
 
     // 3, 4, 5. Actual LLVM Release + Cranelift->LLVM + LLVM->Cranelift + IR check
     let release_exe = exe(&dir, "release");
@@ -872,7 +901,10 @@ fn verify_batch(batch: u8) {
             "@avocet_map_cow_owned_v1(",
             "@avocet_map_drop_v1(",
         ] {
-            assert!(ir.contains(required), "batch {batch}: missing {required} in IR");
+            assert!(
+                ir.contains(required),
+                "batch {batch}: missing {required} in IR"
+            );
         }
         for forbidden in [
             "@avocet_cow_map(",
@@ -930,7 +962,11 @@ fn o2_missing_map_key_traps_across_representative_categories_and_backends() {
     let cases = [
         ("i64", "", "let m: {i64: i64} = {1: 10}\nlet _ = m[99]"),
         ("bool", "", "let m: {i64: bool} = {1: true}\nlet _ = m[99]"),
-        ("f32", "", "let m: {i64: f32} = {1: f32(1.5)}\nlet _ = m[99]"),
+        (
+            "f32",
+            "",
+            "let m: {i64: f32} = {1: f32(1.5)}\nlet _ = m[99]",
+        ),
         ("unit", "", "let m: {i64: ()} = {1: ()}\nlet _ = m[99]"),
         ("str", "", "let m: {i64: str} = {1: \"a\"}\nlet _ = m[99]"),
         (
@@ -991,7 +1027,12 @@ fn o2_missing_map_key_traps_across_representative_categories_and_backends() {
             .unwrap();
         assert!(rel_build.status.success(), "{}", text(&rel_build));
         if used_llvm(&rel_build) {
-            assert_eq!(count(&rel_build, "llvm-fns"), (1, 1), "{}", text(&rel_build));
+            assert_eq!(
+                count(&rel_build, "llvm-fns"),
+                (1, 1),
+                "{}",
+                text(&rel_build)
+            );
         }
         let rel_run = Command::new(&rel_exe).output().unwrap();
         assert!(
@@ -1138,7 +1179,13 @@ fn main() {
     assert!(jit.status.success(), "{}", text(&jit));
 
     let dbg_exe = exe(&dir, "dbg");
-    let dbg_b = avocet().arg("build").arg("-o").arg(&dbg_exe).arg(&source).output().unwrap();
+    let dbg_b = avocet()
+        .arg("build")
+        .arg("-o")
+        .arg(&dbg_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
     assert!(dbg_b.status.success(), "{}", text(&dbg_b));
     assert_eq!(stdout(&Command::new(&dbg_exe).output().unwrap()), "20\n");
 

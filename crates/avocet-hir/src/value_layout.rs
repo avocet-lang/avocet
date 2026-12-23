@@ -243,9 +243,7 @@ impl<'a> ValueLayouts<'a> {
             Ty::Optional(inner) => check_payload(inner)?,
             Ty::Result { ok, err } => check_payload(ok)?.max(check_payload(err)?),
             other => {
-                return Err(format!(
-                    "'{other}' is not an Optional or Result tagged box"
-                ));
+                return Err(format!("'{other}' is not an Optional or Result tagged box"));
             }
         };
         Ok(8 + align_up(max_payload.max(1), 8))

@@ -1894,11 +1894,15 @@ test "unified v1 map ops and unit values" {
             "@avocet_map_drop(",
             "@avocet_value_descriptor_v1_for_",
         ] {
-            assert!(!ir.contains(forbidden), "unexpected legacy {forbidden} in IR\n{ir}");
+            assert!(
+                !ir.contains(forbidden),
+                "unexpected legacy {forbidden} in IR\n{ir}"
+            );
         }
         // Three `{str: Item?}` literals across two functions share one descriptor and one callback pair.
         assert_eq!(
-            ir.matches("= internal constant { i32, i32, i64, i64, ptr, ptr }").count(),
+            ir.matches("= internal constant { i32, i32, i64, i64, ptr, ptr }")
+                .count(),
             2,
             "expected exactly two descriptors (Item? and unit)\n{ir}"
         );
@@ -2132,11 +2136,7 @@ fn main() {
         &source,
         19,
         16,
-        &[
-            "clif_roundtrip_opt",
-            "clif_roundtrip_res",
-            "clif_read_map",
-        ],
+        &["clif_roundtrip_opt", "clif_roundtrip_res", "clif_read_map"],
         Some("3424\n"),
     );
     let _ = fs::remove_dir_all(&dir);

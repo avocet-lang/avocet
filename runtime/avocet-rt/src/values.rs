@@ -183,8 +183,7 @@ mod map_counters {
     #[cfg(feature = "map-counters")]
     fn dump_requested() -> bool {
         *DUMP_REQUESTED.get_or_init(|| {
-            std::env::var("AVOCET_DUMP_MAP_COUNTERS")
-                .is_ok_and(|v| !v.is_empty() && v != "0")
+            std::env::var("AVOCET_DUMP_MAP_COUNTERS").is_ok_and(|v| !v.is_empty() && v != "0")
         })
     }
 
@@ -587,7 +586,9 @@ unsafe fn copy_value_out<S: RawSlot>(
 fn alloc_owned_bytes(bytes: &[u8]) -> Result<Box<[u8]>, i32> {
     let mut owned = Vec::new();
     // Reserve exact length so `into_boxed_slice()` performs zero secondary reallocations.
-    owned.try_reserve_exact(bytes.len()).map_err(|_| MAP_ALLOC)?;
+    owned
+        .try_reserve_exact(bytes.len())
+        .map_err(|_| MAP_ALLOC)?;
     owned.extend_from_slice(bytes);
     Ok(owned.into_boxed_slice())
 }
@@ -1303,40 +1304,42 @@ pub unsafe extern "C" fn avocet_map_remove_owned_v1(
     if (out as usize) % desc.align != 0 {
         return MAP_INVALID;
     }
-    let removed = match &mut map.table {
-        MapTable::ScalarZero(m) => m.remove(&key).map(|s| unsafe {
-            OwnedSlot::from_initialized(&desc, s).move_out_to(out);
-        }),
-        MapTable::ScalarInline8(m) => m.remove(&key).map(|s| unsafe {
-            OwnedSlot::from_initialized(&desc, s).move_out_to(out);
-        }),
-        MapTable::ScalarInline16(m) => m.remove(&key).map(|s| unsafe {
-            OwnedSlot::from_initialized(&desc, s).move_out_to(out);
-        }),
-        MapTable::ScalarIndirect(m) => m.remove(&key).map(|s| unsafe {
-            OwnedSlot::from_initialized(&desc, s).move_out_to(out);
-        }),
-        MapTable::StringZero(m) => m
-            .remove(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe {
+    let removed =
+        match &mut map.table {
+            MapTable::ScalarZero(m) => m.remove(&key).map(|s| unsafe {
                 OwnedSlot::from_initialized(&desc, s).move_out_to(out);
             }),
-        MapTable::StringInline8(m) => m
-            .remove(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe {
+            MapTable::ScalarInline8(m) => m.remove(&key).map(|s| unsafe {
                 OwnedSlot::from_initialized(&desc, s).move_out_to(out);
             }),
-        MapTable::StringInline16(m) => m
-            .remove(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe {
+            MapTable::ScalarInline16(m) => m.remove(&key).map(|s| unsafe {
                 OwnedSlot::from_initialized(&desc, s).move_out_to(out);
             }),
-        MapTable::StringIndirect(m) => m
-            .remove(unsafe { avocet_str_bytes(key as *const u8) })
-            .map(|s| unsafe {
+            MapTable::ScalarIndirect(m) => m.remove(&key).map(|s| unsafe {
                 OwnedSlot::from_initialized(&desc, s).move_out_to(out);
             }),
-    };
+            MapTable::StringZero(m) => {
+                m.remove(unsafe { avocet_str_bytes(key as *const u8) })
+                    .map(|s| unsafe {
+                        OwnedSlot::from_initialized(&desc, s).move_out_to(out);
+                    })
+            }
+            MapTable::StringInline8(m) => m
+                .remove(unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe {
+                    OwnedSlot::from_initialized(&desc, s).move_out_to(out);
+                }),
+            MapTable::StringInline16(m) => m
+                .remove(unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe {
+                    OwnedSlot::from_initialized(&desc, s).move_out_to(out);
+                }),
+            MapTable::StringIndirect(m) => m
+                .remove(unsafe { avocet_str_bytes(key as *const u8) })
+                .map(|s| unsafe {
+                    OwnedSlot::from_initialized(&desc, s).move_out_to(out);
+                }),
+        };
     if removed.is_some() {
         map_counters::record(|s| s.remove_hits += 1);
     } else {
@@ -1623,7 +1626,10 @@ mod map_descriptor_tests {
             for byte in &mut slot.0[size..] {
                 byte.write(0xA5);
             }
-            assert_eq!(read_slot_word(slot, &native.value_descriptor), u64::from(input));
+            assert_eq!(
+                read_slot_word(slot, &native.value_descriptor),
+                u64::from(input)
+            );
             for remove in [false, true] {
                 let mut out = [0xA5A5A5A5u32; 2];
                 let mut found = 0;
@@ -2442,11 +2448,17 @@ mod map_descriptor_tests {
             MAP_OK
         );
         let s = map_ownership_stats();
-        assert_eq!((s.map_news, s.clone_callbacks, s.drop_callbacks, s.raw_moves), (1, 0, 0, 0));
+        assert_eq!(
+            (s.map_news, s.clone_callbacks, s.drop_callbacks, s.raw_moves),
+            (1, 0, 0, 0)
+        );
 
         // Insert 2 entries: 2 raw moves, 0 clones, 0 drops.
         reset_map_ownership_stats();
-        for (label, pair) in [(b"k1".as_slice(), Pair([1, 2])), (b"k2".as_slice(), Pair([3, 4]))] {
+        for (label, pair) in [
+            (b"k1".as_slice(), Pair([1, 2])),
+            (b"k2".as_slice(), Pair([3, 4])),
+        ] {
             let k = unsafe { avocet_str_new(label.as_ptr(), label.len()) };
             let mut v = pair;
             assert_eq!(
@@ -2455,7 +2467,15 @@ mod map_descriptor_tests {
             );
         }
         let s = map_ownership_stats();
-        assert_eq!((s.raw_moves, s.clone_callbacks, s.drop_callbacks, s.duplicate_replacements), (2, 0, 0, 0));
+        assert_eq!(
+            (
+                s.raw_moves,
+                s.clone_callbacks,
+                s.drop_callbacks,
+                s.duplicate_replacements
+            ),
+            (2, 0, 0, 0)
+        );
 
         // Borrowed lookup + contains (hit & miss): 0 clones, 0 drops, 0 COW, 0 Avocet allocs.
         let k1_probe = unsafe { avocet_str_new(b"k1".as_ptr(), 2) };
@@ -2468,21 +2488,43 @@ mod map_descriptor_tests {
         let mut found = 0u8;
         assert_eq!(
             unsafe {
-                avocet_map_lookup_borrowed_v1(map, 0, b"k1".as_ptr(), 2, &mut borrowed_ptr, &mut found)
+                avocet_map_lookup_borrowed_v1(
+                    map,
+                    0,
+                    b"k1".as_ptr(),
+                    2,
+                    &mut borrowed_ptr,
+                    &mut found,
+                )
             },
             MAP_OK
         );
         assert_eq!(found, 1);
         assert_eq!(
             unsafe {
-                avocet_map_lookup_borrowed_v1(map, 0, b"k9".as_ptr(), 2, &mut borrowed_ptr, &mut found)
+                avocet_map_lookup_borrowed_v1(
+                    map,
+                    0,
+                    b"k9".as_ptr(),
+                    2,
+                    &mut borrowed_ptr,
+                    &mut found,
+                )
             },
             MAP_OK
         );
         assert_eq!(found, 0);
         let s = map_ownership_stats();
         assert_eq!(
-            (s.contains_calls, s.borrowed_lookups, s.clone_callbacks, s.trivial_clones, s.drop_callbacks, s.cow_unique_hits, s.cow_shared_copies),
+            (
+                s.contains_calls,
+                s.borrowed_lookups,
+                s.clone_callbacks,
+                s.trivial_clones,
+                s.drop_callbacks,
+                s.cow_unique_hits,
+                s.cow_shared_copies
+            ),
             (2, 2, 0, 0, 0, 0, 0)
         );
         assert_eq!(crate::alloc::alloc_stats().alloc_count, alloc_before);
@@ -2491,17 +2533,40 @@ mod map_descriptor_tests {
         reset_map_ownership_stats();
         let mut out = Pair([0, 0]);
         assert_eq!(
-            unsafe { avocet_map_get_owned_v1(map, k1_probe as u64, (&mut out as *mut Pair).cast(), &mut found) },
+            unsafe {
+                avocet_map_get_owned_v1(
+                    map,
+                    k1_probe as u64,
+                    (&mut out as *mut Pair).cast(),
+                    &mut found,
+                )
+            },
             MAP_OK
         );
         assert_eq!((found, out), (1, Pair([1, 2])));
         assert_eq!(
-            unsafe { avocet_map_get_owned_v1(map, miss_probe as u64, (&mut out as *mut Pair).cast(), &mut found) },
+            unsafe {
+                avocet_map_get_owned_v1(
+                    map,
+                    miss_probe as u64,
+                    (&mut out as *mut Pair).cast(),
+                    &mut found,
+                )
+            },
             MAP_OK
         );
         assert_eq!(found, 0);
         let s = map_ownership_stats();
-        assert_eq!((s.get_hits, s.get_misses, s.clone_callbacks, s.drop_callbacks, s.cow_shared_copies), (1, 1, 1, 0, 0));
+        assert_eq!(
+            (
+                s.get_hits,
+                s.get_misses,
+                s.clone_callbacks,
+                s.drop_callbacks,
+                s.cow_shared_copies
+            ),
+            (1, 1, 1, 0, 0)
+        );
         unsafe { drop_16((&mut out as *mut Pair).cast()) };
 
         // Duplicate-key replacement (distinct heap string key): 1 raw move, 1 replacement, 1 drop, 0 clones.
@@ -2509,11 +2574,25 @@ mod map_descriptor_tests {
         let mut replacement = Pair([10, 20]);
         reset_map_ownership_stats();
         assert_eq!(
-            unsafe { avocet_map_insert_owned_v1(map, k1_dup as u64, (&mut replacement as *mut Pair).cast()) },
+            unsafe {
+                avocet_map_insert_owned_v1(
+                    map,
+                    k1_dup as u64,
+                    (&mut replacement as *mut Pair).cast(),
+                )
+            },
             MAP_OK
         );
         let s = map_ownership_stats();
-        assert_eq!((s.duplicate_replacements, s.raw_moves, s.clone_callbacks, s.drop_callbacks), (1, 1, 0, 1));
+        assert_eq!(
+            (
+                s.duplicate_replacements,
+                s.raw_moves,
+                s.clone_callbacks,
+                s.drop_callbacks
+            ),
+            (1, 1, 0, 1)
+        );
 
         // Unique Map COW: fast path, 0 clones, 0 copies, 0 allocs.
         reset_map_ownership_stats();
@@ -2522,7 +2601,15 @@ mod map_descriptor_tests {
         assert_eq!(unsafe { avocet_map_cow_owned_v1(map, &mut same) }, MAP_OK);
         assert_eq!(same, map);
         let s = map_ownership_stats();
-        assert_eq!((s.cow_unique_hits, s.cow_shared_copies, s.map_copies, s.clone_callbacks), (1, 0, 0, 0));
+        assert_eq!(
+            (
+                s.cow_unique_hits,
+                s.cow_shared_copies,
+                s.map_copies,
+                s.clone_callbacks
+            ),
+            (1, 0, 0, 0)
+        );
         assert_eq!(crate::alloc::alloc_stats().alloc_count, alloc_before);
 
         // Shared Map COW (2 entries): copies table, clones exactly 2 entries, consumes owned ref.
@@ -2532,28 +2619,63 @@ mod map_descriptor_tests {
         let mut forked = std::ptr::null_mut();
         assert_eq!(unsafe { avocet_map_cow_owned_v1(map, &mut forked) }, MAP_OK);
         assert_ne!(forked, snap);
-        assert_eq!(unsafe { &*crate::alloc::header_ptr_const(snap) }.ref_count(), 0);
-        assert_eq!(unsafe { &*crate::alloc::header_ptr_const(forked) }.ref_count(), 0);
+        assert_eq!(
+            unsafe { &*crate::alloc::header_ptr_const(snap) }.ref_count(),
+            0
+        );
+        assert_eq!(
+            unsafe { &*crate::alloc::header_ptr_const(forked) }.ref_count(),
+            0
+        );
         let s = map_ownership_stats();
         assert_eq!(
-            (s.cow_shared_copies, s.map_copies, s.clone_callbacks, s.map_drop_calls, s.map_final_drops),
+            (
+                s.cow_shared_copies,
+                s.map_copies,
+                s.clone_callbacks,
+                s.map_drop_calls,
+                s.map_final_drops
+            ),
             (1, 1, 2, 1, 0)
         );
 
         // Remove (hit & miss): moves value out with 0 clones, 1 raw move, 0 drops on remove itself.
         reset_map_ownership_stats();
         assert_eq!(
-            unsafe { avocet_map_remove_owned_v1(forked, miss_probe as u64, (&mut out as *mut Pair).cast(), &mut found) },
+            unsafe {
+                avocet_map_remove_owned_v1(
+                    forked,
+                    miss_probe as u64,
+                    (&mut out as *mut Pair).cast(),
+                    &mut found,
+                )
+            },
             MAP_OK
         );
         assert_eq!(found, 0);
         assert_eq!(
-            unsafe { avocet_map_remove_owned_v1(forked, k1_probe as u64, (&mut out as *mut Pair).cast(), &mut found) },
+            unsafe {
+                avocet_map_remove_owned_v1(
+                    forked,
+                    k1_probe as u64,
+                    (&mut out as *mut Pair).cast(),
+                    &mut found,
+                )
+            },
             MAP_OK
         );
         assert_eq!((found, out), (1, Pair([10, 20])));
         let s = map_ownership_stats();
-        assert_eq!((s.remove_hits, s.remove_misses, s.raw_moves, s.clone_callbacks, s.drop_callbacks), (1, 1, 1, 0, 0));
+        assert_eq!(
+            (
+                s.remove_hits,
+                s.remove_misses,
+                s.raw_moves,
+                s.clone_callbacks,
+                s.drop_callbacks
+            ),
+            (1, 1, 1, 0, 0)
+        );
         unsafe { drop_16((&mut out as *mut Pair).cast()) };
 
         // Final drops: `forked` has 1 entry, `snap` has 2 entries -> 3 drop callbacks total.
@@ -2565,7 +2687,10 @@ mod map_descriptor_tests {
             avocet_map_drop_v1(snap);
         }
         let s = map_ownership_stats();
-        assert_eq!((s.map_drop_calls, s.map_final_drops, s.drop_callbacks), (2, 2, 3));
+        assert_eq!(
+            (s.map_drop_calls, s.map_final_drops, s.drop_callbacks),
+            (2, 2, 3)
+        );
         let alloc = crate::alloc::alloc_stats();
         assert_eq!((alloc.live_objects, alloc.live_bytes), (0, 0));
 
@@ -2583,11 +2708,19 @@ mod map_descriptor_tests {
         );
         let mut a = Large([1; 32]);
         let mut b = Large([2; 32]);
-        assert_eq!(unsafe { avocet_map_insert_owned_v1(imap, 1, (&mut a as *mut Large).cast()) }, MAP_OK);
-        assert_eq!(unsafe { avocet_map_insert_owned_v1(imap, 1, (&mut b as *mut Large).cast()) }, MAP_OK);
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(imap, 1, (&mut a as *mut Large).cast()) },
+            MAP_OK
+        );
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(imap, 1, (&mut b as *mut Large).cast()) },
+            MAP_OK
+        );
         let mut out32 = Large([0; 32]);
         assert_eq!(
-            unsafe { avocet_map_remove_owned_v1(imap, 1, (&mut out32 as *mut Large).cast(), &mut found) },
+            unsafe {
+                avocet_map_remove_owned_v1(imap, 1, (&mut out32 as *mut Large).cast(), &mut found)
+            },
             MAP_OK
         );
         assert_eq!((found, out32), (1, Large([2; 32])));
@@ -2595,7 +2728,15 @@ mod map_descriptor_tests {
         let s = map_ownership_stats();
         assert_eq!(s.indirect_allocs, 2);
         assert_eq!(s.indirect_frees, 2);
-        assert_eq!((s.duplicate_replacements, s.drop_callbacks, s.clone_callbacks, s.raw_moves), (1, 1, 0, 3));
+        assert_eq!(
+            (
+                s.duplicate_replacements,
+                s.drop_callbacks,
+                s.clone_callbacks,
+                s.raw_moves
+            ),
+            (1, 1, 0, 3)
+        );
     }
 
     #[test]
@@ -2606,13 +2747,36 @@ mod map_descriptor_tests {
 
         // Invalid descriptors & key kinds on avocet_map_new_v1.
         let bad_descriptors = [
-            ValueDescriptorV1 { abi_version: 0, ..ValueDescriptorV1::trivial(8, 8) },
-            ValueDescriptorV1 { abi_version: 2, ..ValueDescriptorV1::trivial(8, 8) },
-            ValueDescriptorV1 { flags: 1, ..ValueDescriptorV1::trivial(8, 8) },
-            ValueDescriptorV1 { align: 0, ..ValueDescriptorV1::trivial(8, 8) },
-            ValueDescriptorV1 { align: 3, ..ValueDescriptorV1::trivial(8, 8) },
-            ValueDescriptorV1 { size: 0, align: 2, ..ValueDescriptorV1::trivial(0, 1) },
-            ValueDescriptorV1 { size: usize::MAX, align: 8, ..ValueDescriptorV1::trivial(8, 8) },
+            ValueDescriptorV1 {
+                abi_version: 0,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
+            ValueDescriptorV1 {
+                abi_version: 2,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
+            ValueDescriptorV1 {
+                flags: 1,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
+            ValueDescriptorV1 {
+                align: 0,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
+            ValueDescriptorV1 {
+                align: 3,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
+            ValueDescriptorV1 {
+                size: 0,
+                align: 2,
+                ..ValueDescriptorV1::trivial(0, 1)
+            },
+            ValueDescriptorV1 {
+                size: usize::MAX,
+                align: 8,
+                ..ValueDescriptorV1::trivial(8, 8)
+            },
         ];
         for bad in &bad_descriptors {
             let mut out = sentinel;
@@ -2663,20 +2827,84 @@ mod map_descriptor_tests {
         let unaligned_ptr = unsafe { unaligned_buf.as_ptr().add(1) as *mut u8 };
         let mut found = 9u8;
         // Preflight failures must not call drop_at or clone_into or consume map.
-        assert_eq!(unsafe { avocet_map_insert_owned_v1(std::ptr::null_mut(), 2, (&mut val as *mut Pair).cast()) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_insert_owned_v1(map, 2, std::ptr::null_mut()) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_insert_owned_v1(map, 2, unaligned_ptr) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_get_owned_v1(std::ptr::null(), 1, (&mut val as *mut Pair).cast(), &mut found) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_get_owned_v1(map, 1, std::ptr::null_mut(), &mut found) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_get_owned_v1(map, 1, unaligned_ptr, &mut found) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_get_owned_v1(map, 1, (&mut val as *mut Pair).cast(), std::ptr::null_mut()) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_remove_owned_v1(map, 1, unaligned_ptr, &mut found) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_remove_owned_v1(map, 1, (&mut val as *mut Pair).cast(), std::ptr::null_mut()) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_copy_v1(map, std::ptr::null_mut()) }, MAP_INVALID);
-        assert_eq!(unsafe { avocet_map_cow_owned_v1(map, std::ptr::null_mut()) }, MAP_INVALID);
+        assert_eq!(
+            unsafe {
+                avocet_map_insert_owned_v1(std::ptr::null_mut(), 2, (&mut val as *mut Pair).cast())
+            },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(map, 2, std::ptr::null_mut()) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_insert_owned_v1(map, 2, unaligned_ptr) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe {
+                avocet_map_get_owned_v1(
+                    std::ptr::null(),
+                    1,
+                    (&mut val as *mut Pair).cast(),
+                    &mut found,
+                )
+            },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_get_owned_v1(map, 1, std::ptr::null_mut(), &mut found) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_get_owned_v1(map, 1, unaligned_ptr, &mut found) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe {
+                avocet_map_get_owned_v1(
+                    map,
+                    1,
+                    (&mut val as *mut Pair).cast(),
+                    std::ptr::null_mut(),
+                )
+            },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_remove_owned_v1(map, 1, unaligned_ptr, &mut found) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe {
+                avocet_map_remove_owned_v1(
+                    map,
+                    1,
+                    (&mut val as *mut Pair).cast(),
+                    std::ptr::null_mut(),
+                )
+            },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_copy_v1(map, std::ptr::null_mut()) },
+            MAP_INVALID
+        );
+        assert_eq!(
+            unsafe { avocet_map_cow_owned_v1(map, std::ptr::null_mut()) },
+            MAP_INVALID
+        );
         assert_eq!(found, 9);
         let s = map_ownership_stats();
-        assert_eq!((s.clone_callbacks, s.drop_callbacks, s.raw_moves, s.map_drop_calls), (0, 0, 0, 0));
+        assert_eq!(
+            (
+                s.clone_callbacks,
+                s.drop_callbacks,
+                s.raw_moves,
+                s.map_drop_calls
+            ),
+            (0, 0, 0, 0)
+        );
         assert_eq!(unsafe { avocet_map_len(map) }, 1);
         unsafe { avocet_map_drop_v1(map) };
     }
@@ -2754,13 +2982,17 @@ mod map_descriptor_tests {
                 if use_indirect {
                     let mut v = Large([i; 32]);
                     assert_eq!(
-                        unsafe { avocet_map_insert_owned_v1(map, k as u64, (&mut v as *mut Large).cast()) },
+                        unsafe {
+                            avocet_map_insert_owned_v1(map, k as u64, (&mut v as *mut Large).cast())
+                        },
                         MAP_OK
                     );
                 } else {
                     let mut v = u64::from(i);
                     assert_eq!(
-                        unsafe { avocet_map_insert_owned_v1(map, k as u64, (&mut v as *mut u64).cast()) },
+                        unsafe {
+                            avocet_map_insert_owned_v1(map, k as u64, (&mut v as *mut u64).cast())
+                        },
                         MAP_OK
                     );
                 }
@@ -2787,12 +3019,23 @@ mod map_descriptor_tests {
                 DROPS.store(0, Ordering::SeqCst);
                 CLONES_BEFORE_FAILURE.store(fail_at, Ordering::SeqCst);
                 let mut cow_out = std::ptr::dangling_mut::<u8>();
-                assert_eq!(unsafe { avocet_map_cow_owned_v1(map, &mut cow_out) }, MAP_CLONE);
+                assert_eq!(
+                    unsafe { avocet_map_cow_owned_v1(map, &mut cow_out) },
+                    MAP_CLONE
+                );
                 assert_eq!(cow_out, std::ptr::dangling_mut::<u8>());
                 assert_eq!(header.ref_count(), 0);
                 assert_eq!(DROPS.load(Ordering::SeqCst), fail_at);
                 let s = map_ownership_stats();
-                assert_eq!((s.cow_failed_copies, s.drop_callbacks, s.map_drop_calls, s.map_final_drops), (1, fail_at as u64, 1, 0));
+                assert_eq!(
+                    (
+                        s.cow_failed_copies,
+                        s.drop_callbacks,
+                        s.map_drop_calls,
+                        s.map_final_drops
+                    ),
+                    (1, fail_at as u64, 1, 0)
+                );
                 assert_eq!(s.indirect_allocs, s.indirect_frees);
             }
 

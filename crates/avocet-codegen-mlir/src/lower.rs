@@ -149,8 +149,7 @@ enum Displaced {
 
 /// Whether `ty` is a plain word or zero-niche handle with nothing to release.
 fn release_word(ty: &Ty) -> bool {
-    (!avocet_mir::needs_rc(ty)
-        && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. }))
+    (!avocet_mir::needs_rc(ty) && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. }))
         || avocet_hir::is_niche_optional(ty)
 }
 
@@ -254,10 +253,11 @@ fn release_kind(
                         fields.iter().map(|f| f.ty.substitute(&subst)).collect()
                     }
                 };
-                if !tys
-                    .iter()
-                    .all(|t| layouts.memory_layout(t).is_ok_and(|l| l.size <= 8 && l.align <= 8))
-                {
+                if !tys.iter().all(|t| {
+                    layouts
+                        .memory_layout(t)
+                        .is_ok_and(|l| l.size <= 8 && l.align <= 8)
+                }) {
                     return None;
                 }
                 let payloads: Option<Vec<String>> = tys.iter().map(&mut kind).collect();
@@ -3301,7 +3301,10 @@ impl<'a> FnLowerer<'a> {
                         && let Some(source_layout) =
                             release_layout(self.value_layouts, self.enum_defs, &source)
                     {
-                        attrs.push(("target_box_size".to_string(), MlirAttr::Int(dst_size as i64)));
+                        attrs.push((
+                            "target_box_size".to_string(),
+                            MlirAttr::Int(dst_size as i64),
+                        ));
                         attrs.push(("source_layout".to_string(), MlirAttr::Str(source_layout)));
                         attrs.push(("err_ty".to_string(), MlirAttr::Type(ty_to_mlir(err))));
                         attrs.push((
@@ -3536,9 +3539,7 @@ impl<'a> FnLowerer<'a> {
                 {
                     let result = self.fresh_val();
                     let opt_ty = Ty::Optional(value.clone());
-                    let result_ty = expected_ty
-                        .cloned()
-                        .unwrap_or_else(|| ty_to_mlir(&opt_ty));
+                    let result_ty = expected_ty.cloned().unwrap_or_else(|| ty_to_mlir(&opt_ty));
                     let (unique_map, unique_map_ty) = self.lower_wasm_make_unique(place, &ty, ops);
                     let operands = vec![
                         (unique_map, unique_map_ty),

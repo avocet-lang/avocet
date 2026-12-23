@@ -10,9 +10,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use avocet_rt::{
-    MAP_COUNTERS_FEATURE, MapKeyKind, ValueDescriptorV1, alloc_stats, avocet_dup,
-    avocet_list_drop, avocet_list_drop_str, avocet_list_len, avocet_map_contains_v1,
-    avocet_map_copy_v1, avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
+    MAP_COUNTERS_FEATURE, MapKeyKind, ValueDescriptorV1, alloc_stats, avocet_dup, avocet_list_drop,
+    avocet_list_drop_str, avocet_list_len, avocet_map_contains_v1, avocet_map_copy_v1,
+    avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
     avocet_map_insert_owned_v1, avocet_map_keys_v1, avocet_map_len, avocet_map_lookup_borrowed_v1,
     avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_str_drop, avocet_str_new,
     header_ptr_const, map_ownership_stats, map_table_capacity, reset_alloc_stats,
@@ -74,7 +74,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
         if !next.is_null() {
             ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
             DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-            LIVE_BYTES.fetch_add(new_size as isize - layout.size() as isize, Ordering::Relaxed);
+            LIVE_BYTES.fetch_add(
+                new_size as isize - layout.size() as isize,
+                Ordering::Relaxed,
+            );
         }
         next
     }
@@ -199,11 +202,7 @@ fn string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations() 
     let before = alloc_calls();
     assert_eq!(
         unsafe {
-            avocet_map_insert_owned_v1(
-                map,
-                dup_key as u64,
-                (&mut replacement as *mut u64).cast(),
-            )
+            avocet_map_insert_owned_v1(map, dup_key as u64, (&mut replacement as *mut u64).cast())
         },
         0
     );
@@ -866,9 +865,8 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
     let mut out8 = 0u64;
     let mut found = 0u8;
     for i in 0..n {
-        let _ = unsafe {
-            avocet_map_get_owned_v1(map8, i, (&mut out8 as *mut u64).cast(), &mut found)
-        };
+        let _ =
+            unsafe { avocet_map_get_owned_v1(map8, i, (&mut out8 as *mut u64).cast(), &mut found) };
         sum8 = sum8.wrapping_add(out8);
     }
     let get8_ns = t_get8.elapsed().as_nanos() as f64 / n as f64;
@@ -908,9 +906,7 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
     let mut sum16 = 0u64;
     let mut out16 = [0u64; 2];
     for i in 0..n {
-        let _ = unsafe {
-            avocet_map_get_owned_v1(map16, i, out16.as_mut_ptr().cast(), &mut found)
-        };
+        let _ = unsafe { avocet_map_get_owned_v1(map16, i, out16.as_mut_ptr().cast(), &mut found) };
         sum16 = sum16.wrapping_add(out16[0]);
     }
     let get16_ns = t_get16.elapsed().as_nanos() as f64 / n as f64;
@@ -940,7 +936,9 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
         let lookup_k = new_str(&text);
         let mut v = i;
         assert_eq!(
-            unsafe { avocet_map_insert_owned_v1(smap, insert_k as u64, (&mut v as *mut u64).cast()) },
+            unsafe {
+                avocet_map_insert_owned_v1(smap, insert_k as u64, (&mut v as *mut u64).cast())
+            },
             0
         );
         keys.push((lookup_k, text));
@@ -1056,7 +1054,10 @@ fn measure_perf5_memory_and_alloc_breakdown() {
         ));
         // For trivial <=16B values, only the single NativeMap object uses the Avocet heap!
         if size <= 16 && align <= 8 {
-            assert_eq!(avo.alloc_count, 1, "{name}: zero per-value Avocet allocations");
+            assert_eq!(
+                avo.alloc_count, 1,
+                "{name}: zero per-value Avocet allocations"
+            );
         }
     };
 
@@ -1104,7 +1105,12 @@ fn measure_perf5_memory_and_alloc_breakdown() {
         for &k in &lookup_keys {
             assert_eq!(
                 unsafe {
-                    avocet_map_get_owned_v1(map, k as u64, (&mut out as *mut u64).cast(), &mut found)
+                    avocet_map_get_owned_v1(
+                        map,
+                        k as u64,
+                        (&mut out as *mut u64).cast(),
+                        &mut found,
+                    )
                 },
                 0
             );
@@ -1122,7 +1128,12 @@ fn measure_perf5_memory_and_alloc_breakdown() {
         for &k in &lookup_keys {
             assert_eq!(
                 unsafe {
-                    avocet_map_remove_owned_v1(map, k as u64, (&mut out as *mut u64).cast(), &mut found)
+                    avocet_map_remove_owned_v1(
+                        map,
+                        k as u64,
+                        (&mut out as *mut u64).cast(),
+                        &mut found,
+                    )
                 },
                 0
             );

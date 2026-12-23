@@ -2780,13 +2780,14 @@ impl LlvmIrEmitter {
                         {
                             let map = self.resolve_val(map, remap);
                             let key = self.resolve_val(key, remap);
-                            let value_ty = type_attr(attrs, "value_ty").unwrap_or(&MlirType::AvocetObj);
+                            let value_ty =
+                                type_attr(attrs, "value_ty").unwrap_or(&MlirType::AvocetObj);
                             let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
                             let value_align =
                                 generic_int_attr(attrs, "value_align").max(1) as usize;
                             let value_signed = bool_attr(attrs, "value_signed");
-                            let niche_optional = bool_attr(attrs, "niche_optional")
-                                || *result_ty == MlirType::I128;
+                            let niche_optional =
+                                bool_attr(attrs, "niche_optional") || *result_ty == MlirType::I128;
                             let runtime_fn = if op_name == "avocet.map_try_get" {
                                 "avocet_map_get_owned_v1"
                             } else {
@@ -3125,11 +3126,7 @@ impl LlvmIrEmitter {
                                     "  {} = select i1 true, {lty} {v}, {lty} {v}",
                                     format_llvm_val(res)
                                 );
-                            } else if let (
-                                Some(dst_size),
-                                Some(source_layout),
-                                Some(err_ty),
-                            ) = (
+                            } else if let (Some(dst_size), Some(source_layout), Some(err_ty)) = (
                                 attrs.iter().find_map(|(k, attr)| match (k.as_str(), attr) {
                                     ("target_box_size", MlirAttr::Int(n)) => Some(*n),
                                     _ => None,
@@ -3139,9 +3136,8 @@ impl LlvmIrEmitter {
                             ) {
                                 let v = self.resolve_val(value, remap);
                                 let err_name = self.fresh("prop_err");
-                                let err_val = MlirValue(
-                                    err_name.trim_start_matches('%').to_string(),
-                                );
+                                let err_val =
+                                    MlirValue(err_name.trim_start_matches('%').to_string());
                                 self.emit_word_load(out, &err_val, err_ty, &v, 8);
                                 let err_ir = format_llvm_val(&err_val);
                                 if bool_attr(attrs, "err_rc") {
@@ -3150,7 +3146,9 @@ impl LlvmIrEmitter {
                                 }
                                 self.emit_drop_value(out, &v, source_layout);
                                 let res_ir = format_llvm_val(res);
-                                self.emit_tagged_box_new(out, &res_ir, dst_size, 1, &err_ir, err_ty);
+                                self.emit_tagged_box_new(
+                                    out, &res_ir, dst_size, 1, &err_ir, err_ty,
+                                );
                             } else {
                                 let v = self.resolve_val(value, remap);
                                 let _ = writeln!(
@@ -3744,10 +3742,8 @@ impl LlvmIrEmitter {
                                         avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
                                         cur_label,
                                     );
-                                    let _ = writeln!(
-                                        out,
-                                        "  {r} = load ptr, ptr {out_slot}, align 8"
-                                    );
+                                    let _ =
+                                        writeln!(out, "  {r} = load ptr, ptr {out_slot}, align 8");
                                 } else if lty == "i64" {
                                     let tmp = format!("{r}.p");
                                     let tmp2 = format!("{r}.u");
@@ -3775,8 +3771,11 @@ impl LlvmIrEmitter {
                                 let (decl, call) = make_unique_call(attrs);
                                 self.decls.insert(decl);
                                 if lty == "ptr" {
-                                    let _ =
-                                        writeln!(out, "  {r} = call ptr {}", call.replace("$v", &v));
+                                    let _ = writeln!(
+                                        out,
+                                        "  {r} = call ptr {}",
+                                        call.replace("$v", &v)
+                                    );
                                 } else if lty == "i64" {
                                     let tmp = format!("{r}.p");
                                     let tmp2 = format!("{r}.u");
