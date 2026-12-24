@@ -608,7 +608,7 @@ fn native_rejection_points_to_the_unsupported_binding() {
         "jsonrpc": "2.0", "method": "textDocument/didOpen",
         "params": {"textDocument": {
             "uri": "file:///workspace/src/rejected.avo", "languageId": "avocet", "version": 1,
-            "text": "fn main() {\n    let rows: [[i64?]] = [[Some(1)]]\n    println(rows.len)\n}"
+            "text": "fn main() {\n    let rows: {i64: TaskHandle<i64>} = {:}\n    println(rows.len)\n}"
         }}
     }));
     let diag = &opened[0]["params"]["diagnostics"][0];

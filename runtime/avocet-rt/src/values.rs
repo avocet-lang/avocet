@@ -40,7 +40,7 @@ pub type CloneIntoV1 = unsafe extern "C" fn(dst: *mut u8, src: *const u8) -> i32
 pub type DropAtV1 = unsafe extern "C" fn(slot: *mut u8);
 
 /// Stable, type-neutral description of a stored value representation. The pointed-to descriptor
-/// and callback code must outlive every map that uses them.
+/// and callback code must outlive every map and pool that uses them.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ValueDescriptorV1 {
@@ -64,7 +64,7 @@ impl ValueDescriptorV1 {
         }
     }
 
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.abi_version == 1
             && self.flags == 0
             && self.align.is_power_of_two()
@@ -317,7 +317,7 @@ pub fn dump_map_counters_if_requested(label: Option<&str>) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StoragePolicy {
+pub(crate) enum StoragePolicy {
     ZeroSized,
     Inline8,
     Inline16,
@@ -325,7 +325,7 @@ enum StoragePolicy {
 }
 
 impl ValueDescriptorV1 {
-    fn storage_policy(&self) -> StoragePolicy {
+    pub(crate) fn storage_policy(&self) -> StoragePolicy {
         if self.size == 0 {
             StoragePolicy::ZeroSized
         } else if self.size <= 8 && self.align <= 8 {
@@ -338,13 +338,13 @@ impl ValueDescriptorV1 {
     }
 }
 
-/// Raw, initialized value bytes stored inside a `HashMap`.
+/// Raw, initialized value bytes stored inside a Map's `HashMap` or a `std.arena.Pool`.
 ///
-/// Implementations intentionally have no `Drop`: `NativeMap` owns the single `ValueDescriptorV1`
-/// and every entry inside its table is initialized, while temporary values outside the table are
+/// Implementations intentionally have no `Drop`: the container (`NativeMap`, `NativePool`) owns
+/// the single `ValueDescriptorV1` and every entry inside its table is initialized, while temporary values outside the table are
 /// owned by [`OwnedSlot`]. This prevents Rust's container moves/rehashes from fighting typed
 /// `drop_at` callbacks.
-trait RawSlot: Sized {
+pub(crate) trait RawSlot: Sized {
     const NEEDS_DEALLOC: bool = false;
 
     fn alloc_uninit(descriptor: ValueDescriptorV1) -> Result<Self, i32>;
@@ -353,7 +353,7 @@ trait RawSlot: Sized {
     unsafe fn dealloc_storage(self, descriptor: ValueDescriptorV1);
 }
 
-struct ZeroSizedSlot;
+pub(crate) struct ZeroSizedSlot;
 
 impl RawSlot for ZeroSizedSlot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -372,7 +372,7 @@ impl RawSlot for ZeroSizedSlot {
 }
 
 #[repr(align(8))]
-struct Inline8Slot([MaybeUninit<u8>; 8]);
+pub(crate) struct Inline8Slot([MaybeUninit<u8>; 8]);
 
 impl RawSlot for Inline8Slot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -391,7 +391,7 @@ impl RawSlot for Inline8Slot {
 }
 
 #[repr(align(8))]
-struct Inline16Slot([MaybeUninit<u8>; 16]);
+pub(crate) struct Inline16Slot([MaybeUninit<u8>; 16]);
 
 impl RawSlot for Inline16Slot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -409,7 +409,7 @@ impl RawSlot for Inline16Slot {
     unsafe fn dealloc_storage(self, _descriptor: ValueDescriptorV1) {}
 }
 
-struct IndirectSlot(NonNull<u8>);
+pub(crate) struct IndirectSlot(NonNull<u8>);
 
 impl RawSlot for IndirectSlot {
     const NEEDS_DEALLOC: bool = true;

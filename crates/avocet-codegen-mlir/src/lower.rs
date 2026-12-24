@@ -399,6 +399,35 @@ fn map_value_layout_attrs(size: usize, align: usize, value_ty: &Ty) -> Vec<(Stri
     ]
 }
 
+/// The attributes `avocet.pool_new` and `avocet.pool.*` carry for a pool of `elem`: the layout and
+/// release encoding of its `ValueDescriptorV1`, and how a read boxes it. `None` when LLVM cannot
+/// release the element, which leaves the function to Cranelift.
+fn pool_elem_attrs(
+    layouts: &ValueLayouts<'_>,
+    enums: &EnumDefs,
+    elem: &Ty,
+) -> Option<Vec<(String, MlirAttr)>> {
+    let (size, align, release) = map_descriptor_attrs(layouts, enums, elem)?;
+    let mut attrs = map_value_layout_attrs(size, align, elem);
+    attrs.push(("value_release".into(), MlirAttr::Str(release)));
+    attrs.push((
+        "value_signed".into(),
+        MlirAttr::Bool(matches!(elem, Ty::I8 | Ty::I16 | Ty::I32)),
+    ));
+    attrs.push((
+        "niche_optional".into(),
+        MlirAttr::Bool(avocet_hir::is_niche_optional(&Ty::Optional(Box::new(
+            elem.clone(),
+        )))),
+    ));
+    Some(attrs)
+}
+
+/// Whether LLVM can build the `ValueDescriptorV1` of a `Pool<elem>`.
+pub(crate) fn pool_elem_supported(layouts: &ValueLayouts<'_>, enums: &EnumDefs, elem: &Ty) -> bool {
+    map_descriptor_attrs(layouts, enums, elem).is_some()
+}
+
 /// Encode the shared MIR [`ReleasePlan`](avocet_mir::ReleasePlan) graph for the LLVM callback
 /// generator. All ownership classification and concrete fields come from MIR.
 fn encode_release_plan(
@@ -3966,8 +3995,7 @@ impl<'a> FnLowerer<'a> {
                         Some(arg) => self.lower_operand(&arg.operand, ops),
                         None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
                     };
-                    let mut attrs = release_layout(self.value_layouts, self.enum_defs, elem)
-                        .map(|layout| vec![("elem_layout".to_string(), MlirAttr::Str(layout))])
+                    let mut attrs = pool_elem_attrs(self.value_layouts, self.enum_defs, elem)
                         .unwrap_or_default();
                     let op_name = if callee.ends_with(".with_capacity") {
                         "Pool.with_capacity"
@@ -4024,14 +4052,8 @@ impl<'a> FnLowerer<'a> {
                         self.lower_place_read(&receiver, ops)
                     };
                     operands.insert(0, pool);
-                    let mut attrs = vec![(
-                        "elem_rc".to_string(),
-                        MlirAttr::Bool(avocet_mir::needs_rc(&elem)),
-                    )];
-                    if let Some(layout) = release_layout(self.value_layouts, self.enum_defs, &elem)
-                    {
-                        attrs.push(("elem_layout".to_string(), MlirAttr::Str(layout)));
-                    }
+                    let attrs = pool_elem_attrs(self.value_layouts, self.enum_defs, &elem)
+                        .unwrap_or_default();
                     let result_ty = expected_ty.cloned().unwrap_or(MlirType::I64);
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {

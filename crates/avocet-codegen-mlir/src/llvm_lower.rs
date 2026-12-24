@@ -333,7 +333,6 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
         out,
         "  llvm.func @avocet_cow_list(!llvm.ptr, i64) -> !llvm.ptr"
     );
-    let _ = writeln!(out, "  llvm.func @avocet_cow_pool(!llvm.ptr) -> !llvm.ptr");
 
     for func in &module.functions {
         out.push('\n');
@@ -827,7 +826,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     && let (Some((res, rty)), Some((val, _))) = (result, operands.first())
                     && mlir_ty_to_llvm_dialect_ty(rty) == "!llvm.ptr"
                 {
-                    if string_attr(attrs, "kind") == Some("map") {
+                    if let Some(symbol) = descriptor_cow_symbol(attrs) {
                         let id = *lbl_counter;
                         *lbl_counter += 1;
                         let one = format!("%cow_one_{id}");
@@ -840,7 +839,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         );
                         let _ = writeln!(
                             out,
-                            "    {status} = llvm.call @avocet_map_cow_owned_v1({val}, {slot}) : (!llvm.ptr, !llvm.ptr) -> i32"
+                            "    {status} = llvm.call @{symbol}({val}, {slot}) : (!llvm.ptr, !llvm.ptr) -> i32"
                         );
                         let _ = writeln!(
                             out,
@@ -902,8 +901,19 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
     }
 }
 
+/// The copy-on-write function of a container that clones its values through a descriptor:
+/// `fn(owned, out) -> status`.
+fn descriptor_cow_symbol(attrs: &[(String, crate::MlirAttr)]) -> Option<&'static str> {
+    match string_attr(attrs, "kind") {
+        Some("map") => Some("avocet_map_cow_owned_v1"),
+        Some("pool") => Some("avocet_arena_cow_owned_v1"),
+        _ => None,
+    }
+}
+
 /// The runtime declaration and call (`$v` stands for the object) of `avocet.make_unique` for
-/// its layout attributes: `avocet_cow_list`, `avocet_cow_pool` or `avocet_cow_record`.
+/// its layout attributes: `avocet_cow_list` or `avocet_cow_record`. Maps and pools use the status
+/// ABI of [`descriptor_cow_symbol`].
 fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
     let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v);
     let int = |name: &str| match attr(name) {
@@ -918,10 +928,6 @@ fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
                 format!("@avocet_cow_list(ptr $v, i64 {elem_rc})"),
             )
         }
-        Some(crate::MlirAttr::Str(k)) if k == "pool" => (
-            "declare ptr @avocet_cow_pool(ptr)".to_string(),
-            "@avocet_cow_pool(ptr $v)".to_string(),
-        ),
         // A record without heap fields, copied by its size (Week 97).
         _ if attr("cow_bytes").is_some() => (
             "declare ptr @avocet_cow_bytes(ptr, i64, i64)".to_string(),
@@ -1282,7 +1288,8 @@ impl LlvmIrEmitter {
         format!("%{prefix}{id}")
     }
 
-    /// Emit a module-lifetime descriptor for a concrete stored representation. Boxed values
+    /// Emit a module-lifetime descriptor for a concrete representation stored in a Map or a
+    /// `std.arena` pool. Boxed values
     /// retain their top-level owner when cloned and use the shared release-layout machinery
     /// to release active nested payloads.
     fn map_value_descriptor(&mut self, size: usize, align: usize, layout: &str) -> String {
@@ -2653,9 +2660,7 @@ impl LlvmIrEmitter {
                     "avocet.pool_new" if self.executable => {
                         if let (Some((res, _)), [(cap, _)]) = (result, operands.as_slice()) {
                             let cap = self.resolve_val(cap, remap);
-                            let layout = string_attr(attrs, "elem_layout").unwrap_or("w");
-                            let op = string_attr(attrs, "op").unwrap_or("Pool.new");
-                            self.emit_pool_new(out, res, &cap, layout, op, cur_label);
+                            self.emit_pool_new(out, res, &cap, attrs, cur_label);
                         }
                     }
                     "avocet.id_part" if self.executable => {
@@ -3735,47 +3740,15 @@ impl LlvmIrEmitter {
                             let v = self.resolve_val(val, remap);
                             let lty = mlir_ty_to_llvm_ir(rty);
                             let r = format_llvm_val(res);
-                            if string_attr(attrs, "kind") == Some("map") {
-                                self.decls.insert(
-                                    "declare i32 @avocet_map_cow_owned_v1(ptr, ptr)".into(),
-                                );
-                                let out_slot = self.fresh("map_cow_out");
-                                let status = self.fresh("map_cow_status");
-                                let ok = self.fresh("map_cow_ok");
-                                let _ = writeln!(
-                                    self.entry_allocas,
-                                    "  {out_slot} = alloca ptr, align 8"
-                                );
+                            if let Some(symbol) = descriptor_cow_symbol(attrs) {
                                 if lty == "ptr" {
-                                    let _ = writeln!(
-                                        out,
-                                        "  {status} = call i32 @avocet_map_cow_owned_v1(ptr {v}, ptr {out_slot})\n  {ok} = icmp eq i32 {status}, 0"
-                                    );
-                                    self.emit_trap_unless(
-                                        out,
-                                        &ok,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        cur_label,
-                                    );
-                                    let _ =
-                                        writeln!(out, "  {r} = load ptr, ptr {out_slot}, align 8");
+                                    self.emit_descriptor_cow(out, &r, &v, symbol, cur_label);
                                 } else if lty == "i64" {
                                     let tmp = format!("{r}.p");
                                     let tmp2 = format!("{r}.u");
-                                    let _ = writeln!(
-                                        out,
-                                        "  {tmp} = inttoptr i64 {v} to ptr\n  {status} = call i32 @avocet_map_cow_owned_v1(ptr {tmp}, ptr {out_slot})\n  {ok} = icmp eq i32 {status}, 0"
-                                    );
-                                    self.emit_trap_unless(
-                                        out,
-                                        &ok,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        cur_label,
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  {tmp2} = load ptr, ptr {out_slot}, align 8\n  {r} = ptrtoint ptr {tmp2} to i64"
-                                    );
+                                    let _ = writeln!(out, "  {tmp} = inttoptr i64 {v} to ptr");
+                                    self.emit_descriptor_cow(out, &tmp2, &tmp, symbol, cur_label);
+                                    let _ = writeln!(out, "  {r} = ptrtoint ptr {tmp2} to i64");
                                 } else {
                                     let _ = writeln!(
                                         out,
@@ -5009,14 +4982,59 @@ impl LlvmIrEmitter {
         symbol
     }
 
-    /// `Pool.new` / `Pool.with_capacity(cap)` (Week 97): a pool owning its values, released as
-    /// Cranelift's `avocet_arena_new_owned` pools release them (kind 0 for plain words, 1
-    /// for strings, 2 for boxes of a size with the scanner of their children). A negative
-    /// capacity requests no pre-allocation.
-    fn emit_pool_exhaustion_trap(
+    /// Copy-on-write of a map or pool `value` into `result` with the status ABI of `symbol`. A
+    /// uniquely owned container, whose header word is zero, skips the call: the pointer then
+    /// stays in a register across the updates of a loop.
+    fn emit_descriptor_cow(
         &mut self,
         out: &mut String,
-        ok_cond: &str,
+        result: &str,
+        value: &str,
+        symbol: &str,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert(format!("declare i32 @{symbol}(ptr, ptr)"));
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let (header, word, unique) = (
+            self.fresh("cow_header"),
+            self.fresh("cow_word"),
+            self.fresh("cow_unique"),
+        );
+        let (slot, status, ok, copy) = (
+            self.fresh("cow_out"),
+            self.fresh("cow_status"),
+            self.fresh("cow_ok"),
+            self.fresh("cow_copy"),
+        );
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
+        let entry = cur_label.clone();
+        let _ = writeln!(
+            out,
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}\ncow_shared_{id}:\n  {status} = call i32 @{symbol}(ptr {value}, ptr {slot})\n  {ok} = icmp eq i32 {status}, 0",
+            std::mem::size_of::<avocet_rt::ObjHeader>()
+        );
+        *cur_label = format!("cow_shared_{id}");
+        self.emit_trap_unless(
+            out,
+            &ok,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        let _ = writeln!(
+            out,
+            "  {copy} = load ptr, ptr {slot}, align 8\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {copy}, %{cur_label} ]"
+        );
+        *cur_label = format!("cow_done_{id}");
+    }
+
+    /// Continues when the pool operation `status` is `ARENA_OK`. `ARENA_EXHAUSTED` raises
+    /// `E3026` (RFC-0023) with its context; any other status is a broken descriptor contract.
+    fn emit_pool_status_check(
+        &mut self,
+        out: &mut String,
+        status: &str,
         kind_code: i64,
         op_code: i64,
         cur_label: &mut String,
@@ -5027,67 +5045,91 @@ impl LlvmIrEmitter {
             .insert("declare void @avocet_aot_trap(i64) noreturn".into());
         let id = self.tmp_seq;
         self.tmp_seq += 1;
+        let (succeeded, exhausted) = (self.fresh("pool_status_ok"), self.fresh("pool_exhausted"));
         let ok = format!("pool_ok_{id}");
-        let fail = format!("pool_exhausted_{id}");
+        let exhausted_code = avocet_rt::ARENA_EXHAUSTED;
         let trap = avocet_rt::aot::AotTrapKind::PoolIdentityExhausted.with_id(0);
+        let invariant = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
         let _ = writeln!(
             out,
-            "  br i1 {ok_cond}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+            "  {succeeded} = icmp eq i32 {status}, 0\n  br i1 {succeeded}, label %{ok}, label %pool_failed_{id}\npool_failed_{id}:\n  {exhausted} = icmp eq i32 {status}, {exhausted_code}\n  br i1 {exhausted}, label %pool_exhausted_{id}, label %pool_invariant_{id}\npool_exhausted_{id}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\npool_invariant_{id}:\n  call void @avocet_aot_trap(i64 {invariant})\n  unreachable\n{ok}:"
         );
         *cur_label = ok;
     }
 
+    /// Whether the handle a pool method took was live, as an `i1`: `ARENA_OK` or
+    /// `ARENA_STALE`. Any other status is a broken descriptor contract and traps.
+    fn emit_pool_handle_check(
+        &mut self,
+        out: &mut String,
+        status: &str,
+        cur_label: &mut String,
+    ) -> String {
+        let (live, stale, known) = (
+            self.fresh("pool_live"),
+            self.fresh("pool_stale"),
+            self.fresh("pool_known"),
+        );
+        let _ = writeln!(
+            out,
+            "  {live} = icmp eq i32 {status}, 0\n  {stale} = icmp eq i32 {status}, {}\n  {known} = or i1 {live}, {stale}",
+            avocet_rt::ARENA_STALE
+        );
+        self.emit_trap_unless(
+            out,
+            &known,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        live
+    }
+
+    /// `Pool.new` / `Pool.with_capacity(cap)` (Week 97): a pool that owns its values and clones
+    /// and releases them through the element's `ValueDescriptorV1`. A negative capacity
+    /// requests no pre-allocation.
     fn emit_pool_new(
         &mut self,
         out: &mut String,
         res: &MlirValue,
         cap: &str,
-        layout: &str,
-        op: &str,
+        attrs: &[(String, MlirAttr)],
         cur_label: &mut String,
     ) {
-        let (kind, size, scan) = match layout {
-            "w" => (0, 0, "null".to_string()),
-            "s" => (1, 0, "null".to_string()),
-            _ => {
-                let rel = parse_release(layout);
-                let mut defs = HashMap::new();
-                if let Some(rel) = &rel {
-                    collect_release_defs(rel, &mut defs);
-                }
-                match rel {
-                    Some(Release::Def(id, def)) => {
-                        let size = match def.as_ref() {
-                            BoxDef::Record(size, _) => *size,
-                            _ => 16,
-                        };
-                        (2, size, self.release_scanner(layout, id, &defs))
-                    }
-                    _ => (0, 0, "null".to_string()),
-                }
-            }
-        };
+        let descriptor = self.map_value_descriptor(
+            generic_int_attr(attrs, "value_size").max(0) as usize,
+            generic_int_attr(attrs, "value_align").max(1) as usize,
+            string_attr(attrs, "value_release").unwrap_or("w"),
+        );
         self.decls
-            .insert("declare ptr @avocet_arena_new_owned(i64, i64, i64, ptr)".into());
-        let (negative, capacity, non_null) = (
+            .insert("declare i32 @avocet_arena_new_v1(i64, ptr, ptr)".into());
+        let (negative, capacity, slot, status) = (
             self.fresh("pool_neg"),
             self.fresh("pool_cap"),
-            self.fresh("pool_nonnull"),
+            self.fresh("pool_out"),
+            self.fresh("pool_new_status"),
         );
-        let res_name = format_llvm_val(res);
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
         let _ = writeln!(
             out,
-            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {res_name} = call ptr @avocet_arena_new_owned(i64 {capacity}, i64 {kind}, i64 {size}, ptr {scan})\n  {non_null} = icmp ne ptr {res_name}, null"
+            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {status} = call i32 @avocet_arena_new_v1(i64 {capacity}, ptr {descriptor}, ptr {slot})"
         );
-        let op_code = if op == "Pool.with_capacity" { 3 } else { 2 };
-        self.emit_pool_exhaustion_trap(out, &non_null, 2, op_code, cur_label);
+        let op_code = if string_attr(attrs, "op") == Some("Pool.with_capacity") {
+            3
+        } else {
+            2
+        };
+        self.emit_pool_status_check(out, &status, 2, op_code, cur_label);
+        let _ = writeln!(
+            out,
+            "  {} = load ptr, ptr {slot}, align 8",
+            format_llvm_val(res)
+        );
     }
 
     /// `pool.method(...)` as Cranelift's native `ArenaOp`s lower it (Week 97). An `Id` is an
     /// `i128` with the pool token in its high word and the packed index in its low word; the
-    /// pool owns one reference to each value (`elem_layout`): `insert` and `set` take one,
-    /// `set` releases the value it replaces, `get` boxes a fresh reference and `remove`
-    /// moves the pool's reference into its box.
+    /// pool owns one reference to each value: `insert` and `set` move one into it, `set` releases
+    /// the value it displaces, `get` boxes a clone and `remove` boxes the pool's own value.
     fn emit_pool_op(
         &mut self,
         out: &mut String,
@@ -5100,8 +5142,16 @@ impl LlvmIrEmitter {
         let Some((res, res_ty)) = result else {
             return;
         };
-        let rc = bool_attr(attrs, "elem_rc");
-        let layout = string_attr(attrs, "elem_layout").unwrap_or("w").to_string();
+        let release = string_attr(attrs, "value_release")
+            .unwrap_or("w")
+            .to_string();
+        let rc = release != "w";
+        let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+        let value_align = generic_int_attr(attrs, "value_align").max(1) as usize;
+        let value_ty = type_attr(attrs, "value_ty")
+            .cloned()
+            .unwrap_or(MlirType::I64);
+        let value_ir = mlir_ty_to_llvm_ir(&value_ty);
         let pool = operands[0].0.clone();
         let res = format_llvm_val(res);
         let call = |this: &mut Self, out: &mut String, ret: &str, symbol: &str, args: &str| {
@@ -5141,13 +5191,30 @@ impl LlvmIrEmitter {
             };
             let _ = writeln!(out, "  {line}");
         };
-        let dup = |this: &mut Self, out: &mut String, word: &str| {
-            this.decls.insert("declare void @avocet_dup(ptr)".into());
-            let ptr = this.fresh("arena_ptr");
+        // Stack storage laid out as the pool's descriptor says.
+        let value_slot = |this: &mut Self| {
+            let slot = this.fresh("pool_value");
+            let ty = if value_size == 0 { "i8" } else { &value_ir };
             let _ = writeln!(
-                out,
-                "  {ptr} = inttoptr i64 {word} to ptr\n  call void @avocet_dup(ptr {ptr})"
+                this.entry_allocas,
+                "  {slot} = alloca {ty}, align {value_align}"
             );
+            slot
+        };
+        // Moves an operand into such a slot with a reference of its own for the pool.
+        let stage = |this: &mut Self, out: &mut String, value: &str| {
+            let slot = value_slot(this);
+            if rc {
+                this.decls.insert("declare void @avocet_dup(ptr)".into());
+                let _ = writeln!(out, "  call void @avocet_dup(ptr {value})");
+            }
+            if value_size != 0 {
+                let _ = writeln!(
+                    out,
+                    "  store {value_ir} {value}, ptr {slot}, align {value_align}"
+                );
+            }
+            slot
         };
         let label = |this: &mut Self, name: &str| {
             let id = this.tmp_seq;
@@ -5156,136 +5223,82 @@ impl LlvmIrEmitter {
         };
         match method {
             "insert" => {
-                let (value, ty) = &operands[1];
-                let word = self.emit_bits_word(out, value, ty);
-                if rc {
-                    dup(self, out, &word);
-                }
-                let slot = self.fresh("pool_out");
-                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
-                let raw = call(
+                let value = stage(self, out, &operands[1].0);
+                let slot = self.fresh("pool_id_out");
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i128, align 8");
+                let status = call(
                     self,
                     out,
-                    "i64",
-                    "avocet_arena_insert",
-                    &format!("ptr {pool}, i64 {word}, ptr {slot}"),
+                    "i32",
+                    "avocet_arena_insert_owned_v1",
+                    &format!("ptr {pool}, ptr {value}, ptr {slot}"),
                 );
-                let raw_ok = self.fresh("pool_insert_ok");
-                let _ = writeln!(out, "  {raw_ok} = icmp ne i64 {raw}, 0");
-                self.emit_pool_exhaustion_trap(out, &raw_ok, 1, 1, cur_label);
-                let (pool_id, wide_pool, wide_raw, high) = (
-                    self.fresh("pool_id"),
-                    self.fresh("pool_wide"),
-                    self.fresh("raw_wide"),
-                    self.fresh("pool_high"),
-                );
-                let _ = writeln!(
-                    out,
-                    "  {pool_id} = load i64, ptr {slot}, align 8\n  {wide_pool} = zext i64 {pool_id} to i128\n  {high} = shl i128 {wide_pool}, 64\n  {wide_raw} = zext i64 {raw} to i128\n  {res} = or i128 {high}, {wide_raw}"
-                );
+                self.emit_pool_status_check(out, &status, 1, 1, cur_label);
+                let _ = writeln!(out, "  {res} = load i128, ptr {slot}, align 8");
             }
             "set" => {
                 let (pool_id, raw) = split(self, out, &operands[1].0);
-                let (value, ty) = &operands[2];
-                let word = self.emit_bits_word(out, value, ty);
-                let ids = format!("ptr {pool}, i64 {pool_id}, i64 {raw}");
-                if !rc {
-                    let live = call(
-                        self,
-                        out,
-                        "i64",
-                        "avocet_arena_set",
-                        &format!("{ids}, i64 {word}"),
-                    );
-                    set_word(out, &live);
-                    return;
+                let value = stage(self, out, &operands[2].0);
+                let status = call(
+                    self,
+                    out,
+                    "i32",
+                    "avocet_arena_replace_owned_v1",
+                    &format!("ptr {pool}, i64 {pool_id}, i64 {raw}, ptr {value}"),
+                );
+                let live = self.emit_pool_handle_check(out, &status, cur_label);
+                // The slot holds the displaced value, or the rejected one of a stale handle.
+                if rc {
+                    let old = self.fresh("displaced");
+                    let _ = writeln!(out, "  {old} = load ptr, ptr {value}, align 8");
+                    self.emit_drop_value(out, &old, &release);
                 }
-                let live = call(self, out, "i64", "avocet_arena_contains", &ids);
-                dup(self, out, &word);
-                let old = call(
-                    self,
-                    out,
-                    "i64",
-                    "avocet_arena_replace",
-                    &format!("{ids}, i64 {word}"),
-                );
-                // A stale handle hands `value` back; a pool that does not own its values (one
-                // from Cranelift's tree code) keeps the old value's reference.
-                let owns = call(
-                    self,
-                    out,
-                    "i64",
-                    "avocet_arena_owns",
-                    &format!("ptr {pool}"),
-                );
-                let (owned, stale, release, old_ptr) = (
-                    self.fresh("owned"),
-                    self.fresh("stale"),
-                    self.fresh("release"),
-                    self.fresh("old"),
-                );
-                let (drop_label, done) = (label(self, "release"), label(self, "set_done"));
-                let _ = writeln!(
-                    out,
-                    "  {owned} = icmp ne i64 {owns}, 0\n  {stale} = icmp eq i64 {live}, 0\n  {release} = or i1 {owned}, {stale}\n  br i1 {release}, label %{drop_label}, label %{done}\n{drop_label}:\n  {old_ptr} = inttoptr i64 {old} to ptr"
-                );
-                self.emit_drop_value(out, &old_ptr, &layout);
-                let _ = writeln!(out, "  br label %{done}\n{done}:");
-                *cur_label = done;
-                set_word(out, &live);
+                let word = self.fresh("pool_set");
+                let _ = writeln!(out, "  {word} = zext i1 {live} to i64");
+                set_word(out, &word);
             }
             "get" | "remove" => {
                 let (pool_id, raw) = split(self, out, &operands[1].0);
-                let slot = self.fresh("pool_val");
-                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
-                let symbol = format!("avocet_arena_{method}");
-                let live = call(
+                let slot = value_slot(self);
+                let status = call(
                     self,
                     out,
-                    "i64",
-                    &symbol,
+                    "i32",
+                    &format!("avocet_arena_{method}_owned_v1"),
                     &format!("ptr {pool}, i64 {pool_id}, i64 {raw}, ptr {slot}"),
                 );
-                let (word, found) = (self.fresh("pool_word"), self.fresh("found"));
+                let live = self.emit_pool_handle_check(out, &status, cur_label);
                 let (some, join) = (label(self, "some"), label(self, "join"));
                 let entry = cur_label.clone();
-                let _ = writeln!(
-                    out,
-                    "  {word} = load i64, ptr {slot}, align 8\n  {found} = icmp ne i64 {live}, 0\n  br i1 {found}, label %{some}, label %{join}\n{some}:"
-                );
-                let mut last = some.clone();
-                if rc && method == "get" {
-                    dup(self, out, &word);
-                } else if rc {
-                    // `remove` moves the value out of a pool that owns it and shares it with
-                    // one that does not.
-                    let owns = call(
-                        self,
-                        out,
-                        "i64",
-                        "avocet_arena_owns",
-                        &format!("ptr {pool}"),
-                    );
-                    let owned = self.fresh("owned");
-                    let (share, boxed) = (label(self, "share"), label(self, "boxed"));
+                let _ = writeln!(out, "  br i1 {live}, label %{some}, label %{join}\n{some}:");
+                // The slot owns the value: a clone of `get`, the pool's own of `remove`.
+                let value = if value_size == 0 {
+                    "0".to_string()
+                } else {
+                    let value = self.fresh("pool_value");
                     let _ = writeln!(
                         out,
-                        "  {owned} = icmp ne i64 {owns}, 0\n  br i1 {owned}, label %{boxed}, label %{share}\n{share}:"
+                        "  {value} = load {value_ir}, ptr {slot}, align {value_align}"
                     );
-                    dup(self, out, &word);
-                    let _ = writeln!(out, "  br label %{boxed}\n{boxed}:");
-                    last = boxed;
-                }
-                let boxed_value = call(
-                    self,
+                    value
+                };
+                let niche = bool_attr(attrs, "niche_optional");
+                let boxed = self.emit_map_make_some(
                     out,
-                    "ptr",
-                    "avocet_tagged_new1",
-                    &format!("i64 1, i64 {word}"),
+                    &value,
+                    &value_ty,
+                    value_size,
+                    bool_attr(attrs, "value_signed"),
+                    niche,
                 );
+                let (ty, none) = if niche {
+                    ("i128", "0")
+                } else {
+                    ("ptr", "null")
+                };
                 let _ = writeln!(
                     out,
-                    "  br label %{join}\n{join}:\n  {res} = phi ptr [ null, %{entry} ], [ {boxed_value}, %{last} ]"
+                    "  br label %{join}\n{join}:\n  {res} = phi {ty} [ {none}, %{entry} ], [ {boxed}, %{some} ]"
                 );
                 *cur_label = join;
             }

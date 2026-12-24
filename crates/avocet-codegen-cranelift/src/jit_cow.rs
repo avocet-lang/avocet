@@ -19,7 +19,7 @@ use cranelift_codegen::ir::Block;
 pub(super) struct CowRefs {
     map_copy: FuncRef,
     pub(super) list_copy: FuncRef,
-    pub(super) arena_clone: FuncRef,
+    arena_copy: FuncRef,
 }
 
 impl CowRefs {
@@ -30,7 +30,7 @@ impl CowRefs {
         Ok(Self {
             map_copy: get("avocet_map_copy_v1")?,
             list_copy: get("avocet_list_copy")?,
-            arena_clone: get("avocet_arena_clone")?,
+            arena_copy: get("avocet_arena_copy_v1")?,
         })
     }
 }
@@ -106,11 +106,17 @@ pub(super) fn copy_value(
     old: Value,
     ty: &Ty,
 ) -> Result<Value, String> {
-    if matches!(ty, Ty::Map { .. }) {
+    // Maps and pools copy their storage through the descriptor they were created with.
+    let descriptor_copy = match ty {
+        Ty::Map { .. } => Some(cow.map_copy),
+        _ if jit_ownership::pool_elem(ty).is_some() => Some(cow.arena_copy),
+        _ => None,
+    };
+    if let Some(copy) = descriptor_copy {
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let out = builder.ins().stack_addr(types::I64, slot, 0);
-        let call = builder.ins().call(cow.map_copy, &[old, out]);
+        let call = builder.ins().call(copy, &[old, out]);
         let status = builder.inst_results(call)[0];
         let ok = builder
             .ins()
@@ -135,10 +141,6 @@ pub(super) fn copy_value(
             builder.ins().call(rt.list_dup_elems, &[copy]);
         }
         return Ok(copy);
-    }
-    if jit_ownership::pool_elem(ty).is_some() {
-        let call = builder.ins().call(cow.arena_clone, &[old]);
-        return Ok(builder.inst_results(call)[0]);
     }
     let words: Vec<Ty> = match ty {
         Ty::Tuple(elems) => elems.clone(),

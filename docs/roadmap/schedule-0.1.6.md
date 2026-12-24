@@ -65,9 +65,11 @@
 
 ### 0.1.6-w4 — `Pool<T>`의 `ValueDescriptorV1` ABI 이관 (`RFC-0025` 3단계)
 
-- [ ] **지연 해제 재진입 선행 테스트:** `Pool<T>`가 다른 값의 자식으로 해제될 때 `avocet_drain_deferred` 중첩 호출이 재귀 없이 바깥 호출로 위임되는 단위·ASAN 회귀를 먼저 추가한다([지연 해제 설계](../design/memory/deferred-drop.md)).
-- [ ] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>` 생성·삽입·교체·제거·COW·해제를 `ValueDescriptorV1` 기반 `_v1` 런타임 ABI로 이관하고, `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/2026-12-23-pool-of-id-native-codegen.md))와 `Pool<enum>`을 Cranelift와 실제 LLVM Release 모두에서 지원한다(`Pool<enum>` LLVM 폴백 제거).
-- [ ] **레거시 ABI 정리·캐시 무효화·성능 확인:** 모든 호출자 이관 후 `avocet_arena_new_owned`/`avocet_arena_new_sized`를 제거하고 영구 오브젝트 캐시 식별자를 갱신한다. 1-word 원소 풀 조회·삽입 성능을 측정해 전용 빠른 경로 유지 여부를 결정한다.
+- [x] **지연 해제 재진입 선행 테스트:** 이관 전에 [`arena.rs`](../../runtime/avocet-rt/src/arena.rs)에 `reentrancy_tests`를 추가했다. 10만 단계로 중첩한 풀을 256 KiB 스택에서 해제하고, 자식으로 해제되는 풀 1,000개의 값이 각각 한 번 해제되는지 확인한다([지연 해제 설계](../design/memory/deferred-drop.md)).
+  - 검증: `cargo test --locked -p avocet-rt`, Linux Nightly ASAN + LSan의 `avocet-rt` 전체 테스트(누수·오류 0건)
+- [x] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>`의 생성·삽입·조회·교체·제거·복사·COW를 `ValueDescriptorV1` 기반 `_v1` 함수로 옮겼다. `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/2026-12-23-pool-of-id-native-codegen.md)), `Pool<enum>`과 해제 계획이 있는 그 밖의 원소(좁은 스칼라, 리스트, Map, 풀 등)를 Cranelift와 실제 LLVM Release가 모두 지원한다.
+  - 검증: `pool_id_layout_e2e`(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, 엄격 할당 감사), [`verify-map-asan.py`](../../tools/verify-map-asan.py)(풀 픽스처 2개를 추가해 전 항목 통과)
+- [x] **레거시 ABI 정리·캐시 무효화·성능 확인:** `avocet_arena_new_owned`·`avocet_arena_new_sized`를 포함한 1-word 함수를 제거하고 Cranelift·LLVM 오브젝트와 CLI 빌드 캐시의 식별자를 갱신했다. 15회 교대 측정에서 `> 3%` 회귀를 확인해 8바이트 원소의 빠른 경로를 `_v1` 함수 안에 두었다. LLVM Release의 `i64` 삽입과 `str` 조회는 약 +3%, Cranelift Debug의 `i64` 삽입은 약 +19%가 남았다([측정 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)).
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test std_core_arena_e2e --test pool_id_layout_e2e --test week97_llvm_pools_maps_e2e --test week94_llvm_workspace_e2e`
 
 ### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
@@ -106,4 +108,4 @@
 
 ## Status
 
-진행 중. `0.1.6-w1`·`0.1.6-w2`·`0.1.6-w3`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소)를 완료했다. 다음 단계는 `0.1.6-w4`(`Pool<T>`의 `ValueDescriptorV1` ABI 이관)다.
+진행 중. `0.1.6-w1`~`0.1.6-w4`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관)를 완료했다. 다음 단계는 `0.1.6-w5`(다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처)다.

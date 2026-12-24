@@ -2364,10 +2364,10 @@ pub(super) enum ArenaOp {
 impl ArenaOp {
     pub(super) fn symbol(self) -> &'static str {
         match self {
-            ArenaOp::Insert => "avocet_arena_insert",
-            ArenaOp::Get => "avocet_arena_get",
-            ArenaOp::Set => "avocet_arena_replace",
-            ArenaOp::Remove => "avocet_arena_remove",
+            ArenaOp::Insert => "avocet_arena_insert_owned_v1",
+            ArenaOp::Get => "avocet_arena_get_owned_v1",
+            ArenaOp::Set => "avocet_arena_replace_owned_v1",
+            ArenaOp::Remove => "avocet_arena_remove_owned_v1",
             ArenaOp::Contains => "avocet_arena_contains",
             ArenaOp::Len | ArenaOp::IsEmpty => "avocet_arena_len",
             ArenaOp::Clear => "avocet_arena_clear",
@@ -2982,102 +2982,14 @@ pub(super) fn struct_variant<'a>(
         })
 }
 
-/// Whether `elem` is supported as a `Pool<T>` element before the `0.1.6-w4` `ValueDescriptorV1`
-/// arena ABI migration: 1-word slot and `Trivial`, `str`, `Product`, or `Variant` release plan.
+/// The [`ReleasePlan`](avocet_mir::ReleasePlan) of a `Pool<T>` element, or why a pool cannot
+/// store it. Slots take their size from the element's `ValueDescriptorV1`, so a pool holds
+/// every type with a plan.
 pub(super) fn pool_elem_supported(
     meta: &ProgramMeta<'_>,
     elem: &Ty,
 ) -> Result<avocet_mir::ReleasePlan, String> {
-    use avocet_mir::{ReleaseClass, RuntimeRelease};
-    let plan = meta.plan_release(elem).map_err(|e| e.to_string())?;
-    if plan.root().layout.size > 8 {
-        return Err(format!(
-            "Pool<{elem}> element exceeds one-word slot storage ({} bytes)",
-            plan.root().layout.size
-        ));
-    }
-    match &plan.root().release {
-        ReleaseClass::Trivial
-        | ReleaseClass::Runtime(RuntimeRelease::String)
-        | ReleaseClass::Product { .. }
-        | ReleaseClass::Variant { .. } => Ok(plan),
-        _ => Err(format!(
-            "Pool<{elem}> element storage is not supported before ValueDescriptorV1 migration"
-        )),
-    }
-}
-
-/// Pool release descriptors derived from the shared [`ReleasePlan`](avocet_mir::ReleasePlan)
-/// until `0.1.6-w4` migrates `Pool<T>` to `ValueDescriptorV1`.
-pub(super) enum PoolReleaseLayout {
-    Owned {
-        kind: i64,
-        size: i64,
-        scan: Option<FuncId>,
-    },
-    SizedEnum {
-        sizer: FuncId,
-        scan: Option<FuncId>,
-    },
-}
-
-pub(super) fn compile_planned_pool_layout<M: Module>(
-    module: &mut M,
-    rt: &RtFuncs,
-    meta: &ProgramMeta<'_>,
-    elem: &Ty,
-    cache: &mut MapDescriptorCache,
-    ptr_ty: Type,
-) -> Result<PoolReleaseLayout, String> {
-    use avocet_mir::{ReleaseClass, RuntimeRelease};
-    let plan = pool_elem_supported(meta, elem)?;
-    match &plan.root().release {
-        ReleaseClass::Trivial => Ok(PoolReleaseLayout::Owned {
-            kind: 0,
-            size: 0,
-            scan: None,
-        }),
-        ReleaseClass::Runtime(RuntimeRelease::String) => Ok(PoolReleaseLayout::Owned {
-            kind: 1,
-            size: 0,
-            scan: None,
-        }),
-        ReleaseClass::Product { .. } => {
-            let size = meta
-                .layouts()
-                .record_layout(elem)
-                .map_err(|e| format!("invalid Pool<{elem}> record layout: {e}"))?
-                .size as i64;
-            let (_, scan, _) =
-                cache.get_or_define_release_with_scanner(module, rt, meta, elem, ptr_ty)?;
-            Ok(PoolReleaseLayout::Owned {
-                kind: 2,
-                size,
-                scan,
-            })
-        }
-        ReleaseClass::Variant { .. } if matches!(elem, Ty::Optional(_) | Ty::Result { .. }) => {
-            let size = meta
-                .layouts()
-                .tagged_box_size(elem)
-                .map_err(|e| format!("invalid Pool<{elem}> tagged box size: {e}"))?
-                as i64;
-            let (_, scan, _) =
-                cache.get_or_define_release_with_scanner(module, rt, meta, elem, ptr_ty)?;
-            Ok(PoolReleaseLayout::Owned {
-                kind: 2,
-                size,
-                scan,
-            })
-        }
-        ReleaseClass::Variant { variants } => {
-            let sizer = compile_planned_variant_sizer(module, variants, ptr_ty)?;
-            let (_, scan, _) =
-                cache.get_or_define_release_with_scanner(module, rt, meta, elem, ptr_ty)?;
-            Ok(PoolReleaseLayout::SizedEnum { sizer, scan })
-        }
-        _ => Err(format!("no release layout for the values of 'Pool<{elem}>'")),
-    }
+    meta.plan_release(elem).map_err(|e| e.to_string())
 }
 
 /// Whether `ty` can be captured by a 1-word closure slot and released via `ReleasePlan`
@@ -3126,7 +3038,7 @@ fn compile_planned_variant_sizer<M: Module>(
 }
 
 /// Compiles a `ValueDescriptorV1::drop_at` adapter (`fn(slot: *mut u8)`) that loads an 8-byte
-/// managed pointer from `slot` and invokes `release(value)`. Shared by Map descriptors and
+/// managed pointer from `slot` and invokes `release(value)`. Shared by Map and Pool descriptors and
 /// `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
 fn compile_slot_drop_at<M: Module>(
     module: &mut M,
@@ -3160,14 +3072,14 @@ fn compile_slot_drop_at<M: Module>(
 
 /// Generate release functions and child scanners for a finite [`ReleasePlan`] graph. Declare
 /// every function first so recursive records and enums refer back to their own functions without
-/// expanding them. Returns `(root_release, root_scanner)`.
+/// expanding them. Returns the release function of the root.
 fn compile_planned_release_graph<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     layouts: &avocet_hir::ValueLayouts<'_>,
     plan: &avocet_mir::ReleasePlan,
     ptr_ty: Type,
-) -> Result<(FuncId, Option<FuncId>), String> {
+) -> Result<FuncId, String> {
     use avocet_mir::{ReleaseClass, RuntimeRelease};
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(ptr_ty));
@@ -3418,7 +3330,7 @@ fn compile_planned_release_graph<M: Module>(
             .define_function(releases[index], &mut ctx)
             .map_err(|e| e.to_string())?;
     }
-    Ok((releases[plan.root], scanners[plan.root]))
+    Ok(releases[plan.root])
 }
 
 /// Builds pointer-slot Map callbacks from the concrete shared ownership plan.
@@ -3457,13 +3369,14 @@ pub fn map_descriptor_summary(
 }
 
 /// Module-lifetime cache of compiled [`ReleasePlan`](avocet_mir::ReleasePlan) release functions,
-/// read-only `ValueDescriptorV1` constants, and typed callbacks, keyed by concrete [`Ty`].
+/// read-only `ValueDescriptorV1` constants, and typed callbacks, keyed by concrete [`Ty`]. Maps
+/// and `std.arena` pools of the same value type share one descriptor.
 #[derive(Default)]
 pub(crate) struct MapDescriptorCache {
     descriptors: HashMap<(Ty, u32), cranelift_module::DataId>,
     clone_ptr_callback: Option<FuncId>,
     drop_callbacks: HashMap<(Ty, u32), FuncId>,
-    release_fns: HashMap<Ty, (FuncId, Option<FuncId>)>,
+    release_fns: HashMap<Ty, FuncId>,
 }
 
 impl MapDescriptorCache {
@@ -3477,28 +3390,6 @@ impl MapDescriptorCache {
         usize::from(self.clone_ptr_callback.is_some()) + self.drop_callbacks.len()
     }
 
-    /// Compiles (or reuses) the `(release_fn, root_scanner)` pair for `ty` from `meta`'s cached
-    /// `ReleasePlan`.
-    pub(crate) fn get_or_define_release_with_scanner<M: Module>(
-        &mut self,
-        module: &mut M,
-        rt: &RtFuncs,
-        meta: &ProgramMeta<'_>,
-        ty: &Ty,
-        ptr_ty: Type,
-    ) -> Result<(FuncId, Option<FuncId>, avocet_mir::ReleasePlan), String> {
-        let plan = meta
-            .plan_release(ty)
-            .map_err(|error| format!("unsupported release {error}"))?;
-        if let Some(&(release, scanner)) = self.release_fns.get(ty) {
-            return Ok((release, scanner, plan));
-        }
-        let (release, scanner) =
-            compile_planned_release_graph(module, rt, meta.layouts(), &plan, ptr_ty)?;
-        self.release_fns.insert(ty.clone(), (release, scanner));
-        Ok((release, scanner, plan))
-    }
-
     /// Compiles (or reuses) the `fn(value)` release function for `ty` from `meta`'s cached
     /// `ReleasePlan`.
     pub(crate) fn get_or_define_release<M: Module>(
@@ -3509,8 +3400,14 @@ impl MapDescriptorCache {
         ty: &Ty,
         ptr_ty: Type,
     ) -> Result<FuncId, String> {
-        let (release, _, _) =
-            self.get_or_define_release_with_scanner(module, rt, meta, ty, ptr_ty)?;
+        if let Some(&release) = self.release_fns.get(ty) {
+            return Ok(release);
+        }
+        let plan = meta
+            .plan_release(ty)
+            .map_err(|error| format!("unsupported release {error}"))?;
+        let release = compile_planned_release_graph(module, rt, meta.layouts(), &plan, ptr_ty)?;
+        self.release_fns.insert(ty.clone(), release);
         Ok(release)
     }
 
@@ -3527,7 +3424,7 @@ impl MapDescriptorCache {
     ) -> Result<(cranelift_module::DataId, avocet_mir::MapValuePlan), String> {
         let plan = meta
             .plan_release(ty)
-            .map_err(|error| format!("unsupported Map value {error}"))?;
+            .map_err(|error| format!("unsupported stored value {error}"))?;
         let key = (ty.clone(), MAP_DESCRIPTOR_ABI_V1);
         if let Some(&data_id) = self.descriptors.get(&key) {
             return Ok((data_id, plan));
@@ -3538,7 +3435,7 @@ impl MapDescriptorCache {
         } else {
             if layout.size != 8 || layout.align != 8 {
                 return Err(format!(
-                    "managed Map value '{ty}' must have 8-byte pointer layout, got {}/{}",
+                    "managed value '{ty}' must have 8-byte pointer layout, got {}/{}",
                     layout.size, layout.align
                 ));
             }

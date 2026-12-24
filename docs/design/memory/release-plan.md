@@ -162,7 +162,7 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 
 ## Backend-specific Considerations
 
-- **Cranelift (`0.1.6-w3`):** `jit_ownership.rs`의 `payload_kind`·`leaf_payload`·`native_tuple`·`list_field`, `jit_values.rs`의 `value_kind`·`drop_symbol`, `jit.rs`의 `pool_layouts` 분류가 공통 `ReleasePlan`을 소비한다(`Pool<enum>`은 `w4` descriptor 이관 전까지 기존 크기 함수를 유지한다).
+- **Cranelift (`0.1.6-w3`):** `jit_ownership.rs`의 `payload_kind`·`leaf_payload`·`native_tuple`·`list_field`, `jit_values.rs`의 `value_kind`·`drop_symbol`, `jit.rs`의 `pool_layouts` 분류가 공통 `ReleasePlan`을 소비한다. 풀은 `0.1.6-w4`부터 같은 계획으로 만든 `ValueDescriptorV1`을 Map과 공유하며 `pool_layouts`는 없어졌다.
 - **MLIR/LLVM (`0.1.6-w3`):** `lower.rs`의 독립 `release_kind`를 제거하고, `ReleasePlan`에서 직접 release layout 문자열을 인코딩한다(`list_drop_with_drop_at`에 대응하는 `D(K)` 또는 `drop_at` 생성 경로를 `llvm_lower.rs`에 연결).
 - **WASM:** 네이티브 함수 포인터를 쓰지 않으므로 `ReleasePlan` 소비 규약은 `WASM-1`에서 정한다.
 
@@ -170,7 +170,7 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 
 - `ReleasePlanner`는 컴파일 단위당 `Ty`별 캐시를 유지해 동일 타입의 반복 계획 도출 비용을 제거한다.
 - 기존 고속 리스트 해제 함수 6종을 그대로 유지해 스칼라·문자열·일반 상자 리스트에는 간접 호출 비용이 추가되지 않는다.
-- `Pool<T>` 1-word 원소 빠른 경로 여부는 `0.1.6-w4`에서 15회 교대 벤치마크 실측(`> 3%` 회귀 기준)으로 결정한다.
+- `Pool<T>`는 `0.1.6-w4`의 15회 교대 측정에서 기준(`> 3%`)을 넘어, 8바이트 원소의 빠른 경로를 `_v1` 함수 안에 두었다([측정](../../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)).
 
 ## Testing and Verification
 
@@ -193,7 +193,6 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 
 ## Known Limitations
 
-- `Pool<T>`의 `ValueDescriptorV1` 이관(`Pool<Id<T>>`, `Pool<enum>` LLVM 지원)은 `0.1.6-w4`에서 완료한다.
 - 다중 워드 `Tuple`/`Enum` payload 상자 및 `Closure` descriptor 캡처는 `0.1.6-w5`에서 완료한다.
 - 스코프 한정 타입의 프런트엔드 진단(`E6010`/`E2044`) 승격 및 명세 동기화는 `0.1.6-w6`에서 완료한다.
 

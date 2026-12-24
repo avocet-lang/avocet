@@ -1,0 +1,111 @@
+// A pool stores every releasable value inline in its natural layout (RFC-0025 stage 3).
+use std.arena
+
+enum Shape {
+    Empty
+    Circle(f64)
+    Named(str, [i64])
+}
+
+struct Holder {
+    label: str
+    inner: Pool<str>
+}
+
+fn describe(shape: Shape?) -> str {
+    return match shape {
+        Some(found) => match found {
+            Shape.Empty => "empty"
+            Shape.Circle(r) => "circle {r}"
+            Shape.Named(name, sizes) => "{name}/{sizes.len()}"
+        }
+        none => "gone"
+    }
+}
+
+fn narrow() -> str {
+    let mut bytes = Pool.new<u8>()
+    let mut shorts = Pool.new<i32>()
+    let mut floats = Pool.new<f32>()
+    let mut flags = Pool.new<bool>()
+    let a = bytes.insert(250)
+    let b = bytes.insert(7)
+    let c = shorts.insert(-5)
+    let d = shorts.insert(2147483647)
+    let e = floats.insert(1.5)
+    let f = flags.insert(true)
+    let g = flags.insert(false)
+    bytes.set(b, 255)
+    shorts.set(d, -2147483648)
+    let taken = shorts.remove(c) ?? 0
+    return "{bytes.get(a) ?? 0} {bytes.get(b) ?? 0} {taken} {shorts.get(d) ?? 0} {shorts.get(c) ?? 1} {floats.get(e) ?? 0.0} {flags.get(f) ?? false} {flags.get(g) ?? true}"
+}
+
+fn managed(n: i64) -> str {
+    let mut lists = Pool.new<[str]>()
+    let mut maps = Pool.new<{str: i64}>()
+    let mut pairs = Pool.new<(i64, str)>()
+    let mut maybe = Pool.new<str?>()
+    let l = lists.insert(["a{n}", "b"])
+    let m = maps.insert({"k": n})
+    let p = pairs.insert((n, "pair{n}"))
+    let some = maybe.insert(Some("text{n}"))
+    let nothing = maybe.insert(none)
+    let copy = lists
+    lists.set(l, ["z{n}"])
+    let list = lists.get(l) ?? []
+    let before = copy.get(l) ?? []
+    let count = (maps.remove(m) ?? {"k": 0})["k"]
+    let pair = pairs.get(p) ?? (0, "")
+    let x = match maybe.get(some) {
+        Some(found) => found ?? "none"
+        none => "gone"
+    }
+    let y = match maybe.remove(nothing) {
+        Some(found) => found ?? "none"
+        none => "gone"
+    }
+    return "{list[0]} {before[0]} {before.len()} {count} {maps.len()} {pair.1} {x} {y}"
+}
+
+fn shapes(n: i64) -> str {
+    let mut pool = Pool.new<Shape>()
+    let a = pool.insert(Shape.Empty)
+    let b = pool.insert(Shape.Circle(2.5))
+    let c = pool.insert(Shape.Named("s{n}", [1, 2, n]))
+    let copy = pool
+    pool.set(a, Shape.Named("t{n}", []))
+    let removed = pool.remove(c)
+    let stale = pool.set(c, Shape.Named("lost{n}", [n]))
+    return "{describe(pool.get(a))} {describe(copy.get(a))} {describe(pool.get(b))} {describe(removed)} {describe(pool.get(c))} {describe(copy.get(c))} {stale}"
+}
+
+// Dropping `outer` releases pools from inside another pool's release.
+fn nested(n: i64) -> i64 {
+    let mut outer = Pool.new<Holder>()
+    let mut pools = Pool.new<Pool<str>>()
+    let mut i = 0
+    while i < n {
+        let mut inner = Pool.new<str>()
+        inner.insert("x{i}")
+        inner.insert("y{i}")
+        pools.insert(inner)
+        outer.insert(Holder { label: "h{i}", inner: inner })
+        i += 1
+    }
+    return outer.len() + pools.len()
+}
+
+pub fn main() {
+    println(narrow())
+    println(managed(1))
+    println(shapes(4))
+    println(nested(3))
+    let mut total = 0
+    let mut i = 0
+    while i < 300 {
+        total += narrow().len() + managed(i).len() + shapes(i).len() + nested(i % 5)
+        i += 1
+    }
+    println(total)
+}

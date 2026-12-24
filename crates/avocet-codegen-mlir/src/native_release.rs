@@ -228,7 +228,7 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id") => true,
         Ty::Named { name, args } if name == "std.arena.Pool" => args
             .first()
-            .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_layout(ctx, elem)),
+            .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_supported(ctx, elem)),
         Ty::Named { name, .. }
             if name.starts_with("std.arena.")
                 || name.starts_with("ffi.")
@@ -240,12 +240,10 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
     }
 }
 
-/// Whether a pool can release values of type `elem` as Cranelift's `avocet_arena_new_owned`
-/// pools do: plain words, strings and record, tuple, optional or `Result` boxes.
-fn pool_elem_layout(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
-    crate::lower::release_layout(&ctx.layouts, &ctx.enums, elem)
-        .is_some_and(|layout| layout == "w" || layout == "s" || layout.starts_with(['R', 'O', 'X']))
-        // `get` boxes its result: an element with a niche optional has none.
+/// Whether LLVM can store values of type `elem` in a pool: their `ValueDescriptorV1` is known.
+fn pool_elem_supported(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
+    crate::lower::pool_elem_supported(&ctx.layouts, &ctx.enums, elem)
+        // The niche optional `get` returns for a C handle is not lowered here.
         && !elem.named_type_name().is_some_and(|name| name.starts_with("ffi."))
 }
 
@@ -1076,7 +1074,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // `std.arena` pools and handles (Week 97).
                 "avocet.pool_new" => {
                     matches!(operands.as_slice(), [(_, MlirType::I64)])
-                        && string_attr(attrs, "elem_layout").is_some()
+                        && string_attr(attrs, "value_release").is_some()
                 }
                 "avocet.id_part" => matches!(operands.as_slice(), [(_, MlirType::I128)]),
                 op if op.starts_with("avocet.pool.") => {
@@ -1084,7 +1082,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         &op["avocet.pool.".len()..],
                         operands,
                         result.as_ref().map(|(_, ty)| ty),
-                    ) && string_attr(attrs, "elem_layout").is_some()
+                    ) && string_attr(attrs, "value_release").is_some()
                 }
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
@@ -1421,22 +1419,29 @@ fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, Ml
 }
 
 /// Whether LLVM lowers `pool.method(...)` with these operands and result: the pool, then an
-/// `Id` and a value word as the method takes them (Week 97).
+/// `Id` and a value as the method takes them (Week 97).
 fn pool_method_supported(
     method: &str,
     operands: &[(MlirValue, MlirType)],
     result: Option<&MlirType>,
 ) -> bool {
-    let word = |ty: &MlirType| box_payload(ty) && *ty != MlirType::I128;
+    let value = |ty: &MlirType| {
+        box_payload(ty)
+            || matches!(
+                ty,
+                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I128
+            )
+    };
     let flag = matches!(result, Some(MlirType::I1 | MlirType::I64));
     match (method, operands) {
-        ("insert", [(_, MlirType::AvocetObj), (_, value)]) => {
-            word(value) && result == Some(&MlirType::I128)
+        ("insert", [(_, MlirType::AvocetObj), (_, ty)]) => {
+            value(ty) && result == Some(&MlirType::I128)
         }
         ("get" | "remove", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => {
-            result == Some(&MlirType::AvocetObj)
+            // The `Id<T>?` a pool of handles returns is itself an `i128`.
+            matches!(result, Some(MlirType::AvocetObj | MlirType::I128))
         }
-        ("set", [(_, MlirType::AvocetObj), (_, MlirType::I128), (_, value)]) => word(value) && flag,
+        ("set", [(_, MlirType::AvocetObj), (_, MlirType::I128), (_, ty)]) => value(ty) && flag,
         ("contains", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => flag,
         ("len" | "is_empty" | "clear", [(_, MlirType::AvocetObj)]) => flag,
         _ => false,

@@ -37,6 +37,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.6-w4-pool-descriptor-windows.md](benchmarks/0.1.6-w4-pool-descriptor-windows.md) | `Pool<T>`의 `ValueDescriptorV1` 이관 전후 삽입·조회·교체·그래프 순회 15회 교대 비교 (Windows) |
 | [0.1.5-w9-map-perf5-linux.md](benchmarks/0.1.5-w9-map-perf5-linux.md) | PERF-5 8개 Map 워크로드, `v0.1.3`·`1dee470`·Rust `HashMap` 비교, 메모리·할당 분리 및 코드 크기 교차 검증 (Linux) |
 | [0.1.5-w8-map-perf5-windows.md](benchmarks/0.1.5-w8-map-perf5-windows.md) | PERF-5 8개 Map 워크로드, `v0.1.3`·`1dee470`·Rust `HashMap` 비교, 메모리·할당 분리 및 코드 크기 측정 (Windows) |
 | [0.1.5-w1-map-scalar-windows.md](benchmarks/0.1.5-w1-map-scalar-windows.md) | Windows LLVM Release 정수 Map 삽입·조회 30회 변경 전후 비교 |

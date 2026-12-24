@@ -9,15 +9,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 use avocet_rt::{
-    HeaderKind, Id, Pool, StaticBox, avocet_alloc, avocet_alloc_at, avocet_arena_clear,
-    avocet_arena_contains, avocet_arena_drop, avocet_arena_get, avocet_arena_insert,
-    avocet_arena_len, avocet_arena_new, avocet_arena_remove, avocet_arena_set, avocet_drop,
-    avocet_drop_deferred, avocet_drop_reuse, avocet_drop_with_dtor, avocet_dup,
-    avocet_enqueue_deferred_child, avocet_header_raw, avocet_list_drop, avocet_list_get,
-    avocet_list_len, avocet_list_new, avocet_list_push, avocet_promote_enqueue_child,
-    avocet_promote_list, avocet_promote_str, avocet_promote_tagged, avocet_promote_tree,
-    avocet_str_bytes, avocet_str_drop, avocet_str_new, avocet_tagged_drop, avocet_tagged_field,
-    avocet_tagged_new1, promote_stats, reset_promote_stats, task_scope,
+    ARENA_OK, ARENA_STALE, HeaderKind, Id, Pool, StaticBox, ValueDescriptorV1, avocet_alloc,
+    avocet_alloc_at, avocet_arena_clear, avocet_arena_contains, avocet_arena_drop,
+    avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len, avocet_arena_new_v1,
+    avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1, avocet_drop, avocet_drop_deferred,
+    avocet_drop_reuse, avocet_drop_with_dtor, avocet_dup, avocet_enqueue_deferred_child,
+    avocet_header_raw, avocet_list_drop, avocet_list_get, avocet_list_len, avocet_list_new,
+    avocet_list_push, avocet_promote_enqueue_child, avocet_promote_list, avocet_promote_str,
+    avocet_promote_tagged, avocet_promote_tree, avocet_str_bytes, avocet_str_drop, avocet_str_new,
+    avocet_tagged_drop, avocet_tagged_field, avocet_tagged_new1, promote_stats,
+    reset_promote_stats, task_scope,
 };
 
 #[test]
@@ -664,51 +665,63 @@ fn arena_pool_cyclic_graph_doubly_linked_list_aba_safety_and_mt_read_stress() {
     assert!(dll.get(n3).is_none());
 }
 
+/// `avocet_arena_get_owned_v1` of a word pool: the value, or `None` for a stale handle.
+fn arena_word(arena: *const u8, id: (u64, u64)) -> Option<i64> {
+    let mut out = 0i64;
+    match unsafe { avocet_arena_get_owned_v1(arena, id.0, id.1, (&raw mut out).cast()) } {
+        ARENA_OK => Some(out),
+        ARENA_STALE => None,
+        status => panic!("arena status {status}"),
+    }
+}
+
 #[test]
 fn arena_c_abi_perceus_box_and_atomic_promotion() {
-    let arena = avocet_arena_new(4);
+    let mut arena = std::ptr::null_mut();
+    let word = ValueDescriptorV1::trivial(8, 8);
+    assert_eq!(
+        unsafe { avocet_arena_new_v1(4, &word, &mut arena) },
+        ARENA_OK
+    );
+    let insert = |mut value: i64| {
+        let mut id = [0; 2];
+        assert_eq!(
+            unsafe { avocet_arena_insert_owned_v1(arena, (&raw mut value).cast(), &mut id) },
+            ARENA_OK
+        );
+        (id[1], id[0])
+    };
     assert_eq!(
         HeaderKind::from_bits(unsafe { avocet_header_raw(arena) }),
         HeaderKind::ThreadLocal
     );
 
-    let mut pool_id = 0u64;
-    let id1 = unsafe { avocet_arena_insert(arena, 111, &mut pool_id) };
-    let id1 = (pool_id, id1);
-    let id2 = unsafe { avocet_arena_insert(arena, 222, &mut pool_id) };
-    let id2 = (pool_id, id2);
+    let id1 = insert(111);
+    let id2 = insert(222);
     assert_eq!(unsafe { avocet_arena_len(arena) }, 2);
     assert_eq!(unsafe { avocet_arena_contains(arena, id1.0, id1.1) }, 1);
 
-    let mut out = 0i64;
-    assert_eq!(
-        unsafe { avocet_arena_get(arena, id2.0, id2.1, &mut out) },
-        1
-    );
-    assert_eq!(out, 222);
+    assert_eq!(arena_word(arena, id2), Some(222));
 
-    assert_eq!(unsafe { avocet_arena_set(arena, id1.0, id1.1, 333) }, 1);
+    let mut out = 333i64;
     assert_eq!(
-        unsafe { avocet_arena_remove(arena, id2.0, id2.1, &mut out) },
-        1
+        unsafe { avocet_arena_replace_owned_v1(arena, id1.0, id1.1, (&raw mut out).cast()) },
+        ARENA_OK
+    );
+    assert_eq!(out, 111);
+    assert_eq!(
+        unsafe { avocet_arena_remove_owned_v1(arena, id2.0, id2.1, (&raw mut out).cast()) },
+        ARENA_OK
     );
     assert_eq!(out, 222);
     assert_eq!(unsafe { avocet_arena_contains(arena, id2.0, id2.1) }, 0);
 
     // Re-insert reuses id2's slot with a bumped generation -> stale id2 stays invalid!
-    let id3 = unsafe { avocet_arena_insert(arena, 444, &mut pool_id) };
-    let id3 = (pool_id, id3);
+    let id3 = insert(444);
     assert_eq!(id3.1 as u32, id2.1 as u32);
     assert_ne!(id3.1 >> 32, id2.1 >> 32);
-    assert_eq!(
-        unsafe { avocet_arena_get(arena, id2.0, id2.1, &mut out) },
-        0
-    );
-    assert_eq!(
-        unsafe { avocet_arena_get(arena, id3.0, id3.1, &mut out) },
-        1
-    );
-    assert_eq!(out, 444);
+    assert_eq!(arena_word(arena, id2), None);
+    assert_eq!(arena_word(arena, id3), Some(444));
 
     // Promote the Perceus-boxed arena from `00 -> 01` and share read-only across `task_scope`!
     assert_eq!(unsafe { avocet_promote_tree(arena, None) }, 1);
@@ -725,11 +738,8 @@ fn arena_c_abi_perceus_box_and_atomic_promotion() {
         for _ in 0..4 {
             hs.push(s.spawn(move |_ctx| {
                 let ap = shared_arena.ptr();
-                let mut v = 0i64;
-                assert_eq!(unsafe { avocet_arena_get(ap, id1.0, id1.1, &mut v) }, 1);
-                assert_eq!(v, 333);
-                assert_eq!(unsafe { avocet_arena_get(ap, id3.0, id3.1, &mut v) }, 1);
-                assert_eq!(v, 444);
+                assert_eq!(arena_word(ap, id1), Some(333));
+                assert_eq!(arena_word(ap, id3), Some(444));
                 assert!(!unsafe { avocet_arena_drop(ap) });
             }));
         }

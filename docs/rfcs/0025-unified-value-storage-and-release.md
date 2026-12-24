@@ -22,7 +22,7 @@ Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한�
 | 튜플 원소, 리스트 필드 | `native_tuple`, `list_field` | 잔여 (`0.1.6-w3` 대상) |
 | 맵 값 | `map_value_supported` 등 | **완료 (`0.1.5-w2`~`w3`, `MapValuePlan` 단일화)** |
 | 클로저 캡처 | `value_kind`, `drop_symbol` | 잔여 (`0.1.6-w3`·`w5` 대상) |
-| 풀 원소 | `jit.rs`의 `pool_layouts`, `pool_enum_layouts` | 잔여 (`0.1.6-w3`·`w4` 대상) |
+| 풀 원소 | `jit.rs`의 `pool_layouts`, `pool_enum_layouts` | **완료 (`0.1.6-w4`, 분류 제거)** |
 
 그 결과로 다음 문제가 있다. 2026-12-23에 `hotfix` 브랜치에서 확인했으며, `0.1.5`에서 Map과 24바이트 `Optional`/`Result` 상자 부분은 먼저 해소되었다.
 
@@ -31,8 +31,8 @@ Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한�
 | 한 워드 값이 일부 위치에서만 거부된다. | `(1, time.ms(3))`과 enum payload `u8?`은 `E4017`이다. `Duration?` 레코드 필드도 같은 이유로 0.1.2에서 `E4017`이 되었다. | Map 값은 `0.1.5-w2` 완료; 튜플·enum·풀 잔여 (`0.1.6-w3`) |
 | 제네릭 레코드의 옵션을 필드에 둘 수 없다. | `struct H { g: Gen<i64>? }` | Map 값은 `0.1.5-w2` 완료; 레코드 필드·enum 잔여 (`0.1.6-w3`) |
 | 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` | `Optional`·`Result` 24B 상자는 `0.1.5-w5` 완료; 튜플·enum·클로저 잔여 (`0.1.6-w5`) |
-| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). | `0.1.6-w4`에서 descriptor로 통합 |
-| `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. | `0.1.4` Hotfix로 `E4017` 진단 전환 완료; `0.1.6-w4`에서 지원 |
+| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). | `0.1.6-w4`에서 descriptor로 통합 완료 |
+| `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. | `0.1.4` Hotfix로 `E4017` 진단 전환 완료; `0.1.6-w4`에서 지원 완료 |
 
 LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나로 재귀적으로 분류한다. 이 제안은 그 방식을 두 백엔드의 공통 계약으로 옮긴다.
 
@@ -90,7 +90,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 
 - 삽입은 값을 소비한다. 교체와 제거는 이전 값의 소유권을 호출자에게 돌려준다. COW 복사는 원소마다 `clone_into`를 한 번 부른다. 지금 풀의 소유권 규칙과 같다.
 - `drop_at`은 자식을 지연 해제 목록에 넣고 재귀하지 않는다. [지연 해제](../design/memory/deferred-drop.md)
-- `Pool<T>`가 다른 값의 자식일 때는 `Runtime(avocet_arena_drop)`이다. 해제 중에 불린 `avocet_drain_deferred`는 바로 반환하고 바깥쪽 호출이 목록을 비운다. 이 경로는 아직 검증하지 않았으므로 구현할 때 테스트를 먼저 추가한다.
+- `Pool<T>`가 다른 값의 자식일 때는 `Runtime(avocet_arena_drop)`이다. 해제 중에 불린 `avocet_drain_deferred`는 바로 반환하고 바깥쪽 호출이 목록을 비운다. `0.1.6-w4`에서 이관 전에 `reentrancy_tests`로 먼저 검증했다.
 - 호출자를 모두 옮긴 뒤 `avocet_arena_new_owned`와 `avocet_arena_new_sized`를 지운다. 이전 ABI로 만든 캐시 오브젝트는 거부한다.
 
 ### 4. 스코프에 묶인 값

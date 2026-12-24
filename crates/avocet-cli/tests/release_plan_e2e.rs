@@ -359,7 +359,7 @@ fn main() {
 }
 
 #[test]
-fn check_rejects_scoped_capabilities_and_unsupported_pool_elems_with_e4017() {
+fn check_rejects_scoped_capabilities_also_as_pool_elems_with_e4017() {
     let dir = scratch("reject_scoped");
     let cases = [
         (
@@ -378,9 +378,9 @@ fn check_rejects_scoped_capabilities_and_unsupported_pool_elems_with_e4017() {
             "scoped",
         ),
         (
-            "pool_of_id.avo",
-            "use std.arena\nfn main() {\n    let p: arena.Pool<arena.Id<i64>> = arena.Pool.new()\n    println(p.len())\n}\n",
-            "one-word",
+            "pool_of_task_handle.avo",
+            "use std.arena\nfn f(p: arena.Pool<TaskHandle<i64>>) -> i64 { return 0 }\nfn main() { println(0) }\n",
+            "scoped",
         ),
     ];
     for (file, code, expected_fragment) in cases {

@@ -1964,7 +1964,7 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v5-map-layout".hash(&mut hasher);
+    "avocet-cli-build-cache-v6-pool-descriptor".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -3286,7 +3286,7 @@ fn llvm_cache_identity(tool: &str) -> Option<String> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
     Some(format!(
-        "avocet-llvm-object-v6-tuple-layout\n{tool}\n{}\n{} {}\n",
+        "avocet-llvm-object-v7-pool-descriptor\n{tool}\n{}\n{} {}\n",
         String::from_utf8_lossy(&version.stdout).trim(),
         exe.len(),
         modified.as_nanos()

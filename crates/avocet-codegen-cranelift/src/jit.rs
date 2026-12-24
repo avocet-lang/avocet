@@ -4284,6 +4284,7 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
+        "avocet_arena_new_v1",
         "avocet_arena_drop",
         "avocet_optional_str_drop",
         "avocet_json_encode",
@@ -4410,70 +4411,6 @@ fn compile_native_cfg_body<M: Module>(
         {
             let func_ref = module.declare_func_in_func(id, &mut ctx.func);
             callee_refs.insert(name, func_ref);
-        }
-    }
-
-    // A native pool records how it releases its values: `(kind, size, scanner)` per value type
-    // (see `avocet_arena_new_owned`), or the sizer and scanner of an enum, whose box size
-    // differs by variant (see `avocet_arena_new_sized`).
-    let mut pool_layouts: HashMap<String, (i64, i64, Option<FuncRef>)> = HashMap::new();
-    let mut pool_enum_layouts: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
-    let pool_types = cfg
-        .locals
-        .iter()
-        .map(|l| &l.ty)
-        .chain(cfg.temps.iter().map(|t| &t.ty))
-        .chain(cfg.params.iter().map(|p| &p.ty));
-    let mut uses_pools = false;
-    for ty in pool_types {
-        let Some(elem) = jit_ownership::pool_elem(ty) else {
-            continue;
-        };
-        uses_pools = true;
-        let key = elem.to_string();
-        if pool_layouts.contains_key(&key) || pool_enum_layouts.contains_key(&key) {
-            continue;
-        }
-        match jit_ownership::compile_planned_pool_layout(
-            module,
-            rt_funcs,
-            meta,
-            &elem,
-            map_descriptors,
-            ptr_ty,
-        )? {
-            jit_ownership::PoolReleaseLayout::Owned { kind, size, scan } => {
-                let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-                pool_layouts.insert(key, (kind, size, scan));
-            }
-            jit_ownership::PoolReleaseLayout::SizedEnum { sizer, scan } => {
-                pool_enum_layouts.insert(
-                    key,
-                    (
-                        module.declare_func_in_func(sizer, &mut ctx.func),
-                        scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
-                    ),
-                );
-            }
-        }
-    }
-    if uses_pools {
-        for symbol in [
-            "avocet_arena_new_owned",
-            "avocet_arena_new_sized",
-            "avocet_arena_drop",
-            "avocet_arena_set",
-            "avocet_arena_contains",
-            "avocet_arena_owns",
-        ] {
-            if !core_refs.contains_key(symbol) {
-                let idx = avocet_rt::core_fn_index(symbol)
-                    .ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))?;
-                core_refs.insert(
-                    symbol,
-                    module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func),
-                );
-            }
         }
     }
 
@@ -5730,6 +5667,10 @@ fn compile_native_cfg_body<M: Module>(
                     use jit_ownership::ArenaOp;
                     let elem = jit_ownership::pool_elem(&args[0].1)
                         .ok_or("arena method without a pool receiver")?;
+                    let layout = jit_ownership::pool_elem_supported(meta, &elem)?
+                        .root()
+                        .layout
+                        .clone();
                     let rc = avocet_mir::needs_rc(&elem);
                     let runtime = |symbol: &str| {
                         core_refs
@@ -5741,39 +5682,56 @@ fn compile_native_cfg_body<M: Module>(
                         let call = builder.ins().call(f, vals);
                         builder.inst_results(call).first().copied()
                     };
-                    // Pools store 64-bit words; floats travel as their bit patterns. IDs use
-                    // an i128 CLIF value containing the pool token in the high word.
-                    let word =
-                        |builder: &mut FunctionBuilder<'_>, v: Value| float_to_word(builder, v);
+                    // An `Id` is an i128 CLIF value with the pool identity in its high word.
                     let split_id = |builder: &mut FunctionBuilder<'_>, id: Value| {
                         let raw = builder.ins().ireduce(types::I64, id);
                         let pool = builder.ins().ushr_imm(id, 64);
                         let pool = builder.ins().ireduce(types::I64, pool);
                         (pool, raw)
                     };
-                    let id_from_parts =
-                        |builder: &mut FunctionBuilder<'_>, pool: Value, raw: Value| {
-                            let pool = builder.ins().uextend(types::I128, pool);
-                            let pool = builder.ins().ishl_imm(pool, 64);
-                            let raw = builder.ins().uextend(types::I128, raw);
-                            builder.ins().bor(pool, raw)
+                    // Moves an operand into a slot laid out as the pool's descriptor says. The
+                    // pool takes a reference of its own; the operand keeps the caller's.
+                    let stage = |builder: &mut FunctionBuilder<'_>, value: Value| {
+                        // `none` is a zero word, also for a two-word `Id<T>?`.
+                        let value = if clif_val_ty(&elem) == types::I128
+                            && builder.func.dfg.value_type(value) == types::I64
+                        {
+                            builder.ins().uextend(types::I128, value)
+                        } else {
+                            value
                         };
+                        if rc {
+                            builder.ins().call(rt.dup, &[value]);
+                        }
+                        let (slot, canary) =
+                            create_map_value_staging_slot(builder, &layout, ptr_ty);
+                        store_layout_value(builder, value, slot, 0, &elem);
+                        (slot, canary)
+                    };
+                    let verify = |builder: &mut FunctionBuilder<'_>, slot, canary| {
+                        if canary {
+                            emit_verify_map_slot_canary(
+                                builder,
+                                &rt,
+                                slot,
+                                layout.size,
+                                Some(ret_clif_ty),
+                            );
+                        }
+                    };
                     let pool = args[0].0;
                     let zero = builder.ins().iconst(types::I64, 0);
                     return Ok(match op {
                         ArenaOp::Insert => {
-                            let value = word(builder, args[1].0);
-                            if rc {
-                                builder.ins().call(rt.dup, &[value]);
-                            }
-                            let pool_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            let (value, canary) = stage(builder, args[1].0);
+                            let id_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                 StackSlotKind::ExplicitSlot,
-                                8,
+                                16,
                                 3,
                             ));
-                            let pool_out = builder.ins().stack_addr(ptr_ty, pool_slot, 0);
-                            let raw =
-                                call(builder, runtime(op.symbol())?, &[pool, value, pool_out])
+                            let id_out = builder.ins().stack_addr(ptr_ty, id_slot, 0);
+                            let status =
+                                call(builder, runtime(op.symbol())?, &[pool, value, id_out])
                                     .unwrap_or(zero);
                             let trap_id = traps.register_pool_identity_exhausted(
                                 span,
@@ -5785,108 +5743,67 @@ fn compile_native_cfg_body<M: Module>(
                             } else {
                                 i64::from(trap_id)
                             };
-                            emit_pool_exhaustion_check(
+                            emit_pool_status_check(
                                 builder,
                                 rt.record_pool_exhaustion_context,
                                 rt.trap,
                                 ret_clif_ty,
-                                raw,
+                                status,
                                 1,
                                 1,
                                 operand,
                             );
-                            let pool_id = builder.ins().stack_load(types::I64, pool_slot, 0);
-                            id_from_parts(builder, pool_id, raw)
+                            verify(builder, value, canary);
+                            builder.ins().stack_load(types::I128, id_slot, 0)
                         }
-                        ArenaOp::Set if rc => {
+                        ArenaOp::Set => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let value = args[2].0;
-                            let live = call(
-                                builder,
-                                runtime("avocet_arena_contains")?,
-                                &[pool, id_pool, id_raw],
-                            )
-                            .unwrap_or(zero);
-                            builder.ins().call(rt.dup, &[value]);
-                            let old = call(
+                            let (value, canary) = stage(builder, args[2].0);
+                            let status = call(
                                 builder,
                                 runtime(op.symbol())?,
                                 &[pool, id_pool, id_raw, value],
                             )
                             .unwrap_or(zero);
-                            // A stale handle hands `value` back; a pool that does not own its
-                            // values (one from tree code) keeps the old value's reference.
-                            let owns = call(builder, runtime("avocet_arena_owns")?, &[pool])
-                                .unwrap_or(zero);
-                            let owns = builder.ins().icmp_imm(IntCC::NotEqual, owns, 0);
-                            let stale = builder.ins().icmp_imm(IntCC::Equal, live, 0);
-                            let release = builder.ins().bor(owns, stale);
-                            let release_bb = builder.create_block();
-                            let done_bb = builder.create_block();
-                            builder.ins().brif(release, release_bb, &[], done_bb, &[]);
-                            builder.switch_to_block(release_bb);
-                            emit_value_drop(builder, old, &elem);
-                            builder.ins().jump(done_bb, &[]);
-                            builder.switch_to_block(done_bb);
-                            live
-                        }
-                        ArenaOp::Set => {
-                            let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let value = word(builder, args[2].0);
-                            call(
-                                builder,
-                                runtime("avocet_arena_set")?,
-                                &[pool, id_pool, id_raw, value],
-                            )
-                            .unwrap_or(zero)
+                            let live =
+                                emit_pool_handle_check(builder, rt.trap, ret_clif_ty, status);
+                            verify(builder, value, canary);
+                            // The slot holds the displaced value, or the rejected one of a
+                            // stale handle.
+                            if rc {
+                                let old = load_layout_value(builder, value, 0, &elem);
+                                emit_value_drop(builder, old, &elem);
+                            }
+                            builder.ins().uextend(types::I64, live)
                         }
                         ArenaOp::Get | ArenaOp::Remove => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                                StackSlotKind::ExplicitSlot,
-                                8,
-                                3,
-                            ));
-                            let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                            let live = call(
+                            let (out, canary) =
+                                create_map_value_staging_slot(builder, &layout, ptr_ty);
+                            let status = call(
                                 builder,
                                 runtime(op.symbol())?,
                                 &[pool, id_pool, id_raw, out],
                             )
                             .unwrap_or(zero);
-                            let raw = builder.ins().stack_load(types::I64, slot, 0);
+                            let live =
+                                emit_pool_handle_check(builder, rt.trap, ret_clif_ty, status);
+                            verify(builder, out, canary);
                             let optional = Ty::Optional(Box::new(elem.clone()));
-                            if jit_ffi::is_niche_optional(&optional) {
-                                builder.ins().select(live, raw, zero)
-                            } else {
-                                let some_bb = builder.create_block();
-                                let merge_bb = builder.create_block();
-                                builder.append_block_param(merge_bb, types::I64);
-                                builder.ins().brif(live, some_bb, &[], merge_bb, &[zero]);
-                                builder.switch_to_block(some_bb);
-                                // `get` shares the pool's value; `remove` moves it out of a pool
-                                // that owns it and shares it with one that does not.
-                                if rc && op == ArenaOp::Get {
-                                    builder.ins().call(rt.dup, &[raw]);
-                                } else if rc {
-                                    let owns =
-                                        call(builder, runtime("avocet_arena_owns")?, &[pool])
-                                            .unwrap_or(zero);
-                                    let share_bb = builder.create_block();
-                                    let boxed_bb = builder.create_block();
-                                    builder.ins().brif(owns, boxed_bb, &[], share_bb, &[]);
-                                    builder.switch_to_block(share_bb);
-                                    builder.ins().call(rt.dup, &[raw]);
-                                    builder.ins().jump(boxed_bb, &[]);
-                                    builder.switch_to_block(boxed_bb);
-                                }
-                                let tag = builder.ins().iconst(types::I64, 1);
-                                let boxed = builder.ins().call(rt.tagged_new1, &[tag, raw]);
-                                let boxed = builder.inst_results(boxed)[0];
-                                builder.ins().jump(merge_bb, &[boxed]);
-                                builder.switch_to_block(merge_bb);
-                                builder.block_params(merge_bb)[0]
-                            }
+                            let clif_ty = clif_val_ty(&optional);
+                            let some_bb = builder.create_block();
+                            let merge_bb = builder.create_block();
+                            builder.append_block_param(merge_bb, clif_ty);
+                            let none = zero_value(builder, clif_ty);
+                            builder.ins().brif(live, some_bb, &[], merge_bb, &[none]);
+                            builder.switch_to_block(some_bb);
+                            // The slot owns the value: a clone of `get`, the pool's own of
+                            // `remove`.
+                            let value = load_layout_value(builder, out, 0, &elem);
+                            let some = emit_map_make_some(builder, &rt, meta, &optional, value);
+                            builder.ins().jump(merge_bb, &[some]);
+                            builder.switch_to_block(merge_bb);
+                            builder.block_params(merge_bb)[0]
                         }
                         ArenaOp::Contains => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
@@ -7234,33 +7151,20 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => builder.ins().iconst(types::I64, 0),
                                 };
-                                let key = elem.to_string();
-                                let scan_addr =
-                                    |builder: &mut FunctionBuilder<'_>, scan: Option<FuncRef>| {
-                                        match scan {
-                                            Some(f) => builder.ins().func_addr(ptr_ty, f),
-                                            None => builder.ins().iconst(ptr_ty, 0),
-                                        }
-                                    };
-                                let call = if let Some(&(sizer, scan)) = pool_enum_layouts.get(&key)
-                                {
-                                    let sizer = builder.ins().func_addr(ptr_ty, sizer);
-                                    let scan = scan_addr(&mut builder, scan);
-                                    builder.ins().call(
-                                        core_refs["avocet_arena_new_sized"],
-                                        &[cap, sizer, scan],
-                                    )
-                                } else {
-                                    let (kind, size, scan) = pool_layouts[&key];
-                                    let kind = builder.ins().iconst(types::I64, kind);
-                                    let size = builder.ins().iconst(types::I64, size);
-                                    let scan = scan_addr(&mut builder, scan);
-                                    builder.ins().call(
-                                        core_refs["avocet_arena_new_owned"],
-                                        &[cap, kind, size, scan],
-                                    )
-                                };
-                                let ptr = builder.inst_results(call)[0];
+                                let (descriptor, _) = map_descriptors
+                                    .get_or_define(module, rt_funcs, meta, &elem, ptr_ty)?;
+                                let descriptor =
+                                    module.declare_data_in_func(descriptor, builder.func);
+                                let descriptor = builder.ins().symbol_value(ptr_ty, descriptor);
+                                let pool_slot = builder.create_sized_stack_slot(
+                                    StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                );
+                                let pool_out = builder.ins().stack_addr(ptr_ty, pool_slot, 0);
+                                let call = builder.ins().call(
+                                    core_refs["avocet_arena_new_v1"],
+                                    &[cap, descriptor, pool_out],
+                                );
+                                let status = builder.inst_results(call)[0];
                                 let (op_name, op_code) = if callee.ends_with(".with_capacity") {
                                     ("Pool.with_capacity", 3)
                                 } else {
@@ -7276,17 +7180,17 @@ fn compile_native_cfg_body<M: Module>(
                                 } else {
                                     i64::from(trap_id)
                                 };
-                                emit_pool_exhaustion_check(
+                                emit_pool_status_check(
                                     &mut builder,
                                     rt.record_pool_exhaustion_context,
                                     rt.trap,
                                     ret_clif_ty,
-                                    ptr,
+                                    status,
                                     2,
                                     op_code,
                                     operand,
                                 );
-                                ptr
+                                builder.ins().stack_load(ptr_ty, pool_slot, 0)
                             }
                             MirRvalue::Call { callee, args }
                                 if jit_ownership::numeric_cast(callee).is_some() =>
@@ -8794,31 +8698,82 @@ fn emit_native_narrow_check(
     emit_native_check(builder, trap, ret_ty, fits, operand);
 }
 
+/// Continues when a pool operation returned `ARENA_OK`. `ARENA_EXHAUSTED` raises `E3026` (RFC-0023)
+/// with its context; any other status is a broken descriptor contract and traps.
 #[allow(clippy::too_many_arguments)]
-fn emit_pool_exhaustion_check(
+fn emit_pool_status_check(
     builder: &mut FunctionBuilder<'_>,
     record_context: FuncRef,
     trap: FuncRef,
     ret_ty: Type,
-    nonzero_result: Value,
+    status: Value,
     kind_code: i64,
     op_code: i64,
     operand: i64,
 ) {
-    let ok = builder.ins().icmp_imm(IntCC::NotEqual, nonzero_result, 0);
-    let trap_bb = builder.create_block();
+    let failed_bb = builder.create_block();
+    let exhausted_bb = builder.create_block();
+    let invariant_bb = builder.create_block();
     let cont_bb = builder.create_block();
-    builder.set_cold_block(trap_bb);
-    builder.ins().brif(ok, cont_bb, &[], trap_bb, &[]);
-    builder.switch_to_block(trap_bb);
+    builder.set_cold_block(failed_bb);
+    builder.set_cold_block(exhausted_bb);
+    builder.set_cold_block(invariant_bb);
+    builder.ins().brif(status, failed_bb, &[], cont_bb, &[]);
+    builder.switch_to_block(failed_bb);
+    let exhausted =
+        builder
+            .ins()
+            .icmp_imm(IntCC::Equal, status, i64::from(avocet_rt::ARENA_EXHAUSTED));
+    builder
+        .ins()
+        .brif(exhausted, exhausted_bb, &[], invariant_bb, &[]);
+    builder.switch_to_block(exhausted_bb);
     let kind_val = builder.ins().iconst(types::I64, kind_code);
     let op_val = builder.ins().iconst(types::I64, op_code);
     builder.ins().call(record_context, &[kind_val, op_val]);
-    let trap_arg = builder.ins().iconst(types::I64, operand);
-    builder.ins().call(trap, &[trap_arg]);
+    emit_trap_return(builder, trap, ret_ty, operand);
+    builder.switch_to_block(invariant_bb);
+    emit_trap_return(builder, trap, ret_ty, INVARIANT_TRAP);
+    builder.switch_to_block(cont_bb);
+}
+
+/// Whether the handle a pool method took was live (an `i8` flag): `ARENA_OK` or `ARENA_STALE`.
+/// Any other status is a broken descriptor contract and traps.
+fn emit_pool_handle_check(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    ret_ty: Type,
+    status: Value,
+) -> Value {
+    let miss_bb = builder.create_block();
+    let invariant_bb = builder.create_block();
+    let cont_bb = builder.create_block();
+    builder.append_block_param(cont_bb, types::I8);
+    builder.set_cold_block(invariant_bb);
+    let live = builder.ins().iconst(types::I8, 1);
+    builder.ins().brif(status, miss_bb, &[], cont_bb, &[live]);
+    builder.switch_to_block(miss_bb);
+    let stale = builder
+        .ins()
+        .icmp_imm(IntCC::Equal, status, i64::from(avocet_rt::ARENA_STALE));
+    let not_live = builder.ins().iconst(types::I8, 0);
+    builder
+        .ins()
+        .brif(stale, cont_bb, &[not_live], invariant_bb, &[]);
+    builder.switch_to_block(invariant_bb);
+    emit_trap_return(builder, trap, ret_ty, INVARIANT_TRAP);
+    builder.switch_to_block(cont_bb);
+    builder.block_params(cont_bb)[0]
+}
+
+const INVARIANT_TRAP: i64 = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+
+/// Ends the current block by raising `operand` and returning a zero value.
+fn emit_trap_return(builder: &mut FunctionBuilder<'_>, trap: FuncRef, ret_ty: Type, operand: i64) {
+    let operand = builder.ins().iconst(types::I64, operand);
+    builder.ins().call(trap, &[operand]);
     let zero = zero_value(builder, ret_ty);
     builder.ins().return_(&[zero]);
-    builder.switch_to_block(cont_bb);
 }
 
 fn emit_native_check(

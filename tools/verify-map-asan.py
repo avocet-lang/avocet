@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Avocet Map memory safety under Linux Nightly ASAN + LSan (0.1.5-w9).
+"""Verify Avocet Map and Pool memory safety under Linux Nightly ASAN + LSan (0.1.5-w9).
 
 Separates and verifies three distinct instrumentation layers with `detect_leaks=1`:
 1. LLVM generated code (`sanitize_address` injected into emitted `.ll` + `clang -fsanitize=address`)
@@ -33,6 +33,8 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_optional_str.avo",
     "tests/llvm_values/map_reads.avo",
     "tests/llvm_values/map_remove_scalars.avo",
+    "tests/llvm_values/pool_id_values.avo",
+    "tests/llvm_values/pool_value_kinds.avo",
 ]
 
 MIXED_SINGLE_FIXTURES = [
@@ -222,7 +224,7 @@ def make_clang_asan_ir_wrapper(path: Path, real_clang: str) -> None:
         "args = list(sys.argv[1:])\n"
         "if '--version' in args:\n"
         "    sys.exit(subprocess.call([REAL_CLANG] + args))\n"
-        "define_re = re.compile(r'^(define\\b[^\\n{]*)\\{', re.MULTILINE)\n"
+        "define_re = re.compile(r'^(define\\b.*)\\{$', re.MULTILINE)\n"
         "patched_count = 0\n"
         "obj_path = None\n"
         "for i, a in enumerate(args):\n"

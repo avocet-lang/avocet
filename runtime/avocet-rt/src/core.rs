@@ -22,10 +22,9 @@ use std::cmp::Ordering;
 use std::ptr;
 
 use crate::arena::{
-    avocet_arena_clear, avocet_arena_clone, avocet_arena_contains, avocet_arena_drop,
-    avocet_arena_get, avocet_arena_insert, avocet_arena_len, avocet_arena_new,
-    avocet_arena_new_owned, avocet_arena_new_sized, avocet_arena_owns, avocet_arena_remove,
-    avocet_arena_replace, avocet_arena_set, avocet_cow_pool,
+    avocet_arena_clear, avocet_arena_contains, avocet_arena_copy_v1, avocet_arena_cow_owned_v1,
+    avocet_arena_drop, avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len,
+    avocet_arena_new_v1, avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1,
 };
 use crate::collections::{
     AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_insert_bytes, avocet_list_len,
@@ -313,24 +312,20 @@ core_fns! {
     avocet_fmt_u64(I64, I64) -> I64;
     avocet_fmt_f64(F64, I64) -> I64;
     avocet_fmt_str(I64, I64) -> I64;
-    avocet_arena_new(I64) -> I64;
-    avocet_arena_insert(I64, I64, I64) -> I64;
+    avocet_arena_new_v1(I64, I64, I64) -> I32;
+    avocet_arena_insert_owned_v1(I64, I64, I64) -> I32;
     avocet_arena_contains(I64, I64, I64) -> I64;
-    avocet_arena_get(I64, I64, I64, I64) -> I64;
-    avocet_arena_set(I64, I64, I64, I64) -> I64;
-    avocet_arena_remove(I64, I64, I64, I64) -> I64;
+    avocet_arena_get_owned_v1(I64, I64, I64, I64) -> I32;
+    avocet_arena_replace_owned_v1(I64, I64, I64, I64) -> I32;
+    avocet_arena_remove_owned_v1(I64, I64, I64, I64) -> I32;
     avocet_arena_len(I64) -> I64;
     avocet_arena_clear(I64);
-    avocet_arena_new_owned(I64, I64, I64, I64) -> I64;
-    avocet_arena_new_sized(I64, I64, I64) -> I64;
-    avocet_arena_replace(I64, I64, I64, I64) -> I64;
     avocet_arena_drop(I64);
-    avocet_arena_owns(I64) -> I64;
-    avocet_arena_clone(I64) -> I64;
+    avocet_arena_copy_v1(I64, I64) -> I32;
+    avocet_arena_cow_owned_v1(I64, I64) -> I32;
     avocet_list_copy(I64) -> I64;
     avocet_cow_record(I64, I64, I64) -> I64;
     avocet_cow_list(I64, I64) -> I64;
-    avocet_cow_pool(I64) -> I64;
     avocet_json_encode(I64, I64) -> I64;
     avocet_json_decode(I64, I64) -> I64;
     // Week 50 `std.fs` / `std.path` / `std.time` (`crate::sys`).
@@ -1532,6 +1527,47 @@ mod tests {
             assert!(
                 core_fn_index(removed).is_none(),
                 "legacy Map symbol {removed} should be removed from CORE_FNS"
+            );
+        }
+    }
+
+    #[test]
+    fn arena_v1_runtime_signatures_match_the_stable_abi() {
+        let signature = |name| {
+            let index = core_fn_index(name).unwrap_or_else(|| panic!("missing {name}"));
+            (CORE_FNS[index].params, CORE_FNS[index].ret)
+        };
+        for (name, params) in [
+            ("avocet_arena_new_v1", 3),
+            ("avocet_arena_insert_owned_v1", 3),
+            ("avocet_arena_get_owned_v1", 4),
+            ("avocet_arena_replace_owned_v1", 4),
+            ("avocet_arena_remove_owned_v1", 4),
+            ("avocet_arena_copy_v1", 2),
+            ("avocet_arena_cow_owned_v1", 2),
+        ] {
+            assert_eq!(
+                signature(name),
+                (&[I64, I64, I64, I64][..params], Some(I32)),
+                "{name}"
+            );
+        }
+        for removed in [
+            "avocet_arena_new",
+            "avocet_arena_new_owned",
+            "avocet_arena_new_sized",
+            "avocet_arena_owns",
+            "avocet_arena_insert",
+            "avocet_arena_get",
+            "avocet_arena_set",
+            "avocet_arena_replace",
+            "avocet_arena_remove",
+            "avocet_arena_clone",
+            "avocet_cow_pool",
+        ] {
+            assert!(
+                core_fn_index(removed).is_none(),
+                "one-word Pool symbol {removed} should be removed from CORE_FNS"
             );
         }
     }

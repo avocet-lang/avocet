@@ -50,9 +50,10 @@ pub use aot::{
     avocet_aot_print_str, avocet_aot_set_call_site, avocet_aot_trap, force_link,
 };
 pub use arena::{
-    Id, Pool, avocet_arena_clear, avocet_arena_clone, avocet_arena_contains, avocet_arena_drop,
-    avocet_arena_get, avocet_arena_insert, avocet_arena_len, avocet_arena_new, avocet_arena_remove,
-    avocet_arena_set, avocet_cow_pool,
+    ARENA_ALLOC, ARENA_CLONE, ARENA_EXHAUSTED, ARENA_INVALID, ARENA_OK, ARENA_STALE, Id, Pool,
+    avocet_arena_clear, avocet_arena_contains, avocet_arena_copy_v1, avocet_arena_cow_owned_v1,
+    avocet_arena_drop, avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len,
+    avocet_arena_new_v1, avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1,
 };
 pub use collections::{
     AVOCET_LIST_CAP_OFFSET, AVOCET_LIST_DATA_OFFSET, AVOCET_LIST_LEN_OFFSET, avocet_c_strlen,
