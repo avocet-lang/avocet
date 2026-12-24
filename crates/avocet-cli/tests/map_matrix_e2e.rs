@@ -1436,26 +1436,30 @@ pub fn main() {
 fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
     let dir = scratch("parity_and_wasm");
 
-    // 1. Approved unsupported native Map values report identical E4017 across check/run/build.
+    // 1. Rejected Map values report identical diagnostics across check/run/build: scope-bound
+    //    values in the front end (`E2044`, RFC-0025 §4), unsupported native values as `E4017`.
     let unsupported_cases = [
         (
             "scoped_enum",
             "enum Wrap {\n    One(TaskHandle<i64>)\n}\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
-            "scoped",
+            "E2044",
+            "Enum variant 'Wrap.One' cannot store 'TaskHandle'",
         ),
         (
             "scoped_handle",
             "fn main() {\n    let m: {i64: TaskHandle<i64>} = {:}\n    println(m.len)\n}\n",
-            "scoped",
+            "E2044",
+            "scope-bound 'TaskHandle<i64>'",
         ),
         (
             "u64_fn_value",
             "fn main() {\n    let m: {i64: fn(u64) -> ()} = {:}\n    println(m.len)\n}\n",
+            "E4017",
             "callable ABI",
         ),
     ];
 
-    for (name, source_code, expected_reason) in unsupported_cases {
+    for (name, source_code, expected_code, expected_reason) in unsupported_cases {
         let path = dir.join(format!("{name}.avo"));
         fs::write(&path, source_code).unwrap();
         let mut reports = Vec::new();
@@ -1469,7 +1473,7 @@ fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
             assert_eq!(out.status.code(), Some(1), "{name}/{cmd}: {}", text(&out));
             let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
             let diag = &report["diagnostics"][0];
-            assert_eq!(diag["code"], "E4017", "{name}/{cmd}: {report}");
+            assert_eq!(diag["code"], expected_code, "{name}/{cmd}: {report}");
             assert!(
                 diag.to_string().contains(expected_reason),
                 "{name}/{cmd}: expected '{expected_reason}' in {report}"

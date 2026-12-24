@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-24
 related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
 ---
 
@@ -33,6 +33,7 @@ related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
 - 표현은 타입만으로 정해지고 백엔드에 따라 달라지지 않는다.
 - 두 워드 값은 정수가 아니다. 산술과 크기 비교를 하지 않고 워드별로 같은지만 비교한다.
 - 포인터 여부는 [참조 카운팅 대상](../memory/perceus.md#data-structures)과 별개다. `ffi.Ptr<T>`는 포인터지만 참조 카운팅하지 않는다.
+- 표현은 저장 가능성을 정하지 않는다. `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`는 `Word`이지만 다른 값 안에 저장할 수 없다. 이는 백엔드 제약이 아니라 언어 규칙이다([명세 3장 규칙 8](../../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus), `E6010`/`E2044`).
 - 메모리에서 읽은 좁은 정수는 워드로 확장한 상태로 다루고, 쓸 때 원래 폭으로 줄인다.
 - 정수 산술의 범위 검사와 부호는 [승인된 산술 계약](../../adr/0007-checked-integer-arithmetic.md)에 따른다. 산술 결과의 검사는 좁히기·저장 전에 이루어진다. 64비트에서는 백엔드가 수학적 범위 초과를 검출한다. [COR-6 검증 보고서](../../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)
 

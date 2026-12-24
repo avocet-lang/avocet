@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use avocet_diag::ScopedValueKind;
 use avocet_hir::{
     BOX_PAYLOAD_OFFSET, HirEnum, HirStruct, MemoryLayout, Ty, ValueLayouts, ValueRepresentation,
 };
@@ -131,13 +132,85 @@ impl std::fmt::Display for UnsupportedRelease {
     }
 }
 
+/// The kind of scope-bound capability `ty` is, if any: `ffi.View<T>`, `ffi.PinGuard<T>`,
+/// `TaskHandle<T>`, or `TaskScope` (RFC-0025 §4, ADR-0025 Q2). This is the single
+/// classification that the front-end storage rule (`E6010`/`E2044`), [`ReleasePlanner`], and
+/// the backends use. `ffi.Ptr<T>` is not scope-bound.
+pub fn scoped_capability_kind(ty: &Ty) -> Option<ScopedValueKind> {
+    match ty.named_type_name()? {
+        avocet_ffi::FFI_VIEW => Some(ScopedValueKind::FfiView),
+        avocet_ffi::FFI_PIN_GUARD => Some(ScopedValueKind::FfiPinGuard),
+        "TaskHandle" | "TaskScope" => Some(ScopedValueKind::Task),
+        _ => None,
+    }
+}
+
 /// Whether `ty` is a scope-bound capability that must not be stored in a heap box or container
 /// (RFC-0025 §4, ADR-0025 Q2). `ffi.Ptr<T>` is explicitly allowed and is not scoped.
 pub fn is_scoped_capability(ty: &Ty) -> bool {
-    matches!(
-        ty.named_type_name(),
-        Some("TaskScope" | "TaskHandle" | avocet_ffi::FFI_VIEW | avocet_ffi::FFI_PIN_GUARD)
-    )
+    scoped_capability_kind(ty).is_some()
+}
+
+/// A scope-bound capability stored inside another value: what it is and where it sits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredScopedValue<'t> {
+    pub capability: &'t Ty,
+    pub kind: ScopedValueKind,
+    /// Steps from the outer type to the capability, such as `["list element", "optional payload"]`.
+    pub path: Vec<String>,
+}
+
+impl StoredScopedValue<'_> {
+    /// The nesting path joined from the outside in: `list element → optional payload`.
+    pub fn path_text(&self) -> String {
+        self.path.join(" → ")
+    }
+}
+
+/// The first scope-bound capability that `ty` stores inside an optional, `Result`, tuple,
+/// collection, or generic type argument (RFC-0025 §4). A capability that is `ty` itself is not
+/// stored, a capability's own type arguments are not storage (`TaskHandle<i64?>` is a task
+/// whose result is optional), and a function type only describes calls, so none of them is
+/// searched. Record and enum definitions are checked at their declarations, so a named type is
+/// searched only through its type arguments and the search always ends. The front end reports
+/// this as `E6010` or `E2044`; [`ReleasePlanner`] rejects the same types again.
+pub fn find_stored_scoped(ty: &Ty) -> Option<StoredScopedValue<'_>> {
+    fn step<'t>(ty: &'t Ty, label: String) -> Option<StoredScopedValue<'t>> {
+        let mut found = match scoped_capability_kind(ty) {
+            Some(kind) => StoredScopedValue {
+                capability: ty,
+                kind,
+                path: Vec::new(),
+            },
+            None => find_stored_scoped(ty)?,
+        };
+        found.path.insert(0, label);
+        Some(found)
+    }
+    match ty {
+        Ty::Optional(inner) => step(inner, "optional payload".into()),
+        Ty::List(inner) => step(inner, "list element".into()),
+        Ty::Result { ok, err } => {
+            step(ok, "Result ok value".into()).or_else(|| step(err, "Result error value".into()))
+        }
+        Ty::Map { key, value } => {
+            step(key, "map key".into()).or_else(|| step(value, "map value".into()))
+        }
+        Ty::Tuple(elems) => elems
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| step(e, format!("tuple element {i}"))),
+        Ty::Named { name, args } if !is_scoped_capability(ty) => args
+            .iter()
+            .enumerate()
+            .find_map(|(i, a)| step(a, format!("type argument {i} of '{name}'"))),
+        _ => None,
+    }
+}
+
+/// [`find_stored_scoped`] without the path: the stored capability itself.
+pub fn stored_scoped_capability(ty: &Ty) -> Option<&Ty> {
+    find_stored_scoped(ty).map(|found| found.capability)
 }
 
 /// Builds and caches position-independent [`ReleasePlan`]s per concrete [`Ty`] for a compilation

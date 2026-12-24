@@ -5,6 +5,7 @@ use avocet_hir::{
 };
 use avocet_mir::{
     MapValuePlanner, ReleaseClass, ReleasePlanner, RuntimeRelease, is_scoped_capability,
+    stored_scoped_capability,
 };
 
 fn named(name: &str, args: Vec<Ty>) -> Ty {
@@ -271,4 +272,58 @@ fn map_value_planner_is_a_consistent_view_of_release_planner() {
         plan.nodes[elem].release,
         ReleaseClass::Runtime(RuntimeRelease::Pool)
     );
+}
+
+/// RFC-0025 §4 double rejection: every type the front end reports as storing a scope-bound
+/// value (`E6010`/`E2044`) has no release plan either, and the types it accepts keep theirs.
+#[test]
+fn front_end_storage_rule_and_release_plan_reject_the_same_types() {
+    let layouts = ValueLayouts::new(&[]);
+    let planner = ReleasePlanner::new(&layouts, &[]);
+    let scoped = [
+        named(avocet_ffi::FFI_VIEW, vec![Ty::U8]),
+        named(avocet_ffi::FFI_PIN_GUARD, vec![Ty::U8]),
+        named("TaskScope", vec![]),
+        named("TaskHandle", vec![Ty::I64]),
+    ];
+    for cap in &scoped {
+        // A capability by itself is a plain local or parameter, not storage.
+        assert_eq!(stored_scoped_capability(cap), None, "{cap}");
+        let boxed = |ty: Ty| Box::new(ty);
+        let storing = [
+            Ty::Optional(boxed(cap.clone())),
+            Ty::Result {
+                ok: boxed(cap.clone()),
+                err: boxed(Ty::Str),
+            },
+            Ty::Result {
+                ok: boxed(Ty::I64),
+                err: boxed(cap.clone()),
+            },
+            Ty::Tuple(vec![Ty::I64, cap.clone()]),
+            Ty::List(boxed(cap.clone())),
+            Ty::Map {
+                key: boxed(Ty::Str),
+                value: boxed(cap.clone()),
+            },
+            named("std.arena.Pool", vec![cap.clone()]),
+            Ty::List(boxed(Ty::Optional(boxed(cap.clone())))),
+        ];
+        for ty in &storing {
+            assert_eq!(stored_scoped_capability(ty), Some(cap), "{ty}");
+            assert!(planner.plan(ty).is_err(), "release plan accepted {ty}");
+        }
+    }
+    let allowed = [
+        Ty::Optional(Box::new(named(avocet_ffi::FFI_PTR, vec![Ty::U8]))),
+        Ty::Fn {
+            params: vec![Ty::Optional(Box::new(scoped[0].clone()))],
+            ret: Box::new(Ty::I64),
+        },
+        named("TaskHandle", vec![Ty::Optional(Box::new(Ty::I64))]),
+        Ty::List(Box::new(Ty::Optional(Box::new(Ty::Str)))),
+    ];
+    for ty in &allowed {
+        assert_eq!(stored_scoped_capability(ty), None, "{ty}");
+    }
 }

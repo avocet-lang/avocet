@@ -12,7 +12,9 @@
 //!        points
 //! 2. **Compile-Time Structured Concurrency (`E2044`)**:
 //!    - Statically forbids orphan tasks and escaping `TaskHandle<T>` / `TaskScope`:
-//!      - Storing `TaskHandle<T>` or `TaskScope` in a `struct` field → `E2044`
+//!      - Storing `TaskHandle<T>` or `TaskScope` in a `struct` field or enum payload → `E2044`
+//!      - Storing one inside an optional, `Result`, tuple, or collection → `E2044`
+//!        ([`crate::scoped_storage`], RFC-0025 §4)
 //!      - Returning `TaskHandle<T>` or `TaskScope` from a function or `task.scope` closure → `E2044`
 //!      - Assigning a `TaskHandle<T>` or `TaskScope` into an outer-scope local variable → `E2044`
 //!      - Spawning outside an active `task.scope(|s| ...)` closure → `E2044`
@@ -21,7 +23,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
 use avocet_diag::{ByteSpan, Diagnostic, SourceFile, build_orphan_task_violation};
-use avocet_hir::{LocalId, LocalInfo, Ty};
+use avocet_hir::{HirEnumVariantKind, LocalId, LocalInfo, Ty};
 use avocet_parser::UnaryOp;
 use serde::{Deserialize, Serialize};
 
@@ -156,6 +158,32 @@ pub fn run_async_and_task_scope_pass(
                     field.span,
                     format!("'{cap}' cannot be stored in a struct field"),
                     Some((s.span, format!("struct '{}' declared here", s.name))),
+                    false,
+                ));
+            }
+        }
+    }
+
+    // Enum payloads are boxed storage too (RFC-0025 §4).
+    for e in &program.enums {
+        for variant in &e.variants {
+            let cap = match &variant.kind {
+                HirEnumVariantKind::Unit => None,
+                HirEnumVariantKind::Tuple(tys) => tys.iter().find_map(ty_contains_task_capability),
+                HirEnumVariantKind::Struct(fields) => fields
+                    .iter()
+                    .find_map(|f| ty_contains_task_capability(&f.ty)),
+            };
+            if let Some(cap) = cap {
+                diagnostics.push(build_orphan_task_violation(
+                    source,
+                    format!(
+                        "Enum variant '{}.{}' cannot store '{}' (structured concurrency forbids escaping tasks).",
+                        e.name, variant.name, cap
+                    ),
+                    variant.span,
+                    format!("'{cap}' cannot be stored in an enum payload"),
+                    Some((e.span, format!("enum '{}' declared here", e.name))),
                     false,
                 ));
             }

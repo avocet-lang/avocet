@@ -53,6 +53,8 @@
 
 LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`는 Map equality와 재귀 field가 여럿인 Record의 비교에서 비교 위치에 `E4017`을 낸다. ownership/performance instrumentation은 아직 완료되지 않았다. 자세한 테스트 범위는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
 
+`ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`를 옵션·`Result`·튜플·레코드·enum·컬렉션·제네릭 값 안에 저장하는 것은 언어 규칙으로 금지되어, 모든 타깃(WASM 포함)에서 코드 생성 전에 `E6010`/`E2044`로 거부한다(`0.1.6-w6`, [명세 3장 규칙 8](../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)). 이전에는 네이티브만 `E4017`로 막았다.
+
 ## 표준 라이브러리
 
 | 모듈 | 네이티브 | WASI |

@@ -358,49 +358,82 @@ fn main() {
     );
 }
 
+/// RFC-0025 §4 (`0.1.6-w6`): scope-bound values stored in a box or container are rejected by
+/// the front end (`E6010` for FFI types, `E2044` for task types) before native code generation
+/// would report `E4017`, in `check` and `build` alike. `ffi.Ptr<T>?` stays allowed.
 #[test]
-fn check_rejects_scoped_capabilities_also_as_pool_elems_with_e4017() {
+fn check_and_build_reject_stored_scoped_capabilities_in_the_front_end() {
     let dir = scratch("reject_scoped");
     let cases = [
         (
             "opt_view.avo",
             "fn f(v: ffi.View<u8>?) -> i64 { return 0 }\nfn main() { println(f(none)) }\n",
-            "scoped",
+            "E6010",
         ),
         (
             "res_view.avo",
             "fn f(v: Result<ffi.View<u8>, i64>) -> i64 { return 0 }\nfn main() { println(f(Err(1))) }\n",
-            "scoped",
+            "E6010",
+        ),
+        (
+            "opt_pin_guard.avo",
+            "fn f(g: ffi.PinGuard<u8>?) -> i64 { return 0 }\nfn main() { println(f(none)) }\n",
+            "E6010",
+        ),
+        (
+            "tuple_view.avo",
+            "fn f(v: ffi.View<u8>) -> i64 {\n    let t = (v, 1)\n    return t.1\n}\nfn main() { println(0) }\n",
+            "E6010",
         ),
         (
             "opt_task_handle.avo",
             "fn f(h: TaskHandle<i64>?) -> i64 { return 0 }\nfn main() { println(f(none)) }\n",
-            "scoped",
+            "E2044",
+        ),
+        (
+            "list_task_scope.avo",
+            "fn f(s: [TaskScope]) -> i64 { return 0 }\nfn main() { println(0) }\n",
+            "E2044",
         ),
         (
             "pool_of_task_handle.avo",
             "use std.arena\nfn f(p: arena.Pool<TaskHandle<i64>>) -> i64 { return 0 }\nfn main() { println(0) }\n",
-            "scoped",
+            "E2044",
         ),
     ];
-    for (file, code, expected_fragment) in cases {
+    for (file, code, expected) in cases {
         let path = dir.join(file);
         fs::write(&path, code).unwrap();
-        let out = avocet().arg("check").arg(&path).output().unwrap();
-        assert!(
-            !out.status.success(),
-            "{file} unexpectedly passed check\n{}",
-            text(&out)
-        );
-        let combined = text(&out);
-        assert!(
-            combined.contains("E4017"),
-            "{file} expected E4017\n{combined}"
-        );
-        assert!(
-            combined.contains(expected_fragment),
-            "{file} expected reason containing '{expected_fragment}'\n{combined}"
-        );
+        let mut reports = Vec::new();
+        for command in ["check", "build"] {
+            let out = avocet()
+                .args([command, "--error-format", "ai-json"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            let combined = text(&out);
+            assert_eq!(out.status.code(), Some(1), "{command} {file}\n{combined}");
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let codes: Vec<&str> = report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["code"].as_str().unwrap())
+                .collect();
+            assert_eq!(codes, [expected], "{command} {file}: {report}");
+            reports.push(report);
+        }
+        // Same code, message, and source location from `check` and `build`.
+        assert_eq!(reports[0], reports[1], "{file}: check vs build");
     }
+
+    let ptr = dir.join("opt_ptr.avo");
+    fs::write(
+        &ptr,
+        "fn f(p: ffi.Ptr<u8>?) -> i64 { return 0 }\nfn main() { println(f(none)) }\n",
+    )
+    .unwrap();
+    let out = avocet().arg("check").arg(&ptr).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
     let _ = fs::remove_dir_all(&dir);
 }

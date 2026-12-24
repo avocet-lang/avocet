@@ -21,6 +21,7 @@ pub mod perceus;
 pub mod project_types;
 pub mod promote;
 pub mod release_plan;
+pub mod scoped_storage;
 mod task_outline;
 pub mod uniqueness;
 pub mod value_eq_glue;
@@ -51,8 +52,10 @@ pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use release_plan::{
     ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
-    UnsupportedRelease, VariantBox, is_scoped_capability,
+    StoredScopedValue, UnsupportedRelease, VariantBox, find_stored_scoped, is_scoped_capability,
+    scoped_capability_kind, stored_scoped_capability,
 };
+pub use scoped_storage::run_scoped_storage_pass;
 pub use mir::*;
 pub use monomorph::monomorphize_program;
 pub use perceus::{needs_rc, run_perceus_pass};
@@ -116,9 +119,13 @@ fn lower_with_imports(
     inline::run_hot_inlining_pass(source, &mut program, true);
     async_lower::run_async_and_task_scope_pass(source, &mut program, &mut builder.diagnostics);
     ffi_safety::run_ffi_safety_pass(source, &program, &mut builder.diagnostics);
+    scoped_storage::run_scoped_storage_pass(source, &program, &mut builder.diagnostics);
     kernel_safety::run_kernel_safety_pass(source, &program, &mut builder.diagnostics);
     let roots = cross_module::instance_roots(&program, generics);
+    let generic_fns = scoped_storage::fn_names(&program);
     monomorphize_with_cfgs(source, &mut program, &roots);
+    // A generic body can store a scope-bound type argument (RFC-0025 §4).
+    scoped_storage::check_instances(source, &program, &generic_fns, &mut builder.diagnostics);
     for failure in &program.value_eq_errors {
         let op = if failure.op == avocet_parser::BinaryOp::Eq {
             "=="

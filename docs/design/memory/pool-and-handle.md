@@ -48,7 +48,7 @@ ID는 두 개의 64비트 워드다.
 | `get`, `remove` | `none` |
 | `contains`, `set` | `false` |
 
-풀은 저장한 값마다 참조 하나를 소유하고 `clear`, 교체, 풀 해제에서 놓는다. 값을 복제하고 해제하는 방법은 풀을 만들 때 넘긴 [`ValueDescriptorV1`](generic-map-value-storage.md)이 정한다. 같은 원소 타입의 Map과 Pool은 모듈 안에서 descriptor 하나를 함께 쓴다. descriptor는 [`ReleasePlan`](release-plan.md)에서 만들며, 계획을 도출할 수 없는 원소(스코프에 묶인 핸들 등)는 `check`부터 `E4017`이다.
+풀은 저장한 값마다 참조 하나를 소유하고 `clear`, 교체, 풀 해제에서 놓는다. 값을 복제하고 해제하는 방법은 풀을 만들 때 넘긴 [`ValueDescriptorV1`](generic-map-value-storage.md)이 정한다. 같은 원소 타입의 Map과 Pool은 모듈 안에서 descriptor 하나를 함께 쓴다. descriptor는 [`ReleasePlan`](release-plan.md)에서 만들며, 계획을 도출할 수 없는 원소는 `check`부터 `E4017`이다. 스코프에 묶인 핸들(`Pool<TaskHandle<T>>`, `Pool<ffi.View<T>>` 등)은 언어 규칙으로 금지되어 프런트엔드가 먼저 `E2044`·`E6010`으로 거부하고, `ReleasePlan`도 따로 거부한다([명세 3장 규칙 8](../../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)).
 
 생성 코드는 값을 스택 슬롯의 주소로 주고받는다. 상태는 `i32`다.
 

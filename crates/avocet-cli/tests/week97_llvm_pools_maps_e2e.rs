@@ -448,7 +448,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
     let source = dir.join("map_unsupported_value.avo");
     fs::write(
         &source,
-        "enum Wrap {\n    One(TaskHandle<i64>)\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
+        "enum Wrap {\n    One(fn(u64) -> ())\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
     )
     .unwrap();
     for command in ["check", "run", "build"] {
@@ -462,7 +462,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
         let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
         assert!(diagnostic.contains("E4017"), "{diagnostic}");
         assert!(
-            diagnostic.contains("scoped handle cannot be stored in a box or container"),
+            diagnostic.contains("function signature is not supported by the native callable ABI"),
             "{diagnostic}"
         );
         assert!(diagnostic.contains("let values:"), "{diagnostic}");

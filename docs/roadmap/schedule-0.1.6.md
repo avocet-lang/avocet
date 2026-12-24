@@ -48,6 +48,7 @@
 | `ValueEqPlan` ([DESIGN-MIR-004](../design/mir/value-equality-plan.md), [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)) | `0.1.4`·`0.1.7` (진행 중) | 구조적 동등 비교 의미론 및 MIR 비교 함수(`__eq$...`) 생성 전용(저장·해제 분류와 직교) |
 
 `v0.1.5`에서 이미 완료되어 `0.1.6-w3` 범위에서 제외하는 항목:
+
 - 공통 `ValueLayouts` 기반 저장 표현 및 레이아웃(`0.1.5-w1`), `MapValuePlan` 구조적 소유권·typed release 그래프 및 재귀 참조(`ReleaseId`, 깊이 128/노드 4096 상한, `0.1.5-w2`), Map 지원 판정·백엔드 분류 단일화(`map_value_supported` 등 제거, `0.1.5-w2`·`w3`), `Optional`·`Result` 2-word(24B) payload 상자 및 Map 외부 `Id<T>??`·`Result<Id<T>, E>` 지원(`0.1.5-w5`), 대표 타입 행렬 및 소유권·ASAN 검증 인프라(`0.1.5-w6`~`w9`).
 
 #### 신규 진행 과제
@@ -85,8 +86,13 @@
 
 ### 0.1.6-w6 — 스코프 한정 타입 프런트엔드 진단 및 명세 동기화 (`RFC-0025` 5단계)
 
-- [ ] **프런트엔드 진단 승격:** 옵션·`Result`·튜플·컬렉션 안의 스코프 한정 타입(`ffi.View<T>?`, `ffi.PinGuard<T>?`, `Result<ffi.View<T>, E>` 및 `w3`에서 확정한 `TaskHandle<T>?` 규칙)을 백엔드 `E4017` 대신 프런트엔드(`E6010` 등)에서 일관되게 거부하고 `ReleasePlan` 이중 거부 불변식을 유지한다(`ffi.Ptr<T>?`는 계속 허용).
-- [ ] **명세·설계·지원표 동기화:** 영문·한국어 압축 명세, [풀 설계](../design/memory/pool-and-handle.md), [값 표현](../design/codegen/value-representation.md), [타깃 지원표](../reference/target-support.md), [기술 부채](technical-debt.md), [백로그](backlog.md)를 실제 구현과 일치시킨다.
+- [x] **프런트엔드 진단 승격:** 옵션·`Result`·튜플·레코드·enum·컬렉션·제네릭 값 안의 스코프 한정 타입(`ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`)을 백엔드 `E4017` 대신 프런트엔드에서 거부한다. FFI 타입은 `E6010`, 태스크 타입은 `E2044`이고 메시지에 중첩 경로를 넣는다. `ffi.Ptr<T>?`, `Id<T>?`, `TaskHandle<T?>`는 계속 허용한다.
+  - 분류는 [`release_plan.rs`](../../crates/avocet-mir/src/release_plan.rs)의 `scoped_capability_kind`·`find_stored_scoped` 하나다. `ReleasePlan`은 같은 분류로 따로 거부한다(이중 거부 불변식 R7).
+  - 본문 검사는 새 MIR 프런트엔드 패스 [`scoped_storage.rs`](../../crates/avocet-mir/src/scoped_storage.rs)가 맡는다. 매개변수·람다 매개변수, `let` 바인딩, 값을 담는 생성식을 검사하고 단형화 뒤에 다시 검사해 제네릭 우회를 막는다. 선언 검사는 기존 `ffi_safety.rs`(레코드·enum 필드와 반환 타입의 `ffi.PinGuard`)와 `async_lower.rs`(enum payload의 태스크 타입)에 더했다.
+  - 기준 커밋과 비교하면 쓰이지 않는 선언과 WASM 빌드가 받아들이던 프로그램을 새로 거부한다([RFC-0025 Compatibility](../rfcs/0025-unified-value-storage-and-release.md#compatibility)).
+  - 스코프 한정 타입을 네이티브 `E4017`의 예제로 쓰던 CLI·LSP·MCP 테스트는 여전히 네이티브 전용으로 거부되는 타입(`{u8: i64}`, `fn(u64) -> ()`)으로 바꾸거나 `E2044`를 기대하게 했다.
+  - 검증: `cargo test --locked -p avocet-hir -p avocet-diag -p avocet-mir`(`scoped_storage_tests` 10건, `release_plan_tests`의 `front_end_storage_rule_and_release_plan_reject_the_same_types` 포함), `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace --no-fail-fast`(Linux, 152개 테스트 묶음 978건 통과, 무시 2건)
+- [x] **명세·설계·지원표 동기화:** 영문·한국어 압축 명세(3장 규칙 8, 6.1·7.1, 금지 패턴; 명세 버전은 `w8`에서 올린다), [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md)·[아키텍처](../architecture/release-plan.md), [풀 설계](../design/memory/pool-and-handle.md), [값 표현](../design/codegen/value-representation.md), [타깃 지원표](../reference/target-support.md), [진단 코드](../reference/diagnostics.md), [백로그](backlog.md)를 구현과 맞췄다. [기술 부채](technical-debt.md)에는 관련 항목이 없어 바꾸지 않았다.
   - 검증: `cargo test --locked -p avocet-hir -p avocet-cli --test week85_check_build_parity_e2e --test week96_llvm_c_structs_e2e`; `python tools/check-docs.py`
 
 ### 0.1.6-w7 — 타입×위치 검증 행렬 확장, 메모리 안전성 감사 및 성능 측정
@@ -112,4 +118,4 @@
 
 ## Status
 
-진행 중. `0.1.6-w1`~`0.1.6-w5`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관, 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처)를 완료했다. 다음 단계는 `0.1.6-w6`(스코프 한정 타입 프런트엔드 진단)이다.
+진행 중. `0.1.6-w1`~`0.1.6-w6`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관, 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처, 스코프 한정 타입 프런트엔드 진단)를 완료했다. 다음 단계는 `0.1.6-w7`(타입×위치 검증 행렬 확장, 메모리 안전성 감사, 성능 측정)이다.

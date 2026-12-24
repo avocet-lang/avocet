@@ -1778,7 +1778,7 @@ fn main() {
     let diag_src = dir.join("unsupported_diff.avo");
     fs::write(
         &diag_src,
-        "enum Wrap { One(TaskHandle<i64>) }\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+        "enum Wrap { One(fn(u64) -> ()) }\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
     )
     .unwrap();
     let check = avocet()

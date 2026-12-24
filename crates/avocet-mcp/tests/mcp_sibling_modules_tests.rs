@@ -21,7 +21,7 @@ fn check_reports_rejected_imported_bodies_once_in_their_own_file() {
     let mut server = McpServer::new();
     let report = server.tool_check(json!({"files":[
         {"path":"main.avo","content":"use helper\nfn main() { println(helper.value()) }"},
-        {"path":"helper.avo","content":"pub fn value() -> i64 { return 42 }\nfn bad() {\n    let rows: {i64: TaskHandle<i64>} = {:}\n    println(rows.len)\n}"}
+        {"path":"helper.avo","content":"pub fn value() -> i64 { return 42 }\nfn bad() {\n    let rows: {i64: fn(u64) -> ()} = {:}\n    println(rows.len)\n}"}
     ]})).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{report}");
@@ -35,7 +35,7 @@ fn native_selection_summary_does_not_reuse_old_diagnostic_spans() {
     let mut server = McpServer::new();
     let first = server
         .tool_check(json!({"files":[{"path":"main.avo","content":
-            "fn main() {\n    let rows: {i64: TaskHandle<i64>} = {:}\n    println(rows.len)\n}"}],
+            "fn main() {\n    let rows: {i64: fn(u64) -> ()} = {:}\n    println(rows.len)\n}"}],
             "include_patches": false}))
         .unwrap();
     let first_diagnostic = first["diagnostics"][0].clone();
@@ -44,7 +44,7 @@ fn native_selection_summary_does_not_reuse_old_diagnostic_spans() {
 
     let edited = server
         .tool_check(json!({"files":[{"path":"main.avo","content":
-            "fn main() {\n\n    let rows: {i64: TaskHandle<i64>} = {:}\n    println(rows.len)\n}"}],
+            "fn main() {\n\n    let rows: {i64: fn(u64) -> ()} = {:}\n    println(rows.len)\n}"}],
             "include_patches": false}))
         .unwrap();
     let edited_diagnostic = &edited["diagnostics"][0];
@@ -69,7 +69,7 @@ fn native_selection_summary_propagates_dependency_export_changes() {
 
     let unsupported = check(
         &mut server,
-        "pub fn value() -> i64 {\n    let rows: {i64: TaskHandle<i64>} = {:}\n    println(rows.len)\n    return 42\n}",
+        "pub fn value() -> i64 {\n    let rows: {i64: fn(u64) -> ()} = {:}\n    println(rows.len)\n    return 42\n}",
     );
     assert_eq!(unsupported["status"], "error", "{unsupported}");
     assert!(

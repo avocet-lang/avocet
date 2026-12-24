@@ -13,8 +13,8 @@ pub use ai_json::{
 };
 pub use code::ErrorCode;
 pub use ffi_patches::{
-    NullGuardFallback, NullGuardSite, build_ffi_missing_defer, build_ffi_null_unchecked,
-    build_ffi_view_escape,
+    NullGuardFallback, NullGuardSite, ScopedValueKind, build_ffi_missing_defer,
+    build_ffi_null_unchecked, build_ffi_view_escape, build_scoped_value_storage,
 };
 pub use kernel_patches::{KernelFix, build_dynamic_rc_in_kernel};
 pub use patches::{

@@ -43,7 +43,7 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002,
 | Cranelift 비-Map 소비자 | 기존 분산 분류(`payload_kind`, `leaf_payload`, `native_tuple`, `list_field`, `value_kind`, `drop_symbol`, `pool_layouts`)를 `ReleasePlan` 소비로 통합 | [`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs), [`jit_values.rs`](../../crates/avocet-codegen-cranelift/src/jit_values.rs), [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs) |
 | LLVM 소비자 | 독립 문자열 분류기(`release_kind`, `release_layout`)를 `ReleasePlan` 직접 소비로 전환 | [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs) |
 | 런타임 저장소 (`ValueDescriptorV1`) | Map(`0.1.5` 완료)에 이어 `Pool`(`0.1.6-w4` 완료)과 `Closure` 캡처(`0.1.6-w5` 완료)를 동일 descriptor ABI로 통합, 리스트는 기존 ABI 유지 | [`values.rs`](../../runtime/avocet-rt/src/values.rs), [`arena.rs`](../../runtime/avocet-rt/src/arena.rs) |
-| 프런트엔드 스코프 경계 검사 | `ffi.View<T>?`, `ffi.PinGuard<T>?`, `TaskHandle<T>?` 등 스코프 한정 타입의 컨테이너/상자 저장을 프런트엔드에서 선행 차단하고 `ReleasePlan`이 이중 방어(`0.1.6-w6`) | `avocet-hir`, `avocet-mir` |
+| 프런트엔드 스코프 경계 검사 | `ffi.View<T>?`, `ffi.PinGuard<T>?`, `TaskHandle<T>?` 등 스코프 한정 타입의 상자·컨테이너·제네릭 값 저장을 언어 규칙으로 거부(`E6010`/`E2044`, 단형화 뒤 재검사 포함)하고, `ReleasePlan`이 같은 분류(`scoped_capability_kind`)로 독립적으로 다시 거부(`0.1.6-w6` 완료) | `avocet-mir` MIR 프런트엔드 패스([`scoped_storage.rs`](../../crates/avocet-mir/src/scoped_storage.rs), [`ffi_safety.rs`](../../crates/avocet-mir/src/ffi_safety.rs), [`async_lower.rs`](../../crates/avocet-mir/src/async_lower.rs)) |
 
 ## Dependencies
 
@@ -66,7 +66,7 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002,
 
 - **`needs_rc` 동치 불변식:** 도출에 성공한 모든 구체 타입에서 `ReleasePlan`이 `Trivial`인 것은 `avocet_hir::needs_rc(ty) == false`인 것과 정확히 동치여야 한다.
 - **위치 독립성:** 같은 구체 타입은 레코드 필드, 튜플, enum payload, 리스트, 맵, 풀, 클로저 어디에 놓이든 같은 해제 계획을 사용한다.
-- **단계적 이관(`0.1.6-w3`~`w6`):** `0.1.5`에서 완료된 Map v1 ABI와 24B `Optional`/`Result` 상자는 유지한 채, `w3`(완료: `RFC-0025`·`ADR-0025` 승인, 공통 [`release_plan.rs`](../../crates/avocet-mir/src/release_plan.rs) 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at`) → `w4`(완료: `Pool` descriptor) → `w5`(완료: `Tuple`/`Enum` 다중 워드·`Closure` descriptor) → `w6`(스코프 한정 타입 프런트엔드 진단) 순으로 단계별 검증하며 이관한다.
+- **단계적 이관(`0.1.6-w3`~`w6`):** `0.1.5`에서 완료된 Map v1 ABI와 24B `Optional`/`Result` 상자는 유지한 채, `w3`(완료: `RFC-0025`·`ADR-0025` 승인, 공통 [`release_plan.rs`](../../crates/avocet-mir/src/release_plan.rs) 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at`) → `w4`(완료: `Pool` descriptor) → `w5`(완료: `Tuple`/`Enum` 다중 워드·`Closure` descriptor) → `w6`(완료: 스코프 한정 타입 프런트엔드 진단) 순으로 단계별 검증하며 이관한다.
 - **동시성 정책 분리(`ADR-0025` Q3):** `jit_task::promotable`과 `promote_capture`는 공통 `ReleasePlan` 그래프를 재사용하되, 해제 가능성과 태스크 캡처 가능성을 분리해 별도 동시성 정책으로 검사한다.
 
 ## Related Documents

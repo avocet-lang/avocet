@@ -61,8 +61,6 @@
 - Release의 Cranelift 자동 전환 제거. LLVM이 없을 때의 설치 안내와 오류 동작을 먼저 정한다. [초기 제안](../archive/historical-plans/llvm-lowering-completion-plan.md#l8-release-자동-fallback-제거-및-정책-전환-p0-최종-단계)
 - WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)
-- 네이티브 값의 저장과 해제 분류 단일화([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [ADR-0025](../adr/0025-unified-value-storage-and-release.md) 승인 완료). 1~2단계(`Duration`/`Instant` 튜플·enum, 좁은 정수·제네릭 레코드 옵션/Result, `[[(i64, str)]]`·`[[i64?]]`·`[{i64: str}]` 해제, `ReleasePlan` 단일화)는 `0.1.6-w3`에서, 3단계(`Pool<T>`의 `ValueDescriptorV1` 이관)는 `0.1.6-w4`에서, 4단계(튜플·enum payload·클로저 캡처의 `Id<T>`/`Id<T>?`)는 `0.1.6-w5`에서 완료했으며 아래 항목이 `0.1.6-w6`에 남아 있다.
-  - 백엔드만 거부하는 `ffi.View<T>?`·`ffi.PinGuard<T>?`·`TaskHandle<T>?` 프런트엔드 진단 승격 및 명세 동기화(`0.1.6-w6`)
 - **반복문 안의 레코드를 여러 분기에서 읽기:** `for` 안에서 만든 `let r = R { n: i, s: "x" }`를 `if` 두 개에서 읽으면 `E4017`이다. 스택에 둔 값이 자기 블록 안에서만 쓰여야 한다는 Cranelift의 조건 때문이며 `0.1.6-w4`에도 있다.
 - **`mut` 인자로 넘기는 필드:** `fn bump(n: mut i64)`에 `bump(a.y)`처럼 지역 변수가 아닌 장소를 넘기면 `E4017`(`non-local mutable arguments`)이다. `check`에서 거부하므로 잘못 실행되지는 않는다. 완료 기준은 필드와 원소를 빌려 넘기는 의미를 명세에 정하고 모든 백엔드에서 지원하거나, 지원하지 않는 규칙을 명세에 적는 것이다.
 - 네이티브 맵의 잔여 미지원 형태(`fn(u64) -> ()` 등). 일반 저장 가능 값(`Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`, `Id<T>?` 등)은 `0.1.5` LANG-7에서, `[{i64: str}]`은 `0.1.6-w3`에서, `Id<T>`를 담은 enum은 `0.1.6-w5`에서 지원 완료했다.

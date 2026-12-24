@@ -3,7 +3,7 @@ title: 공통 ReleasePlan 설계
 id: DESIGN-MEM-011
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.6
 last-reviewed: 2026-12-24
 related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-TYPE-002, ARCH-MEM-002, ARCH-MEM-003, ARCH-COMP-002, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-007, DESIGN-MEM-008, DESIGN-MEM-009, DESIGN-CG-001]
@@ -47,7 +47,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 
 - `ValueLayouts`(`DESIGN-MEM-006`)의 바이트 배치 계산을 중복하거나 대체하지 않는다.
 - `ValueEqPlan`(`DESIGN-MIR-004`)의 동등 비교 의미와 MIR 비교 함수 생성을 병합하지 않는다.
-- 스코프 한정 타입의 프런트엔드 진단 승격은 `0.1.6-w6`에서 다룬다.
+- 스코프 한정 타입의 저장 금지 진단 자체는 이 계획의 책임이 아니다. 프런트엔드 검사([`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs))가 맡고, 계획은 같은 분류로 독립적으로 다시 거부한다(R7).
 - 상자 없는 `Optional`(PERF-2) 및 WASM 정적 해제 생성(WASM-1)은 후속 과제로 둔다.
 
 ## Requirements
@@ -74,6 +74,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - **R4 (거부 비은폐):** `Err(UnsupportedRelease)`는 `check`와 코드 생성에서 동일한 `E4017` 진단으로 보고되며, 어떠한 백엔드도 이를 "해제 없음"으로 치환하지 않는다.
 - **R5 (해제 가능성과 동시성 안전성의 분리):** `ReleasePlan` 도출 성공은 해당 타입의 스레드 간 전송이나 `task.spawn` 캡처 승격 가능을 보장하지 않는다. `jit_task::promotable`은 `ReleasePlan` 그래프를 순회하면서 별도의 동시성 안전성 술어를 통과한 타입만 허용한다.
 - **R6 (지연 해제 비재귀성):** `avocet_list_drop_with_drop_at`이 호출하는 `drop_at` 내부에서 발생하는 상자 해제는 `avocet_enqueue_deferred_child` / `avocet_drain_deferred`의 재진입 가드를 거쳐 O(1) 스택 깊이를 유지한다.
+- **R7 (스코프 한정 타입의 이중 거부):** 스코프 한정 타입의 분류는 `scoped_capability_kind` 하나다. 프런트엔드는 이 분류로 `find_stored_scoped`가 찾은 저장 위치를 `E6010`/`E2044`로 거부하고, `ReleasePlanner`는 프런트엔드 결과와 무관하게 같은 타입의 계획을 거부한다. 백엔드는 저장 허용 여부를 따로 분류하지 않는다.
 
 ## Data Structures
 
@@ -110,7 +111,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
      - `Optional(inner)` (비-niche) · `Result { ok, err }`: 최대 2-word(16B) payload. 두 variant의 상자 크기가 같다(16B 또는 24B).
      - `enum` variant payload: 최대 2-word(16B). 오프셋은 태그 8B 뒤에 앞 payload의 크기를 워드 단위로 올려 누적한 값이고([배치 규칙](value-layout.md#algorithms)), 상자 크기는 variant마다 다르다.
      - `Ty::Tuple([])`: `needs_rc == false`이므로 `Trivial`.
-     - 스코프 한정 타입(`ffi.View<T>`, `ffi.PinGuard<T>`, `TaskScope`, `TaskHandle<T>`): 상자·컨테이너 내부에 포함될 경우 `UnsupportedRelease`로 이중 차단한다(`w6`에서 프런트엔드 `E6010`/`E2044` 진단 승격).
+     - 스코프 한정 타입(`ffi.View<T>`, `ffi.PinGuard<T>`, `TaskScope`, `TaskHandle<T>`, 판정은 `scoped_capability_kind`): 상자·컨테이너 내부에 포함될 경우 `UnsupportedRelease`로 거부한다. 프런트엔드의 `E6010`/`E2044`가 먼저 보고하며, 이 거부는 그 검사가 빠뜨린 경우를 막는 두 번째 방어선이다(R7).
 3. 결과를 캐시에 저장하고 반환한다.
 
 ### 리스트 해제 전략 선택 (Q1)
@@ -196,9 +197,11 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 
 `0.1.6-w4`에서 `Pool`, `0.1.6-w5`에서 `Tuple`/`Enum`의 두 워드 payload와 클로저 캡처를 같은 계획으로 옮겼다(3~4단계). 검증: [`pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs), [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs).
 
+`0.1.6-w6`에서 스코프 한정 타입의 프런트엔드 진단을 추가했다(5단계). 분류 `scoped_capability_kind`·`find_stored_scoped`는 [`release_plan.rs`](../../../crates/avocet-mir/src/release_plan.rs)에, 본문 검사는 [`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs)에, 선언 검사는 기존 `ffi_safety.rs`·`async_lower.rs`에 있다. 검증: [`scoped_storage_tests.rs`](../../../crates/avocet-mir/tests/scoped_storage_tests.rs), `release_plan_tests`의 `front_end_storage_rule_and_release_plan_reject_the_same_types`, `release_plan_e2e`의 `check_and_build_reject_stored_scoped_capabilities_in_the_front_end`.
+
 ## Known Limitations
 
-- 스코프 한정 타입의 프런트엔드 진단(`E6010`/`E2044`) 승격 및 명세 동기화는 `0.1.6-w6`에서 완료한다.
+- 없음. 스코프 한정 타입의 프런트엔드 진단(`E6010`/`E2044`)과 명세 동기화는 `0.1.6-w6`에서 완료했다.
 
 ## Related Documents
 
