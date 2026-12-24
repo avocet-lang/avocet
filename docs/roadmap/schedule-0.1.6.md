@@ -36,11 +36,32 @@
 
 ### 0.1.6-w3 — RFC-0025 승인 및 공통 `ReleasePlan` 단일화 (1~2단계)
 
-- [ ] **RFC-0025 검토·승인 및 설계 확정([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)):** 미해결 질문 4건(`List(List(Box))` 해제 방식, `TaskHandle<T>?` 스코프 규칙, 태스크 캡처 승격 규칙, Pool 1-word 빠른 경로 기준)을 결정하고 ADR 및 설계 문서를 작성한다.
+#### 기존 아키텍처 정합성 및 `v0.1.5` 완료 범위 분리
+
+`0.1.6-w3`는 기존 4축 설계와 상충하지 않도록 각 계층의 책임을 유지하고, `v0.1.5`에서 이미 완료된 항목은 재구현하지 않는다.
+
+| 계층 | 도입 시점 | 단일 책임 (비충돌 경계) |
+| --- | --- | --- |
+| `ValueLayouts` ([DESIGN-MEM-006](../design/memory/value-layout.md)) | `0.1.0`·`0.1.4` (검증 완료) | 메모리 바이트 배치(`size`, `align`, `field_offsets`, `stride`, `tagged_box_size`, `ValueRepresentation`, `needs_rc`, `is_niche_optional`)의 유일한 원본 |
+| `MapValuePlan` ([DESIGN-MEM-009](../design/memory/generic-map-value-storage.md)) | `0.1.5` (완료) | `avocet-mir/src/map_value.rs`의 구체 타입 유한 해제 그래프(`ReleaseId`·`ReleaseNode`·`ReleaseClass`), Map 지원 판정·v1 ABI·24B `Optional`/`Result` 상자 |
+| `ReleasePlan` ([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)) | `0.1.6-w3` (진행 대상) | 별도 병렬 그래프를 신설하지 않고 `map_value.rs`의 기존 해제 그래프를 **전 네이티브 위치 공통 `ReleasePlan`으로 승격**하며, `MapValuePlan`은 그 위의 Map 전용 뷰/별칭으로 유지 |
+| `ValueEqPlan` ([DESIGN-MIR-004](../design/mir/value-equality-plan.md), [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)) | `0.1.4`·`0.1.7` (진행 중) | 구조적 동등 비교 의미론 및 MIR 비교 함수(`__eq$...`) 생성 전용(저장·해제 분류와 직교) |
+
+`v0.1.5`에서 이미 완료되어 `0.1.6-w3` 범위에서 제외하는 항목:
+- 공통 `ValueLayouts` 기반 저장 표현 및 레이아웃(`0.1.5-w1`), `MapValuePlan` 구조적 소유권·typed release 그래프 및 재귀 참조(`ReleaseId`, 깊이 128/노드 4096 상한, `0.1.5-w2`), Map 지원 판정·백엔드 분류 단일화(`map_value_supported` 등 제거, `0.1.5-w2`·`w3`), `Optional`·`Result` 2-word(24B) payload 상자 및 Map 외부 `Id<T>??`·`Result<Id<T>, E>` 지원(`0.1.5-w5`), 대표 타입 행렬 및 소유권·ASAN 검증 인프라(`0.1.5-w6`~`w9`).
+
+#### 신규 진행 과제
+
+- [ ] **RFC-0025 정식 승인 및 미해결 질문 4건 확정([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)):** 미해결 질문 4건(`List(List(Box))` 해제 방식, `TaskHandle<T>?` 스코프 규칙, `jit_task::promotable`의 `ReleasePlan` 연계 여부, Pool 1-word 빠른 경로 기준)을 확정하고 `RFC-0025` 상태를 `Accepted`로 전환한 뒤 ADR 및 공통 `ReleasePlan` 설계 문서를 작성한다(`ValueLayouts`·`MapValuePlan`·`ValueEqPlan`과의 비충돌 경계 명시).
   - 검증: `python tools/check-docs.py`
-- [ ] **공통 `ReleasePlan` 도입 및 백엔드 분류 단일화(`RFC-0025` 1~2단계):** `avocet-mir`에 `(구체 타입)` 캐시 기반 `ReleasePlan`을 도입(기존 `MapValuePlan`과 단일 소스 통합)하고, Cranelift의 분산 분류(`payload_kind`, `leaf_payload`, `native_tuple`, `list_field`, `value_kind`)와 LLVM의 `release_kind`를 모두 `ReleasePlan` 소비로 대체한다. `check`와 코드 생성이 동일한 계획·거부 사유(`E4017`)를 사용한다.
-- [ ] **단일화로 해소되는 미지원·회귀 검증:** 튜플·enum payload의 `Duration`/`Instant`, enum payload·풀의 좁은 정수 옵션(`i32?`, `u8?`)·`Result`, 레코드 필드·enum payload의 제네릭 레코드 옵션·`Result`, 그리고 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`, [기술 부채](technical-debt.md#구현))의 네이티브 해제를 JIT·Debug·실제 LLVM Release에서 검증한다.
-  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-mir -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-cli`
+- [ ] **기존 `MapValuePlan` 그래프의 공통 `ReleasePlan` 승격 및 `(구체 타입)` 캐시 도입:** [`map_value.rs`](../../crates/avocet-mir/src/map_value.rs)의 `ReleaseId`·`ReleaseNode`·`ReleaseClass`·`RuntimeRelease` 그래프를 `avocet-mir`의 위치 중립 `ReleasePlan`·`ReleasePlanner`(모듈 단위 `(구체 타입)` 캐시 포함)로 일반화하고, 기존 `MapValuePlan`과 `DESIGN-MEM-009` 불변식(`I1`~`I15`) 및 `map_value_plan_tests`를 깨지 않는 Map 뷰로 유지한다.
+- [ ] **잔여 비-Map 백엔드 분류 단일화(`RFC-0025` 1~2단계):** Map 이외 위치에 남아 있는 분산 분류를 모두 공통 `ReleasePlan` 소비로 대체한다. `check`와 코드 생성은 동일한 계획과 구조적 `E4017` 거부 사유를 공유하고, 분류 불가 타입을 "해제 없음"으로 대체하지 않는다.
+  - Cranelift 잔여 분류 제거/전환: `payload_kind`·`leaf_payload`·`native_tuple`·`list_field`([`jit_ownership.rs`](../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)), `value_kind`·`drop_symbol`([`jit_values.rs`](../../crates/avocet-codegen-cranelift/src/jit_values.rs)), `pool_layouts`([`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs); `Pool<enum>`은 `w4` descriptor 이관 전까지 크기 함수 유지).
+  - LLVM 잔여 분류 전환: [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)의 독립 `release_kind`·`release_layout`을 공통 `ReleasePlan`에서 직접 도출하도록 통합한다.
+- [ ] **잔여 비-Map 미지원 및 중첩 상자 리스트 회귀 해소·검증:** Map에서는 `0.1.5`에 이미 해결됐지만 비-Map 위치에 남아 있는 다음 항목을 JIT·Debug·실제 LLVM Release에서 검증한다.
+  - 튜플·enum payload의 `Duration`/`Instant`, enum payload·풀의 좁은 정수 옵션(`i32?`, `u8?`)·`Result`, 레코드 필드·enum payload의 제네릭 레코드 옵션·`Result`
+  - 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`, [기술 부채](technical-debt.md#구현))의 네이티브 해제(Q1 확정 방식 적용 및 `validate_native_release` 제한 해소)
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-mir -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-cli` (신규 비-Map 분류·중첩 상자 리스트 회귀 및 `ReleasePlan` 첫 번째 불변식 `needs_rc == false ⇔ Trivial` 전체 타입 검사 포함)
 
 ### 0.1.6-w4 — `Pool<T>`의 `ValueDescriptorV1` ABI 이관 (`RFC-0025` 3단계)
 
@@ -51,8 +72,8 @@
 
 ### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
 
-- [ ] **다중 워드 payload 상자 확장:** `0.1.5-w5`에서 `Optional`/`Result`에 적용한 레이아웃 기반 오프셋 규칙을 `Tuple`과 `Enum` 상자로 확장해 `Id<T>`·`Id<T>?`를 포함하는 튜플·enum payload를 Cranelift와 실제 LLVM Release에서 지원한다.
-- [ ] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release의 `[Id<T>?]` 리스트 및 `Enum` 내부 `Optional Record` 생성 미지원을 `ReleasePlan` 기반으로 함께 해소한다.
+- [ ] **다중 워드 payload 상자 확장 (`Tuple`·`Enum`):** `0.1.5-w5`에서 이미 완료한 `Optional`/`Result` 24B 상자 규칙은 유지하고, 레이아웃 기반 누적 오프셋 규칙을 아직 미지원인 `Tuple`과 `Enum` 상자로 확장해 `Id<T>`·`Id<T>?`를 포함하는 튜플·enum payload를 Cranelift와 실제 LLVM Release에서 지원한다.
+- [ ] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release의 `[Id<T>?]` 리스트 및 `Enum` 내부 `Optional Record` 생성 미지원을 `ReleasePlan` 기반으로 함께 해소한다([`schedule-0.1.7`](schedule-0.1.7.md#017-w1--lang-6-구조적-동등-비교) 선행 해소).
 - [ ] **클로저 캡처 `ValueDescriptorV1` 이관:** 클로저 `CaptureSlot`을 `ValueDescriptorV1` 기반으로 전환해 `Id<T>`/`Id<T>?` 캡처를 허용하고 영구 오브젝트 캐시를 무효화한다.
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test week88_function_storage_e2e --test week95_llvm_closures_ffi_e2e --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`
 
@@ -62,10 +83,10 @@
 - [ ] **명세·설계·지원표 동기화:** 영문·한국어 압축 명세, [풀 설계](../design/memory/pool-and-handle.md), [값 표현](../design/codegen/value-representation.md), [타깃 지원표](../reference/target-support.md), [기술 부채](technical-debt.md), [백로그](backlog.md)를 실제 구현과 일치시킨다.
   - 검증: `cargo test --locked -p avocet-hir -p avocet-cli --test week85_check_build_parity_e2e --test week96_llvm_c_structs_e2e`; `python tools/check-docs.py`
 
-### 0.1.6-w7 — 타입×위치 검증 행렬, 메모리 안전성 감사 및 성능 측정
+### 0.1.6-w7 — 타입×위치 검증 행렬 확장, 메모리 안전성 감사 및 성능 측정
 
-- [ ] **타입×위치 검증 행렬 자동화([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** 스칼라·좁은 정수·`str`·시간 타입·`Id<T>`·레코드·제네릭 레코드·튜플·enum·리스트·맵·풀·함수 값과 그 옵션·`Result` × 10개 위치(지역·매개변수·반환·필드·튜플·enum·리스트·맵·풀·클로저 캡처)의 행렬을 자동 생성해 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 검증한다.
-- [ ] **메모리 안전성 감사:** `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
+- [ ] **타입×위치 검증 행렬 확장([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** `0.1.5-w6`에서 이미 구축한 Map 검증 행렬([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs))을 재사용·확장해 나머지 9개 비-Map 위치(지역·매개변수·반환·필드·튜플·enum·리스트·풀·클로저 캡처) × 대표 타입의 행렬을 자동 검증하고, 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 확인한다.
+- [ ] **메모리 안전성 감사:** `0.1.5-w9`의 [`verify-map-asan.py`](../../tools/verify-map-asan.py) 인프라를 확장해 `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
 - [ ] **성능 기준선 측정:** Pool·List·Closure·`RFC-0023` 재사용 워크로드를 변경 전후 동일 Release 환경에서 15회 교대 측정하고 보고서에 기록한다.
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace` 및 Linux ASAN/LSan 감사 스크립트
 

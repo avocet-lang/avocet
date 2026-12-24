@@ -15,22 +15,23 @@
 
 Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한다. 모두 "이 값을 이 위치에 저장하고 해제할 수 있는가"를 묻지만 답이 서로 다르다.
 
-| 위치 | 분류 지점 |
-| --- | --- |
-| 옵션, `Result`, enum의 payload | `payload_kind`, `leaf_payload` |
-| 튜플 원소, 리스트 필드 | `native_tuple`, `list_field` |
-| 맵 값, 클로저 캡처 | `value_kind`, `map_value_supported` |
-| 풀 원소 | `jit.rs`의 `pool_layouts` |
+| 위치 | 분류 지점 | `v0.1.5` 이후 잔여 상태 |
+| --- | --- | --- |
+| 옵션, `Result`, enum의 payload | `payload_kind`, `leaf_payload` | 잔여 (`0.1.6-w3` 대상) |
+| 튜플 원소, 리스트 필드 | `native_tuple`, `list_field` | 잔여 (`0.1.6-w3` 대상) |
+| 맵 값 | `map_value_supported` 등 | **완료 (`0.1.5-w2`~`w3`, `MapValuePlan` 단일화)** |
+| 클로저 캡처 | `value_kind`, `drop_symbol` | 잔여 (`0.1.6-w3`·`w5` 대상) |
+| 풀 원소 | `jit.rs`의 `pool_layouts`, `pool_enum_layouts` | 잔여 (`0.1.6-w3`·`w4` 대상) |
 
-그 결과로 다음 문제가 있다. 2026-12-23에 `hotfix` 브랜치에서 확인했다.
+그 결과로 다음 문제가 있다. 2026-12-23에 `hotfix` 브랜치에서 확인했으며, `0.1.5`에서 Map과 24바이트 `Optional`/`Result` 상자 부분은 먼저 해소되었다.
 
-| 문제 | 예 |
-| --- | --- |
-| 한 워드 값이 일부 위치에서만 거부된다. | `(1, time.ms(3))`과 enum payload `u8?`은 `E4017`이다. `Duration?` 레코드 필드도 같은 이유로 0.1.2에서 `E4017`이 되었다. |
-| 제네릭 레코드의 옵션을 필드에 둘 수 없다. | `struct H { g: Gen<i64>? }` |
-| 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` |
-| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). |
-| `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. |
+| 문제 | 예 | `v0.1.5` 이후 상태 |
+| --- | --- | --- |
+| 한 워드 값이 일부 위치에서만 거부된다. | `(1, time.ms(3))`과 enum payload `u8?`은 `E4017`이다. `Duration?` 레코드 필드도 같은 이유로 0.1.2에서 `E4017`이 되었다. | Map 값은 `0.1.5-w2` 완료; 튜플·enum·풀 잔여 (`0.1.6-w3`) |
+| 제네릭 레코드의 옵션을 필드에 둘 수 없다. | `struct H { g: Gen<i64>? }` | Map 값은 `0.1.5-w2` 완료; 레코드 필드·enum 잔여 (`0.1.6-w3`) |
+| 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` | `Optional`·`Result` 24B 상자는 `0.1.5-w5` 완료; 튜플·enum·클로저 잔여 (`0.1.6-w5`) |
+| 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). | `0.1.6-w4`에서 descriptor로 통합 |
+| `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. | `0.1.4` Hotfix로 `E4017` 진단 전환 완료; `0.1.6-w4`에서 지원 |
 
 LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나로 재귀적으로 분류한다. 이 제안은 그 방식을 두 백엔드의 공통 계약으로 옮긴다.
 
@@ -40,7 +41,7 @@ LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나�
 
 ### 1. 해제 계획
 
-구체화된 타입 하나의 계획을 `ValueLayouts`, `needs_rc`, enum 정의에서 도출한다. `avocet-mir`에 두고 `(구체 타입)`으로 캐시한다. 값이 놓일 위치는 입력이 아니다.
+구체화된 타입 하나의 계획을 `ValueLayouts`, `needs_rc`, `is_niche_optional`, enum 정의에서 도출한다. `0.1.5-w2`에서 [`avocet-mir/src/map_value.rs`](../../crates/avocet-mir/src/map_value.rs)에 도입한 `MapValuePlan`(`ReleaseId`·`ReleaseNode`·`ReleaseClass` 유한 그래프, [DESIGN-MEM-009](../design/memory/generic-map-value-storage.md))을 별도로 중복 구현하지 않고 `avocet-mir`의 위치 중립 `ReleasePlan`으로 승격해 `(구체 타입)`으로 캐시한다. `MapValuePlan`은 그 위의 Map 전용 뷰/별칭으로 유지하며, 값이 놓일 위치는 입력이 아니다.
 
 | 계획 | 해당 타입 | 해제 |
 | --- | --- | --- |
@@ -79,7 +80,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 
 | 저장소 | 지금 | 제안 |
 | --- | --- | --- |
-| 맵 | `ValueDescriptorV1` | 유지. descriptor를 해제 계획에서 만든다. 남은 값 타입은 LANG-7에서 다룬다. |
+| 맵 | `ValueDescriptorV1` + `MapValuePlan` (`0.1.5` 완료, [DESIGN-MEM-009](../design/memory/generic-map-value-storage.md)) | 유지. `MapValuePlan`을 공통 `ReleasePlan`의 Map 뷰로 연결 |
 | 풀 | `avocet_arena_new_owned(cap, kind, size, scan)`과 enum용 `avocet_arena_new_sized(cap, sizer, scan)`, 한 워드 슬롯 | descriptor를 받는 생성 함수와 descriptor 크기의 슬롯. `drop_at`이 태그를 읽으므로 enum 상자의 크기를 런타임이 알 필요가 없다. |
 | 클로저 | 한 워드 `CaptureSlot`, `ValueKind`와 해제 함수 등록 | 캡처마다 descriptor를 두어 두 워드 캡처를 허용한다. |
 | 리스트 | 원소 종류별 해제 함수, `avocet_list_drop_sized` | 유지. 원소 간격과 크기 함수로 필요한 형태를 이미 표현하고, 간접 호출이 성능에 직접 영향을 준다. |
@@ -103,10 +104,10 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 
 각 단계는 따로 병합하고 검증할 수 있다.
 
-1. 해제 계획을 만들고 Cranelift의 분류 함수를 대체한다. 런타임 ABI는 바꾸지 않는다. 좁은 정수 옵션, 제네릭 레코드의 옵션, 튜플과 enum payload의 시간 타입이 지원된다. 계획이 없는 풀 원소는 `E4017`이 된다.
+1. `0.1.5-w2`의 `MapValuePlan` 그래프를 공통 `ReleasePlan`으로 승격하고 Cranelift의 잔여 비-Map 분류 함수를 대체한다. 런타임 ABI는 바꾸지 않는다. 좁은 정수 옵션, 제네릭 레코드의 옵션, 튜플과 enum payload의 시간 타입이 지원된다. 계획이 없는 풀 원소는 `E4017`이 된다.
 2. LLVM의 `release_kind`를 같은 계획에서 만든다.
 3. 풀을 descriptor로 옮긴다. enum과 `Id<T>` 원소를 허용한다.
-4. 상자의 payload 오프셋을 바꾸고 클로저 캡처를 descriptor로 옮긴다. `Id<T>`를 상자와 캡처에 허용한다.
+4. `0.1.5-w5`에서 완료한 `Optional`/`Result` 24바이트 상자에 이어 `Tuple`/`Enum` 상자의 payload 오프셋을 확장하고 클로저 캡처를 descriptor로 옮긴다. `Id<T>`를 `Tuple`/`Enum` 상자와 캡처에 허용한다.
 5. 프런트엔드 진단을 추가하고 명세를 고친다.
 
 `Pool<enum>`은 3단계 전까지 크기 함수로 해제하므로 1단계에서 거부하지 않는다.
