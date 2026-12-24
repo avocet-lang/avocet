@@ -934,6 +934,11 @@ numeric_trap_tests! {
     numeric_overflow_u32_subtract: ("let a: u32 = 0\n    println(a - u32(1))", "E3021", "integer_overflow"),
     numeric_overflow_i8_abs: ("let a: i8 = -128\n    println(a.abs())", "E3021", "integer_overflow"),
     numeric_overflow_i64_divide: ("let a: i64 = -9223372036854775807 - 1\n    let m: i64 = -1\n    println(a / m)", "E3021", "integer_overflow"),
+    numeric_overflow_u64_from_neg_i64: ("let m: i64 = -1\n    println(u64(m) == u64(0))", "E3021", "integer_overflow"),
+    numeric_overflow_i64_from_u64_max: ("let u: u64 = 18446744073709551615\n    println(i64(u))", "E3021", "integer_overflow"),
+    numeric_overflow_u64_from_neg_f64: ("let f: f64 = -0.5\n    println(u64(f) == u64(0))", "E3021", "integer_overflow"),
+    numeric_overflow_u64_from_nan: ("let f: f64 = 0.0 / 0.0\n    println(u64(f) == u64(0))", "E3021", "integer_overflow"),
+    numeric_overflow_u64_from_two_pow_64: ("let f: f64 = 18446744073709551616.0\n    println(u64(f) == u64(0))", "E3021", "integer_overflow"),
     numeric_remainder_by_zero: ("let z: u8 = 0\n    println(u8(5) % z)", "E3020", "division_by_zero"),
 }
 

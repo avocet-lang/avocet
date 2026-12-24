@@ -29,7 +29,7 @@
 | --- | :---: | :---: |
 | 값 의미론, 리스트, 레코드, 열거형 | ● | ● |
 | `Pool`/`Id` 기본 연산 | ● | ● |
-| `Pool` generation 소진 slot 폐기와 `E3026` | — 구현 예정 | — 구현 예정 |
+| `Pool` generation 소진 slot 폐기와 `E3026` | ● (`E3026`, source span, `kind`/`operation` 포함) | ● (`u32::MAX` slot 폐기, monotonic `u64` pool ID, `avocet.trap.code = 3026`) |
 | 문자열 | ● | ○ 보간과 연결. `split`, `trim`, `chars` 같은 메서드와 실수·`u64` 형식화는 미지원 |
 | 제네릭 | ● | ○ 트레이트 메서드 호출 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |

@@ -170,15 +170,18 @@ fn main() {
     println(sub64.abs() == sub64)
     println(1.0 / (1.0 / -inf) < 0.0)
     // Explicit conversions.
-    let m: i64 = -1
     let big: f64 = 1.0e30
     println(i64(big))
     println(i64(nan))
     println(i64(-3.9))
     println(i64(f32(-2.75)))
-    println(i64(umax))
-    println(u64(m) == umax)
-    println(u64(-5.0) == umax - u64(4))
+    println(i64(u64(9223372036854775807)))
+    println(u64(i64(42)) == u64(42))
+    println(f64(umax) == 18446744073709551616.0)
+    println(f32(umax) == f32(18446744073709551616.0))
+    println(u64(-0.0) == u64(0))
+    println(u64(18446744073709549568.0) == 18446744073709549568)
+    println(u64(f32(18446742974197923840.0)) == 18446742974197923840)
     println(f64(u32(4294967295)) > 4.0e9)
     println(f64(i8(-5)) < 0.0)
     println(f64(f32(-2.75)) == -2.75)

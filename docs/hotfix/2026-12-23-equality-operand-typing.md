@@ -78,7 +78,7 @@ error[E4017]: Native code for 'x86_64-unknown-linux-gnu' does not support this o
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 왼쪽 `none` | `lang6_value_eq_functions_e2e::left_none_and_result_equality_match_on_every_backend` (`i64?`, `str?`, `Flat?`, `Color?`, `Id<Flat>?`, `none == none`, `requires none == x`, 평가 순서) | `x == none`, `x != none`과 같은 값, LLVM fallback 0 | 통과 (JIT, Debug, 실제 LLVM Release, `wasm32-wasip2` 빌드 + Node.js V8 Core WASM 실행; Wasmtime CLI 미설치로 컴포넌트 실행은 미실행) |
+| 왼쪽 `none` | `lang6_value_eq_functions_e2e::left_none_and_result_equality_match_on_every_backend` (`i64?`, `str?`, `Flat?`, `Color?`, `Id<Flat>?`, `none == none`, `requires none == x`, 평가 순서) | `x == none`, `x != none`과 같은 값, LLVM fallback 0 | 통과 (JIT, Debug, 실제 LLVM Release, `wasm32-wasip2` + `wasmtime 50.0.5` 컴포넌트 실행) |
 | `Result` 조합 | `avocet-hir` 단위 테스트 + `lang6_value_eq_functions_e2e` (`Ok(1) == Err("e")`, `Err("e") == Ok(1)`, `Err("a") == Err("a")`, `Err("err") == Ok(a)`, `Err("a") == Err(1)`, `Ok(1) == Err(unknown)`) | 타입이 정해지는 식은 실행되고 `<error>`가 나오지 않음 | 통과 (`Err("err") == Ok(a)`는 `Result.Ok payload -> Handler.run` 보고, `<error>` 0건) |
 | 소유권 | `AVOCET_STRICT_ALLOC_AUDIT=1` | 누수·이중 해제 0 | 통과 |
 | 관련 회귀 | `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked ...` | 새 실패 없음 | 통과 |
@@ -90,4 +90,4 @@ error[E4017]: Native code for 'x86_64-unknown-linux-gnu' does not support this o
 
 ## 결과
 
-`0.1.6-w1`에서 영문·한국어 명세 확정, HIR 양쪽 피연산자 통합 및 도달 불가 `Result` 반쪽 `()` 기본화, Cranelift·MLIR/LLVM·계약식의 왼쪽 `none` 및 `Id<T>?` `avocet.none_eq` 하강을 구현하고 회귀 테스트를 추가했다. Windows 환경에서 JIT(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug AOT, 실제 LLVM Release(`llvm-fns` 전원 LLVM, fallback 0), `wasm32-wasip2` 빌드 및 Node.js V8 Core `.wasm` 실행에서 모두 동일 결과를 확인했다(Wasmtime CLI는 이 Windows 호스트에 미설치).
+`0.1.6-w1`에서 영문·한국어 명세 확정, HIR 양쪽 피연산자 통합 및 도달 불가 `Result` 반쪽 `()` 기본화, Cranelift·MLIR/LLVM·계약식의 왼쪽 `none` 및 `Id<T>?` `avocet.none_eq` 하강을 구현하고 회귀 테스트를 추가했다. Windows 환경에서 JIT(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug AOT, 실제 LLVM Release(`llvm-fns` 전원 LLVM, fallback 0), `wasm32-wasip2` 컴포넌트 실행(`wasmtime 50.0.5`, `AVOCET_REQUIRE_WASMTIME=1`)에서 모두 동일 결과를 확인했다.

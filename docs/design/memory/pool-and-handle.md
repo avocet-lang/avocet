@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-24
 related: [ADR-0004, RFC-0023, DESIGN-MEM-006, DESIGN-MEM-004, ARCH-MEM-001]
 ---
 
@@ -90,7 +90,7 @@ ID 저장 공간은 16바이트다. 조회에는 식별자 비교가 추가된�
 
 ## Implementation Status
 
-기존 128-bit Id ABI와 Pool operation은 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)) 및 backend에 구현되어 있다. RFC-0023의 retired sentinel, `E3026`, generation 경계 회귀와 backend parity는 아직 구현해야 한다.
+기존 128-bit Id ABI, Pool 연산과 [RFC-0023](../../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Retired` sentinel(`generation == 0`), `clear`/COW/재배치 시 generation·retired 보존, `E3026`(`pool_slot_identity_exhausted`, `pool_identity_exhausted`) 트랩을 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs), [`aot.rs`](../../../runtime/avocet-rt/src/aot.rs)), Cranelift JIT/AOT, LLVM Release, WASM([`wasm_pool.rs`](../../../crates/avocet-codegen-mlir/src/wasm_pool.rs), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs))에 구현하고 회귀 검증을 완료했다(`0.1.6-w2`). `Pool<Id<T>>` 등 다중 워드 슬롯 저장은 [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)(`0.1.6-w4`) 범위로 남아 있어 `implementation: partial`을 유지한다.
 
 ## Known Limitations
 

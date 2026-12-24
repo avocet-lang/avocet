@@ -4,7 +4,7 @@ use avocet_diag::{
     ByteSpan, ContextSymbol, Diagnostic, SourceFile, build_assertion_violation,
     build_callback_released, build_division_by_zero, build_integer_overflow,
     build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
-    build_postcondition_violation, build_precondition_violation,
+    build_pool_identity_exhausted, build_postcondition_violation, build_precondition_violation,
 };
 
 thread_local! {
@@ -123,6 +123,11 @@ pub(crate) enum TrapEntry {
         span: ByteSpan,
         ty: String,
     },
+    PoolIdentityExhausted {
+        span: ByteSpan,
+        kind: &'static str,
+        operation: &'static str,
+    },
     ListBounds,
     /// A struct `invariant` that was false at a construct, field-assign or method-exit site.
     Invariant {
@@ -170,6 +175,9 @@ impl TrapTable {
             TrapEntry::IntegerOverflow { .. } => AotTrapKind::IntegerOverflow.with_id(id),
             TrapEntry::InvalidShiftCount { .. } => AotTrapKind::InvalidShiftCount.with_id(id),
             TrapEntry::InvalidClampBounds { .. } => AotTrapKind::InvalidClampBounds.with_id(id),
+            TrapEntry::PoolIdentityExhausted { .. } => {
+                AotTrapKind::PoolIdentityExhausted.with_id(id)
+            }
             TrapEntry::Invariant { .. } => AotTrapKind::Invariant.with_id(id),
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
@@ -294,6 +302,22 @@ impl TrapTable {
         id
     }
 
+    pub(crate) fn register_pool_identity_exhausted(
+        &mut self,
+        span: ByteSpan,
+        kind: &'static str,
+        operation: &'static str,
+    ) -> u32 {
+        let id = self.traps.len() as u32;
+        self.traps.push(TrapEntry::PoolIdentityExhausted {
+            span,
+            kind,
+            operation,
+        });
+        self.trap_modules.push(self.current_module);
+        id
+    }
+
     pub(crate) fn register_invariant(
         &mut self,
         type_name: String,
@@ -400,6 +424,11 @@ impl TrapTable {
                 let (lo, hi) = format_clamp_values(lo_raw, hi_raw, type_code);
                 build_invalid_clamp_bounds(source, *span, ty, ty, &lo, ty, &hi)
             }
+            TrapEntry::PoolIdentityExhausted {
+                span,
+                kind,
+                operation,
+            } => build_pool_identity_exhausted(source, *span, kind, operation),
             TrapEntry::Invariant {
                 type_name,
                 invariant_text,

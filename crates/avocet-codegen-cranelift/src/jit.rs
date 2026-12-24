@@ -263,6 +263,7 @@ pub(crate) struct RtFuncs {
     has_trap: FuncId,
     record_shift_context: FuncId,
     record_clamp_context: FuncId,
+    record_pool_exhaustion_context: FuncId,
     print_str: Option<FuncId>,
     print_i64: Option<FuncId>,
     print_f64: Option<FuncId>,
@@ -353,6 +354,7 @@ struct LocalRtRefs {
     has_trap: FuncRef,
     record_shift_context: FuncRef,
     record_clamp_context: FuncRef,
+    record_pool_exhaustion_context: FuncRef,
     print_str: Option<FuncRef>,
     print_i64: Option<FuncRef>,
     print_f64: Option<FuncRef>,
@@ -442,6 +444,8 @@ impl RtFuncs {
             has_trap: module.declare_func_in_func(self.has_trap, func),
             record_shift_context: module.declare_func_in_func(self.record_shift_context, func),
             record_clamp_context: module.declare_func_in_func(self.record_clamp_context, func),
+            record_pool_exhaustion_context: module
+                .declare_func_in_func(self.record_pool_exhaustion_context, func),
             print_str: self
                 .print_str
                 .map(|id| module.declare_func_in_func(id, func)),
@@ -2191,6 +2195,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_record_clamp_context",
         avocet_rt::aot::avocet_record_clamp_context as *const u8,
     );
+    jit_builder.symbol(
+        "avocet_record_pool_exhaustion_context",
+        avocet_rt::aot::avocet_record_pool_exhaustion_context as *const u8,
+    );
     jit_builder.symbol("avocet_rt_trap", avocet_rt_trap as *const u8);
     jit_builder.symbol("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
     jit_builder.symbol(
@@ -2473,6 +2481,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             module,
             "avocet_record_clamp_context",
             &[i64t, i64t, i64t],
+            None,
+        )?,
+        record_pool_exhaustion_context: declare_import(
+            module,
+            "avocet_record_pool_exhaustion_context",
+            &[i64t, i64t],
             None,
         )?,
         print_str,
@@ -3958,8 +3972,8 @@ fn compile_native_cfg_body<M: Module>(
             };
             assert_traps.insert(inst as *const MirInst, operand);
         }
-        // A conversion to a sized integer narrower than 64 bits (`u8(n)`, also inserted after
-        // narrow arithmetic by `check_narrow_results`) and a compound assignment to a narrow
+        // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after
+        // narrow arithmetic by `check_narrow_results`) and compound assignment to a narrow
         // struct field raise `E3021` for a value outside the type's range.
         let checked: Option<(Ty, ByteSpan)> = match inst {
             MirInst::Assign {
@@ -3970,21 +3984,24 @@ fn compile_native_cfg_body<M: Module>(
             | MirInst::Eval {
                 rvalue: MirRvalue::Call { callee, .. },
                 span,
-            } => Ty::from_primitive_name(callee).map(|ty| (ty, *span)),
+            } => Ty::from_primitive_name(callee)
+                .filter(|ty| ty.is_int())
+                .map(|ty| (ty, *span)),
             MirInst::CompoundAssign { place, span, .. } => {
-                jit_ownership::cfg_place_ty(cfg, meta, place).map(|ty| (ty, *span))
+                jit_ownership::cfg_place_ty(cfg, meta, place)
+                    .filter(|ty| ty.narrow_int_range().is_some())
+                    .map(|ty| (ty, *span))
             }
             _ => None,
         };
-        if let Some((ty, span)) = checked
-            && let Some((min, max)) = ty.narrow_int_range()
-        {
+        if let Some((ty, span)) = checked {
             let trap_id = traps.register_integer_overflow(span, ty.to_string());
             let operand = if is_aot_src {
                 traps.aot_operand(trap_id)
             } else {
                 i64::from(trap_id)
             };
+            let (min, max) = ty.narrow_int_range().unwrap_or((0, 0));
             narrow_checks.insert(inst as *const MirInst, (operand, min, max));
         }
     }
@@ -5926,6 +5943,26 @@ fn compile_native_cfg_body<M: Module>(
                             let raw =
                                 call(builder, runtime(op.symbol())?, &[pool, value, pool_out])
                                     .unwrap_or(zero);
+                            let trap_id = traps.register_pool_identity_exhausted(
+                                span,
+                                "pool_slot_identity_exhausted",
+                                "Pool.insert",
+                            );
+                            let operand = if is_aot_src {
+                                traps.aot_operand(trap_id)
+                            } else {
+                                i64::from(trap_id)
+                            };
+                            emit_pool_exhaustion_check(
+                                builder,
+                                rt.record_pool_exhaustion_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                raw,
+                                1,
+                                1,
+                                operand,
+                            );
                             let pool_id = builder.ins().stack_load(types::I64, pool_slot, 0);
                             id_from_parts(builder, pool_id, raw)
                         }
@@ -6889,7 +6926,8 @@ fn compile_native_cfg_body<M: Module>(
                         rvalue: MirRvalue::Call { callee, args },
                         span,
                     } => {
-                        if let Some(target) = jit_ownership::numeric_cast(callee) {
+                        if jit_ownership::numeric_cast(callee).is_some() {
+                            let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
                             let (v, from) = eval_op(
                                 &mut builder,
                                 &args[0].operand,
@@ -6897,29 +6935,18 @@ fn compile_native_cfg_body<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            let converted = match (from, target) {
-                                (Ty::I64 | Ty::U64, Ty::F64) => {
-                                    builder.ins().fcvt_from_sint(types::F64, v)
-                                }
-                                (Ty::I64 | Ty::U64, Ty::F32) => {
-                                    builder.ins().fcvt_from_sint(types::F32, v)
-                                }
-                                (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
-                                    builder.ins().fcvt_to_sint_sat(types::I64, v)
-                                }
-                                (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
-                                (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, v),
-                                _ => v,
-                            };
-                            if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
-                                emit_native_narrow_check(
-                                    &mut builder,
-                                    rt.trap,
-                                    ret_clif_ty,
-                                    converted,
-                                    check,
-                                );
-                            }
+                            let trap_operand = narrow_checks
+                                .get(&(inst as *const MirInst))
+                                .map(|(operand, _, _)| *operand);
+                            let _ = emit_native_numeric_cast(
+                                &mut builder,
+                                rt.trap,
+                                ret_clif_ty,
+                                v,
+                                &from,
+                                &target,
+                                trap_operand,
+                            );
                             continue;
                         }
                         if let Some(&(state, resume)) = resume_sites.get(&(inst as *const MirInst))
@@ -7401,14 +7428,38 @@ fn compile_native_cfg_body<M: Module>(
                                         &[cap, kind, size, scan],
                                     )
                                 };
-                                builder.inst_results(call)[0]
+                                let ptr = builder.inst_results(call)[0];
+                                let (op_name, op_code) = if callee.ends_with(".with_capacity") {
+                                    ("Pool.with_capacity", 3)
+                                } else {
+                                    ("Pool.new", 2)
+                                };
+                                let trap_id = traps.register_pool_identity_exhausted(
+                                    *span,
+                                    "pool_identity_exhausted",
+                                    op_name,
+                                );
+                                let operand = if is_aot_src {
+                                    traps.aot_operand(trap_id)
+                                } else {
+                                    i64::from(trap_id)
+                                };
+                                emit_pool_exhaustion_check(
+                                    &mut builder,
+                                    rt.record_pool_exhaustion_context,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    ptr,
+                                    2,
+                                    op_code,
+                                    operand,
+                                );
+                                ptr
                             }
                             MirRvalue::Call { callee, args }
                                 if jit_ownership::numeric_cast(callee).is_some() =>
                             {
-                                // As `emit_numeric_cast`: integers convert to floats exactly and
-                                // floats to integers with saturation.
-                                let target = jit_ownership::numeric_cast(callee).unwrap_or(Ty::I64);
+                                let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
                                 let (v, from) = eval_op(
                                     &mut builder,
                                     &args[0].operand,
@@ -7416,30 +7467,18 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
-                                let converted = match (from, target) {
-                                    (Ty::I64 | Ty::U64, Ty::F64) => {
-                                        builder.ins().fcvt_from_sint(types::F64, v)
-                                    }
-                                    (Ty::I64 | Ty::U64, Ty::F32) => {
-                                        builder.ins().fcvt_from_sint(types::F32, v)
-                                    }
-                                    (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
-                                        builder.ins().fcvt_to_sint_sat(types::I64, v)
-                                    }
-                                    (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
-                                    (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, v),
-                                    _ => v,
-                                };
-                                if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
-                                    emit_native_narrow_check(
-                                        &mut builder,
-                                        rt.trap,
-                                        ret_clif_ty,
-                                        converted,
-                                        check,
-                                    );
-                                }
-                                converted
+                                let trap_operand = narrow_checks
+                                    .get(&(inst as *const MirInst))
+                                    .map(|(operand, _, _)| *operand);
+                                emit_native_numeric_cast(
+                                    &mut builder,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    v,
+                                    &from,
+                                    &target,
+                                    trap_operand,
+                                )
                             }
                             MirRvalue::Lambda { .. } => {
                                 if let MirPlace::Temp(tid) = place
@@ -8823,6 +8862,90 @@ fn reload_mut_args(builder: &mut FunctionBuilder<'_>, spills: &[(Variable, Stack
 }
 
 /// The zero of a Cranelift value type: what an aborted or valueless return yields.
+/// Lowers a numeric conversion on Cranelift (`u64(x)`, `i64(x)`, `f64(u)`, `u8(x)`, etc.)
+/// according to the finalized 64-bit conversion contract.
+pub(super) fn emit_native_numeric_cast(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    ret_ty: Type,
+    val: Value,
+    from_ty: &Ty,
+    target_ty: &Ty,
+    overflow_trap: Option<i64>,
+) -> Value {
+    match (from_ty, target_ty) {
+        (Ty::U64, Ty::F64) => builder.ins().fcvt_from_uint(types::F64, val),
+        (Ty::U64, Ty::F32) => builder.ins().fcvt_from_uint(types::F32, val),
+        (from, Ty::F64) if from.is_int() => builder.ins().fcvt_from_sint(types::F64, val),
+        (from, Ty::F32) if from.is_int() => builder.ins().fcvt_from_sint(types::F32, val),
+        (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, val),
+        (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, val),
+        (Ty::F32 | Ty::F64, Ty::U64) => {
+            if let Some(operand) = overflow_trap {
+                let (zero, limit) = if *from_ty == Ty::F32 {
+                    (
+                        builder.ins().f32const(0.0_f32),
+                        builder.ins().f32const(18446744073709551616.0_f32),
+                    )
+                } else {
+                    (
+                        builder.ins().f64const(0.0_f64),
+                        builder.ins().f64const(18446744073709551616.0_f64),
+                    )
+                };
+                // Ordered comparisons yield false on NaN and reject negative or >= 2^64 inputs.
+                let ge_zero = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, val, zero);
+                let lt_limit = builder.ins().fcmp(FloatCC::LessThan, val, limit);
+                let fits = builder.ins().band(ge_zero, lt_limit);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            builder.ins().fcvt_to_uint_sat(types::I64, val)
+        }
+        (Ty::F32 | Ty::F64, target) if target.is_int() => {
+            let converted = builder.ins().fcvt_to_sint_sat(types::I64, val);
+            if let (Some((min, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                emit_native_narrow_check(builder, trap, ret_ty, converted, (operand, min, max));
+            }
+            converted
+        }
+        (Ty::U64, Ty::U64) => val,
+        (Ty::U64, Ty::I64) => {
+            if let Some(operand) = overflow_trap {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, val, 0);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (Ty::U64, target) if target.narrow_int_range().is_some() => {
+            if let (Some((_, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, val, max);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (from, Ty::U64) if from.is_int() => {
+            if let Some(operand) = overflow_trap {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, val, 0);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (from, target) if from.is_int() && target.narrow_int_range().is_some() => {
+            if let (Some((min, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                emit_native_narrow_check(builder, trap, ret_ty, val, (operand, min, max));
+            }
+            val
+        }
+        _ => val,
+    }
+}
+
 /// Traps with `E3021` (the pre-registered operand of `check`) when `val` lies outside the
 /// sized integer range `check` carries, then returns a zero of `ret_ty` from the cold path.
 fn emit_native_narrow_check(
@@ -8837,6 +8960,33 @@ fn emit_native_narrow_check(
         .ins()
         .icmp_imm(IntCC::UnsignedLessThanOrEqual, offset, max - min);
     emit_native_check(builder, trap, ret_ty, fits, operand);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_pool_exhaustion_check(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    nonzero_result: Value,
+    kind_code: i64,
+    op_code: i64,
+    operand: i64,
+) {
+    let ok = builder.ins().icmp_imm(IntCC::NotEqual, nonzero_result, 0);
+    let trap_bb = builder.create_block();
+    let cont_bb = builder.create_block();
+    builder.set_cold_block(trap_bb);
+    builder.ins().brif(ok, cont_bb, &[], trap_bb, &[]);
+    builder.switch_to_block(trap_bb);
+    let kind_val = builder.ins().iconst(types::I64, kind_code);
+    let op_val = builder.ins().iconst(types::I64, op_code);
+    builder.ins().call(record_context, &[kind_val, op_val]);
+    let trap_arg = builder.ins().iconst(types::I64, operand);
+    builder.ins().call(trap, &[trap_arg]);
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
+    builder.switch_to_block(cont_bb);
 }
 
 fn emit_native_check(

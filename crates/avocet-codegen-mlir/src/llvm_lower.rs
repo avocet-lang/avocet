@@ -2654,7 +2654,8 @@ impl LlvmIrEmitter {
                         if let (Some((res, _)), [(cap, _)]) = (result, operands.as_slice()) {
                             let cap = self.resolve_val(cap, remap);
                             let layout = string_attr(attrs, "elem_layout").unwrap_or("w");
-                            self.emit_pool_new(out, res, &cap, layout);
+                            let op = string_attr(attrs, "op").unwrap_or("Pool.new");
+                            self.emit_pool_new(out, res, &cap, layout, op, cur_label);
                         }
                     }
                     "avocet.id_part" if self.executable => {
@@ -2974,11 +2975,15 @@ impl LlvmIrEmitter {
                         {
                             let v = self.resolve_val(value, remap);
                             let callee = builtin_name(attrs).unwrap_or_default();
+                            let from_u64 = attrs.iter().any(|(key, value)| {
+                                key == "from_u64" && matches!(value, MlirAttr::Bool(true))
+                            });
                             self.emit_numeric_cast(
                                 out,
                                 (res, res_ty),
                                 (&v, from),
                                 callee,
+                                from_u64,
                                 cur_label,
                             );
                         }
@@ -5008,7 +5013,39 @@ impl LlvmIrEmitter {
     /// Cranelift's `avocet_arena_new_owned` pools release them (kind 0 for plain words, 1
     /// for strings, 2 for boxes of a size with the scanner of their children). A negative
     /// capacity requests no pre-allocation.
-    fn emit_pool_new(&mut self, out: &mut String, res: &MlirValue, cap: &str, layout: &str) {
+    fn emit_pool_exhaustion_trap(
+        &mut self,
+        out: &mut String,
+        ok_cond: &str,
+        kind_code: i64,
+        op_code: i64,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert("declare void @avocet_record_pool_exhaustion_context(i64, i64)".into());
+        self.decls
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let ok = format!("pool_ok_{id}");
+        let fail = format!("pool_exhausted_{id}");
+        let trap = avocet_rt::aot::AotTrapKind::PoolIdentityExhausted.with_id(0);
+        let _ = writeln!(
+            out,
+            "  br i1 {ok_cond}, label %{ok}, label %{fail}\n{fail}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\n{ok}:"
+        );
+        *cur_label = ok;
+    }
+
+    fn emit_pool_new(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        cap: &str,
+        layout: &str,
+        op: &str,
+        cur_label: &mut String,
+    ) {
         let (kind, size, scan) = match layout {
             "w" => (0, 0, "null".to_string()),
             "s" => (1, 0, "null".to_string()),
@@ -5032,12 +5069,18 @@ impl LlvmIrEmitter {
         };
         self.decls
             .insert("declare ptr @avocet_arena_new_owned(i64, i64, i64, ptr)".into());
-        let (negative, capacity) = (self.fresh("pool_neg"), self.fresh("pool_cap"));
+        let (negative, capacity, non_null) = (
+            self.fresh("pool_neg"),
+            self.fresh("pool_cap"),
+            self.fresh("pool_nonnull"),
+        );
+        let res_name = format_llvm_val(res);
         let _ = writeln!(
             out,
-            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {} = call ptr @avocet_arena_new_owned(i64 {capacity}, i64 {kind}, i64 {size}, ptr {scan})",
-            format_llvm_val(res)
+            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {res_name} = call ptr @avocet_arena_new_owned(i64 {capacity}, i64 {kind}, i64 {size}, ptr {scan})\n  {non_null} = icmp ne ptr {res_name}, null"
         );
+        let op_code = if op == "Pool.with_capacity" { 3 } else { 2 };
+        self.emit_pool_exhaustion_trap(out, &non_null, 2, op_code, cur_label);
     }
 
     /// `pool.method(...)` as Cranelift's native `ArenaOp`s lower it (Week 97). An `Id` is an
@@ -5127,6 +5170,9 @@ impl LlvmIrEmitter {
                     "avocet_arena_insert",
                     &format!("ptr {pool}, i64 {word}, ptr {slot}"),
                 );
+                let raw_ok = self.fresh("pool_insert_ok");
+                let _ = writeln!(out, "  {raw_ok} = icmp ne i64 {raw}, 0");
+                self.emit_pool_exhaustion_trap(out, &raw_ok, 1, 1, cur_label);
                 let (pool_id, wide_pool, wide_raw, high) = (
                     self.fresh("pool_id"),
                     self.fresh("pool_wide"),
@@ -6162,15 +6208,15 @@ entry:
         );
     }
 
-    /// A numeric conversion call (`f64(n)`, `u8(x)`) as Cranelift's native path computes it:
-    /// integers convert to floats exactly, floats to integers with saturation, and a sized
-    /// integer target narrower than 64 bits raises `E3021` for a value outside its range.
+    /// A numeric conversion call (`f64(n)`, `u64(x)`, `i64(u)`, `u8(x)`) matching Cranelift's
+    /// native path and the 64-bit conversion contract.
     fn emit_numeric_cast(
         &mut self,
         out: &mut String,
         (result, result_ty): (&MlirValue, &MlirType),
         (value, from): (&str, &MlirType),
         callee: &str,
+        from_u64: bool,
         cur_label: &mut String,
     ) {
         let res = format_llvm_val(result);
@@ -6178,7 +6224,25 @@ entry:
         let from_ir = mlir_ty_to_llvm_ir(from);
         let converted = self.fresh("cast");
         let line = match (from_ir.as_ref(), to.as_ref()) {
-            ("i64", "double" | "float") => format!("{converted} = sitofp i64 {value} to {to}"),
+            ("i64", "double" | "float") => {
+                let op = if from_u64 { "uitofp" } else { "sitofp" };
+                format!("{converted} = {op} i64 {value} to {to}")
+            }
+            (src @ ("double" | "float"), "i64") if callee == "u64" => {
+                // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
+                let ge_zero = self.fresh("cast_ge0");
+                let lt_max = self.fresh("cast_lt2p64");
+                let fits = self.fresh("cast_fits");
+                let _ = writeln!(
+                    out,
+                    "  {ge_zero} = fcmp oge {src} {value}, 0.0\n  {lt_max} = fcmp olt {src} {value}, 0x43F0000000000000\n  {fits} = and i1 {ge_zero}, {lt_max}"
+                );
+                self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                let suffix = if src == "double" { "f64" } else { "f32" };
+                let intrinsic = format!("@llvm.fptoui.sat.i64.{suffix}");
+                self.decls.insert(format!("declare i64 {intrinsic}({src})"));
+                format!("{converted} = call i64 {intrinsic}({src} {value})")
+            }
             (src @ ("double" | "float"), "i64") => {
                 let suffix = if src == "double" { "f64" } else { "f32" };
                 let intrinsic = format!("@llvm.fptosi.sat.i64.{suffix}");
@@ -6190,7 +6254,31 @@ entry:
             (src, _) => format!("{converted} = select i1 true, {src} {value}, {src} {value}"),
         };
         let _ = writeln!(out, "  {line}");
-        if let Some((min, max)) =
+        if from_ir == "i64" && to == "i64" {
+            if (callee == "u64" && !from_u64) || (callee == "i64" && from_u64) {
+                let fits = self.fresh("cast_fits");
+                let _ = writeln!(out, "  {fits} = icmp sge i64 {converted}, 0");
+                self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+            } else if let Some((min, max)) =
+                avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
+            {
+                if from_u64 {
+                    let fits = self.fresh("cast_fits");
+                    let _ = writeln!(out, "  {fits} = icmp ule i64 {converted}, {max}");
+                    self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                } else {
+                    let offset = self.fresh("cast_offset");
+                    let fits = self.fresh("cast_fits");
+                    let _ = writeln!(
+                        out,
+                        "  {offset} = add i64 {converted}, {}\n  {fits} = icmp ule i64 {offset}, {}",
+                        min.wrapping_neg(),
+                        max - min
+                    );
+                    self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                }
+            }
+        } else if let Some((min, max)) =
             avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
         {
             let offset = self.fresh("cast_offset");

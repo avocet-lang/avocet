@@ -542,3 +542,212 @@ pub fn main() {
     assert_eq!(output.stdout, b"true\n", "{}", text(&output));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn u64_and_64bit_conversions_match_across_backends() {
+    let dir = boundary_dir("u64_casts", "all");
+    // Valid integer-to-u64, u64-to-integer, u64-to-float, and float-to-u64 conversions.
+    check_case(
+        &dir,
+        "u64",
+        "from_i64_ok",
+        "fn calc(x: i64) -> u64 { return u64(x) }",
+        "calc(9223372036854775807)",
+        Some("9223372036854775807"),
+        None,
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_i64_neg",
+        "fn calc(x: i64) -> u64 { return u64(x) }",
+        "calc(-1)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_i8_neg",
+        "fn calc(x: i8) -> u64 { return u64(x) }",
+        "calc(-1)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_u8_ok",
+        "fn calc(x: u8) -> u64 { return u64(x) }",
+        "calc(255)",
+        Some("255"),
+        None,
+    );
+    check_case(
+        &dir,
+        "i64",
+        "from_u64_max_ok",
+        "fn calc(x: u64) -> i64 { return i64(x) }",
+        "calc(9223372036854775807)",
+        Some("9223372036854775807"),
+        None,
+    );
+    check_case(
+        &dir,
+        "i64",
+        "from_u64_over",
+        "fn calc(x: u64) -> i64 { return i64(x) }",
+        "calc(9223372036854775808)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "i32",
+        "from_u64_max_over",
+        "fn calc(x: u64) -> i32 { return i32(x) }",
+        "calc(18446744073709551615)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u8",
+        "from_u64_over",
+        "fn calc(x: u64) -> u8 { return u8(x) }",
+        "calc(256)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "f64",
+        "from_u64_max",
+        "fn calc(x: u64) -> f64 { return f64(x) }",
+        "calc(18446744073709551615)",
+        Some("18446744073709551616.0"),
+        None,
+    );
+    check_case(
+        &dir,
+        "f32",
+        "from_u64_max",
+        "fn calc(x: u64) -> f32 { return f32(x) }",
+        "calc(18446744073709551615)",
+        Some("f32(18446744073709551616.0)"),
+        None,
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_neg_zero",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(-0.0)",
+        Some("0"),
+        None,
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_large_ok",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(18446744073709549568.0)",
+        Some("18446744073709549568"),
+        None,
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f32_large_ok",
+        "fn calc(x: f32) -> u64 { return u64(x) }",
+        "calc(f32(18446742974197923840.0))",
+        Some("18446742974197923840"),
+        None,
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_neg",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(-0.5)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_nan",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(0.0 / 0.0)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_inf",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(1.0 / 0.0)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f64_two_pow_64",
+        "fn calc(x: f64) -> u64 { return u64(x) }",
+        "calc(18446744073709551616.0)",
+        None,
+        Some("E3021"),
+    );
+    check_case(
+        &dir,
+        "u64",
+        "from_f32_two_pow_64",
+        "fn calc(x: f32) -> u64 { return u64(x) }",
+        "calc(f32(18446744073709551616.0))",
+        None,
+        Some("E3021"),
+    );
+
+    // Const evaluation parity for u64 conversions.
+    let const_ok = dir.join("const_u64_ok.avo");
+    fs::write(
+        &const_ok,
+        r#"const MAX_U64: u64 = 18446744073709551615
+const AS_F64: f64 = f64(MAX_U64)
+const AS_F32: f32 = f32(MAX_U64)
+const FROM_F64: u64 = u64(18446744073709549568.0)
+const FROM_NEG_ZERO: u64 = u64(-0.0)
+pub fn main() {
+    println(AS_F64 == 18446744073709551616.0 and AS_F32 == f32(18446744073709551616.0) and FROM_F64 == 18446744073709549568 and FROM_NEG_ZERO == 0)
+}
+"#,
+    )
+    .unwrap();
+    let run = avocet().arg("run").arg(&const_ok).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(run.stdout, b"true\n", "{}", text(&run));
+
+    let const_bad = dir.join("const_u64_bad.avo");
+    for (decl, code) in [
+        ("const BAD: u64 = u64(-1)", "E3021"),
+        (
+            "const MAX_U64: u64 = 18446744073709551615\nconst BAD: i64 = i64(MAX_U64)",
+            "E3021",
+        ),
+        ("const BAD: u64 = u64(-0.5)", "E3021"),
+        ("const BAD: u64 = u64(18446744073709551616.0)", "E3021"),
+    ] {
+        fs::write(&const_bad, format!("{decl}\npub fn main() {{}}\n")).unwrap();
+        let check = avocet()
+            .args(["check", "--error-format=ai-json"])
+            .arg(&const_bad)
+            .output()
+            .unwrap();
+        assert_eq!(check.status.code(), Some(1), "{decl}: {}", text(&check));
+        let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+        assert_eq!(report["diagnostics"][0]["code"], code, "{decl}: {report}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

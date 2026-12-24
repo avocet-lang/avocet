@@ -929,6 +929,28 @@ pub fn build_invalid_clamp_bounds(
     .build()
 }
 
+/// Builds an `E3026` (`pool_identity_exhausted` / `pool_slot_identity_exhausted`) diagnostic
+/// for RFC-0023 pool or slot identity exhaustion.
+pub fn build_pool_identity_exhausted(
+    source: &SourceFile,
+    call_span: ByteSpan,
+    kind: &str,
+    operation: &str,
+) -> Diagnostic {
+    Diagnostic::builder(
+        ErrorCode::E3026,
+        format!("Pool identity exhausted ({kind}) in '{operation}'."),
+    )
+    .with_category(kind)
+    .with_span(source.diagnostic_span(
+        call_span,
+        SpanRole::Primary,
+        Some(format!("{operation} cannot allocate a fresh identity")),
+        true,
+    ))
+    .build()
+}
+
 /// Builds an `E3022` (`callback_released`) diagnostic: C called an `ffi.Callback` after
 /// `release()`. `span` covers the `ffi.callback(...)` that registered it (FFI-8).
 pub fn build_callback_released(source: &SourceFile, span: ByteSpan) -> Diagnostic {

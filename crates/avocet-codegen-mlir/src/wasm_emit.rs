@@ -58,7 +58,10 @@ const FN_DIV_ZERO_TRAP: u32 = FN_OVERFLOW_TRAP + 1;
 const FN_SHIFT_TRAP: u32 = FN_DIV_ZERO_TRAP + 1;
 const FN_CLAMP_TRAP: u32 = FN_SHIFT_TRAP + 1;
 const FN_BOUNDS_TRAP: u32 = FN_CLAMP_TRAP + 1;
-const FN_WRITE_STDOUT: u32 = FN_BOUNDS_TRAP + 1; // only present when the module imports fd_write
+pub(super) const FN_POOL_ID_EXHAUSTED_TRAP: u32 = FN_BOUNDS_TRAP + 1;
+pub(super) const FN_POOL_SLOT_EXHAUSTED_TRAP: u32 = FN_POOL_ID_EXHAUSTED_TRAP + 1;
+const FN_WRITE_STDOUT: u32 = FN_POOL_SLOT_EXHAUSTED_TRAP + 1; // only present when the module imports fd_write
+pub(super) const GLOBAL_NEXT_POOL_ID: u8 = 7;
 pub(super) const LIST_BUFFER: u32 = 12;
 pub(super) const LIST_STRIDE: u32 = 16;
 const DATA_START: i32 = 32;
@@ -291,6 +294,13 @@ pub(crate) fn emit_wasm_module(
     wasm_i32(&mut bounds_body, 3023);
     bounds_body.extend([0x24, 6, 0x00, 0x0b]); // publish the error code last
     code_bodies.push(bounds_body);
+    for _ in [FN_POOL_ID_EXHAUSTED_TRAP, FN_POOL_SLOT_EXHAUSTED_TRAP] {
+        func_type_indices.push(trap_sig);
+        let mut pool_trap = vec![0];
+        wasm_i32(&mut pool_trap, 3026);
+        pool_trap.extend([0x24, 6, 0x00, 0x0B]);
+        code_bodies.push(pool_trap);
+    }
     if has_stdout {
         func_type_indices.push(intern_sig(WasmFuncSig {
             params: vec![WasmValType::I32; 2],
@@ -410,7 +420,7 @@ pub(crate) fn emit_wasm_module(
     write_u32_leb(&mut mem_sec, heap_start.div_ceil(65536).max(16));
     write_section(&mut wasm, SEC_MEMORY, &mem_sec);
 
-    let mut glob_sec = vec![7]; // mutable heap pointer and immutable heap base
+    let mut glob_sec = vec![8]; // heap ptr, heap base, 5 trap globals, monotonic pool ID counter
     for mutable in [1, 0] {
         glob_sec.extend([WasmValType::I32 as u8, mutable]);
         wasm_i32(&mut glob_sec, heap_start as i32);
@@ -419,6 +429,8 @@ pub(crate) fn emit_wasm_module(
     for ty in [WasmValType::I64, WasmValType::I64, I32, I32, I32] {
         glob_sec.extend([ty as u8, 1, if ty == I32 { 0x41 } else { 0x42 }, 0, 0x0b]);
     }
+    // Global 7 (`GLOBAL_NEXT_POOL_ID`): monotonic nonzero u64 pool identity (starts at 1; 0 = exhausted).
+    glob_sec.extend([WasmValType::I64 as u8, 1, 0x42, 1, 0x0B]);
     write_section(&mut wasm, SEC_GLOBAL, &glob_sec);
 
     // Section 7: Export Section (`memory`, `cabi_realloc`, and every non-private `pub fn`)
@@ -494,7 +506,7 @@ pub(crate) fn emit_wasm_module(
     write_section(&mut wasm, SEC_CUSTOM, &wit_sec);
 
     let mut names = Vec::new();
-    write_u32_leb(&mut names, 6);
+    write_u32_leb(&mut names, 8);
     for (index, name) in [
         (FN_CONTRACT_TRAP, "E3012: contract_unmet"),
         (FN_OVERFLOW_TRAP, "E3021: integer_overflow"),
@@ -502,6 +514,11 @@ pub(crate) fn emit_wasm_module(
         (FN_SHIFT_TRAP, "E3024: invalid_shift_count"),
         (FN_CLAMP_TRAP, "E3025: invalid_clamp_bounds"),
         (FN_BOUNDS_TRAP, "E3023: index_out_of_bounds"),
+        (FN_POOL_ID_EXHAUSTED_TRAP, "E3026: pool_identity_exhausted"),
+        (
+            FN_POOL_SLOT_EXHAUSTED_TRAP,
+            "E3026: pool_slot_identity_exhausted",
+        ),
     ] {
         write_u32_leb(&mut names, imports + index);
         write_name(&mut names, name);
@@ -2602,6 +2619,9 @@ impl<'a> WasmFnCompiler<'a> {
                         }
                         let wt = mlir_ty_to_wasm(rty);
                         let source_ty = &operands[0].1;
+                        let unsigned = attrs.iter().any(|(key, value)| {
+                            key == "unsigned" && matches!(value, MlirAttr::Bool(true))
+                        });
                         if wt == WasmValType::I64
                             && matches!(source_ty, MlirType::F32 | MlirType::F64)
                             && attrs.iter().any(|(key, value)| {
@@ -2609,8 +2629,20 @@ impl<'a> WasmFnCompiler<'a> {
                             })
                         {
                             self.emit_get(src, mlir_ty_to_wasm(source_ty));
+                            let sub = match (*source_ty == MlirType::F32, unsigned) {
+                                (true, false) => 4,  // i64.trunc_sat_f32_s
+                                (true, true) => 5,   // i64.trunc_sat_f32_u
+                                (false, false) => 6, // i64.trunc_sat_f64_s
+                                (false, true) => 7,  // i64.trunc_sat_f64_u
+                            };
+                            self.code.extend([0xFC, sub]);
+                        } else if matches!(wt, WasmValType::F32 | WasmValType::F64)
+                            && *source_ty == MlirType::I64
+                            && unsigned
+                        {
+                            self.emit_get(src, WasmValType::I64);
                             self.code
-                                .extend([0xFC, if *source_ty == MlirType::F32 { 4 } else { 6 }]);
+                                .push(if wt == WasmValType::F32 { 0xB5 } else { 0xBA });
                         } else if wt == WasmValType::I64
                             && matches!(source_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
                         {

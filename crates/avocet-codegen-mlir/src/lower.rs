@@ -3651,10 +3651,10 @@ impl<'a> FnLowerer<'a> {
                     }
                     return self.check_wasm_narrow_result(wide, &target, ops);
                 }
-                // `i64`, `u64`, `f32` and `f64` conversions convert as Cranelift's
-                // `emit_numeric_conversion` does: a narrow integer widens with its signedness,
-                // a float saturates to `i64`, and a 64-bit word converts as `i64` without a
-                // range check (`u64` included).
+                // `i64`, `u64`, `f32` and `f64` conversions match Cranelift and LLVM:
+                // narrow integers widen with their signedness, `u64` integer conversions and
+                // float-to-`u64` conversions range-check with `E3021`, and `u64`-to-float uses
+                // unsigned conversion.
                 if self.wasm
                     && matches!(callee.as_str(), "i64" | "u64" | "f32" | "f64")
                     && let [arg] = args.as_slice()
@@ -3665,18 +3665,75 @@ impl<'a> FnLowerer<'a> {
                         MlirType::I64
                     };
                     let (mut value, mut ty) = self.lower_operand(&arg.operand, ops);
+                    let from_u64 =
+                        ty == MlirType::I64 && self.operand_signed(&arg.operand) == Some(false);
                     if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
                         let signed = self.operand_signed(&arg.operand);
                         value = self.coerce_int(value, &ty, &MlirType::I64, signed, ops);
                         ty = MlirType::I64;
                     }
                     let float_source = matches!(ty, MlirType::F32 | MlirType::F64);
+                    if callee == "u64" && float_source {
+                        let zero = self.fresh_val();
+                        ops.push(MlirOp::ConstFloat {
+                            result: zero.clone(),
+                            raw: "0.0".into(),
+                            ty: ty.clone(),
+                        });
+                        let limit = self.fresh_val();
+                        ops.push(MlirOp::ConstFloat {
+                            result: limit.clone(),
+                            raw: "18446744073709551616.0".into(),
+                            ty: ty.clone(),
+                        });
+                        let ge_zero = self.fresh_val();
+                        ops.push(MlirOp::CmpF {
+                            result: ge_zero.clone(),
+                            pred: CmpFPred::Oge,
+                            lhs: value.clone(),
+                            rhs: zero,
+                            ty: ty.clone(),
+                        });
+                        let lt_limit = self.fresh_val();
+                        ops.push(MlirOp::CmpF {
+                            result: lt_limit.clone(),
+                            pred: CmpFPred::Olt,
+                            lhs: value.clone(),
+                            rhs: limit,
+                            ty: ty.clone(),
+                        });
+                        let fits = self.fresh_val();
+                        ops.push(MlirOp::ArithIntBin {
+                            result: fits.clone(),
+                            op: ArithIntBinOp::AndI,
+                            lhs: ge_zero,
+                            rhs: lt_limit,
+                            ty: MlirType::I1,
+                        });
+                        ops.push(MlirOp::AvocetAssert {
+                            cond: fits,
+                            contract_kind: "integer_overflow".into(),
+                            expr_text: "result fits u64".into(),
+                        });
+                    } else if callee == "u64" && !from_u64 {
+                        self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::U64, ops);
+                    } else if callee == "i64" && from_u64 {
+                        self.int_range_assert(&value, 0, CmpIPred::Sge, &Ty::I64, ops);
+                    }
                     let value = self.coerce_type(value, &ty, &target, ops);
                     if float_source
                         && target == MlirType::I64
                         && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
                     {
                         attrs.push(("saturating".into(), MlirAttr::Bool(true)));
+                        if callee == "u64" {
+                            attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
+                        }
+                    } else if from_u64
+                        && matches!(target, MlirType::F32 | MlirType::F64)
+                        && let Some(MlirOp::AvocetGeneric { attrs, .. }) = ops.last_mut()
+                    {
+                        attrs.push(("unsigned".into(), MlirAttr::Bool(true)));
                     }
                     return (value, target);
                 }
@@ -4001,9 +4058,15 @@ impl<'a> FnLowerer<'a> {
                         Some(arg) => self.lower_operand(&arg.operand, ops),
                         None => (self.emit_default_value(&MlirType::I64, ops), MlirType::I64),
                     };
-                    let attrs = release_layout(self.value_layouts, self.enum_defs, elem)
+                    let mut attrs = release_layout(self.value_layouts, self.enum_defs, elem)
                         .map(|layout| vec![("elem_layout".to_string(), MlirAttr::Str(layout))])
                         .unwrap_or_default();
+                    let op_name = if callee.ends_with(".with_capacity") {
+                        "Pool.with_capacity"
+                    } else {
+                        "Pool.new"
+                    };
+                    attrs.push(("op".to_string(), MlirAttr::Str(op_name.to_string())));
                     let res = self.fresh_val();
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.pool_new".into(),
@@ -4319,6 +4382,19 @@ impl<'a> FnLowerer<'a> {
                     && box_size != 16
                 {
                     attrs.push(("box_size".to_string(), MlirAttr::Int(box_size as i64)));
+                }
+                if self.native_release
+                    && Ty::from_primitive_name(callee).is_some_and(|ty| ty.is_numeric())
+                    && let [arg] = args.as_slice()
+                {
+                    let from_u64 = matches!(&arg.operand, MirOperand::ConstU64(_))
+                        || matches!(
+                            &arg.operand,
+                            MirOperand::Place(place) if self.place_avo_ty(place) == Some(Ty::U64)
+                        );
+                    if from_u64 {
+                        attrs.push(("from_u64".to_string(), MlirAttr::Bool(true)));
+                    }
                 }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.call_builtin".to_string(),

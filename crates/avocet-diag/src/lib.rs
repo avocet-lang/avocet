@@ -23,8 +23,8 @@ pub use patches::{
     build_division_by_zero, build_immutability_violation, build_integer_overflow,
     build_invalid_clamp_bounds, build_invalid_shift_count, build_invariant_violation,
     build_non_exhaustive_match, build_orphan_task_violation, build_path_aliasing_violation,
-    build_postcondition_violation, build_precondition_violation, build_reference_escape_violation,
-    build_type_mismatch, build_unreachable_match_arm,
+    build_pool_identity_exhausted, build_postcondition_violation, build_precondition_violation,
+    build_reference_escape_violation, build_type_mismatch, build_unreachable_match_arm,
 };
 pub use span::{ByteSpan, LineCol, SourceFile};
 

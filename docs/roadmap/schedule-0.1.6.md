@@ -23,16 +23,16 @@
 - [x] **보관 콜백 트랩 정보 누적 누수 수정([기술 부채](technical-debt.md#구현)):** [`callback.rs`](../../runtime/avocet-rt/src/callback.rs)에서 활성 콜백 트랩 정보를 `Slot`에 직접 저장하고 해제된 콜백의 트랩 이력(`released_traps`)을 최근 4096개 FIFO 상한으로 제한했다(제거된 세대도 `E3022`를 보고한다).
   - 검증: `cargo test --locked -p avocet-rt` (`released_callback_traps_stay_bounded_across_one_million_cycles` — 100만 회 생성·해제 반복에서 `released_traps.len() == 4096` 유지) 및 `week92_ffi_callbacks_e2e`
 - [x] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 먼저 확정하고, `none == x`·`none != x`(계약식·`Id<T>?` 포함)의 `E4017` 제거 및 양쪽 피연산자 추론 `Ok(1) == Err("e")`·`Err("e") == Ok(1)`·`Err("a") == Err("a")` 비교(`<error>` 진단 0건)를 구현했다.
-  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e` (JIT, Debug, 실제 LLVM Release fallback 0, `wasm32-wasip2` 빌드 및 Node.js V8 Core `.wasm` 실행 일치; Wasmtime CLI는 Windows 호스트 미설치)
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e` (JIT, Debug, 실제 LLVM Release fallback 0, `wasmtime 50.0.5` WASI 컴포넌트 실행 일치)
 - [x] **기존 Hotfix 마무리([Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)):** `Ty::Fn` 임시 허용 음성 대조로 두 동등 비교 진단 테스트가 실패함을 확인·원복하고 두 Hotfix 문서를 `complete` 처리한 뒤 [백로그](backlog.md)와 [기술 부채](technical-debt.md)의 해결 항목을 정리했다.
   - 검증: `.venv\Scripts\python.exe tools\check-docs.py`
 
 ### 0.1.6-w2 — `u64` 변환 계약 확정 및 RFC-0023 Pool/Id generation 소진 구현
 
-- [ ] **`u64` 변환 의미론 확정 및 백엔드 적용([기술 부채](technical-debt.md#구현)):** `u64(x)`의 음수/범위 검사와 `f32(u64)`·`f64(u64)`의 부호 없는 실수 변환 규칙을 영문·한국어 명세에 먼저 확정한 뒤 Cranelift JIT/AOT, LLVM Release, WASM에 일관되게 적용한다(`0.1.7` `WASM-1` 전에 계약 고정).
-  - 검증: `AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test remediation_r1_e2e --test wasm_cli_e2e` (신규 `u64` 경계·트랩 회귀 포함)
-- [ ] **RFC-0023 Pool/Id generation 소진 slot 폐기와 `E3026` 구현([RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [풀 설계](../design/memory/pool-and-handle.md)):** `Live(u32::MAX)` 제거 시 generation `0` 내부 sentinel로 `Retired` 전환(free list 영구 제외), `clear`/COW/재배치 시 generation·retired 이력 보존, slot·Pool identity 고갈 시 `E3026`(`pool_slot_identity_exhausted`, `pool_identity_exhausted`, source span 포함, 상태·소유권 불변) 트랩을 런타임·Cranelift·LLVM·WASM에 구현한다.
-  - 검증: `cargo test --locked -p avocet-rt`, `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test std_core_arena_e2e --test week97_llvm_pools_maps_e2e` (generation `1`/`u32::MAX - 1`/`u32::MAX` 경계 및 fault-injection 회귀 포함)
+- [x] **`u64` 변환 의미론 확정 및 백엔드 적용([기술 부채](technical-debt.md#구현)):** 모든 정수 간 변환의 범위 검사(`u64(음수)`, `i64(u64 > i64::MAX)`, 좁은 정수(`u64 > max`) 모두 `E3021`), `f32(u64)`·`f64(u64)`의 부호 없는 IEEE 754 변환, `u64(f32)`·`u64(f64)`의 `[0.0, 2^64)` 범위 검사 및 0 방향 절삭(NaN·음수·`>= 2^64`는 `E3021`) 계약을 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 확정하고 `const_eval`·Cranelift JIT/AOT(계약 포함)·LLVM Release·WASM에 적용했다.
+  - 검증: `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 cargo test --locked -p avocet-cli --test cor6_integer_e2e --test remediation_r1_e2e` 및 `wasm_cli_e2e` Wasmtime CLI 게이트(`wasmtime 50.0.5` 컴포넌트·코어 실행 및 `E3021` 트랩 백트레이스 일치 확인; Python `wasmtime` 패키지 테스트는 미설치로 제외)
+- [x] **RFC-0023 Pool/Id generation 소진 slot 폐기와 `E3026` 구현([RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [풀 설계](../design/memory/pool-and-handle.md)):** `Live(u32::MAX)` 제거/`clear` 시 generation `0` 내부 sentinel로 `Retired` 전환(free list 영구 제외), `clear`/COW/재배치 시 generation·retired 이력 보존(COW 복제 시 불필요한 pool ID 소비 제거 포함), slot·Pool identity 고갈 시 `E3026`(`pool_slot_identity_exhausted`, `pool_identity_exhausted`, `Pool.insert`/`Pool.new`/`Pool.with_capacity`, source span 포함, 상태·소유권 불변) 트랩을 런타임·Cranelift·LLVM·WASM에 구현했다.
+  - 검증: `cargo test --locked -p avocet-rt` (`rfc0023_tests` 4건), `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test std_core_arena_e2e --test week97_llvm_pools_maps_e2e` (generation `1`/`u32::MAX - 1`/`u32::MAX` 경계 및 fault-injection 회귀 포함)
 
 ### 0.1.6-w3 — RFC-0025 승인 및 공통 `ReleasePlan` 단일화 (1~2단계)
 
@@ -85,4 +85,4 @@
 
 ## Status
 
-진행 중. `0.1.6-w1`(LLVM 좁은 정수 튜플 필드 오독, 보관 콜백 트랩 이력 상한, 왼쪽 `none`·`Result` 동등 비교 Hotfix, 기존 동등 비교 Hotfix 마무리 및 백로그·기술 부채 정리)을 완료했다. 다음 단계는 `0.1.6-w2`(`u64` 변환 계약 확정 및 `RFC-0023` Pool/Id generation 소진 구현)이며, `w3`의 `RFC-0025` 구현 전 RFC 검토·승인 및 미해결 질문 확정이 선행 조건이다.
+진행 중. `0.1.6-w1`과 `0.1.6-w2`(`u64` 변환 계약 확정·전 백엔드 적용, `RFC-0023` Pool/Id generation 소진 slot 폐기 및 `E3026` 트랩 구현)를 완료했다. 다음 단계는 `0.1.6-w3`(`RFC-0025` 검토·승인 및 공통 `ReleasePlan` 단일화)이며, `w3` 구현 전 `RFC-0025` 미해결 질문 4건의 확정이 선행 조건이다.
