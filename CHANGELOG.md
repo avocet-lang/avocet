@@ -3,6 +3,28 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.5] - Unreleased
+
+Release 0.1.5 implements the common generic Map architecture (LANG-7, [RFC-0008](docs/rfcs/0008-generic-map-value-storage.md)) and resolves the 0.1.4 Map performance regression. Its validation is in the [release gate](docs/reports/release-validation/v0.1.5-release-gate.md). The compact language specification is `v0.4.19`.
+
+### Added
+
+- **Common generic Map value storage (LANG-7, [DESIGN-MEM-009](docs/design/memory/generic-map-value-storage.md)).** Native maps (`{K: V}` across Cranelift JIT, Debug AOT, LLVM Release, and mixed Cranelift/LLVM function and workspace module boundaries) store concrete values through a shared MIR `MapValuePlan` and `ValueDescriptorV1` / `avocet_map_*_v1` ABI rather than per-type `ValueKind` branches. Verified representative types include `unit`, narrow and full-width integers and floats, `bool`, `std.time.Duration`, `str`, function values, records, tuples, generic and recursive records, enums, `Option`, nested `Option`, `Result`, lists, nested string lists, nested maps, `Id<T>`, and `Id<T>?`.
+- **Two-word `Optional` and `Result` tagged boxes.** `Option<Id<T>?>` (`Id<T>??`) and `Result` values with 16-byte payloads (`Result<Id<T>, E>`, `Result<T, Id<E>>`, `Result<Id<T>?, E>`) use 24-byte tagged boxes (`avocet_tagged_alloc`), preserving the existing 16-byte tagged box layout for 0–8 byte payloads. Map `get` and `remove` on `{K: Id<T>?}` distinguish absent (`none`), stored `none` (`Some(none)`), and stored ID (`Some(Some(id))`).
+- **Unified support diagnostics.** `avocet check`, `run`, and `build` share `MapValuePlan` and report matching `E4017` source spans and structural reasons for unsupported value types (such as multi-word enum payloads) and unsupported `wasm32-wasip2` map operations.
+
+### Changed
+
+- **Map storage layout and PERF-5 recovery.** `NativeMap` stores one `ValueDescriptorV1` per map with `ZeroSized`/`Inline8`/`Inline16`/`Indirect` entry tables (8–32 bytes/entry on 64-bit, down from 88 bytes; 1M `i64` live memory 35.65 B/entry, matching Rust `HashMap<u64, u64>`). String-key `get`, `contains`, `remove`, and duplicate-key replacement perform borrowed lookups with zero temporary key allocations. Resolves the 0.1.4 Map slowdown against `v0.1.3` across both Windows and Linux Release benchmarks.
+- **Deduplicated descriptors and unified v1 ABI.** Cranelift and LLVM reuse `(concrete type, ABI v1)` descriptors and clone/drop callbacks per module, emit `avocet_map_cow_owned_v1` for Map COW, remove legacy Map runtime symbols, and invalidate older persistent object cache packs.
+
+### Fixed
+
+- **Narrow Map value storage across mixed backends and JSON.** `bool` (1B), `u8` (1B), `i32`/`f32` (4B), and narrow integers use their `ValueLayouts` storage width consistently across Cranelift, LLVM, Runtime, and `std.json` decode/encode, fixing cross-backend `bool`/`f32` mismatches and unsigned narrow-integer sign extension on LLVM lookups.
+- **Field-expression keys in Map assignments and FBIP reuse.** `m[key.field] = v` and nested key expressions are accepted and no longer allow FBIP to reuse `key` before reading its field.
+- **Nested pattern-match transitive borrow use-after-free.** `avocet-mir` FBIP RC-pair elision now tracks transitive borrow sources across projections so nested patterns like `(Some(Some(before)), Some(Some(after)))` do not elide RC pairs before an outer tuple drop.
+- **Linux `atexit` TLS teardown and Windows `.rlib` feature-marker scanning.** `avocet-rt` guards `DEFERRED_FREE_LIST` and counter dumps with `try_with` during process teardown; Cranelift's native linker checks compiled `ar` archive symbol tables/objects instead of raw `.rlib` bytes so `lib.rmeta` metadata does not cause false positives on Windows.
+
 ## [0.1.4] - Unreleased
 
 Release 0.1.4 covers LANG-1, LANG-3 to LANG-5 and the LANG-6 attributes. Its validation is in the [release gate](docs/reports/release-validation/v0.1.4-release-gate.md). The compact language specification is `v0.4.18`.

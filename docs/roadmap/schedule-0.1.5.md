@@ -220,8 +220,16 @@
 
 ### 0.1.5-w10 — LANG-7 통합 검증 및 릴리스 게이트
 
-- [ ] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다. (`w9`에서 Linux 전체 및 Windows PERF-5 확보 완료; `w10`에서 `w9` 수정분 포함 Windows 최종 재검증 및 통합 릴리스 게이트 보고서 작성)
-- [ ] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세, 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+- [x] RFC-0008 검증 행렬을 Windows·Linux 네이티브에서 실행하고 `AVOCET_STRICT_ALLOC_AUDIT=1`, ASAN, LSan, 기존 CLI 회귀, JSON과 성능 기준선 결과를 기록한다. LLVM 실행을 검증하지 못하면 완료로 판정하지 않는다. (`w9` Linux 전체 + `w10` Windows 최종 재검증 및 [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) 기록 완료)
+- [x] LANG-7의 다중 워드·중첩 값·혼합 실행을 통합 검증한다. 영문·한국어 명세(`v0.4.19`), 설계와 지원표를 결과에 맞추고 공통 릴리스 게이트에 근거를 연결한다.
+- [ ] 태그 커밋의 원격 CI, 비Windows 배포 아카이브 스모크, `v0.1.5` 태그 발행(로컬 Windows 호스트 범위 외, 배포 전 원격 CI에서 확인).
+
+검증 근거: [v0.1.5 릴리스 게이트 보고서](../reports/release-validation/v0.1.5-release-gate.md) 및 [v0.1.5 릴리스 문서](releases/v0.1.5.md).
+
+- **Windows 엄격 할당 감사 및 LLVM Release 최종 재검증 (`w9` 수정분 포함):** `AVOCET_STRICT_ALLOC_AUDIT=1` + `AVOCET_TEST_REQUIRE_LLVM=1`에서 핵심 4개 크레이트(`avocet-rt`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`), Map CLI E2E 9개 스위트(104/104: `map_matrix_e2e` 10/10, `week97` 46/46, `week94` 7/7, `week85` 9/9, `week88` 8/8, `std_json` 3/3, `lang6` 4/4, `optional_time_values` 3/3, `remediation_r1` 14/14), `map_ownership_e2e --features map-counters`(6/6) 및 [`option_more_cases.avo`](../../tests/option_test/option_more_cases.avo) 4경로(`check`·`run` strict+canary·Debug canary·LLVM Release `13/13` 모두 `3, 12, 2, 2, 2, 4`) 통과.
+- **Windows 전체 워크스페이스 & CI 동등 검사:** `AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_TEST_REQUIRE_NATIVE=1 cargo test --locked --workspace --no-fail-fast` 911 통과·0 실패·2 ignored(`rt_map_storage_tests` 릴리스 벤치마크 2건), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `fmt_tests` 12/12, `fuzz_proptest --release` 4/4, `tools/proto-py` 12/12, `mcp-config.test.js` 3/3 통과.
+- **`v0.1.3` 대비 Windows 언어 기능 15회 교대 비교 및 배포 스모크:** [비교 JSON](../reports/benchmarks/0.1.5-w10-language-feature-comparison-windows.json) 18/18 출력 일치, 전체 함수 100% LLVM, `map_int` **−29.0%/−28.0%**, `map_str` **−17.6%/−14.7%**로 0.1.4 Map 회귀 완전 해소 확인. `tools/package-release.py x86_64-pc-windows-msvc --smoke --offline` 통과(`SHA-256: 2df55ed0309d3de1a2426e88a2398f3128ba50374d472eca5d885e5cb0f998b0`), 버전 `0.1.5`·압축 명세 `v0.4.19`·`CHANGELOG.md`·`version_handshakes_and_release_artifacts_are_synced`·`tools/check-docs.py` 통과.
+- **w10에서 발견·수정한 결함 2건:** (1) Windows `.rlib`의 `lib.rmeta/` 메타데이터에 포함된 `#[cfg]` 항목 이름 때문에 `linker.rs`의 `artifact_matches_map_counters`가 비계측 Windows `libavocet_rt.rlib`를 거부하던 문제(`ar` 심볼 테이블·오브젝트 멤버만 검사하도록 수정 및 단위 회귀 추가), (2) `tools/package-release.py`가 Windows `rustc 1.100.1`에서 호스트 타깃에 `--target`을 명시해 `avocet.exe`가 누락되고 Cargo 1.100 `build/*/out` 레이아웃을 못 찾던 문제 수정.
 
 #### 0.1.5 공통 Map 구현 완료 조건
 
@@ -231,13 +239,13 @@
 - [x] Cranelift와 LLVM의 Map 전용 타입별 저장 분기 및 중복 소유권 분류가 제거되었다(`w2`·`w3`).
 - [x] Map 생성·조회·변경·복사·해제가 공통 v1 ABI를 사용한다(`w3`).
 - [x] Map 객체당 하나의 descriptor를 보유하며 승인된 메모리 효율 기준을 충족한다(`w4`·`w8`·`w9`).
-- [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`·`w9`).
-- [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`·`w9`).
-- [ ] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w9` 완료, `w10` Windows 최종 재검증 잔여).
-- [ ] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9` Linux 전체 완료, `w10` Windows 최종 재검증 잔여).
-- [x] 승인된 PERF-5 및 메모리 게이트를 Windows(`w8`)와 Linux(`w9`) 모두 통과했다(`w8`·`w9`).
-- [x] 설계, 언어 명세, 지원표, RFC 검증표 및 구현 상태가 일치한다(`w9`).
-- [ ] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 0.1.5를 완료 처리하지 않는다(`w10` 릴리스 게이트 대기).
+- [x] 승인된 대표 타입·연산·실행 방식의 전체 검증 행렬을 통과했다(`w6`·`w9`·`w10`).
+- [x] 함수·모듈·패키지 혼합 실행에서 결과와 소유권 처리 횟수가 일치한다(`w6`·`w7`·`w9`·`w10`).
+- [x] 실제 LLVM Release 실행을 확인했으며 fallback을 LLVM 완료로 계산하지 않았다(`w3`·`w6`·`w8`·`w9` Linux + `w10` Windows 최종 재검증 완료).
+- [x] strict allocation audit, ASAN 및 LSan 검증을 완료했다(`w9` Linux ASAN+LSan·LLVM `sanitize_address`·canary + `w10` Windows 엄격 할당 감사·canary 최종 재검증 완료).
+- [x] 승인된 PERF-5 및 메모리 게이트를 Windows(`w8`·`w10`)와 Linux(`w9`) 모두 통과했다(`w8`·`w9`·`w10`).
+- [x] 설계, 언어 명세(`v0.4.19`), 지원표, RFC 검증표 및 구현 상태가 일치한다(`w9`·`w10`).
+- [x] 미지원·실패·미실행 항목의 처리 범위가 명확하며 필수 검증이 미완료된 상태에서 0.1.5를 완료 처리하지 않는다([v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md)에 로컬 통과 항목과 원격 CI·비Windows 아카이브 미확인 항목 분리 기록).
 
 ## 0.1.5 이후로 분리하는 작업
 
@@ -258,4 +266,4 @@
 
 ## Status
 
-`0.1.5-w1`~`w9`(설계 단계 `S0`~`S6`) 구현, Windows(`w8`)·Linux(`w9`) PERF-5 게이트, Linux 엄격 할당 감사·Nightly ASAN+LSan·LLVM `sanitize_address` 계측·Cranelift 슬롯 canary 감사 및 Map 단일 설계 문서([`generic-map-value-storage.md`](../design/memory/generic-map-value-storage.md)) 동기화를 완료했다. `0.1.5-w10`(Windows 최종 재검증 및 LANG-7 통합 릴리스 게이트)만 남아 있다.
+`0.1.5-w1`~`w10`(설계 단계 `S0`~`S6` 및 통합 릴리스 게이트)의 구현과 Windows·Linux 로컬 검증을 모두 완료했다. [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) 및 [v0.1.5 릴리스 문서](releases/v0.1.5.md)에 근거를 연결했고, 최종 배포 전 원격 CI·비Windows 아카이브 스모크·`v0.1.5` 태그 발행만 남아 있다.

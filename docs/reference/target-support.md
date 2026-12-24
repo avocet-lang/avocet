@@ -1,6 +1,6 @@
 # 타깃 지원표
 
-0.1.5-w9 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다. 0.1.4 기능의 검증 근거는 [0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md), 0.1.5 공통 Map 구현의 검증 근거는 [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md)와 [0.1.5-w9 메모리 안전성 감사](../reports/memory-audits/0.1.5-w9-map-memory-safety.md)에 있다.
+0.1.5 기준이다. ●는 지원, ○는 제한적 지원, —는 미지원이다. 0.1.4 기능의 검증 근거는 [0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md), 0.1.5 공통 Map 구현의 검증 근거는 [0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md), [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md)와 [0.1.5-w9 메모리 안전성 감사](../reports/memory-audits/0.1.5-w9-map-memory-safety.md)에 있다.
 
 ## 플랫폼
 

@@ -4,7 +4,7 @@ id: DESIGN-MEM-009
 type: design
 status: active
 implementation: complete
-since: pending
+since: v0.1.5
 last-reviewed: 2026-12-24
 related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, ADR-0023, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-010, DESIGN-CG-001, DESIGN-CG-002]
 ---
@@ -174,15 +174,15 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 
 - **대표 타입·연산 행렬 & 혼합 워크스페이스:** [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs) (10/10 통과, `AVOCET_MAP_SLOT_CANARY=1` 및 `option_more_cases.avo` 포함), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs).
 - **소유권 경계 카운터(`B1`~`B7`, `Rec`, `i64`, 3-패키지 워크스페이스) · 속성·차등·실패 주입:** [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs) (`--features map-counters`, 6/6 통과), [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs) (33개 레이아웃 256케이스 `proptest` + 실제 `GlobalAlloc` OOM 실패 주입), [`values.rs`](../../../runtime/avocet-rt/src/values.rs) (preflight/clone 실패, 0B~32B 슬롯 오염·canary), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs) (256케이스 깊이 3 합성 타입 `proptest`).
-- **메모리 안전성 (Linux `0.1.5-w9`):** [`0.1.5-w9-map-memory-safety.md`](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md) 및 [`tools/verify-map-asan.py`](../../../tools/verify-map-asan.py) — 엄격 할당 감사, Nightly ASAN+LSan (`detect_leaks=1`, 188/188), LLVM 생성 코드 `sanitize_address` ASAN+LSan(9/9), Cranelift canary ASAN+LSan(12/12), 혼합 단일·워크스페이스 ASAN+LSan(5/5) 모두 오류·누수 0건.
-- **성능·메모리 (Windows `0.1.5-w8`, Linux `0.1.5-w9`):** [`0.1.5-w8-map-perf5-windows.md`](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [`0.1.5-w9-map-perf5-linux.md`](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md).
+- **메모리 안전성 및 통합 게이트 (Linux `0.1.5-w9`, Windows `0.1.5-w10`):** [`0.1.5-w9-map-memory-safety.md`](../../reports/memory-audits/0.1.5-w9-map-memory-safety.md), [`v0.1.5-release-gate.md`](../../reports/release-validation/v0.1.5-release-gate.md), [`tools/verify-map-asan.py`](../../../tools/verify-map-asan.py) — Linux Nightly ASAN+LSan(`detect_leaks=1`, 188/188), LLVM `sanitize_address` ASAN+LSan(9/9), Cranelift canary ASAN+LSan(12/12), 혼합 단일·워크스페이스 ASAN+LSan(5/5) 오류·누수 0건; Windows 최종 엄격 할당 감사·canary·`map_ownership_e2e` 6/6·전체 워크스페이스 911/911·Windows 배포 아카이브 스모크 통과.
+- **성능·메모리 (Windows `0.1.5-w8`/`w10`, Linux `0.1.5-w9`):** [`0.1.5-w8-map-perf5-windows.md`](../../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [`0.1.5-w9-map-perf5-linux.md`](../../reports/benchmarks/0.1.5-w9-map-perf5-linux.md), [`0.1.5-w10-language-feature-comparison-windows.json`](../../reports/benchmarks/0.1.5-w10-language-feature-comparison-windows.json).
 
 ## Implementation Status
 
-`0.1.5-w1`~`w9`(설계 단계 `S0`~`S6`)의 구현과 Linux 메모리 안전성·양 플랫폼(Windows·Linux) PERF-5 검증이 완료되었다.
+`0.1.5-w1`~`w10`(설계 단계 `S0`~`S6` 및 Windows·Linux 통합 릴리스 게이트)의 구현과 로컬 검증이 완료되었다.
 
-- **완료된 구현:** 공통 `ValueLayouts` 저장 표현 및 P1~P4 결함 수정(`w1`·`w2`), MIR `MapValuePlan` 단일화(`w2`), Cranelift·LLVM v1 ABI 통합·descriptor/callback 모듈 단위 캐시·레거시 심볼 제거(`w3`), `NativeMap` 단일 descriptor·`MapTable`(8~32B 엔트리)·할당 없는 문자열 조회(`w4`), 2-word `Optional`/`Result` 24B 태그 상자 및 `Id<T>??`(`w5`), 자동 대표 타입·연산 검증 행렬(`w6`), `map-counters` 소유권 계측·속성/차등 테스트·OOM/clone/preflight 실패 주입(`w7`), Windows·Linux PERF-5 검증(`w8`·`w9`), Linux 엄격 할당 감사·Nightly ASAN+LSan·LLVM `sanitize_address` 계측·Cranelift `AVOCET_MAP_SLOT_CANARY=1` 및 `fbip.rs` 전이적 borrow UAF / `deferred.rs` Linux `atexit` TLS 수정(`w9`).
-- **최종 릴리스 게이트(`0.1.5-w10` 이관):** `w9` 수정분을 포함한 Windows 최종 통합 재검증과 `0.1.5` 릴리스 게이트 판정을 `0.1.5-w10`에서 마감한다.
+- **완료된 구현:** 공통 `ValueLayouts` 저장 표현 및 P1~P4 결함 수정(`w1`·`w2`), MIR `MapValuePlan` 단일화(`w2`), Cranelift·LLVM v1 ABI 통합·descriptor/callback 모듈 단위 캐시·레거시 심볼 제거(`w3`), `NativeMap` 단일 descriptor·`MapTable`(8~32B 엔트리)·할당 없는 문자열 조회(`w4`), 2-word `Optional`/`Result` 24B 태그 상자 및 `Id<T>??`(`w5`), 자동 대표 타입·연산 검증 행렬(`w6`), `map-counters` 소유권 계측·속성/차등 테스트·OOM/clone/preflight 실패 주입(`w7`), Windows·Linux PERF-5 검증(`w8`·`w9`), Linux 엄격 할당 감사·Nightly ASAN+LSan·LLVM `sanitize_address` 계측·Cranelift `AVOCET_MAP_SLOT_CANARY=1` 및 `fbip.rs` 전이적 borrow UAF / `deferred.rs` Linux `atexit` TLS 수정(`w9`), Windows `.rlib` `lib.rmeta` feature 마커 오탐 수정(`linker.rs`)·Windows 최종 통합 재검증·`v0.1.3` 대비 18입력 언어 기능 비교·Windows 배포 아카이브 스모크(`w10`).
+- **배포 전 잔여:** [v0.1.5 릴리스 게이트](../../reports/release-validation/v0.1.5-release-gate.md)의 원격 CI 전체 작업, 비Windows 배포 아카이브 스모크 및 `v0.1.5` 태그 발행만 남아 있다.
 
 ## Known Limitations
 

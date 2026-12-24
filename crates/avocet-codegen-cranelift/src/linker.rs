@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -873,21 +874,121 @@ fn unit_out_dirs(profile: &Path, krate: Option<&str>) -> Vec<PathBuf> {
     dirs
 }
 
-fn artifact_matches_map_counters(path: &Path) -> bool {
-    const MARKER: &[u8] = b"AVOCET_RT_FEAT_MAP_COUNTERS_V1";
-    let Ok(bytes) = fs::read(path) else {
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
         return false;
-    };
+    }
     let mut offset = 0;
-    let mut has_marker = false;
-    while let Some(pos) = bytes[offset..].iter().position(|&b| b == MARKER[0]) {
+    while let Some(pos) = haystack[offset..].iter().position(|&b| b == needle[0]) {
         let start = offset + pos;
-        if bytes[start..].starts_with(MARKER) {
-            has_marker = true;
-            break;
+        if haystack[start..].starts_with(needle) {
+            return true;
         }
         offset = start + 1;
     }
+    false
+}
+
+/// Checks whether an `ar` archive (`.rlib`, `.a`, `.lib`) actually compiles and exports `symbol`,
+/// ignoring Rust `lib.rmeta` crate metadata members (which record `#[cfg]`-disabled item names
+/// even when the feature is off). When the archive has leading symbol-table members (`/` or
+/// `__.SYMDEF`), only those members are inspected.
+fn archive_contains_compiled_symbol(mut reader: impl Read + Seek, symbol: &[u8]) -> Option<bool> {
+    let mut magic = [0u8; 8];
+    if reader.read_exact(&mut magic).is_err() {
+        return None;
+    }
+    if &magic != b"!<arch>\n" {
+        reader.seek(SeekFrom::Start(0)).ok()?;
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).ok()?;
+        return Some(bytes_contain(&all, symbol));
+    }
+
+    let mut saw_symtab = false;
+    let mut hdr = [0u8; 60];
+    loop {
+        match reader.read_exact(&mut hdr) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Some(false),
+            Err(_) => return None,
+        }
+        if &hdr[58..60] != b"`\n" {
+            return None;
+        }
+        let raw_name = std::str::from_utf8(&hdr[0..16]).ok()?.trim();
+        let size: u64 = std::str::from_utf8(&hdr[48..58])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let pad = size % 2;
+
+        let (member_name, payload_size) = if let Some(rest) = raw_name.strip_prefix("#1/") {
+            let ext_len: u64 = rest.trim().parse().ok()?;
+            if ext_len > size {
+                return None;
+            }
+            let mut ext_buf = vec![0u8; usize::try_from(ext_len).ok()?];
+            reader.read_exact(&mut ext_buf).ok()?;
+            let name = String::from_utf8_lossy(&ext_buf)
+                .trim_end_matches(['\0', ' '])
+                .to_string();
+            (name, size - ext_len)
+        } else {
+            (raw_name.to_string(), size)
+        };
+
+        let is_symtab =
+            member_name == "/" || member_name == "/SYM64/" || member_name.starts_with("__.SYMDEF");
+        if is_symtab {
+            if payload_size > 0 {
+                saw_symtab = true;
+                let mut buf = vec![0u8; usize::try_from(payload_size).ok()?];
+                reader.read_exact(&mut buf).ok()?;
+                if bytes_contain(&buf, symbol) {
+                    return Some(true);
+                }
+            }
+            if pad != 0 {
+                reader.seek(SeekFrom::Current(1)).ok()?;
+            }
+            continue;
+        }
+
+        // Symbol tables precede metadata and object members in every standard `ar` archive.
+        if saw_symtab {
+            return Some(false);
+        }
+
+        let trimmed = member_name.trim_end_matches('/');
+        let skip = member_name == "//" || trimmed.starts_with("lib.rmeta");
+        if skip {
+            reader
+                .seek(SeekFrom::Current(i64::try_from(payload_size + pad).ok()?))
+                .ok()?;
+            continue;
+        }
+
+        let mut buf = vec![0u8; usize::try_from(payload_size).ok()?];
+        reader.read_exact(&mut buf).ok()?;
+        if bytes_contain(&buf, symbol) {
+            return Some(true);
+        }
+        if pad != 0 {
+            reader.seek(SeekFrom::Current(1)).ok()?;
+        }
+    }
+}
+
+fn artifact_matches_map_counters(path: &Path) -> bool {
+    const MARKER: &[u8] = b"AVOCET_RT_FEAT_MAP_COUNTERS_V1";
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let Some(has_marker) = archive_contains_compiled_symbol(file, MARKER) else {
+        return false;
+    };
     has_marker == avocet_rt::MAP_COUNTERS_FEATURE
 }
 
@@ -1093,4 +1194,75 @@ fn find_cross_rt_staticlib(triple: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::archive_contains_compiled_symbol;
+    use std::io::Cursor;
+
+    fn make_ar_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = b"!<arch>\n".to_vec();
+        for (name, body) in members {
+            let hdr = format!(
+                "{name:<16}0           0     0     644     {:<10}`\n",
+                body.len()
+            );
+            assert_eq!(hdr.len(), 60);
+            out.extend_from_slice(hdr.as_bytes());
+            out.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rlib_metadata_marker_does_not_false_positive_as_compiled_symbol() {
+        let marker = b"AVOCET_RT_FEAT_MAP_COUNTERS_V1";
+        let disabled = make_ar_archive(&[
+            ("/", b"\0\0\0\x01avocet_map_new_v1\0"),
+            (
+                "lib.rmeta/",
+                b"cfg(feature=\"map-counters\") AVOCET_RT_FEAT_MAP_COUNTERS_V1",
+            ),
+            ("rt.rcgu.o/", b"object bytes without counter marker"),
+        ]);
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(disabled), marker),
+            Some(false)
+        );
+
+        let enabled = make_ar_archive(&[
+            (
+                "/",
+                b"\0\0\0\x02avocet_map_new_v1\0AVOCET_RT_FEAT_MAP_COUNTERS_V1\0",
+            ),
+            ("lib.rmeta/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1"),
+            ("rt.rcgu.o/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1"),
+        ]);
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(enabled), marker),
+            Some(true)
+        );
+
+        let no_symtab_disabled = make_ar_archive(&[
+            ("lib.rmeta/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1"),
+            ("rt.rcgu.o/", b"plain object"),
+        ]);
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(no_symtab_disabled), marker),
+            Some(false)
+        );
+
+        let no_symtab_enabled = make_ar_archive(&[
+            ("lib.rmeta/", b"AVOCET_RT_FEAT_MAP_COUNTERS_V1"),
+            ("rt.rcgu.o/", b"exported AVOCET_RT_FEAT_MAP_COUNTERS_V1"),
+        ]);
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(no_symtab_enabled), marker),
+            Some(true)
+        );
+    }
 }

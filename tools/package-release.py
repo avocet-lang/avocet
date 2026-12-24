@@ -36,12 +36,21 @@ DOCS = (
 )
 
 
+def host_triple():
+    info = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
+    for line in info.splitlines():
+        if line.startswith("host: "):
+            return line.split(": ", 1)[1].strip()
+    return None
+
+
 def build(target, offline):
     flags = ["--locked", "--offline"] if offline else ["--locked"]
+    target_flags = [] if target == host_triple() else ["--target", target]
     artifacts = {}
     executable = None
     command = [
-        "cargo", "build", *flags, "--release", "--target", target,
+        "cargo", "build", *flags, "--release", *target_flags,
         "-p", "avocet-cli", "-p", "avocet-rt", "--message-format=json-render-diagnostics",
     ]
     with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding="utf-8") as cargo:
@@ -96,8 +105,8 @@ def copy_runtime(runtime, executable, artifacts, target, offline):
         }
         if not libraries:
             raise RuntimeError(f"missing Rust library for {crate}")
-        # Cargo can report both a profile-root rlib and the same hashed artifact in deps.
-        hashed = {path for path in libraries if path.parent.name == "deps"}
+        # Cargo can report both a profile-root rlib and the same hashed artifact in deps or build/*/out.
+        hashed = {path for path in libraries if path.parent.name in {"deps", "out"}}
         for path in sorted(hashed or libraries):
             shutil.copy2(path, runtime)
 

@@ -4,7 +4,7 @@ id: DESIGN-MEM-010
 type: design
 status: superseded
 implementation: complete
-since: pending
+since: v0.1.5
 last-reviewed: 2026-12-24
 related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, ADR-0018, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-009, DESIGN-CG-001, DESIGN-CG-002]
 ---
@@ -38,7 +38,7 @@ related: [RFC-0001, RFC-0008, RFC-0018, RFC-0019, RFC-0023, RFC-0025, ADR-0006, 
 
 ## Implementation Status
 
-`S0`~`S6`(`0.1.5-w1`~`w9`)의 구현과 Linux 메모리 안전성·양 플랫폼 PERF-5 검증이 완료되었고, 현행 상태와 `0.1.5-w10` 최종 통합 게이트 이관 사항은 [범용 Map 값 저장 — Implementation Status](generic-map-value-storage.md#implementation-status)에서 관리한다.
+`S0`~`S6`(`0.1.5-w1`~`w10`)의 구현과 Windows·Linux 통합 검증이 완료되었고, 현행 상태와 최종 근거는 [범용 Map 값 저장 — Implementation Status](generic-map-value-storage.md#implementation-status) 및 [v0.1.5 릴리스 게이트](../../reports/release-validation/v0.1.5-release-gate.md)에서 관리한다.
 
 ## Related Documents
 
