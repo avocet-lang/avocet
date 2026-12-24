@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 LLVM_FULL_FIXTURES = [
     "tests/option_test/option_more_cases.avo",
+    "tests/llvm_values/closure_captures.avo",
+    "tests/llvm_values/id_option_lists.avo",
     "tests/llvm_values/map_composites.avo",
     "tests/llvm_values/map_id_values.avo",
     "tests/llvm_values/map_iteration.avo",
@@ -33,6 +35,7 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_optional_str.avo",
     "tests/llvm_values/map_reads.avo",
     "tests/llvm_values/map_remove_scalars.avo",
+    "tests/llvm_values/multiword_boxes.avo",
     "tests/llvm_values/pool_id_values.avo",
     "tests/llvm_values/pool_value_kinds.avo",
 ]

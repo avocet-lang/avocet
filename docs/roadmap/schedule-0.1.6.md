@@ -74,10 +74,14 @@
 
 ### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
 
-- [ ] **다중 워드 payload 상자 확장 (`Tuple`·`Enum`):** `0.1.5-w5`에서 이미 완료한 `Optional`/`Result` 24B 상자 규칙은 유지하고, 레이아웃 기반 누적 오프셋 규칙을 아직 미지원인 `Tuple`과 `Enum` 상자로 확장해 `Id<T>`·`Id<T>?`를 포함하는 튜플·enum payload를 Cranelift와 실제 LLVM Release에서 지원한다.
-- [ ] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release의 `[Id<T>?]` 리스트 미지원을 `ReleasePlan` 기반으로 해소한다(`Enum` 내부 `Optional Record` 생성 미지원은 `0.1.6-w3`에서 `native_enum_variant` 단일화로 조기 해소 완료; [`schedule-0.1.7`](schedule-0.1.7.md#017-w1--lang-6-구조적-동등-비교)).
-- [ ] **클로저 캡처 `ValueDescriptorV1` 이관:** 클로저 `CaptureSlot`을 `ValueDescriptorV1` 기반으로 전환해 `Id<T>`/`Id<T>?` 캡처를 허용하고 영구 오브젝트 캐시를 무효화한다.
-  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test week88_function_storage_e2e --test week95_llvm_closures_ffi_e2e --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`
+- [x] **다중 워드 payload 상자 확장 (`Tuple`·`Enum`):** 상자의 크기와 payload 오프셋을 [`ValueLayouts::enum_box_layout`](../design/memory/value-layout.md)이 정하게 해, `Id<T>`·`Id<T>?`를 담은 튜플·enum·제네릭 enum·struct variant를 Cranelift, 실제 LLVM Release, WASM에서 지원한다. `Optional`/`Result`의 24바이트 상자 규칙은 그대로다.
+  - 검증: [`multiword_boxes_closures_e2e.rs`](../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, WASM)
+- [x] **중복된 오프셋 계산 제거:** 배치를 얻지 못할 때 필드 순번이나 이름으로 오프셋을 추정하던 Cranelift와 WASM의 경로를 없앴다. 이제 배치가 없으면 코드 생성 오류다. 추정이 틀려 잘못된 값을 내던 WASM 결함 두 가지(컴포넌트 경계의 좁은 필드, 이름이 같고 오프셋이 다른 필드)도 함께 고쳤다.
+  - 검증: [`narrow_boundary.avo`](../../tests/wasm/narrow_boundary.avo)와 `wasm_emit.rs`의 단위 테스트
+- [x] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release가 `[Id<T>?]`의 모든 리스트 연산을 fallback 없이 하강한다([`schedule-0.1.7`](schedule-0.1.7.md#017-w1--lang-6-구조적-동등-비교)).
+- [x] **클로저 캡처 `ValueDescriptorV1` 이관:** `CaptureSlot`을 descriptor 기반 [`ClosureEnvV1`](../design/codegen/function-values.md)으로 바꿔 `Id<T>`/`Id<T>?` 캡처를 허용하고, Cranelift·LLVM 오브젝트와 CLI 빌드 캐시의 식별자를 갱신했다. 15회 교대 측정에서 `> 3%` 회귀는 없고 클로저 생성은 약 36~44% 빨라졌다([측정 보고서](../reports/benchmarks/0.1.6-w5-boxes-closures-windows.md)).
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test week88_function_storage_e2e --test week95_llvm_closures_ffi_e2e --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`, Linux Nightly ASAN + LSan의 `avocet-rt` 전체 테스트와 [`verify-map-asan.py`](../../tools/verify-map-asan.py)(픽스처 3개 추가, 오류·누수 0건)
+- 작업 중 발견했지만 해결하지 않은 문제는 [백로그의 결함](backlog.md#결함)과 [검증](backlog.md#검증)에 기록했다.
 
 ### 0.1.6-w6 — 스코프 한정 타입 프런트엔드 진단 및 명세 동기화 (`RFC-0025` 5단계)
 
@@ -108,4 +112,4 @@
 
 ## Status
 
-진행 중. `0.1.6-w1`~`0.1.6-w4`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관)를 완료했다. 다음 단계는 `0.1.6-w5`(다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처)다.
+진행 중. `0.1.6-w1`~`0.1.6-w5`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관, 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처)를 완료했다. 다음 단계는 `0.1.6-w6`(스코프 한정 타입 프런트엔드 진단)이다.

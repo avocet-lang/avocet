@@ -184,7 +184,7 @@ impl Table {
 /// operand of the `E3022` raised when C calls the callback after its release.
 ///
 /// # Safety
-/// `closure` must be a live closure from [`crate::values::avocet_closure_new`].
+/// `closure` must be a live closure from [`crate::values::avocet_closure_new_v1`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_callback_new(closure: *mut u8, trap: i64) -> u64 {
     unsafe { avocet_dup(closure) };
@@ -391,11 +391,11 @@ unsafe fn drain(only: Option<u64>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::values::avocet_closure_new;
+    use crate::values::avocet_closure_new_v1;
 
     #[test]
     fn released_callback_traps_stay_bounded_across_one_million_cycles() {
-        let closure = unsafe { avocet_closure_new(0x1234, std::ptr::null(), 0) };
+        let closure = unsafe { avocet_closure_new_v1(0x1234, std::ptr::null(), std::ptr::null()) };
         let mut first_handle = 0u64;
         let mut last_handle = 0u64;
         let total = 1_000_000u64;

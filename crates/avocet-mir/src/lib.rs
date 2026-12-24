@@ -51,7 +51,7 @@ pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
 pub use release_plan::{
     ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
-    UnsupportedRelease, is_scoped_capability,
+    UnsupportedRelease, VariantBox, is_scoped_capability,
 };
 pub use mir::*;
 pub use monomorph::monomorphize_program;

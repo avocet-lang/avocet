@@ -902,14 +902,20 @@ impl<'a> ProgramMeta<'a> {
         }
     }
 
-    fn struct_payload_size(&self, name: &str) -> usize {
-        let ty = Ty::Named {
-            name: name.to_string(),
-            args: Vec::new(),
-        };
+    /// The body size of the record or tuple type `record`.
+    fn record_size(&self, record: &Ty) -> Result<usize, String> {
         avocet_hir::ValueLayouts::new(self.structs)
-            .record_layout(&ty)
-            .map_or(8, |layout| layout.size)
+            .record_layout(record)
+            .map(|layout| layout.size)
+            .map_err(|e| format!("no layout for '{record}': {e}"))
+    }
+
+    /// The byte offset of field `index` in the body of the record or tuple type `record`.
+    fn record_offset(&self, record: &Ty, index: usize) -> Result<i32, String> {
+        avocet_hir::ValueLayouts::new(self.structs)
+            .field_offset(record, index)
+            .map(|offset| offset as i32)
+            .map_err(|e| format!("no layout for field {index} of '{record}': {e}"))
     }
 
     fn struct_field_index(&self, name: &str, field: &str) -> Option<(usize, &'a Ty)> {
@@ -939,6 +945,16 @@ impl<'a> ProgramMeta<'a> {
                 let field_ty = layouts.record_field_types(ty).ok()?.get(idx)?.clone();
                 Some((offset, field_ty))
             }
+        }
+    }
+
+    /// The heap box variant `tag` of the enum, `Optional` or `Result` type `ty` allocates.
+    fn variant_box(&self, ty: &Ty, tag: usize) -> Option<avocet_mir::VariantBox> {
+        match self.plan_release(ty).ok()?.root().release.clone() {
+            avocet_mir::ReleaseClass::Variant { mut variants } if tag < variants.len() => {
+                Some(variants.swap_remove(tag))
+            }
+            _ => None,
         }
     }
 
@@ -1086,6 +1102,8 @@ fn store_layout_value(
         (from, to) if from.is_int() && to.is_int() && from.bits() > to.bits() => {
             builder.ins().ireduce(to, value)
         }
+        // A literal `none` is one zero word; an `Id<T>?` slot holds two.
+        (types::I64, types::I128) => builder.ins().uextend(types::I128, value),
         _ => value,
     };
     builder.ins().store(MemFlags::new(), value, ptr, offset);
@@ -3369,6 +3387,29 @@ fn frame_var_offset(index: u32) -> i32 {
     16 + (index as i32) * 8
 }
 
+/// Allocates an enum box and moves `payloads` into it at the offsets of its release plan. The box
+/// starts zeroed, so the one zero word of a literal `none` is a whole `Id<T>?` payload.
+fn emit_enum_box_new(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    layout: &avocet_mir::VariantBox,
+    tag: i64,
+    payloads: &[Value],
+) -> Value {
+    let tag = builder.ins().iconst(types::I64, tag);
+    let words = builder
+        .ins()
+        .iconst(types::I64, (layout.size / 8 - 1) as i64);
+    let call = builder.ins().call(rt.tagged_alloc, &[tag, words]);
+    let boxed = builder.inst_results(call)[0];
+    for (&value, &(offset, _)) in payloads.iter().zip(&layout.fields) {
+        builder
+            .ins()
+            .store(MemFlags::new(), value, boxed, offset as i32);
+    }
+    boxed
+}
+
 enum MapReadMode<'a> {
     Index {
         missing_trap: i64,
@@ -3616,7 +3657,7 @@ fn emit_map_insert_owned(
         .plan_release(value_ty)
         .map_err(|error| format!("unsupported Map value {error}"))?;
     let layout = &plan.root().layout;
-    let val = jit_values::coerce_float(builder, val, value_ty);
+    let val = jit_values::coerce_arg(builder, val, value_ty);
     let (value_ptr, canary) = create_map_value_staging_slot(builder, layout, ptr_ty);
     store_layout_value(builder, val, value_ptr, 0, value_ty);
     if canary {
@@ -3666,9 +3707,6 @@ fn compile_native_cfg_body<M: Module>(
     // CLIF does not depend on hash order (DESIGN-CG-007).
     let mut spawn_adapters = std::collections::BTreeMap::new();
     let mut closure_adapters = std::collections::BTreeMap::new();
-    // Release functions of the captures the runtime does not classify (records, enums, ...).
-    let mut capture_releases: std::collections::BTreeMap<String, FuncId> =
-        std::collections::BTreeMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         if let MirInst::Assign {
             place,
@@ -3693,31 +3731,22 @@ fn compile_native_cfg_body<M: Module>(
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or("closure capture has no type")?;
-            for capture in &captures {
-                if jit_values::value_kind(meta, capture).is_none()
-                    && !capture_releases.contains_key(&capture.to_string())
-                {
-                    let release = map_descriptors.get_or_define_release(
-                        module, rt_funcs, meta, capture, ptr_ty,
-                    )?;
-                    capture_releases.insert(capture.to_string(), release);
-                }
-            }
-            closure_adapters.insert(
-                callee.clone(),
-                jit_values::compile_adapter(
-                    module,
-                    rt_funcs,
-                    *id,
-                    &ty,
-                    &captures,
-                    meta.fn_ids
-                        .iter()
-                        .position(|candidate| *candidate == Some(*id))
-                        .and_then(|index| meta.owned_params.get(index))
-                        .map_or(&[], Vec::as_slice),
-                )?,
-            );
+            let env = map_descriptors
+                .get_or_define_closure_env(module, rt_funcs, meta, &captures, ptr_ty)?;
+            let adapter = jit_values::compile_adapter(
+                module,
+                rt_funcs,
+                *id,
+                &ty,
+                &captures,
+                env.as_ref().map(|(_, layout)| layout),
+                meta.fn_ids
+                    .iter()
+                    .position(|candidate| *candidate == Some(*id))
+                    .and_then(|index| meta.owned_params.get(index))
+                    .map_or(&[], Vec::as_slice),
+            )?;
+            closure_adapters.insert(callee.clone(), (adapter, env));
         }
         let (MirInst::Assign {
             rvalue: MirRvalue::Call { callee, args },
@@ -4252,13 +4281,14 @@ fn compile_native_cfg_body<M: Module>(
     let mut callee_refs: HashMap<String, FuncRef> = HashMap::new();
     let mut core_refs: HashMap<&'static str, FuncRef> = HashMap::new();
     let mut c_refs: HashMap<String, jit_ffi::ForeignRef> = HashMap::new();
-    let capture_release_refs: HashMap<_, _> = capture_releases
-        .into_iter()
-        .map(|(ty, id)| (ty, module.declare_func_in_func(id, &mut ctx.func)))
-        .collect();
     let closure_refs: HashMap<_, _> = closure_adapters
         .into_iter()
-        .map(|(name, id)| (name, module.declare_func_in_func(id, &mut ctx.func)))
+        .map(|(name, (id, env))| {
+            let adapter = module.declare_func_in_func(id, &mut ctx.func);
+            let env = env
+                .map(|(data, layout)| (module.declare_data_in_func(data, &mut ctx.func), layout));
+            (name, (adapter, env))
+        })
         .collect();
     let spawn_refs: HashMap<_, _> = spawn_adapters
         .into_iter()
@@ -4301,8 +4331,7 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_list_drop_closures",
         "avocet_list_insert_bytes",
         "avocet_list_remove_bytes",
-        "avocet_closure_new",
-        "avocet_closure_set_release",
+        "avocet_closure_new_v1",
         "avocet_closure_entry",
         "avocet_closure_drop",
         "avocet_callback_new",
@@ -5323,50 +5352,33 @@ fn compile_native_cfg_body<M: Module>(
                 };
                 return Ok(builder.inst_results(call)[0]);
             }
-            if let Some(&adapter) = closure_refs.get(callee) {
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    (args.len().max(1) * 16) as u32,
-                    3,
-                ));
-                for (index, (word, ty)) in args.iter().enumerate() {
-                    let kind = match jit_values::value_kind(meta, ty) {
-                        Some(kind) => kind,
-                        None if capture_release_refs.contains_key(&ty.to_string()) => {
-                            avocet_rt::ValueKind::Released
+            if let Some((adapter, env)) = closure_refs.get(callee) {
+                let code = builder.ins().func_addr(ptr_ty, *adapter);
+                let (env, values) = match env {
+                    Some((env, layout)) => {
+                        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            layout.size as u32,
+                            3,
+                        ));
+                        let values = builder.ins().stack_addr(ptr_ty, slot, 0);
+                        for ((value, ty), offset) in args.iter().zip(&layout.field_offsets) {
+                            if avocet_mir::needs_rc(ty) {
+                                builder.ins().call(rt.dup, &[*value]);
+                            }
+                            store_layout_value(builder, *value, values, *offset as i32, ty);
                         }
-                        None => return Err("unsupported closure capture type".into()),
-                    };
-                    let word = float_to_word(builder, *word);
-                    if avocet_mir::needs_rc(ty) {
-                        builder.ins().call(rt.dup, &[word]);
+                        (builder.ins().symbol_value(ptr_ty, *env), values)
                     }
-                    let kind = builder.ins().iconst(types::I64, kind as i64);
-                    builder.ins().stack_store(word, slot, (index * 16) as i32);
-                    builder
-                        .ins()
-                        .stack_store(kind, slot, (index * 16 + 8) as i32);
-                }
-                let ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let code = builder.ins().func_addr(ptr_ty, adapter);
-                let count = builder.ins().iconst(types::I64, args.len() as i64);
+                    None => {
+                        let null = builder.ins().iconst(ptr_ty, 0);
+                        (null, null)
+                    }
+                };
                 let call = builder
                     .ins()
-                    .call(core_refs["avocet_closure_new"], &[code, ptr, count]);
-                let closure = builder.inst_results(call)[0];
-                for (index, (_, ty)) in args.iter().enumerate() {
-                    if jit_values::value_kind(meta, ty).is_none() {
-                        let release = builder
-                            .ins()
-                            .func_addr(ptr_ty, capture_release_refs[&ty.to_string()]);
-                        let index = builder.ins().iconst(types::I64, index as i64);
-                        builder.ins().call(
-                            core_refs["avocet_closure_set_release"],
-                            &[closure, index, release],
-                        );
-                    }
-                }
-                return Ok(closure);
+                    .call(core_refs["avocet_closure_new_v1"], &[code, env, values]);
+                return Ok(builder.inst_results(call)[0]);
             }
             if callee == "value.__invoke" {
                 let [(closure, Ty::Fn { params, ret }), rest @ ..] = args else {
@@ -5382,7 +5394,7 @@ fn compile_native_cfg_body<M: Module>(
                     let sig = builder.import_signature(jit_values::signature(abi, params, ret));
                     let mut values = vec![*closure];
                     for ((value, _), ty) in rest.iter().zip(params) {
-                        values.push(jit_values::coerce_float(builder, *value, ty));
+                        values.push(jit_values::coerce_arg(builder, *value, ty));
                     }
                     builder.ins().call_indirect(sig, address, &values)
                 };
@@ -5850,8 +5862,8 @@ fn compile_native_cfg_body<M: Module>(
                         stride.max(8) as u32,
                         3,
                     ));
-                    builder.ins().stack_store(*element, slot, 0);
                     let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    store_layout_value(builder, *element, value_ptr, 0, elem_ty);
                     let size = builder.ins().iconst(types::I64, stride as i64);
                     let call = builder.ins().call(
                         core_refs["avocet_list_insert_bytes"],
@@ -5878,7 +5890,7 @@ fn compile_native_cfg_body<M: Module>(
                     let zero = zero_value(builder, ret_clif_ty);
                     builder.ins().return_(&[zero]);
                     builder.switch_to_block(success);
-                    return Ok(zero_value(builder, ret_clif_ty));
+                    return Ok(builder.ins().iconst(types::I64, 0));
                 }
                 if matches!(kind, NativeMethod::ListPop | NativeMethod::ListRemove) {
                     let (list, elem_ty, index) = match (kind, args) {
@@ -5893,6 +5905,7 @@ fn compile_native_cfg_body<M: Module>(
                         }
                         _ => return Err("invalid List removal arguments".into()),
                     };
+                    let optional_clif_ty = clif_val_ty(result_ty);
                     let stride = list_element_stride(elem_ty, meta.structs);
                     let slot = builder.create_sized_stack_slot(StackSlotData::new(
                         StackSlotKind::ExplicitSlot,
@@ -5912,11 +5925,11 @@ fn compile_native_cfg_body<M: Module>(
                     let has_value = builder.create_block();
                     let no_value = builder.create_block();
                     let join = builder.create_block();
-                    builder.append_block_param(join, ret_clif_ty);
+                    builder.append_block_param(join, optional_clif_ty);
                     builder.ins().brif(found, has_value, &[], no_value, &[]);
                     builder.switch_to_block(has_value);
                     let some = if jit_ffi::is_niche_optional(result_ty) {
-                        builder.ins().stack_load(ret_clif_ty, slot, 0)
+                        builder.ins().stack_load(optional_clif_ty, slot, 0)
                     } else if stride > 8 {
                         let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
                         let box_size =
@@ -5928,7 +5941,7 @@ fn compile_native_cfg_body<M: Module>(
                     };
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
-                    let none = zero_value(builder, ret_clif_ty);
+                    let none = zero_value(builder, optional_clif_ty);
                     builder.ins().jump(join, &[none]);
                     builder.switch_to_block(join);
                     return Ok(builder.block_params(join)[0]);
@@ -5976,7 +5989,7 @@ fn compile_native_cfg_body<M: Module>(
                     builder.switch_to_block(continue_bb);
                     builder.ins().jump(head, &[]);
                     builder.switch_to_block(done);
-                    return Ok(zero_value(builder, ret_clif_ty));
+                    return Ok(builder.ins().iconst(types::I64, 0));
                 }
                 if matches!(kind, NativeMethod::MapGet | NativeMethod::MapRemove) {
                     let [(map, Ty::Map { .. }), (key, _)] = args else {
@@ -6057,8 +6070,8 @@ fn compile_native_cfg_body<M: Module>(
                         stride as u32,
                         3,
                     ));
-                    builder.ins().stack_store(*element, slot, 0);
                     let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    store_layout_value(builder, *element, value_ptr, 0, elem_ty);
                     let size = builder.ins().iconst(types::I64, stride as i64);
                     builder
                         .ins()
@@ -6249,23 +6262,20 @@ fn compile_native_cfg_body<M: Module>(
                                 })?;
                             builder.use_var(temp_vars[&temp].0)
                         };
+                        let record_ty = Ty::Named {
+                            name: def.name.clone(),
+                            args: Vec::new(),
+                        };
                         let fields: Vec<(Value, Ty)> = def
                             .fields
                             .iter()
                             .enumerate()
                             .map(|(i, f)| {
-                                let record_ty = Ty::Named {
-                                    name: def.name.clone(),
-                                    args: Vec::new(),
-                                };
-                                let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .field_offset(&record_ty, i)
-                                    .unwrap_or(i * 8)
-                                    as i32;
+                                let offset = meta.record_offset(&record_ty, i)?;
                                 let value = load_layout_value(&mut builder, ptr, offset, &f.ty);
-                                (value, f.ty.clone())
+                                Ok((value, f.ty.clone()))
                             })
-                            .collect();
+                            .collect::<Result<_, String>>()?;
                         let (cond, _) = emit_invariant_condition(
                             &mut builder,
                             &inv.condition,
@@ -6853,11 +6863,13 @@ fn compile_native_cfg_body<M: Module>(
                                 let (tag, _) = meta
                                     .enum_variant_tag(None, enum_name, variant)
                                     .ok_or_else(|| format!("unknown enum variant '{callee}'"))?;
-                                let tag = builder.ins().iconst(types::I64, tag);
-                                let arity = builder.ins().iconst(types::I64, args.len() as i64);
-                                let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
-                                let boxed = builder.inst_results(call)[0];
-                                for (slot, arg) in args.iter().enumerate() {
+                                // A generic enum takes its payload types from the instance.
+                                let layout = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .and_then(|ty| meta.variant_box(&ty, tag as usize))
+                                    .filter(|layout| layout.fields.len() == args.len())
+                                    .ok_or_else(|| format!("no box layout for '{callee}'"))?;
+                                let mut payloads = Vec::with_capacity(args.len());
+                                for arg in args {
                                     let (value, ty) = eval_op(
                                         &mut builder,
                                         &arg.operand,
@@ -6868,10 +6880,9 @@ fn compile_native_cfg_body<M: Module>(
                                     if avocet_mir::needs_rc(&ty) {
                                         builder.ins().call(rt.dup, &[value]);
                                     }
-                                    let offset = ((1 + slot) * 8) as i32;
-                                    builder.ins().store(MemFlags::new(), value, boxed, offset);
+                                    payloads.push(value);
                                 }
-                                boxed
+                                emit_enum_box_new(&mut builder, &rt, &layout, tag, &payloads)
                             }
                             // Perceus hands the box to an `UnwrapTry` with a heap destination:
                             // keep the payload alive and release the box.
@@ -6914,7 +6925,11 @@ fn compile_native_cfg_body<M: Module>(
                                 )?;
                                 builder.ins().load(types::I64, MemFlags::new(), boxed, 0)
                             }
-                            MirRvalue::VariantField { operand, index } => {
+                            MirRvalue::VariantField {
+                                operand,
+                                variant,
+                                index,
+                            } => {
                                 let (boxed, boxed_ty) = eval_op(
                                     &mut builder,
                                     operand,
@@ -6930,8 +6945,19 @@ fn compile_native_cfg_body<M: Module>(
                                 if jit_ffi::is_niche_optional(&boxed_ty) {
                                     boxed
                                 } else {
-                                    let offset = ((1 + index) * 8) as i32;
-                                    builder.ins().load(dest_ty, MemFlags::new(), boxed, offset)
+                                    let offset = meta
+                                        .plan_release(&boxed_ty)
+                                        .ok()
+                                        .and_then(|plan| plan.payload_offset(*variant, *index))
+                                        .ok_or_else(|| {
+                                            format!("no payload layout for {boxed_ty}")
+                                        })?;
+                                    builder.ins().load(
+                                        dest_ty,
+                                        MemFlags::new(),
+                                        boxed,
+                                        offset as i32,
+                                    )
                                 }
                             }
                             // Optional `?` returns `none` in the caller's return representation;
@@ -7685,10 +7711,7 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().brif(token, release_bb, &[], done_bb, &[]);
                                     builder.switch_to_block(release_bb);
                                     for (index, ty) in &heap_fields {
-                                        let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                            .field_offset(&old_ty, *index)
-                                            .unwrap_or(index * 8)
-                                            as i32;
+                                        let offset = meta.record_offset(&old_ty, *index)?;
                                         let child = builder.ins().load(
                                             ptr_ty,
                                             MemFlags::new(),
@@ -7710,15 +7733,17 @@ fn compile_native_cfg_body<M: Module>(
                                 let (tag, _, slots) =
                                     jit_ownership::struct_variant(meta, type_name)
                                         .ok_or("unknown struct variant")?;
-                                let tag = builder.ins().iconst(types::I64, tag);
-                                let arity = builder.ins().iconst(types::I64, slots.len() as i64);
-                                let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
-                                let boxed = builder.inst_results(call)[0];
-                                for (field, op) in fields {
-                                    let slot =
-                                        slots.iter().position(|s| s.name == *field).ok_or_else(
-                                            || format!("unknown field '{type_name}.{field}'"),
-                                        )?;
+                                let layout = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .and_then(|ty| meta.variant_box(&ty, tag as usize))
+                                    .ok_or_else(|| format!("no box layout for '{type_name}'"))?;
+                                let mut payloads = Vec::with_capacity(slots.len());
+                                for slot in slots {
+                                    let (_, op) = fields
+                                        .iter()
+                                        .find(|(field, _)| *field == slot.name)
+                                        .ok_or_else(|| {
+                                            format!("missing field '{type_name}.{}'", slot.name)
+                                        })?;
                                     let (value, _) = eval_op(
                                         &mut builder,
                                         op,
@@ -7726,10 +7751,9 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let offset = ((1 + slot) * 8) as i32;
-                                    builder.ins().store(MemFlags::new(), value, boxed, offset);
+                                    payloads.push(value);
                                 }
-                                boxed
+                                emit_enum_box_new(&mut builder, &rt, &layout, tag, &payloads)
                             }
                             MirRvalue::StructInit {
                                 type_name, fields, ..
@@ -7742,12 +7766,7 @@ fn compile_native_cfg_body<M: Module>(
                                         name: type_name.clone(),
                                         args: Vec::new(),
                                     });
-                                let sz = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .record_layout(&record_ty)
-                                    .map_or_else(
-                                        |_| meta.struct_payload_size(type_name),
-                                        |l| l.size,
-                                    );
+                                let sz = meta.record_size(&record_ty)?;
                                 let ptr = if matches!(rvalue, MirRvalue::StackStructInit { .. }) {
                                     stack_object(&mut builder, ptr_ty, sz)
                                 } else {
@@ -7773,17 +7792,17 @@ fn compile_native_cfg_body<M: Module>(
                                         )?
                                         .0
                                     };
-                                    if let Some((offset, field_ty)) =
-                                        meta.record_slot(&record_ty, fname)
-                                    {
-                                        store_layout_value(
-                                            &mut builder,
-                                            fval,
-                                            ptr,
-                                            offset as i32,
-                                            &field_ty,
-                                        );
-                                    }
+                                    let (offset, field_ty) =
+                                        meta.record_slot(&record_ty, fname).ok_or_else(|| {
+                                            format!("no layout for field '{type_name}.{fname}'")
+                                        })?;
+                                    store_layout_value(
+                                        &mut builder,
+                                        fval,
+                                        ptr,
+                                        offset as i32,
+                                        &field_ty,
+                                    );
                                 }
                                 ptr
                             }
@@ -7794,9 +7813,7 @@ fn compile_native_cfg_body<M: Module>(
                                     Ty::Tuple(elems) => elems.clone(),
                                     _ => return Err("invalid tuple type".into()),
                                 };
-                                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .record_layout(&tuple_ty)
-                                    .map_or(items.len() * 8, |layout| layout.size);
+                                let tuple_size = meta.record_size(&tuple_ty)?;
                                 let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
                                 let al_v = builder.ins().iconst(types::I64, 8);
                                 let call = builder.ins().call(rt.alloc, &[sz_v, al_v]);
@@ -7809,17 +7826,9 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                        .field_offset(&tuple_ty, i)
-                                        .map_err(|e| format!("invalid tuple layout: {e}"))?;
+                                    let offset = meta.record_offset(&tuple_ty, i)?;
                                     let elem_ty = elem_tys.get(i).unwrap_or(&Ty::I64);
-                                    store_layout_value(
-                                        &mut builder,
-                                        value,
-                                        ptr,
-                                        offset as i32,
-                                        elem_ty,
-                                    );
+                                    store_layout_value(&mut builder, value, ptr, offset, elem_ty);
                                 }
                                 ptr
                             }
@@ -8036,6 +8045,11 @@ fn compile_native_cfg_body<M: Module>(
                                 fields,
                                 ..
                             } => {
+                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .unwrap_or_else(|| Ty::Named {
+                                        name: type_name.clone(),
+                                        args: Vec::new(),
+                                    });
                                 let ptr = match token {
                                     Some(tok_op) if is_aot => {
                                         // On `fbip.fast` in AOT mode, `tok_op` is already verified
@@ -8058,7 +8072,7 @@ fn compile_native_cfg_body<M: Module>(
                                             &temp_vars,
                                         )?
                                         .0;
-                                        let sz = meta.struct_payload_size(type_name) as i64;
+                                        let sz = meta.record_size(&record_ty)? as i64;
                                         let sz_v = builder.ins().iconst(types::I64, sz);
                                         let al_v = builder.ins().iconst(types::I64, 8);
                                         let call =
@@ -8067,7 +8081,7 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => {
                                         let tok_v = builder.ins().iconst(types::I64, 0);
-                                        let sz = meta.struct_payload_size(type_name) as i64;
+                                        let sz = meta.record_size(&record_ty)? as i64;
                                         let sz_v = builder.ins().iconst(types::I64, sz);
                                         let al_v = builder.ins().iconst(types::I64, 8);
                                         let call =
@@ -8079,10 +8093,6 @@ fn compile_native_cfg_body<M: Module>(
                                 // fields stay untouched in-place!). In `fbip.cow`, `fields` has all fields.
                                 // Every operand is read before any store: on `fbip.fast` an operand
                                 // may read a field of the record being overwritten.
-                                let record_ty = Ty::Named {
-                                    name: type_name.clone(),
-                                    args: Vec::new(),
-                                };
                                 let mut values = Vec::with_capacity(fields.len());
                                 for (fname, fop) in fields {
                                     let fval = if matches!(fop, MirOperand::ConstNone) {
@@ -8103,23 +8113,18 @@ fn compile_native_cfg_body<M: Module>(
                                     };
                                     values.push((fname, fval));
                                 }
-                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
-                                    .unwrap_or_else(|| Ty::Named {
-                                        name: type_name.clone(),
-                                        args: Vec::new(),
-                                    });
                                 for (fname, fval) in values {
-                                    if let Some((offset, field_ty)) =
-                                        meta.record_slot(&record_ty, fname)
-                                    {
-                                        store_layout_value(
-                                            &mut builder,
-                                            fval,
-                                            ptr,
-                                            offset as i32,
-                                            &field_ty,
-                                        );
-                                    }
+                                    let (offset, field_ty) =
+                                        meta.record_slot(&record_ty, fname).ok_or_else(|| {
+                                            format!("no layout for field '{type_name}.{fname}'")
+                                        })?;
+                                    store_layout_value(
+                                        &mut builder,
+                                        fval,
+                                        ptr,
+                                        offset as i32,
+                                        &field_ty,
+                                    );
                                 }
                                 ptr
                             }

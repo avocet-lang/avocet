@@ -18,10 +18,10 @@ Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한�
 
 | 위치 | 분류 지점 | `v0.1.5` 이후 잔여 상태 |
 | --- | --- | --- |
-| 옵션, `Result`, enum의 payload | `payload_kind`, `leaf_payload` | 잔여 (`0.1.6-w3` 대상) |
-| 튜플 원소, 리스트 필드 | `native_tuple`, `list_field` | 잔여 (`0.1.6-w3` 대상) |
+| 옵션, `Result`, enum의 payload | `payload_kind`, `leaf_payload` | **완료 (`0.1.6-w3`, 분류 제거)** |
+| 튜플 원소, 리스트 필드 | `native_tuple`, `list_field` | **완료 (`0.1.6-w3`, 분류 제거)** |
 | 맵 값 | `map_value_supported` 등 | **완료 (`0.1.5-w2`~`w3`, `MapValuePlan` 단일화)** |
-| 클로저 캡처 | `value_kind`, `drop_symbol` | 잔여 (`0.1.6-w3`·`w5` 대상) |
+| 클로저 캡처 | `value_kind`, `drop_symbol` | **완료 (`0.1.6-w5`, 분류 제거)** |
 | 풀 원소 | `jit.rs`의 `pool_layouts`, `pool_enum_layouts` | **완료 (`0.1.6-w4`, 분류 제거)** |
 
 그 결과로 다음 문제가 있다. 2026-12-23에 `hotfix` 브랜치에서 확인했으며, `0.1.5`에서 Map과 24바이트 `Optional`/`Result` 상자 부분은 먼저 해소되었다.
@@ -30,7 +30,7 @@ Cranelift는 값이 놓이는 위치마다 다른 함수로 타입을 분류한�
 | --- | --- | --- |
 | 한 워드 값이 일부 위치에서만 거부된다. | `(1, time.ms(3))`과 enum payload `u8?`은 `E4017`이다. `Duration?` 레코드 필드도 같은 이유로 0.1.2에서 `E4017`이 되었다. | Map 값은 `0.1.5-w2` 완료; 튜플·enum·풀 잔여 (`0.1.6-w3`) |
 | 제네릭 레코드의 옵션을 필드에 둘 수 없다. | `struct H { g: Gen<i64>? }` | Map 값은 `0.1.5-w2` 완료; 레코드 필드·enum 잔여 (`0.1.6-w3`) |
-| 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` | `Optional`·`Result` 24B 상자는 `0.1.5-w5` 완료; 튜플·enum·클로저 잔여 (`0.1.6-w5`) |
+| 두 워드 값을 상자에 담을 수 없다. | `Result<Id<T>, E>`, 튜플 원소 `Id<T>?` | `Optional`·`Result` 24B 상자는 `0.1.5-w5`, 튜플·enum·클로저는 `0.1.6-w5` 완료 |
 | 분류에서 빠진 타입이 조용히 누수된다. | `Pool<Msg>`(`Msg`는 enum)는 원소를 해제하지 않았다. `pool_layouts`의 마지막 분기가 "해제 없음"이었기 때문이다. 0.1.4에서 풀에 크기 함수를 넘겨 먼저 고쳤다([풀 설계](../design/memory/pool-and-handle.md)). | `0.1.6-w4`에서 descriptor로 통합 완료 |
 | `check`를 통과한 뒤 코드 생성이 실패한다. | `Pool<Id<i64>>`는 Cranelift 검증 오류로 끝난다. 풀 슬롯은 한 워드이고 `Id<T>`는 두 워드다. | `0.1.4` Hotfix로 `E4017` 진단 전환 완료; `0.1.6-w4`에서 지원 완료 |
 
@@ -65,7 +65,7 @@ LLVM은 [`release_kind`](../../crates/avocet-codegen-mlir/src/lower.rs) 하나�
 
 ### 2. 두 워드 payload
 
-> **부분 승인 및 구현(`0.1.5-w5`, D2):** 아래 규칙 중 **옵션과 `Result`의 두 워드 payload 상자(24바이트)**는 승인되어 `0.1.5-w5`에서 HIR/MIR/Cranelift/LLVM에 구현되었다. 튜플·enum·클로저의 다중 워드 payload 확장은 나머지 RFC-0025 단계의 승인 대상으로 유지한다.
+> **구현 상태:** 옵션과 `Result`의 24바이트 상자는 `0.1.5-w5`(D2), 튜플·enum·클로저의 두 워드 값은 `0.1.6-w5`에서 구현했다.
 
 상자의 payload 오프셋을 "번호 × 8"이 아니라 앞 payload 크기의 누적으로 계산한다.
 
@@ -83,7 +83,7 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 | --- | --- | --- |
 | 맵 | `ValueDescriptorV1` + `MapValuePlan` (`0.1.5` 완료, [DESIGN-MEM-009](../design/memory/generic-map-value-storage.md)) | 유지. `MapValuePlan`을 공통 `ReleasePlan`의 Map 뷰로 연결 |
 | 풀 | `avocet_arena_new_owned(cap, kind, size, scan)`과 enum용 `avocet_arena_new_sized(cap, sizer, scan)`, 한 워드 슬롯 | descriptor를 받는 생성 함수와 descriptor 크기의 슬롯. `drop_at`이 태그를 읽으므로 enum 상자의 크기를 런타임이 알 필요가 없다. |
-| 클로저 | 한 워드 `CaptureSlot`, `ValueKind`와 해제 함수 등록 | 캡처마다 descriptor를 두어 두 워드 캡처를 허용한다. |
+| 클로저 | 한 워드 `CaptureSlot`, `ValueKind`와 해제 함수 등록 | 캡처마다 descriptor를 두어 두 워드 캡처를 허용한다. (`0.1.6-w5` 완료, [객체 구조](../design/codegen/function-values.md#data-structures)) |
 | 리스트 | 원소 종류별 해제 함수, `avocet_list_drop_sized` | 유지. 원소 간격과 크기 함수로 필요한 형태를 이미 표현하고, 간접 호출이 성능에 직접 영향을 준다. |
 
 풀의 새 함수에는 `_v1`을 붙인다. 구현 규칙은 다음과 같다.

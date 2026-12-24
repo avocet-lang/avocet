@@ -153,10 +153,10 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 | --- | --- | --- |
 | D0 | P1·P2 정확성 결함 선행 수정 | `0.1.5-w1`에서 `ValueLayouts` 기반 저장 폭 통일로 해결 |
 | D1 | `MapValuePlan`을 Map 첫 사용자로 MIR에 도입 | `0.1.5-w2`에서 구현, 향후 RFC-0025 공유 가능한 구조 유지 |
-| D2 | 두 워드 태그 상자 범위 | `0.1.5-w5`에서 RFC-0025 §2 중 `Optional`·`Result` 24B 상자만 승인·구현(16B 1-word 상자 불변). Tuple·Enum·Closure는 후속 작업 |
+| D2 | 두 워드 태그 상자 범위 | `0.1.5-w5`에서 RFC-0025 §2 중 `Optional`·`Result` 24B 상자만 승인·구현(16B 1-word 상자 불변). Tuple·Enum·Closure는 `0.1.6-w5`에서 구현 |
 | D3 | PERF-5 성능·메모리 허용 기준 | `0.1.5-w8`(Windows) 및 `0.1.5-w9`(Linux)에서 전 항목 통과 |
 | D4 | 64-bit 엔트리 ≤40B 축소 및 할당 없는 문자열 조회 | `0.1.5-w4`에서 구현(8~32B 엔트리, 1M `i64` 35.65 B/entry, 문자열 조회 0 할당) |
-| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지 |
+| D5 | 언어 공통 미지원 타입 처리 | 다중 워드 enum payload, `[{i64: str}]`, `fn(u64) -> ()` 등은 Map 예외 없이 공통 `E4017` 유지(`[{i64: str}]`은 `0.1.6-w3`, 다중 워드 enum payload는 `0.1.6-w5`에서 지원) |
 
 ## Performance Considerations
 

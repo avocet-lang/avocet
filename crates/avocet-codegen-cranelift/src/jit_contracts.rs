@@ -158,15 +158,16 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 }
                 let base_val = self.eval_expr(base)?;
                 let sname = target_type_name(&base.ty);
-                let (fidx, fty) = self
-                    .meta
-                    .struct_field_index(&sname, field)
-                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
-                let offset = self
+                let (offset, fty) = self
                     .meta
                     .record_slot(&base.ty, field)
-                    .map_or((fidx * 8) as i32, |(offset, _)| offset as i32);
-                Ok(load_layout_value(&mut self.builder, base_val, offset, fty))
+                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
+                Ok(load_layout_value(
+                    &mut self.builder,
+                    base_val,
+                    offset as i32,
+                    &fty,
+                ))
             }
             HirExprKind::Old { .. } => {
                 let var = self

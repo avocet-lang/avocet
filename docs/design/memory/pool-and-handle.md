@@ -114,8 +114,6 @@ ID 저장 공간은 16바이트다. 조회에는 식별자 비교가 추가된�
 
 LLVM은 `ffi.Ptr<T>` 원소의 풀을 다루는 함수를 Cranelift로 넘긴다.
 
-클로저의 캡처 슬롯은 한 워드라서 `Id<T>`를 캡처할 수 없다. [함수 값](../codegen/function-values.md#known-limitations)
-
 ## Related Documents
 
 [ADR-0004](../../adr/0004-pool-identity.md) · [RFC-0023](../../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md) · [Value Layout](value-layout.md) · [명세의 메모리 모델](../../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)

@@ -24,7 +24,8 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 ## Invariants
 
 - 참조 카운팅은 단일 스레드용이며 원자적 명령을 쓰지 않는다.
-- 게스트 내부의 값 배치와 WIT의 선형 메모리 배치는 별개다. 경계의 어댑터만 둘을 변환한다.
+- 게스트 내부의 값 배치와 WIT의 선형 메모리 배치는 별개다. 경계의 어댑터만 둘을 변환하며, 게스트 쪽 배치는 [`ValueLayouts`](../memory/value-layout.md)에서 얻는다.
+- 크기와 필드 오프셋은 MLIR 하강이 붙인 속성만 쓴다. 속성이 없으면 추정하지 않고 빌드 오류로 끝낸다.
 - 구현하지 않은 연산은 빌드에서 실패한다. 실행 중 실패하는 코드를 만들지 않는다.
 - 두 워드 값은 `i64` 두 개로 나눈다.
 - 주소가 스칼라 `memref.load`·`memref.store` 밖으로 나가지 않는 0차원 `memref.alloca` 슬롯은 WASM 로컬로 둔다. 호출 인자, 분기·`yield` 값, 반환값, 커널 캡처로 쓰이거나 다른 슬롯에 저장되는 슬롯만 선형 메모리에 할당한다. `i1`·`i8`·`i16` 슬롯은 저장할 때 메모리 저장과 같은 폭으로 잘라 읽는 값이 같게 한다. [`register_scalar_slots`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
@@ -43,7 +44,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 ## Testing and Verification
 
-[`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 Wasmtime에서 실행하고, 공개 예제의 결과를 네이티브와 비교한다. RFC-0022 수치 행렬 [`numeric_contract.avo`](../../../tests/wasm/numeric_contract.avo)의 출력과 `E3020`·`E3021`·`E3024`·`E3025` 트랩 코드는 JIT와 같아야 하며, WASM이 형식화하지 못하는 값은 빌드 오류여야 한다. CI는 `AVOCET_REQUIRE_WASMTIME=1`로 건너뛰지 못하게 한다. 슬롯을 로컬로 둘지 정하는 규칙은 `wasm_emit.rs`의 단위 테스트가 검사한다.
+[`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 Wasmtime에서 실행하고, 공개 예제의 결과를 네이티브와 비교한다. RFC-0022 수치 행렬 [`numeric_contract.avo`](../../../tests/wasm/numeric_contract.avo)의 출력과 `E3020`·`E3021`·`E3024`·`E3025` 트랩 코드는 JIT와 같아야 하며, WASM이 형식화하지 못하는 값은 빌드 오류여야 한다. CI는 `AVOCET_REQUIRE_WASMTIME=1`로 건너뛰지 못하게 한다. 슬롯을 로컬로 둘지 정하는 규칙과 오프셋 속성이 없는 필드 접근의 거부는 `wasm_emit.rs`의 단위 테스트가 검사한다. 한 워드보다 좁은 필드가 컴포넌트 경계를 넘는 값은 [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)가 Node.js에서 검사한다.
 
 ## Implementation Status
 
@@ -56,6 +57,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - `?` 전파, `defer`, 전역 `const`, 맵, 트레이트 메서드 호출, `old(...)`, `invariant`, 대부분의 문자열 메서드를 하강하지 못한다.
 - `f32`·`f64`·`u64` 값의 출력과 보간, `to_fixed`, 실수 `to_str`는 런타임 형식화 함수가 없어 빌드에서 거부한다.
 - 리스트 `pop`, `insert`, `remove`, `clear`는 방출 전에 호출 위치에서 `E4017`로 진단한다.
+- 공개 이름이 WIT의 kebab-case로 바뀐 뒤 겹치면(`struct Part`와 `fn part` 등) 소스 위치가 없는 오류로 빌드가 실패한다. 재현 코드와 진단 정책은 [백로그](../../roadmap/backlog.md#결함)에 있다.
 
 COR-1의 필수 비교 테스트 결과는 [Wasmtime 검증 보고서](../../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록한다. 나머지 네이티브 동작 차이는 [기술 부채](../../roadmap/technical-debt.md)로 관리한다.
 

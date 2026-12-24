@@ -41,6 +41,7 @@ related: [ADR-0006, DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-001, DESIGN-MEM-007
 ## Algorithms
 
 - 필드 오프셋은 선언 순서대로, 앞 필드의 끝을 다음 필드의 정렬로 올린 값이다.
+- enum 상자의 payload 오프셋은 태그 8바이트 뒤에서 시작해 앞 payload의 크기를 8바이트 단위로 올려 더한 값이다. `Id<T>`와 `Id<T>?`는 두 워드, 나머지는 한 워드를 차지하며 상자 크기는 variant마다 다르다(`enum_box_layout`). 옵션과 `Result`의 상자는 가장 큰 payload에 맞춰 16바이트 또는 24바이트다(`tagged_box_size`).
 - 원소 간격은 `max(size, 1)`을 정렬로 올린 값이다. 크기가 0인 타입도 간격은 1 이상이다.
 - 원소 주소는 `버퍼 + 인덱스 × 간격`이다.
 - 제네릭 레코드는 타입 인자를 필드에 대입한 뒤 계산한다.
@@ -49,7 +50,7 @@ related: [ADR-0006, DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-001, DESIGN-MEM-007
 ## Invariants
 
 - 타입의 배치는 타깃과 백엔드에 따라 달라지지 않는다.
-- 백엔드는 크기와 오프셋을 상수로 적지 않고 계산 결과를 쓴다.
+- 백엔드는 크기와 오프셋을 상수로 적지 않고 계산 결과를 쓴다. 배치를 얻지 못하면 필드 순번이나 이름으로 추정하지 않고 코드 생성 오류로 끝낸다.
 - 필드와 원소는 그 크기에 맞는 폭으로 읽고 쓴다. 더 넓게 쓰면 이웃 값을 덮어쓴다.
 - 부호 있는 타입은 부호 확장, 부호 없는 타입은 0 확장해 읽는다.
 - 같은 타입과 정의에는 항상 같은 결과를 낸다.
@@ -58,7 +59,7 @@ related: [ADR-0006, DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-001, DESIGN-MEM-007
 ## Backend-specific Considerations
 
 - **Cranelift, LLVM.** 계산 결과를 직접 사용한다. Release 런타임의 원소 해제는 타입을 나타내는 배치 문자열을 받는다.
-- **WASM.** 내부 배치는 같은 계산기를 쓴다. 컴포넌트 경계의 WIT 선형 메모리 배치는 별개이며 어댑터가 변환한다.
+- **WASM.** 내부 배치는 같은 계산기를 쓰며 enum payload의 오프셋도 같다. MLIR 하강이 `size`·`offset`·`field_offset_<i>` 속성으로 전달하고, 속성이 없는 연산은 빌드 오류다. 컴포넌트 경계의 WIT 선형 메모리 배치는 별개이며 어댑터가 변환한다. 어댑터도 게스트 쪽 배치를 `ValueLayouts`에서 얻는다.
 - **C 구조체.** `c_layout` 구조체는 헤더에서 읽은 C 배치를 따로 가지고, 호출할 때 필드별로 옮긴다.
 
 ## Testing and Verification
@@ -67,6 +68,7 @@ related: [ADR-0006, DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-001, DESIGN-MEM-007
 | --- | --- |
 | 크기, 정렬, 간격, 제네릭 대입 | `avocet-hir` 단위 테스트 |
 | ID를 담은 중첩 그래프 | [`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs)와 [교차 백엔드 보고서](../../reports/release-validation/v0.1.0-week82-value-layout-backend-validation.md) |
+| enum·튜플의 두 워드 payload, WASM 대조 | [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs) |
 | LLVM 실행 결과 | [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) |
 | 작은 필드와 원소 | [`week96_llvm_c_structs_e2e.rs`](../../../crates/avocet-cli/tests/week96_llvm_c_structs_e2e.rs), [`week91_ffi_data_e2e.rs`](../../../crates/avocet-cli/tests/week91_ffi_data_e2e.rs) |
 

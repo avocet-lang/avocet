@@ -243,10 +243,6 @@ child 비교 규칙은 셋이다.
   - borrowed 원소를 담는 stack primitive가 필요하며, 승인 대상이다.
 - **WASM:** Map equality와 여러 재귀 field Record 비교는 `E4017`이다.
 - **runtime `avocet_list_eq`:** 코드 생성이 쓰지 않는 runtime 함수와 그 단위 테스트가 남아 있다. 제거 여부는 승인 대상이다.
-- **기존 결함(이 설계와 무관):**
-  - LLVM Release는 `Holder.Maybe(Some(record))` 같은 Enum 생성과 `[Id<T>?]` List 타입을 지원하지 않아 그 함수를 Cranelift에 남긴다.
-  - native는 `Id<T>` payload를 가진 사용자 Enum을 `E4017`로 거부한다.
-  - WASM에서 FBIP reuse로 만든 Record의 `Id<T>?` field `none`이 `Some`으로 읽힌다(HEAD에서도 재현).
 
 ## Related Documents
 

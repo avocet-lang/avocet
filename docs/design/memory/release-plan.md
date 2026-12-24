@@ -47,7 +47,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 
 - `ValueLayouts`(`DESIGN-MEM-006`)의 바이트 배치 계산을 중복하거나 대체하지 않는다.
 - `ValueEqPlan`(`DESIGN-MIR-004`)의 동등 비교 의미와 MIR 비교 함수 생성을 병합하지 않는다.
-- `0.1.6-w4`(`Pool` descriptor 이관), `0.1.6-w5`(`Tuple`/`Enum` 다중 워드 상자·`Closure` descriptor 이관), `0.1.6-w6`(스코프 한정 타입 프런트엔드 진단 승격)의 범위를 `0.1.6-w3`에 선반영하지 않는다.
+- 스코프 한정 타입의 프런트엔드 진단 승격은 `0.1.6-w6`에서 다룬다.
 - 상자 없는 `Optional`(PERF-2) 및 WASM 정적 해제 생성(WASM-1)은 후속 과제로 둔다.
 
 ## Requirements
@@ -86,9 +86,10 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
   - `Runtime(RuntimeRelease)`: 런타임 소유권 해제 함수가 정해진 핸들
   - `List(ReleaseId)`: 리스트 원소 노드 참조
   - `Product { fields: Vec<(usize, ReleaseId)> }`: 튜플·레코드 상자(바이트 오프셋 + 자식 노드)
-  - `Variant { variants: Vec<Vec<ReleaseId>> }`: 상자가 있는 `Optional`·`Result`·`enum`
+  - `Variant { variants: Vec<VariantBox> }`: 상자가 있는 `Optional`·`Result`·`enum`. `VariantBox { size, fields: Vec<(usize, ReleaseId)> }`는 태그가 고르는 상자의 크기와, 상자 시작부터 잰 payload 오프셋을 갖는다.
 - `ReleaseNode { ty: Ty, layout: MemoryLayout, repr: ValueRepresentation, release: ReleaseClass }`
 - `ReleasePlan { root: ReleaseId, nodes: Vec<ReleaseNode> }`
+  - `payload_offset(variant, index)`와 `uniform_box_size(variants)`(모든 variant의 크기가 같을 때만 값이 있음)를 백엔드가 사용한다.
 - `UnsupportedRelease { ty: Ty, reason: String }`
 - `ReleasePlanner<'a>`: `ValueLayouts<'a>`, `HashMap<&'a str, &'a HirEnum>`, `RefCell<HashMap<Ty, Result<ReleasePlan, UnsupportedRelease>>>` (모듈 단위 `Ty` 캐시)
 
@@ -106,8 +107,8 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
    - `depth >= 128 || nodes.len() >= 4096`이면 즉시 `UnsupportedRelease`.
    - `ValueLayouts::memory_layout(ty)`와 `value_representation(ty)`를 조회.
    - `ty`의 구조에 따라 `Trivial` / `Runtime` / `List` / `Product` / `Variant`로 분류.
-     - `Optional(inner)` (비-niche) · `Result { ok, err }`: 최대 2-word(16B) payload(`0.1.5-w5` 완료).
-     - `enum` variant payload: 현재 단계(`w3`)에서는 1-word(8B) 상한을 유지하며 `0.1.6-w5`에서 다중 워드로 확장한다.
+     - `Optional(inner)` (비-niche) · `Result { ok, err }`: 최대 2-word(16B) payload. 두 variant의 상자 크기가 같다(16B 또는 24B).
+     - `enum` variant payload: 최대 2-word(16B). 오프셋은 태그 8B 뒤에 앞 payload의 크기를 워드 단위로 올려 누적한 값이고([배치 규칙](value-layout.md#algorithms)), 상자 크기는 variant마다 다르다.
      - `Ty::Tuple([])`: `needs_rc == false`이므로 `Trivial`.
      - 스코프 한정 타입(`ffi.View<T>`, `ffi.PinGuard<T>`, `TaskScope`, `TaskHandle<T>`): 상자·컨테이너 내부에 포함될 경우 `UnsupportedRelease`로 이중 차단한다(`w6`에서 프런트엔드 `E6010`/`E2044` 진단 승격).
 3. 결과를 캐시에 저장하고 반환한다.
@@ -164,7 +165,9 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 
 - **Cranelift (`0.1.6-w3`):** `jit_ownership.rs`의 `payload_kind`·`leaf_payload`·`native_tuple`·`list_field`, `jit_values.rs`의 `value_kind`·`drop_symbol`, `jit.rs`의 `pool_layouts` 분류가 공통 `ReleasePlan`을 소비한다. 풀은 `0.1.6-w4`부터 같은 계획으로 만든 `ValueDescriptorV1`을 Map과 공유하며 `pool_layouts`는 없어졌다.
 - **MLIR/LLVM (`0.1.6-w3`):** `lower.rs`의 독립 `release_kind`를 제거하고, `ReleasePlan`에서 직접 release layout 문자열을 인코딩한다(`list_drop_with_drop_at`에 대응하는 `D(K)` 또는 `drop_at` 생성 경로를 `llvm_lower.rs`에 연결).
-- **WASM:** 네이티브 함수 포인터를 쓰지 않으므로 `ReleasePlan` 소비 규약은 `WASM-1`에서 정한다.
+- **상자 접근:** MIR의 `variant_field(op, variant, index)`가 variant 번호를 전달하므로, 두 네이티브 백엔드는 `payload_offset`으로 payload를 읽고 쓴다. `(index + 1) × 8` 같은 자체 계산을 두지 않는다.
+- **클로저 캡처:** 캡처마다 이 계획으로 만든 `ValueDescriptorV1`을 [클로저 환경](../codegen/function-values.md#data-structures)에 넣는다.
+- **WASM:** 네이티브 함수 포인터를 쓰지 않으므로 해제 계획의 소비 규약은 `WASM-1`에서 정한다. 상자의 payload 오프셋은 같은 배치 규칙을 쓴다.
 
 ## Performance Considerations
 
@@ -191,9 +194,10 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 - MLIR/LLVM 단일화: [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../../crates/avocet-codegen-mlir/src/llvm_lower.rs)
 - 검증 테스트: [`release_plan_tests.rs`](../../../crates/avocet-mir/tests/release_plan_tests.rs), [`map_value_plan_tests.rs`](../../../crates/avocet-mir/tests/map_value_plan_tests.rs), [`release_plan_e2e.rs`](../../../crates/avocet-cli/tests/release_plan_e2e.rs) (`AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1` 통과)
 
+`0.1.6-w4`에서 `Pool`, `0.1.6-w5`에서 `Tuple`/`Enum`의 두 워드 payload와 클로저 캡처를 같은 계획으로 옮겼다(3~4단계). 검증: [`pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs), [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs).
+
 ## Known Limitations
 
-- 다중 워드 `Tuple`/`Enum` payload 상자 및 `Closure` descriptor 캡처는 `0.1.6-w5`에서 완료한다.
 - 스코프 한정 타입의 프런트엔드 진단(`E6010`/`E2044`) 승격 및 명세 동기화는 `0.1.6-w6`에서 완료한다.
 
 ## Related Documents

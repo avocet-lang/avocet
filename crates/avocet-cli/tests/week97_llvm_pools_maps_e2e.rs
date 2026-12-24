@@ -448,7 +448,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
     let source = dir.join("map_unsupported_value.avo");
     fs::write(
         &source,
-        "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
+        "enum Wrap {\n    One(TaskHandle<i64>)\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
     )
     .unwrap();
     for command in ["check", "run", "build"] {
@@ -462,7 +462,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
         let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
         assert!(diagnostic.contains("E4017"), "{diagnostic}");
         assert!(
-            diagnostic.contains("tagged payload exceeds the current one-word storage"),
+            diagnostic.contains("scoped handle cannot be stored in a box or container"),
             "{diagnostic}"
         );
         assert!(diagnostic.contains("let values:"), "{diagnostic}");
@@ -803,26 +803,31 @@ fn main() {
 }
 
 #[test]
-fn multi_word_enum_payload_still_reports_e4017() {
-    let dir = scratch("multi_word_enum_limit");
+fn a_map_holds_enums_with_two_word_payloads() {
+    let dir = scratch("multi_word_enum");
     let source = dir.join("multi_word_enum.avo");
     fs::write(
         &source,
-        "struct Item { value: i64 }\nenum Entry {\n    Empty\n    Handle(Id<Item>)\n}\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 1 })\n    let values: {i64: Entry} = {1: Entry.Handle(id)}\n    println(values.len)\n}\n",
+        "struct Item { value: i64 }\nenum Entry {\n    Empty\n    Handle(Id<Item>)\n}\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 7 })\n    let values: {i64: Entry} = {1: Entry.Handle(id), 2: Entry.Empty}\n    let found = match values[1] {\n        Entry.Handle(at) => (pool.get(at) ?? Item { value: -1 }).value,\n        Entry.Empty => 0,\n    }\n    println(\"{values.len} {found}\")\n}\n",
     )
     .unwrap();
-    let out = avocet()
-        .arg("check")
-        .arg("--error-format")
-        .arg("ai-json")
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
         .arg(&source)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "E4017", "{report}");
-    assert!(diagnostic.to_string().contains("one-word"), "{report}");
+    assert_eq!(stdout(&run), "2 7\n", "{}", text(&run));
+    for release in [false, true] {
+        let executable = exe(&dir, if release { "release" } else { "debug" });
+        let out = build(&source, release, &executable);
+        assert!(out.status.success(), "{}", text(&out));
+        let run = Command::new(executable)
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .output()
+            .unwrap();
+        assert_eq!(stdout(&run), "2 7\n", "{}", text(&run));
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

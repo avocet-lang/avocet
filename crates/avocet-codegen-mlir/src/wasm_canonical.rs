@@ -1,8 +1,10 @@
-//! Canonical ABI adapters for Avocet exports. The guest runtime uses boxed strings,
-//! eight-byte list slots, and eight-byte record fields. WIT's linear-memory layout
-//! is independent of that representation.
+//! Canonical ABI adapters for Avocet exports. The guest side of a value has the layout
+//! `ValueLayouts` gives it, which also places the fields that guest code reads. WIT's
+//! linear-memory layout, from `SizeAlign`, is independent of it.
 
 use crate::dialect::MlirFunc;
+
+use avocet_hir::{BOX_PAYLOAD_OFFSET, MemoryLayout, Ty, ValueLayouts};
 
 use wit_parser::{
     Function, Int, Resolve, SizeAlign, Type, TypeDefKind, WorldItem,
@@ -121,18 +123,19 @@ fn encode(
             } else {
                 None
             };
-            let tuple = w.alloc_fixed((count * 8) as u32);
+            let layout = w.record_layout(&results)?;
+            let tuple = w.alloc_fixed(layout.size as u32);
             if let Some(original) = original {
                 w.get(tuple);
                 w.get(original);
-                w.avocet_store(&results[0], 0)?;
+                w.avocet_store(&results[0], layout.field_offsets[0] as u32)?;
             }
             let offset = usize::from(original.is_some());
             for (i, (mutable_ty, slot)) in mutable.iter().enumerate() {
                 w.get(tuple);
                 w.get(*slot);
                 w.avocet_load(mutable_ty, 0)?;
-                w.avocet_store(mutable_ty, ((i + offset) * 8) as u32)?;
+                w.avocet_store(mutable_ty, layout.field_offsets[i + offset] as u32)?;
             }
             tuple
         };
@@ -289,45 +292,65 @@ impl Wrapper<'_> {
         self.save(WasmValType::I32)
     }
 
+    /// Loads a value stored at its own width, as guest code stores it.
     fn avocet_load(&mut self, ty: &Type, offset: u32) -> Result<(), String> {
-        self.mem(
-            match self.value_type(ty)? {
-                WasmValType::I32 => 0x28,
-                WasmValType::I64 => 0x29,
-                WasmValType::F32 => 0x2A,
-                WasmValType::F64 => 0x2B,
-            },
-            offset,
-        );
+        let load = match self.shape(ty)? {
+            Shape::Scalar(_, load, _) => load,
+            _ => 0x28, // a heap value is a pointer
+        };
+        self.mem(load, offset);
         Ok(())
     }
 
     fn avocet_store(&mut self, ty: &Type, offset: u32) -> Result<(), String> {
-        self.mem(
-            match self.value_type(ty)? {
-                WasmValType::I32 => 0x36,
-                WasmValType::I64 => 0x37,
-                WasmValType::F32 => 0x38,
-                WasmValType::F64 => 0x39,
-            },
-            offset,
-        );
+        let store = match self.shape(ty)? {
+            Shape::Scalar(_, _, store) => store,
+            _ => 0x36,
+        };
+        self.mem(store, offset);
         Ok(())
     }
 
-    fn avocet_stride(&self, ty: &Type) -> Result<u32, String> {
-        Ok(match self.shape(ty)? {
-            Shape::Scalar(_, load, _) => match load {
-                0x2C | 0x2D => 1,
-                0x2E | 0x2F => 2,
-                0x28 | 0x2A => 4,
-                0x29 | 0x2B => 8,
-                _ => unreachable!("unsupported scalar load opcode {load:#x}"),
+    /// A type with the layout of the Avocet value that `ty` carries: a scalar, or `str` for any
+    /// heap value, whose slot holds a pointer.
+    fn slot_ty(&self, ty: &Type) -> Result<Ty, String> {
+        Ok(match ty {
+            Type::Bool => Ty::Bool,
+            Type::U8 => Ty::U8,
+            Type::S8 => Ty::I8,
+            Type::U16 => Ty::U16,
+            Type::S16 => Ty::I16,
+            Type::U32 | Type::Char => Ty::U32,
+            Type::S32 => Ty::I32,
+            Type::U64 => Ty::U64,
+            Type::S64 => Ty::I64,
+            Type::F32 => Ty::F32,
+            Type::F64 => Ty::F64,
+            Type::Id(id) => match &self.resolve.types[*id].kind {
+                TypeDefKind::Type(alias) => return self.slot_ty(alias),
+                _ => Ty::Str,
             },
-            // Avocet stores heap values as one pointer in each list slot. The WIT memory
-            // representation of a record or list can be larger than this pointer slot.
-            _ => 8,
+            _ => Ty::Str,
         })
+    }
+
+    fn slot_tys(&self, types: &[Type]) -> Result<Vec<Ty>, String> {
+        types.iter().map(|ty| self.slot_ty(ty)).collect()
+    }
+
+    /// The body layout of an Avocet record or tuple with `fields`.
+    fn record_layout(&self, fields: &[Type]) -> Result<MemoryLayout, String> {
+        ValueLayouts::new(&[]).record_layout(&Ty::Tuple(self.slot_tys(fields)?))
+    }
+
+    /// The layout of the Avocet box of an enum, optional or `Result` case with `payloads`.
+    fn box_layout(&self, payloads: &[Type]) -> Result<MemoryLayout, String> {
+        ValueLayouts::new(&[]).enum_box_layout(&self.slot_tys(payloads)?)
+    }
+
+    fn avocet_stride(&self, ty: &Type) -> Result<u32, String> {
+        let layout = ValueLayouts::new(&[]).memory_layout(&self.slot_ty(ty)?)?;
+        Ok(layout.stride as u32)
     }
 
     fn lift_flat(&mut self, ty: &Type, input: &mut u32) -> Result<(), String> {
@@ -345,11 +368,12 @@ impl Wrapper<'_> {
                 *input += 2;
             }
             Shape::Record(fields) => {
-                let record = self.alloc_fixed((fields.len() * 8) as u32);
+                let layout = self.record_layout(&fields)?;
+                let record = self.alloc_fixed(layout.size as u32);
                 for (i, field) in fields.iter().enumerate() {
                     self.get(record);
                     self.lift_flat(field, input)?;
-                    self.avocet_store(field, (i * 8) as u32)?;
+                    self.avocet_store(field, layout.field_offsets[i] as u32)?;
                 }
                 self.get(record);
             }
@@ -394,13 +418,14 @@ impl Wrapper<'_> {
                 }
             }
             Shape::Record(fields) => {
-                let record = self.alloc_fixed((fields.len() * 8) as u32);
+                let layout = self.record_layout(&fields)?;
+                let record = self.alloc_fixed(layout.size as u32);
                 for (i, (field_offset, field)) in
                     self.size.field_offsets(&fields).into_iter().enumerate()
                 {
                     self.get(record);
                     self.lift_memory(field, ptr, offset + field_offset.size_wasm32() as u32)?;
-                    self.avocet_store(field, (i * 8) as u32)?;
+                    self.avocet_store(field, layout.field_offsets[i] as u32)?;
                 }
                 self.get(record);
             }
@@ -483,11 +508,12 @@ impl Wrapper<'_> {
                 .map(|ty| self.inline_variant_fields(variant, ty))
                 .transpose()?
                 .flatten();
-            self.i32(
-                8 + fields
-                    .as_ref()
-                    .map_or(u32::from(ty.is_some()) * 8, |p| p.len() as u32 * 8),
-            );
+            let layout = self.box_layout(match (&fields, ty) {
+                (Some(fields), _) => fields,
+                (None, Some(ty)) => std::slice::from_ref(ty),
+                (None, None) => &[],
+            })?;
+            self.i32(layout.size as u32);
             self.alloc();
             self.set(result);
             self.get(result);
@@ -498,16 +524,17 @@ impl Wrapper<'_> {
                 payload(self, ty)?;
                 let val = self.save(self.value_type(ty)?);
                 if let Some(fields) = fields {
+                    let record = self.record_layout(&fields)?;
                     for (i, field) in fields.iter().enumerate() {
                         self.get(result);
                         self.get(val);
-                        self.avocet_load(field, (i * 8) as u32)?;
-                        self.avocet_store(field, ((i + 1) * 8) as u32)?;
+                        self.avocet_load(field, record.field_offsets[i] as u32)?;
+                        self.avocet_store(field, layout.field_offsets[i] as u32)?;
                     }
                 } else {
                     self.get(result);
                     self.get(val);
-                    self.avocet_store(ty, 8)?;
+                    self.avocet_store(ty, layout.field_offsets[0] as u32)?;
                 }
             }
             self.op(&[0x0B]);
@@ -598,9 +625,10 @@ impl Wrapper<'_> {
         match self.shape(ty)? {
             Shape::Scalar(..) => self.get(value),
             Shape::Record(fields) => {
+                let layout = self.record_layout(&fields)?;
                 for (i, field) in fields.iter().enumerate() {
                     self.get(value);
-                    self.avocet_load(field, (i * 8) as u32)?;
+                    self.avocet_load(field, layout.field_offsets[i] as u32)?;
                     let value = self.save(self.value_type(field)?);
                     self.lower_flat(field, value)?;
                 }
@@ -633,19 +661,8 @@ impl Wrapper<'_> {
             }
             Shape::List(elem) => self.lower_list(&elem, value, ptr, offset)?,
             Shape::Record(fields) => {
-                for (i, (field_offset, field)) in
-                    self.size.field_offsets(&fields).into_iter().enumerate()
-                {
-                    self.get(value);
-                    self.avocet_load(field, (i * 8) as u32)?;
-                    let item = self.save(self.value_type(field)?);
-                    self.lower_memory(
-                        field,
-                        item,
-                        ptr,
-                        offset + field_offset.size_wasm32() as u32,
-                    )?;
-                }
+                let layout = self.record_layout(&fields)?;
+                self.lower_fields(&fields, &layout, value, ptr, offset)?;
             }
             Shape::Variant(variant) => {
                 self.get(ptr);
@@ -662,18 +679,39 @@ impl Wrapper<'_> {
                     self.get(tag);
                     self.i32(index as u32);
                     self.op(&[0x46, 0x04, 0x40]);
-                    self.get(value);
-                    if self.inline_variant_fields(&variant, case)?.is_some() {
-                        self.i32(8);
-                        self.op(&[0x6A]);
+                    // The payloads of an enum variant lie in its box, not in a record.
+                    if let Some(fields) = self.inline_variant_fields(&variant, case)? {
+                        let layout = self.box_layout(&fields)?;
+                        self.lower_fields(&fields, &layout, value, ptr, offset + payload)?;
                     } else {
-                        self.avocet_load(case, 8)?;
+                        self.get(value);
+                        self.avocet_load(case, BOX_PAYLOAD_OFFSET as u32)?;
+                        let field = self.save(self.value_type(case)?);
+                        self.lower_memory(case, field, ptr, offset + payload)?;
                     }
-                    let field = self.save(self.value_type(case)?);
-                    self.lower_memory(case, field, ptr, offset + payload)?;
                     self.op(&[0x0B]);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Lowers `fields`, which lie in the object `value` as `layout` says, to a WIT record at
+    /// `ptr + offset`.
+    fn lower_fields(
+        &mut self,
+        fields: &[Type],
+        layout: &MemoryLayout,
+        value: u32,
+        ptr: u32,
+        offset: u32,
+    ) -> Result<(), String> {
+        for (i, (field_offset, field)) in self.size.field_offsets(fields).into_iter().enumerate() {
+            self.get(value);
+            self.avocet_load(field, layout.field_offsets[i] as u32)?;
+            let item = self.save(self.value_type(field)?);
+            let field_offset = field_offset.size_wasm32() as u32;
+            self.lower_memory(field, item, ptr, offset + field_offset)?;
         }
         Ok(())
     }

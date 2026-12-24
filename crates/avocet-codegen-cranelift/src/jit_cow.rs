@@ -158,10 +158,7 @@ pub(super) fn copy_value(
                 .collect()
         }
     };
-    let layout = avocet_hir::ValueLayouts::new(meta.structs).record_layout(ty);
-    let size = layout
-        .as_ref()
-        .map_or(words.len().max(1) * 8, |layout| layout.size);
+    let size = meta.record_size(ty)?;
     // Record and tuple boxes are allocated and released 8-aligned, whatever their fields'
     // alignment (`struct Flags { a: bool }` has 1): the copy is released like the original.
     let size = builder.ins().iconst(types::I64, size as i64);
@@ -169,9 +166,7 @@ pub(super) fn copy_value(
     let call = builder.ins().call(rt.alloc, &[size, align]);
     let copy = builder.inst_results(call)[0];
     for (i, word_ty) in words.iter().enumerate() {
-        let offset = avocet_hir::ValueLayouts::new(meta.structs)
-            .field_offset(ty, i)
-            .unwrap_or(i * 8) as i32;
+        let offset = meta.record_offset(ty, i)?;
         let word = load_layout_value(builder, old, offset, word_ty);
         store_layout_value(builder, word, copy, offset, word_ty);
         if avocet_mir::needs_rc(word_ty) {

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use avocet_hir::{
-    HirEnum, HirEnumVariantKind, HirStruct, MemoryLayout, Ty, ValueLayouts, ValueRepresentation,
+    BOX_PAYLOAD_OFFSET, HirEnum, HirStruct, MemoryLayout, Ty, ValueLayouts, ValueRepresentation,
 };
 
 /// A reference to one concrete type node in a [`ReleasePlan`].
@@ -54,7 +54,15 @@ pub enum ReleaseClass {
     Runtime(RuntimeRelease),
     List(ReleaseId),
     Product { fields: Vec<(usize, ReleaseId)> },
-    Variant { variants: Vec<Vec<ReleaseId>> },
+    Variant { variants: Vec<VariantBox> },
+}
+
+/// The heap box one variant allocates: its byte size with the 8-byte tag, and the byte offset
+/// and node of each payload. The variants of an `Optional` or a `Result` share one size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VariantBox {
+    pub size: usize,
+    pub fields: Vec<(usize, ReleaseId)>,
 }
 
 /// One concrete type node in a [`ReleasePlan`].
@@ -80,6 +88,33 @@ impl ReleasePlan {
 
     pub fn is_trivial(&self) -> bool {
         matches!(self.root().release, ReleaseClass::Trivial)
+    }
+
+    /// Byte offset of payload `index` of variant `variant` in the box of the root type.
+    pub fn payload_offset(&self, variant: usize, index: usize) -> Option<usize> {
+        let ReleaseClass::Variant { variants } = &self.root().release else {
+            return None;
+        };
+        Some(variants.get(variant)?.fields.get(index)?.0)
+    }
+
+    /// The one box size of `variants`, or `None` when it depends on the tag.
+    pub fn uniform_box_size(variants: &[VariantBox]) -> Option<usize> {
+        let size = variants.first()?.size;
+        variants.iter().all(|v| v.size == size).then_some(size)
+    }
+
+    /// Whether the root value is a string, or a list of scalars or strings: a buffer foreign
+    /// code may hold, which a synchronous C callback keeps pinned while it runs (RFC-0004 rule 1).
+    pub fn is_foreign_buffer(&self) -> bool {
+        match self.root().release {
+            ReleaseClass::Runtime(RuntimeRelease::String) => true,
+            ReleaseClass::List(elem) => matches!(
+                self.nodes[elem].release,
+                ReleaseClass::Trivial | ReleaseClass::Runtime(RuntimeRelease::String)
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -247,11 +282,7 @@ impl Builder<'_, '_> {
         Ok(id)
     }
 
-    fn tagged_payload(
-        &mut self,
-        ty: &Ty,
-        max_size: usize,
-    ) -> Result<ReleaseId, UnsupportedRelease> {
+    fn tagged_payload(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedRelease> {
         if is_scoped_capability(ty) {
             return Err(Self::reject(
                 ty,
@@ -263,22 +294,13 @@ impl Builder<'_, '_> {
             .layouts
             .memory_layout(ty)
             .map_err(|e| Self::reject(ty, e))?;
-        if layout.size > max_size || layout.align > 8 {
-            let limit = if max_size <= 8 {
-                "one-word"
-            } else {
-                "two-word"
-            };
+        if layout.size > 16 || layout.align > 8 {
             return Err(Self::reject(
                 ty,
-                format!("tagged payload exceeds the current {limit} storage"),
+                "tagged payload exceeds the current two-word storage",
             ));
         }
         self.visit(ty)
-    }
-
-    fn payload(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedRelease> {
-        self.tagged_payload(ty, 8)
     }
 
     fn classify(&mut self, ty: &Ty) -> Result<ReleaseClass, UnsupportedRelease> {
@@ -305,15 +327,28 @@ impl Builder<'_, '_> {
                 Runtime(RuntimeRelease::Map)
             }
             Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Trivial,
-            Ty::Optional(inner) => Variant {
-                variants: vec![vec![], vec![self.tagged_payload(inner, 16)?]],
-            },
-            Ty::Result { ok, err } => Variant {
-                variants: vec![
-                    vec![self.tagged_payload(ok, 16)?],
-                    vec![self.tagged_payload(err, 16)?],
-                ],
-            },
+            Ty::Optional(_) | Ty::Result { .. } => {
+                let fields = match ty {
+                    Ty::Optional(inner) => vec![
+                        vec![],
+                        vec![(BOX_PAYLOAD_OFFSET, self.tagged_payload(inner)?)],
+                    ],
+                    Ty::Result { ok, err } => vec![
+                        vec![(BOX_PAYLOAD_OFFSET, self.tagged_payload(ok)?)],
+                        vec![(BOX_PAYLOAD_OFFSET, self.tagged_payload(err)?)],
+                    ],
+                    _ => unreachable!(),
+                };
+                let size = layouts
+                    .tagged_box_size(ty)
+                    .map_err(|e| Self::reject(ty, e))?;
+                Variant {
+                    variants: fields
+                        .into_iter()
+                        .map(|fields| VariantBox { size, fields })
+                        .collect(),
+                }
+            }
             // Empty tuple `()` is zero-sized and needs no RC (Invariant R1).
             Ty::Tuple(elems) if elems.is_empty() => Trivial,
             Ty::Tuple(_) => {
@@ -349,28 +384,20 @@ impl Builder<'_, '_> {
                     if def.generic_params.len() != args.len() {
                         return Err(Self::reject(ty, "enum type arguments are not concrete"));
                     }
-                    let subst: HashMap<_, _> = def
-                        .generic_params
-                        .iter()
-                        .cloned()
-                        .zip(args.iter().cloned())
-                        .collect();
-                    let variants = def
-                        .variants
-                        .iter()
-                        .map(|variant| {
-                            let fields = match &variant.kind {
-                                HirEnumVariantKind::Unit => vec![],
-                                HirEnumVariantKind::Tuple(fields) => fields
-                                    .iter()
-                                    .map(|field| field.substitute(&subst))
-                                    .collect(),
-                                HirEnumVariantKind::Struct(fields) => fields
-                                    .iter()
-                                    .map(|field| field.ty.substitute(&subst))
-                                    .collect(),
-                            };
-                            fields.iter().map(|field| self.payload(field)).collect()
+                    let variants = (0..def.variants.len())
+                        .map(|tag| {
+                            let payloads = def.variant_payloads(tag, args).unwrap_or_default();
+                            let children = payloads
+                                .iter()
+                                .map(|payload| self.tagged_payload(payload))
+                                .collect::<Result<Vec<_>, UnsupportedRelease>>()?;
+                            let layout = layouts
+                                .enum_box_layout(&payloads)
+                                .map_err(|e| Self::reject(ty, e))?;
+                            Ok(VariantBox {
+                                size: layout.size,
+                                fields: layout.field_offsets.into_iter().zip(children).collect(),
+                            })
                         })
                         .collect::<Result<_, UnsupportedRelease>>()?;
                     Variant { variants }

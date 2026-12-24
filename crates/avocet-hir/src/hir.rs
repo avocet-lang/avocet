@@ -1,6 +1,7 @@
 use avocet_diag::{ByteSpan, ContextSymbol};
 use avocet_parser::{AssignOp, BinaryOp, ContractKind, UnaryOp};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::ty::Ty;
 
@@ -237,6 +238,27 @@ pub struct HirEnum {
     pub generic_params: Vec<String>,
     pub variants: Vec<HirEnumVariant>,
     pub span: ByteSpan,
+}
+
+impl HirEnum {
+    /// The payload types of variant `tag`, in declaration order, with the enum's type parameters
+    /// replaced by `args`.
+    pub fn variant_payloads(&self, tag: usize, args: &[Ty]) -> Option<Vec<Ty>> {
+        let subst: HashMap<String, Ty> = self
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        Some(match &self.variants.get(tag)?.kind {
+            HirEnumVariantKind::Unit => Vec::new(),
+            HirEnumVariantKind::Tuple(tys) => tys.iter().map(|ty| ty.substitute(&subst)).collect(),
+            HirEnumVariantKind::Struct(fields) => fields
+                .iter()
+                .map(|field| field.ty.substitute(&subst))
+                .collect(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

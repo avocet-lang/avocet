@@ -38,7 +38,7 @@ use crate::noalias::{
 
 static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
+pub(crate) fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
     attrs
         .iter()
         .find_map(|(key, value)| match value {
@@ -1234,6 +1234,8 @@ struct LlvmIrEmitter {
     /// Scanners and sizers of the release layouts (`lower::release_layout`) emitted so far.
     dtors: HashMap<String, String>,
     map_descriptors: HashMap<String, String>,
+    /// The `ClosureEnvV1` constants, by definition.
+    closure_envs: HashMap<String, String>,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
@@ -1272,6 +1274,7 @@ impl LlvmIrEmitter {
             globals: Vec::new(),
             dtors: HashMap::new(),
             map_descriptors: HashMap::new(),
+            closure_envs: HashMap::new(),
             entry_allocas: String::new(),
             executable: false,
             c_abi: None,
@@ -1320,6 +1323,46 @@ impl LlvmIrEmitter {
         ));
         self.map_descriptors.insert(key, descriptor.clone());
         descriptor
+    }
+
+    /// The `ClosureEnvV1` constant of a closure with `count` captures, described by the
+    /// attributes of its `avocet.closure_new`.
+    fn closure_env(&mut self, count: usize, attrs: &[(String, MlirAttr)]) -> String {
+        let captures: Vec<String> = (0..count)
+            .map(|index| {
+                let int = |name: &str| generic_int_attr(attrs, &format!("{name}_{index}"));
+                let descriptor = self.map_value_descriptor(
+                    int("value_size").max(0) as usize,
+                    int("value_align").max(1) as usize,
+                    string_attr(attrs, &format!("value_release_{index}")).unwrap_or("w"),
+                );
+                let flags = if bool_attr(attrs, &format!("pinned_{index}")) {
+                    avocet_rt::CAPTURE_PINNED
+                } else {
+                    0
+                };
+                format!(
+                    "{{ ptr, i64, i64 }} {{ ptr {descriptor}, i64 {}, i64 {flags} }}",
+                    int("field_offset")
+                )
+            })
+            .collect();
+        let ty = format!("{{ i32, i32, i64, [{count} x {{ ptr, i64, i64 }}] }}");
+        let constant = format!(
+            "internal constant {ty} {{ i32 1, i32 {count}, i64 {}, [{count} x {{ ptr, i64, i64 }}] [{}] }}, align 8",
+            generic_int_attr(attrs, "size"),
+            captures.join(", ")
+        );
+        let next = format!("@avocet.closure.env.{}", self.closure_envs.len());
+        let symbol = self
+            .closure_envs
+            .entry(constant.clone())
+            .or_insert_with(|| next.clone())
+            .clone();
+        if symbol == next {
+            self.globals.push(format!("{symbol} = {constant}"));
+        }
+        symbol
     }
 
     fn emit_module(&mut self, module: &MlirModule) -> String {
@@ -3116,9 +3159,7 @@ impl LlvmIrEmitter {
                             let v = self.resolve_val(value, remap);
                             let offset = match op_name.as_str() {
                                 "avocet.variant_tag" => 0,
-                                "avocet.variant_field" => {
-                                    (generic_int_attr(attrs, "index") + 1) * 8
-                                }
+                                "avocet.variant_field" => generic_int_attr(attrs, "offset"),
                                 _ => 8,
                             };
                             self.emit_word_load(out, res, ty, &v, offset);
@@ -3868,73 +3909,48 @@ impl LlvmIrEmitter {
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
                         }
                     }
-                    // A closure (Week 95): `(word, kind)` slots the runtime takes ownership of,
-                    // the adapter of the target as entry, and a release function for each
-                    // capture the runtime does not classify, as Cranelift builds it.
+                    // A closure (Week 95): the captures in an environment laid out like a tuple of
+                    // them, which the runtime moves into the closure, and the adapter of the
+                    // target as entry, as Cranelift builds it.
                     "avocet.closure_new" if self.executable => {
                         if let Some((res, _)) = result {
                             let target = string_attr(attrs, "target").unwrap_or_default();
-                            let list = |key: &str| -> Vec<String> {
-                                attrs
-                                    .iter()
-                                    .find_map(|(name, value)| match value {
-                                        MlirAttr::StrArray(items) if name == key => {
-                                            Some(items.clone())
-                                        }
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default()
+                            let (env, values) = if operands.is_empty() {
+                                ("null".to_string(), "null".to_string())
+                            } else {
+                                let values = self.fresh("closure_env");
+                                let _ = writeln!(
+                                    self.entry_allocas,
+                                    "  {values} = alloca [{} x i8], align 8",
+                                    generic_int_attr(attrs, "size").max(1)
+                                );
+                                for (index, (operand, ty)) in operands.iter().enumerate() {
+                                    // A unit capture has no bytes.
+                                    if generic_int_attr(attrs, &format!("value_size_{index}")) == 0
+                                    {
+                                        continue;
+                                    }
+                                    let value = self.resolve_val(operand, remap);
+                                    let slot = self.fresh("closure_slot");
+                                    let _ = writeln!(
+                                        out,
+                                        "  {slot} = getelementptr i8, ptr {values}, i64 {}\n  store {} {value}, ptr {slot}, align {}",
+                                        generic_int_attr(attrs, &format!("field_offset_{index}")),
+                                        mlir_ty_to_llvm_ir(ty),
+                                        llvm_align_for_ty(ty)
+                                    );
+                                }
+                                (self.closure_env(operands.len(), attrs), values)
                             };
-                            let (kinds, layouts) = (list("kinds"), list("layouts"));
-                            let slots = self.fresh("closure_slots");
-                            let _ = writeln!(
-                                self.entry_allocas,
-                                "  {slots} = alloca [{} x i64], align 8",
-                                2 * operands.len().max(1)
-                            );
-                            for (index, (operand, ty)) in operands.iter().enumerate() {
-                                let value = self.resolve_val(operand, remap);
-                                let word = self.emit_bits_word(out, &value, ty);
-                                let slot = self.fresh("closure_slot");
-                                let _ = writeln!(
-                                    out,
-                                    "  {slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {word}, ptr {slot}, align 8",
-                                    16 * index
-                                );
-                                let kind_slot = self.fresh("closure_kind");
-                                let _ = writeln!(
-                                    out,
-                                    "  {kind_slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {}, ptr {kind_slot}, align 8",
-                                    16 * index + 8,
-                                    kinds.get(index).map_or("0", String::as_str)
-                                );
-                            }
                             self.decls
-                                .insert("declare ptr @avocet_closure_new(i64, ptr, i64)".into());
+                                .insert("declare ptr @avocet_closure_new_v1(i64, ptr, ptr)".into());
                             let entry = self.fresh("closure_entry");
-                            let closure = format_llvm_val(res);
                             let _ = writeln!(
                                 out,
-                                "  {entry} = ptrtoint ptr {} to i64\n  {closure} = call ptr @avocet_closure_new(i64 {entry}, ptr {slots}, i64 {})",
+                                "  {entry} = ptrtoint ptr {} to i64\n  {} = call ptr @avocet_closure_new_v1(i64 {entry}, ptr {env}, ptr {values})",
                                 closure_adapter_symbol(target),
-                                operands.len()
+                                format_llvm_val(res)
                             );
-                            let released = avocet_rt::ValueKind::Released as i64;
-                            for (index, kind) in kinds.iter().enumerate() {
-                                if *kind != released.to_string() {
-                                    continue;
-                                }
-                                let layout = layouts.get(index).cloned().unwrap_or_default();
-                                let release = self.release_fn(&layout);
-                                self.decls.insert(
-                                    "declare void @avocet_closure_set_release(ptr, i64, ptr)"
-                                        .into(),
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  call void @avocet_closure_set_release(ptr {closure}, i64 {index}, ptr {release})"
-                                );
-                            }
                         }
                     }
                     // `ffi.callback(f)` (Week 95). A call after `release()` traps with
@@ -4062,7 +4078,7 @@ impl LlvmIrEmitter {
                             }
                         }
                     }
-                    // An enum box: the tag, then one word per payload (Week 94).
+                    // An enum box: the tag, then each payload in whole words (Week 94).
                     "avocet.enum_new" | "avocet.enum_variant" if self.executable => {
                         if let Some((res, _)) = result {
                             self.decls
@@ -4072,7 +4088,7 @@ impl LlvmIrEmitter {
                                 out,
                                 "  {boxed} = call ptr @avocet_tagged_alloc(i64 {}, i64 {})",
                                 generic_int_attr(attrs, "tag"),
-                                operands.len()
+                                (generic_int_attr(attrs, "size") / 8 - 1).max(0)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
                                 let mut value = self.resolve_val(operand, remap);
@@ -4087,7 +4103,7 @@ impl LlvmIrEmitter {
                                 let _ = writeln!(
                                     out,
                                     "  {slot} = getelementptr i8, ptr {boxed}, i64 {}\n  store {lty} {value}, ptr {slot}, align 8",
-                                    (index + 1) * 8
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"))
                                 );
                             }
                         }
@@ -4965,23 +4981,6 @@ impl LlvmIrEmitter {
         };
     }
 
-    /// A function releasing one reference to a value of release layout `layout`, for a
-    /// closure capture the runtime does not classify (Week 95).
-    fn release_fn(&mut self, layout: &str) -> String {
-        let key = format!("release:{layout}");
-        if let Some(symbol) = self.dtors.get(&key) {
-            return symbol.clone();
-        }
-        let symbol = format!("@avocet.release.{}", self.dtors.len());
-        self.dtors.insert(key, symbol.clone());
-        let mut body = String::new();
-        self.emit_drop_value(&mut body, "%p", layout);
-        self.globals.push(format!(
-            "define internal void {symbol}(ptr %p) {{\nentry:\n{body}  ret void\n}}"
-        ));
-        symbol
-    }
-
     /// Copy-on-write of a map or pool `value` into `result` with the status ABI of `symbol`. A
     /// uniquely owned container, whose header word is zero, skips the call: the pointer then
     /// stays in a register across the updates of a loop.
@@ -5476,9 +5475,8 @@ impl LlvmIrEmitter {
         match def {
             BoxDef::Record(size, _) | BoxDef::Opt(size, _) | BoxDef::Res(size, ..) => Some(*size),
             BoxDef::Enum(variants) => {
-                let sizes: std::collections::HashSet<usize> =
-                    variants.iter().map(Vec::len).collect();
-                (sizes.len() <= 1).then(|| (1 + variants.first().map_or(0, Vec::len)) as i64 * 8)
+                let size = variants.first().map_or(8, |(size, _)| *size);
+                variants.iter().all(|(s, _)| *s == size).then_some(size)
             }
         }
     }
@@ -5502,12 +5500,11 @@ some:
         );
         let mut size = "8".to_string();
         if let Some(BoxDef::Enum(variants)) = defs.get(&id) {
-            for (tag, payloads) in variants.iter().enumerate() {
+            for (tag, (box_size, _)) in variants.iter().enumerate() {
                 let _ = writeln!(
                     body,
                     "  %is{tag} = icmp eq i64 %tag, {tag}
-  %s{tag} = select i1 %is{tag}, i64 {}, i64 {size}",
-                    (1 + payloads.len()) * 8
+  %s{tag} = select i1 %is{tag}, i64 {box_size}, i64 {size}"
                 );
                 size = format!("%s{tag}");
             }
@@ -5563,7 +5560,11 @@ entry:
             BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
             BoxDef::Opt(_, r) => vec![r],
             BoxDef::Res(_, ok, err) => vec![ok, err],
-            BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+            BoxDef::Enum(variants) => variants
+                .iter()
+                .flat_map(|(_, f)| f)
+                .map(|(r, _)| r)
+                .collect(),
         };
         let any = children.iter().any(|r| !matches!(r, Release::Word));
         if !any {
@@ -5624,10 +5625,10 @@ done:
                     .map(|tag| format!("i64 {tag}, label %v{tag}"))
                     .collect();
                 let _ = writeln!(body, "  switch i64 %tag, label %done [{}]", cases.join(" "));
-                for (tag, payloads) in variants.iter().enumerate() {
+                for (tag, (_, payloads)) in variants.iter().enumerate() {
                     let _ = writeln!(body, "v{tag}:");
-                    for (index, rel) in payloads.iter().enumerate() {
-                        release_at(self, &mut body, rel, 8 * (1 + index as i64));
+                    for (rel, offset) in payloads {
+                        release_at(self, &mut body, rel, *offset);
                     }
                     body.push_str(
                         "  br label %done
@@ -6923,13 +6924,14 @@ enum Release {
     Ref(usize),
 }
 
-/// A box definition of a release layout; payload words follow an 8-byte tag except in records.
+/// A box definition of a release layout; payloads follow an 8-byte tag except in records. An enum
+/// has the size and the managed `(child, offset)` payloads of each variant.
 #[derive(Clone, Debug)]
 enum BoxDef {
     Record(i64, Vec<(Release, i64)>),
     Opt(i64, Release),
     Res(i64, Release, Release),
-    Enum(Vec<Vec<Release>>),
+    Enum(Vec<(i64, Vec<(Release, i64)>)>),
 }
 
 impl Release {
@@ -6950,7 +6952,11 @@ fn collect_release_defs(rel: &Release, defs: &mut HashMap<usize, BoxDef>) {
                 BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
                 BoxDef::Opt(_, r) => vec![r],
                 BoxDef::Res(_, ok, err) => vec![ok, err],
-                BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+                BoxDef::Enum(variants) => variants
+                    .iter()
+                    .flat_map(|(_, f)| f)
+                    .map(|(r, _)| r)
+                    .collect(),
             };
             for child in children {
                 collect_release_defs(child, defs);
@@ -6987,6 +6993,21 @@ fn parse_release(layout: &str) -> Option<Release> {
             self.eat(b'#')?;
             usize::try_from(self.num()?).ok()
         }
+        /// `SIZE;K@OFFSET,...` of a record or an enum variant.
+        fn fields(&mut self) -> Option<(i64, Vec<(Release, i64)>)> {
+            let size = self.num()?;
+            self.eat(b';')?;
+            let mut fields = Vec::new();
+            while !matches!(self.peek()?, b')' | b'|') {
+                let rel = self.rel()?;
+                self.eat(b'@')?;
+                fields.push((rel, self.num()?));
+                if self.peek() == Some(b',') {
+                    self.i += 1;
+                }
+            }
+            Some((size, fields))
+        }
         fn rel(&mut self) -> Option<Release> {
             let c = self.peek()?;
             self.i += 1;
@@ -7022,17 +7043,7 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'R' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
-                    let size = self.num()?;
-                    self.eat(b';')?;
-                    let mut fields = Vec::new();
-                    while self.peek() != Some(b')') {
-                        let rel = self.rel()?;
-                        self.eat(b'@')?;
-                        fields.push((rel, self.num()?));
-                        if self.peek() == Some(b',') {
-                            self.i += 1;
-                        }
-                    }
+                    let (size, fields) = self.fields()?;
                     self.eat(b')')?;
                     Release::Def(id, Box::new(BoxDef::Record(size, fields)))
                 }
@@ -7069,20 +7080,10 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'E' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
-                    let mut variants = vec![Vec::new()];
-                    loop {
-                        match self.peek()? {
-                            b')' => break,
-                            b'|' => {
-                                self.i += 1;
-                                variants.push(Vec::new());
-                            }
-                            b',' => self.i += 1,
-                            _ => {
-                                let rel = self.rel()?;
-                                variants.last_mut()?.push(rel);
-                            }
-                        }
+                    let mut variants = vec![self.fields()?];
+                    while self.peek() == Some(b'|') {
+                        self.i += 1;
+                        variants.push(self.fields()?);
                     }
                     self.eat(b')')?;
                     Release::Def(id, Box::new(BoxDef::Enum(variants)))

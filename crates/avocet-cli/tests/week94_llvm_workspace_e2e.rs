@@ -257,13 +257,13 @@ fn old_map_layout_workspace_caches_are_rebuilt() {
     for (folder, current, old) in [
         (
             "cranelift-objects",
+            "avocet-cranelift-functions-closure-env-v7",
             "avocet-cranelift-functions-pool-descriptor-v6",
-            "avocet-cranelift-functions-tuple-layout-v5",
         ),
         (
             "llvm-objects",
+            "avocet-llvm-object-v8-closure-env",
             "avocet-llvm-object-v7-pool-descriptor",
-            "avocet-llvm-object-v6-tuple-layout",
         ),
     ] {
         let cache_dir = ws.join("target/release").join(folder);

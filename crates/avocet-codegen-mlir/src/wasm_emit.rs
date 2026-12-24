@@ -150,7 +150,6 @@ pub(crate) fn emit_wasm_module(
     wit: &WitGenerationReport,
     enum_tags: &HashMap<String, i32>,
 ) -> Result<WasmBinaryOutput, String> {
-    let field_offsets = collect_struct_field_offsets(module);
     let mut sig_pool: Vec<WasmFuncSig> = Vec::new();
     let mut sig_map: HashMap<WasmFuncSig, u32> = HashMap::new();
     let mut intern_sig = |sig: WasmFuncSig| -> u32 {
@@ -331,15 +330,8 @@ pub(crate) fn emit_wasm_module(
     // Map equality) reaches the diagnostic even when its caller fails too.
     let mut errors = Vec::new();
     for f in &module.functions {
-        match compile_mlir_func_to_wasm(
-            f,
-            &fn_index_map,
-            &field_offsets,
-            enum_tags,
-            imports,
-            sys_index,
-            &mut data,
-        ) {
+        match compile_mlir_func_to_wasm(f, &fn_index_map, enum_tags, imports, sys_index, &mut data)
+        {
             Ok(body) => code_bodies.push(body),
             Err(error) => errors.push(error),
         }
@@ -1166,7 +1158,6 @@ fn encode_write_stdout_body() -> Vec<u8> {
 
 struct WasmFnCompiler<'a> {
     fn_index_map: &'a HashMap<String, (u32, WasmFuncSig)>,
-    field_offsets: &'a HashMap<String, u32>,
     enum_tags: &'a HashMap<String, i32>,
     imports: u32,
     sys_index: Option<u32>,
@@ -1186,7 +1177,6 @@ impl<'a> WasmFnCompiler<'a> {
     fn new(
         func: &MlirFunc,
         fn_index_map: &'a HashMap<String, (u32, WasmFuncSig)>,
-        field_offsets: &'a HashMap<String, u32>,
         enum_tags: &'a HashMap<String, i32>,
         imports: u32,
         sys_index: Option<u32>,
@@ -1207,7 +1197,6 @@ impl<'a> WasmFnCompiler<'a> {
         }
         Self {
             fn_index_map,
-            field_offsets,
             enum_tags,
             imports,
             sys_index,
@@ -2066,17 +2055,31 @@ impl<'a> WasmFnCompiler<'a> {
                 args,
             } => {
                 if let Some((fn_idx, sig)) = self.fn_index_map.get(callee) {
-                    let arg_words: usize = args
-                        .iter()
-                        .map(|(_, ty)| mlir_ty_to_wasm_parts(ty).len())
-                        .sum();
-                    if arg_words != sig.params.len() {
+                    // The only object passed for an `i64` pair is `none` for an `Id<T>?`.
+                    let mut param_index = 0;
+                    let mut none_handles = Vec::with_capacity(args.len());
+                    for (_, ty) in args {
+                        let none = *ty == MlirType::AvocetObj
+                            && sig.params.get(param_index) == Some(&WasmValType::I64);
+                        none_handles.push(none);
+                        param_index += if none {
+                            2
+                        } else {
+                            mlir_ty_to_wasm_parts(ty).len()
+                        };
+                    }
+                    if param_index != sig.params.len() {
                         self.unsupported
                             .push(format!("call to {callee} with incorrect arity"));
                         return;
                     }
                     let mut param_index = 0;
-                    for (v, ty) in args {
+                    for ((v, ty), none) in args.iter().zip(none_handles) {
+                        if none {
+                            self.code.extend([0x42, 0, 0x42, 0]);
+                            param_index += 2;
+                            continue;
+                        }
                         let parts = mlir_ty_to_wasm_parts(ty).len();
                         if parts == 1 {
                             // Integer literals can reach a narrow parameter as i64 SSA values.
@@ -2112,8 +2115,8 @@ impl<'a> WasmFnCompiler<'a> {
                 layout_attrs,
                 ..
             } => {
-                let layout_size = attr_int(layout_attrs, "size")
-                    .unwrap_or((fields.len().max(1) * 8) as i64)
+                let layout_size = self
+                    .layout_attr("avocet.alloc_at", layout_attrs, "size")
                     .max(1) as i32;
                 // Single-threaded WASM FBIP: reuse token pointer in-place when available, else alloc.
                 if let Some(tok) = token {
@@ -2124,11 +2127,9 @@ impl<'a> WasmFnCompiler<'a> {
                     self.call_runtime(FN_ALLOC);
                 }
                 self.emit_set(result, WasmValType::I32);
-                for (fi, (fname, fv, fty)) in fields.iter().enumerate() {
-                    let offset = attr_int(layout_attrs, &format!("field_offset_{fi}"))
-                        .map(|value| value.max(0) as u32)
-                        .or_else(|| self.field_offsets.get(fname).copied())
-                        .unwrap_or((fi * 8) as u32);
+                for (fi, (_, fv, fty)) in fields.iter().enumerate() {
+                    let key = format!("field_offset_{fi}");
+                    let offset = self.layout_attr("avocet.alloc_at", layout_attrs, &key);
                     self.emit_store_typed(result, fv, fty, offset);
                 }
             }
@@ -2444,12 +2445,10 @@ impl<'a> WasmFnCompiler<'a> {
                         if let Some(&tag) =
                             attr_str(attrs, "ty").and_then(|variant| self.enum_tags.get(variant))
                         {
-                            self.emit_enum(res, tag, operands);
+                            self.emit_enum(res, tag, operands, attrs);
                             return;
                         }
-                        let size = attr_int(attrs, "size")
-                            .unwrap_or((operands.len().max(1) * 8) as i64)
-                            .max(1) as i32;
+                        let size = self.layout_attr(op_name, attrs, "size").max(1) as i32;
                         self.code.push(0x41);
                         write_i32_leb(&mut self.code, size);
                         self.call_runtime(FN_ALLOC);
@@ -2458,16 +2457,15 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_static_header(res);
                         }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
-                            let offset = attr_int(attrs, &format!("field_offset_{fi}"))
-                                .unwrap_or((fi * 8) as i64)
-                                .max(0) as u32;
+                            let key = format!("field_offset_{fi}");
+                            let offset = self.layout_attr(op_name, attrs, &key);
                             self.emit_store_typed(res, fv, fty, offset);
                         }
                     }
                 }
                 "avocet.borrow_field" => {
                     if let (Some((res, _)), Some((base, _))) = (result, operands.first()) {
-                        let offset = extract_field_offset_bytes(attrs, self.field_offsets);
+                        let offset = self.layout_attr(op_name, attrs, "offset");
                         self.emit_get(base, WasmValType::I32);
                         wasm_i32(&mut self.code, offset as i32);
                         self.code.push(0x6A);
@@ -2483,7 +2481,7 @@ impl<'a> WasmFnCompiler<'a> {
                 }
                 "avocet.field_get" => {
                     if let (Some((res, rty)), Some((base, _))) = (result, operands.first()) {
-                        let offset = extract_field_offset_bytes(attrs, self.field_offsets);
+                        let offset = self.layout_attr(op_name, attrs, "offset");
                         self.emit_load_typed(base, res, rty, offset);
                     }
                 }
@@ -2527,16 +2525,18 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_set(res, WasmValType::I32);
                         }
                         (Some((res, _)), Some((v, _)), Some("record" | "tuple")) => {
-                            let words = attr_int("words").unwrap_or(1).max(1) as u32;
-                            let mask = attr_int("heap_mask").unwrap_or(0) as u64;
-                            let size =
-                                attr_int("size").unwrap_or(i64::from(words * 8)).max(1) as u32;
+                            let size = self.layout_attr(op_name, attrs, "size").max(1);
                             let rc_offsets = attrs.iter().find_map(|(key, value)| match value {
                                 MlirAttr::StrArray(offsets) if key == "rc_offsets" => {
                                     Some(offsets.clone())
                                 }
                                 _ => None,
                             });
+                            let Some(rc_offsets) = rc_offsets else {
+                                self.unsupported
+                                    .push(format!("{op_name} without 'rc_offsets'"));
+                                return;
+                            };
                             self.emit_get(v, WasmValType::I32);
                             self.emit_set(res, WasmValType::I32);
                             // if v >= 8 (a heap payload) and its header is not 0
@@ -2564,19 +2564,7 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_get(v, WasmValType::I32);
                             wasm_i32(&mut self.code, size as i32);
                             self.code.extend([0xFC, 10, 0, 0]); // memory.copy exact layout bytes
-                            let offsets: Vec<u32> = rc_offsets
-                                .map(|offsets| {
-                                    offsets
-                                        .iter()
-                                        .filter_map(|s| s.parse::<u32>().ok())
-                                        .collect()
-                                })
-                                .unwrap_or_else(|| {
-                                    (0..words)
-                                        .filter(|i| *i < 64 && mask & (1 << i) != 0)
-                                        .map(|i| i * 8)
-                                        .collect()
-                                });
+                            let offsets = rc_offsets.iter().filter_map(|s| s.parse::<u32>().ok());
                             for offset in offsets {
                                 self.emit_get(res, WasmValType::I32);
                                 self.emit_wasm_load(WasmValType::I32, offset);
@@ -2595,7 +2583,7 @@ impl<'a> WasmFnCompiler<'a> {
                 }
                 "avocet.field_set" => {
                     if operands.len() >= 2 {
-                        let offset = extract_field_offset_bytes(attrs, self.field_offsets);
+                        let offset = self.layout_attr(op_name, attrs, "offset");
                         self.emit_store_typed(
                             &operands[0].0,
                             &operands[1].0,
@@ -2855,26 +2843,29 @@ impl<'a> WasmFnCompiler<'a> {
                             .and_then(|variant| self.enum_tags.get(variant))
                             .copied()
                     {
-                        self.emit_enum(res, tag, operands);
+                        self.emit_enum(res, tag, operands, attrs);
                     } else {
                         self.unsupported.push("unknown enum variant".into());
+                    }
+                }
+                // An `Id<T>?` has no box: it is `Some` unless its two words are zero.
+                "avocet.variant_tag" if matches!(operands.as_slice(), [(_, MlirType::I128)]) => {
+                    if let Some((res, ty)) = result {
+                        let ty = mlir_ty_to_wasm(ty);
+                        self.emit_pair_is_zero(&operands[0].0);
+                        self.code.push(0x45); // i32.eqz
+                        self.emit_coerce(WasmValType::I32, ty);
+                        self.emit_set(res, ty);
                     }
                 }
                 "avocet.variant_tag" | "avocet.variant_field" => {
                     if let (Some((res, ty)), Some((value, _))) = (result, operands.first()) {
                         let offset = if op_name == "avocet.variant_tag" {
                             0
-                        } else if let Some(index) = attr_int(attrs, "index") {
-                            (index as u32 + 1) * 8
                         } else {
-                            self.unsupported
-                                .push("enum variant field without an index".into());
-                            return;
+                            self.layout_attr(op_name, attrs, "offset")
                         };
-                        let ty = mlir_ty_to_wasm(ty);
-                        self.emit_get(value, WasmValType::I32);
-                        self.emit_wasm_load(ty, offset);
-                        self.emit_set(res, ty);
+                        self.emit_load_typed(value, res, ty, offset);
                     }
                 }
                 "avocet.call_builtin" => {
@@ -2935,7 +2926,7 @@ impl<'a> WasmFnCompiler<'a> {
                             _ => None,
                         })
                     {
-                        self.emit_enum(res, tag, operands);
+                        self.emit_enum(res, tag, operands, attrs);
                     } else {
                         self.unsupported.push(format!(
                             "builtin call to {}",
@@ -3119,20 +3110,25 @@ impl<'a> WasmFnCompiler<'a> {
                     OptionalString,
                     OptionalString,
                 ];
-                wasm_i32(&mut self.code, i32::try_from(fields.len() * 8).unwrap());
+                // Every field is a pointer to a string or to an optional, so `str` has its layout.
+                let slots = avocet_hir::Ty::Tuple(vec![avocet_hir::Ty::Str; fields.len()]);
+                let layout = avocet_hir::ValueLayouts::new(&[])
+                    .record_layout(&slots)
+                    .expect("a tuple of strings has a layout");
+                wasm_i32(&mut self.code, layout.size as i32);
                 self.call_runtime(FN_ALLOC);
                 wasm_indexed(&mut self.code, 0x21, record);
                 for (i, item) in fields.into_iter().enumerate() {
-                    let offset = i as u32 * 8;
+                    let wire_offset = i as u32 * 8;
                     wasm_indexed(&mut self.code, 0x20, wire);
                     wasm_indexed(&mut self.code, 0x20, wire);
-                    self.emit_wasm_load(WasmValType::I32, offset);
+                    self.emit_wasm_load(WasmValType::I32, wire_offset);
                     self.code.push(0x6A);
                     wasm_indexed(&mut self.code, 0x21, field);
                     wasm_indexed(&mut self.code, 0x20, record);
                     self.emit_system_value(item, field);
                     self.code.push(0xAD);
-                    self.emit_wasm_store(WasmValType::I64, offset);
+                    self.emit_wasm_store(WasmValType::I64, layout.field_offsets[i] as u32);
                 }
                 wasm_indexed(&mut self.code, 0x20, record);
                 WasmValType::I32
@@ -3599,7 +3595,24 @@ impl<'a> WasmFnCompiler<'a> {
         self.emit_wasm_store(WasmValType::I64, 0);
     }
 
-    fn emit_enum(&mut self, res: &MlirValue, tag: i32, fields: &[(MlirValue, MlirType)]) {
+    /// The layout attribute `key` of `op`, which lowering takes from `ValueLayouts`. A missing
+    /// one fails the build: this backend never derives an offset or a size by itself.
+    fn layout_attr(&mut self, op: &str, attrs: &[(String, MlirAttr)], key: &str) -> u32 {
+        let value = attr_int(attrs, key).and_then(|value| u32::try_from(value).ok());
+        value.unwrap_or_else(|| {
+            self.unsupported
+                .push(format!("{op} without layout attribute '{key}'"));
+            0
+        })
+    }
+
+    fn emit_enum(
+        &mut self,
+        res: &MlirValue,
+        tag: i32,
+        fields: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+    ) {
         // Optional IDs use the shared zero-pair niche representation, so Some(id) is the
         // ID's two lanes directly rather than an allocated tagged object.
         if tag != 0
@@ -3615,12 +3628,12 @@ impl<'a> WasmFnCompiler<'a> {
             return;
         }
 
-        // Boxed variants retain the existing eight-byte field slots. A multiword field
-        // occupies its full shared-layout size and shifts subsequent payload fields.
-        let bytes = 8 + fields
-            .iter()
-            .map(|(_, ty)| if *ty == MlirType::I128 { 16 } else { 8 })
-            .sum::<u32>();
+        // The box of a unit variant holds only the tag.
+        let bytes = if fields.is_empty() {
+            avocet_hir::BOX_PAYLOAD_OFFSET as u32
+        } else {
+            self.layout_attr("enum box", attrs, "size")
+        };
         wasm_i32(&mut self.code, bytes as i32);
         self.call_runtime(FN_ALLOC);
         self.emit_set(res, WasmValType::I32);
@@ -3628,10 +3641,9 @@ impl<'a> WasmFnCompiler<'a> {
         self.code.push(0x42);
         write_i64_leb(&mut self.code, i64::from(tag));
         self.emit_wasm_store(WasmValType::I64, 0);
-        let mut offset = 8;
-        for (field, ty) in fields {
+        for (index, (field, ty)) in fields.iter().enumerate() {
+            let offset = self.layout_attr("enum box", attrs, &format!("field_offset_{index}"));
             self.emit_store_typed(res, field, ty, offset);
-            offset += if *ty == MlirType::I128 { 16 } else { 8 };
         }
     }
 
@@ -3707,48 +3719,6 @@ impl<'a> WasmFnCompiler<'a> {
     }
 }
 
-fn collect_struct_field_offsets(module: &MlirModule) -> HashMap<String, u32> {
-    let mut offsets = HashMap::new();
-    fn scan(ops: &[MlirOp], offsets: &mut HashMap<String, u32>) {
-        for op in ops {
-            match op {
-                MlirOp::AvocetGeneric { attrs, .. } => {
-                    for (k, v) in attrs {
-                        if k == "fields"
-                            && let MlirAttr::StrArray(names) = v
-                        {
-                            for (idx, name) in names.iter().enumerate() {
-                                offsets.entry(name.clone()).or_insert((idx * 8) as u32);
-                            }
-                        }
-                    }
-                }
-                MlirOp::AvocetAllocAt { fields, .. } => {
-                    for (idx, (name, _, _)) in fields.iter().enumerate() {
-                        offsets.entry(name.clone()).or_insert((idx * 8) as u32);
-                    }
-                }
-                MlirOp::ScfIf {
-                    then_ops, else_ops, ..
-                } => {
-                    scan(then_ops, offsets);
-                    scan(else_ops, offsets);
-                }
-                MlirOp::ScfFor { body_ops, .. } | MlirOp::AffineFor { body_ops, .. } => {
-                    scan(body_ops, offsets);
-                }
-                _ => {}
-            }
-        }
-    }
-    for f in &module.functions {
-        for bb in &f.blocks {
-            scan(&bb.ops, &mut offsets);
-        }
-    }
-    offsets
-}
-
 fn attr_str<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a str> {
     attrs.iter().find_map(|(key, value)| match value {
         MlirAttr::Str(s) if key == name => Some(s.as_str()),
@@ -3761,38 +3731,6 @@ fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
         MlirAttr::Int(n) if key == name => Some(*n),
         _ => None,
     })
-}
-
-fn extract_field_offset_bytes(
-    attrs: &[(String, MlirAttr)],
-    field_offsets: &HashMap<String, u32>,
-) -> u32 {
-    for (k, v) in attrs {
-        if k == "offset"
-            && let MlirAttr::Int(i) = v
-        {
-            return (*i).max(0) as u32;
-        }
-        if k == "field"
-            && let MlirAttr::Str(name) = v
-            && let Some(&off) = field_offsets.get(name)
-        {
-            return off;
-        }
-        if let MlirAttr::Str(field) = v
-            && k == "field"
-            && let Some(index) = attrs.iter().find_map(|(key, value)| match value {
-                MlirAttr::StrArray(fields) if key == "fields" => {
-                    fields.iter().position(|candidate| candidate == field)
-                }
-                _ => None,
-            })
-            && let Some(offset) = attr_int(attrs, &format!("field_offset_{index}"))
-        {
-            return offset.max(0) as u32;
-        }
-    }
-    0
 }
 
 /// Variant name of `op` (`VectorFma`, `LinalgGeneric`, ...) for unsupported-operation errors.
@@ -3919,21 +3857,12 @@ fn for_each_region(op: &MlirOp, mut visit: impl FnMut(&[MlirOp])) {
 fn compile_mlir_func_to_wasm(
     func: &MlirFunc,
     fn_index_map: &HashMap<String, (u32, WasmFuncSig)>,
-    field_offsets: &HashMap<String, u32>,
     enum_tags: &HashMap<String, i32>,
     imports: u32,
     sys_index: Option<u32>,
     data: &mut Vec<u8>,
 ) -> Result<Vec<u8>, String> {
-    let mut comp = WasmFnCompiler::new(
-        func,
-        fn_index_map,
-        field_offsets,
-        enum_tags,
-        imports,
-        sys_index,
-        data,
-    );
+    let mut comp = WasmFnCompiler::new(func, fn_index_map, enum_tags, imports, sys_index, data);
     let ret_ty = func.return_ty.as_ref();
 
     if func.blocks.is_empty() {
@@ -4186,6 +4115,41 @@ mod tests {
             memref_ty: MlirType::MemRef0D(Box::new(MlirType::I64)),
             elem_ty: MlirType::I64,
         }
+    }
+
+    #[test]
+    fn a_field_access_without_a_layout_attribute_fails_the_build() {
+        let field_get = |attrs| {
+            let func = MlirFunc {
+                name: "f".to_string(),
+                is_private: false,
+                params: vec![crate::dialect::MlirParam {
+                    value: value("%record"),
+                    ty: MlirType::AvocetPtr,
+                    attrs: Default::default(),
+                }],
+                return_ty: None,
+                attrs: Vec::new(),
+                blocks: Vec::new(),
+            };
+            let (index, tags, mut data) = (HashMap::new(), HashMap::new(), Vec::new());
+            let mut compiler = WasmFnCompiler::new(&func, &index, &tags, 0, None, &mut data);
+            compiler.emit_op(&MlirOp::AvocetGeneric {
+                op_name: "avocet.field_get".to_string(),
+                result: Some((value("%field"), MlirType::I64)),
+                operands: vec![(value("%record"), MlirType::AvocetPtr)],
+                attrs,
+            });
+            compiler.finish("f")
+        };
+        let name = ("field".to_string(), MlirAttr::Str("x".to_string()));
+        let offset = ("offset".to_string(), MlirAttr::Int(8));
+        assert!(field_get(vec![name.clone(), offset]).is_ok());
+        let error = field_get(vec![name]).unwrap_err();
+        assert!(
+            error.contains("avocet.field_get without layout attribute 'offset'"),
+            "{error}"
+        );
     }
 
     #[test]

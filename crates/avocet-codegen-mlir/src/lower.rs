@@ -126,8 +126,7 @@ pub(crate) struct CRecordBox {
 /// kind defines an id (`#n`) that `^n` refers back to in a recursive type:
 /// `R#n(SIZE;K@OFFSET,...)` is a record or tuple, `O#n(K)` / `O#n(SIZE;K)` a `T?` box (`none` is
 /// null; 16 bytes by default), `X#n(K;K)` / `X#n(SIZE;K;K)` a `Result` box (tag 0 is `Ok`; 16
-/// bytes by default) and `E#n(K,...|...)` an enum box with one payload word per field and
-/// variant. `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
+/// bytes by default) and `E#n(SIZE;K@OFFSET,...|...)` an enum box, a variant like a record. `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
 /// words, `M` a list of lists of strings, `H` a map and `P` a `std.arena.Pool` (Week 97).
 pub(crate) fn release_layout(
     layouts: &ValueLayouts<'_>,
@@ -159,6 +158,12 @@ pub(crate) fn fn_value_words(params: &[Ty], ret: &Ty) -> bool {
     let word = |ty: &Ty| !matches!(ty, Ty::U64);
     params.iter().all(word) && word(ret)
 }
+
+/// The tag and payload types of an enum variant, and the type of the enum that holds it.
+type EnumVariantPayloads = (usize, Vec<Ty>, Ty);
+
+/// The capture types of a closure and the attributes of its `ClosureEnvV1`.
+type ClosureEnvAttrs = (Vec<Ty>, Vec<(String, MlirAttr)>);
 
 /// Whether a `mut` binding of type `ty` is passed as a slot address (see
 /// [`lower_mir_for_native_release`]); a `mut [i64]` keeps passing the list itself.
@@ -317,7 +322,7 @@ fn lower_mir_with_externs(
 
     // Emit compiler-generated atomic RC object-tree promotion helpers from Week 26.
     for spec in &program.promote_fns {
-        functions.push(lower_promote_fn_spec(spec));
+        functions.push(lower_promote_fn_spec(&value_layouts, spec));
     }
 
     MlirModule {
@@ -399,6 +404,27 @@ fn map_value_layout_attrs(size: usize, align: usize, value_ty: &Ty) -> Vec<(Stri
     ]
 }
 
+/// The `size`, `align` and `field_offset_<i>` attributes of an aggregate of `layout`.
+fn layout_attrs(layout: &avocet_hir::MemoryLayout) -> Vec<(String, MlirAttr)> {
+    let mut attrs = vec![
+        ("size".into(), MlirAttr::Int(layout.size as i64)),
+        ("align".into(), MlirAttr::Int(layout.align as i64)),
+    ];
+    attrs.extend(
+        layout
+            .field_offsets
+            .iter()
+            .enumerate()
+            .map(|(index, offset)| {
+                (
+                    format!("field_offset_{index}"),
+                    MlirAttr::Int(*offset as i64),
+                )
+            }),
+    );
+    attrs
+}
+
 /// The attributes `avocet.pool_new` and `avocet.pool.*` carry for a pool of `elem`: the layout and
 /// release encoding of its `ValueDescriptorV1`, and how a read boxes it. `None` when LLVM cannot
 /// release the element, which leaves the function to Cranelift.
@@ -434,6 +460,23 @@ fn encode_release_plan(
     layouts: &ValueLayouts<'_>,
     plan: &avocet_mir::ReleasePlan,
 ) -> Option<String> {
+    /// The managed `fields` of a record or variant as `K@OFFSET,...`.
+    fn encode_fields(
+        layouts: &ValueLayouts<'_>,
+        plan: &avocet_mir::ReleasePlan,
+        fields: &[(usize, usize)],
+        stack: &mut Vec<(usize, usize)>,
+        next: &mut usize,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        for (offset, child) in fields {
+            let kind = encode(layouts, plan, *child, stack, next)?;
+            if kind != "w" {
+                parts.push(format!("{kind}@{offset}"));
+            }
+        }
+        Some(parts.join(","))
+    }
     fn encode(
         layouts: &ValueLayouts<'_>,
         plan: &avocet_mir::ReleasePlan,
@@ -499,19 +542,13 @@ fn encode_release_plan(
         let encoded = match &node.release {
             ReleaseClass::Product { fields } => {
                 let size = layouts.record_layout(&node.ty).ok()?.size;
-                let mut parts = Vec::new();
-                for (offset, child) in fields {
-                    let kind = encode(layouts, plan, *child, stack, next)?;
-                    if kind != "w" {
-                        parts.push(format!("{kind}@{offset}"));
-                    }
-                }
-                Some(format!("R#{label}({size};{})", parts.join(",")))
+                let fields = encode_fields(layouts, plan, fields, stack, next)?;
+                Some(format!("R#{label}({size};{fields})"))
             }
             ReleaseClass::Variant { variants } => match &node.ty {
                 Ty::Optional(_) => {
                     let size = layouts.tagged_box_size(&node.ty).ok()?;
-                    let child = *variants.get(1)?.first()?;
+                    let (_, child) = *variants.get(1)?.fields.first()?;
                     let k = encode(layouts, plan, child, stack, next)?;
                     Some(if size == 16 {
                         format!("O#{label}({k})")
@@ -521,8 +558,8 @@ fn encode_release_plan(
                 }
                 Ty::Result { .. } => {
                     let size = layouts.tagged_box_size(&node.ty).ok()?;
-                    let ok = *variants.first()?.first()?;
-                    let err = *variants.get(1)?.first()?;
+                    let (_, ok) = *variants.first()?.fields.first()?;
+                    let (_, err) = *variants.get(1)?.fields.first()?;
                     let ok = encode(layouts, plan, ok, stack, next)?;
                     let err = encode(layouts, plan, err, stack, next)?;
                     Some(if size == 16 {
@@ -534,12 +571,10 @@ fn encode_release_plan(
                 _ => {
                     let variants = variants
                         .iter()
-                        .map(|fields| {
-                            fields
-                                .iter()
-                                .map(|child| encode(layouts, plan, *child, stack, next))
-                                .collect::<Option<Vec<_>>>()
-                                .map(|fields| fields.join(","))
+                        .map(|variant| {
+                            let fields =
+                                encode_fields(layouts, plan, &variant.fields, stack, next)?;
+                            Some(format!("{};{fields}", variant.size))
                         })
                         .collect::<Option<Vec<_>>>()?;
                     Some(format!("E#{label}({})", variants.join("|")))
@@ -1425,6 +1460,24 @@ impl<'a> FnLowerer<'a> {
         arity: usize,
         expected: Option<&Ty>,
     ) -> Option<(i64, Vec<Ty>)> {
+        let (tag, tys, enum_ty) = self.enum_variant_payloads(name, arity, expected)?;
+        let layout = release_layout(self.value_layouts, self.enum_defs, &enum_ty)?;
+        // Cranelift builds an enum that holds a list of itself (`Column([Node<M>])`) like any
+        // other box; one that holds itself directly or through a record it does not.
+        let self_list_only = layout
+            .match_indices('^')
+            .all(|(at, _)| layout[..at].ends_with("B("));
+        self_list_only.then_some((tag as i64, tys))
+    }
+
+    /// The tag, payload types and enum type of `Enum.Variant` with `arity` payloads, where
+    /// `expected` is the type of the enum value it builds.
+    fn enum_variant_payloads(
+        &self,
+        name: &str,
+        arity: usize,
+        expected: Option<&Ty>,
+    ) -> Option<EnumVariantPayloads> {
         let (enum_name, variant) = name.rsplit_once('.')?;
         let def = self.enum_defs.get(enum_name)?;
         // A generic enum takes its type arguments from the instance the call builds (Week 95).
@@ -1440,39 +1493,13 @@ impl<'a> FnLowerer<'a> {
                 _ => return None,
             }
         };
-        let mapping: HashMap<String, Ty> = def
-            .generic_params
-            .iter()
-            .cloned()
-            .zip(args.iter().cloned())
-            .collect();
-        let (tag, v) = def
-            .variants
-            .iter()
-            .enumerate()
-            .find(|(_, v)| v.name == variant)?;
-        let tys = match &v.kind {
-            avocet_hir::HirEnumVariantKind::Unit => Vec::new(),
-            avocet_hir::HirEnumVariantKind::Tuple(tys) => {
-                tys.iter().map(|ty| ty.substitute(&mapping)).collect()
-            }
-            // A struct variant's fields in declaration order (Week 97).
-            avocet_hir::HirEnumVariantKind::Struct(fields) => fields
-                .iter()
-                .map(|field| field.ty.substitute(&mapping))
-                .collect(),
-        };
+        let tag = def.variants.iter().position(|v| v.name == variant)?;
+        let tys = def.variant_payloads(tag, &args)?;
         let enum_ty = Ty::Named {
             name: enum_name.to_string(),
             args,
         };
-        let layout = release_layout(self.value_layouts, self.enum_defs, &enum_ty)?;
-        // Cranelift builds an enum that holds a list of itself (`Column([Node<M>])`) like any
-        // other box; one that holds itself directly or through a record it does not.
-        let self_list_only = layout
-            .match_indices('^')
-            .all(|(at, _)| layout[..at].ends_with("B("));
-        (tys.len() == arity && self_list_only).then_some((tag as i64, tys))
+        (tys.len() == arity).then_some((tag, tys, enum_ty))
     }
 
     /// The field names of the struct variant `Enum.Variant`, in declaration order.
@@ -1487,37 +1514,63 @@ impl<'a> FnLowerer<'a> {
         })
     }
 
-    /// The captures of a native closure, as Cranelift stores them: each capture's type, its
-    /// runtime `ValueKind` and, for a `Released` capture, the release layout of its value.
-    fn native_closure_captures(
-        &self,
-        args: &[avocet_mir::MirCfgArg],
-    ) -> Option<Vec<(Ty, i64, String)>> {
-        use avocet_rt::ValueKind;
-        args.iter()
-            .map(|arg| {
-                let MirOperand::Place(place) = &arg.operand else {
-                    return None;
-                };
-                let ty = self.place_avo_ty(place)?;
-                let kind = match &ty {
-                    Ty::Str => ValueKind::String,
-                    Ty::List(elem) if **elem == Ty::Str => ValueKind::StringList,
-                    Ty::List(elem) if !avocet_mir::needs_rc(elem) => ValueKind::List,
-                    Ty::Fn { params, ret } if fn_value_words(params, ret) => ValueKind::Closure,
-                    Ty::I64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => ValueKind::Scalar,
-                    Ty::Map { .. } | Ty::U64 | Ty::Fn { .. } => return None,
-                    _ => ValueKind::Released,
-                };
-                let layout = if kind == ValueKind::Released {
-                    release_layout(self.value_layouts, self.enum_defs, &ty)?
-                } else {
-                    String::new()
-                };
-                // A capture word that is not an `i64` reads back through `from_word`.
-                (ty_to_mlir(&ty) != MlirType::I128).then_some((ty, kind as i64, layout))
+    /// The `avocet.enum_new` attributes of a box of variant `tag` holding `payloads`.
+    fn enum_box_attrs(&self, name: &str, tag: i64, payloads: &[Ty]) -> Vec<(String, MlirAttr)> {
+        let mut attrs = vec![
+            ("variant".into(), MlirAttr::Str(name.to_string())),
+            ("tag".into(), MlirAttr::Int(tag)),
+        ];
+        if let Ok(layout) = self.value_layouts.enum_box_layout(payloads) {
+            attrs.extend(layout_attrs(&layout));
+        }
+        attrs
+    }
+
+    /// Byte offset of payload `index` of variant `variant` in the box `operand` holds.
+    fn payload_offset(&self, operand: &MirOperand, variant: usize, index: usize) -> Option<usize> {
+        let MirOperand::Place(place) = operand else {
+            return None;
+        };
+        match self.place_avo_ty(place)? {
+            Ty::Optional(_) | Ty::Result { .. } => {
+                (index == 0).then_some(avocet_hir::BOX_PAYLOAD_OFFSET)
+            }
+            Ty::Named { name, args } => {
+                let payloads = self
+                    .enum_defs
+                    .get(&name)?
+                    .variant_payloads(variant, &args)?;
+                let layout = self.value_layouts.enum_box_layout(&payloads).ok()?;
+                layout.field_offsets.get(index).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// The environment of a native closure, as Cranelift builds it: the capture types and the
+    /// attributes that describe their `ClosureEnvV1`. `None` when LLVM cannot store a capture.
+    fn native_closure_env(&self, args: &[avocet_mir::MirCfgArg]) -> Option<ClosureEnvAttrs> {
+        let captures = args
+            .iter()
+            .map(|arg| match &arg.operand {
+                MirOperand::Place(place) => self.place_avo_ty(place),
+                _ => None,
             })
-            .collect()
+            .collect::<Option<Vec<_>>>()?;
+        let planner = avocet_mir::ReleasePlanner::new(self.value_layouts, self.enum_defs.values());
+        let mut attrs = self.record_layout_attrs(&Ty::Tuple(captures.clone()));
+        for (index, ty) in captures.iter().enumerate() {
+            let (size, align, release) =
+                map_descriptor_attrs(self.value_layouts, self.enum_defs, ty)?;
+            let pinned = planner.plan(ty).ok()?.is_foreign_buffer();
+            attrs.extend([
+                (format!("value_size_{index}"), MlirAttr::Int(size as i64)),
+                (format!("value_align_{index}"), MlirAttr::Int(align as i64)),
+                (format!("value_release_{index}"), MlirAttr::Str(release)),
+                (format!("pinned_{index}"), MlirAttr::Bool(pinned)),
+            ]);
+        }
+        Some((captures, attrs))
     }
 
     fn field_offset(&self, record: &Ty, field: &str) -> Option<usize> {
@@ -1603,26 +1656,9 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn record_layout_attrs(&self, record: &Ty) -> Vec<(String, MlirAttr)> {
-        let Ok(layout) = self.value_layouts.record_layout(record) else {
-            return Vec::new();
-        };
-        let mut attrs = vec![
-            ("size".into(), MlirAttr::Int(layout.size as i64)),
-            ("align".into(), MlirAttr::Int(layout.align as i64)),
-        ];
-        attrs.extend(
-            layout
-                .field_offsets
-                .iter()
-                .enumerate()
-                .map(|(index, offset)| {
-                    (
-                        format!("field_offset_{index}"),
-                        MlirAttr::Int(*offset as i64),
-                    )
-                }),
-        );
-        attrs
+        self.value_layouts
+            .record_layout(record)
+            .map_or_else(|_| Vec::new(), |layout| layout_attrs(&layout))
     }
 
     /// [`Self::record_layout_attrs`] with `field_offset_<i>` keyed by the position of each
@@ -2131,7 +2167,10 @@ impl<'a> FnLowerer<'a> {
         let res = self.fresh_val();
         // The only object value an `Id<T>?` slot or field takes is `none`, its zero handle
         // (Week 97): a pointer-wide `none` would leave the high word unset.
-        if self.native_release && *to == MlirType::I128 && *from == MlirType::AvocetObj {
+        if (self.native_release || self.wasm)
+            && *to == MlirType::I128
+            && *from == MlirType::AvocetObj
+        {
             ops.push(MlirOp::ConstInt {
                 result: res.clone(),
                 value: 0,
@@ -2146,6 +2185,25 @@ impl<'a> FnLowerer<'a> {
             attrs: Vec::new(),
         });
         res
+    }
+
+    /// `value` stored where a `target` goes: a literal `none`, which lowers to a null object,
+    /// becomes the two-word zero handle of an `Id<T>?` in native Release and WASM.
+    fn coerce_none(
+        &mut self,
+        target: &MlirType,
+        value: MlirValue,
+        ty: MlirType,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        if (self.native_release || self.wasm)
+            && *target == MlirType::I128
+            && ty == MlirType::AvocetObj
+        {
+            let value = self.coerce_type(value, &ty, target, ops);
+            return (value, MlirType::I128);
+        }
+        (value, ty)
     }
 
     /// The type of `field` of a value of type `record`, with its type arguments applied.
@@ -2216,7 +2274,9 @@ impl<'a> FnLowerer<'a> {
                 (v, to)
             }
             // `none` for an `Id<T>?` field (Week 97).
-            Some(MlirType::I128) if self.native_release && ty == MlirType::AvocetObj => {
+            Some(MlirType::I128)
+                if (self.native_release || self.wasm) && ty == MlirType::AvocetObj =>
+            {
                 let v = self.coerce_type(value, &ty, &MlirType::I128, ops);
                 (v, MlirType::I128)
             }
@@ -2449,11 +2509,15 @@ impl<'a> FnLowerer<'a> {
                 if let Some(ty) = self.place_avo_ty(base) {
                     let parent = self.lower_wasm_make_unique(base, &ty, ops);
                     let res = self.fresh_val();
+                    let mut attrs = vec![("field".into(), MlirAttr::Str(field.clone()))];
+                    if let Some(offset) = self.field_offset(&ty, field) {
+                        attrs.push(("offset".into(), MlirAttr::Int(offset as i64)));
+                    }
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.borrow_field".into(),
                         result: Some((res.clone(), MlirType::AvocetPtr)),
                         operands: vec![parent],
-                        attrs: vec![("field".into(), MlirAttr::Str(field.clone()))],
+                        attrs,
                     });
                     return (res, MlirType::AvocetPtr);
                 }
@@ -2844,26 +2908,24 @@ impl<'a> FnLowerer<'a> {
             MirRvalue::StructInit {
                 type_name, fields, ..
             } if self.native_release
-                && let Some((tag, _)) =
+                && let Some((tag, payload_tys)) =
                     self.native_enum_variant(type_name, fields.len(), expected_avo_ty)
                 && let Some(order) = self.struct_variant_fields(type_name) =>
             {
                 let mut operands = Vec::with_capacity(order.len());
-                for name in &order {
+                for (name, ty) in order.iter().zip(&payload_tys) {
                     let Some((_, op)) = fields.iter().find(|(field, _)| field == name) else {
                         continue;
                     };
-                    operands.push(self.lower_operand(op, ops));
+                    let (value, value_ty) = self.lower_operand(op, ops);
+                    operands.push(self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops));
                 }
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.enum_new".into(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: vec![
-                        ("variant".into(), MlirAttr::Str(type_name.clone())),
-                        ("tag".into(), MlirAttr::Int(tag)),
-                    ],
+                    attrs: self.enum_box_attrs(type_name, tag, &payload_tys),
                 });
                 (res, MlirType::AvocetObj)
             }
@@ -2881,12 +2943,36 @@ impl<'a> FnLowerer<'a> {
                     let (fv, fty) = self.lower_operand(fop, ops);
                     operands.push(self.coerce_to_field(&record_ty, fname, fv, fty, ops));
                 }
+                // The payloads of a struct variant are stored in declaration order.
+                let mut variant_attrs = Vec::new();
+                if self.wasm
+                    && let Some((_, tys, _)) =
+                        self.enum_variant_payloads(type_name, fields.len(), expected_avo_ty)
+                    && let Some(order) = self.struct_variant_fields(type_name)
+                {
+                    let mut ordered = Vec::with_capacity(order.len());
+                    for (name, ty) in order.iter().zip(&tys) {
+                        if let Some(at) = names.iter().position(|field| field == name) {
+                            let (value, value_ty) = operands[at].clone();
+                            ordered.push(self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops));
+                        }
+                    }
+                    operands = ordered;
+                    names = order;
+                    if let Ok(layout) = self.value_layouts.enum_box_layout(&tys) {
+                        variant_attrs = layout_attrs(&layout);
+                    }
+                }
                 let res = self.fresh_val();
                 let mut attrs = vec![
                     ("ty".to_string(), MlirAttr::Str(type_name.clone())),
                     ("fields".to_string(), MlirAttr::StrArray(names.clone())),
                 ];
-                attrs.extend(self.operand_layout_attrs(&record_ty, &names));
+                if variant_attrs.is_empty() {
+                    attrs.extend(self.operand_layout_attrs(&record_ty, &names));
+                } else {
+                    attrs.extend(variant_attrs);
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.alloc_struct".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
@@ -3009,7 +3095,9 @@ impl<'a> FnLowerer<'a> {
                 (res, res_ty)
             }
             MirRvalue::TupleInit(elems) => {
+                // The literal `()` has the type `()`, not that of a tuple.
                 let record_ty = expected_avo_ty
+                    .filter(|ty| **ty != Ty::Unit)
                     .cloned()
                     .unwrap_or_else(|| Ty::Tuple(Vec::new()));
                 let operands: Vec<_> = elems
@@ -3178,10 +3266,14 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::I64)
             }
-            MirRvalue::VariantField { operand, index } => {
+            MirRvalue::VariantField {
+                operand,
+                variant,
+                index,
+            } => {
                 let (v, ty) = self.lower_operand(operand, ops);
                 // `ffi.Ptr?` and `Id<T>?` use the zero niche: the value is its own payload.
-                if self.native_release
+                if (self.native_release || self.wasm && ty == MlirType::I128)
                     && let MirOperand::Place(place) = operand
                     && let Some(box_ty) = self.place_avo_ty(place)
                     && avocet_hir::is_niche_optional(&box_ty)
@@ -3190,11 +3282,15 @@ impl<'a> FnLowerer<'a> {
                 }
                 let out_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
+                let mut attrs = vec![("index".to_string(), MlirAttr::Int(*index as i64))];
+                if let Some(offset) = self.payload_offset(operand, *variant, *index) {
+                    attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.variant_field".to_string(),
                     result: Some((res.clone(), out_ty.clone())),
                     operands: vec![(v, ty)],
-                    attrs: vec![("index".to_string(), MlirAttr::Int(*index as i64))],
+                    attrs,
                 });
                 (res, out_ty)
             }
@@ -3679,10 +3775,10 @@ impl<'a> FnLowerer<'a> {
                 // through that entry with the Cranelift word ABI.
                 if self.native_release
                     && let Some(target) = callee.strip_prefix("value.__closure$")
-                    && let Some(captures) = self.native_closure_captures(args)
+                    && let Some((captures, env)) = self.native_closure_env(args)
                 {
                     let mut operands = Vec::with_capacity(args.len());
-                    for (arg, (ty, _, _)) in args.iter().zip(&captures) {
+                    for (arg, ty) in args.iter().zip(&captures) {
                         let value = self.lower_operand(&arg.operand, ops);
                         if avocet_mir::needs_rc(ty) {
                             ops.push(MlirOp::AvocetDup {
@@ -3698,21 +3794,11 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.closure_new".into(),
                         result: Some((res.clone(), MlirType::AvocetObj)),
                         operands,
-                        attrs: vec![
-                            ("target".into(), MlirAttr::Str(target.to_string())),
-                            (
-                                "kinds".into(),
-                                MlirAttr::StrArray(
-                                    captures.iter().map(|(_, k, _)| k.to_string()).collect(),
-                                ),
-                            ),
-                            (
-                                "layouts".into(),
-                                MlirAttr::StrArray(
-                                    captures.iter().map(|(_, _, l)| l.clone()).collect(),
-                                ),
-                            ),
-                        ],
+                        attrs: [
+                            vec![("target".into(), MlirAttr::Str(target.to_string()))],
+                            env,
+                        ]
+                        .concat(),
                     });
                     return (res, MlirType::AvocetObj);
                 }
@@ -3774,7 +3860,8 @@ impl<'a> FnLowerer<'a> {
                 {
                     let mut operands = Vec::with_capacity(args.len());
                     for (arg, ty) in args.iter().zip(payload_tys.iter()) {
-                        let value = self.lower_operand(&arg.operand, ops);
+                        let (value, value_ty) = self.lower_operand(&arg.operand, ops);
+                        let value = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
                         if avocet_mir::needs_rc(ty) {
                             ops.push(MlirOp::AvocetDup {
                                 value: value.0.clone(),
@@ -3789,10 +3876,7 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.enum_new".into(),
                         result: Some((res.clone(), MlirType::AvocetObj)),
                         operands,
-                        attrs: vec![
-                            ("variant".into(), MlirAttr::Str(callee.clone())),
-                            ("tag".into(), MlirAttr::Int(tag)),
-                        ],
+                        attrs: self.enum_box_attrs(callee, tag, &payload_tys),
                     });
                     return (res, MlirType::AvocetObj);
                 }
@@ -3804,7 +3888,8 @@ impl<'a> FnLowerer<'a> {
                     && method == "push"
                     && let [arg] = method_args
                 {
-                    let value = self.lower_operand(&arg.operand, ops);
+                    let (value, value_ty) = self.lower_operand(&arg.operand, ops);
+                    let value = self.coerce_none(&ty_to_mlir(&elem), value, value_ty, ops);
                     // A shared list is copied before the push, as Cranelift's native path does
                     // for `xs.push(v)` (MIR inserts `make_unique` only for a `mut` argument).
                     let list_ty = Ty::List(elem.clone());
@@ -3847,7 +3932,8 @@ impl<'a> FnLowerer<'a> {
                                 return (self.emit_default_value(&ret_ty, ops), ret_ty);
                             };
                             let index = self.lower_operand(&index.operand, ops);
-                            let value = self.lower_operand(&value.operand, ops);
+                            let (value, value_ty) = self.lower_operand(&value.operand, ops);
+                            let value = self.coerce_none(&ty_to_mlir(&elem), value, value_ty, ops);
                             if avocet_mir::needs_rc(&elem) {
                                 ops.push(MlirOp::AvocetDup {
                                     value: value.0.clone(),
@@ -4288,6 +4374,32 @@ impl<'a> FnLowerer<'a> {
                 // WASM formats an integer from its 64-bit word, and an `i32` word does not say
                 // whether it holds a `u32`: widen narrow integers with their signedness first.
                 let mut lowered_args = lowered_args;
+                let mut box_attrs = Vec::new();
+                if self.wasm {
+                    let tagged = |payload: &Ty| (vec![payload.clone()], expected_avo_ty);
+                    let (payload_tys, tagged_ty) = match (callee.as_str(), expected_avo_ty) {
+                        ("Some", Some(Ty::Optional(inner))) => tagged(inner),
+                        ("Ok", Some(Ty::Result { ok, .. })) => tagged(ok),
+                        ("Err", Some(Ty::Result { err, .. })) => tagged(err),
+                        _ => self
+                            .enum_variant_payloads(callee, args.len(), expected_avo_ty)
+                            .map_or_else(Default::default, |(_, tys, _)| (tys, None)),
+                    };
+                    // One payload is at the same offset in a tagged box and in an enum box; the
+                    // tagged box has the size of its widest payload.
+                    if let Ok(mut layout) = self.value_layouts.enum_box_layout(&payload_tys) {
+                        if let Some(Ok(size)) =
+                            tagged_ty.map(|ty| self.value_layouts.tagged_box_size(ty))
+                        {
+                            layout.size = size;
+                        }
+                        box_attrs = layout_attrs(&layout);
+                    }
+                    for (lowered, ty) in lowered_args.iter_mut().zip(&payload_tys) {
+                        let (value, value_ty) = lowered.clone();
+                        *lowered = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
+                    }
+                }
                 if self.wasm && matches!(callee.as_str(), "$print" | "$println") {
                     for (arg, lowered) in args.iter().zip(lowered_args.iter_mut()) {
                         let (value, ty) = lowered.clone();
@@ -4305,6 +4417,7 @@ impl<'a> FnLowerer<'a> {
                 let res_ty = expected_ty.cloned().unwrap_or(MlirType::AvocetObj);
                 let res = self.fresh_val();
                 let mut attrs = vec![("callee".to_string(), MlirAttr::Str(callee.clone()))];
+                attrs.extend(box_attrs);
                 if self.native_release
                     && matches!(callee.as_str(), "Some" | "Ok" | "Err")
                     && let Some(dest_ty) = expected_avo_ty
@@ -6442,7 +6555,7 @@ fn lower_switch_match(
 }
 
 /// Lowers a Week 26 [`PromoteFnSpec`] into a private MLIR helper function in the `avocet` dialect.
-fn lower_promote_fn_spec(spec: &PromoteFnSpec) -> MlirFunc {
+fn lower_promote_fn_spec(layouts: &ValueLayouts<'_>, spec: &PromoteFnSpec) -> MlirFunc {
     let arg_ty = ty_to_mlir(&spec.target_ty);
     let obj = MlirValue("arg0".to_string());
     let mut ops = Vec::new();
@@ -6464,11 +6577,15 @@ fn lower_promote_fn_spec(spec: &PromoteFnSpec) -> MlirFunc {
                 let child_val = MlirValue(format!("{next_id}"));
                 next_id += 1;
                 let child_ty = ty_to_mlir(&f.field_ty);
+                let mut attrs = vec![("field".to_string(), MlirAttr::Str(f.field_name.clone()))];
+                if let Ok(offset) = layouts.field_offset(&spec.target_ty, f.field_index) {
+                    attrs.push(("offset".to_string(), MlirAttr::Int(offset as i64)));
+                }
                 child_ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.field_get".to_string(),
                     result: Some((child_val.clone(), child_ty.clone())),
                     operands: vec![(obj.clone(), arg_ty.clone())],
-                    attrs: vec![("field".to_string(), MlirAttr::Str(f.field_name.clone()))],
+                    attrs,
                 });
                 child_ops.push(MlirOp::AvocetPromoteAtomic {
                     value: child_val,

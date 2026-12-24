@@ -147,9 +147,8 @@ pub fn file_segment(text: &str) -> String {
 
 /// The identity of Cranelift function packs. Cranelift's own key covers the function, the
 /// target and the flags, and each entry carries the Cranelift version.
-const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-pool-descriptor-v6";
-const CRANELIFT_CANARY_IDENTITY: &str =
-    "avocet-cranelift-functions-pool-descriptor-v6-map-slot-canary";
+const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-closure-env-v7";
+const CRANELIFT_CANARY_IDENTITY: &str = "avocet-cranelift-functions-closure-env-v7-map-slot-canary";
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
 
 fn cranelift_identity() -> &'static str {

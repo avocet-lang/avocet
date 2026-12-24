@@ -236,10 +236,12 @@ pub enum MirRvalue {
     PropagateTry(MirOperand),
     /// Discriminant of a non-null tagged box (`Result`: `Ok` 0 / `Err` 1; enum: variant index).
     VariantTag(MirOperand),
-    /// Payload slot `index` of a non-null tagged box (`Some`/`Ok`/`Err` use slot 0). The
-    /// result borrows from the box; Perceus duplicates it into an RC-managed destination.
+    /// Payload `index` of a non-null tagged box known to hold variant `variant`, numbered like
+    /// the variants of its release plan (`Some`: 1, `Ok`: 0, `Err`: 1, enum: variant index).
+    /// The variant decides the payload's offset. The result borrows from the box; Perceus duplicates it into an RC-managed destination.
     VariantField {
         operand: MirOperand,
+        variant: usize,
         index: usize,
     },
     IterNext(MirOperand),
@@ -386,8 +388,12 @@ impl fmt::Display for MirRvalue {
             }
             MirRvalue::UnwrapTry(op) => write!(f, "unwrap_try({op})"),
             MirRvalue::VariantTag(op) => write!(f, "variant_tag({op})"),
-            MirRvalue::VariantField { operand, index } => {
-                write!(f, "variant_field({operand}, {index})")
+            MirRvalue::VariantField {
+                operand,
+                variant,
+                index,
+            } => {
+                write!(f, "variant_field({operand}, {variant}, {index})")
             }
             MirRvalue::PropagateTry(op) => write!(f, "propagate_try({op})"),
             MirRvalue::IterNext(op) => write!(f, "iter_next({op})"),

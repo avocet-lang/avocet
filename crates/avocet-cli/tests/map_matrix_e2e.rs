@@ -1439,9 +1439,9 @@ fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
     // 1. Approved unsupported native Map values report identical E4017 across check/run/build.
     let unsupported_cases = [
         (
-            "multi_word_enum",
-            "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
-            "one-word",
+            "scoped_enum",
+            "enum Wrap {\n    One(TaskHandle<i64>)\n}\nfn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+            "scoped",
         ),
         (
             "scoped_handle",

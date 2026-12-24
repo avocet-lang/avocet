@@ -58,7 +58,7 @@ COR-6 하강 방식: Cranelift는 정수 연산의 결과와 오버플로 플래
 
 ## Known Limitations
 
-클로저 환경의 슬롯은 한 워드라서 두 워드 값을 담지 못한다.
+두 워드보다 큰 값의 표현은 없다. 태그 상자의 payload 하나는 최대 16바이트다.
 
 ## Related Documents
 

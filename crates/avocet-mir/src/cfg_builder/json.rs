@@ -18,6 +18,7 @@ impl CfgFnBuilder<'_> {
             *ok.clone(),
             MirRvalue::VariantField {
                 operand: value.clone(),
+                variant: 0,
                 index: 0,
             },
             span,

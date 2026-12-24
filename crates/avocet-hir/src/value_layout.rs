@@ -8,6 +8,10 @@ use std::collections::HashMap;
 
 use crate::{HirStruct, Ty};
 
+/// Byte offset of the first payload in the heap box of an enum, `Optional` or `Result`, after
+/// the 8-byte tag.
+pub const BOX_PAYLOAD_OFFSET: usize = 8;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemoryLayout {
     pub size: usize,
@@ -246,7 +250,33 @@ impl<'a> ValueLayouts<'a> {
                 return Err(format!("'{other}' is not an Optional or Result tagged box"));
             }
         };
-        Ok(8 + align_up(max_payload.max(1), 8))
+        Ok(BOX_PAYLOAD_OFFSET + align_up(max_payload.max(1), 8))
+    }
+
+    /// Layout of the heap box of one enum variant holding `payloads`: an 8-byte tag, then each
+    /// payload in declaration order in whole 8-byte words (RFC-0025 section 2). Offsets are from the
+    /// start of the box. A payload narrower than a word still takes one, and `Id<T>` and
+    /// `Id<T>?` take two.
+    pub fn enum_box_layout(&self, payloads: &[Ty]) -> Result<MemoryLayout, String> {
+        let mut offsets = Vec::with_capacity(payloads.len());
+        let mut size = BOX_PAYLOAD_OFFSET;
+        for payload in payloads {
+            let layout = self.memory_layout(payload)?;
+            if layout.align > 8 {
+                return Err(format!(
+                    "enum payload '{payload}' requires alignment {} > 8",
+                    layout.align
+                ));
+            }
+            offsets.push(size);
+            size += align_up(layout.size.max(1), 8);
+        }
+        Ok(MemoryLayout {
+            size,
+            align: 8,
+            field_offsets: offsets,
+            stride: size,
+        })
     }
 
     fn aggregate(&self, fields: Vec<&Ty>) -> Result<MemoryLayout, String> {
@@ -340,6 +370,29 @@ mod tests {
         };
         assert_eq!(layouts.tagged_box_size(&id_err_result).unwrap(), 24);
         assert!(layouts.tagged_box_size(&id_optional).is_err());
+    }
+
+    #[test]
+    fn enum_payload_offsets_accumulate_whole_words() {
+        let layouts = ValueLayouts::new(&[]);
+        let id = Ty::Named {
+            name: "std.arena.Id".into(),
+            args: vec![Ty::Str],
+        };
+        let id_optional = Ty::Optional(Box::new(id.clone()));
+        let offsets = |payloads: &[Ty]| {
+            let layout = layouts.enum_box_layout(payloads).unwrap();
+            (layout.field_offsets, layout.size)
+        };
+        assert_eq!(offsets(&[]), (vec![], 8));
+        assert_eq!(
+            offsets(&[Ty::Bool, Ty::F32, Ty::Unit, Ty::Str]),
+            (vec![8, 16, 24, 32], 40)
+        );
+        assert_eq!(
+            offsets(&[Ty::Str, id, Ty::I8, id_optional, Ty::I64]),
+            (vec![8, 16, 32, 40, 56], 64)
+        );
     }
 
     #[test]

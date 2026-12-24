@@ -873,6 +873,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && result
                             .as_ref()
                             .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                        && (op_name == "avocet.variant_tag"
+                            || attrs.iter().any(|(key, _)| key == "offset"))
                 }
                 "avocet.drop_value" => string_attr(attrs, "layout").is_some(),
                 "avocet.reuse_release" => string_attr(attrs, "fields").is_some(),
@@ -891,7 +893,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.tuple" => {
                     operands.iter().all(|(_, ty)| {
                         box_payload(ty)
-                            || matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                            || matches!(
+                                ty,
+                                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I128
+                            )
                     }) && (0..operands.len()).all(|index| {
                         let key = format!("field_offset_{index}");
                         attrs.iter().any(|(k, _)| *k == key)
@@ -900,7 +905,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 "avocet.closure_new" => {
                     string_attr(attrs, "target").is_some()
                         && operands.iter().all(|(_, ty)| {
-                            box_payload(ty) || int_bits(ty).is_some() || is_scalar_list(ty)
+                            box_payload(ty)
+                                || int_bits(ty).is_some()
+                                || is_scalar_list(ty)
+                                || *ty == MlirType::I128
                         })
                 }
                 // An `Id<T>` argument or result is Cranelift's `i128` (Week 97).
@@ -912,6 +920,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
+                        && (operands.is_empty() || attrs.iter().any(|(key, _)| key == "size"))
                         && operands.iter().all(|(_, ty)| {
                             box_payload(ty)
                                 || matches!(ty, MlirType::MemRefDyn(_))
@@ -1228,7 +1237,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                     | MlirType::I8
                                     | MlirType::F64
                                     | MlirType::F32
-                                    | MlirType::I1,
+                                    | MlirType::I1
+                                    | MlirType::I128,
                                 ),
                             ] => true,
                             [(_, MlirType::AvocetObj), (_, value)] => {
@@ -1518,7 +1528,7 @@ pub fn native_release_ir(release: &NativeRelease) -> Result<String, String> {
         }
     }
     let mut adapted = HashSet::new();
-    for (target, captures) in closures {
+    for (target, env) in closures {
         if !adapted.insert(target.clone()) {
             continue;
         }
@@ -1529,17 +1539,17 @@ pub fn native_release_ir(release: &NativeRelease) -> Result<String, String> {
             return Err(format!("closure target '{target}' has no signature"));
         };
         let owned = release.owned.get(&target).map_or(&[][..], Vec::as_slice);
-        emit_closure_adapter(&mut ir, func, abi, owned, captures);
+        emit_closure_adapter(&mut ir, func, abi, owned, &env);
     }
     for decl in [
         "declare void @avocet_dup(ptr)",
-        "declare i64 @avocet_closure_capture(ptr, i64)",
+        "declare ptr @avocet_closure_env_v1(ptr)",
     ] {
         let name = decl.split('@').nth(1).and_then(|s| s.split('(').next());
         if name.is_some_and(|name| {
             ir.contains(&format!("@{name}("))
                 && !ir.contains(&format!("declare void @{name}("))
-                && !ir.contains(&format!("declare i64 @{name}("))
+                && !ir.contains(&format!("declare ptr @{name}("))
         }) {
             let _ = writeln!(ir, "{decl}");
         }
@@ -1695,8 +1705,8 @@ fn emit_export_adapter(ir: &mut String, func: &crate::MlirFunc, abi: &CraneliftA
 }
 
 /// An internal function with the LLVM signature of `func` calling its Cranelift symbol.
-/// The closure targets of `ops` with their number of captures.
-fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
+/// The closure targets of `ops` with the `(offset, size)` of each capture in the environment.
+fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, Vec<(i64, i64)>)>) {
     for op in ops {
         match op {
             MlirOp::AvocetGeneric {
@@ -1706,7 +1716,18 @@ fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
                 ..
             } if op_name == "avocet.closure_new" => {
                 if let Some(target) = string_attr(attrs, "target") {
-                    out.push((target.to_string(), operands.len()));
+                    let env = (0..operands.len())
+                        .map(|index| {
+                            let int = |name: &str| {
+                                crate::llvm_lower::generic_int_attr(
+                                    attrs,
+                                    &format!("{name}_{index}"),
+                                )
+                            };
+                            (int("field_offset"), int("value_size"))
+                        })
+                        .collect();
+                    out.push((target.to_string(), env));
                 }
             }
             MlirOp::ScfIf {
@@ -1725,15 +1746,15 @@ fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
 
 /// The entry of a closure of `func` (Week 95), as Cranelift's `jit_values::compile_adapter`
 /// builds it: it takes the closure and the call's arguments as words, adds the reference an
-/// `owned` parameter consumes, appends the captures and calls `func`.
+/// `owned` parameter consumes, loads the captures from the environment and calls `func`.
 fn emit_closure_adapter(
     ir: &mut String,
     func: &crate::MlirFunc,
     abi: &CraneliftAbi,
     owned: &[bool],
-    captures: usize,
+    env: &[(i64, i64)],
 ) {
-    let arity = abi.params.len().saturating_sub(captures);
+    let arity = abi.params.len().saturating_sub(env.len());
     let params: Vec<String> = std::iter::once("i64 %c".to_string())
         .chain(
             abi.params[..arity]
@@ -1749,6 +1770,9 @@ fn emit_closure_adapter(
         crate::llvm_lower::closure_adapter_symbol(&func.name),
         params.join(", ")
     );
+    if !env.is_empty() {
+        ir.push_str("  %env = call ptr @avocet_closure_env_v1(ptr %cp)\n");
+    }
     let mut args = Vec::new();
     for (i, param) in func.params.iter().enumerate() {
         let native = native_ty(&param.ty);
@@ -1759,25 +1783,18 @@ fn emit_closure_adapter(
             }
             v
         } else {
+            // The environment stores each capture in its memory layout, a unit in no bytes.
             let index = i - arity;
-            let word = format!("%cw{index}");
-            let _ = writeln!(
-                ir,
-                "  {word} = call i64 @avocet_closure_capture(ptr %cp, i64 {index})"
-            );
-            match native.as_str() {
-                "double" => {
-                    let _ = writeln!(ir, "  %cv{index} = bitcast i64 {word} to double");
-                    format!("%cv{index}")
-                }
-                "float" => {
-                    let _ = writeln!(
-                        ir,
-                        "  %cn{index} = trunc i64 {word} to i32\n  %cv{index} = bitcast i32 %cn{index} to float"
-                    );
-                    format!("%cv{index}")
-                }
-                _ => word_to_native(ir, &format!("%cv{index}"), &word, &native),
+            let (offset, size) = env[index];
+            if size == 0 {
+                "0".to_string()
+            } else {
+                let _ = writeln!(
+                    ir,
+                    "  %cs{index} = getelementptr i8, ptr %env, i64 {offset}\n  %cv{index} = load {native}, ptr %cs{index}, align {}",
+                    size.min(8)
+                );
+                format!("%cv{index}")
             }
         };
         args.push(format!("{native} {value}"));

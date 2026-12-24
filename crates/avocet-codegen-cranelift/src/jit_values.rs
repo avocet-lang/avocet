@@ -2,41 +2,12 @@
 
 use avocet_hir::Ty;
 use avocet_mir::{ReleaseClass, ReleasePlan, RuntimeRelease};
-use avocet_rt::{MapKeyKind, ValueKind};
+use avocet_rt::MapKeyKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
 
 use super::{FuncId, ProgramMeta, RtFuncs, clif_val_ty};
-
-/// Maps a concrete [`ReleasePlan`] to a built-in 1-word closure capture [`ValueKind`], or `None`
-/// when the capture uses a compiled release function (`ValueKind::Released`).
-pub(super) fn value_kind_from_plan(plan: &ReleasePlan) -> Option<ValueKind> {
-    let root = plan.root();
-    if root.layout.size > 8 {
-        return None;
-    }
-    match &root.release {
-        ReleaseClass::Trivial => Some(ValueKind::Scalar),
-        ReleaseClass::Runtime(RuntimeRelease::String) => Some(ValueKind::String),
-        ReleaseClass::Runtime(RuntimeRelease::Map) => Some(ValueKind::Map),
-        ReleaseClass::Runtime(RuntimeRelease::Closure) => Some(ValueKind::Closure),
-        ReleaseClass::Runtime(RuntimeRelease::PythonObject) => Some(ValueKind::PythonObject),
-        ReleaseClass::Runtime(RuntimeRelease::PythonError) => Some(ValueKind::PythonError),
-        ReleaseClass::List(elem) => match &plan.nodes[*elem].release {
-            ReleaseClass::Runtime(RuntimeRelease::String) => Some(ValueKind::StringList),
-            ReleaseClass::Trivial => Some(ValueKind::List),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Convenience wrapper deriving [`ValueKind`] from `meta`'s cached [`ReleasePlanner`].
-pub(super) fn value_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<ValueKind> {
-    let plan = meta.plan_release(ty).ok()?;
-    value_kind_from_plan(&plan)
-}
 
 /// Whether `ty` is a `Map<str, V>` value type supported by the JSON serializer (`jit_json.rs`).
 pub(super) fn json_map_value_supported(ty: &Ty) -> bool {
@@ -96,23 +67,9 @@ pub(super) fn closure_target(callee: &str) -> Option<&str> {
     callee.strip_prefix("value.__closure$")
 }
 
-pub(super) fn from_word(
-    b: &mut FunctionBuilder<'_>,
-    word: cranelift_codegen::ir::Value,
-    ty: &Ty,
-) -> cranelift_codegen::ir::Value {
-    use cranelift_codegen::ir::MemFlags;
-    match ty {
-        Ty::F64 => b.ins().bitcast(types::F64, MemFlags::new(), word),
-        Ty::F32 => {
-            let word = b.ins().ireduce(types::I32, word);
-            b.ins().bitcast(types::F32, MemFlags::new(), word)
-        }
-        _ => word,
-    }
-}
-
-pub(super) fn coerce_float(
+/// A call argument or stored value in the representation of its declared type `ty`:
+/// a float literal at the declared width, a literal `none` as a whole `Id<T>?`.
+pub(super) fn coerce_arg(
     b: &mut FunctionBuilder<'_>,
     value: cranelift_codegen::ir::Value,
     ty: &Ty,
@@ -120,6 +77,7 @@ pub(super) fn coerce_float(
     match (b.func.dfg.value_type(value), ty) {
         (types::F64, Ty::F32) => b.ins().fdemote(types::F32, value),
         (types::F32, Ty::F64) => b.ins().fpromote(types::F64, value),
+        (types::I64, ty) if clif_val_ty(ty) == types::I128 => b.ins().uextend(types::I128, value),
         _ => value,
     }
 }
@@ -132,12 +90,16 @@ pub(super) fn signature(mut sig: Signature, params: &[Ty], ret: &Ty) -> Signatur
     sig
 }
 
+/// The entry of a closure of `target`: it takes the closure and the call's arguments, adds the
+/// reference an owned parameter consumes, loads the captures from the environment laid out as
+/// `env` and calls `target`.
 pub(super) fn compile_adapter<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     target: FuncId,
     ty: &Ty,
     captures: &[Ty],
+    env: Option<&avocet_hir::MemoryLayout>,
     owned: &[bool],
 ) -> Result<FuncId, String> {
     let Ty::Fn { params, ret } = ty else {
@@ -149,8 +111,9 @@ pub(super) fn compile_adapter<M: Module>(
         .declare_anonymous_function(&ctx.func.signature)
         .map_err(|e| e.to_string())?;
     let target = module.declare_func_in_func(target, &mut ctx.func);
-    let capture = avocet_rt::core_fn_index("avocet_closure_capture").unwrap();
-    let capture = module.declare_func_in_func(rt.core[capture], &mut ctx.func);
+    let env_fn = avocet_rt::core_fn_index("avocet_closure_env_v1")
+        .ok_or("missing runtime function avocet_closure_env_v1")?;
+    let env_fn = module.declare_func_in_func(rt.core[env_fn], &mut ctx.func);
     let dup = module.declare_func_in_func(rt.dup, &mut ctx.func);
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
@@ -165,11 +128,12 @@ pub(super) fn compile_adapter<M: Module>(
             b.ins().call(dup, &[arg]);
         }
     }
-    for (index, ty) in captures.iter().enumerate() {
-        let index = b.ins().iconst(types::I64, index as i64);
-        let call = b.ins().call(capture, &[closure, index]);
-        let word = b.inst_results(call)[0];
-        args.push(from_word(&mut b, word, ty));
+    if let Some(env) = env {
+        let call = b.ins().call(env_fn, &[closure]);
+        let values = b.inst_results(call)[0];
+        for (ty, offset) in captures.iter().zip(&env.field_offsets) {
+            args.push(super::load_layout_value(&mut b, values, *offset as i32, ty));
+        }
     }
     let call = b.ins().call(target, &args);
     let result = b.inst_results(call)[0];

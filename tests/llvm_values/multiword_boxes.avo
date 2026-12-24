@@ -1,0 +1,99 @@
+// Two-word `Id<T>` and `Id<T>?` payloads in enum and tuple boxes (RFC-0025 stage 4).
+
+enum Msg {
+    Quit,
+    Link(Id<str>, str),
+    Many(i32, Id<str>, Id<str>?, str),
+    Rec { name: str, at: Id<str>?, n: i64 },
+}
+
+enum Maybe<T> {
+    Nothing,
+    Just(T, str),
+    Pair { left: T, right: T },
+}
+
+fn name(p: Pool<str>, at: Id<str>?) -> str {
+    return match at {
+        Some(id) => p.get(id) ?? "gone",
+        none => "none",
+    }
+}
+
+fn show(p: Pool<str>, m: Msg) -> str {
+    return match m {
+        Msg.Quit => "quit",
+        Msg.Link(id, s) => "{name(p, Some(id))}/{s}",
+        Msg.Many(n, id, o, s) => "{i64(n)}/{name(p, Some(id))}/{name(p, o)}/{s}",
+        Msg.Rec { name: label, at, n } => "{label}/{name(p, at)}/{n}",
+    }
+}
+
+fn enums(p: Pool<str>, a: Id<str>, b: Id<str>) {
+    println(show(p, Msg.Quit))
+    println(show(p, Msg.Link(a, "s{1}")))
+    println(show(p, Msg.Many(-4, a, Some(b), "x{2}")))
+    println(show(p, Msg.Many(4, a, none, "y")))
+    println(show(p, Msg.Rec { n: 9, at: Some(a), name: "r{3}" }))
+    println(show(p, Msg.Rec { name: "q", at: none, n: 8 }))
+    println(Msg.Link(a, "x") == Msg.Link(a, "x"))
+    println(Msg.Link(a, "x") == Msg.Link(b, "x"))
+    println(Msg.Many(1, a, none, "") == Msg.Many(1, a, none, ""))
+    println(Msg.Many(1, a, Some(a), "") == Msg.Many(1, a, none, ""))
+}
+
+fn generics(p: Pool<str>, a: Id<str>) {
+    let one: Maybe<Id<str>> = Maybe.Just(a, "z{4}")
+    match one {
+        Maybe.Nothing => println("no"),
+        Maybe.Just(id, s) => println("{name(p, Some(id))} {s}"),
+        Maybe.Pair { left, right } => println(left == right),
+    }
+    let two: Maybe<Id<str>?> = Maybe.Pair { left: none, right: Some(a) }
+    match two {
+        Maybe.Nothing => println("no"),
+        Maybe.Just(id, s) => println("{name(p, id)} {s}"),
+        Maybe.Pair { left, right } => println("{name(p, left)} {name(p, right)}"),
+    }
+}
+
+fn tuple(a: Id<str>, n: i64) -> (i64, Id<str>, str, Id<str>?) {
+    return (n, a, "t{n}", none)
+}
+
+fn tuples(p: Pool<str>, a: Id<str>, b: Id<str>) {
+    let t = tuple(a, 7)
+    println("{t.0} {name(p, Some(t.1))} {t.2} {t.3 == none}")
+    let (n, id, s, o) = tuple(b, 8)
+    println("{n} {name(p, Some(id))} {s} {name(p, o)}")
+    println((1, a) == (1, a))
+    println((1, a) == (1, b))
+}
+
+fn attempt(ok: bool) -> Result<Id<str>?, str> {
+    if ok {
+        return Ok(none)
+    }
+    return Err("e{5}")
+}
+
+fn results() {
+    for ok in [true, false] {
+        match attempt(ok) {
+            Ok(v) => println(v == none),
+            Err(e) => println(e),
+        }
+    }
+}
+
+pub fn main() {
+    let mut p = Pool.new<str>()
+    let a = p.insert("one")
+    let b = p.insert("two")
+    enums(p, a, b)
+    generics(p, a)
+    tuples(p, a, b)
+    results()
+    p.remove(a)
+    println(show(p, Msg.Link(a, "stale")))
+}

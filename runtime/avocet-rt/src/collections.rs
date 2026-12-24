@@ -1207,7 +1207,7 @@ unsafe extern "C" fn drop_closure_list_buffer(payload: *mut u8) {
 ///
 /// # Safety
 /// `list` must be null or a valid pointer returned by [`avocet_list_new`] whose elements are
-/// all closures from `avocet_closure_new` the list owns.
+/// all closures from `avocet_closure_new_v1` the list owns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_drop_closures(list: *mut u8) {
     unsafe {

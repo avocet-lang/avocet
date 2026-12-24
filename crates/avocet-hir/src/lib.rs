@@ -40,7 +40,8 @@ pub use value_eq::{
     ValueEqRequirement, has_primitive_equality,
 };
 pub use value_layout::{
-    AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation, is_niche_optional, needs_rc,
+    AbiLowering, BOX_PAYLOAD_OFFSET, MemoryLayout, ValueLayouts, ValueRepresentation,
+    is_niche_optional, needs_rc,
 };
 
 /// A resolved source reference and the declaration it denotes.

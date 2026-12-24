@@ -1084,10 +1084,7 @@ fn cfg_body_supported(
             return callees.contains_key(target)
                 && args.iter().all(|arg| {
                     !arg.pass_by_mut
-                        && operand_ty(&arg.operand).is_some_and(|ty| {
-                            super::jit_values::value_kind(meta, &ty).is_some()
-                                || released_capture(meta, &ty)
-                        })
+                        && operand_ty(&arg.operand).is_some_and(|ty| meta.plan_release(&ty).is_ok())
                 });
         }
         if callee == "value.__map_get" {
@@ -1167,9 +1164,7 @@ fn cfg_body_supported(
                         && op_supported(&arg.operand)
                         && match (operand_ty(&arg.operand), ty) {
                             (Some(actual), Some(ty)) => widened(&actual) == widened(ty),
-                            (Some(actual), None) => meta
-                                .plan_release(&actual)
-                                .is_ok_and(|plan| plan.root().layout.size <= 8),
+                            (Some(actual), None) => meta.plan_release(&actual).is_ok(),
                             (None, Some(ty)) => {
                                 matches!(arg.operand, MirOperand::ConstNone)
                                     && matches!(ty, Ty::Optional(_))
@@ -1324,13 +1319,16 @@ fn cfg_body_supported(
                     op_supported(op)
                         && slots.iter().find(|s| s.name == *field).is_some_and(|slot| {
                             match operand_ty(op) {
-                                Some(actual) if mentions_type_param(def, &slot.ty) => meta
-                                    .plan_release(&actual)
-                                    .is_ok_and(|plan| plan.root().layout.size <= 8),
+                                Some(actual) if mentions_type_param(def, &slot.ty) => {
+                                    meta.plan_release(&actual).is_ok()
+                                }
                                 Some(actual) => widened(&actual) == widened(&slot.ty),
+                                // `none` also fills a field of type `T` whose argument is
+                                // an optional.
                                 None => {
                                     matches!(op, MirOperand::ConstNone)
-                                        && matches!(slot.ty, Ty::Optional(_))
+                                        && (matches!(slot.ty, Ty::Optional(_))
+                                            || mentions_type_param(def, &slot.ty))
                                 }
                             }
                         })
@@ -1708,7 +1706,11 @@ fn cfg_body_supported(
                             })
                     }
                     // Pattern bindings load a payload slot; Perceus duplicates heap payloads.
-                    MirRvalue::VariantField { operand, index } => {
+                    MirRvalue::VariantField {
+                        operand,
+                        variant,
+                        index,
+                    } => {
                         let dest = binding_ty(place);
                         op_supported(operand)
                             && dest.as_ref().is_some_and(supported_ty)
@@ -1723,12 +1725,8 @@ fn cfg_body_supported(
                                 }
                                 Some(ty @ Ty::Named { .. }) => {
                                     meta.plan_release(&ty).is_ok_and(|plan| {
-                                        matches!(
-                                            &plan.root().release,
-                                            avocet_mir::ReleaseClass::Variant { variants }
-                                                if variants.iter().any(|slots| *index < slots.len())
-                                        )
-                                    }) && dest.as_ref().is_some_and(supported_ty)
+                                        plan.payload_offset(*variant, *index).is_some()
+                                    })
                                 }
                                 _ => false,
                             }
@@ -2992,16 +2990,27 @@ pub(super) fn pool_elem_supported(
     meta.plan_release(elem).map_err(|e| e.to_string())
 }
 
-/// Whether `ty` can be captured by a 1-word closure slot and released via `ReleasePlan`
-/// (2-word closure captures migrate to `ValueDescriptorV1` in `0.1.6-w5`).
-pub(super) fn released_capture(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
-    meta.plan_release(ty)
-        .is_ok_and(|plan| plan.root().layout.size <= 8)
+/// The byte size of the non-null enum box `value`, selected by its tag.
+fn emit_variant_box_size(
+    b: &mut FunctionBuilder<'_>,
+    variants: &[avocet_mir::VariantBox],
+    value: Value,
+) -> Value {
+    let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
+    let mut size = b
+        .ins()
+        .iconst(types::I64, variants.first().map_or(8, |v| v.size) as i64);
+    for (tag_value, variant) in variants.iter().enumerate().skip(1) {
+        let matches = b.ins().icmp_imm(IntCC::Equal, tag, tag_value as i64);
+        let variant_size = b.ins().iconst(types::I64, variant.size as i64);
+        size = b.ins().select(matches, variant_size, size);
+    }
+    size
 }
 
 fn compile_planned_variant_sizer<M: Module>(
     module: &mut M,
-    variants: &[Vec<usize>],
+    variants: &[avocet_mir::VariantBox],
     ptr_ty: Type,
 ) -> Result<FuncId, String> {
     let mut sig = module.make_signature();
@@ -3018,16 +3027,7 @@ fn compile_planned_variant_sizer<M: Module>(
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let value = b.block_params(entry)[0];
-    let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
-    let mut size = b.ins().iconst(
-        types::I64,
-        variants.first().map_or(8, |v| (1 + v.len()) * 8) as i64,
-    );
-    for (tag_value, fields) in variants.iter().enumerate().skip(1) {
-        let matches = b.ins().icmp_imm(IntCC::Equal, tag, tag_value as i64);
-        let variant_size = b.ins().iconst(types::I64, ((1 + fields.len()) * 8) as i64);
-        size = b.ins().select(matches, variant_size, size);
-    }
+    let size = emit_variant_box_size(&mut b, variants, value);
     b.ins().return_(&[size]);
     b.seal_all_blocks();
     b.finalize();
@@ -3097,8 +3097,8 @@ fn compile_planned_release_graph<M: Module>(
                 .any(|&(_, child)| !matches!(plan.nodes[child].release, ReleaseClass::Trivial)),
             ReleaseClass::Variant { variants } => variants
                 .iter()
-                .flatten()
-                .any(|&child| !matches!(plan.nodes[child].release, ReleaseClass::Trivial)),
+                .flat_map(|v| &v.fields)
+                .any(|&(_, child)| !matches!(plan.nodes[child].release, ReleaseClass::Trivial)),
             _ => false,
         };
         scanners.push(if needs_scanner {
@@ -3140,18 +3140,13 @@ fn compile_planned_release_graph<M: Module>(
                 ReleaseClass::Variant { variants } => {
                     let tag = b.ins().load(types::I64, MemFlags::new(), payload, 0);
                     let done = b.create_block();
-                    for (variant, children) in variants.iter().enumerate() {
+                    for (variant, layout) in variants.iter().enumerate() {
                         let selected = b.create_block();
                         let next = b.create_block();
                         let equal = b.ins().icmp_imm(IntCC::Equal, tag, variant as i64);
                         b.ins().brif(equal, selected, &[], next, &[]);
                         b.switch_to_block(selected);
-                        let fields: Vec<_> = children
-                            .iter()
-                            .enumerate()
-                            .map(|(i, child)| (8 + i * 8, *child))
-                            .collect();
-                        emit_fields(&mut b, &fields);
+                        emit_fields(&mut b, &layout.fields);
                         b.ins().jump(done, &[]);
                         b.switch_to_block(next);
                     }
@@ -3233,17 +3228,8 @@ fn compile_planned_release_graph<M: Module>(
                     };
                     let fixed_size = match &elem.release {
                         ReleaseClass::Product { .. } => Some(layouts.record_layout(&elem.ty)?.size),
-                        ReleaseClass::Variant { .. }
-                            if matches!(elem.ty, Ty::Optional(_) | Ty::Result { .. }) =>
-                        {
-                            Some(layouts.tagged_box_size(&elem.ty)?)
-                        }
-                        ReleaseClass::Variant { variants }
-                            if variants
-                                .iter()
-                                .all(|v| v.len() == variants.first().map_or(0, Vec::len)) =>
-                        {
-                            Some((1 + variants.first().map_or(0, Vec::len)) * 8)
+                        ReleaseClass::Variant { variants } => {
+                            avocet_mir::ReleasePlan::uniform_box_size(variants)
                         }
                         _ => None,
                     };
@@ -3287,25 +3273,11 @@ fn compile_planned_release_graph<M: Module>(
                         let layout = layouts.record_layout(&node.ty)?;
                         b.ins().iconst(types::I64, layout.size as i64)
                     }
-                    ReleaseClass::Variant { .. }
-                        if matches!(node.ty, Ty::Optional(_) | Ty::Result { .. }) =>
-                    {
-                        b.ins()
-                            .iconst(types::I64, layouts.tagged_box_size(&node.ty)? as i64)
-                    }
                     ReleaseClass::Variant { variants } => {
-                        let tag = b.ins().load(types::I64, MemFlags::new(), value, 0);
-                        let mut size = b.ins().iconst(
-                            types::I64,
-                            variants.first().map_or(8, |v| (1 + v.len()) * 8) as i64,
-                        );
-                        for (tag_value, fields) in variants.iter().enumerate().skip(1) {
-                            let matches = b.ins().icmp_imm(IntCC::Equal, tag, tag_value as i64);
-                            let variant_size =
-                                b.ins().iconst(types::I64, ((1 + fields.len()) * 8) as i64);
-                            size = b.ins().select(matches, variant_size, size);
+                        match avocet_mir::ReleasePlan::uniform_box_size(variants) {
+                            Some(size) => b.ins().iconst(types::I64, size as i64),
+                            None => emit_variant_box_size(&mut b, variants, value),
                         }
-                        size
                     }
                     _ => unreachable!(),
                 };
@@ -3370,10 +3342,12 @@ pub fn map_descriptor_summary(
 
 /// Module-lifetime cache of compiled [`ReleasePlan`](avocet_mir::ReleasePlan) release functions,
 /// read-only `ValueDescriptorV1` constants, and typed callbacks, keyed by concrete [`Ty`]. Maps
-/// and `std.arena` pools of the same value type share one descriptor.
+/// `std.arena` pools and closure captures of the same value type share one descriptor.
 #[derive(Default)]
 pub(crate) struct MapDescriptorCache {
     descriptors: HashMap<(Ty, u32), cranelift_module::DataId>,
+    /// The `ClosureEnvV1` constants, by capture types.
+    closure_envs: HashMap<Vec<Ty>, cranelift_module::DataId>,
     clone_ptr_callback: Option<FuncId>,
     drop_callbacks: HashMap<(Ty, u32), FuncId>,
     release_fns: HashMap<Ty, FuncId>,
@@ -3475,6 +3449,60 @@ impl MapDescriptorCache {
             .map_err(|e| e.to_string())?;
         self.descriptors.insert(key, data_id);
         Ok((data_id, plan))
+    }
+
+    /// Returns the `ClosureEnvV1` constant of a closure capturing values of types `captures`
+    /// and the layout of its environment, or `None` when it captures nothing. The environment
+    /// is laid out like a tuple of the captures.
+    pub(crate) fn get_or_define_closure_env<M: Module>(
+        &mut self,
+        module: &mut M,
+        rt: &RtFuncs,
+        meta: &ProgramMeta<'_>,
+        captures: &[Ty],
+        ptr_ty: Type,
+    ) -> Result<Option<(cranelift_module::DataId, avocet_hir::MemoryLayout)>, String> {
+        if captures.is_empty() {
+            return Ok(None);
+        }
+        let layout = meta
+            .layouts()
+            .record_layout(&Ty::Tuple(captures.to_vec()))?;
+        if let Some(&data_id) = self.closure_envs.get(captures) {
+            return Ok(Some((data_id, layout)));
+        }
+        let mut bytes = Vec::with_capacity(16 + captures.len() * 24);
+        bytes.extend_from_slice(&1u32.to_ne_bytes());
+        bytes.extend_from_slice(&(captures.len() as u32).to_ne_bytes());
+        bytes.extend_from_slice(&(layout.size as u64).to_ne_bytes());
+        let mut descriptors = Vec::with_capacity(captures.len());
+        for (ty, offset) in captures.iter().zip(&layout.field_offsets) {
+            let (descriptor, plan) = self.get_or_define(module, rt, meta, ty, ptr_ty)?;
+            descriptors.push((bytes.len() as u32, descriptor));
+            let flags = if plan.is_foreign_buffer() {
+                avocet_rt::CAPTURE_PINNED
+            } else {
+                0
+            };
+            for word in [0, *offset as u64, flags as u64] {
+                bytes.extend_from_slice(&word.to_ne_bytes());
+            }
+        }
+        let mut data = cranelift_module::DataDescription::new();
+        data.set_align(8);
+        data.define(bytes.into_boxed_slice());
+        for (at, descriptor) in descriptors {
+            let descriptor = module.declare_data_in_data(descriptor, &mut data);
+            data.write_data_addr(at, descriptor, 0);
+        }
+        let data_id = module
+            .declare_anonymous_data(false, false)
+            .map_err(|e| e.to_string())?;
+        module
+            .define_data(data_id, &data)
+            .map_err(|e| e.to_string())?;
+        self.closure_envs.insert(captures.to_vec(), data_id);
+        Ok(Some((data_id, layout)))
     }
 }
 

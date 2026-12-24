@@ -92,12 +92,12 @@ use crate::task::{
     avocet_task_timeout_words,
 };
 use crate::values::{
-    avocet_closure_capture, avocet_closure_drop, avocet_closure_entry, avocet_closure_new,
-    avocet_closure_set_release, avocet_map_contains_v1, avocet_map_copy_v1,
-    avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
-    avocet_map_insert_owned_v1, avocet_map_iter_begin_v1, avocet_map_iter_end_v1,
-    avocet_map_iter_next_v1, avocet_map_iter_state_size_v1, avocet_map_keys_v1, avocet_map_len,
-    avocet_map_lookup_borrowed_v1, avocet_map_new_v1, avocet_map_remove_owned_v1,
+    avocet_closure_drop, avocet_closure_entry, avocet_closure_env_v1, avocet_closure_new_v1,
+    avocet_map_contains_v1, avocet_map_copy_v1, avocet_map_cow_owned_v1, avocet_map_drop_v1,
+    avocet_map_get_owned_v1, avocet_map_insert_owned_v1, avocet_map_iter_begin_v1,
+    avocet_map_iter_end_v1, avocet_map_iter_next_v1, avocet_map_iter_state_size_v1,
+    avocet_map_keys_v1, avocet_map_len, avocet_map_lookup_borrowed_v1, avocet_map_new_v1,
+    avocet_map_remove_owned_v1,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -254,10 +254,9 @@ core_fns! {
     avocet_map_copy_v1(I64, I64) -> I32;
     avocet_map_cow_owned_v1(I64, I64) -> I32;
     avocet_map_drop_v1(I64);
-    avocet_closure_new(I64, I64, I64) -> I64;
-    avocet_closure_set_release(I64, I64, I64);
+    avocet_closure_new_v1(I64, I64, I64) -> I64;
     avocet_closure_entry(I64) -> I64;
-    avocet_closure_capture(I64, I64) -> I64;
+    avocet_closure_env_v1(I64) -> I64;
     avocet_closure_drop(I64);
     avocet_task_run(I64, I64) -> I64;
     avocet_task_last_run_completed() -> I64;
