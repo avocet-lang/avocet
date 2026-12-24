@@ -19,8 +19,8 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 | [네이티브 내장 타입의 Optional 지원 및 소유권 처리 결함 수정](2026-12-22-native-builtin-optional-support.md) | `Duration?`·`Instant?`의 E4017과 옵션·`Result` 상자의 누수 수정, 내장 타입 지원 조사 | 완료 |
 | [제네릭 본문의 동등 비교](2026-12-23-generic-equality-instantiation.md) | 제네릭 `impl` 메서드의 `==`와 제네릭 함수의 `T? == none`이 E4001로 거부되는 회귀. `arena.avo` 검사 실패 포함 | 완료 |
 | [중첩 제네릭 타입의 `>>`](2026-12-23-nested-generic-closing.md) | `Gen<Gen<i64>>`의 닫는 괄호를 시프트로 읽는 E1025 | 완료 |
-| [왼쪽 `none`과 `Result` 비교](2026-12-23-equality-operand-typing.md) | `none == x`의 E4017, `Ok(1) == Err("e")`의 `<error>` 진단 | 미착수 |
+| [왼쪽 `none`과 `Result` 비교](2026-12-23-equality-operand-typing.md) | `none == x`의 E4017, `Ok(1) == Err("e")`의 `<error>` 진단 | 완료 |
 | [`Pool<Id<T>>` 코드 생성](2026-12-23-pool-of-id-native-codegen.md) | `check` 통과 뒤의 Cranelift 검증 오류를 E4017로 진단 | 완료 |
-| [동등 비교 테스트 기대값](2026-12-23-equality-test-expectations.md) | 구현과 어긋난 테스트 3개와 옵션 `==`의 LLVM 전환 | 진행 중 |
+| [동등 비교 테스트 기대값](2026-12-23-equality-test-expectations.md) | 구현과 어긋난 테스트 3개와 옵션 `==`의 LLVM 전환 | 완료 |
 
 hotfix 계획은 [개발 로드맵](../roadmap/README.md)의 버전별 계획을 대체하지 않는다. 공개 의미론이나 내부 설계가 바뀌면 일반 문서 정책에 따라 명세·설계 문서도 함께 갱신한다.

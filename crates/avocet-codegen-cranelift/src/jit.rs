@@ -918,12 +918,6 @@ impl<'a> ProgramMeta<'a> {
                 let layouts = avocet_hir::ValueLayouts::new(self.structs);
                 let offset = layouts.field_offset(ty, idx).ok()?;
                 let field_ty = layouts.record_field_types(ty).ok()?.get(idx)?.clone();
-                // A tuple field points to the tuple its binding built, whose narrow elements
-                // are words (see `jit_ownership::cfg_place_ty`).
-                let field_ty = match &field_ty {
-                    Ty::Tuple(_) => jit_ownership::widened(&field_ty),
-                    _ => field_ty,
-                };
                 Some((offset, field_ty))
             }
         }
@@ -5087,6 +5081,9 @@ fn compile_native_cfg_body<M: Module>(
                 let (offset, ety) = ety;
                 let val = load_layout_value(builder, base_ptr, offset as i32, ety);
                 release_root(builder);
+                if jit_ownership::narrow_int(ety) {
+                    return Ok((val, Ty::I64));
+                }
                 return Ok((val, ety.clone()));
             }
             let (field_offset, fty) = meta
@@ -8016,6 +8013,10 @@ fn compile_native_cfg_body<M: Module>(
                             MirRvalue::TupleInit(items) => {
                                 let tuple_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                     .ok_or("untyped tuple")?;
+                                let elem_tys = match &tuple_ty {
+                                    Ty::Tuple(elems) => elems.clone(),
+                                    _ => return Err("invalid tuple type".into()),
+                                };
                                 let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
                                     .record_layout(&tuple_ty)
                                     .map_or(items.len() * 8, |layout| layout.size);
@@ -8034,9 +8035,14 @@ fn compile_native_cfg_body<M: Module>(
                                     let offset = avocet_hir::ValueLayouts::new(meta.structs)
                                         .field_offset(&tuple_ty, i)
                                         .map_err(|e| format!("invalid tuple layout: {e}"))?;
-                                    builder
-                                        .ins()
-                                        .store(MemFlags::new(), value, ptr, offset as i32);
+                                    let elem_ty = elem_tys.get(i).unwrap_or(&Ty::I64);
+                                    store_layout_value(
+                                        &mut builder,
+                                        value,
+                                        ptr,
+                                        offset as i32,
+                                        elem_ty,
+                                    );
                                 }
                                 ptr
                             }
@@ -8382,12 +8388,6 @@ fn compile_native_cfg_body<M: Module>(
                                         .ins()
                                         .load(ptr_ty, MemFlags::new(), base_ptr, offset)
                                 });
-                                // Tuple elements are whole words (see `float_to_word`).
-                                let val = if matches!(base_ty, Ty::Tuple(_)) {
-                                    float_to_word(&mut builder, val)
-                                } else {
-                                    val
-                                };
                                 store_layout_value(&mut builder, val, base_ptr, offset, &field_ty);
                                 if let Some(old) = displaced {
                                     emit_value_drop(&mut builder, old, &field_ty);

@@ -6,8 +6,7 @@
 
 위에 있을수록 먼저 고친다. 원인을 아는 구조 문제는 [기술 부채](technical-debt.md)에 있다.
 
-- [왼쪽 `none`과 타입이 덜 정해진 `Result`의 비교](../hotfix/2026-12-23-equality-operand-typing.md)
-- [`Pool<Id<T>>`의 코드 생성 실패](../hotfix/2026-12-23-pool-of-id-native-codegen.md)
+현재 별도로 열린 긴급 결함은 없다(`0.1.6-w1`에서 동등 비교 피연산자 타이핑과 기존 Hotfix를 정리했다).
 
 ## 언어
 
@@ -70,7 +69,6 @@
 
 ## 검증
 
-- `AVOCET_TEST_REQUIRE_LLVM=1`에서 실패하는 `week97` 테스트 하나 정리. [테스트 기대값 계획](../hotfix/2026-12-23-equality-test-expectations.md)
 - CUDA 러너에서 PyTorch DLPack 왕복(GPU-5).
 - Linux와 ARM64에서 C·Rust 대비 CPU 성능 측정.
 - `Id<T>` 그래프의 최대 메모리 사용량.

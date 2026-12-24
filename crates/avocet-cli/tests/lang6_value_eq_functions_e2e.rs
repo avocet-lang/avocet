@@ -325,3 +325,138 @@ pub fn main() {
     assert!(report.contains("tree.avo:5:13"), "{report}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn left_none_and_result_equality_match_on_every_backend() {
+    let dir = scratch("left_none_result");
+    let source = dir.join("left_none_result.avo");
+    fs::write(
+        &source,
+        r#"struct Flat { id: i64, label: str }
+
+enum Color {
+    Red
+    Blue
+}
+
+fn mk(id: i64) -> Flat {
+    return Flat { id: id, label: "tag" + "!" }
+}
+
+fn expect_none_left(x: Flat?) -> bool
+    requires none == x
+{
+    return true
+}
+
+fn bump_and_some(hits: mut i64) -> str? {
+    hits += 1
+    return Some("hit" + "!")
+}
+
+fn check_optionals() -> bool {
+    let mut hits = 0
+    assert (none == bump_and_some(hits)) == false
+    assert hits == 1
+    assert (none != bump_and_some(hits)) == true
+    assert hits == 2
+
+    let mi_none: i64? = none
+    let mi_some: i64? = Some(7)
+    let ms_none: str? = none
+    let ms_some: str? = Some("he" + "llo")
+    let mf_none: Flat? = none
+    let mf_some: Flat? = Some(mk(1))
+    let mc_none: Color? = none
+    let mc_some: Color? = Some(Color.Blue)
+
+    let mut pool = Pool.new<Flat>()
+    let id1 = pool.insert(mk(9))
+    let mid_none: Id<Flat>? = none
+    let mid_some: Id<Flat>? = Some(id1)
+
+    assert (none == mi_none) == (mi_none == none)
+    assert (none != mi_none) == (mi_none != none)
+    assert (none == mi_some) == (mi_some == none)
+    assert (none != mi_some) == (mi_some != none)
+    assert (none == ms_none) == (ms_none == none)
+    assert (none != ms_some) == (ms_some != none)
+    assert (none == Some("temp" + "!")) == false
+    assert (none != Some("temp" + "!")) == true
+    assert (none == mf_none) == true
+    assert (none == mf_some) == false
+    assert (none != mf_some) == true
+    assert (none == mc_none) == true
+    assert (none == mc_some) == false
+    assert (none == mid_none) == true
+    assert (none != mid_none) == false
+    assert (none == mid_some) == false
+    assert (none != mid_some) == true
+    assert (none == none) == true
+    assert (none != none) == false
+    assert expect_none_left(mf_none)
+    return true
+}
+
+fn check_results() -> bool {
+    let r_ok: Result<i64, str> = Ok(1)
+    let r_err: Result<i64, str> = Err("e")
+
+    assert (Ok(1) == Ok(1)) == true
+    assert (Ok(1) != Ok(2)) == true
+    assert (Ok(1) == Err("e")) == false
+    assert (Ok(1) != Err("e")) == true
+    assert (Err("e") == Ok(1)) == false
+    assert (Err("e") != Ok(1)) == true
+    assert (Err("a") == Err("a")) == true
+    assert (Err("a") != Err("b")) == true
+    assert (Ok(1) == r_ok) == true
+    assert (Ok(1) == r_err) == false
+    assert (Err("e") == r_ok) == false
+    assert (Err("e") == r_err) == true
+    assert (Err("he" + "llo") == Err("hel" + "lo")) == true
+    assert (Ok("a" + "b") == Err("c" + "d")) == false
+    assert (Err("c" + "d") == Ok("a" + "b")) == false
+    return true
+}
+
+test "left none and Result equality" {
+    assert check_optionals()
+    assert check_results()
+}
+
+pub fn main() {
+    println(check_optionals())
+    println(check_results())
+    println(none == none)
+    println(Ok(1) == Err("e"))
+    println(Err("e") == Ok(1))
+    println(Err("a") == Err("a"))
+}
+"#,
+    )
+    .unwrap();
+
+    let expected = "true\ntrue\ntrue\nfalse\nfalse\ntrue\n";
+    jit_tests_pass(&source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        expected
+    );
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[]))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        expected
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
+            format!("{expected}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

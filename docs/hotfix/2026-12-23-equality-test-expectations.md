@@ -1,6 +1,6 @@
 # Hotfix: 동등 비교 구현과 어긋난 테스트 기대값 정리
 
-상태: `in-progress` | 담당: `미정` | 작성일: `2026-12-23`
+상태: `complete` | 담당: `0.1.6-w1` | 작성일: `2026-12-23`
 
 ## 문제
 
@@ -68,8 +68,8 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 | --- | --- | --- | --- |
 | 진단 테스트 둘 | 위 재현 명령 | 통과 | 통과 |
 | `week97` | 위 재현 명령 | LLVM 필수 설정에서 통과 | 통과: `avocet.none_eq`로 LLVM이 컴파일한다(`29ed681`) |
-| 음성 대조 | 거부해야 하는 비교 하나를 허용하도록 바꿔 실행 | 테스트가 실패한다 | 미실행 |
-| 전체 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run --workspace` | 새 실패 없음 | `cargo test --workspace`(LLVM·wasmtime 필수) 760개 통과 |
+| 음성 대조 | `avocet-hir/src/value_eq.rs`에서 `Ty::Fn` 비교를 임시 허용 후 두 진단 테스트 실행 | 테스트가 실패한다 | 통과: `rejects_equality_on_types_without_value_equality` (`0/9` 실패)와 `function_value_equality_and_printing_are_rejected` (함수 비교 진단 누락으로 실패) 모두 실패 확인 후 원복 |
+| 전체 회귀 | `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run --workspace` | 새 실패 없음 | `cargo test --workspace`(LLVM·wasmtime 필수) 760개 통과 및 `0.1.6-w1` 회귀 통과 |
 
 ## 위험과 복구
 
@@ -78,4 +78,4 @@ AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutatio
 
 ## 결과
 
-진단 테스트 둘은 `llvm` 브랜치의 `3e0c439`로 정리됐다. `week97`은 `equality` 브랜치의 `29ed681`에서 `avocet.none_eq`로 옵션 `==`를 LLVM으로 내려 통과한다. 음성 대조는 아직 실행하지 않았다.
+진단 테스트 둘은 `llvm` 브랜치의 `3e0c439`로 정리됐다. `week97`은 `equality` 브랜치의 `29ed681`에서 `avocet.none_eq`로 옵션 `==`를 LLVM으로 내려 통과한다. `0.1.6-w1`에서 `Ty::Fn` 임시 허용 음성 대조로 두 진단 테스트가 실제 거부 회귀를 잡음을 확인하고 완료 처리했다.

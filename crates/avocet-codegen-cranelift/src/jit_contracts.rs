@@ -327,7 +327,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 _ => Err(format!("unsupported string binary op {op:?} in contract")),
             };
         }
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && !avocet_hir::has_primitive_equality(left_ty)
+        let compares_none =
+            matches!(left.kind, HirExprKind::NoneLit) || matches!(right.kind, HirExprKind::NoneLit);
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && !compares_none
+            && !avocet_hir::has_primitive_equality(left_ty)
         {
             // DESIGN-FE-003: the same generated equality function the body calls.
             let name = avocet_mir::value_eq_glue::eq_function_name(left_ty);

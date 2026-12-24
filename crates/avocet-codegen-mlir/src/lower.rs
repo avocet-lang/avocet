@@ -2240,14 +2240,19 @@ impl<'a> FnLowerer<'a> {
         ty: MlirType,
         ops: &mut Vec<MlirOp>,
     ) -> (MlirValue, MlirType) {
-        let Ty::Named { name: record, .. } = record_ty else {
-            return (value, ty);
+        let field = match record_ty {
+            Ty::Named { name: record, .. } => self
+                .struct_fields
+                .get(record)
+                .and_then(|fields| fields.iter().find(|(n, _)| n == name))
+                .map(|(_, t)| ty_to_mlir(t)),
+            Ty::Tuple(elems) => name
+                .parse::<usize>()
+                .ok()
+                .and_then(|idx| elems.get(idx))
+                .map(ty_to_mlir),
+            _ => None,
         };
-        let field = self
-            .struct_fields
-            .get(record)
-            .and_then(|fields| fields.iter().find(|(n, _)| n == name))
-            .map(|(_, t)| ty_to_mlir(t));
         match field {
             Some(
                 to @ (MlirType::I1
@@ -2714,6 +2719,52 @@ impl<'a> FnLowerer<'a> {
             | MirRvalue::Shift {
                 op, left, right, ..
             } => {
+                if matches!(rvalue, MirRvalue::Binary { .. })
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && matches!(
+                        (left, right),
+                        (MirOperand::ConstNone, MirOperand::ConstNone)
+                    )
+                {
+                    let res = self.fresh_val();
+                    ops.push(MlirOp::ConstInt {
+                        result: res.clone(),
+                        value: i64::from(*op == BinaryOp::Eq),
+                        ty: MlirType::I1,
+                    });
+                    return (res, MlirType::I1);
+                }
+                if matches!(rvalue, MirRvalue::Binary { .. })
+                    && (self.wasm || self.native_release)
+                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && let Some((place, ty)) = match (left, right) {
+                        (MirOperand::Place(place), MirOperand::ConstNone)
+                        | (MirOperand::ConstNone, MirOperand::Place(place)) => {
+                            self.place_avo_ty(place).map(|ty| (place, ty))
+                        }
+                        _ => None,
+                    }
+                    && matches!(ty, Ty::Optional(_))
+                {
+                    // `x == none` and `none == x` read only the tag: a null box or a zero `Id`
+                    // handle. Only the non-`none` operand is lowered.
+                    let value = self.lower_operand(&MirOperand::Place(place.clone()), ops);
+                    let res = self.fresh_val();
+                    let negate = ("negate".to_string(), MlirAttr::Bool(*op == BinaryOp::Ne));
+                    ops.push(MlirOp::AvocetGeneric {
+                        op_name: "avocet.none_eq".into(),
+                        result: Some((res.clone(), MlirType::I1)),
+                        operands: vec![value],
+                        attrs: vec![
+                            (
+                                "two_word".into(),
+                                MlirAttr::Bool(is_two_word_id_optional(&ty)),
+                            ),
+                            negate,
+                        ],
+                    });
+                    return (res, MlirType::I1);
+                }
                 let (lv, lty) = self.lower_operand(left, ops);
                 let (rv, rty) = self.lower_operand(right, ops);
                 if let MirRvalue::Shift {
@@ -2768,38 +2819,6 @@ impl<'a> FnLowerer<'a> {
                         result: Some((res.clone(), MlirType::I1)),
                         operands: vec![(lv, lty), (rv, rty)],
                         attrs: vec![value_attr, negate],
-                    });
-                    return (res, MlirType::I1);
-                }
-                if (self.wasm || self.native_release)
-                    && matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-                    && let Some((value, ty)) = match (left, right) {
-                        (MirOperand::Place(place), MirOperand::ConstNone) => {
-                            Some(((lv.clone(), lty.clone()), self.place_avo_ty(place)))
-                        }
-                        (MirOperand::ConstNone, MirOperand::Place(place)) => {
-                            Some(((rv.clone(), rty.clone()), self.place_avo_ty(place)))
-                        }
-                        _ => None,
-                    }
-                    .and_then(|(value, ty)| Some((value, ty?)))
-                    && matches!(ty, Ty::Optional(_))
-                    // Release compares the two-word `Id<T>?` as an `i128` in `lower_binop`.
-                    && (self.wasm || !avocet_hir::has_primitive_equality(&ty))
-                {
-                    // `x == none` reads only the tag: a null box or a zero `Id` handle.
-                    let res = self.fresh_val();
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.none_eq".into(),
-                        result: Some((res.clone(), MlirType::I1)),
-                        operands: vec![value],
-                        attrs: vec![
-                            (
-                                "two_word".into(),
-                                MlirAttr::Bool(is_two_word_id_optional(&ty)),
-                            ),
-                            negate,
-                        ],
                     });
                     return (res, MlirType::I1);
                 }
@@ -2942,17 +2961,18 @@ impl<'a> FnLowerer<'a> {
             MirRvalue::StackStructInit {
                 type_name, fields, ..
             } => {
-                let mut operands = Vec::with_capacity(fields.len());
-                let mut names = Vec::with_capacity(fields.len());
-                for (fname, fop) in fields {
-                    names.push(fname.clone());
-                    operands.push(self.lower_operand(fop, ops));
-                }
-                let res = self.fresh_val();
                 let record_ty = expected_avo_ty.cloned().unwrap_or_else(|| Ty::Named {
                     name: type_name.clone(),
                     args: Vec::new(),
                 });
+                let mut operands = Vec::with_capacity(fields.len());
+                let mut names = Vec::with_capacity(fields.len());
+                for (fname, fop) in fields {
+                    names.push(fname.clone());
+                    let (fv, fty) = self.lower_operand(fop, ops);
+                    operands.push(self.coerce_to_field(&record_ty, fname, fv, fty, ops));
+                }
+                let res = self.fresh_val();
                 let mut attrs = vec![
                     ("ty".to_string(), MlirAttr::Str(type_name.clone())),
                     ("fields".to_string(), MlirAttr::StrArray(names.clone())),
@@ -3052,11 +3072,18 @@ impl<'a> FnLowerer<'a> {
                 (res, res_ty)
             }
             MirRvalue::TupleInit(elems) => {
-                let operands: Vec<_> = elems.iter().map(|e| self.lower_operand(e, ops)).collect();
-                let res = self.fresh_val();
                 let record_ty = expected_avo_ty
                     .cloned()
                     .unwrap_or_else(|| Ty::Tuple(Vec::new()));
+                let operands: Vec<_> = elems
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let (ev, ety) = self.lower_operand(e, ops);
+                        self.coerce_to_field(&record_ty, &i.to_string(), ev, ety, ops)
+                    })
+                    .collect();
+                let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.tuple".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
@@ -4889,6 +4916,35 @@ impl<'a> FnLowerer<'a> {
                 Some((res, ty))
             }
             HirExprKind::Binary { op, left, right } => {
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                    let left_none = matches!(left.kind, HirExprKind::NoneLit);
+                    let right_none = matches!(right.kind, HirExprKind::NoneLit);
+                    if left_none && right_none {
+                        let res = self.fresh_val();
+                        ops.push(MlirOp::ConstBool {
+                            result: res.clone(),
+                            value: *op == BinaryOp::Eq,
+                        });
+                        return Some((res, MlirType::I1));
+                    }
+                    if left_none || right_none {
+                        let other = if left_none { right } else { left };
+                        if matches!(&other.ty, Ty::Optional(_)) {
+                            let (val, ty) = self.lower_hir_contract_expr(other, ops)?;
+                            let res = self.fresh_val();
+                            ops.push(MlirOp::AvocetGeneric {
+                                op_name: "avocet.none_eq".into(),
+                                result: Some((res.clone(), MlirType::I1)),
+                                operands: vec![(val, ty.clone())],
+                                attrs: vec![
+                                    ("two_word".into(), MlirAttr::Bool(ty == MlirType::I128)),
+                                    ("negate".into(), MlirAttr::Bool(*op == BinaryOp::Ne)),
+                                ],
+                            });
+                            return Some((res, MlirType::I1));
+                        }
+                    }
+                }
                 let (lv, lty) = self.lower_hir_contract_expr(left, ops)?;
                 let (rv, rty) = self.lower_hir_contract_expr(right, ops)?;
                 if matches!(op, BinaryOp::Eq | BinaryOp::Ne)

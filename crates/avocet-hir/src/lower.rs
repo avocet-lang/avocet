@@ -4920,47 +4920,31 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
-                let l = self.check_expr(left, None);
-                let r = self.check_expr(right, Some(&l.ty));
+                let mut l = self.check_expr(left, None);
+                let mut r = self.check_expr(right, Some(&l.ty));
                 if l.ty.is_assignable_from(&r.ty) {
                     let compares_none = matches!(&l.kind, HirExprKind::NoneLit)
                         || matches!(&r.kind, HirExprKind::NoneLit);
-                    let compares_inferred_ok_values = matches!(
-                        (&l.kind, &r.kind),
-                        (
-                            HirExprKind::Call {
-                                callee: HirCallee::BuiltinOk,
-                                ..
-                            },
-                            HirExprKind::Call {
-                                callee: HirCallee::BuiltinOk,
-                                ..
-                            }
-                        )
-                    ) && matches!(&l.ty, Ty::Result { err, .. } if err.is_error());
-                    let (compared_ty, err_span) = if matches!(l.kind, HirExprKind::NoneLit) {
-                        (&r.ty, r.span)
+                    let err_span = if matches!(l.kind, HirExprKind::NoneLit) {
+                        r.span
                     } else {
-                        (&l.ty, l.span)
+                        l.span
                     };
-                    // `Ok(a) == Ok(b)` with an uninferred error type never reaches an `Err`
-                    // payload, so it compares as `Result<T, ()>` (DESIGN-FE-003).
-                    let inferred_ok_ty;
-                    let compared_ty = match compared_ty {
-                        Ty::Result { ok, .. } if compares_inferred_ok_values => {
-                            inferred_ok_ty = Ty::Result {
-                                ok: ok.clone(),
-                                err: Box::new(Ty::Unit),
-                            };
-                            &inferred_ok_ty
-                        }
-                        other => other,
-                    };
-                    if !compared_ty.is_error() {
+                    let mut compared_ty = merge_eq_ty(&l.ty, &r.ty);
+                    // When only `Ok(...)` or only `Err(...)` appears on both sides with no
+                    // expected type, the unreachable opposite variant defaults to `()`.
+                    if !compares_none && !expr_has_error_leaf(&l) && !expr_has_error_leaf(&r) {
+                        compared_ty = default_uninferred_result_half(&compared_ty);
+                    }
+                    if !contains_error_ty(&compared_ty) {
+                        refine_expr_ty(&mut l, &compared_ty);
+                        refine_expr_ty(&mut r, &compared_ty);
+                    }
+                    if !contains_error_ty(&compared_ty) {
                         // A comparison with `none` reads only the tag, so a generic one asks
                         // nothing of its payload type, like the concrete case below.
                         let deferred = !compares_none
-                            && self.lowerer.has_generic_type_param(compared_ty, span);
+                            && self.lowerer.has_generic_type_param(&compared_ty, span);
                         self.lowerer.value_eq_requirements.insert(
                             span,
                             crate::value_eq::ValueEqRequirement {
@@ -4971,12 +4955,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                             },
                         );
                     }
-                    if !compared_ty.is_error()
-                        && !self.lowerer.has_generic_type_param(compared_ty, span)
+                    if !contains_error_ty(&compared_ty)
+                        && !self.lowerer.has_generic_type_param(&compared_ty, span)
                         && !compares_none
                     {
                         let (structs, enums) = self.lowerer.equality_type_definitions();
-                        match crate::value_eq::ValueEqPlan::build(compared_ty, &structs, &enums)
+                        match crate::value_eq::ValueEqPlan::build(&compared_ty, &structs, &enums)
                             .and_then(|plan| {
                                 plan.validate_current_lowering()?;
                                 Ok(plan)
@@ -4998,7 +4982,17 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         }
                     }
                 }
-                self.expect_assignable(&l.ty, &r.ty, r.span, "equality comparison");
+                let expected_ty = if !expr_has_error_leaf(&l) {
+                    default_uninferred_result_half(&l.ty)
+                } else {
+                    l.ty.clone()
+                };
+                let actual_ty = if !expr_has_error_leaf(&r) {
+                    default_uninferred_result_half(&r.ty)
+                } else {
+                    r.ty.clone()
+                };
+                self.expect_assignable(&expected_ty, &actual_ty, r.span, "equality comparison");
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,
@@ -8112,5 +8106,158 @@ fn default_thunk_call(module: &str, name: String, ty: Ty, span: ByteSpan) -> Hir
         },
         ty,
         span,
+    }
+}
+
+/// Combines two compatible equality-operand types so that an uninferred half on one side
+/// (`Ok(1)` vs `Err("e")`, `none` vs `i64?`, etc.) takes the concrete type from the other.
+fn merge_eq_ty(lhs: &Ty, rhs: &Ty) -> Ty {
+    if lhs.is_error() {
+        return rhs.clone();
+    }
+    if rhs.is_error() {
+        return lhs.clone();
+    }
+    match (lhs, rhs) {
+        (
+            Ty::Result {
+                ok: l_ok,
+                err: l_err,
+            },
+            Ty::Result {
+                ok: r_ok,
+                err: r_err,
+            },
+        ) => Ty::Result {
+            ok: Box::new(merge_eq_ty(l_ok, r_ok)),
+            err: Box::new(merge_eq_ty(l_err, r_err)),
+        },
+        (Ty::Optional(l_inner), Ty::Optional(r_inner)) => {
+            Ty::Optional(Box::new(merge_eq_ty(l_inner, r_inner)))
+        }
+        (Ty::List(l_elem), Ty::List(r_elem)) => Ty::List(Box::new(merge_eq_ty(l_elem, r_elem))),
+        (Ty::Tuple(l_elems), Ty::Tuple(r_elems)) if l_elems.len() == r_elems.len() => Ty::Tuple(
+            l_elems
+                .iter()
+                .zip(r_elems)
+                .map(|(a, b)| merge_eq_ty(a, b))
+                .collect(),
+        ),
+        (
+            Ty::Map {
+                key: l_key,
+                value: l_val,
+            },
+            Ty::Map {
+                key: r_key,
+                value: r_val,
+            },
+        ) => Ty::Map {
+            key: Box::new(merge_eq_ty(l_key, r_key)),
+            value: Box::new(merge_eq_ty(l_val, r_val)),
+        },
+        _ => lhs.clone(),
+    }
+}
+
+/// Replaces an unreachable uninferred `Result` half (`Ok(a) == Ok(b)` -> `Result<T, ()>`,
+/// `Err(a) == Err(b)` -> `Result<(), E>`) with `()` while leaving genuine double-error
+/// types untouched.
+fn default_uninferred_result_half(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Result { ok, err } => {
+            let ok = default_uninferred_result_half(ok);
+            let err = default_uninferred_result_half(err);
+            let (ok, err) = match (ok.is_error(), err.is_error()) {
+                (false, true) => (ok, Ty::Unit),
+                (true, false) => (Ty::Unit, err),
+                _ => (ok, err),
+            };
+            Ty::Result {
+                ok: Box::new(ok),
+                err: Box::new(err),
+            }
+        }
+        Ty::Optional(inner) => Ty::Optional(Box::new(default_uninferred_result_half(inner))),
+        Ty::List(elem) => Ty::List(Box::new(default_uninferred_result_half(elem))),
+        Ty::Tuple(elems) => Ty::Tuple(elems.iter().map(default_uninferred_result_half).collect()),
+        Ty::Map { key, value } => Ty::Map {
+            key: Box::new(default_uninferred_result_half(key)),
+            value: Box::new(default_uninferred_result_half(value)),
+        },
+        _ => ty.clone(),
+    }
+}
+
+/// Whether `expr` contains a real type-error leaf (not merely an uninferred `none` or
+/// opposite `Result` constructor half).
+fn expr_has_error_leaf(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::NoneLit => false,
+        HirExprKind::Call {
+            callee: HirCallee::BuiltinOk | HirCallee::BuiltinErr | HirCallee::BuiltinSome,
+            args,
+        } => args.iter().any(expr_has_error_leaf),
+        HirExprKind::TupleLit(items) | HirExprKind::ListLit(items) => {
+            items.iter().any(expr_has_error_leaf)
+        }
+        _ => expr.ty.is_error(),
+    }
+}
+
+/// Whether `ty` still contains `Ty::Error` anywhere inside it.
+fn contains_error_ty(ty: &Ty) -> bool {
+    match ty {
+        Ty::Error => true,
+        Ty::Optional(inner) | Ty::List(inner) => contains_error_ty(inner),
+        Ty::Result { ok, err } => contains_error_ty(ok) || contains_error_ty(err),
+        Ty::Tuple(elems) => elems.iter().any(contains_error_ty),
+        Ty::Map { key, value } => contains_error_ty(key) || contains_error_ty(value),
+        Ty::Named { args, .. } => args.iter().any(contains_error_ty),
+        Ty::Fn { params, ret } => params.iter().any(contains_error_ty) || contains_error_ty(ret),
+        _ => false,
+    }
+}
+
+/// Propagates the unified comparison type back into constructor expressions whose missing
+/// half was `Ty::Error`, so MIR and every backend see the same concrete type on both sides.
+fn refine_expr_ty(expr: &mut HirExpr, target: &Ty) {
+    if !contains_error_ty(&expr.ty) || !expr.ty.is_assignable_from(target) {
+        return;
+    }
+    expr.ty = target.clone();
+    match (&mut expr.kind, target) {
+        (
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinOk,
+                args,
+            },
+            Ty::Result { ok, .. },
+        ) if !args.is_empty() => refine_expr_ty(&mut args[0], ok),
+        (
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinErr,
+                args,
+            },
+            Ty::Result { err, .. },
+        ) if !args.is_empty() => refine_expr_ty(&mut args[0], err),
+        (
+            HirExprKind::Call {
+                callee: HirCallee::BuiltinSome,
+                args,
+            },
+            Ty::Optional(inner),
+        ) if !args.is_empty() => refine_expr_ty(&mut args[0], inner),
+        (HirExprKind::TupleLit(items), Ty::Tuple(elems)) if items.len() == elems.len() => {
+            for (item, elem) in items.iter_mut().zip(elems) {
+                refine_expr_ty(item, elem);
+            }
+        }
+        (HirExprKind::ListLit(items), Ty::List(elem)) => {
+            for item in items.iter_mut() {
+                refine_expr_ty(item, elem);
+            }
+        }
+        _ => {}
     }
 }

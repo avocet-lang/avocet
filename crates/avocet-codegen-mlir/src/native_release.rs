@@ -890,7 +890,15 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             *ty == MlirType::AvocetObj || (optional && *ty == MlirType::I128)
                         })
                 }
-                "avocet.tuple" => operands.iter().all(|(_, ty)| box_payload(ty)),
+                "avocet.tuple" => {
+                    operands.iter().all(|(_, ty)| {
+                        box_payload(ty)
+                            || matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
+                    }) && (0..operands.len()).all(|index| {
+                        let key = format!("field_offset_{index}");
+                        attrs.iter().any(|(k, _)| *k == key)
+                    })
+                }
                 "avocet.closure_new" => {
                     string_attr(attrs, "target").is_some()
                         && operands.iter().all(|(_, ty)| {
@@ -952,11 +960,14 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
-                // `x == none` on a boxed optional: a null test of the box.
+                // `x == none` / `none == x` on a boxed or two-word `Id?` optional.
                 "avocet.none_eq" => {
                     matches!(
                         (operands.as_slice(), result),
-                        ([(_, MlirType::AvocetObj)], Some((_, MlirType::I1)))
+                        (
+                            [(_, MlirType::AvocetObj | MlirType::I128)],
+                            Some((_, MlirType::I1))
+                        )
                     ) && attrs
                         .iter()
                         .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))

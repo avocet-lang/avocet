@@ -3016,8 +3016,10 @@ impl LlvmIrEmitter {
                     }
                     "avocet.none_eq"
                         if self.executable
-                            && let (Some((res, _)), [(value, MlirType::AvocetObj)]) =
-                                (result, operands.as_slice()) =>
+                            && let (
+                                Some((res, _)),
+                                [(value, value_ty @ (MlirType::AvocetObj | MlirType::I128))],
+                            ) = (result, operands.as_slice()) =>
                     {
                         let value = self.resolve_val(value, remap);
                         let pred = if bool_attr(attrs, "negate") {
@@ -3025,11 +3027,19 @@ impl LlvmIrEmitter {
                         } else {
                             "eq"
                         };
-                        let _ = writeln!(
-                            out,
-                            "  {} = icmp {pred} ptr {value}, null",
-                            format_llvm_val(res)
-                        );
+                        if *value_ty == MlirType::I128 {
+                            let _ = writeln!(
+                                out,
+                                "  {} = icmp {pred} i128 {value}, 0",
+                                format_llvm_val(res)
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "  {} = icmp {pred} ptr {value}, null",
+                                format_llvm_val(res)
+                            );
+                        }
                     }
                     "avocet.map_eq"
                         if self.executable

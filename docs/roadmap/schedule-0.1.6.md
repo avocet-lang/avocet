@@ -18,14 +18,14 @@
 
 ### 0.1.6-w1 — 긴급 정확성·메모리 결함 및 동등 비교 Hotfix 수정
 
-- [ ] **LLVM 좁은 정수 튜플 필드 오독 수정([기술 부채](technical-debt.md#구현)):** 레코드의 좁은 정수 튜플 필드(`small: (i32, u8)` 등)를 Cranelift와 LLVM이 동일한 배치로 저장·읽도록 통일해 LLVM Release의 오독(200 대신 255)을 제거한다.
-  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test week94_llvm_workspace_e2e --test week97_llvm_pools_maps_e2e` (신규 좁은 정수 튜플 필드 회귀 포함)
-- [ ] **보관 콜백 트랩 정보 누적 누수 수정([기술 부채](technical-debt.md#구현)):** [`callback.rs`](../../runtime/avocet-rt/src/callback.rs)의 `traps`가 해제된 콜백 세대 정보를 무한히 보관하지 않도록 상한/정리 정책을 도입하고, 100만 회 생성·해제 반복에서 메모리가 선형 증가하지 않음을 검증한다.
-  - 검증: `cargo test --locked -p avocet-rt` 및 콜백 반복 생성·해제 메모리 회귀
-- [ ] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세에 먼저 확정하고, `none == x`·`none != x`의 `E4017` 제거 및 양쪽 피연산자로 타입이 정해지는 `Ok(1) == Err("e")`·`Err("e") == Ok(1)` 비교(내부 `<error>` 진단 비노출)를 JIT·Debug·실제 LLVM Release·WASM에서 일치시킨다.
-  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`
-- [ ] **기존 Hotfix 마무리([Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)):** 동등 비교 진단 테스트의 음성 대조를 확인하고 완료 처리한 뒤 [백로그](backlog.md)에서 이미 해결된 항목(`Pool<Id<T>>` 진단, `week97` 기대값)을 정리한다.
-  - 검증: `python tools/check-docs.py`
+- [x] **LLVM 좁은 정수 튜플 필드 오독 수정([기술 부채](technical-debt.md#구현)):** 레코드의 좁은 정수 튜플 필드(`small: (i32, u8)` 등)를 Cranelift와 LLVM이 동일한 `ValueLayouts::record_layout` 배치로 저장·읽도록 통일해 LLVM Release의 오독(200 대신 255)을 제거하고 영속 오브젝트 캐시(`tuple-layout-v5`, `v6-tuple-layout`)를 무효화했다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test week94_llvm_workspace_e2e --test week97_llvm_pools_maps_e2e` (`narrow_integer_tuple_record_fields_match_across_cranelift_and_llvm`, 양방향 Cranelift↔LLVM 혼합·COW 스냅샷 포함)
+- [x] **보관 콜백 트랩 정보 누적 누수 수정([기술 부채](technical-debt.md#구현)):** [`callback.rs`](../../runtime/avocet-rt/src/callback.rs)에서 활성 콜백 트랩 정보를 `Slot`에 직접 저장하고 해제된 콜백의 트랩 이력(`released_traps`)을 최근 4096개 FIFO 상한으로 제한했다(제거된 세대도 `E3022`를 보고한다).
+  - 검증: `cargo test --locked -p avocet-rt` (`released_callback_traps_stay_bounded_across_one_million_cycles` — 100만 회 생성·해제 반복에서 `released_traps.len() == 4096` 유지) 및 `week92_ffi_callbacks_e2e`
+- [x] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 먼저 확정하고, `none == x`·`none != x`(계약식·`Id<T>?` 포함)의 `E4017` 제거 및 양쪽 피연산자 추론 `Ok(1) == Err("e")`·`Err("e") == Ok(1)`·`Err("a") == Err("a")` 비교(`<error>` 진단 0건)를 구현했다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e` (JIT, Debug, 실제 LLVM Release fallback 0, `wasm32-wasip2` 빌드 및 Node.js V8 Core `.wasm` 실행 일치; Wasmtime CLI는 Windows 호스트 미설치)
+- [x] **기존 Hotfix 마무리([Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)):** `Ty::Fn` 임시 허용 음성 대조로 두 동등 비교 진단 테스트가 실패함을 확인·원복하고 두 Hotfix 문서를 `complete` 처리한 뒤 [백로그](backlog.md)와 [기술 부채](technical-debt.md)의 해결 항목을 정리했다.
+  - 검증: `.venv\Scripts\python.exe tools\check-docs.py`
 
 ### 0.1.6-w2 — `u64` 변환 계약 확정 및 RFC-0023 Pool/Id generation 소진 구현
 
@@ -85,4 +85,4 @@
 
 ## Status
 
-제안. `0.1.5` 공통 Map 구현 완료 후 [0.1.7](schedule-0.1.7.md)(LANG-6·WASM-1·TOOL-4·LLVM-1)에 착수하기 전 선행 정확성·메모리 결함 수정과 `RFC-0023`·`RFC-0025` 완료를 위한 일정으로 작성했다. `w3`의 `RFC-0025` 구현 전 RFC 검토·승인 및 미해결 질문 확정이 선행 조건이다.
+진행 중. `0.1.6-w1`(LLVM 좁은 정수 튜플 필드 오독, 보관 콜백 트랩 이력 상한, 왼쪽 `none`·`Result` 동등 비교 Hotfix, 기존 동등 비교 Hotfix 마무리 및 백로그·기술 부채 정리)을 완료했다. 다음 단계는 `0.1.6-w2`(`u64` 변환 계약 확정 및 `RFC-0023` Pool/Id generation 소진 구현)이며, `w3`의 `RFC-0025` 구현 전 RFC 검토·승인 및 미해결 질문 확정이 선행 조건이다.

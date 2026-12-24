@@ -61,6 +61,8 @@ pub fn visit_contract_equalities(expr: &HirExpr, visit: &mut dyn FnMut(&Ty, Byte
     match &expr.kind {
         HirExprKind::Binary { op, left, right } => {
             if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                && !matches!(left.kind, HirExprKind::NoneLit)
+                && !matches!(right.kind, HirExprKind::NoneLit)
                 && !avocet_hir::has_primitive_equality(&left.ty)
             {
                 visit(&left.ty, expr.span);

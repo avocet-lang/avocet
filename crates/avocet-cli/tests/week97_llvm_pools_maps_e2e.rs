@@ -2141,3 +2141,113 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn narrow_integer_tuple_record_fields_match_across_cranelift_and_llvm() {
+    let dir = scratch("narrow_tuple_fields_src");
+    let source = dir.join("narrow_tuple_fields.avo");
+    fs::write(
+        &source,
+        r#"struct S {
+    small: (i32, u8)
+}
+
+struct Wide {
+    tag: u8
+    packed: (i8, u16, i32, u8)
+    label: str
+}
+
+fn llvm_make_s(a: i32, b: u8) -> S {
+    return S { small: (a, b) }
+}
+
+fn llvm_read_s(s: S) -> i64 {
+    return i64(s.small.0) * 1000 + i64(s.small.1)
+}
+
+fn clif_make_s(a: i32, b: u8) -> S {
+    let _ = "a\nb".lines()
+    return S { small: (a, b) }
+}
+
+fn clif_read_s(s: S) -> i64 {
+    let _ = "a\nb".lines()
+    return i64(s.small.0) * 1000 + i64(s.small.1)
+}
+
+fn clif_cow_update(w: Wide, next_b: u8) -> Wide {
+    let _ = "a\nb".lines()
+    let mut copy = w
+    copy.tag = next_b
+    return copy
+}
+
+fn llvm_read_wide(w: Wide) -> i64 {
+    return i64(w.tag) + i64(w.packed.0) + i64(w.packed.1) + i64(w.packed.2) + i64(w.packed.3) + w.label.len
+}
+
+fn run_all() -> i64 {
+    // Direct reproducer from technical-debt.md: LLVM Release previously read 255 instead of 200.
+    let s0 = S { small: (12, 200) }
+    assert i64(s0.small.0) == 12
+    assert i64(s0.small.1) == 200
+
+    // Cranelift -> LLVM and LLVM -> Cranelift boundaries in both directions.
+    let from_clif = clif_make_s(34, 200)
+    assert llvm_read_s(from_clif) == 34200
+    assert clif_read_s(from_clif) == 34200
+
+    let from_llvm = llvm_make_s(-5, 250)
+    assert clif_read_s(from_llvm) == -4750
+    assert llvm_read_s(from_llvm) == -4750
+
+    // Standalone narrow tuple and multi-width tuple inside a COW-copied record.
+    let pair: (i32, u8) = (-100, 200)
+    assert i64(pair.0) == -100
+    assert i64(pair.1) == 200
+
+    let w0 = Wide {
+        tag: 201,
+        packed: (-7, 40000, -1000, 200),
+        label: "ab" + "cd",
+    }
+    let w1 = clif_cow_update(w0, 202)
+    // w0 must keep its original narrow tuple and tag bytes after COW copy.
+    assert llvm_read_wide(w0) == 201 - 7 + 40000 - 1000 + 200 + 4
+    assert llvm_read_wide(w1) == 202 - 7 + 40000 - 1000 + 200 + 4
+
+    return i64(s0.small.1) * 100000 + llvm_read_wide(w1)
+}
+
+test "narrow integer tuple fields" {
+    assert run_all() == 20039399
+}
+
+fn main() {
+    println(run_all())
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    // Only the three `clif_*` helpers stay on Cranelift (via `str.lines()`); `llvm_make_s`,
+    // `llvm_read_s`, `llvm_read_wide`, `run_all`, and `main` all compile with LLVM.
+    debug_and_release(
+        "narrow_tuple_fields",
+        &source,
+        8,
+        5,
+        &["clif_make_s", "clif_read_s", "clif_cow_update"],
+        Some("20039399\n"),
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

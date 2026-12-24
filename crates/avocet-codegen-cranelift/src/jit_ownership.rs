@@ -200,9 +200,14 @@ fn widen(ty: &mut Ty) {
         // stride, and the element access sign- or zero-extends it into a word.
         Ty::List(elem) if narrow_int(elem) => {}
         Ty::List(elem) | Ty::Optional(elem) => widen_part(elem),
-        // An empty tuple is `()`.
+        // An empty tuple is `()`. Narrow scalar elements keep their natural width so
+        // Cranelift and LLVM share `ValueLayouts::record_layout` (DESIGN-MEM-006).
         Ty::Tuple(elems) if elems.is_empty() => *ty = Ty::Unit,
-        Ty::Tuple(elems) => elems.iter_mut().for_each(widen_part),
+        Ty::Tuple(elems) => elems.iter_mut().for_each(|elem| {
+            if !narrow_int(elem) {
+                widen_part(elem);
+            }
+        }),
         Ty::Result { ok, err } => {
             widen_part(ok);
             widen_part(err);
@@ -717,7 +722,9 @@ fn cfg_body_supported(
             } else if field == "len" && matches!(base_ty, Ty::Str | Ty::List(_) | Ty::Map { .. }) {
                 Some(Ty::I64)
             } else if let Ty::Tuple(elems) = &base_ty {
-                elems.get(field.parse::<usize>().ok()?).cloned()
+                elems
+                    .get(field.parse::<usize>().ok()?)
+                    .map(|ty| if narrow_int(ty) { Ty::I64 } else { ty.clone() })
             } else {
                 // A field is read into a binding of the widened type: a narrow integer into a
                 // word, as a narrow list element is, and `u8?` into the `i64?` its box holds.
@@ -1775,9 +1782,21 @@ fn cfg_body_supported(
                         op_supported(left)
                             && op_supported(right)
                             && match (operand_ty(left), operand_ty(right)) {
-                                // `x == none` tests for the null optional.
+                                // `x == none`, `none == x`, and `none == none` test for the null optional.
                                 (Some(Ty::Optional(_)), _)
                                     if matches!(right, MirOperand::ConstNone) =>
+                                {
+                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                }
+                                (_, Some(Ty::Optional(_)))
+                                    if matches!(left, MirOperand::ConstNone) =>
+                                {
+                                    matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                                }
+                                _ if matches!(
+                                    (left, right),
+                                    (MirOperand::ConstNone, MirOperand::ConstNone)
+                                ) =>
                                 {
                                     matches!(op, BinaryOp::Eq | BinaryOp::Ne)
                                 }
@@ -1859,6 +1878,8 @@ fn cfg_body_supported(
                                     && items.iter().zip(&elems).all(|(op, ty)| {
                                         op_supported(op)
                                             && (operand_ty(op).as_ref() == Some(ty)
+                                                || narrow_int(ty)
+                                                    && operand_ty(op) == Some(Ty::I64)
                                                 // `none` is a null optional element.
                                                 || matches!(op, MirOperand::ConstNone)
                                                     && matches!(ty, Ty::Optional(_)))
@@ -2257,14 +2278,8 @@ pub(super) fn cfg_place_ty(
         };
     }
     cfg_place_ty_with(cfg, place, &|name, field| {
-        // A tuple field points to the tuple its binding built, whose narrow elements are
-        // words (`small: (i32, u8)` holds an `(i64, i64)` box). A narrow scalar field keeps
-        // its width: the field load extends it.
         meta.struct_field_index(name, field)
-            .map(|(_, ty)| match ty {
-                Ty::Tuple(_) => widened(ty),
-                _ => ty.clone(),
-            })
+            .map(|(_, ty)| ty.clone())
     })
 }
 
@@ -2944,12 +2959,11 @@ pub(super) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size
 /// payloads) and the layout of its variants, which gives the size of each box.
 type EnumRelease = (Option<FuncId>, Vec<(i64, Vec<Payload>)>);
 
-/// A non-empty tuple the native path builds and releases: one word per element, each a
-/// value or a `str`.
+/// A non-empty tuple the native path builds and releases at its `ValueLayouts` offsets.
 pub(super) fn native_tuple(meta: &ProgramMeta<'_>, ty: &Ty) -> bool {
     matches!(ty, Ty::Tuple(elems) if !elems.is_empty()
     && elems.iter().all(|e| {
-        matches!(e, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || tagged_box(meta, e) || enum_field(meta, e) || tuple_record(meta, e).is_some() || optional_record(meta, e).is_some() || native_tuple(meta, e)
+        matches!(e, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str) || narrow_int(e) || list_field(e).is_some() || super::jit_values::is_str_pair_list(e) || managed_field(e) || tagged_box(meta, e) || enum_field(meta, e) || tuple_record(meta, e).is_some() || optional_record(meta, e).is_some() || native_tuple(meta, e)
     }))
 }
 

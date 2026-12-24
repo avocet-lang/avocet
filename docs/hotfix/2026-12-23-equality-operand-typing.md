@@ -1,6 +1,6 @@
 # Hotfix: 왼쪽 `none`과 타입이 덜 정해진 `Result`의 동등 비교 결함 수정
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-23`
+상태: `complete` | 담당: `0.1.6-w1` | 작성일: `2026-12-23`
 
 ## 문제
 
@@ -69,25 +69,25 @@ error[E4017]: Native code for 'x86_64-unknown-linux-gnu' does not support this o
 
 ## 수정 계획
 
-1. [ ] 타입을 정할 수 없는 `Err("a") == Err("a")`의 처리를 명세에서 확인하고, 없으면 명세에 먼저 정한다.
-2. [ ] `none == x`를 `x == none`과 같은 경로로 처리한다. 백엔드마다 고치지 않도록 HIR이나 CFG에서 하나로 맞출 수 있는지 먼저 본다. 평가 순서는 유지한다.
-3. [ ] 비교 계획을 양쪽 타입에서 정하고, `Ok`끼리의 예외 처리를 대신할 수 있는지 확인한다.
-4. [ ] `==`와 `!=`, 피연산자 순서를 바꾼 조합을 회귀로 추가하고 JIT, Debug, Release, WASM에서 비교한다.
+1. [x] 타입을 정할 수 없는 `Err("a") == Err("a")`의 처리를 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 먼저 확정했다. 양쪽 피연산자에서 `T`·`E`를 함께 추론하고, `Ok == Ok` 또는 `Err == Err`처럼 반대편 변형에 도달할 수 없을 때만 도달 불가능한 타입을 `()`로 기본 설정한다.
+2. [x] `none == x`와 `none != x`를 `x == none`·`x != none`과 동일한 경로로 처리했다(Cranelift `jit_ownership.rs`·`jit_contracts.rs`, MIR `value_eq_glue.rs`, MLIR/LLVM `lower.rs`·`native_release.rs`·`llvm_lower.rs`의 `avocet.none_eq` — `Id<T>?` `i128` 및 계약식 포함). 좌→우 평가 순서와 임시값 해제를 유지한다.
+3. [x] HIR [`lower.rs`](../../crates/avocet-hir/src/lower.rs)에서 양쪽 피연산자 타입을 통합(`merge_eq_ty`)해 비교 계획을 세우고 도달 불가능한 `Result` 반쪽을 `()`로 치환하며, 양쪽 피연산자 타입을 구체화(`refine_expr_ty`)해 `<error>`가 진단이나 코드 생성으로 새지 않도록 고쳤다.
+4. [x] `==`·`!=`, 피연산자 순서, `requires none == x`, 임시값 평가 순서 및 `Result` 조합 회귀를 `avocet-hir`와 `lang6_value_eq_functions_e2e`에 추가해 JIT·Debug·실제 LLVM Release·WASM에서 검증했다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| 왼쪽 `none` | 옵션 payload별 `none == x`, `none != x` | `x == none`, `x != none`과 같은 값 | 미실행 |
-| `Result` 조합 | B의 표 | 타입이 정해지는 식은 실행되고 `<error>`가 나오지 않음 | 미실행 |
-| 소유권 | strict allocation audit | 누수·이중 해제 0 | 미실행 |
-| 관련 회귀 | `cargo nextest run --workspace` | 새 실패 없음 | 미실행 |
+| 왼쪽 `none` | `lang6_value_eq_functions_e2e::left_none_and_result_equality_match_on_every_backend` (`i64?`, `str?`, `Flat?`, `Color?`, `Id<Flat>?`, `none == none`, `requires none == x`, 평가 순서) | `x == none`, `x != none`과 같은 값, LLVM fallback 0 | 통과 (JIT, Debug, 실제 LLVM Release, `wasm32-wasip2` 빌드 + Node.js V8 Core WASM 실행; Wasmtime CLI 미설치로 컴포넌트 실행은 미실행) |
+| `Result` 조합 | `avocet-hir` 단위 테스트 + `lang6_value_eq_functions_e2e` (`Ok(1) == Err("e")`, `Err("e") == Ok(1)`, `Err("a") == Err("a")`, `Err("err") == Ok(a)`, `Err("a") == Err(1)`, `Ok(1) == Err(unknown)`) | 타입이 정해지는 식은 실행되고 `<error>`가 나오지 않음 | 통과 (`Err("err") == Ok(a)`는 `Result.Ok payload -> Handler.run` 보고, `<error>` 0건) |
+| 소유권 | `AVOCET_STRICT_ALLOC_AUDIT=1` | 누수·이중 해제 0 | 통과 |
+| 관련 회귀 | `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked ...` | 새 실패 없음 | 통과 |
 
 ## 위험과 복구
 
 - 회귀 가능성이 있는 영역: 임시 옵션을 비교한 뒤의 해제, 피연산자 평가 순서.
-- 실패 시 복구 또는 변경 되돌리기: A와 B를 따로 커밋해 따로 되돌린다.
+- 실패 시 복구 또는 변경 되돌리기: HIR 타입 통합과 백엔드 `none` 하강이 독립 모듈에 분리되어 있어 개별 되돌리기가 가능하다.
 
 ## 결과
 
-아직 구현하지 않았다.
+`0.1.6-w1`에서 영문·한국어 명세 확정, HIR 양쪽 피연산자 통합 및 도달 불가 `Result` 반쪽 `()` 기본화, Cranelift·MLIR/LLVM·계약식의 왼쪽 `none` 및 `Id<T>?` `avocet.none_eq` 하강을 구현하고 회귀 테스트를 추가했다. Windows 환경에서 JIT(`AVOCET_STRICT_ALLOC_AUDIT=1`), Debug AOT, 실제 LLVM Release(`llvm-fns` 전원 LLVM, fallback 0), `wasm32-wasip2` 빌드 및 Node.js V8 Core `.wasm` 실행에서 모두 동일 결과를 확인했다(Wasmtime CLI는 이 Windows 호스트에 미설치).

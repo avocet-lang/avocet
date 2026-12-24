@@ -9,7 +9,7 @@
 
 use super::{
     FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, StackSlotData,
-    StackSlotKind, Ty, Value, clif_val_ty,
+    StackSlotKind, Ty, Value, load_layout_value, store_layout_value,
 };
 use super::{jit_ownership, types};
 use cranelift_codegen::ir::Block;
@@ -170,10 +170,8 @@ pub(super) fn copy_value(
         let offset = avocet_hir::ValueLayouts::new(meta.structs)
             .field_offset(ty, i)
             .unwrap_or(i * 8) as i32;
-        let word = builder
-            .ins()
-            .load(clif_val_ty(word_ty), MemFlags::new(), old, offset);
-        builder.ins().store(MemFlags::new(), word, copy, offset);
+        let word = load_layout_value(builder, old, offset, word_ty);
+        store_layout_value(builder, word, copy, offset, word_ty);
         if avocet_mir::needs_rc(word_ty) {
             builder.ins().call(rt.dup, &[word]);
         }

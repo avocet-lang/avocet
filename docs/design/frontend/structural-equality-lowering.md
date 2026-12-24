@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.7
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-24
 related: [RFC-0019, ADR-0021, ADR-0024, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
 ---
 
@@ -111,7 +111,7 @@ Cranelift JIT/AOT · LLVM Release · WASM
 - **`has_primitive_equality(ty)`** ([`value_eq.rs`](../../../crates/avocet-hir/src/value_eq.rs)): 정수·float·bool·str·unit·`Id<T>`·`Duration`·`Instant`·`ffi.Ptr`과, `none`이 0 word인 niche Optional `Id<T>?`·`ffi.Ptr?`. 모든 backend가 `Binary`로 비교한다.
 - **MLIR op.**
   - `avocet.map_eq`: 두 Map operand, `value_kind`(`i8`…`i64`, `f32`, `f64`, `str`, `unit`, `id`) 또는 `value_fn`(value 비교 함수 이름) 문자열 속성과 `negate`. JSON이 없다.
-  - `avocet.none_eq`: Optional operand 하나, `two_word`, `negate`. LLVM은 `icmp eq ptr v, null`, WASM은 `i32.eqz` 또는 두 word 0 판정이다.
+  - `avocet.none_eq`: Optional operand 하나(`x == none`·`none == x` 모두 동일, 계약식 포함), `two_word`, `negate`. LLVM은 `icmp eq ptr v, null` 또는 2-word `Id<T>?`의 `icmp eq i128 v, 0`, WASM은 `i32.eqz` 또는 두 word 0 판정이다.
 - **제거:** `MirCfgBody.value_eq_plans`, 5개 `avocet.value_eq_*` op와 `avocet.wasm_eq`, plan JSON, `sequence_eq_kind`, `list_eq_kind`, backend별 구조 비교 emitter와 지원 판정 cascade.
 - **유지:** HIR `ValueEqRequirement`, `ValueEqPlan`, tree MIR의 `Binary { value_eq_plan, value_eq_requirement }`, 증분 fingerprint 입력.
 
@@ -172,11 +172,11 @@ child 비교 규칙은 셋이다.
 
 ## Error Handling and Edge Cases
 
-- `x == none`은 plan 없이 tag만 읽는다.
+- `x == none`과 `none == x`(계약식 포함)는 plan 없이 tag만 읽고, `none == none`은 상수 `true`로 접는다.
 - 문자열 순회 변수와 ASCII 한 글자 비교는 CFG builder가 바이트 비교로 바꾸므로 비교 함수를 만들지 않는다(DESIGN-MIR-004).
 - 빈 Record, 빈 Tuple과 unit field는 비교 단계 없이 `true`다.
 - 같은 주소, alias, COW 공유값도 본문을 실행한다. NaN 때문에 주소 단축은 금지된다.
-- 오류 타입을 추론하지 못한 `Ok(a) == Ok(b)`는 `Result<T, ()>`로 비교한다.
+- `Result` 비교는 양쪽 피연산자에서 `T`·`E`를 함께 추론한다(`Ok(1) == Err("e")`·`Err("e") == Ok(1)` → `Result<i64, str>`). 반대편 변형에 도달할 수 없는 `Ok(a) == Ok(b)`는 `Result<T, ()>`, `Err(a) == Err(b)`는 `Result<(), E>`로 비교한다.
 - 비교 함수 생성에 필요한 plan은 HIR이 이미 검증했다. 진단은 원래 비교 위치의 span으로 보고한다.
 
 ## Backend-specific Considerations
