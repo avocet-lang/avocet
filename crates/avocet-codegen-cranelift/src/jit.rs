@@ -53,6 +53,8 @@ mod jit_par;
 pub(crate) mod jit_project;
 #[path = "jit_task.rs"]
 mod jit_task;
+#[path = "jit_unused_loads.rs"]
+mod jit_unused_loads;
 #[path = "jit_values.rs"]
 mod jit_values;
 
@@ -8414,6 +8416,7 @@ fn compile_native_cfg_body<M: Module>(
         builder.finalize();
     }
 
+    jit_unused_loads::remove_unused_slot_loads(&mut ctx.func);
     module.define_function(func_id, ctx).map_err(|e| {
         format!(
             "failed to compile native CFG function '{}': {e:?}",

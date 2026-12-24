@@ -5,6 +5,8 @@
 //!   and return positions, with copies, stale handles and `none` elements.
 //! - `tests/llvm_values/pool_value_kinds.avo`: narrow scalars, containers, optionals, enums and
 //!   pools inside pools, whose release re-enters the runtime.
+//! - `tests/llvm_values/discarded_results.avo`: pool, Map and list results that the program
+//!   discards. Their calls, checks and releases still run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -109,4 +111,42 @@ fn llvm_and_cranelift_functions_share_a_pool_of_optional_ids() {
     fs::write(&path, mixed).unwrap();
     check_program("mixed", &path, ID_VALUES, 1);
     fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn discarded_results_keep_their_effects_and_releases() {
+    check_program(
+        "discarded",
+        &fixture("discarded_results.avo"),
+        "50051\n53\n50050\n",
+        0,
+    );
+}
+
+/// The read of an unused Map value is dropped, but not the check that its key exists.
+#[test]
+fn a_discarded_map_read_still_reports_a_missing_key() {
+    let dir = std::env::temp_dir().join(format!("avocet_discarded_key_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("missing.avo");
+    fs::write(
+        &source,
+        "pub fn main() {\n    let m: {i64: i64} = {1: 7}\n    m[2]\n    println(m.len)\n}\n",
+    )
+    .unwrap();
+    for release in [false, true] {
+        let exe = dir.join(format!("{release}{}", std::env::consts::EXE_SUFFIX));
+        let mut build = avocet();
+        build.arg("build");
+        if release {
+            build.arg("--release");
+        }
+        let out = build.arg("-o").arg(&exe).arg(&source).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let run = Command::new(&exe).output().unwrap();
+        assert_eq!(run.status.code(), Some(101), "{}", text(&run));
+        assert!(text(&run).contains("E3099"), "{}", text(&run));
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }

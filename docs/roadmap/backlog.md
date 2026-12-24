@@ -64,6 +64,14 @@
 
 ## 검증
 
+- **Map 저장소 테스트의 병렬 간섭 의심:** `0.1.6-w4`의 병렬 회귀 중 [`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)의 테스트 3건이 한 번 함께 실패했다. 단독 실행 3회와 그 뒤의 전체 회귀에서는 재현되지 않았다.
+  - 직접 실패한 것은 `string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations` 하나다(`get must not allocate for string keys`, 할당 817회, 기대 808회). `inline8_reduces_live_bytes_per_entry_below_50_percent_of_legacy_baseline`과 `map_operations_match_reference_model_across_all_storage_policies`는 그 패닉이 남긴 `GLOBAL_ALLOC_LOCK`의 `PoisonError`로 뒤따라 실패했다.
+  - 의심하는 원인(미확인): 할당 횟수를 프로세스 전체에서 세므로, 잠금을 잡지 않는 테스트 실행기 스레드의 할당도 함께 센다.
+  - 완료 기준: 원인을 재현해 확인한다. 측정하는 스레드의 할당만 세고, 한 테스트의 실패가 다른 테스트로 번지지 않게 한다. 부하를 준 반복 실행에서 실패가 없어야 한다.
+- **비동기 취소 테스트의 실패율 증가:** [`remediation_r3_e2e.rs`](../../crates/avocet-cli/tests/remediation_r3_e2e.rs)의 `cancelled_task_pre_poll_and_post_defer_state_transitions`가 간헐적으로 실패한다. `post_log`가 `cleaned,after_post`가 아니라 `resumed,cleaned,after_post`가 된다.
+  - 32개 병렬 실행의 실패율은 `0.1.6-w3`(`2f62b0d`)에서 약 8%, `0.1.6-w4` 작업 중의 빌드에서 약 13~15%였다. 부하가 없을 때는 120회 중 각각 5회와 7회로, 차이를 판단하기에는 표본이 적다.
+  - 실패 경로: 자식이 `ready` 파일을 쓴 뒤 `task.is_cancelled()`를 검사하기 전에 부모가 취소하면, 자식은 대기에 들어가지 않고 `resumed,`를 기록한다. 실패율이 늘어난 원인은 확인하지 않았다.
+  - 완료 기준: 이 경우의 `resumed,`가 명세에 맞는지 먼저 정하고, 아니면 런타임 결함으로 고친다. 실패율이 늘어난 원인을 밝히고, 테스트가 시간에 의존하지 않게 한다. 32개 병렬로 1,000회 이상 실행해 실패가 없어야 한다.
 - CUDA 러너에서 PyTorch DLPack 왕복(GPU-5).
 - Linux와 ARM64에서 C·Rust 대비 CPU 성능 측정.
 - `Id<T>` 그래프의 최대 메모리 사용량.

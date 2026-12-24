@@ -69,7 +69,7 @@
   - 검증: `cargo test --locked -p avocet-rt`, Linux Nightly ASAN + LSan의 `avocet-rt` 전체 테스트(누수·오류 0건)
 - [x] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>`의 생성·삽입·조회·교체·제거·복사·COW를 `ValueDescriptorV1` 기반 `_v1` 함수로 옮겼다. `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/2026-12-23-pool-of-id-native-codegen.md)), `Pool<enum>`과 해제 계획이 있는 그 밖의 원소(좁은 스칼라, 리스트, Map, 풀 등)를 Cranelift와 실제 LLVM Release가 모두 지원한다.
   - 검증: `pool_id_layout_e2e`(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, 엄격 할당 감사), [`verify-map-asan.py`](../../tools/verify-map-asan.py)(풀 픽스처 2개를 추가해 전 항목 통과)
-- [x] **레거시 ABI 정리·캐시 무효화·성능 확인:** `avocet_arena_new_owned`·`avocet_arena_new_sized`를 포함한 1-word 함수를 제거하고 Cranelift·LLVM 오브젝트와 CLI 빌드 캐시의 식별자를 갱신했다. 15회 교대 측정에서 `> 3%` 회귀를 확인해 8바이트 원소의 빠른 경로를 `_v1` 함수 안에 두었다. LLVM Release의 `i64` 삽입과 `str` 조회는 약 +3%, Cranelift Debug의 `i64` 삽입은 약 +19%가 남았다([측정 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)).
+- [x] **레거시 ABI 정리·캐시 무효화·성능 확인:** `avocet_arena_new_owned`·`avocet_arena_new_sized`를 포함한 1-word 함수를 제거하고 Cranelift·LLVM 오브젝트와 CLI 빌드 캐시의 식별자를 갱신했다. 15회 교대 측정에서 `> 3%` 회귀를 확인해 8바이트 원소의 빠른 경로를 `_v1` 함수 안에 두었다. LLVM Release의 `i64` 삽입과 `str` 조회는 약 +3%, Cranelift Debug의 `i64` 삽입은 약 +19%였고, 쓰지 않는 적재를 제거한 뒤 약 +5%(반환한 ID를 쓰면 약 +8%)가 남았다([측정 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)).
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test std_core_arena_e2e --test pool_id_layout_e2e --test week97_llvm_pools_maps_e2e --test week94_llvm_workspace_e2e`
 
 ### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
