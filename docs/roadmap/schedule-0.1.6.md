@@ -1,21 +1,88 @@
-# 0.1.6 주간 일정
+# 0.1.6 주간 일정 — 정확성·안정성 정비와 값 저장·해제 단일화
 
 ## Objective
 
-미정이다. 이 patch의 범위는 아직 정하지 않았다. 이전의 빌드·배포 도구와 패키지 의존성 일정은 [0.1.8 일정](schedule-0.1.8.md)으로 옮겼다.
+[0.1.7 일정](schedule-0.1.7.md)(LANG-6 구조적 동등 비교·WASM-1·TOOL-4·LLVM-1)에 착수하기 전에, 현재 [기술 부채](technical-debt.md)·[Hotfix 목록](../hotfix/README.md)·[백로그](backlog.md)에 남아 있는 정확성·메모리 결함을 해소하고, 승인된 [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)과 [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)(검토·승인 선행)를 구현해 네이티브 값의 저장·해제 분류를 단일화한다. patch 범위와 완료 조건은 [0.1 마일스톤](milestone-0.1.md#016--정확성안정성-정비와-값-저장해제-단일화)에 둔다.
+
+이전 `0.1.5`에서 Map에 도입한 `MapValuePlan`·`ValueDescriptorV1`·24B `Optional`/`Result` 상자 기반을 `Tuple`·`Enum`·`List`·`Pool`·`Closure`로 확장함으로써, `0.1.7`의 `LANG-6`(비교 피연산자 타이핑, `Id<T>` payload Enum, `[Id<T>?]` LLVM List, `RFC-0023` `E3026`), `WASM-1`(`u64` 변환 계약 선행 확정), `LLVM-1`(`Pool<enum>`·Enum 안 Optional Record 등 폴백 제거)의 선행 차단을 해소한다.
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md#016--미정)
+- [0.1 마일스톤](milestone-0.1.md) · [백로그](backlog.md) · [기술 부채](technical-debt.md) · [Hotfix 목록](../hotfix/README.md)
+- [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md) · [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md) · [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)
+- [값 레이아웃](../design/memory/value-layout.md) · [범용 Map 값 저장](../design/memory/generic-map-value-storage.md) · [풀과 핸들](../design/memory/pool-and-handle.md) · [지연 해제](../design/memory/deferred-drop.md) · [Perceus](../design/memory/perceus.md) · [값 표현](../design/codegen/value-representation.md)
+- [왼쪽 `none`과 `Result` 비교 Hotfix](../hotfix/2026-12-23-equality-operand-typing.md) · [동등 비교 테스트 기대값 Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)
+- [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [성능 목표](../quality/performance-targets.md) · [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
 
 ## Tasks
 
-없음.
+### 0.1.6-w1 — 긴급 정확성·메모리 결함 및 동등 비교 Hotfix 수정
+
+- [ ] **LLVM 좁은 정수 튜플 필드 오독 수정([기술 부채](technical-debt.md#구현)):** 레코드의 좁은 정수 튜플 필드(`small: (i32, u8)` 등)를 Cranelift와 LLVM이 동일한 배치로 저장·읽도록 통일해 LLVM Release의 오독(200 대신 255)을 제거한다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test week94_llvm_workspace_e2e --test week97_llvm_pools_maps_e2e` (신규 좁은 정수 튜플 필드 회귀 포함)
+- [ ] **보관 콜백 트랩 정보 누적 누수 수정([기술 부채](technical-debt.md#구현)):** [`callback.rs`](../../runtime/avocet-rt/src/callback.rs)의 `traps`가 해제된 콜백 세대 정보를 무한히 보관하지 않도록 상한/정리 정책을 도입하고, 100만 회 생성·해제 반복에서 메모리가 선형 증가하지 않음을 검증한다.
+  - 검증: `cargo test --locked -p avocet-rt` 및 콜백 반복 생성·해제 메모리 회귀
+- [ ] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세에 먼저 확정하고, `none == x`·`none != x`의 `E4017` 제거 및 양쪽 피연산자로 타입이 정해지는 `Ok(1) == Err("e")`·`Err("e") == Ok(1)` 비교(내부 `<error>` 진단 비노출)를 JIT·Debug·실제 LLVM Release·WASM에서 일치시킨다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`
+- [ ] **기존 Hotfix 마무리([Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)):** 동등 비교 진단 테스트의 음성 대조를 확인하고 완료 처리한 뒤 [백로그](backlog.md)에서 이미 해결된 항목(`Pool<Id<T>>` 진단, `week97` 기대값)을 정리한다.
+  - 검증: `python tools/check-docs.py`
+
+### 0.1.6-w2 — `u64` 변환 계약 확정 및 RFC-0023 Pool/Id generation 소진 구현
+
+- [ ] **`u64` 변환 의미론 확정 및 백엔드 적용([기술 부채](technical-debt.md#구현)):** `u64(x)`의 음수/범위 검사와 `f32(u64)`·`f64(u64)`의 부호 없는 실수 변환 규칙을 영문·한국어 명세에 먼저 확정한 뒤 Cranelift JIT/AOT, LLVM Release, WASM에 일관되게 적용한다(`0.1.7` `WASM-1` 전에 계약 고정).
+  - 검증: `AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test remediation_r1_e2e --test wasm_cli_e2e` (신규 `u64` 경계·트랩 회귀 포함)
+- [ ] **RFC-0023 Pool/Id generation 소진 slot 폐기와 `E3026` 구현([RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [풀 설계](../design/memory/pool-and-handle.md)):** `Live(u32::MAX)` 제거 시 generation `0` 내부 sentinel로 `Retired` 전환(free list 영구 제외), `clear`/COW/재배치 시 generation·retired 이력 보존, slot·Pool identity 고갈 시 `E3026`(`pool_slot_identity_exhausted`, `pool_identity_exhausted`, source span 포함, 상태·소유권 불변) 트랩을 런타임·Cranelift·LLVM·WASM에 구현한다.
+  - 검증: `cargo test --locked -p avocet-rt`, `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test std_core_arena_e2e --test week97_llvm_pools_maps_e2e` (generation `1`/`u32::MAX - 1`/`u32::MAX` 경계 및 fault-injection 회귀 포함)
+
+### 0.1.6-w3 — RFC-0025 승인 및 공통 `ReleasePlan` 단일화 (1~2단계)
+
+- [ ] **RFC-0025 검토·승인 및 설계 확정([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)):** 미해결 질문 4건(`List(List(Box))` 해제 방식, `TaskHandle<T>?` 스코프 규칙, 태스크 캡처 승격 규칙, Pool 1-word 빠른 경로 기준)을 결정하고 ADR 및 설계 문서를 작성한다.
+  - 검증: `python tools/check-docs.py`
+- [ ] **공통 `ReleasePlan` 도입 및 백엔드 분류 단일화(`RFC-0025` 1~2단계):** `avocet-mir`에 `(구체 타입)` 캐시 기반 `ReleasePlan`을 도입(기존 `MapValuePlan`과 단일 소스 통합)하고, Cranelift의 분산 분류(`payload_kind`, `leaf_payload`, `native_tuple`, `list_field`, `value_kind`)와 LLVM의 `release_kind`를 모두 `ReleasePlan` 소비로 대체한다. `check`와 코드 생성이 동일한 계획·거부 사유(`E4017`)를 사용한다.
+- [ ] **단일화로 해소되는 미지원·회귀 검증:** 튜플·enum payload의 `Duration`/`Instant`, enum payload·풀의 좁은 정수 옵션(`i32?`, `u8?`)·`Result`, 레코드 필드·enum payload의 제네릭 레코드 옵션·`Result`, 그리고 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`, [기술 부채](technical-debt.md#구현))의 네이티브 해제를 JIT·Debug·실제 LLVM Release에서 검증한다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-mir -p avocet-codegen-cranelift -p avocet-codegen-mlir -p avocet-cli`
+
+### 0.1.6-w4 — `Pool<T>`의 `ValueDescriptorV1` ABI 이관 (`RFC-0025` 3단계)
+
+- [ ] **지연 해제 재진입 선행 테스트:** `Pool<T>`가 다른 값의 자식으로 해제될 때 `avocet_drain_deferred` 중첩 호출이 재귀 없이 바깥 호출로 위임되는 단위·ASAN 회귀를 먼저 추가한다([지연 해제 설계](../design/memory/deferred-drop.md)).
+- [ ] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>` 생성·삽입·교체·제거·COW·해제를 `ValueDescriptorV1` 기반 `_v1` 런타임 ABI로 이관하고, `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/2026-12-23-pool-of-id-native-codegen.md))와 `Pool<enum>`을 Cranelift와 실제 LLVM Release 모두에서 지원한다(`Pool<enum>` LLVM 폴백 제거).
+- [ ] **레거시 ABI 정리·캐시 무효화·성능 확인:** 모든 호출자 이관 후 `avocet_arena_new_owned`/`avocet_arena_new_sized`를 제거하고 영구 오브젝트 캐시 식별자를 갱신한다. 1-word 원소 풀 조회·삽입 성능을 측정해 전용 빠른 경로 유지 여부를 결정한다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test std_core_arena_e2e --test pool_id_layout_e2e --test week97_llvm_pools_maps_e2e --test week94_llvm_workspace_e2e`
+
+### 0.1.6-w5 — 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처 (`RFC-0025` 4단계)
+
+- [ ] **다중 워드 payload 상자 확장:** `0.1.5-w5`에서 `Optional`/`Result`에 적용한 레이아웃 기반 오프셋 규칙을 `Tuple`과 `Enum` 상자로 확장해 `Id<T>`·`Id<T>?`를 포함하는 튜플·enum payload를 Cranelift와 실제 LLVM Release에서 지원한다.
+- [ ] **`0.1.7` 선행 LLVM 미지원 해소:** LLVM Release의 `[Id<T>?]` 리스트 및 `Enum` 내부 `Optional Record` 생성 미지원을 `ReleasePlan` 기반으로 함께 해소한다.
+- [ ] **클로저 캡처 `ValueDescriptorV1` 이관:** 클로저 `CaptureSlot`을 `ValueDescriptorV1` 기반으로 전환해 `Id<T>`/`Id<T>?` 캡처를 허용하고 영구 오브젝트 캐시를 무효화한다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test week88_function_storage_e2e --test week95_llvm_closures_ffi_e2e --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e`
+
+### 0.1.6-w6 — 스코프 한정 타입 프런트엔드 진단 및 명세 동기화 (`RFC-0025` 5단계)
+
+- [ ] **프런트엔드 진단 승격:** 옵션·`Result`·튜플·컬렉션 안의 스코프 한정 타입(`ffi.View<T>?`, `ffi.PinGuard<T>?`, `Result<ffi.View<T>, E>` 및 `w3`에서 확정한 `TaskHandle<T>?` 규칙)을 백엔드 `E4017` 대신 프런트엔드(`E6010` 등)에서 일관되게 거부하고 `ReleasePlan` 이중 거부 불변식을 유지한다(`ffi.Ptr<T>?`는 계속 허용).
+- [ ] **명세·설계·지원표 동기화:** 영문·한국어 압축 명세, [풀 설계](../design/memory/pool-and-handle.md), [값 표현](../design/codegen/value-representation.md), [타깃 지원표](../reference/target-support.md), [기술 부채](technical-debt.md), [백로그](backlog.md)를 실제 구현과 일치시킨다.
+  - 검증: `cargo test --locked -p avocet-hir -p avocet-cli --test week85_check_build_parity_e2e --test week96_llvm_c_structs_e2e`; `python tools/check-docs.py`
+
+### 0.1.6-w7 — 타입×위치 검증 행렬, 메모리 안전성 감사 및 성능 측정
+
+- [ ] **타입×위치 검증 행렬 자동화([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** 스칼라·좁은 정수·`str`·시간 타입·`Id<T>`·레코드·제네릭 레코드·튜플·enum·리스트·맵·풀·함수 값과 그 옵션·`Result` × 10개 위치(지역·매개변수·반환·필드·튜플·enum·리스트·맵·풀·클로저 캡처)의 행렬을 자동 생성해 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 검증한다.
+- [ ] **메모리 안전성 감사:** `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
+- [ ] **성능 기준선 측정:** Pool·List·Closure·`RFC-0023` 재사용 워크로드를 변경 전후 동일 Release 환경에서 15회 교대 측정하고 보고서에 기록한다.
+  - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace` 및 Linux ASAN/LSan 감사 스크립트
+
+### 0.1.6-w8 — 통합 검증 및 `0.1.6` 릴리스 게이트
+
+- [ ] **Windows·Linux 통합 검증:** 양 플랫폼 전체 워크스페이스 회귀(`AVOCET_TEST_REQUIRE_LLVM=1`, `AVOCET_TEST_REQUIRE_NATIVE=1`), `cargo fmt`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `v0.1.5` 대비 언어 기능 15회 교대 비교(`compare_releases.py`), 배포 아카이브 `--smoke`를 실행한다.
+- [ ] **릴리스 아티팩트 및 게이트 기록:** 버전 `0.1.6`, 압축 명세 버전, `CHANGELOG.md`, `docs/guides/installation.md`, `docs/roadmap/releases/v0.1.6.md`, `docs/reports/release-validation/v0.1.6-release-gate.md`를 작성하고 `python tools/check-docs.py`를 통과시킨다.
+  - 검증: `python tools/package-release.py <host-target> --smoke`; `python tools/check-docs.py`
 
 ## Acceptance Criteria
 
-미정.
+- [ ] `technical-debt.md`의 LLVM 좁은 정수 튜플 필드 오독, 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`) 해제 불가, `callback.rs` 트랩 정보 누적, `u64` 변환 부채 및 `2026-12-23-equality-operand-typing.md` Hotfix가 회귀 테스트와 함께 해결된다.
+- [ ] [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Retired` slot 및 `E3026` 검증 항목이 통과한다.
+- [ ] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)가 승인되고 Verification의 타입×위치 행렬, `Pool<Msg>` 1M 메모리 무증가, Cranelift/LLVM 단일 분류 및 성능 기준선이 검증된다.
+- [ ] 영문·한국어 명세, 설계 문서, [타깃 지원표](../reference/target-support.md), [기술 부채](technical-debt.md), [백로그](backlog.md)가 구현과 일치하고 `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 통과한다.
+- [ ] 미확인 항목(원격 CI, 타 플랫폼 아카이브 등)은 이유와 후속 작업을 명시하고 완료로 표시하지 않는다.
 
 ## Status
 
-보류. 범위를 정하면 [일정 템플릿](schedule-template.md)에 따라 작성한다.
+제안. `0.1.5` 공통 Map 구현 완료 후 [0.1.7](schedule-0.1.7.md)(LANG-6·WASM-1·TOOL-4·LLVM-1)에 착수하기 전 선행 정확성·메모리 결함 수정과 `RFC-0023`·`RFC-0025` 완료를 위한 일정으로 작성했다. `w3`의 `RFC-0025` 구현 전 RFC 검토·승인 및 미해결 질문 확정이 선행 조건이다.
