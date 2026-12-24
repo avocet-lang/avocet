@@ -1,0 +1,13 @@
+// Fills a Pool<i64> of capacity 1,024 and clears it 50,000 times (51.2 million inserts).
+pub fn main() {
+    let mut pool = Pool.with_capacity<i64>(1024)
+    let mut sum = 0
+    for round in 0..50000 {
+        for i in 0..1024 {
+            let _ = pool.insert(i + round)
+        }
+        sum = (sum + pool.len()) % 1000003
+        pool.clear()
+    }
+    println(sum)
+}

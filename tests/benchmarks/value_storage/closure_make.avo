@@ -1,0 +1,13 @@
+// Creates, calls and drops a closure that captures two i64 values 3 million times.
+fn build(a: i64, b: i64) -> fn(i64) -> i64 {
+    return |x: i64| x + a * b
+}
+
+pub fn main() {
+    let mut sum = 0
+    for i in 0..3000000 {
+        let f = build(i, 3)
+        sum = (sum + f(1)) % 1000003
+    }
+    println(sum)
+}

@@ -1,0 +1,34 @@
+// Creates and drops a Pool<Msg> of six enum values 300,000 times (RFC-0025 Pool<Msg> workload).
+struct Point {
+    x: i64
+    label: str
+}
+
+enum Msg {
+    Quit
+    Move(i64, i64)
+    Say(str)
+    Tags([str])
+    At(Point)
+    Both { name: str, size: i64 }
+}
+
+fn fill(n: i64) -> Pool<Msg> {
+    let mut pool: Pool<Msg> = Pool.new()
+    pool.insert(Msg.Quit)
+    pool.insert(Msg.Move(n, 2))
+    pool.insert(Msg.Say("say {n}"))
+    pool.insert(Msg.Tags(["tag {n}", "x"]))
+    pool.insert(Msg.At(Point { x: n, label: "at {n}" }))
+    pool.insert(Msg.Both { name: "both {n}", size: n })
+    return pool
+}
+
+pub fn main() {
+    let mut total = 0
+    for i in 0..300000 {
+        let pool = fill(i)
+        total += pool.len()
+    }
+    println(total)
+}

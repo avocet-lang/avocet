@@ -1347,12 +1347,18 @@ impl<'a> FnLowerer<'a> {
     fn list_push_attrs(&self, elem: &Ty) -> Vec<(String, MlirAttr)> {
         self.value_layouts
             .memory_layout(elem)
-            .map(|layout| vec![("stride".to_string(), MlirAttr::Int(layout.stride as i64))])
+            .map(|layout| {
+                vec![
+                    ("stride".to_string(), MlirAttr::Int(layout.stride as i64)),
+                    ("elem_size".to_string(), MlirAttr::Int(layout.size as i64)),
+                ]
+            })
             .unwrap_or_default()
     }
 
     fn list_mutation_attrs(&self, elem: &Ty) -> Vec<(String, MlirAttr)> {
         let mut attrs = self.list_push_attrs(elem);
+        attrs.retain(|(key, _)| key != "elem_size");
         let size = self
             .value_layouts
             .memory_layout(elem)
@@ -1680,6 +1686,27 @@ impl<'a> FnLowerer<'a> {
         attrs
     }
 
+    /// Whether a value of `ty` occupies no bytes (`()`), so no load or store may touch it.
+    fn zero_sized(&self, ty: &Ty) -> bool {
+        self.value_layouts
+            .memory_layout(ty)
+            .is_ok_and(|layout| layout.size == 0)
+    }
+
+    /// `field_size_<i>` = 0 for each operand in `names` that names a field of size 0. Such a
+    /// field's offset may be the next field's or the record's size, so LLVM stores nothing.
+    fn zero_sized_field_attrs(&self, record: &Ty, names: &[String]) -> Vec<(String, MlirAttr)> {
+        names
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                self.field_avo_ty(record, name)
+                    .is_some_and(|ty| self.zero_sized(&ty))
+            })
+            .map(|(index, _)| (format!("field_size_{index}"), MlirAttr::Int(0)))
+            .collect()
+    }
+
     fn fresh_val(&mut self) -> MlirValue {
         let id = self.next_ssa;
         self.next_ssa += 1;
@@ -1838,6 +1865,18 @@ impl<'a> FnLowerer<'a> {
                 let field_ty = self
                     .place_avo_ty(place)
                     .map_or(MlirType::I64, |t| ty_to_mlir(&t));
+                // A field of size 0 (`()`) has no bytes to read.
+                if self
+                    .place_avo_ty(place)
+                    .is_some_and(|ty| self.zero_sized(&ty))
+                {
+                    ops.push(MlirOp::ConstInt {
+                        result: res.clone(),
+                        value: 0,
+                        ty: field_ty.clone(),
+                    });
+                    return (res, field_ty);
+                }
                 let mut attrs = Vec::new();
                 if let Some(base_avo_ty) = self.place_avo_ty(base)
                     && let Some(offset) = self.field_offset(&base_avo_ty, field)
@@ -1905,6 +1944,19 @@ impl<'a> FnLowerer<'a> {
                     })
                     .unwrap_or_default();
                 let res = self.fresh_val();
+                // An element of size 0 (`()`) has no bytes to read: after the bounds check its
+                // value is the type's only value.
+                if elem_avo_ty
+                    .and_then(|ty| self.value_layouts.memory_layout(ty).ok())
+                    .is_some_and(|layout| layout.size == 0)
+                {
+                    ops.push(MlirOp::ConstInt {
+                        result: res.clone(),
+                        value: 0,
+                        ty: elem_ty.clone(),
+                    });
+                    return (res, elem_ty);
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_get".to_string(),
                     result: Some((res.clone(), elem_ty.clone())),
@@ -1993,6 +2045,14 @@ impl<'a> FnLowerer<'a> {
                 self.write_slot_key(SlotKey::ReturnSlot, val, val_ty, signed, ops)
             }
             MirPlace::Field { base, field } => {
+                // A field of size 0 (`()`) has no bytes to write.
+                if self
+                    .place_avo_ty(base)
+                    .and_then(|record| self.field_avo_ty(&record, field))
+                    .is_some_and(|ty| self.zero_sized(&ty))
+                {
+                    return;
+                }
                 let (base_v, base_ty) = self.lower_place_read(base, ops);
                 let mut attrs = vec![("field".to_string(), MlirAttr::Str(field.clone()))];
                 if let Some(base_avo_ty) = self.place_avo_ty(base)
@@ -2119,6 +2179,17 @@ impl<'a> FnLowerer<'a> {
                     index_ty: idx_ty.clone(),
                     index_name: operand_symbolic_name(index),
                 });
+                // An element of size 0 (`()`) has no bytes to write.
+                if self
+                    .place_avo_ty(base)
+                    .and_then(|ty| match ty {
+                        Ty::List(element) => self.value_layouts.memory_layout(&element).ok(),
+                        _ => None,
+                    })
+                    .is_some_and(|layout| layout.size == 0)
+                {
+                    return;
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.index_set".to_string(),
                     result: None,
@@ -2890,6 +2961,11 @@ impl<'a> FnLowerer<'a> {
                         ));
                     }
                 }
+                let names: Vec<String> = lowered_fields
+                    .iter()
+                    .map(|(name, _, _)| name.clone())
+                    .collect();
+                layout_attrs.extend(self.zero_sized_field_attrs(&record_ty, &names));
                 let res = self.fresh_val();
                 let res_ty = MlirType::AvocetObj;
                 ops.push(MlirOp::AvocetAllocAt {
@@ -2970,6 +3046,7 @@ impl<'a> FnLowerer<'a> {
                 ];
                 if variant_attrs.is_empty() {
                     attrs.extend(self.operand_layout_attrs(&record_ty, &names));
+                    attrs.extend(self.zero_sized_field_attrs(&record_ty, &names));
                 } else {
                     attrs.extend(variant_attrs);
                 }
@@ -3002,6 +3079,7 @@ impl<'a> FnLowerer<'a> {
                     ("stack_promoted".to_string(), MlirAttr::Bool(true)),
                 ];
                 attrs.extend(self.operand_layout_attrs(&record_ty, &names));
+                attrs.extend(self.zero_sized_field_attrs(&record_ty, &names));
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.stack_struct".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
@@ -3108,12 +3186,15 @@ impl<'a> FnLowerer<'a> {
                         self.coerce_to_field(&record_ty, &i.to_string(), ev, ety, ops)
                     })
                     .collect();
+                let names: Vec<String> = (0..elems.len()).map(|i| i.to_string()).collect();
+                let mut attrs = self.record_layout_attrs(&record_ty);
+                attrs.extend(self.zero_sized_field_attrs(&record_ty, &names));
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.tuple".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
                     operands,
-                    attrs: self.record_layout_attrs(&record_ty),
+                    attrs,
                 });
                 (res, MlirType::AvocetObj)
             }
@@ -5160,6 +5241,14 @@ impl<'a> FnLowerer<'a> {
         let offset = self.field_offset(&record_ty, &field)?;
         let field_ty = ty_to_mlir(&field_avo);
         let res = self.fresh_val();
+        if self.zero_sized(&field_avo) {
+            ops.push(MlirOp::ConstInt {
+                result: res.clone(),
+                value: 0,
+                ty: field_ty.clone(),
+            });
+            return Some((res, field_ty));
+        }
         ops.push(MlirOp::AvocetGeneric {
             op_name: "avocet.field_get".to_string(),
             result: Some((res.clone(), field_ty.clone())),

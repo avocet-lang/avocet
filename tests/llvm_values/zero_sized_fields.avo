@@ -1,0 +1,73 @@
+// Record and tuple fields of a zero-sized type (`()`) in every backend (0.1.6-w7). Such a
+// field has no bytes: its offset is the next field's or the record's size, so a store to it
+// would overwrite a neighbour or write past the record.
+struct Two { a: (), b: i64, c: () }
+enum E { A((), i64, ()), B { u: (), n: i64 }, C }
+
+fn tuples(n: i64) -> i64 {
+    let t = ((), n, ())
+    let (x, y, z) = t
+    let u = t.0
+    return y + t.1
+}
+
+fn records(n: i64) -> i64 {
+    let mut t = Two { a: (), b: n, c: () }
+    t.a = ()
+    let s = t
+    t.c = ()
+    t.b = t.b + 1
+    let u = s.a
+    let v = s.c
+    return t.b * 100 + s.b
+}
+
+fn local_record(n: i64) -> i64 {
+    let p = Two { a: (), b: n, c: () }
+    let q = p.c
+    return p.b
+}
+
+fn rebuilt(n: i64) -> i64 {
+    let mut total = 0
+    for i in 0..n {
+        let t = Two { a: (), b: i, c: () }
+        let t2 = Two { a: t.a, b: t.b + 1, c: () }
+        total += t2.b
+    }
+    return total
+}
+
+fn payloads(n: i64) -> i64 {
+    let mut total = 0
+    let b = E.B { u: (), n: n * 2 }
+    for e in [E.A((), n, ()), b, E.C] {
+        match e {
+            E.A(u, k, w) => { total += k }
+            E.B { u, n } => { total += n * 10 }
+            E.C => { total += 1000 }
+        }
+    }
+    let o: ()? = if n > 0 { Some(()) } else { none }
+    match o {
+        Some(x) => { total += 1 }
+        none => { total += 0 }
+    }
+    return total
+}
+
+test "zero-sized fields" {
+    assert tuples(5) == 10
+    assert records(3) == 403
+    assert local_record(9) == 9
+    assert rebuilt(10) == 55
+    assert payloads(7) == 1148
+}
+
+pub fn main() {
+    println(tuples(5))
+    println(records(3))
+    println(local_record(9))
+    println(rebuilt(10))
+    println(payloads(7))
+}

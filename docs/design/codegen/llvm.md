@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-19
+last-reviewed: 2026-12-24
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, RFC-0003, RFC-0012]
 ---
 
@@ -49,6 +49,10 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 [ADR-0012](../../adr/0012-llvm-list-tbaa.md)에 따라 리스트 접근에 TBAA 메타데이터를 붙인다. 모듈은 루트 `avocet tbaa` 아래 `list.header`와 `list.elem` 스칼라 타입과 두 접근 태그를 한 번 내보낸다. 리스트 길이 적재, `push` 빠른 경로의 길이·용량 적재와 길이 저장, 원소 경로의 데이터 포인터 적재는 `list.header`를 받는다. 인라인 원소 읽기, `i64` 원소 쓰기, `push` 빠른 경로의 원소 저장은 `list.elem`을 받는다. 레코드 필드, 스택 슬롯, 스택 리스트 초기화, 참조 카운트 헤더, FFI 고정 경로처럼 그 밖의 접근은 태그 없이 둔다. 원소 쓰기가 헤더를 바꿀 수 없다는 사실로 LLVM은 반복문 안의 헤더 적재를 재사용하고 같은 길이를 쓰는 범위 검사를 정리한다. 런타임 호출은 여전히 메모리를 바꿀 수 있으므로 버퍼를 다시 할당하는 경로 뒤에는 헤더를 다시 읽는다.
 
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
+
+원소 간격과 크기는 MLIR 원소 타입이 아니라 공통 값 배치에서 온다. `list_push`·리스트 초기화 연산은 `elem_size` 속성을 싣고, 인라인 한 워드 경로는 간격과 크기가 모두 8일 때만 쓴다. 배치 크기가 0인 원소(현재 `()`)는 메모리를 읽거나 쓰지 않는다. `push`는 런타임이 길이만 늘리고, 인덱스 읽기는 범위 검사 뒤 상수를 내며, 인덱스 쓰기는 범위 검사와 COW 뒤 아무것도 저장하지 않는다. 이 규칙은 `()`만이 아니라 배치 크기가 0인 모든 원소 타입에 적용된다. `[bool]`의 `push`도 1바이트 간격으로 하강한다. [실행 검증](../../../tests/llvm_values/zero_sized_lists.avo)
+
+레코드와 튜플의 필드도 같다. 공통 배치는 크기 0인 필드에 바이트를 주지 않으므로 그 오프셋은 다음 필드의 오프셋이나 레코드 크기와 같다. 생성 연산(`alloc_struct`, `stack_struct`, `tuple`, 재사용 할당)은 그런 필드에 `field_size_<i>` = 0을 싣고 LLVM은 저장을 내지 않는다. 필드 읽기는 상수가 되고 필드 쓰기는 사라진다. 클로저 캡처의 `value_size_<i>` = 0과 같은 규칙이다. enum payload와 옵션·`Result` 상자는 payload마다 최소 한 워드를 두므로 해당하지 않는다. `0.1.6-w7` 이전에는 한 워드를 저장해 이웃 필드를 덮거나 레코드 끝을 넘었다(ASAN 감사에서 발견). [실행 검증](../../../tests/llvm_values/zero_sized_fields.avo)
 
 리스트 `__slice(start, end)`는 `avocet.list_slice`로 하강하고 `avocet_list_slice`를 호출한다. 상자 목록(`AvocetList`)과 고유 크기로 저장한 스칼라 목록(`[i64]`, `[f64]`, `[bool]`, `[i32]`, `[u8]` 등)을 받으며, 결과는 입력과 같은 목록 타입이다. 런타임이 원소 stride를 보존해 `start..end` 범위를 복사하며 경계는 런타임과 동일하게 입력 길이에 맞춰 제한한다. 원소가 참조 카운트 대상이면 결과 목록의 각 원소에 `avocet_list_dup_elems`를 호출한다. 이는 Cranelift의 `CoreShared` 메서드 호출 규칙과 같다. 이 연산을 포함한 정렬 함수도 함수 전체를 LLVM으로 내릴 수 있다.
 

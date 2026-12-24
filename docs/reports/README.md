@@ -29,6 +29,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.6-w7-value-storage-memory-safety.md](memory-audits/0.1.6-w7-value-storage-memory-safety.md) | 0.1.6 RFC-0025 타입×위치 행렬 486칸, 엄격 할당 감사 전체 회귀, Nightly ASAN·LSan, LLVM `sanitize_address`, `Pool<Msg>` 100만 회 최대 메모리와 크기 0 필드 결함 수정 (Linux) |
 | [0.1.5-w9-map-memory-safety.md](memory-audits/0.1.5-w9-map-memory-safety.md) | 0.1.5 LANG-7 Map 엄격 할당 감사, Nightly ASAN·LSan, LLVM `sanitize_address` 계측 및 Cranelift 슬롯 canary 검증 (Linux) |
 | [week70-security-memory-fuzzing-audit.md](memory-audits/week70-security-memory-fuzzing-audit.md) | 보안, 메모리, 퍼징 |
 | [v0.1.0-alpha.3-perceus-memory-audit.md](memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md) | Perceus, 제자리 재사용, 지연 해제 |
@@ -37,6 +38,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.6-w7-value-storage-linux.md](benchmarks/0.1.6-w7-value-storage-linux.md) | `0.1.5` 대비 풀·리스트·클로저·`RFC-0023` 재사용 워크로드 15회 교대 비교와 커밋별 회귀 분해 (Linux) |
 | [0.1.6-w4-pool-descriptor-windows.md](benchmarks/0.1.6-w4-pool-descriptor-windows.md) | `Pool<T>`의 `ValueDescriptorV1` 이관 전후 삽입·조회·교체·그래프 순회 15회 교대 비교 (Windows) |
 | [0.1.6-w5-boxes-closures-windows.md](benchmarks/0.1.6-w5-boxes-closures-windows.md) | 다중 워드 상자와 클로저 descriptor 이관 전후 클로저 생성·호출과 enum 상자 15회 교대 비교 (Windows) |
 | [0.1.5-w9-map-perf5-linux.md](benchmarks/0.1.5-w9-map-perf5-linux.md) | PERF-5 8개 Map 워크로드, `v0.1.3`·`1dee470`·Rust `HashMap` 비교, 메모리·할당 분리 및 코드 크기 교차 검증 (Linux) |

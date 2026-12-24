@@ -1,0 +1,16 @@
+// Builds and drops nested boxed lists ([[(i64, str)]] and [[i64?]]) 50,000 times.
+pub fn main() {
+    let mut sum = 0
+    for round in 0..50000 {
+        let mut pairs: [[(i64, str)]] = []
+        let mut maybes: [[i64?]] = []
+        for i in 0..8 {
+            pairs.push([(i, "p{i}"), (round, "q")])
+            maybes.push([Some(i), none, Some(round)])
+        }
+        let row = pairs[round % 8]
+        let cell = maybes[round % 8][0] ?? 0
+        sum = (sum + row[0].0 + row[0].1.len() + cell + pairs.len() + maybes.len()) % 1000003
+    }
+    println(sum)
+}

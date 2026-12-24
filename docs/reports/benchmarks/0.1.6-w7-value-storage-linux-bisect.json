@@ -1,0 +1,3493 @@
+{
+ "runs": 7,
+ "order": "alternating",
+ "note": "consecutive commit pairs; HEAD = ab8bfb1 + 0.1.6-w7 working tree; 6d10d20 includes 2cb0dfa",
+ "pairs": [
+  {
+   "baseline": "f31ad63",
+   "candidate": "8c9ca3b",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       733.531973,
+       732.463687,
+       722.393626,
+       741.92293,
+       729.849074,
+       730.026055,
+       734.086678
+      ],
+      "candidate": [
+       700.982643,
+       713.504077,
+       714.717807,
+       728.876219,
+       689.08781,
+       718.72138,
+       695.752678
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 732.463687,
+       "min": 722.393626,
+       "max": 741.92293
+      },
+      "candidate": {
+       "median": 713.504077,
+       "min": 689.08781,
+       "max": 728.876219
+      }
+     },
+     "paired_ratio_median": 0.9741152901686442
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       772.895482,
+       759.873805,
+       783.92456,
+       772.860147,
+       760.003492,
+       800.022086,
+       783.554835
+      ],
+      "candidate": [
+       792.408306,
+       759.583603,
+       757.051195,
+       746.392279,
+       747.96068,
+       765.74529,
+       746.455978
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 772.895482,
+       "min": 759.873805,
+       "max": 800.022086
+      },
+      "candidate": {
+       "median": 757.051195,
+       "min": 746.392279,
+       "max": 792.408306
+      }
+     },
+     "paired_ratio_median": 0.9657533538212058
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       368.336914,
+       366.551134,
+       369.628568,
+       371.909896,
+       369.045492,
+       381.5758,
+       381.598999
+      ],
+      "candidate": [
+       367.427363,
+       368.199071,
+       419.159044,
+       370.526917,
+       367.258004,
+       378.863104,
+       384.199406
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 369.628568,
+       "min": 366.551134,
+       "max": 381.598999
+      },
+      "candidate": {
+       "median": 370.526917,
+       "min": 367.258004,
+       "max": 419.159044
+      }
+     },
+     "paired_ratio_median": 0.9975306547743951
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       393.457132,
+       394.643669,
+       394.49861,
+       398.589083,
+       404.275005,
+       397.467101,
+       398.720962
+      ],
+      "candidate": [
+       403.420412,
+       403.988422,
+       400.437788,
+       395.929903,
+       406.895699,
+       397.201432,
+       403.796762
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 397.467101,
+       "min": 393.457132,
+       "max": 404.275005
+      },
+      "candidate": {
+       "median": 403.420412,
+       "min": 395.929903,
+       "max": 406.895699
+      }
+     },
+     "paired_ratio_median": 1.0127302060431926
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       304.349617,
+       299.37397,
+       291.966161,
+       300.458974,
+       297.391196,
+       300.505654,
+       300.100634
+      ],
+      "candidate": [
+       314.219741,
+       306.161722,
+       292.572439,
+       293.762185,
+       299.23323,
+       300.224797,
+       296.471816
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 300.100634,
+       "min": 291.966161,
+       "max": 304.349617
+      },
+      "candidate": {
+       "median": 299.23323,
+       "min": 292.572439,
+       "max": 314.219741
+      }
+     },
+     "paired_ratio_median": 1.00207653516395
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       344.042522,
+       347.718215,
+       351.706238,
+       355.168605,
+       361.781753,
+       349.318447,
+       339.015227
+      ],
+      "candidate": [
+       342.89118,
+       349.499514,
+       359.606632,
+       348.028718,
+       360.51355,
+       359.233547,
+       335.902866
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 349.318447,
+       "min": 339.015227,
+       "max": 361.781753
+      },
+      "candidate": {
+       "median": 349.499514,
+       "min": 335.902866,
+       "max": 360.51355
+      }
+     },
+     "paired_ratio_median": 0.9966534892451463
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift fallback",
+      "candidate": "Cranelift fallback"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       261.643716,
+       246.667468,
+       280.962125,
+       253.008524,
+       257.865151,
+       254.129466,
+       259.394733
+      ],
+      "candidate": [
+       244.565299,
+       251.340174,
+       251.485853,
+       244.382136,
+       259.897178,
+       258.783147,
+       247.166411
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 257.865151,
+       "min": 246.667468,
+       "max": 280.962125
+      },
+      "candidate": {
+       "median": 251.340174,
+       "min": 244.382136,
+       "max": 259.897178
+      }
+     },
+     "paired_ratio_median": 0.9659047534698871
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       271.054839,
+       267.23143,
+       264.621024,
+       262.998552,
+       256.142977,
+       252.297669,
+       248.576803
+      ],
+      "candidate": [
+       266.575629,
+       268.222932,
+       264.243123,
+       267.747531,
+       250.880976,
+       255.052827,
+       247.899473
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 262.998552,
+       "min": 248.576803,
+       "max": 271.054839
+      },
+      "candidate": {
+       "median": 264.243123,
+       "min": 247.899473,
+       "max": 268.222932
+      }
+     },
+     "paired_ratio_median": 0.9985719161906049
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       801.354928,
+       833.781966,
+       832.584063,
+       800.99168,
+       808.292698,
+       801.091163,
+       816.430065
+      ],
+      "candidate": [
+       796.096811,
+       807.520661,
+       837.026723,
+       800.426267,
+       796.535421,
+       802.240631,
+       846.114894
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 808.292698,
+       "min": 800.99168,
+       "max": 833.781966
+      },
+      "candidate": {
+       "median": 802.240631,
+       "min": 796.096811,
+       "max": 846.114894
+      }
+     },
+     "paired_ratio_median": 0.9992941087727654
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       809.353648,
+       802.692436,
+       806.486837,
+       844.994092,
+       876.757418,
+       798.579832,
+       798.016005
+      ],
+      "candidate": [
+       818.858843,
+       821.794223,
+       821.784768,
+       841.840683,
+       816.115989,
+       811.463235,
+       810.392152
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 806.486837,
+       "min": 798.016005,
+       "max": 876.757418
+      },
+      "candidate": {
+       "median": 818.858843,
+       "min": 810.392152,
+       "max": 841.840683
+      }
+     },
+     "paired_ratio_median": 1.0155086450929014
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       837.908575,
+       789.560292,
+       781.310553,
+       796.638677,
+       796.427933,
+       834.436167,
+       806.121477
+      ],
+      "candidate": [
+       827.01985,
+       803.969965,
+       780.816376,
+       789.462901,
+       817.538429,
+       830.926359,
+       791.528322
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 796.638677,
+       "min": 781.310553,
+       "max": 837.908575
+      },
+      "candidate": {
+       "median": 803.969965,
+       "min": 780.816376,
+       "max": 830.926359
+      }
+     },
+     "paired_ratio_median": 0.9957937968908772
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       817.689092,
+       862.927734,
+       877.210268,
+       822.0339,
+       821.468433,
+       821.65432,
+       846.541436
+      ],
+      "candidate": [
+       847.368003,
+       849.468722,
+       875.293965,
+       849.055278,
+       846.998342,
+       849.611793,
+       888.081994
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 822.0339,
+       "min": 817.689092,
+       "max": 877.210268
+      },
+      "candidate": {
+       "median": 849.468722,
+       "min": 846.998342,
+       "max": 888.081994
+      }
+     },
+     "paired_ratio_median": 1.0328713669837704
+    }
+   }
+  },
+  {
+   "baseline": "8c9ca3b",
+   "candidate": "dd67143",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       696.456346,
+       714.007928,
+       693.702625,
+       745.625458,
+       719.772596,
+       684.403787,
+       690.514289
+      ],
+      "candidate": [
+       716.161396,
+       716.325635,
+       710.924216,
+       720.302247,
+       750.85529,
+       705.6563,
+       705.989421
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 696.456346,
+       "min": 684.403787,
+       "max": 745.625458
+      },
+      "candidate": {
+       "median": 716.161396,
+       "min": 705.6563,
+       "max": 750.85529
+      }
+     },
+     "paired_ratio_median": 1.0248256102533848
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       754.988159,
+       788.88876,
+       761.304625,
+       769.637699,
+       771.888963,
+       751.690207,
+       781.619132
+      ],
+      "candidate": [
+       768.749245,
+       778.006634,
+       730.261257,
+       733.737197,
+       735.641411,
+       738.438192,
+       771.567419
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 769.637699,
+       "min": 751.690207,
+       "max": 788.88876
+      },
+      "candidate": {
+       "median": 738.438192,
+       "min": 730.261257,
+       "max": 778.006634
+      }
+     },
+     "paired_ratio_median": 0.9823703769497159
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       368.648644,
+       358.1718,
+       362.459407,
+       368.478563,
+       374.997148,
+       366.982548,
+       368.765984
+      ],
+      "candidate": [
+       428.919308,
+       424.420356,
+       436.072592,
+       437.829468,
+       436.152938,
+       436.873104,
+       448.321757
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 368.478563,
+       "min": 358.1718,
+       "max": 374.997148
+      },
+      "candidate": {
+       "median": 436.152938,
+       "min": 424.420356,
+       "max": 448.321757
+      }
+     },
+     "paired_ratio_median": 1.1882087914026087
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       431.372677,
+       396.929152,
+       398.176307,
+       395.43764,
+       397.021206,
+       400.470933,
+       397.758382
+      ],
+      "candidate": [
+       474.657595,
+       420.413842,
+       418.827385,
+       420.679651,
+       415.299221,
+       420.852846,
+       422.032476
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 397.758382,
+       "min": 395.43764,
+       "max": 431.372677
+      },
+      "candidate": {
+       "median": 420.679651,
+       "min": 415.299221,
+       "max": 474.657595
+      }
+     },
+     "paired_ratio_median": 1.059165949091086
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       300.405256,
+       304.948463,
+       302.629612,
+       298.574615,
+       307.373177,
+       306.030442,
+       298.154428
+      ],
+      "candidate": [
+       243.256841,
+       245.081981,
+       245.261608,
+       242.427618,
+       248.016086,
+       244.181348,
+       246.413493
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 302.629612,
+       "min": 298.154428,
+       "max": 307.373177
+      },
+      "candidate": {
+       "median": 245.081981,
+       "min": 242.427618,
+       "max": 248.016086
+      }
+     },
+     "paired_ratio_median": 0.8097622666096095
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       355.692204,
+       354.373937,
+       354.500755,
+       354.154178,
+       356.980648,
+       352.454397,
+       355.143336
+      ],
+      "candidate": [
+       332.221572,
+       331.771631,
+       331.962436,
+       332.048911,
+       331.205777,
+       331.277196,
+       332.088868
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 354.500755,
+       "min": 352.454397,
+       "max": 356.980648
+      },
+      "candidate": {
+       "median": 331.962436,
+       "min": 331.205777,
+       "max": 332.221572
+      }
+     },
+     "paired_ratio_median": 0.9362190510076931
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift fallback",
+      "candidate": "Cranelift fallback"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       251.004934,
+       249.248661,
+       253.942085,
+       263.465731,
+       256.839936,
+       247.156364,
+       252.198317
+      ],
+      "candidate": [
+       252.080417,
+       250.491967,
+       252.222103,
+       249.939982,
+       257.997215,
+       252.558033,
+       247.116312
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 252.198317,
+       "min": 247.156364,
+       "max": 263.465731
+      },
+      "candidate": {
+       "median": 252.080417,
+       "min": 247.116312,
+       "max": 257.997215
+      }
+     },
+     "paired_ratio_median": 1.0042847086025808
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       250.280706,
+       258.82994,
+       258.906142,
+       252.126644,
+       261.172989,
+       256.218263,
+       255.108585
+      ],
+      "candidate": [
+       252.183932,
+       256.4145,
+       257.941,
+       262.155618,
+       256.905024,
+       257.674747,
+       257.296879
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 256.218263,
+       "min": 250.280706,
+       "max": 261.172989
+      },
+      "candidate": {
+       "median": 257.296879,
+       "min": 252.183932,
+       "max": 262.155618
+      }
+     },
+     "paired_ratio_median": 1.005684544040485
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       838.605219,
+       839.939547,
+       843.257531,
+       813.575434,
+       853.096725,
+       807.826057,
+       813.004253
+      ],
+      "candidate": [
+       858.285118,
+       855.804136,
+       837.792048,
+       827.6469,
+       830.768759,
+       831.011105,
+       821.443397
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 838.605219,
+       "min": 807.826057,
+       "max": 853.096725
+      },
+      "candidate": {
+       "median": 831.011105,
+       "min": 821.443397,
+       "max": 858.285118
+      }
+     },
+     "paired_ratio_median": 1.0172958344265837
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       827.578199,
+       813.870272,
+       814.169597,
+       819.946131,
+       821.57986,
+       827.09213,
+       821.900357
+      ],
+      "candidate": [
+       810.124086,
+       813.215291,
+       817.054857,
+       803.28736,
+       819.792983,
+       822.832695,
+       829.352122
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 821.57986,
+       "min": 813.870272,
+       "max": 827.578199
+      },
+      "candidate": {
+       "median": 817.054857,
+       "min": 803.28736,
+       "max": 829.352122
+      }
+     },
+     "paired_ratio_median": 0.9978250720508168
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       799.448095,
+       803.066492,
+       796.877135,
+       785.256651,
+       794.344016,
+       804.278978,
+       807.033089
+      ],
+      "candidate": [
+       803.948569,
+       801.600122,
+       813.967415,
+       801.478859,
+       803.653503,
+       797.461742,
+       807.909428
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 799.448095,
+       "min": 785.256651,
+       "max": 807.033089
+      },
+      "candidate": {
+       "median": 803.653503,
+       "min": 797.461742,
+       "max": 813.967415
+      }
+     },
+     "paired_ratio_median": 1.005629476170057
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       862.191628,
+       866.077228,
+       866.326027,
+       835.477894,
+       837.672047,
+       831.912497,
+       828.129216
+      ],
+      "candidate": [
+       846.337453,
+       827.950453,
+       862.968593,
+       865.612913,
+       823.921387,
+       815.669664,
+       798.467366
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 837.672047,
+       "min": 828.129216,
+       "max": 866.326027
+      },
+      "candidate": {
+       "median": 827.950453,
+       "min": 798.467366,
+       "max": 865.612913
+      }
+     },
+     "paired_ratio_median": 0.981611773432808
+    }
+   }
+  },
+  {
+   "baseline": "dd67143",
+   "candidate": "2f62b0d",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       776.197564,
+       725.416517,
+       729.273636,
+       722.451348,
+       720.690783,
+       755.216582,
+       715.137849
+      ],
+      "candidate": [
+       735.617883,
+       758.101835,
+       732.318269,
+       728.212629,
+       726.504429,
+       747.266487,
+       747.66861
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 725.416517,
+       "min": 715.137849,
+       "max": 776.197564
+      },
+      "candidate": {
+       "median": 735.617883,
+       "min": 726.504429,
+       "max": 758.101835
+      }
+     },
+     "paired_ratio_median": 1.0079746283482607
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       772.203146,
+       763.199314,
+       746.713284,
+       764.899556,
+       765.279964,
+       760.567333,
+       755.231696
+      ],
+      "candidate": [
+       740.327242,
+       733.247276,
+       750.208959,
+       749.108461,
+       808.314208,
+       749.411346,
+       753.328393
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 763.199314,
+       "min": 746.713284,
+       "max": 772.203146
+      },
+      "candidate": {
+       "median": 749.411346,
+       "min": 733.247276,
+       "max": 808.314208
+      }
+     },
+     "paired_ratio_median": 0.9853320192493726
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       449.345983,
+       418.25691,
+       415.22427,
+       414.90198,
+       416.19951,
+       413.86833,
+       415.92411
+      ],
+      "candidate": [
+       444.50595,
+       433.79469,
+       432.10323,
+       431.4051,
+       430.40313,
+       431.6166,
+       430.28208
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 415.92411,
+       "min": 413.86833,
+       "max": 449.345983
+      },
+      "candidate": {
+       "median": 431.6166,
+       "min": 430.28208,
+       "max": 444.50595
+      }
+     },
+     "paired_ratio_median": 1.0371488901402728
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       435.337494,
+       437.029476,
+       438.317301,
+       436.92656,
+       479.163247,
+       437.767655,
+       438.904728
+      ],
+      "candidate": [
+       448.153012,
+       475.00191,
+       442.100346,
+       441.774781,
+       443.391143,
+       446.304855,
+       456.389123
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 437.767655,
+       "min": 435.337494,
+       "max": 479.163247
+      },
+      "candidate": {
+       "median": 446.304855,
+       "min": 441.774781,
+       "max": 475.00191
+      }
+     },
+     "paired_ratio_median": 1.0195016692130898
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       251.533029,
+       249.502336,
+       245.654331,
+       243.049319,
+       240.046456,
+       259.334767,
+       242.822543
+      ],
+      "candidate": [
+       255.541793,
+       257.850731,
+       265.998852,
+       259.574363,
+       256.818807,
+       257.528179,
+       255.353127
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 245.654331,
+       "min": 240.046456,
+       "max": 259.334767
+      },
+      "candidate": {
+       "median": 257.528179,
+       "min": 255.353127,
+       "max": 265.998852
+      }
+     },
+     "paired_ratio_median": 1.051603874356921
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       333.838093,
+       335.041446,
+       330.460403,
+       337.814798,
+       332.829575,
+       357.082865,
+       335.952159
+      ],
+      "candidate": [
+       322.462201,
+       321.113641,
+       324.596293,
+       326.323109,
+       324.126038,
+       328.735717,
+       381.67997
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 335.041446,
+       "min": 330.460403,
+       "max": 357.082865
+      },
+      "candidate": {
+       "median": 324.596293,
+       "min": 321.113641,
+       "max": 381.67997
+      }
+     },
+     "paired_ratio_median": 0.9659822806222953
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift fallback",
+      "candidate": "Cranelift fallback"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       260.153868,
+       266.323254,
+       267.372634,
+       267.108588,
+       261.052427,
+       266.96205,
+       264.300762
+      ],
+      "candidate": [
+       265.601317,
+       275.068302,
+       276.198385,
+       277.417124,
+       268.409803,
+       268.602284,
+       264.896219
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 266.323254,
+       "min": 260.153868,
+       "max": 267.372634
+      },
+      "candidate": {
+       "median": 268.602284,
+       "min": 264.896219,
+       "max": 277.417124
+      }
+     },
+     "paired_ratio_median": 1.0281835188607535
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       265.028143,
+       270.800539,
+       268.805474,
+       260.398283,
+       262.848075,
+       261.657322,
+       254.183452
+      ],
+      "candidate": [
+       265.120229,
+       269.427255,
+       278.84666,
+       278.392435,
+       266.088952,
+       267.994657,
+       253.720387
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 262.848075,
+       "min": 254.183452,
+       "max": 270.800539
+      },
+      "candidate": {
+       "median": 267.994657,
+       "min": 253.720387,
+       "max": 278.84666
+      }
+     },
+     "paired_ratio_median": 1.012329848715841
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       812.046221,
+       809.648511,
+       812.721877,
+       811.330873,
+       769.37859,
+       763.75314,
+       771.94665
+      ],
+      "candidate": [
+       802.349372,
+       810.735754,
+       795.167165,
+       811.984859,
+       766.18962,
+       764.91558,
+       765.48078
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 809.648511,
+       "min": 763.75314,
+       "max": 812.721877
+      },
+      "candidate": {
+       "median": 795.167165,
+       "min": 764.91558,
+       "max": 811.984859
+      }
+     },
+     "paired_ratio_median": 0.9958551355061751
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       814.526035,
+       828.76501,
+       817.085596,
+       819.330609,
+       825.70269,
+       830.53425,
+       833.285854
+      ],
+      "candidate": [
+       837.910609,
+       832.679572,
+       829.748693,
+       837.04665,
+       841.975873,
+       832.46697,
+       859.188006
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 825.70269,
+       "min": 814.526035,
+       "max": 833.285854
+      },
+      "candidate": {
+       "median": 837.04665,
+       "min": 829.748693,
+       "max": 859.188006
+      }
+     },
+     "paired_ratio_median": 1.019708283861834
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       828.607352,
+       799.230802,
+       801.562722,
+       796.924543,
+       792.493203,
+       791.703889,
+       795.6478
+      ],
+      "candidate": [
+       824.336916,
+       800.623779,
+       786.449777,
+       788.387418,
+       781.300603,
+       783.564084,
+       779.923959
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 796.924543,
+       "min": 791.703889,
+       "max": 828.607352
+      },
+      "candidate": {
+       "median": 786.449777,
+       "min": 779.923959,
+       "max": 824.336916
+      }
+     },
+     "paired_ratio_median": 0.9892874111169143
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       758.38779,
+       763.45245,
+       811.479442,
+       841.427568,
+       828.275052,
+       808.58235,
+       824.271362
+      ],
+      "candidate": [
+       925.82631,
+       927.68634,
+       997.796379,
+       992.787752,
+       992.833774,
+       1000.958585,
+       993.660024
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 811.479442,
+       "min": 758.38779,
+       "max": 841.427568
+      },
+      "candidate": {
+       "median": 992.833774,
+       "min": 925.82631,
+       "max": 1000.958585
+      }
+     },
+     "paired_ratio_median": 1.2151199986325278
+    }
+   }
+  },
+  {
+   "baseline": "2f62b0d",
+   "candidate": "93b15f5",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       739.575044,
+       744.720468,
+       752.577434,
+       744.438363,
+       730.466081,
+       714.652826,
+       734.185872
+      ],
+      "candidate": [
+       763.248598,
+       752.009259,
+       749.82283,
+       755.343342,
+       738.507152,
+       736.671002,
+       727.563231
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 739.575044,
+       "min": 714.652826,
+       "max": 752.577434
+      },
+      "candidate": {
+       "median": 749.82283,
+       "min": 727.563231,
+       "max": 763.248598
+      }
+     },
+     "paired_ratio_median": 1.0110081374195936
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       711.507786,
+       717.645304,
+       710.037997,
+       673.32186,
+       687.61854,
+       686.39346,
+       704.103453
+      ],
+      "candidate": [
+       717.871499,
+       720.771228,
+       721.847361,
+       689.194904,
+       677.35206,
+       679.98339,
+       731.549696
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 704.103453,
+       "min": 673.32186,
+       "max": 717.645304
+      },
+      "candidate": {
+       "median": 717.871499,
+       "min": 677.35206,
+       "max": 731.549696
+      }
+     },
+     "paired_ratio_median": 1.008943982237743
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       452.947955,
+       456.717889,
+       517.152043,
+       452.414868,
+       449.863608,
+       457.872123,
+       450.853143
+      ],
+      "candidate": [
+       453.853054,
+       457.8467,
+       456.067477,
+       458.314747,
+       453.319313,
+       455.907427,
+       458.090541
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 452.947955,
+       "min": 449.863608,
+       "max": 517.152043
+      },
+      "candidate": {
+       "median": 456.067477,
+       "min": 453.319313,
+       "max": 458.314747
+      }
+     },
+     "paired_ratio_median": 1.0024715716795582
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       435.073535,
+       441.918162,
+       447.411413,
+       445.137244,
+       450.627812,
+       444.079289,
+       444.345262
+      ],
+      "candidate": [
+       575.815878,
+       576.73055,
+       591.356959,
+       597.740796,
+       593.912235,
+       596.325078,
+       588.355793
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 444.345262,
+       "min": 435.073535,
+       "max": 450.627812
+      },
+      "candidate": {
+       "median": 591.356959,
+       "min": 575.815878,
+       "max": 597.740796
+      }
+     },
+     "paired_ratio_median": 1.3234909312514263
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       255.711568,
+       257.203505,
+       256.508232,
+       251.8448,
+       250.507941,
+       254.859552,
+       250.623515
+      ],
+      "candidate": [
+       258.614889,
+       292.218266,
+       258.048792,
+       253.97903,
+       250.851818,
+       249.241659,
+       250.535792
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 254.859552,
+       "min": 250.507941,
+       "max": 257.203505
+      },
+      "candidate": {
+       "median": 253.97903,
+       "min": 249.241659,
+       "max": 292.218266
+      }
+     },
+     "paired_ratio_median": 1.0060058891209385
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       317.763037,
+       316.698343,
+       314.128927,
+       312.539702,
+       312.005413,
+       309.794937,
+       316.666702
+      ],
+      "candidate": [
+       353.682388,
+       348.28541,
+       342.325819,
+       341.37575,
+       341.373666,
+       345.760138,
+       344.136621
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 314.128927,
+       "min": 309.794937,
+       "max": 317.763037
+      },
+      "candidate": {
+       "median": 344.136621,
+       "min": 341.373666,
+       "max": 353.682388
+      }
+     },
+     "paired_ratio_median": 1.0941273829758846
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift fallback",
+      "candidate": "LLVM 2/2"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       251.846709,
+       238.4354,
+       243.693421,
+       235.984738,
+       241.617815,
+       239.829176,
+       240.778076
+      ],
+      "candidate": [
+       262.421808,
+       253.447955,
+       255.794792,
+       258.817128,
+       255.104732,
+       258.455185,
+       252.264634
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 240.778076,
+       "min": 235.984738,
+       "max": 251.846709
+      },
+      "candidate": {
+       "median": 255.794792,
+       "min": 252.264634,
+       "max": 262.421808
+      }
+     },
+     "paired_ratio_median": 1.0558192159795834
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       260.860948,
+       260.289931,
+       260.880628,
+       256.30593,
+       266.50079,
+       258.944244,
+       257.643031
+      ],
+      "candidate": [
+       281.644657,
+       263.274288,
+       268.099233,
+       271.808577,
+       266.439241,
+       273.138635,
+       264.127388
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 260.289931,
+       "min": 256.30593,
+       "max": 266.50079
+      },
+      "candidate": {
+       "median": 268.099233,
+       "min": 263.274288,
+       "max": 281.644657
+      }
+     },
+     "paired_ratio_median": 1.0276701457495725
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       816.034923,
+       832.282219,
+       813.030194,
+       822.931886,
+       840.006803,
+       844.504293,
+       836.040846
+      ],
+      "candidate": [
+       825.617039,
+       826.611863,
+       828.694508,
+       824.737983,
+       844.127383,
+       839.875231,
+       836.039303
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 832.282219,
+       "min": 813.030194,
+       "max": 844.504293
+      },
+      "candidate": {
+       "median": 828.694508,
+       "min": 824.737983,
+       "max": 844.127383
+      }
+     },
+     "paired_ratio_median": 1.0021947101950064
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       821.570567,
+       803.830792,
+       810.817258,
+       809.648509,
+       801.729927,
+       832.098331,
+       824.409795
+      ],
+      "candidate": [
+       881.195507,
+       873.547885,
+       871.432956,
+       878.01801,
+       903.668952,
+       898.340576,
+       899.490857
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 810.817258,
+       "min": 801.729927,
+       "max": 832.098331
+      },
+      "candidate": {
+       "median": 881.195507,
+       "min": 871.432956,
+       "max": 903.668952
+      }
+     },
+     "paired_ratio_median": 1.0844434347003782
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       788.528906,
+       790.065332,
+       791.9117,
+       793.559263,
+       788.585522,
+       790.114725,
+       784.558861
+      ],
+      "candidate": [
+       810.447342,
+       811.755808,
+       802.030348,
+       796.827649,
+       816.255493,
+       803.198814,
+       813.983964
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 790.065332,
+       "min": 784.558861,
+       "max": 793.559263
+      },
+      "candidate": {
+       "median": 810.447342,
+       "min": 796.827649,
+       "max": 816.255493
+      }
+     },
+     "paired_ratio_median": 1.027454028320787
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       997.354252,
+       1000.468192,
+       993.057156,
+       1000.179339,
+       992.030687,
+       1003.128818,
+       988.666852
+      ],
+      "candidate": [
+       1048.967403,
+       1030.83544,
+       1040.002697,
+       1026.581648,
+       1055.152841,
+       1030.374208,
+       1027.225163
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 997.354252,
+       "min": 988.666852,
+       "max": 1003.128818
+      },
+      "candidate": {
+       "median": 1030.83544,
+       "min": 1026.581648,
+       "max": 1055.152841
+      }
+     },
+     "paired_ratio_median": 1.039000307254157
+    }
+   }
+  },
+  {
+   "baseline": "93b15f5",
+   "candidate": "6d10d20",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       730.2846,
+       728.90654,
+       733.514145,
+       739.456107,
+       730.075901,
+       731.767268,
+       743.523014
+      ],
+      "candidate": [
+       803.858572,
+       804.460187,
+       800.912427,
+       815.627967,
+       807.526217,
+       797.166661,
+       800.847264
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 731.767268,
+       "min": 728.90654,
+       "max": 743.523014
+      },
+      "candidate": {
+       "median": 803.858572,
+       "min": 797.166661,
+       "max": 815.627967
+      }
+     },
+     "paired_ratio_median": 1.1007469854903145
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       737.329252,
+       722.417281,
+       730.246356,
+       724.119662,
+       725.135177,
+       722.762727,
+       729.282005
+      ],
+      "candidate": [
+       845.096036,
+       854.998195,
+       842.383132,
+       852.40108,
+       850.479504,
+       877.111993,
+       844.261259
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 725.135177,
+       "min": 722.417281,
+       "max": 737.329252
+      },
+      "candidate": {
+       "median": 850.479504,
+       "min": 842.383132,
+       "max": 877.111993
+      }
+     },
+     "paired_ratio_median": 1.1728564976237528
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       452.973969,
+       452.404941,
+       448.693719,
+       451.263137,
+       453.352296,
+       456.422058,
+       457.436942
+      ],
+      "candidate": [
+       488.879431,
+       488.974157,
+       481.303468,
+       486.846762,
+       482.599989,
+       490.646785,
+       490.867955
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 452.973969,
+       "min": 448.693719,
+       "max": 457.436942
+      },
+      "candidate": {
+       "median": 488.879431,
+       "min": 481.303468,
+       "max": 490.867955
+      }
+     },
+     "paired_ratio_median": 1.0749848224907659
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       575.084333,
+       573.027122,
+       570.326074,
+       571.146187,
+       565.996343,
+       577.393584,
+       569.033553
+      ],
+      "candidate": [
+       629.230896,
+       635.170227,
+       629.338459,
+       634.537041,
+       629.644307,
+       629.967641,
+       631.301874
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 571.146187,
+       "min": 565.996343,
+       "max": 577.393584
+      },
+      "candidate": {
+       "median": 629.967641,
+       "min": 629.230896,
+       "max": 635.170227
+      }
+     },
+     "paired_ratio_median": 1.1084470570661749
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       248.955012,
+       253.564156,
+       249.129158,
+       247.267491,
+       251.598038,
+       251.936348,
+       249.106978
+      ],
+      "candidate": [
+       245.92865,
+       249.541294,
+       249.43838,
+       250.963274,
+       248.715487,
+       250.179419,
+       248.927808
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 249.129158,
+       "min": 247.267491,
+       "max": 253.564156
+      },
+      "candidate": {
+       "median": 249.43838,
+       "min": 245.92865,
+       "max": 250.963274
+      }
+     },
+     "paired_ratio_median": 0.9930262980552532
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       344.057499,
+       345.223604,
+       339.835003,
+       351.713217,
+       351.491728,
+       346.575483,
+       342.881314
+      ],
+      "candidate": [
+       366.551145,
+       364.656249,
+       361.194513,
+       368.302222,
+       364.752927,
+       366.412702,
+       369.965356
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 345.223604,
+       "min": 339.835003,
+       "max": 351.713217
+      },
+      "candidate": {
+       "median": 366.412702,
+       "min": 361.194513,
+       "max": 369.965356
+      }
+     },
+     "paired_ratio_median": 1.057237802363533
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "LLVM 2/2",
+      "candidate": "LLVM 2/2"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       271.450255,
+       279.140893,
+       280.374155,
+       269.235223,
+       271.201888,
+       262.944313,
+       272.329952
+      ],
+      "candidate": [
+       300.666523,
+       302.693309,
+       303.209421,
+       299.998637,
+       308.697851,
+       302.662394,
+       295.730115
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 271.450255,
+       "min": 262.944313,
+       "max": 280.374155
+      },
+      "candidate": {
+       "median": 302.662394,
+       "min": 295.730115,
+       "max": 308.697851
+      }
+     },
+     "paired_ratio_median": 1.1076302838617704
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       267.752754,
+       260.457039,
+       269.403443,
+       270.796854,
+       272.303533,
+       264.983032,
+       277.085649
+      ],
+      "candidate": [
+       314.143049,
+       298.46871,
+       302.474095,
+       308.111915,
+       298.794966,
+       315.563072,
+       297.466086
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 269.403443,
+       "min": 260.457039,
+       "max": 277.085649
+      },
+      "candidate": {
+       "median": 302.474095,
+       "min": 297.466086,
+       "max": 315.563072
+      }
+     },
+     "paired_ratio_median": 1.1377972470832325
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       821.44033,
+       820.960873,
+       821.247473,
+       817.941245,
+       824.057962,
+       816.217899,
+       820.876686
+      ],
+      "candidate": [
+       908.339226,
+       917.172856,
+       920.88176,
+       913.783694,
+       915.67317,
+       917.976789,
+       918.519241
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 820.960873,
+       "min": 816.217899,
+       "max": 824.057962
+      },
+      "candidate": {
+       "median": 917.172856,
+       "min": 908.339226,
+       "max": 920.88176
+      }
+     },
+     "paired_ratio_median": 1.1171943586646425
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       899.143167,
+       890.355045,
+       1112.098221,
+       894.668639,
+       892.244438,
+       898.557215,
+       893.079442
+      ],
+      "candidate": [
+       1001.19044,
+       993.998449,
+       991.263831,
+       997.630782,
+       1006.886879,
+       990.431463,
+       994.98835
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 894.668639,
+       "min": 890.355045,
+       "max": 1112.098221
+      },
+      "candidate": {
+       "median": 994.98835,
+       "min": 990.431463,
+       "max": 1006.886879
+      }
+     },
+     "paired_ratio_median": 1.1141095665261098
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       805.205338,
+       801.338614,
+       806.841293,
+       807.602553,
+       820.546466,
+       815.017671,
+       813.756708
+      ],
+      "candidate": [
+       929.676348,
+       924.84157,
+       926.995627,
+       932.742785,
+       935.051843,
+       939.10959,
+       939.222661
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 807.602553,
+       "min": 801.338614,
+       "max": 820.546466
+      },
+      "candidate": {
+       "median": 932.742785,
+       "min": 924.84157,
+       "max": 939.222661
+      }
+     },
+     "paired_ratio_median": 1.1541208096581255
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       1048.392262,
+       1043.959637,
+       1041.649153,
+       1054.43092,
+       1043.724035,
+       1056.634408,
+       1072.850265
+      ],
+      "candidate": [
+       1158.864832,
+       1144.519313,
+       1162.736206,
+       1158.170536,
+       1158.383258,
+       1158.455883,
+       1156.895903
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 1048.392262,
+       "min": 1041.649153,
+       "max": 1072.850265
+      },
+      "candidate": {
+       "median": 1158.383258,
+       "min": 1144.519313,
+       "max": 1162.736206
+      }
+     },
+     "paired_ratio_median": 1.0983844593631606
+    }
+   }
+  },
+  {
+   "baseline": "6d10d20",
+   "candidate": "ab8bfb1",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       828.226971,
+       838.256186,
+       830.26932,
+       803.487866,
+       810.153822,
+       800.318802,
+       803.080931
+      ],
+      "candidate": [
+       809.296435,
+       825.043346,
+       818.141167,
+       817.279079,
+       806.606528,
+       804.361024,
+       799.666038
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 810.153822,
+       "min": 800.318802,
+       "max": 838.256186
+      },
+      "candidate": {
+       "median": 809.296435,
+       "min": 799.666038,
+       "max": 825.043346
+      }
+     },
+     "paired_ratio_median": 0.9956214561930439
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       839.149857,
+       837.42409,
+       850.919202,
+       838.186386,
+       841.679341,
+       844.004233,
+       836.483839
+      ],
+      "candidate": [
+       850.640076,
+       858.256327,
+       832.359802,
+       847.575327,
+       848.374483,
+       844.360469,
+       849.841699
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 839.149857,
+       "min": 836.483839,
+       "max": 850.919202
+      },
+      "candidate": {
+       "median": 848.374483,
+       "min": 832.359802,
+       "max": 858.256327
+      }
+     },
+     "paired_ratio_median": 1.0112014954630868
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       482.357792,
+       484.969032,
+       489.728686,
+       484.452413,
+       489.834066,
+       487.400053,
+       521.833519
+      ],
+      "candidate": [
+       490.015718,
+       541.358856,
+       483.813605,
+       492.593145,
+       492.729744,
+       489.765863,
+       491.792781
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 487.400053,
+       "min": 482.357792,
+       "max": 521.833519
+      },
+      "candidate": {
+       "median": 491.792781,
+       "min": 483.813605,
+       "max": 541.358856
+      }
+     },
+     "paired_ratio_median": 1.0059115488304973
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       644.438417,
+       694.564268,
+       642.795329,
+       643.775599,
+       647.315767,
+       655.750866,
+       660.138918
+      ],
+      "candidate": [
+       687.210236,
+       644.227143,
+       636.301269,
+       640.229233,
+       640.829954,
+       637.670116,
+       658.498868
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 647.315767,
+       "min": 642.795329,
+       "max": 694.564268
+      },
+      "candidate": {
+       "median": 640.829954,
+       "min": 636.301269,
+       "max": 687.210236
+      }
+     },
+     "paired_ratio_median": 0.989980449526112
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       256.915443,
+       257.080139,
+       259.279252,
+       255.840024,
+       255.136708,
+       254.457868,
+       256.338619
+      ],
+      "candidate": [
+       255.158783,
+       255.647016,
+       256.725409,
+       254.744931,
+       251.787123,
+       255.53453,
+       255.326196
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 256.338619,
+       "min": 254.457868,
+       "max": 259.279252
+      },
+      "candidate": {
+       "median": 255.326196,
+       "min": 251.787123,
+       "max": 256.725409
+      }
+     },
+     "paired_ratio_median": 0.9944253842184209
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       374.717407,
+       374.517648,
+       370.584104,
+       376.459943,
+       373.208035,
+       377.649951,
+       374.190029
+      ],
+      "candidate": [
+       379.235828,
+       370.547531,
+       370.266564,
+       372.821381,
+       372.543772,
+       374.017532,
+       374.226602
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 374.517648,
+       "min": 370.584104,
+       "max": 377.649951
+      },
+      "candidate": {
+       "median": 372.821381,
+       "min": 370.266564,
+       "max": 379.235828
+      }
+     },
+     "paired_ratio_median": 0.9982201267451275
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "LLVM 2/2",
+      "candidate": "LLVM 2/2"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       320.217893,
+       305.577854,
+       307.283584,
+       315.255187,
+       307.22614,
+       310.893792,
+       318.139474
+      ],
+      "candidate": [
+       304.527826,
+       311.736716,
+       307.069659,
+       315.298799,
+       308.175018,
+       309.633299,
+       313.560792
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 310.893792,
+       "min": 305.577854,
+       "max": 320.217893
+      },
+      "candidate": {
+       "median": 309.633299,
+       "min": 304.527826,
+       "max": 315.298799
+      }
+     },
+     "paired_ratio_median": 0.9993038189765451
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       310.388327,
+       319.996402,
+       310.711184,
+       324.273073,
+       310.581695,
+       326.698743,
+       315.715401
+      ],
+      "candidate": [
+       307.326426,
+       312.055826,
+       311.103875,
+       333.166369,
+       317.098664,
+       314.350483,
+       306.928055
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 315.715401,
+       "min": 310.388327,
+       "max": 326.698743
+      },
+      "candidate": {
+       "median": 312.055826,
+       "min": 306.928055,
+       "max": 333.166369
+      }
+     },
+     "paired_ratio_median": 0.9901352572450317
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       936.938483,
+       932.833846,
+       931.792698,
+       929.874955,
+       931.97878,
+       938.107907,
+       948.291606
+      ],
+      "candidate": [
+       933.401938,
+       931.556718,
+       934.345668,
+       931.453232,
+       944.18636,
+       937.318624,
+       933.187939
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 932.833846,
+       "min": 929.874955,
+       "max": 948.291606
+      },
+      "candidate": {
+       "median": 933.401938,
+       "min": 931.453232,
+       "max": 944.18636
+      }
+     },
+     "paired_ratio_median": 0.9991586436974782
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       1023.09215,
+       1012.071974,
+       1015.975253,
+       1015.001135,
+       1013.988871,
+       1024.624751,
+       1018.070847
+      ],
+      "candidate": [
+       1017.35687,
+       1015.909732,
+       1020.344194,
+       1015.878725,
+       1022.733744,
+       1019.315312,
+       1029.515056
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 1015.975253,
+       "min": 1012.071974,
+       "max": 1024.624751
+      },
+      "candidate": {
+       "median": 1019.315312,
+       "min": 1015.878725,
+       "max": 1029.515056
+      }
+     },
+     "paired_ratio_median": 1.003791981300334
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       951.782012,
+       967.239431,
+       951.889269,
+       947.671482,
+       942.492336,
+       951.989675,
+       955.602197
+      ],
+      "candidate": [
+       947.189055,
+       959.014785,
+       955.213805,
+       952.136798,
+       951.286979,
+       956.504992,
+       960.096533
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 951.889269,
+       "min": 942.492336,
+       "max": 967.239431
+      },
+      "candidate": {
+       "median": 955.213805,
+       "min": 947.189055,
+       "max": 960.096533
+      }
+     },
+     "paired_ratio_median": 1.0047031453193698
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       1173.127176,
+       1180.755905,
+       1388.055555,
+       1215.634296,
+       1176.704869,
+       1200.112495,
+       1192.833555
+      ],
+      "candidate": [
+       1168.221643,
+       1171.056247,
+       1189.18537,
+       1198.844867,
+       1209.307593,
+       1168.400747,
+       1174.712714
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 1192.833555,
+       "min": 1173.127176,
+       "max": 1388.055555
+      },
+      "candidate": {
+       "median": 1174.712714,
+       "min": 1168.221643,
+       "max": 1209.307593
+      }
+     },
+     "paired_ratio_median": 0.986188750140363
+    }
+   }
+  },
+  {
+   "baseline": "ab8bfb1",
+   "candidate": "HEAD",
+   "cases": {
+    "release/list_str": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       871.506775,
+       836.299734,
+       829.064573,
+       831.008739,
+       830.759731,
+       821.320162,
+       846.881872
+      ],
+      "candidate": [
+       827.634968,
+       843.154567,
+       833.341584,
+       837.459532,
+       828.759696,
+       816.516915,
+       823.828912
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 831.008739,
+       "min": 821.320162,
+       "max": 871.506775
+      },
+      "candidate": {
+       "median": 828.759696,
+       "min": 816.516915,
+       "max": 843.154567
+      }
+     },
+     "paired_ratio_median": 0.9975925229336856
+    },
+    "debug/list_str": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "406227",
+     "sha256": "32ec4e4e4e67f72c3f44b7a97870a61b3a60eb56fe12b23cfb32d95c9ebf59b6",
+     "samples_ms": {
+      "baseline": [
+       898.034206,
+       935.925843,
+       866.261016,
+       873.933616,
+       894.022003,
+       868.481115,
+       922.165675
+      ],
+      "candidate": [
+       908.428564,
+       884.375603,
+       884.539938,
+       864.935625,
+       901.744428,
+       889.835562,
+       863.33382
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 894.022003,
+       "min": 866.261016,
+       "max": 935.925843
+      },
+      "candidate": {
+       "median": 884.539938,
+       "min": 863.33382,
+       "max": 908.428564
+      }
+     },
+     "paired_ratio_median": 1.0086378466906702
+    },
+    "release/pool_get_set": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       511.018173,
+       506.569303,
+       504.03097,
+       502.520229,
+       515.986833,
+       500.537081,
+       505.078302
+      ],
+      "candidate": [
+       521.904815,
+       511.624771,
+       523.862639,
+       505.031896,
+       502.284649,
+       506.082797,
+       494.008962
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 505.078302,
+       "min": 500.537081,
+       "max": 515.986833
+      },
+      "candidate": {
+       "median": 506.082797,
+       "min": 494.008962,
+       "max": 523.862639
+      }
+     },
+     "paired_ratio_median": 1.0099798151409107
+    },
+    "debug/pool_get_set": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1024997",
+     "sha256": "9910f4a5059292a9da0a32f5415ae8b06f2974c03f7fd2fbf3c504557b2d747a",
+     "samples_ms": {
+      "baseline": [
+       671.554554,
+       646.029604,
+       650.243156,
+       658.104529,
+       658.745152,
+       641.894605,
+       651.855287
+      ],
+      "candidate": [
+       648.310296,
+       663.060611,
+       651.258035,
+       647.427078,
+       646.272648,
+       641.413171,
+       644.408496
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 651.855287,
+       "min": 641.894605,
+       "max": 671.554554
+      },
+      "candidate": {
+       "median": 647.427078,
+       "min": 641.413171,
+       "max": 663.060611
+      }
+     },
+     "paired_ratio_median": 0.988576005827502
+    },
+    "release/pool_insert": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       264.105209,
+       260.052421,
+       258.674227,
+       264.798059,
+       258.412484,
+       256.134642,
+       266.830131
+      ],
+      "candidate": [
+       257.397266,
+       269.782441,
+       264.290162,
+       256.358472,
+       258.370047,
+       253.535204,
+       274.484315
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 260.052421,
+       "min": 256.134642,
+       "max": 266.830131
+      },
+      "candidate": {
+       "median": 258.370047,
+       "min": 253.535204,
+       "max": 274.484315
+      }
+     },
+     "paired_ratio_median": 0.9998357780578433
+    },
+    "debug/pool_insert": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "199847",
+     "sha256": "009fca46f7db79cb48d50a0cfcab16cec5fe3dc5f036000b5a459eac5081c2f3",
+     "samples_ms": {
+      "baseline": [
+       378.689965,
+       393.627801,
+       374.279133,
+       380.148821,
+       380.015308,
+       383.906388,
+       395.017837
+      ],
+      "candidate": [
+       378.325419,
+       387.863121,
+       375.642389,
+       393.611101,
+       382.949143,
+       388.937562,
+       387.769825
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 380.148821,
+       "min": 374.279133,
+       "max": 395.017837
+      },
+      "candidate": {
+       "median": 387.769825,
+       "min": 375.642389,
+       "max": 393.611101
+      }
+     },
+     "paired_ratio_median": 1.0036423510685004
+    },
+    "release/pool_msg": {
+     "backend": {
+      "baseline": "LLVM 2/2",
+      "candidate": "LLVM 2/2"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       324.906403,
+       308.731378,
+       331.885629,
+       334.809644,
+       322.392796,
+       339.203147,
+       316.062036
+      ],
+      "candidate": [
+       306.153668,
+       306.374115,
+       321.380527,
+       309.655694,
+       336.887703,
+       305.151508,
+       306.930509
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 324.906403,
+       "min": 308.731378,
+       "max": 339.203147
+      },
+      "candidate": {
+       "median": 306.930509,
+       "min": 305.151508,
+       "max": 336.887703
+      }
+     },
+     "paired_ratio_median": 0.9683472224101634
+    },
+    "debug/pool_msg": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1800000",
+     "sha256": "a9a480f90d3601d4dae915306d8c853789da92da11396d6c1eca75fc466bdb34",
+     "samples_ms": {
+      "baseline": [
+       322.870828,
+       342.312945,
+       321.860573,
+       333.248174,
+       312.584985,
+       310.48301,
+       313.357717
+      ],
+      "candidate": [
+       312.404379,
+       352.647417,
+       325.214567,
+       341.38038,
+       315.037393,
+       318.667794,
+       308.390295
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 321.860573,
+       "min": 310.48301,
+       "max": 342.312945
+      },
+      "candidate": {
+       "median": 318.667794,
+       "min": 308.390295,
+       "max": 352.647417
+      }
+     },
+     "paired_ratio_median": 1.010420642605393
+    },
+    "release/pool_reuse": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       946.590902,
+       962.947345,
+       962.611955,
+       946.63334,
+       948.620332,
+       950.166134,
+       957.095428
+      ],
+      "candidate": [
+       946.24476,
+       967.402573,
+       942.500688,
+       944.706056,
+       976.056918,
+       948.406199,
+       951.416757
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 950.166134,
+       "min": 946.590902,
+       "max": 962.947345
+      },
+      "candidate": {
+       "median": 948.406199,
+       "min": 942.500688,
+       "max": 976.056918
+      }
+     },
+     "paired_ratio_median": 0.9981477607578044
+    },
+    "debug/pool_reuse": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1832",
+     "sha256": "797507ec24e28df8a406410a7a29e5ccf15e833f515342cafdc6113fd80c68d7",
+     "samples_ms": {
+      "baseline": [
+       1036.651175,
+       1026.902533,
+       1022.953792,
+       1026.6838,
+       1020.751757,
+       1021.36637,
+       1237.453639
+      ],
+      "candidate": [
+       1024.374461,
+       1030.354116,
+       1030.971883,
+       1033.865422,
+       1045.019276,
+       1028.373458,
+       1045.681695
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 1026.6838,
+       "min": 1020.751757,
+       "max": 1237.453639
+      },
+      "candidate": {
+       "median": 1030.971883,
+       "min": 1024.374461,
+       "max": 1045.681695
+      }
+     },
+     "paired_ratio_median": 1.006860503934548
+    },
+    "release/pool_str_get": {
+     "backend": {
+      "baseline": "LLVM 1/1",
+      "candidate": "LLVM 1/1"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       948.096837,
+       979.401498,
+       966.426295,
+       963.161979,
+       960.476944,
+       960.529129,
+       956.893071
+      ],
+      "candidate": [
+       952.001212,
+       952.149087,
+       981.637056,
+       973.26652,
+       967.202384,
+       988.284992,
+       968.222299
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 960.529129,
+       "min": 948.096837,
+       "max": 979.401498
+      },
+      "candidate": {
+       "median": 968.222299,
+       "min": 952.001212,
+       "max": 988.284992
+      }
+     },
+     "paired_ratio_median": 1.0104910090102301
+    },
+    "debug/pool_str_get": {
+     "backend": {
+      "baseline": "Cranelift",
+      "candidate": "Cranelift"
+     },
+     "stdout": "1410",
+     "sha256": "160f981643d4cd1f11edccb3785359f0580d3068a0082d872d5bf2dc15481751",
+     "samples_ms": {
+      "baseline": [
+       1170.978682,
+       1180.236911,
+       1178.678958,
+       1164.452015,
+       1175.771716,
+       1170.143353,
+       1194.975816
+      ],
+      "candidate": [
+       1191.509826,
+       1212.042416,
+       1179.971557,
+       1165.901505,
+       1186.718356,
+       1196.383514,
+       1194.327142
+      ]
+     },
+     "summary_ms": {
+      "baseline": {
+       "median": 1175.771716,
+       "min": 1164.452015,
+       "max": 1194.975816
+      },
+      "candidate": {
+       "median": 1191.509826,
+       "min": 1165.901505,
+       "max": 1212.042416
+      }
+     },
+     "paired_ratio_median": 1.009310174629171
+    }
+   }
+  }
+ ]
+}

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Verify Avocet Map and Pool memory safety under Linux Nightly ASAN + LSan (0.1.5-w9).
+"""Verify Avocet value storage memory safety under Linux Nightly ASAN + LSan (0.1.5-w9, 0.1.6-w7).
 
-Separates and verifies three distinct instrumentation layers with `detect_leaks=1`:
+Separates and verifies three distinct instrumentation layers with `detect_leaks=1`, over the Map
+and Pool fixtures and the nine programs of the type x position matrix
+(`crates/avocet-cli/tests/storage_matrix_e2e.rs`, 486 cells):
 1. LLVM generated code (`sanitize_address` injected into emitted `.ll` + `clang -fsanitize=address`)
    linked with ASAN-instrumented `avocet-rt`, asserting `__asan_report_*` symbols in every `.o`.
 2. Cranelift AOT (`AVOCET_MAP_SLOT_CANARY=1` stack-slot canaries & 0xA5 poisoning) linked with
@@ -9,6 +11,9 @@ Separates and verifies three distinct instrumentation layers with `detect_leaks=
 3. Mixed Cranelift + LLVM Release single-file fixtures and multi-package workspaces
    (`map_mixed`, `map_narrow_mixed`) where LLVM modules run with `sanitize_address`,
    Cranelift modules run with `AVOCET_MAP_SLOT_CANARY=1`, and `avocet-rt` runs with ASAN.
+
+It then checks that creating and dropping a `Pool<Msg>` a million times does not raise the peak
+resident memory over a thousand times (RFC-0025 Verification), in Debug and LLVM Release.
 """
 
 import argparse
@@ -36,9 +41,20 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_reads.avo",
     "tests/llvm_values/map_remove_scalars.avo",
     "tests/llvm_values/multiword_boxes.avo",
+    "tests/llvm_values/open_bindings.avo",
     "tests/llvm_values/pool_id_values.avo",
     "tests/llvm_values/pool_value_kinds.avo",
+    "tests/llvm_values/zero_sized_lists.avo",
+    "tests/llvm_values/zero_sized_fields.avo",
 ]
+
+MATRIX_POSITIONS = ["local", "param", "ret", "field", "tuple", "enum", "list", "pool", "closure"]
+
+POOL_MSG_FIXTURE = "tests/benchmarks/value_storage/pool_msg.avo"
+POOL_MSG_ROUNDS = (1_000, 1_000_000)
+# Allowed growth of the peak resident set from 1,000 to 1,000,000 pools. Before pools released
+# enum elements, the million pools left about 58 MB behind.
+POOL_MSG_MAX_GROWTH_KB = 1024
 
 MIXED_SINGLE_FIXTURES = [
     "tests/llvm_values/map_mixed.avo",
@@ -280,6 +296,75 @@ def read_asan_obj_log(log_path: Path) -> tuple[int, list[str]]:
     return defines, sorted(syms)
 
 
+def write_matrix_sources(out: Path) -> list[tuple[str, Path]]:
+    """Asks the matrix test to write its nine programs, so ASAN runs the cells the test runs."""
+    run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "avocet-cli",
+            "--test",
+            "storage_matrix_e2e",
+            "storage_matrix_sources_are_written_on_request",
+        ],
+        env=os.environ | {"AVOCET_STORAGE_MATRIX_OUT": str(out)},
+        cwd=ROOT,
+    )
+    sources = [(f"storage_matrix_{p}", out / f"storage_matrix_{p}.avo") for p in MATRIX_POSITIONS]
+    missing = [str(path) for _, path in sources if not path.is_file()]
+    if missing:
+        raise RuntimeError(f"matrix sources were not written: {missing}")
+    return sources
+
+
+def peak_rss_kb(executable: Path) -> tuple[str, int]:
+    """Runs `executable` and returns its output and peak resident set in KiB (Linux `wait4`)."""
+    proc = subprocess.Popen([str(executable)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    out = proc.stdout.read()
+    proc.stdout.close()
+    _, status, usage = os.wait4(proc.pid, 0)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    if proc.returncode:
+        raise RuntimeError(f"{executable} exited {proc.returncode}")
+    return out.decode(errors="replace"), usage.ru_maxrss
+
+
+def check_pool_msg_memory(avocet: Path, clang: str, work: Path) -> list[dict]:
+    template = (ROOT / POOL_MSG_FIXTURE).read_text(encoding="utf-8")
+    if "300000" not in template:
+        raise RuntimeError(f"{POOL_MSG_FIXTURE} no longer loops 300000 times")
+    results = []
+    for mode, flags in (("debug", []), ("release", ["--release"])):
+        peaks = {}
+        for rounds in POOL_MSG_ROUNDS:
+            src = work / f"pool_msg_{rounds}.avo"
+            src.write_text(template.replace("300000", str(rounds)), encoding="utf-8")
+            exe = work / f"pool_msg_{mode}_{rounds}"
+            run(
+                [str(avocet), "build", *flags, "-o", str(exe), str(src)],
+                env=os.environ | {"AVOCET_LLVM_CLANG": clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
+            )
+            out, peak = peak_rss_kb(exe)
+            if out.strip() != str(6 * rounds):
+                raise RuntimeError(f"pool_msg {mode} {rounds}: unexpected output {out!r}")
+            peaks[rounds] = peak
+        small, large = (peaks[r] for r in POOL_MSG_ROUNDS)
+        growth = large - small
+        entry = {"mode": mode, "peak_kb": {str(k): v for k, v in peaks.items()}, "growth_kb": growth}
+        if growth > POOL_MSG_MAX_GROWTH_KB:
+            raise RuntimeError(f"Pool<Msg> {mode}: peak memory grew by {growth} KiB: {entry}")
+        entry["status"] = "pass"
+        results.append(entry)
+        print(
+            f"  [PASS] Pool<Msg> {mode:7s} peak {small} KiB ({POOL_MSG_ROUNDS[0]:,}) -> "
+            f"{large} KiB ({POOL_MSG_ROUNDS[1]:,}), growth {growth} KiB",
+            flush=True,
+        )
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clang", default="/usr/bin/clang")
@@ -327,6 +412,7 @@ def main():
         "llvm_generated_code_asan": [],
         "cranelift_canary_asan": [],
         "mixed_asan": [],
+        "pool_msg_peak_memory": [],
     }
 
     with tempfile.TemporaryDirectory(prefix="avocet-map-asan-") as tmp:
@@ -340,21 +426,33 @@ def main():
         make_clang_asan_ir_wrapper(clang_ir_wrapper, args.clang)
 
         print("\n=== 2. LLVM Generated-Code ASAN + LSan (sanitize_address + clang -fsanitize=address) ===", flush=True)
-        llvm_cases = [(Path(p).stem, ROOT / p) for p in LLVM_FULL_FIXTURES] + [
-            ("map_all_types_llvm", all_types_src)
-        ]
+        matrix_cases = write_matrix_sources(work / "matrix")
+        # `main` of `map_all_types_llvm` calls `time.ms`, which only Cranelift lowers. In the
+        # matrix programs only the `llvm_*` cell functions must be LLVM: `entry` calls `time.ms`
+        # and the return position's `clif_*` helpers stay in Cranelift on purpose, so values also
+        # cross the LLVM/Cranelift boundary under ASAN.
+        one_cranelift = {"map_all_types_llvm"}
+        matrix_names = {name for name, _ in matrix_cases}
+        llvm_cases = (
+            [(Path(p).stem, ROOT / p) for p in LLVM_FULL_FIXTURES]
+            + [("map_all_types_llvm", all_types_src)]
+            + matrix_cases
+        )
         for name, src in llvm_cases:
             ref_exe = work / f"{name}_ref"
             build_ref = run(
-                [str(avocet), "build", "--release", "-o", str(ref_exe), str(src)],
+                [str(avocet), "build", "--release", "--verbose", "-o", str(ref_exe), str(src)],
                 env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
             )
             combined_ref = (build_ref.stdout + build_ref.stderr).decode(errors="replace")
             m = LLVM_FNS_RE.search(combined_ref)
-            if not m or (name != "map_all_types_llvm" and m.group(1) != m.group(2)):
+            if name in matrix_names:
+                if not m or "'llvm_" in combined_ref:
+                    raise RuntimeError(f"{name}: an llvm_* cell fell back to Cranelift:\n{combined_ref}")
+            elif not m or (name not in one_cranelift and m.group(1) != m.group(2)):
                 raise RuntimeError(f"{name}: expected 100% LLVM lowering, got:\n{combined_ref}")
-            if name == "map_all_types_llvm" and int(m.group(1)) + 1 < int(m.group(2)):
-                raise RuntimeError(f"{name}: expected all functions except main in LLVM, got:\n{combined_ref}")
+            if name in one_cranelift and int(m.group(1)) + 1 < int(m.group(2)):
+                raise RuntimeError(f"{name}: expected all functions but one in LLVM, got:\n{combined_ref}")
             llvm_fns = f"{m.group(1)}/{m.group(2)}"
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
 
@@ -438,7 +536,10 @@ def main():
             report["cranelift_canary_asan"].append({"name": name, "status": "pass"})
             print(f"  [PASS] {name:24s} (Cranelift canary + ASAN runtime + LSan)", flush=True)
 
-        print("\n=== 4. Mixed Cranelift(canary) + LLVM(sanitize_address) + ASAN Runtime + LSan ===", flush=True)
+        print("\n=== 4. Pool<Msg> peak memory: 1,000 vs 1,000,000 create-and-drop rounds ===", flush=True)
+        report["pool_msg_peak_memory"] = check_pool_msg_memory(avocet, args.clang, work)
+
+        print("\n=== 5. Mixed Cranelift(canary) + LLVM(sanitize_address) + ASAN Runtime + LSan ===", flush=True)
         for rel_path in MIXED_SINGLE_FIXTURES:
             src = ROOT / rel_path
             name = src.stem
@@ -553,7 +654,7 @@ def main():
         args.output_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"\nWrote ASAN verification summary to {args.output_json}", flush=True)
 
-    print("\nALL MAP ASAN + LSAN CHECKS PASSED (0 errors, 0 leaks).", flush=True)
+    print("\nALL VALUE STORAGE ASAN + LSAN CHECKS PASSED (0 errors, 0 leaks, no Pool<Msg> growth).", flush=True)
 
 
 if __name__ == "__main__":

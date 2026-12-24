@@ -97,9 +97,14 @@
 
 ### 0.1.6-w7 — 타입×위치 검증 행렬 확장, 메모리 안전성 감사 및 성능 측정
 
-- [ ] **타입×위치 검증 행렬 확장([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** `0.1.5-w6`에서 이미 구축한 Map 검증 행렬([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs))을 재사용·확장해 나머지 9개 비-Map 위치(지역·매개변수·반환·필드·튜플·enum·리스트·풀·클로저 캡처) × 대표 타입의 행렬을 자동 검증하고, 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 확인한다.
-- [ ] **메모리 안전성 감사:** `0.1.5-w9`의 [`verify-map-asan.py`](../../tools/verify-map-asan.py) 인프라를 확장해 `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
-- [ ] **성능 기준선 측정:** Pool·List·Closure·`RFC-0023` 재사용 워크로드를 변경 전후 동일 Release 환경에서 15회 교대 측정하고 보고서에 기록한다.
+- [x] **타입×위치 검증 행렬 확장([RFC-0025 Verification](../rfcs/0025-unified-value-storage-and-release.md#verification)):** `0.1.5-w6`에서 이미 구축한 Map 검증 행렬([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs))을 재사용·확장해 나머지 9개 비-Map 위치(지역·매개변수·반환·필드·튜플·enum·리스트·풀·클로저 캡처) × 대표 타입의 행렬을 자동 검증하고, 모든 칸이 JIT·Debug·실제 LLVM Release에서 일치하거나 문서화된 사유로 `check`에서 거부됨을 확인한다.
+  - [`storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/storage_matrix_e2e.rs)가 54개 타입(18개 대표 타입과 그 옵션·`Result`) × 9개 위치 = 486칸을 생성한다. 모든 칸이 JIT(엄격 할당 감사)·Debug·LLVM Release에서 일치하고 거부되는 칸은 없다. LLVM Release는 모든 칸 함수를 직접 만든다.
+  - 행렬이 찾은 결함: 열린 바인딩(`let out = none`)의 타입 추론([명세](../spec/avocet-spec.ko.md), [설계](../design/frontend/generics-and-type-inference.md)), LLVM `[()]` 원소 간격, `[bool]` `push` 폴백, `let m = {:}`의 `E4017`. 모두 고치고 회귀 픽스처로 고정했다.
+- [x] **메모리 안전성 감사:** `0.1.5-w9`의 [`verify-map-asan.py`](../../tools/verify-map-asan.py) 인프라를 확장해 `Pool<Msg>` 100만 회 생성·해제 최대 메모리 무증가, `AVOCET_STRICT_ALLOC_AUDIT=1` 전체 회귀, Linux Nightly ASAN + LSan(`detect_leaks=1`) 및 LLVM `sanitize_address` 계측을 실행하고 감사 보고서를 작성한다.
+  - 감사가 찾은 결함: `()` 타입 레코드·튜플 필드를 LLVM Release와 WASM이 한 워드로 저장해 이웃 필드를 덮거나 할당 끝을 넘었다(heap-buffer-overflow). 크기 0 필드는 저장하지 않도록 고쳤다([값 배치](../design/memory/value-layout.md), [LLVM 설계](../design/codegen/llvm.md)).
+  - 결과: 엄격 할당 감사 전체 994개 통과, Nightly ASAN + LSan 222개 통과, LLVM `sanitize_address` 26·Cranelift canary 29·혼합 5개 통과, `Pool<Msg>` 1,000→1,000,000회 최대 메모리 증가 0 KiB. [감사 보고서](../reports/memory-audits/0.1.6-w7-value-storage-memory-safety.md)
+- [x] **성능 기준선 측정:** Pool·List·Closure·`RFC-0023` 재사용 워크로드를 변경 전후 동일 Release 환경에서 15회 교대 측정하고 보고서에 기록한다.
+  - `f31ad63`(`0.1.5-w10`) 대비 Linux 측정: 클로저는 10~32% 빨라졌고 풀·`[str]` 작업은 6~56% 느려졌다. 커밋별 분해로 `RFC-0023` 세대 검사(`dd67143`)와 코드 배치(`6d10d20`)를 원인으로 확인했고, `93b15f5`·`2f62b0d`의 Debug 회귀 원인은 후속 분석으로 남겼다([기술 부채](technical-debt.md)). [성능 보고서](../reports/benchmarks/0.1.6-w7-value-storage-linux.md)
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace` 및 Linux ASAN/LSan 감사 스크립트
 
 ### 0.1.6-w8 — 통합 검증 및 `0.1.6` 릴리스 게이트
@@ -118,4 +123,4 @@
 
 ## Status
 
-진행 중. `0.1.6-w1`~`0.1.6-w6`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관, 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처, 스코프 한정 타입 프런트엔드 진단)를 완료했다. 다음 단계는 `0.1.6-w7`(타입×위치 검증 행렬 확장, 메모리 안전성 감사, 성능 측정)이다.
+진행 중. `0.1.6-w1`~`0.1.6-w7`(`RFC-0025` 승인 및 [ADR-0025](../adr/0025-unified-value-storage-and-release.md)/[DESIGN-MEM-011](../design/memory/release-plan.md) 확정, 공통 `ReleasePlan` 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at` 중첩 상자 리스트 해소, `Pool<T>`의 `ValueDescriptorV1` ABI 이관, 다중 워드 `Tuple`/`Enum` 상자와 `Closure` descriptor 캡처, 스코프 한정 타입 프런트엔드 진단, 타입×위치 행렬·메모리 안전성 감사·성능 기준선)를 완료했다. 다음 단계는 `0.1.6-w8`(통합 검증 및 릴리스 게이트)이다. `w7` 성능 측정의 원인 미확인 회귀 2건은 [기술 부채](technical-debt.md)에서 추적한다.

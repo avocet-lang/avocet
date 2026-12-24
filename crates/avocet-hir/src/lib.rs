@@ -32,6 +32,7 @@ pub use index::{
     SymbolMember, SymbolQueryMatch, SymbolQueryResponse, UsageSite, build_module_index,
     estimate_tokens, index_module_documentation, module_name_from_path,
 };
+pub use lower::refine_expr_ty;
 pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
 pub use ty::{Ty, int_literal_value};
 pub use value_eq::{

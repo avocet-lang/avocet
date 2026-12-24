@@ -1256,7 +1256,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // Any other one-word element goes through `avocet_list_push`, which writes
                 // the low `stride` bytes of the word (Week 95).
                 "avocet.list_push" => match operands.as_slice() {
-                    [(_, list_ty), (_, MlirType::I64)] if is_word_list(list_ty) => true,
+                    [(_, list_ty), (_, MlirType::I64)]
+                        if is_word_list(list_ty) && crate::llvm_lower::word_stride(attrs) =>
+                    {
+                        true
+                    }
                     // An `Id<T>` element: its 16 bytes (Week 97).
                     [(_, list_ty), (_, MlirType::I128)] => {
                         is_scalar_list(list_ty)
@@ -1272,6 +1276,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         (is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
                             && stride.is_some_and(|stride| (1..=8).contains(&stride))
                             && (int_bits(value).is_some()
+                                || *value == MlirType::I1
                                 // An inner list of `[[T]]` (Week 97).
                                 || is_scalar_list(value)
                                 || matches!(

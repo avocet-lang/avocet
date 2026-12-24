@@ -55,6 +55,8 @@ LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 b
 
 `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`를 옵션·`Result`·튜플·레코드·enum·컬렉션·제네릭 값 안에 저장하는 것은 언어 규칙으로 금지되어, 모든 타깃(WASM 포함)에서 코드 생성 전에 `E6010`/`E2044`로 거부한다(`0.1.6-w6`, [명세 3장 규칙 8](../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)). 이전에는 네이티브만 `E4017`로 막았다.
 
+Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`storage_matrix_e2e.rs`](../../crates/avocet-cli/tests/storage_matrix_e2e.rs), `0.1.6-w7`). 18개 대표 타입(스칼라, 좁은 정수, `f32`·`f64`, `bool`, `()`, `str`, `time.Duration`, `Id<T>`, 레코드, 제네릭 레코드, 튜플, enum, 리스트, 맵, 풀, 함수 값)과 그 옵션·`Result` 54개 타입을 지역 변수, 매개변수, 반환값, 레코드 필드, 튜플, enum payload, 리스트, 풀, 클로저 캡처 9개 위치에 두는 486칸 모두가 Cranelift JIT(엄격 할당 감사), Debug AOT, LLVM Release에서 같은 결과를 내고 거부되는 칸은 없다. LLVM Release는 모든 칸 함수를 직접 만든다. 크기가 0인 원소의 리스트(`[()]`)와 `[bool]`의 `push`도 LLVM이 하강한다. `()` 타입의 레코드·튜플 필드는 LLVM Release와 WASM에서 메모리를 쓰지 않는다. 이전에는 한 워드를 저장해 이웃 필드를 덮었다([`zero_sized_fields.avo`](../../tests/llvm_values/zero_sized_fields.avo)).
+
 ## 표준 라이브러리
 
 | 모듈 | 네이티브 | WASI |

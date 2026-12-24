@@ -1,0 +1,16 @@
+// Calls one closure with captures 40 million times.
+fn build(a: i64, b: i64, c: f64) -> fn(i64) -> i64 {
+    return |x: i64| if c > 0.0 { x + a * b } else { 0 }
+}
+
+fn run(f: fn(i64) -> i64, n: i64) -> i64 {
+    let mut sum = 0
+    for i in 0..n {
+        sum = (sum + f(i)) % 1000003
+    }
+    return sum
+}
+
+pub fn main() {
+    println(run(build(2, 3, 1.5), 40000000))
+}

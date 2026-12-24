@@ -1,0 +1,15 @@
+// Inserts and removes in one slot 20 million times so every insert reuses the freed slot with
+// the next generation (RFC-0023), and checks that each stale id misses.
+pub fn main() {
+    let mut pool = Pool.new<i64>()
+    let keep = pool.insert(1)
+    let mut sum = 0
+    for i in 0..20000000 {
+        let id = pool.insert(i)
+        sum = (sum + (pool.remove(id) ?? 0)) % 1000003
+        if pool.get(id) != none {
+            sum += 1
+        }
+    }
+    println(sum + pool.len() + (pool.get(keep) ?? 0))
+}

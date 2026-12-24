@@ -1,0 +1,22 @@
+// Reads 1,024 i64 elements 4,000 times through their ids, then replaces two elements in turn
+// 50 million times each.
+pub fn main() {
+    let mut pool = Pool.new<i64>()
+    let mut ids: [Id<i64>] = []
+    for i in 0..1024 {
+        ids.push(pool.insert(i))
+    }
+    let mut sum = 0
+    for round in 0..4000 {
+        for id in ids {
+            sum = (sum + (pool.get(id) ?? 0) + round) % 1000003
+        }
+    }
+    let a = ids[0]
+    let b = ids[1]
+    for i in 0..50000000 {
+        let _ = pool.set(a, i)
+        let _ = pool.set(b, sum)
+    }
+    println(sum + (pool.get(a) ?? 0) % 1000003)
+}

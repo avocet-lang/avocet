@@ -39,13 +39,28 @@ use crate::noalias::{
 static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
-    attrs
-        .iter()
-        .find_map(|(key, value)| match value {
-            MlirAttr::Int(value) if key == name => Some(*value),
-            _ => None,
-        })
-        .unwrap_or(0)
+    find_int_attr(attrs, name).unwrap_or(0)
+}
+
+pub(crate) fn find_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
+    attrs.iter().find_map(|(key, value)| match value {
+        MlirAttr::Int(value) if key == name => Some(*value),
+        _ => None,
+    })
+}
+
+/// Whether operand `index` of a record or tuple construction is a field of size 0 (`()`). It
+/// has no bytes: its offset may be the next field's or the record's size, so nothing is stored.
+pub(crate) fn zero_sized_field(attrs: &[(String, MlirAttr)], index: usize) -> bool {
+    find_int_attr(attrs, &format!("field_size_{index}")) == Some(0)
+}
+
+/// Whether a list operation's element is laid out at its own `stride` of 8 bytes, which the
+/// word fast paths (`i64` stores at `index * 8`) assume. An element of size 0 (`()`) has
+/// `stride` 1 and none of its bytes are read or written.
+pub(crate) fn word_stride(attrs: &[(String, MlirAttr)]) -> bool {
+    find_int_attr(attrs, "stride").is_none_or(|stride| stride == 8)
+        && find_int_attr(attrs, "elem_size").is_none_or(|size| size == 8)
 }
 
 fn integer_type_code(ty: &str) -> i64 {
@@ -2080,6 +2095,9 @@ impl LlvmIrEmitter {
                         );
                     }
                     for (index, (_, value, ty)) in fields.iter().enumerate() {
+                        if zero_sized_field(layout_attrs, index) {
+                            continue;
+                        }
                         let offset =
                             generic_int_attr(layout_attrs, &format!("field_offset_{index}"));
                         let value = self.resolve_val(value, remap);
@@ -3459,7 +3477,12 @@ impl LlvmIrEmitter {
                                 out,
                                 "  {slot} = getelementptr i8, ptr {list}, i64 16\n  store ptr {data}, ptr {slot}, align 8"
                             );
+                            // An element of size 0 (`()`) has no bytes to store.
+                            let zero_sized = find_int_attr(attrs, "elem_size") == Some(0);
                             for (i, (value, ty)) in operands.iter().enumerate() {
+                                if zero_sized {
+                                    break;
+                                }
                                 let v = self.resolve_val(value, remap);
                                 let slot = self.fresh("stack_elem");
                                 let _ = writeln!(
@@ -3490,8 +3513,9 @@ impl LlvmIrEmitter {
                     "avocet.list_push" => match operands.as_slice() {
                         [(list, list_ty), (value, MlirType::I64)]
                             if !self.executable
-                                || matches!(list_ty, MlirType::TensorDyn(e) | MlirType::MemRefDyn(e)
-                                    if **e == MlirType::I64) =>
+                                || (word_stride(attrs)
+                                    && matches!(list_ty, MlirType::TensorDyn(e) | MlirType::MemRefDyn(e)
+                                        if **e == MlirType::I64)) =>
                         {
                             self.decls
                                 .insert("declare void @avocet_list_push(ptr, i64)".into());
@@ -4126,6 +4150,9 @@ impl LlvmIrEmitter {
                                 "  store i64 {header}, ptr {stack}, align 8\n  {record} = getelementptr i8, ptr {stack}, i64 8"
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4151,6 +4178,9 @@ impl LlvmIrEmitter {
                                 "  {tuple} = call ptr @avocet_alloc(i64 {size}, i64 8)"
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4174,6 +4204,9 @@ impl LlvmIrEmitter {
                                 format_llvm_val(res)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4208,6 +4241,9 @@ impl LlvmIrEmitter {
                                 format_llvm_val(res)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -6395,12 +6431,12 @@ entry:
         attrs: &[(String, MlirAttr)],
         remap: &HashMap<String, String>,
     ) {
-        let requested_size = generic_int_attr(attrs, "elem_size").max(0) as usize;
+        let requested_size = find_int_attr(attrs, "elem_size");
         let requested_stride = generic_int_attr(attrs, "stride").max(0) as usize;
-        let elem_size = if requested_size == 0 {
-            operands.first().map_or(8, |(_, ty)| llvm_size_for_ty(ty))
-        } else {
-            requested_size
+        // An element of size 0 (`()`) writes no bytes: the list only counts it.
+        let elem_size = match requested_size {
+            Some(size) => size.max(0) as usize,
+            None => operands.first().map_or(8, |(_, ty)| llvm_size_for_ty(ty)),
         };
         let stride = if requested_stride == 0 {
             elem_size.max(8)

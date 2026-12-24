@@ -2128,6 +2128,10 @@ impl<'a> WasmFnCompiler<'a> {
                 }
                 self.emit_set(result, WasmValType::I32);
                 for (fi, (_, fv, fty)) in fields.iter().enumerate() {
+                    // A field of size 0 (`()`) has no bytes to store.
+                    if crate::llvm_lower::zero_sized_field(layout_attrs, fi) {
+                        continue;
+                    }
                     let key = format!("field_offset_{fi}");
                     let offset = self.layout_attr("avocet.alloc_at", layout_attrs, &key);
                     self.emit_store_typed(result, fv, fty, offset);
@@ -2457,6 +2461,10 @@ impl<'a> WasmFnCompiler<'a> {
                             self.emit_static_header(res);
                         }
                         for (fi, (fv, fty)) in operands.iter().enumerate() {
+                            // A field of size 0 (`()`) has no bytes to store.
+                            if crate::llvm_lower::zero_sized_field(attrs, fi) {
+                                continue;
+                            }
                             let key = format!("field_offset_{fi}");
                             let offset = self.layout_attr(op_name, attrs, &key);
                             self.emit_store_typed(res, fv, fty, offset);

@@ -2309,6 +2309,9 @@ struct BodyChecker<'a, 'b> {
     list_shapes: HashMap<LocalId, std::rc::Rc<ListShape>>,
     integer_values: HashMap<LocalId, i64>,
     unreachable_bounds: bool,
+    /// Pairs of bindings that hold the same value while its type is still open (`let z = out`
+    /// with `let out = none`): whatever one learns, the other learns too.
+    open_copies: Vec<(LocalId, LocalId)>,
 }
 
 impl<'a, 'b> BodyChecker<'a, 'b> {
@@ -2327,6 +2330,78 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             list_shapes: HashMap::new(),
             integer_values: HashMap::new(),
             unreachable_bounds: false,
+            open_copies: Vec::new(),
+        }
+    }
+
+    /// Narrows a binding whose type is still open (`let out = none`, `Ok(x)`, `Err(e)`, `[]`,
+    /// `{:}`) to the type a use expects: a `return`, a tail, an annotated `let`, an argument, a
+    /// field, an element, a branch or an assignment. The copies made from it while it was open
+    /// learn the same type, so every binding is stored and released with one layout. Returns
+    /// whether the binding changed.
+    fn learn_local_ty(&mut self, id: LocalId, ty: &Ty) -> bool {
+        let current = &self.locals[id.0].ty;
+        // A plain value in a `T?` slot is boxed as `Some(value)` (P13): it learns `T`.
+        if let Ty::Optional(inner) = ty
+            && !matches!(current, Ty::Optional(_))
+        {
+            return self.learn_local_ty(id, &inner.clone());
+        }
+        if !current.contains_error() || !same_constructor(current, ty) {
+            return false;
+        }
+        let Some(learned) = unify_branch_types(current, ty) else {
+            return false;
+        };
+        if learned == *current {
+            return false;
+        }
+        self.locals[id.0].ty = learned.clone();
+        let copies: Vec<LocalId> = self
+            .open_copies
+            .iter()
+            .filter_map(|&(a, b)| match (a == id, b == id) {
+                (true, _) => Some(b),
+                (_, true) => Some(a),
+                _ => None,
+            })
+            .collect();
+        for copy in copies {
+            self.learn_local_ty(copy, &learned);
+        }
+        true
+    }
+
+    /// [`Self::learn_local_ty`] for each binding an `if`/`match` branch yields as its value
+    /// once the branches unified to `ty`.
+    fn learn_branch_locals(&mut self, expr: &HirExpr, ty: &Ty) {
+        match &expr.kind {
+            HirExprKind::Local(id) => {
+                self.learn_local_ty(*id, ty);
+            }
+            HirExprKind::Block(block) => {
+                if let Some(tail) = &block.tail_expr {
+                    self.learn_branch_locals(tail, ty);
+                }
+            }
+            HirExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                if let Some(tail) = &then_branch.tail_expr {
+                    self.learn_branch_locals(tail, ty);
+                }
+                if let Some(else_branch) = else_branch {
+                    self.learn_branch_locals(else_branch, ty);
+                }
+            }
+            HirExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.learn_branch_locals(&arm.body, ty);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2768,6 +2843,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         insert_mut_at: l.name.span.start,
                     },
                 );
+                if let HirExprKind::Local(source) = &value.kind
+                    && self.locals[local_id.0].ty.contains_error()
+                {
+                    self.open_copies.push((local_id, *source));
+                }
                 if !l.is_mut {
                     if let Some(shape) = self.list_shape(&value) {
                         self.list_shapes.insert(local_id, shape);
@@ -3003,12 +3083,16 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         coerce_optional(&mut value, &target.ty);
                         // `let mut r = Ok(1)` then `r = Err("x")`: the binding learns its
                         // error type here, so it is released with the layout it holds.
-                        if let HirExprKind::Local(id) = &target.kind
-                            && let Some(unified) =
-                                unify_branch_types(&self.locals[id.0].ty, &value.ty)
-                            && unified != self.locals[id.0].ty
-                        {
-                            self.locals[id.0].ty = unified;
+                        if let HirExprKind::Local(id) = &target.kind {
+                            let value_ty = value.ty.clone();
+                            self.learn_local_ty(*id, &value_ty);
+                            if let HirExprKind::Local(source) = &value.kind
+                                && self.locals[id.0].ty.contains_error()
+                            {
+                                let target_ty = self.locals[id.0].ty.clone();
+                                self.learn_local_ty(*source, &target_ty);
+                                self.open_copies.push((*id, *source));
+                            }
                         }
                     }
                     ast::AssignOp::AddAssign
@@ -3186,7 +3270,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     span: expr.span,
                 }
             }
-            ast::ExprKind::Ident(id) => self.check_ident(id),
+            ast::ExprKind::Ident(id) => {
+                let mut value = self.check_ident(id);
+                if let (HirExprKind::Local(local), Some(expected)) = (&value.kind, expect_ty)
+                    && self.learn_local_ty(*local, expected)
+                {
+                    value.ty = self.locals[local.0].ty.clone();
+                }
+                value
+            }
             ast::ExprKind::ListLit(elems) => {
                 // A wildcard element hint (`[_]` while a generic `T` is still unbound) is no
                 // expectation: the literal's own elements decide its type.
@@ -3644,6 +3736,12 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
                 if let Some(el) = else_hir.as_deref_mut() {
                     refine_branch_ty(el, &ty);
+                }
+                if let Some(el) = else_hir.as_deref() {
+                    if let Some(tail) = &then_hir.tail_expr {
+                        self.learn_branch_locals(tail, &ty);
+                    }
+                    self.learn_branch_locals(el, &ty);
                 }
 
                 HirExpr {
@@ -7264,6 +7362,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         for arm in &mut hir_arms {
             refine_branch_ty(&mut arm.body, &ty);
         }
+        for arm in &hir_arms {
+            self.learn_branch_locals(&arm.body, &ty);
+        }
 
         // Run match exhaustiveness (`E4012` + auto-fix patch) and reachability (`W4013`) checks.
         let mut exhaust_diags = Vec::new();
@@ -7973,6 +8074,19 @@ fn collect_let_bindings(
     }
 }
 
+/// Whether `open` and `expected` are the same kind of type, so a binding of type `open` can
+/// learn `expected`.
+fn same_constructor(open: &Ty, expected: &Ty) -> bool {
+    matches!(
+        (open, expected),
+        (Ty::Optional(_), Ty::Optional(_))
+            | (Ty::Result { .. }, Ty::Result { .. })
+            | (Ty::List(_), Ty::List(_))
+            | (Ty::Map { .. }, Ty::Map { .. })
+            | (Ty::Tuple(_), Ty::Tuple(_))
+    ) || matches!((open, expected), (Ty::Named { name: a, .. }, Ty::Named { name: b, .. }) if a == b)
+}
+
 /// Gives a branch of an `if`/`match` the type the branches unified to. `Ok(1)` alone is
 /// `Result<i64, ?>`; once the other branch supplies the error type, the constructor, its block
 /// and the temporaries lowered from them carry the full `Result<i64, str>`, so code generation
@@ -8221,7 +8335,8 @@ fn contains_error_ty(ty: &Ty) -> bool {
 
 /// Propagates the unified comparison type back into constructor expressions whose missing
 /// half was `Ty::Error`, so MIR and every backend see the same concrete type on both sides.
-fn refine_expr_ty(expr: &mut HirExpr, target: &Ty) {
+/// MIR also gives an open `let` initializer (`let m = {:}`) the type its binding learned.
+pub fn refine_expr_ty(expr: &mut HirExpr, target: &Ty) {
     if !contains_error_ty(&expr.ty) || !expr.ty.is_assignable_from(target) {
         return;
     }
@@ -8256,6 +8371,12 @@ fn refine_expr_ty(expr: &mut HirExpr, target: &Ty) {
         (HirExprKind::ListLit(items), Ty::List(elem)) => {
             for item in items.iter_mut() {
                 refine_expr_ty(item, elem);
+            }
+        }
+        (HirExprKind::MapLit(entries), Ty::Map { key, value }) => {
+            for entry in entries.iter_mut() {
+                refine_expr_ty(&mut entry.key, key);
+                refine_expr_ty(&mut entry.value, value);
             }
         }
         _ => {}
