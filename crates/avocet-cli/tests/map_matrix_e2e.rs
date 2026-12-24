@@ -490,16 +490,10 @@ const MATRIX_SPEC: &[TypeSpec] = &[
     },
 ];
 
-fn assert_opt_some(expr: &str, check: &str, match_optional: bool) -> String {
-    if match_optional {
-        format!(
-            "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
-        )
-    } else {
-        format!(
-            "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
-        )
-    }
+fn assert_opt_some(expr: &str, check: &str, _match_optional: bool) -> String {
+    format!(
+        "    match {expr} {{\n        Some(val) => {{ assert {check} }}\n        none => {{ assert false }}\n    }}\n"
+    )
 }
 
 fn assert_opt_none(expr: &str) -> String {
@@ -1522,6 +1516,189 @@ fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
             diag["spans"][0]["line"].as_u64(),
             Some(expected_line as u64),
             "{name}: {report}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cranelift_map_slot_canary_and_poisoning_guard_all_value_widths() {
+    let dir = scratch("slot_canary");
+    let src = dir.join("slot_canary.avo");
+    fs::write(
+        &src,
+        r#"struct Item {
+    val: i64
+    name: str
+}
+
+fn check_canary_widths() -> i64 {
+    let mut mu: {i64: ()} = {1: ()}
+    assert mu.get(1) == Some(())
+    assert mu.get(9) == none
+    mu[2] = ()
+    assert mu.remove(1) == Some(())
+    assert mu.remove(9) == none
+
+    let mut mb: {i64: bool} = {1: false, 2: true}
+    assert mb[1] == false
+    assert mb[2] == true
+    assert mb.get(1) == Some(false)
+    assert mb.get(9) == none
+    mb[1] = true
+    assert mb.remove(1) == Some(true)
+    assert mb.remove(9) == none
+
+    let mut m8: {i64: u8} = {1: u8(0), 2: u8(255)}
+    assert m8[1] == u8(0)
+    assert m8[2] == u8(255)
+    assert m8.get(2) == Some(u8(255))
+    assert m8.get(9) == none
+    m8[1] = u8(42)
+    assert m8.remove(1) == Some(u8(42))
+
+    let mut m32: {i64: i32} = {1: i32(-7), 2: i32(123456)}
+    assert m32[1] == i32(-7)
+    assert m32.get(2) == Some(i32(123456))
+    assert m32.remove(1) == Some(i32(-7))
+
+    let mut mf: {i64: f32} = {1: f32(1.5), 2: f32(-0.25)}
+    assert mf[1] == f32(1.5)
+    assert mf.get(2) == Some(f32(-0.25))
+    assert mf.remove(1) == Some(f32(1.5))
+
+    let mut mr: {str: Item} = {"a": Item { val: 10, name: "x" + "!" }}
+    let snap = mr
+    mr["a"] = Item { val: 20, name: "y" + "!" }
+    assert snap["a"].val == 10
+    assert mr["a"].val == 20
+    match mr.remove("a") {
+        Some(it) => { assert it.val == 20 }
+        none => { assert false }
+    }
+
+    let mut pool = Pool.new<Item>()
+    let id1 = pool.insert(Item { val: 7, name: "p1" })
+    let id2 = pool.insert(Item { val: 8, name: "p2" })
+    let mut mid: {i64: Id<Item>?} = {1: Some(id1), 2: none}
+    assert mid.get(1) == Some(Some(id1))
+    assert mid.get(2) == Some(none)
+    assert mid.get(9) == none
+    mid[2] = Some(id2)
+    assert mid.remove(1) == Some(Some(id1))
+    assert mid.remove(9) == none
+    return mu.len + mb.len + m8.len + m32.len + mf.len + snap.len + mid.len
+}
+
+pub fn main() {
+    println(check_canary_widths())
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .env("AVOCET_MAP_SLOT_CANARY", "1")
+        .args(["run"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "canary JIT failed:\n{}", text(&jit));
+    assert_eq!(stdout(&jit).trim(), "7");
+
+    let dbg_exe = exe(&dir, "canary_dbg");
+    let dbg_build = avocet()
+        .env("AVOCET_MAP_SLOT_CANARY", "1")
+        .args(["build", "-o"])
+        .arg(&dbg_exe)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        dbg_build.status.success(),
+        "canary Debug build failed:\n{}",
+        text(&dbg_build)
+    );
+    let dbg_run = Command::new(&dbg_exe).output().unwrap();
+    assert!(
+        dbg_run.status.success(),
+        "canary Debug run failed:\n{}",
+        text(&dbg_run)
+    );
+    assert_eq!(stdout(&dbg_run).trim(), "7");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn option_more_cases_executes_identically_across_check_jit_debug_and_llvm_release() {
+    let dir = scratch("option_more_cases");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/option_test/option_more_cases.avo");
+    let expected = "3\n12\n2\n2\n2\n4";
+
+    let chk = avocet().args(["check"]).arg(&src).output().unwrap();
+    assert!(chk.status.success(), "check failed:\n{}", text(&chk));
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .env("AVOCET_MAP_SLOT_CANARY", "1")
+        .args(["run"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "JIT failed:\n{}", text(&jit));
+    assert_eq!(stdout(&jit).trim(), expected);
+
+    let dbg_exe = exe(&dir, "opt_more_dbg");
+    let dbg_build = avocet()
+        .env("AVOCET_MAP_SLOT_CANARY", "1")
+        .args(["build", "-o"])
+        .arg(&dbg_exe)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        dbg_build.status.success(),
+        "Debug build failed:\n{}",
+        text(&dbg_build)
+    );
+    let dbg_run = Command::new(&dbg_exe).output().unwrap();
+    assert!(
+        dbg_run.status.success(),
+        "Debug run failed:\n{}",
+        text(&dbg_run)
+    );
+    assert_eq!(stdout(&dbg_run).trim(), expected);
+
+    let rel_exe = exe(&dir, "opt_more_rel");
+    let rel_build = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(&rel_exe)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        rel_build.status.success(),
+        "Release build failed:\n{}",
+        text(&rel_build)
+    );
+    let rel_run = Command::new(&rel_exe).output().unwrap();
+    assert!(
+        rel_run.status.success(),
+        "Release run failed:\n{}",
+        text(&rel_run)
+    );
+    assert_eq!(stdout(&rel_run).trim(), expected);
+    if used_llvm(&rel_build) {
+        let (llvm_fns, total_fns) = count(&rel_build, "llvm-fns");
+        assert_eq!(
+            llvm_fns,
+            total_fns,
+            "expected all option_more_cases functions to lower with LLVM:\n{}",
+            text(&rel_build)
         );
     }
 

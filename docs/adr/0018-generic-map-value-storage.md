@@ -3,9 +3,9 @@ title: Map 값은 공통 descriptor와 typed 소유권 계약으로 저장한다
 id: ADR-0018
 type: adr
 status: active
-implementation: partial
-since: pending
-last-reviewed: 2026-12-21
+implementation: complete
+since: v0.1.5
+last-reviewed: 2026-12-24
 related: [RFC-0008, DESIGN-MEM-009, DESIGN-MEM-006, DESIGN-CG-001, DESIGN-CG-002]
 ---
 
@@ -38,4 +38,4 @@ Map의 저장 폭, 복제, 이동, 재배치, 해제가 공통 값 계약을 따
 
 ## Related Documents
 
-[RFC-0008 — 범용 Map 값 저장과 복합 자료형의 소유권 관리](../rfcs/0008-generic-map-value-storage.md) · [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [0.1.4 일정](../roadmap/schedule-0.1.4.md)
+[RFC-0008 — 범용 Map 값 저장과 복합 자료형의 소유권 관리](../rfcs/0008-generic-map-value-storage.md) · [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md) · [0.1.5 일정](../roadmap/schedule-0.1.5.md) · [v0.1.5 릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md) · [메모리 안전성 감사 (0.1.5-w9)](../reports/memory-audits/0.1.5-w9-map-memory-safety.md) · [Linux PERF-5](../reports/benchmarks/0.1.5-w9-map-perf5-linux.md) · [Windows PERF-5](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md)

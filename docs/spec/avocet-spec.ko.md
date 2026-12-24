@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.18-ko
+spec_version: 0.4.19-ko
 language: avocet
 file_extension: .avo
 cli: avocet
@@ -288,7 +288,7 @@ Avocet은 **가변 값 의미론(Mutable Value Semantics)** 과 컴파일러 자
 6. **클로저:** 컬렉션 어댑터의 인라인 클로저는 호출 중 실행되며 감싼 함수의 지역 변수에 접근한다. `std.par`의 인라인 클로저는 순수해야 한다. 클로저 값은 저장·전달·반환할 수 있으며, 생성 시 불변 바인딩의 스냅숏을 캡처한다. 힙 값은 Perceus 참조를 공유하며, 레코드·enum·튜플·옵션·`Result`와 그 리스트도 클로저와 함께 해제된다. `mut` 바인딩과 태스크 스코프 핸들은 캡처할 수 없다. copy-on-write로 이전 스냅숏을 보존하고 갱신으로 소유권 순환이 생기는 것을 방지한다.
 7. **외부 경계:** 네이티브 `py.Object` 래퍼는 Python 참조 하나를 소유한다. 마지막 Perceus 참조를 해제할 때 GIL을 잡고 `Py_DecRef`를 호출한다. C 핸들은 `defer ffi { ... }`로 해제한다. 외부 경계를 넘는 값은 사본 또는 호출·뷰가 끝날 때까지 고정된 빌림이다. 고정된 값은 갱신 전에 복사한다.
 
-네이티브 맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. 네이티브 `for (key, value) in map`은 source를 한 번 평가하고 보존한 snapshot의 각 항목을 정확히 한 번 방문하며 방문 순서는 정하지 않는다. 루프 본문에서 source 바인딩을 변경해도 copy-on-write로 분기하므로 방문 중인 snapshot은 바뀌지 않는다. `wasm32-wasip2`는 Map 순회를 지원하지 않으며 iterable 표현식 위치에 `E4017`을 낸다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
+네이티브 맵의 키는 `i64`, `bool`, `str`이다. 리터럴에서 키가 중복되면 마지막 값을 보관한다. `m[key]`는 키가 없을 때 트랩을 발생시킨다. `m.contains(key)`는 값을 복제하지 않고 키가 존재하는지 반환하며 빈 맵에서는 모든 키에 `false`다. `m.get(key)`는 키가 있으면 소유 `Some(value)`를, 없으면 트랩 없이 `none`을 반환한다. `Id<T>?`를 포함한 옵션 값 타입에서 없는 키는 `none`, `none`이 저장된 키는 `Some(none)`으로 구분된다. `m.remove(key)`는 가변 맵을 요구하고 copy-on-write로 항목을 삭제한 뒤 추가 복제 없이 값을 `Some(value)`로 이동해 반환한다. 키가 없으면 맵을 바꾸지 않고 `none`을 반환한다. `m.keys()`는 순서를 보장하지 않는 소유 키 목록을 반환하므로 결정적인 결과가 필요하면 리스트를 정렬한다. 네이티브 `for (key, value) in map`은 source를 한 번 평가하고 보존한 snapshot의 각 항목을 정확히 한 번 방문하며 방문 순서는 정하지 않는다. 루프 본문에서 source 바인딩을 변경해도 copy-on-write로 분기하므로 방문 중인 snapshot은 바뀌지 않는다. `wasm32-wasip2`는 Map 순회를 지원하지 않으며 iterable 표현식 위치에 `E4017`을 낸다. 가변 맵의 원소에 대입하면 copy-on-write로 삽입하거나 교체한다. `m.len`은 항목 수다.
 
 ---
 

@@ -148,7 +148,16 @@ pub fn file_segment(text: &str) -> String {
 /// The identity of Cranelift function packs. Cranelift's own key covers the function, the
 /// target and the flags, and each entry carries the Cranelift version.
 const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-tagged-box-v4";
+const CRANELIFT_CANARY_IDENTITY: &str = "avocet-cranelift-functions-tagged-box-v4-map-slot-canary";
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
+
+fn cranelift_identity() -> &'static str {
+    if crate::jit::map_slot_canary_enabled() {
+        CRANELIFT_CANARY_IDENTITY
+    } else {
+        CRANELIFT_IDENTITY
+    }
+}
 
 /// The pack of `module` for `target` (`None`: the host) in the cache directory `dir`.
 pub fn cranelift_pack_path(dir: &Path, module: &str, target: Option<&str>) -> PathBuf {
@@ -235,8 +244,9 @@ pub struct CachedObjectModule {
 impl CachedObjectModule {
     /// `pack`: the module's pack file, or `None` to compile without a cache.
     pub fn new(inner: ObjectModule, pack: Option<PathBuf>) -> Self {
+        let identity = cranelift_identity();
         let cache = pack.map(|path| {
-            let loaded = read_pack(&path, CRANELIFT_IDENTITY);
+            let loaded = read_pack(&path, identity);
             (
                 path,
                 FunctionStore {
@@ -265,7 +275,7 @@ impl CachedObjectModule {
             .filter(|(key, _)| found.contains(*key) && !store.inserted.contains_key(*key))
             .chain(&store.inserted)
             .map(|(key, value)| (key.as_slice(), value.as_slice()));
-        write_pack(&path, CRANELIFT_IDENTITY, kept);
+        write_pack(&path, cranelift_identity(), kept);
         (self.inner, Some(self.usage))
     }
 }

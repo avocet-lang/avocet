@@ -69,7 +69,7 @@ avocet/
 | 목적 | 문서 |
 | --- | --- |
 | 설치하고 배우기 | [설치](docs/guides/installation.md), [튜토리얼](docs/guides/tutorials/README.md), [예제](examples/README.md) |
-| 언어 규칙 확인 | [압축 명세 EN](docs/spec/avocet-spec.md)·[KR (v0.4.16)](docs/spec/avocet-spec.ko.md), [문법](docs/spec/grammar-ebnf.md), [매니페스트](docs/spec/package-manifest.ko.md) |
+| 언어 규칙 확인 | [압축 명세 EN](docs/spec/avocet-spec.md)·[KR (v0.4.19)](docs/spec/avocet-spec.ko.md), [문법](docs/spec/grammar-ebnf.md), [매니페스트](docs/spec/package-manifest.ko.md) |
 | 명령과 진단 찾기 | [CLI](docs/reference/cli.md), [진단 코드](docs/reference/diagnostics.md), [타깃 지원표](docs/reference/target-support.md) |
 | 내부 구조 이해 | [비전](docs/vision.md), [아키텍처](docs/architecture/README.md), [설계](docs/design/README.md), [결정 기록](docs/adr/README.md), [RFC](docs/rfcs/README.md) |
 | 개발 참여 | [개발 환경](docs/guides/contributing/development-setup.md), [테스트 전략](docs/quality/testing-strategy.md), [문서 관리 정책](docs/documentation-policy.md), [AGENTS.md](AGENTS.md) |
