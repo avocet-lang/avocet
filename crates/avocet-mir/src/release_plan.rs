@@ -1,0 +1,434 @@
+//! Position-independent concrete storage and ownership plans for native values (RFC-0025,
+//! DESIGN-MEM-011).
+//!
+//! Nodes refer to each other by [`ReleaseId`], so recursive record and enum definitions form a
+//! finite graph without unbounded embedding. All byte layouts and representations come exclusively
+//! from [`ValueLayouts`] (`DESIGN-MEM-006`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use avocet_hir::{
+    HirEnum, HirEnumVariantKind, HirStruct, MemoryLayout, Ty, ValueLayouts, ValueRepresentation,
+};
+
+/// A reference to one concrete type node in a [`ReleasePlan`].
+pub type ReleaseId = usize;
+
+/// Runtime-owned handle kinds whose release is delegated to a fixed `avocet-rt` destructor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeRelease {
+    String,
+    Map,
+    Closure,
+    Pool,
+    PythonObject,
+    PythonError,
+    Tensor,
+    Database,
+    Network,
+}
+
+impl RuntimeRelease {
+    /// Returns the `avocet-rt` drop symbol responsible for releasing this handle kind.
+    pub const fn drop_symbol(self) -> &'static str {
+        match self {
+            Self::String => "avocet_str_drop",
+            Self::Map => "avocet_map_drop_v1",
+            Self::Closure => "avocet_closure_drop",
+            Self::Pool => "avocet_arena_drop",
+            Self::PythonObject => "avocet_py_object_drop",
+            Self::PythonError => "avocet_py_error_drop",
+            Self::Tensor => "avocet_tensor_drop",
+            Self::Database => "avocet_db_drop",
+            Self::Network => "avocet_net_drop",
+        }
+    }
+}
+
+/// Ownership classification of a stored concrete value. Product and variant children describe the
+/// contents of a heap box, which are visited only when its last reference is released.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseClass {
+    Trivial,
+    Runtime(RuntimeRelease),
+    List(ReleaseId),
+    Product { fields: Vec<(usize, ReleaseId)> },
+    Variant { variants: Vec<Vec<ReleaseId>> },
+}
+
+/// One concrete type node in a [`ReleasePlan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseNode {
+    pub ty: Ty,
+    pub layout: MemoryLayout,
+    pub repr: ValueRepresentation,
+    pub release: ReleaseClass,
+}
+
+/// The root layout and a finite graph of all concrete types needed to release it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleasePlan {
+    pub root: ReleaseId,
+    pub nodes: Vec<ReleaseNode>,
+}
+
+impl ReleasePlan {
+    pub fn root(&self) -> &ReleaseNode {
+        &self.nodes[self.root]
+    }
+
+    pub fn is_trivial(&self) -> bool {
+        matches!(self.root().release, ReleaseClass::Trivial)
+    }
+}
+
+/// Structured rejection returned when a concrete type has no valid native release plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedRelease {
+    pub ty: Ty,
+    pub reason: String,
+}
+
+impl std::fmt::Display for UnsupportedRelease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.ty, self.reason)
+    }
+}
+
+/// Whether `ty` is a scope-bound capability that must not be stored in a heap box or container
+/// (RFC-0025 §4, ADR-0025 Q2). `ffi.Ptr<T>` is explicitly allowed and is not scoped.
+pub fn is_scoped_capability(ty: &Ty) -> bool {
+    matches!(
+        ty.named_type_name(),
+        Some("TaskScope" | "TaskHandle" | avocet_ffi::FFI_VIEW | avocet_ffi::FFI_PIN_GUARD)
+    )
+}
+
+/// Builds and caches position-independent [`ReleasePlan`]s per concrete [`Ty`] for a compilation
+/// unit.
+pub struct ReleasePlanner<'a> {
+    layouts: ValueLayouts<'a>,
+    enums: HashMap<&'a str, &'a HirEnum>,
+    cache: RefCell<HashMap<Ty, Result<ReleasePlan, UnsupportedRelease>>>,
+}
+
+impl<'a> ReleasePlanner<'a> {
+    pub fn new(
+        layouts: &ValueLayouts<'a>,
+        enums: impl IntoIterator<Item = &'a HirEnum>,
+    ) -> Self {
+        Self {
+            layouts: layouts.clone(),
+            enums: enums.into_iter().map(|e| (e.name.as_str(), e)).collect(),
+            cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub fn from_defs(structs: &'a [HirStruct], enums: &'a [HirEnum]) -> Self {
+        Self {
+            layouts: ValueLayouts::new(structs),
+            enums: enums.iter().map(|e| (e.name.as_str(), e)).collect(),
+            cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub fn layouts(&self) -> &ValueLayouts<'a> {
+        &self.layouts
+    }
+
+    /// Returns the cached or newly derived [`ReleasePlan`] for `ty`.
+    pub fn plan(&self, ty: &Ty) -> Result<ReleasePlan, UnsupportedRelease> {
+        if let Some(cached) = self.cache.borrow().get(ty) {
+            return cached.clone();
+        }
+        let result = self.build(ty);
+        self.cache.borrow_mut().insert(ty.clone(), result.clone());
+        result
+    }
+
+    /// Number of distinct concrete types cached in this planner.
+    pub fn cache_len(&self) -> usize {
+        self.cache.borrow().len()
+    }
+
+    fn build(&self, ty: &Ty) -> Result<ReleasePlan, UnsupportedRelease> {
+        let mut builder = Builder {
+            planner: self,
+            ids: HashMap::new(),
+            nodes: Vec::new(),
+            depth: 0,
+        };
+        let root = builder.visit(ty)?;
+        let plan = ReleasePlan {
+            root,
+            nodes: builder.nodes.into_iter().map(Option::unwrap).collect(),
+        };
+        plan.validate_native_release()?;
+        Ok(plan)
+    }
+}
+
+impl ReleasePlan {
+    /// Verifies that every managed list element uses a pointer-sized slot compatible with
+    /// `AvocetList` and `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
+    fn validate_native_release(&self) -> Result<(), UnsupportedRelease> {
+        for node in &self.nodes {
+            let ReleaseClass::List(child) = node.release else {
+                continue;
+            };
+            let elem = &self.nodes[child];
+            if !matches!(elem.release, ReleaseClass::Trivial)
+                && (elem.layout.size != 8 || elem.layout.align != 8)
+            {
+                return Err(UnsupportedRelease {
+                    ty: node.ty.clone(),
+                    reason: format!(
+                        "native release of list elements of type '{}' requires an 8-byte pointer layout",
+                        elem.ty
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Builder<'a, 'b> {
+    planner: &'a ReleasePlanner<'b>,
+    ids: HashMap<Ty, ReleaseId>,
+    nodes: Vec<Option<ReleaseNode>>,
+    depth: usize,
+}
+
+impl Builder<'_, '_> {
+    fn reject(ty: &Ty, reason: impl Into<String>) -> UnsupportedRelease {
+        UnsupportedRelease {
+            ty: ty.clone(),
+            reason: reason.into(),
+        }
+    }
+
+    fn visit(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedRelease> {
+        if let Some(id) = self.ids.get(ty) {
+            return Ok(*id);
+        }
+        // Reject polymorphic recursion that continually creates new concrete types.
+        if self.depth >= 128 || self.nodes.len() >= 4096 {
+            return Err(Self::reject(
+                ty,
+                "type expansion exceeds the storage planning limit",
+            ));
+        }
+        if is_scoped_capability(ty) {
+            return Err(Self::reject(
+                ty,
+                "scoped handle cannot be stored in a box or container",
+            ));
+        }
+        let layout = self
+            .planner
+            .layouts
+            .memory_layout(ty)
+            .map_err(|e| Self::reject(ty, e))?;
+        let repr = self.planner.layouts.value_representation(ty);
+        let id = self.nodes.len();
+        self.ids.insert(ty.clone(), id);
+        self.nodes.push(None);
+        self.depth += 1;
+        let release = self.classify(ty)?;
+        self.depth -= 1;
+        self.nodes[id] = Some(ReleaseNode {
+            ty: ty.clone(),
+            layout,
+            repr,
+            release,
+        });
+        Ok(id)
+    }
+
+    fn tagged_payload(
+        &mut self,
+        ty: &Ty,
+        max_size: usize,
+    ) -> Result<ReleaseId, UnsupportedRelease> {
+        if is_scoped_capability(ty) {
+            return Err(Self::reject(
+                ty,
+                "scoped handle cannot be stored in a box or container",
+            ));
+        }
+        let layout = self
+            .planner
+            .layouts
+            .memory_layout(ty)
+            .map_err(|e| Self::reject(ty, e))?;
+        if layout.size > max_size || layout.align > 8 {
+            let limit = if max_size <= 8 {
+                "one-word"
+            } else {
+                "two-word"
+            };
+            return Err(Self::reject(
+                ty,
+                format!("tagged payload exceeds the current {limit} storage"),
+            ));
+        }
+        self.visit(ty)
+    }
+
+    fn payload(&mut self, ty: &Ty) -> Result<ReleaseId, UnsupportedRelease> {
+        self.tagged_payload(ty, 8)
+    }
+
+    fn classify(&mut self, ty: &Ty) -> Result<ReleaseClass, UnsupportedRelease> {
+        use ReleaseClass::{List, Product, Runtime, Trivial, Variant};
+        let layouts = &self.planner.layouts;
+        Ok(match ty {
+            Ty::Error => return Err(Self::reject(ty, "type is unresolved")),
+            Ty::Str => Runtime(RuntimeRelease::String),
+            Ty::Fn { params, ret } => {
+                if !params.iter().all(native_callable_value) || !native_callable_value(ret) {
+                    return Err(Self::reject(
+                        ty,
+                        "function signature is not supported by the native callable ABI",
+                    ));
+                }
+                Runtime(RuntimeRelease::Closure)
+            }
+            Ty::List(elem) => List(self.visit(elem)?),
+            Ty::Map { key, value } => {
+                if !matches!(key.as_ref(), Ty::I64 | Ty::Bool | Ty::Str) {
+                    return Err(Self::reject(key, "unsupported Map key type"));
+                }
+                self.visit(value)?;
+                Runtime(RuntimeRelease::Map)
+            }
+            Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => Trivial,
+            Ty::Optional(inner) => Variant {
+                variants: vec![vec![], vec![self.tagged_payload(inner, 16)?]],
+            },
+            Ty::Result { ok, err } => Variant {
+                variants: vec![
+                    vec![self.tagged_payload(ok, 16)?],
+                    vec![self.tagged_payload(err, 16)?],
+                ],
+            },
+            // Empty tuple `()` is zero-sized and needs no RC (Invariant R1).
+            Ty::Tuple(elems) if elems.is_empty() => Trivial,
+            Ty::Tuple(_) => {
+                let fields = layouts
+                    .record_field_types(ty)
+                    .map_err(|e| Self::reject(ty, e))?;
+                let layout = layouts.record_layout(ty).map_err(|e| Self::reject(ty, e))?;
+                Product {
+                    fields: fields
+                        .iter()
+                        .zip(layout.field_offsets)
+                        .map(|(field, offset)| Ok((offset, self.visit(field)?)))
+                        .collect::<Result<_, UnsupportedRelease>>()?,
+                }
+            }
+            Ty::Named { name, args } => {
+                if let Some(def) = layouts.struct_def(name) {
+                    if def.generic_params.len() != args.len() {
+                        return Err(Self::reject(ty, "record type arguments are not concrete"));
+                    }
+                    let fields = layouts
+                        .record_field_types(ty)
+                        .map_err(|e| Self::reject(ty, e))?;
+                    let layout = layouts.record_layout(ty).map_err(|e| Self::reject(ty, e))?;
+                    Product {
+                        fields: fields
+                            .iter()
+                            .zip(layout.field_offsets)
+                            .map(|(field, offset)| Ok((offset, self.visit(field)?)))
+                            .collect::<Result<_, UnsupportedRelease>>()?,
+                    }
+                } else if let Some(def) = self.planner.enums.get(name.as_str()) {
+                    if def.generic_params.len() != args.len() {
+                        return Err(Self::reject(ty, "enum type arguments are not concrete"));
+                    }
+                    let subst: HashMap<_, _> = def
+                        .generic_params
+                        .iter()
+                        .cloned()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    let variants = def
+                        .variants
+                        .iter()
+                        .map(|variant| {
+                            let fields = match &variant.kind {
+                                HirEnumVariantKind::Unit => vec![],
+                                HirEnumVariantKind::Tuple(fields) => fields
+                                    .iter()
+                                    .map(|field| field.substitute(&subst))
+                                    .collect(),
+                                HirEnumVariantKind::Struct(fields) => fields
+                                    .iter()
+                                    .map(|field| field.ty.substitute(&subst))
+                                    .collect(),
+                            };
+                            fields.iter().map(|field| self.payload(field)).collect()
+                        })
+                        .collect::<Result<_, UnsupportedRelease>>()?;
+                    Variant { variants }
+                } else if !avocet_hir::needs_rc(ty) {
+                    Trivial
+                } else if name == "std.arena.Pool" {
+                    if args.len() != 1 {
+                        return Err(Self::reject(ty, "Pool element type is not concrete"));
+                    }
+                    self.visit(&args[0])?;
+                    Runtime(RuntimeRelease::Pool)
+                } else if name == avocet_ffi::PY_OBJECT {
+                    Runtime(RuntimeRelease::PythonObject)
+                } else if name == avocet_ffi::PY_ERROR {
+                    Runtime(RuntimeRelease::PythonError)
+                } else if name == avocet_hir::ty::TENSOR {
+                    Runtime(RuntimeRelease::Tensor)
+                } else if avocet_hir::ty::is_db_handle(name) {
+                    Runtime(RuntimeRelease::Database)
+                } else if avocet_hir::ty::is_network_handle(name) {
+                    Runtime(RuntimeRelease::Network)
+                } else {
+                    return Err(Self::reject(
+                        ty,
+                        "missing concrete record or enum definition",
+                    ));
+                }
+            }
+            _ => Trivial,
+        })
+    }
+}
+
+/// Whether a type can occur in the native function-value calling convention.
+pub fn native_callable_value(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fn { params, ret } => {
+            params.iter().all(native_callable_value) && native_callable_value(ret)
+        }
+        Ty::List(inner) | Ty::Optional(inner) => native_callable_value(inner),
+        Ty::Map { key, value } => native_callable_value(key) && native_callable_value(value),
+        Ty::Tuple(fields) => fields.iter().all(native_callable_value),
+        Ty::Result { ok, err } => native_callable_value(ok) && native_callable_value(err),
+        Ty::Named { args, .. } => {
+            !is_scoped_capability(ty) && args.iter().all(native_callable_value)
+        }
+        Ty::I8
+        | Ty::I16
+        | Ty::I32
+        | Ty::I64
+        | Ty::U8
+        | Ty::U16
+        | Ty::U32
+        | Ty::F32
+        | Ty::F64
+        | Ty::Bool
+        | Ty::Unit
+        | Ty::Str => true,
+        Ty::U64 | Ty::Error => false,
+    }
+}

@@ -5390,6 +5390,16 @@ impl LlvmIrEmitter {
             let _ = writeln!(out, "  {tmp} = call i1 @{symbol}(ptr {value})");
             return;
         }
+        if let Release::DropAtList(elem) = rel {
+            let drop_at = self.release_elem_drop_at(layout, elem, defs);
+            self.decls
+                .insert("declare void @avocet_list_drop_with_drop_at(ptr, ptr)".into());
+            let _ = writeln!(
+                out,
+                "  call void @avocet_list_drop_with_drop_at(ptr {value}, ptr {drop_at})"
+            );
+            return;
+        }
         if let Release::Boxes(elem) = rel {
             let Some(id) = elem.box_id() else {
                 return;
@@ -5494,6 +5504,31 @@ some:
 entry:
 {body}  ret i64 {size}
 }}"
+        ));
+        symbol
+    }
+
+    /// `void (ptr)`: `ValueDescriptorV1::drop_at`-compatible slot callback for
+    /// `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
+    fn release_elem_drop_at(
+        &mut self,
+        layout: &str,
+        elem: &Release,
+        defs: &HashMap<usize, BoxDef>,
+    ) -> String {
+        let key = format!("drop_at:{elem:?}:{layout}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let symbol = format!("@avocet.elem_drop_at.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        let mut body = String::from("  %elem = load ptr, ptr %slot, align 8\n");
+        self.emit_release(&mut body, "%elem", elem, layout, defs, false);
+        body.push_str("  ret void\n");
+        self.globals.push(format!(
+            "define internal void {symbol}(ptr %slot) {{
+entry:
+{body}}}"
         ));
         symbol
     }
@@ -6869,6 +6904,8 @@ enum Release {
     /// A `std.arena.Pool`, which releases the values it owns (Week 97).
     Pool,
     Boxes(Box<Release>),
+    /// A list whose elements are released via `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
+    DropAtList(Box<Release>),
     Def(usize, Box<BoxDef>),
     Ref(usize),
 }
@@ -6893,7 +6930,7 @@ impl Release {
 
 fn collect_release_defs(rel: &Release, defs: &mut HashMap<usize, BoxDef>) {
     match rel {
-        Release::Boxes(elem) => collect_release_defs(elem, defs),
+        Release::Boxes(elem) | Release::DropAtList(elem) => collect_release_defs(elem, defs),
         Release::Def(id, def) => {
             defs.insert(*id, def.as_ref().clone());
             let children: Vec<&Release> = match def.as_ref() {
@@ -6962,6 +6999,12 @@ fn parse_release(layout: &str) -> Option<Release> {
                     let elem = self.rel()?;
                     self.eat(b')')?;
                     Release::Boxes(Box::new(elem))
+                }
+                b'D' => {
+                    self.eat(b'(')?;
+                    let elem = self.rel()?;
+                    self.eat(b')')?;
+                    Release::DropAtList(Box::new(elem))
                 }
                 b'R' => {
                     let id = self.id()?;

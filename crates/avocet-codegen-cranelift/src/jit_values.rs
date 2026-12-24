@@ -1,27 +1,50 @@
 //! Runtime layout selection and callable adapters for native values.
 
 use avocet_hir::Ty;
+use avocet_mir::{ReleaseClass, ReleasePlan, RuntimeRelease};
 use avocet_rt::{MapKeyKind, ValueKind};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
 
-use super::{FuncId, RtFuncs, clif_val_ty};
+use super::{FuncId, ProgramMeta, RtFuncs, clif_val_ty};
 
-pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
-    match ty {
-        Ty::Str => Some(ValueKind::String),
-        Ty::List(elem) if **elem == Ty::Str => Some(ValueKind::StringList),
-        Ty::List(elem) if !avocet_mir::needs_rc(elem) => Some(ValueKind::List),
-        Ty::Map { key, .. } if map_key(key) => Some(ValueKind::Map),
-        Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
-            Some(ValueKind::Closure)
-        }
-        Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
-        Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
-        Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
+/// Maps a concrete [`ReleasePlan`] to a built-in 1-word closure capture [`ValueKind`], or `None`
+/// when the capture uses a compiled release function (`ValueKind::Released`).
+pub(super) fn value_kind_from_plan(plan: &ReleasePlan) -> Option<ValueKind> {
+    let root = plan.root();
+    if root.layout.size > 8 {
+        return None;
+    }
+    match &root.release {
+        ReleaseClass::Trivial => Some(ValueKind::Scalar),
+        ReleaseClass::Runtime(RuntimeRelease::String) => Some(ValueKind::String),
+        ReleaseClass::Runtime(RuntimeRelease::Map) => Some(ValueKind::Map),
+        ReleaseClass::Runtime(RuntimeRelease::Closure) => Some(ValueKind::Closure),
+        ReleaseClass::Runtime(RuntimeRelease::PythonObject) => Some(ValueKind::PythonObject),
+        ReleaseClass::Runtime(RuntimeRelease::PythonError) => Some(ValueKind::PythonError),
+        ReleaseClass::List(elem) => match &plan.nodes[*elem].release {
+            ReleaseClass::Runtime(RuntimeRelease::String) => Some(ValueKind::StringList),
+            ReleaseClass::Trivial => Some(ValueKind::List),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Convenience wrapper deriving [`ValueKind`] from `meta`'s cached [`ReleasePlanner`].
+pub(super) fn value_kind(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<ValueKind> {
+    let plan = meta.plan_release(ty).ok()?;
+    value_kind_from_plan(&plan)
+}
+
+/// Whether `ty` is a `Map<str, V>` value type supported by the JSON serializer (`jit_json.rs`).
+pub(super) fn json_map_value_supported(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Str | Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit
+    ) || matches!(ty, Ty::List(elem) if **elem == Ty::Str || !avocet_mir::needs_rc(elem))
+        || matches!(ty, Ty::Map { key, .. } if map_key(key))
 }
 
 pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
@@ -32,64 +55,34 @@ pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
     }
 }
 
-/// A parameter or return type of a function value: one machine word (an integer but `u64`, float,
-/// `bool`, `()` or a pointer to a heap value) or an `std.arena.Id` handle (two words, `i128`).
-/// An indirect call passes arguments borrowed and the adapter takes the references an
-/// `owned` parameter needs, so a heap value of any layout follows the direct-call rules.
-pub(super) fn callable_word(ty: &Ty) -> bool {
-    avocet_mir::map_value::native_callable_value(ty)
-}
-
 pub(super) fn map_key(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::Bool | Ty::Str)
+    avocet_mir::map_value::is_supported_map_key(ty)
 }
 
-pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
-    matches!(ty, Ty::List(pair) if matches!(pair.as_ref(), Ty::Tuple(fields) if fields.as_slice() == [Ty::Str, Ty::Str]))
-}
-
-pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
-    if matches!(ty, Ty::Optional(inner) if **inner == Ty::Str) {
-        return Some("avocet_optional_str_drop");
-    }
-    if is_str_pair_list(ty) {
-        return Some("avocet_list_drop_str_pairs");
-    }
-    if matches!(ty, Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { .. }) && value_kind(elem).is_some())
-    {
-        return Some("avocet_list_drop_closures");
-    }
-    if ty.named_type_name() == Some(avocet_hir::ty::TENSOR) {
-        return Some("avocet_tensor_drop");
-    }
-    if matches!(ty, Ty::List(row)
-        if matches!(row.as_ref(), Ty::List(cell)
-            if matches!(cell.as_ref(), Ty::Optional(text) if **text == Ty::Str)))
-    {
-        return Some("avocet_list_drop_optional_str_lists");
-    }
-    if ty
-        .named_type_name()
-        .is_some_and(avocet_hir::ty::is_db_handle)
-    {
-        return Some("avocet_db_drop");
-    }
-    if ty
-        .named_type_name()
-        .is_some_and(avocet_hir::ty::is_network_handle)
-    {
-        return Some("avocet_net_drop");
-    }
-    if matches!(ty, Ty::Map { key, .. } if map_key(key)) {
-        return Some("avocet_map_drop_v1");
-    }
-    match value_kind(ty)? {
-        ValueKind::Map => Some("avocet_map_drop_v1"),
-        ValueKind::Closure => Some("avocet_closure_drop"),
-        ValueKind::PythonObject => Some("avocet_py_object_drop"),
-        ValueKind::PythonError => Some("avocet_py_error_drop"),
+/// Returns the direct `CORE_FNS` drop symbol for a [`ReleasePlan`] when one exists (runtime
+/// handles other than `str` and lists of closures). All other managed plans use either inline
+/// fast-path list/str drops or `compile_planned_release`.
+pub(super) fn drop_symbol_from_plan(plan: &ReleasePlan) -> Option<&'static str> {
+    match &plan.root().release {
+        ReleaseClass::Runtime(RuntimeRelease::String) => None,
+        ReleaseClass::Runtime(kind) => Some(kind.clone().drop_symbol()),
+        ReleaseClass::List(elem)
+            if matches!(
+                plan.nodes[*elem].release,
+                ReleaseClass::Runtime(RuntimeRelease::Closure)
+            ) =>
+        {
+            Some("avocet_list_drop_closures")
+        }
         _ => None,
     }
+}
+
+/// Convenience wrapper deriving the direct `CORE_FNS` drop symbol from `meta`'s cached
+/// [`ReleasePlanner`].
+pub(super) fn drop_symbol(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<&'static str> {
+    let plan = meta.plan_release(ty).ok()?;
+    drop_symbol_from_plan(&plan)
 }
 
 pub(super) fn is_native_handle_call(callee: &str) -> bool {

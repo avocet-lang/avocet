@@ -165,16 +165,19 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     let error = planner.plan(&named("Choice", vec![id])).unwrap_err();
     assert!(error.reason.contains("one-word"));
     assert!(planner.plan(&named("Missing", vec![])).is_err());
+    // ADR-0025 Q1: lists of managed handles such as Map and nested box lists are supported
+    // via `avocet_list_drop_with_drop_at`.
     let map_list = Ty::List(Box::new(Ty::Map {
         key: Box::new(Ty::I64),
         value: Box::new(Ty::Str),
     }));
-    assert!(
-        planner
-            .plan(&map_list)
-            .unwrap_err()
-            .reason
-            .contains("list elements")
+    let map_list_plan = planner.plan(&map_list).unwrap();
+    let ReleaseClass::List(child) = map_list_plan.root().release else {
+        panic!("expected list of maps")
+    };
+    assert_eq!(
+        map_list_plan.nodes[child].release,
+        ReleaseClass::Runtime(RuntimeRelease::Map)
     );
     let invalid_callable = Ty::Fn {
         params: vec![Ty::U64],

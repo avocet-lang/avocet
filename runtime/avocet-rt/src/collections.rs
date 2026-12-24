@@ -1135,6 +1135,50 @@ pub unsafe extern "C" fn avocet_list_drop_sized(
     }
 }
 
+/// Drops one element slot of a list using the `ValueDescriptorV1::drop_at` ABI (`fn(slot: *mut u8)`).
+pub type ElemDropAtFn = unsafe extern "C" fn(slot: *mut u8);
+
+/// Drops a Perceus heap list whose elements are released through a `drop_at` slot callback
+/// (ADR-0025 Q1). Used for nested box lists (`[[(i64, str)]]`, `[[i64?]]`), lists of lists of
+/// lists, and lists of managed runtime handles (`[Map<K, V>]`, `[Pool<T>]`).
+///
+/// # Safety
+/// `list` must be null or a valid pointer returned by [`avocet_list_new`] or
+/// [`avocet_list_new_layout`] whose `0..len` slots can each be released once by `drop_at`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_list_drop_with_drop_at(list: *mut u8, drop_at: ElemDropAtFn) {
+    if list.is_null() {
+        return;
+    }
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
+    match hdr.drop_ref() {
+        crate::header::DropAction::Alive => {}
+        crate::header::DropAction::Free if hdr.is_pinned() => {
+            crate::pin::park_pinned_object(
+                list,
+                size_of::<AvocetList>(),
+                align_of::<AvocetList>(),
+                Some(drop_list_buffer),
+            );
+        }
+        crate::header::DropAction::Free => {
+            let l = unsafe { &*(list as *const AvocetList) };
+            let stride = l.stride;
+            let base = l.data.cast::<u8>();
+            for i in 0..l.len {
+                unsafe {
+                    drop_at(base.add(i * stride));
+                }
+            }
+            unsafe {
+                drop_list_buffer(list);
+                crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
+            }
+            crate::deferred::avocet_drain_deferred(usize::MAX);
+        }
+    }
+}
+
 unsafe extern "C" fn drop_str_pair(payload: *mut u8) {
     let fields = payload.cast::<*mut u8>();
     unsafe {
@@ -1358,6 +1402,49 @@ mod c_string_tests {
             assert!(avocet_str_drop(owned));
             assert!(avocet_str_drop(joined));
             assert!(avocet_str_drop(s));
+        }
+    }
+
+    #[test]
+    fn list_drop_with_drop_at_releases_nested_boxed_lists_and_respects_rc() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DROPPED_ROWS: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn drop_opt_box_list_slot(slot: *mut u8) {
+            let row = unsafe { *slot.cast::<*mut u8>() };
+            DROPPED_ROWS.fetch_add(1, Ordering::SeqCst);
+            unsafe { avocet_list_drop_boxed(row, 16, None) };
+        }
+
+        DROPPED_ROWS.store(0, Ordering::SeqCst);
+        let _heap = crate::alloc::JitAllocScope::enter();
+        unsafe {
+            // Null and empty lists are safe no-ops.
+            avocet_list_drop_with_drop_at(ptr::null_mut(), drop_opt_box_list_slot);
+            let empty = avocet_list_new(0);
+            avocet_list_drop_with_drop_at(empty, drop_opt_box_list_slot);
+            assert_eq!(DROPPED_ROWS.load(Ordering::SeqCst), 0);
+
+            // Build `[[i64?]]` with two rows containing `Some(10)` / `none` / `Some(20)`.
+            let row0 = avocet_list_new(2);
+            avocet_list_push(row0, avocet_tagged_new1(1, 10) as i64);
+            avocet_list_push(row0, 0);
+            let row1 = avocet_list_new(1);
+            avocet_list_push(row1, avocet_tagged_new1(1, 20) as i64);
+            let outer = avocet_list_new(2);
+            avocet_list_push(outer, row0 as i64);
+            avocet_list_push(outer, row1 as i64);
+
+            // Shared reference: first drop decrements RC without running callbacks.
+            crate::alloc::avocet_dup(outer);
+            avocet_list_drop_with_drop_at(outer, drop_opt_box_list_slot);
+            assert_eq!(DROPPED_ROWS.load(Ordering::SeqCst), 0);
+
+            // Final drop runs callback per element and drains deferred boxes cleanly.
+            avocet_list_drop_with_drop_at(outer, drop_opt_box_list_slot);
+            assert_eq!(DROPPED_ROWS.load(Ordering::SeqCst), 2);
+            assert_eq!(crate::deferred::avocet_deferred_pending(), 0);
         }
     }
 }

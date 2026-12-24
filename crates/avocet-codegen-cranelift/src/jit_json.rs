@@ -49,7 +49,7 @@ fn layout(structs: &[HirStruct], ty: &Ty, active: &mut Vec<String>) -> Result<Js
                 .collect::<Result<_, _>>()?,
         ),
         Ty::Map { key, value }
-            if **key == Ty::Str && super::jit_values::value_kind(value).is_some() =>
+            if **key == Ty::Str && super::jit_values::json_map_value_supported(value) =>
         {
             JsonType::Map(Box::new(layout(structs, value, active)?))
         }

@@ -32,25 +32,105 @@ pub(super) fn timeout_variant(meta: &ProgramMeta<'_>, result: &Ty) -> Option<Opt
     })
 }
 
+/// Concurrency-safety policy for task capture promotion (ADR-0025 Q3).
+///
+/// Reuses the structural ownership graph from [`ReleasePlan`](avocet_mir::ReleasePlan) instead of
+/// maintaining a duplicate type classifier, while keeping thread-safety and atomic-RC eligibility
+/// strictly separate from releasability: a valid `ReleasePlan` alone never implies that a value
+/// may safely cross a `task.spawn` boundary.
+fn concurrency_promotable(
+    meta: &ProgramMeta<'_>,
+    plan: &avocet_mir::ReleasePlan,
+    node_id: avocet_mir::ReleaseId,
+    depth: usize,
+) -> bool {
+    use avocet_mir::{ReleaseClass, RuntimeRelease};
+    if depth >= 8 {
+        return false;
+    }
+    let node = &plan.nodes[node_id];
+    match &node.release {
+        // Scoped handles are already rejected by `ReleasePlan`. Restrict to 1-word values for
+        // the current word-sized task capture frame.
+        ReleaseClass::Trivial => node.layout.size <= 8,
+        // Verified thread-safe / atomic-RC runtime handles only.
+        ReleaseClass::Runtime(
+            RuntimeRelease::String
+            | RuntimeRelease::Network
+            | RuntimeRelease::Database
+            | RuntimeRelease::Tensor,
+        ) => true,
+        // Non-thread-safe or unverified runtime handles remain excluded from task captures.
+        ReleaseClass::Runtime(
+            RuntimeRelease::Map
+            | RuntimeRelease::Closure
+            | RuntimeRelease::Pool
+            | RuntimeRelease::PythonObject
+            | RuntimeRelease::PythonError,
+        ) => false,
+        // Conservative list policy: scalar lists and string lists only.
+        ReleaseClass::List(elem) => matches!(
+            plan.nodes[*elem].release,
+            ReleaseClass::Trivial | ReleaseClass::Runtime(RuntimeRelease::String)
+        ),
+        // Conservative record policy: non-generic structs whose fields all pass the concurrency
+        // policy (gradually expandable after per-type thread-safety verification).
+        ReleaseClass::Product { fields } => {
+            meta.struct_def(&node.ty)
+                .is_some_and(|s| s.generic_params.is_empty())
+                && fields
+                    .iter()
+                    .all(|&(_, child)| concurrency_promotable(meta, plan, child, depth + 1))
+        }
+        // Conservative policy: tagged boxes remain excluded until verified.
+        ReleaseClass::Variant { .. } => false,
+    }
+}
+
 pub(super) fn promotable(meta: &ProgramMeta<'_>, ty: &Ty, depth: usize) -> bool {
-    if !avocet_mir::needs_rc(ty)
-        || *ty == Ty::Str
-        || ty.named_type_name().is_some_and(|name| {
-            avocet_hir::ty::is_network_handle(name)
-                || avocet_hir::ty::is_db_handle(name)
-                || name == avocet_hir::ty::TENSOR
-        })
-    {
-        return true;
+    let Ok(plan) = meta.plan_release(ty) else {
+        return false;
+    };
+    concurrency_promotable(meta, &plan, plan.root, depth)
+}
+
+fn promote_plan_node(
+    plan: &avocet_mir::ReleasePlan,
+    node_id: avocet_mir::ReleaseId,
+    builder: &mut FunctionBuilder<'_>,
+    value: Value,
+    atomic: super::FuncRef,
+    strings: super::FuncRef,
+    ptr_ty: Type,
+) {
+    use avocet_mir::{ReleaseClass, RuntimeRelease};
+    let node = &plan.nodes[node_id];
+    match &node.release {
+        ReleaseClass::Trivial => {}
+        ReleaseClass::List(elem)
+            if matches!(
+                plan.nodes[*elem].release,
+                ReleaseClass::Runtime(RuntimeRelease::String)
+            ) =>
+        {
+            let null = builder.ins().iconst(ptr_ty, 0);
+            builder.ins().call(strings, &[value, null]);
+        }
+        ReleaseClass::Product { fields } => {
+            builder.ins().call(atomic, &[value]);
+            for &(offset, child) in fields {
+                if !matches!(plan.nodes[child].release, ReleaseClass::Trivial) {
+                    let child_val = builder
+                        .ins()
+                        .load(ptr_ty, MemFlags::new(), value, offset as i32);
+                    promote_plan_node(plan, child, builder, child_val, atomic, strings, ptr_ty);
+                }
+            }
+        }
+        _ => {
+            builder.ins().call(atomic, &[value]);
+        }
     }
-    if let Ty::List(elem) = ty {
-        return **elem == Ty::Str || !avocet_mir::needs_rc(elem);
-    }
-    depth < 8
-        && meta.struct_def(ty).is_some_and(|s| {
-            s.generic_params.is_empty()
-                && s.fields.iter().all(|f| promotable(meta, &f.ty, depth + 1))
-        })
 }
 
 pub(super) fn promote_capture(
@@ -62,25 +142,10 @@ pub(super) fn promote_capture(
     strings: super::FuncRef,
     ptr_ty: Type,
 ) {
-    if matches!(ty, Ty::List(elem) if **elem == Ty::Str) {
-        let null = builder.ins().iconst(ptr_ty, 0);
-        builder.ins().call(strings, &[value, null]);
-    } else {
-        builder.ins().call(atomic, &[value]);
-        if let Some(def) = meta.struct_def(ty) {
-            for (i, field) in def
-                .fields
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| avocet_mir::needs_rc(&f.ty))
-            {
-                let child = builder
-                    .ins()
-                    .load(ptr_ty, MemFlags::new(), value, (i * 8) as i32);
-                promote_capture(meta, builder, child, &field.ty, atomic, strings, ptr_ty);
-            }
-        }
-    }
+    let Ok(plan) = meta.plan_release(ty) else {
+        return;
+    };
+    promote_plan_node(&plan, plan.root, builder, value, atomic, strings, ptr_ty);
 }
 
 /// Both adapters receive the owned heap frame from the task runtime. The callback borrows

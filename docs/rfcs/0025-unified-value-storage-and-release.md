@@ -1,9 +1,10 @@
 # RFC-0025: 네이티브 값의 저장과 해제 분류 단일화
 
-- **상태:** Proposed
+- **상태:** Accepted
 - **작성일:** 2026-12-23
+- **승인일:** 2026-12-24
 - **관련 구성 요소:** `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`, `avocet-rt`
-- **관련 문서:** [Hotfix 조사 결과](../hotfix/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
+- **관련 문서:** [ADR-0025](../adr/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md), [ReleasePlan 아키텍처](../architecture/release-plan.md), [Hotfix 조사 결과](../hotfix/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
 
 ## Summary
 
@@ -127,12 +128,12 @@ RFC-0008은 `ValueDescriptorV1`(크기, 정렬, `clone_into`, `drop_at`)을 다�
 - **`Id<T>`를 별도 상자에 담는다.** 한 워드 슬롯을 유지하지만 핸들마다 할당이 생긴다.
 - **리스트도 descriptor로 옮긴다.** 규칙이 하나가 되지만 스칼라 리스트의 빠른 경로를 따로 남겨야 하고, 지금 이 변경이 필요한 형태가 없다.
 
-## Unresolved Questions
+## Resolved Questions (2026-12-24 승인 결정)
 
-1. `[[(i64, str)]]`처럼 안쪽 리스트의 원소가 상자인 형태는 네이티브로 해제하지 못한다([기술 부채](../roadmap/technical-debt.md)). `List(List(Box))` 계획을 위해 리스트 해제 함수를 하나 추가할지, 이 경우만 `drop_at`을 쓸지 정해야 한다.
-2. `TaskHandle<T>?`를 스코프 안에서 쓰는 것을 허용할지 정해야 한다. 명세는 탈출(`E2044`)만 금지한다. 허용하려면 `await`가 옵션 안의 핸들을 소비하는 규칙이 필요하다. 이 RFC는 금지를 권한다.
-3. 태스크로 옮기는 캡처를 원자적 참조 카운팅으로 승격하는 규칙([`promotable`](../../crates/avocet-codegen-cranelift/src/jit_task.rs))도 해제 계획에서 도출할지 정해야 한다. 지금은 옵션 캡처를 모두 거부한다.
-4. 풀 원소 접근에 descriptor 크기를 쓰면 한 워드 원소의 조회가 느려질 수 있다. 한 워드 전용 경로를 남길지는 3단계의 측정 결과로 정한다.
+1. **`List(List(Box))` 등 중첩·비정형 리스트 원소 해제 방식:** 기존 고속 리스트 해제 경로(`avocet_list_drop`, `avocet_list_drop_str`, `avocet_list_drop_boxed`, `avocet_list_drop_sized`, `avocet_list_drop_closures`, `avocet_list_drop_lists`)를 유지하면서, 그 외 중첩 리스트(`[[(i64, str)]]`, `[[i64?]]`, `[[[T]]]`, `[Map]`, `[Pool]` 등)를 위해 `ValueDescriptorV1::drop_at` 시그니처(`fn(*mut u8)` 슬롯 포인터)를 재사용하는 범용 런타임 함수 `avocet_list_drop_with_drop_at` 1개를 추가한다.
+2. **`TaskHandle<T>?`·`TaskScope`의 상자·컨테이너 저장 규칙:** `ffi.View<T>`·`ffi.PinGuard<T>`와 동일하게 `TaskHandle<T>`·`TaskScope`를 `Optional`·`Result`·`Tuple`·레코드·컬렉션 안에 저장하는 것을 일괄 금지한다. 프런트엔드(`E2044`, 5단계)와 `ReleasePlan`에서 이중 차단한다.
+3. **`jit_task::promotable`과 `ReleasePlan` 연계 정책:** `jit_task::promotable`과 `promote_capture`는 공통 `ReleasePlan`의 구조적 소유권 그래프를 재사용하여 승격 가능 여부 및 승격 동작을 도출한다. 별도의 중복 타입 분류 그래프는 도입하지 않는다. 단, 해제 가능성이 태스크 캡처 가능성을 의미하지는 않는다. 스코프 제약, 스레드 간 전달 가능성, Runtime의 스레드 안전성 및 원자적 RC 지원 여부는 별도의 동시성 정책으로 검사한다. 기존 보수적 허용 범위는 안전성이 검증된 타입부터 단계적으로 확장한다.
+4. **`Pool<T>` 1-word 원소 전용 빠른 경로 기준:** 3단계(`0.1.6-w4`)에서 먼저 `ValueDescriptorV1` 통합 경로로 구현한 뒤 15회 교대 벤치마크에서 1-word 풀 조회·삽입에 유의미한 회귀(`> 3%`)가 확인될 때만 1-word 전용 빠른 경로(`stride <= 8`)를 추가한다.
 
 ## Verification
 

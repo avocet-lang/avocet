@@ -20,6 +20,7 @@ mod mvs;
 pub mod perceus;
 pub mod project_types;
 pub mod promote;
+pub mod release_plan;
 mod task_outline;
 pub mod uniqueness;
 pub mod value_eq_glue;
@@ -47,8 +48,10 @@ pub use incremental::{
 };
 pub use inline::{InliningStats, MAX_INLINE_EXPR_NODES, MAX_INLINE_STMTS, run_hot_inlining_pass};
 pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
-pub use map_value::{
-    MapValuePlan, MapValuePlanner, ReleaseClass, ReleaseNode, RuntimeRelease, UnsupportedMapValue,
+pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
+pub use release_plan::{
+    ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
+    UnsupportedRelease, is_scoped_capability,
 };
 pub use mir::*;
 pub use monomorph::monomorphize_program;

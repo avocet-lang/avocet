@@ -378,7 +378,7 @@ fn main() {
 fn rejected_bodies_have_identical_native_errors_with_or_without_allocation_auditing() {
     let dir = scratch("native_rejection");
     let source = dir.join("main.avo");
-    fs::write(&source, "fn bad() -> i64 {\n    let rows: [[i64?]] = [[Some(1)]]\n    return rows.len\n}\nfn main() { println(bad()) }\n").unwrap();
+    fs::write(&source, "fn bad() -> i64 {\n    let rows: TaskHandle<i64>? = none\n    return 0\n}\nfn main() { println(bad()) }\n").unwrap();
     let mut expected = None;
     for audit in [None, Some("0"), Some("1")] {
         for command in ["check", "run", "build"] {
@@ -402,7 +402,7 @@ fn rejected_bodies_have_identical_native_errors_with_or_without_allocation_audit
                 errors[0]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("binding 'rows' of type '[[i64?]]'")
+                    .contains("binding 'rows' of type 'TaskHandle<i64>?'")
             );
             assert_eq!(errors[0]["spans"][0]["line"], 2);
             assert_eq!(errors[0]["spans"][0]["col_start"], 5);
@@ -427,13 +427,13 @@ fn native_check_includes_uncalled_methods_and_inline_tests() {
         r#"struct Sample { value: i64 }
 impl Sample {
     fn size(self) -> i64 {
-        let rows: [[i64?]] = [[Some(self.value)]]
-        return rows.len
+        let rows: TaskHandle<i64>? = none
+        return self.value
     }
 }
 test "rejected test" {
-    let rows: [[i64?]] = [[Some(1)]]
-    assert rows.len == 1
+    let rows: TaskHandle<i64>? = none
+    assert true
 }
 fn main() {}"#,
     )

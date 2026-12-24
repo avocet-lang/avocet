@@ -2,11 +2,11 @@
 title: ReleasePlan 아키텍처
 id: ARCH-MEM-003
 type: architecture
-status: draft
-implementation: not-started
+status: active
+implementation: partial
 since: v0.1.6
 last-reviewed: 2026-12-24
-related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002, ARCH-MEM-002, ARCH-COMP-002, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-007, DESIGN-MEM-009, DESIGN-CG-001, RFC-0025]
+related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002, ARCH-MEM-002, ARCH-COMP-002, ADR-0025, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-MEM-007, DESIGN-MEM-009, DESIGN-MEM-011, DESIGN-CG-001, RFC-0025]
 ---
 
 # ReleasePlan 아키텍처
@@ -66,8 +66,8 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002,
 
 - **`needs_rc` 동치 불변식:** 도출에 성공한 모든 구체 타입에서 `ReleasePlan`이 `Trivial`인 것은 `avocet_hir::needs_rc(ty) == false`인 것과 정확히 동치여야 한다.
 - **위치 독립성:** 같은 구체 타입은 레코드 필드, 튜플, enum payload, 리스트, 맵, 풀, 클로저 어디에 놓이든 같은 해제 계획을 사용한다.
-- **단계적 이관(`0.1.6-w3`~`w6`):** `0.1.5`에서 완료된 Map v1 ABI와 24B `Optional`/`Result` 상자는 유지한 채, `w3`(RFC-0025 승인·공통 계획 승격·비-Map 분류 단일화) → `w4`(`Pool` descriptor) → `w5`(`Tuple`/`Enum` 다중 워드·`Closure` descriptor) → `w6`(스코프 한정 타입 프런트엔드 진단) 순으로 단계별 검증하며 이관한다.
-- **선행 승인 게이트:** 이 문서는 `RFC-0025`의 미해결 질문 4건(`List(List(Box))`, `TaskHandle<T>?`, `jit_task::promotable`, `Pool` 1-word 빠른 경로)이 확정·승인되기 전까지 `draft` / `not-started` 상태를 유지한다.
+- **단계적 이관(`0.1.6-w3`~`w6`):** `0.1.5`에서 완료된 Map v1 ABI와 24B `Optional`/`Result` 상자는 유지한 채, `w3`(완료: `RFC-0025`·`ADR-0025` 승인, 공통 [`release_plan.rs`](../../crates/avocet-mir/src/release_plan.rs) 승격, Cranelift·LLVM 비-Map 분류 단일화, `avocet_list_drop_with_drop_at`) → `w4`(`Pool` descriptor) → `w5`(`Tuple`/`Enum` 다중 워드·`Closure` descriptor) → `w6`(스코프 한정 타입 프런트엔드 진단) 순으로 단계별 검증하며 이관한다.
+- **동시성 정책 분리(`ADR-0025` Q3):** `jit_task::promotable`과 `promote_capture`는 공통 `ReleasePlan` 그래프를 재사용하되, 해제 가능성과 태스크 캡처 가능성을 분리해 별도 동시성 정책으로 검사한다.
 
 ## Related Documents
 

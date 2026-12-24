@@ -57,7 +57,8 @@ pub use arena::{
 pub use collections::{
     AVOCET_LIST_CAP_OFFSET, AVOCET_LIST_DATA_OFFSET, AVOCET_LIST_LEN_OFFSET, avocet_c_strlen,
     avocet_cow_list, avocet_list_copy, avocet_list_data, avocet_list_drop, avocet_list_drop_boxed,
-    avocet_list_drop_lists, avocet_list_drop_str, avocet_list_dup_elems, avocet_list_get,
+    avocet_list_drop_lists, avocet_list_drop_str, avocet_list_drop_with_drop_at,
+    avocet_list_dup_elems, avocet_list_get,
     avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
     avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
     avocet_list_replace, avocet_list_set, avocet_list_set_bytes, avocet_par_alloc_list,

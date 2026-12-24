@@ -12,7 +12,6 @@
 
 - `type` 별칭.
 - `where` 절. 필요성이 확인될 때까지 보류한다.
-- `TaskHandle<T>?`를 태스크 스코프 안에서 쓰는 규칙. 명세는 스코프 탈출(`E2044`)만 금지한다. [RFC-0025의 미해결 질문](../rfcs/0025-unified-value-storage-and-release.md#unresolved-questions)
 - 메서드 참조, 트레이트 객체, 트레이트 기본 메서드, 가변 캡처 클로저.
 
 ## 컴파일러와 백엔드
@@ -26,14 +25,11 @@
 - Release의 Cranelift 자동 전환 제거. LLVM이 없을 때의 설치 안내와 오류 동작을 먼저 정한다. [초기 제안](../archive/historical-plans/llvm-lowering-completion-plan.md#l8-release-자동-fallback-제거-및-정책-전환-p0-최종-단계)
 - WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값과 `Id<T>` 캡처. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)
-- 네이티브 값의 저장과 해제 분류 단일화. [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)의 검토와 승인이 먼저다. 다음 `E4017`이 여기에 속한다.
-  - 힙 상자 복합 값 내부의 `Duration`·`Instant` 생성 및 저장: 튜플 원소(`(std.time.Duration, i64)`)와 enum payload(`E.D(std.time.Duration)`)에서 `E4017`이 발생한다(`Duration?`·`Result<Duration, E>`·`[Duration]`·`Pool<Duration>`·Map 값은 지원).
-  - enum payload와 풀의 `i32?`·`u8?` 등 좁은 정수 옵션과 `Result`
-  - 레코드 필드와 enum payload의 제네릭 레코드 옵션과 `Result`
-  - 튜플·enum payload·클로저 캡처의 `Id<T>`/`Id<T>?` (`Optional`·`Result` 2-word 상자는 `0.1.5`에서 지원 완료)
-  - `Pool<T>?`, `Result<Pool<T>, E>`
-  - 백엔드만 거부하는 `ffi.View<T>?`·`ffi.PinGuard<T>?` 매개변수의 프런트엔드 진단
-- 네이티브 맵의 미지원 언어 공통 값 형태(`[{i64: str}]`, 다중 워드 enum payload, `fn(u64) -> ()` 등). 일반 저장 가능 값(`Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`, `Id<T>?` 등)은 `0.1.5` LANG-7에서 지원 완료했다.
+- 네이티브 값의 저장과 해제 분류 단일화([RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [ADR-0025](../adr/0025-unified-value-storage-and-release.md) 승인 완료). 1~2단계(`Duration`/`Instant` 튜플·enum, 좁은 정수·제네릭 레코드 옵션/Result, `[[(i64, str)]]`·`[[i64?]]`·`[{i64: str}]` 해제, `ReleasePlan` 단일화)는 `0.1.6-w3`에서 완료했으며 아래 항목이 `0.1.6-w4`~`w6`에 남아 있다.
+  - `Pool<T>` `ValueDescriptorV1` 이관(`Pool<Id<T>>`, `Pool<enum>` LLVM 지원, `0.1.6-w4`)
+  - 튜플·enum payload·클로저 캡처의 `Id<T>`/`Id<T>?` (`Optional`·`Result` 2-word 상자는 `0.1.5`에서 지원 완료, `0.1.6-w5`)
+  - 백엔드만 거부하는 `ffi.View<T>?`·`ffi.PinGuard<T>?`·`TaskHandle<T>?` 프런트엔드 진단 승격 및 명세 동기화(`0.1.6-w6`)
+- 네이티브 맵의 잔여 미지원 형태(다중 워드 enum payload, `fn(u64) -> ()` 등). 일반 저장 가능 값(`Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`, `Id<T>?` 등)은 `0.1.5` LANG-7에서, `[{i64: str}]`은 `0.1.6-w3`에서 지원 완료했다.
 - 태스크 스코프를 넘는 옵션 캡처. payload와 관계없이 `E4017`이다.
 - WASM의 `Duration` 구조적 `==`.
 - WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드에서 거부한다.

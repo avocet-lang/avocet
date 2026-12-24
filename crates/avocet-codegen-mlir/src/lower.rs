@@ -118,21 +118,26 @@ pub(crate) struct CRecordBox {
     pub(crate) fields: Vec<(u64, u64)>,
 }
 
-/// How a native Release build releases a value of type `ty` (Week 94), as Cranelift lays it
-/// out, or `None` when it cannot. `w` is a plain word, `s` a string, `l` a list of words,
-/// `L` a list of strings and `B(K)` a list of boxes of kind `K`. A box kind defines an id
-/// (`#n`) that `^n` refers back to in a recursive type: `R#n(SIZE;K@OFFSET,...)` is a
-/// record or tuple, `O#n(K)` / `O#n(SIZE;K)` a `T?` box (`none` is null; 16 bytes by
-/// default), `X#n(K;K)` / `X#n(SIZE;K;K)` a `Result` box (tag 0 is `Ok`; 16 bytes by
-/// default) and `E#n(K,...|...)` an enum box with one payload word per field and variant.
-/// `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
+/// How a native Release build releases a value of type `ty` (Week 94, RFC-0025), derived directly
+/// from the common MIR [`ReleasePlan`](avocet_mir::ReleasePlan), or `None` when unsupported.
+/// `w` is a plain word, `s` a string, `l` a list of words, `L` a list of strings, `B(K)` a list
+/// of boxes of kind `K`, and `D(K)` a generic list released via `avocet_list_drop_with_drop_at`
+/// (ADR-0025 Q1: nested box lists `[[(i64, str)]]`, `[[i64?]]`, `[Map]`, `[Pool]`, etc.). A box
+/// kind defines an id (`#n`) that `^n` refers back to in a recursive type:
+/// `R#n(SIZE;K@OFFSET,...)` is a record or tuple, `O#n(K)` / `O#n(SIZE;K)` a `T?` box (`none` is
+/// null; 16 bytes by default), `X#n(K;K)` / `X#n(SIZE;K;K)` a `Result` box (tag 0 is `Ok`; 16
+/// bytes by default) and `E#n(K,...|...)` an enum box with one payload word per field and
+/// variant. `c` is a function value and `C` a list of them (Week 95). `N` is a list of lists of
 /// words, `M` a list of lists of strings, `H` a map and `P` a `std.arena.Pool` (Week 97).
 pub(crate) fn release_layout(
     layouts: &ValueLayouts<'_>,
     enums: &EnumDefs,
     ty: &Ty,
 ) -> Option<String> {
-    release_kind(layouts, enums, ty, &mut Vec::new(), &mut 0)
+    let plan = avocet_mir::ReleasePlanner::new(layouts, enums.values())
+        .plan(ty)
+        .ok()?;
+    encode_release_plan(layouts, &plan)
 }
 
 /// What a write to a heap field does with the value the field held (Week 97).
@@ -145,130 +150,6 @@ enum Displaced {
     /// The field gets back the value `make_unique` made of it, which already took over
     /// the displaced reference.
     Kept,
-}
-
-/// Whether `ty` is a plain word or zero-niche handle with nothing to release.
-fn release_word(ty: &Ty) -> bool {
-    (!avocet_mir::needs_rc(ty) && !matches!(ty, Ty::Tuple(_) | Ty::Optional(_) | Ty::Result { .. }))
-        || avocet_hir::is_niche_optional(ty)
-}
-
-fn release_kind(
-    layouts: &ValueLayouts<'_>,
-    enums: &EnumDefs,
-    ty: &Ty,
-    stack: &mut Vec<(String, usize)>,
-    next: &mut usize,
-) -> Option<String> {
-    let key = ty.to_string();
-    if let Some((_, id)) = stack.iter().find(|(k, _)| *k == key) {
-        return Some(format!("^{id}"));
-    }
-    if release_word(ty) {
-        return Some("w".into());
-    }
-    match ty {
-        // Niche optionals hold the handle itself: nothing to release.
-        Ty::Optional(_) if avocet_hir::is_niche_optional(ty) => return Some("w".into()),
-        Ty::Str => return Some("s".into()),
-        Ty::List(elem) if **elem == Ty::Str => return Some("L".into()),
-        Ty::List(elem) if release_word(elem) => return Some("l".into()),
-        Ty::Fn { params, ret } if fn_value_words(params, ret) => return Some("c".into()),
-        Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { params, ret } if fn_value_words(params, ret)) =>
-        {
-            return Some("C".into());
-        }
-        Ty::Map { .. } => return Some("H".into()),
-        // A pool releases the values it owns itself (Week 97).
-        Ty::Named { name, .. } if name == "std.arena.Pool" => return Some("P".into()),
-        // `avocet_list_drop_lists` releases each inner list, as Cranelift's native path does.
-        Ty::List(elem) if matches!(elem.as_ref(), Ty::List(inner) if **inner == Ty::Str) => {
-            return Some("M".into());
-        }
-        Ty::List(elem) if matches!(elem.as_ref(), Ty::List(inner) if release_word(inner)) => {
-            return Some("N".into());
-        }
-        Ty::List(elem) => {
-            let kind = release_kind(layouts, enums, elem, stack, next)?;
-            return matches!(kind.chars().next(), Some('R' | 'O' | 'X' | 'E' | '^'))
-                .then(|| format!("B({kind})"));
-        }
-        _ => {}
-    }
-    let id = *next;
-    *next += 1;
-    stack.push((key, id));
-    let mut kind = |ty: &Ty| release_kind(layouts, enums, ty, stack, next);
-    let layout = match ty {
-        Ty::Optional(inner) => {
-            let size = layouts.tagged_box_size(ty).ok()?;
-            let k = kind(inner)?;
-            Some(if size == 16 {
-                format!("O#{id}({k})")
-            } else {
-                format!("O#{id}({size};{k})")
-            })
-        }
-        Ty::Result { ok, err } => {
-            let size = layouts.tagged_box_size(ty).ok()?;
-            let ok = kind(ok)?;
-            let err = kind(err)?;
-            Some(if size == 16 {
-                format!("X#{id}({ok};{err})")
-            } else {
-                format!("X#{id}({size};{ok};{err})")
-            })
-        }
-        Ty::Tuple(_) | Ty::Named { .. } if layouts.record_layout(ty).is_ok() => (|| {
-            let fields = layouts.record_field_types(ty).ok()?;
-            let layout = layouts.record_layout(ty).ok()?;
-            let mut parts = Vec::new();
-            for (field, offset) in fields.iter().zip(&layout.field_offsets) {
-                let k = kind(field)?;
-                if k != "w" {
-                    parts.push(format!("{k}@{offset}"));
-                }
-            }
-            Some(format!("R#{id}({};{})", layout.size, parts.join(",")))
-        })(),
-        Ty::Named { name, args } => (|| {
-            let def = enums.get(name)?;
-            if def.generic_params.len() != args.len() {
-                return None;
-            }
-            let subst: HashMap<String, Ty> = def
-                .generic_params
-                .iter()
-                .cloned()
-                .zip(args.iter().cloned())
-                .collect();
-            let mut variants = Vec::new();
-            for variant in &def.variants {
-                let tys: Vec<Ty> = match &variant.kind {
-                    avocet_hir::HirEnumVariantKind::Unit => Vec::new(),
-                    avocet_hir::HirEnumVariantKind::Tuple(tys) => {
-                        tys.iter().map(|t| t.substitute(&subst)).collect()
-                    }
-                    avocet_hir::HirEnumVariantKind::Struct(fields) => {
-                        fields.iter().map(|f| f.ty.substitute(&subst)).collect()
-                    }
-                };
-                if !tys.iter().all(|t| {
-                    layouts
-                        .memory_layout(t)
-                        .is_ok_and(|l| l.size <= 8 && l.align <= 8)
-                }) {
-                    return None;
-                }
-                let payloads: Option<Vec<String>> = tys.iter().map(&mut kind).collect();
-                variants.push(payloads?.join(","));
-            }
-            Some(format!("E#{id}({})", variants.join("|")))
-        })(),
-        _ => None,
-    };
-    stack.pop();
-    layout
 }
 
 /// Whether a function value of this signature passes each argument and its result as
@@ -502,7 +383,7 @@ fn map_descriptor_attrs(
         .plan(ty)
         .ok()?;
     let layout = &plan.root().layout;
-    let release = map_release_layout(layouts, &plan)?;
+    let release = encode_release_plan(layouts, &plan)?;
     let llvm_ty = crate::llvm_lower::mlir_ty_to_llvm_ir(&ty_to_mlir(ty));
     if layout.align == 0 || (!matches!(llvm_ty.as_ref(), "ptr") && release != "w") {
         return None;
@@ -518,15 +399,15 @@ fn map_value_layout_attrs(size: usize, align: usize, value_ty: &Ty) -> Vec<(Stri
     ]
 }
 
-/// Encode the shared ownership graph for the existing LLVM callback generator. The encoding
-/// remains local to LLVM; the choice of ownership and concrete fields comes from MIR.
-fn map_release_layout(
+/// Encode the shared MIR [`ReleasePlan`](avocet_mir::ReleasePlan) graph for the LLVM callback
+/// generator. All ownership classification and concrete fields come from MIR.
+fn encode_release_plan(
     layouts: &ValueLayouts<'_>,
-    plan: &avocet_mir::MapValuePlan,
+    plan: &avocet_mir::ReleasePlan,
 ) -> Option<String> {
     fn encode(
         layouts: &ValueLayouts<'_>,
-        plan: &avocet_mir::MapValuePlan,
+        plan: &avocet_mir::ReleasePlan,
         id: usize,
         stack: &mut Vec<(usize, usize)>,
         next: &mut usize,
@@ -573,8 +454,13 @@ fn map_release_layout(
                     }
                 }
                 let kind = encode(layouts, plan, *child, stack, next)?;
-                return matches!(kind.chars().next(), Some('R' | 'O' | 'X' | 'E' | '^'))
-                    .then(|| format!("B({kind})"));
+                return Some(
+                    if matches!(kind.chars().next(), Some('R' | 'O' | 'X' | 'E' | '^')) {
+                        format!("B({kind})")
+                    } else {
+                        format!("D({kind})")
+                    },
+                );
             }
             ReleaseClass::Product { .. } | ReleaseClass::Variant { .. } => {}
         }
@@ -679,11 +565,47 @@ mod map_release_plan_tests {
         for ty in cases {
             let plan = planner.plan(&ty).unwrap();
             assert_eq!(
-                map_release_layout(&layouts, &plan),
+                encode_release_plan(&layouts, &plan),
                 release_layout(&layouts, &enums, &ty),
                 "{ty}"
             );
         }
+        // ADR-0025 Q1: nested box lists and lists of Maps/Pools encode as `D(...)`.
+        let nested_tuple_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Tuple(vec![
+            Ty::I64,
+            Ty::Str,
+        ])))));
+        assert_eq!(
+            release_layout(&layouts, &enums, &nested_tuple_list).as_deref(),
+            Some("D(B(R#0(16;s@8)))")
+        );
+        let nested_opt_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Optional(Box::new(
+            Ty::I64,
+        ))))));
+        assert_eq!(
+            release_layout(&layouts, &enums, &nested_opt_list).as_deref(),
+            Some("D(B(O#0(w)))")
+        );
+        let map_list = Ty::List(Box::new(Ty::Map {
+            key: Box::new(Ty::Str),
+            value: Box::new(Ty::I64),
+        }));
+        assert_eq!(
+            release_layout(&layouts, &enums, &map_list).as_deref(),
+            Some("D(H)")
+        );
+        // ADR-0025 Q2: scoped capabilities are rejected inside boxes/containers.
+        assert_eq!(
+            release_layout(
+                &layouts,
+                &enums,
+                &Ty::Optional(Box::new(Ty::Named {
+                    name: "TaskHandle".into(),
+                    args: vec![Ty::I64],
+                })),
+            ),
+            None
+        );
     }
 
     #[test]
@@ -703,7 +625,7 @@ mod map_release_plan_tests {
                 args: vec![],
             };
             let plan = planner.plan(&ty).unwrap();
-            assert_eq!(map_release_layout(&layouts, &plan).as_deref(), Some(code));
+            assert_eq!(encode_release_plan(&layouts, &plan).as_deref(), Some(code));
         }
     }
 }
@@ -1511,20 +1433,6 @@ impl<'a> FnLowerer<'a> {
                 .map(|field| field.ty.substitute(&mapping))
                 .collect(),
         };
-        // A function value is a box too; the enum's release layout says whether its
-        // signature passes in words (Week 97).
-        let leaf = |ty: &Ty| {
-            matches!(
-                ty,
-                Ty::I64
-                    | Ty::F64
-                    | Ty::Bool
-                    | Ty::Str
-                    | Ty::List(_)
-                    | Ty::Named { .. }
-                    | Ty::Fn { .. }
-            )
-        };
         let enum_ty = Ty::Named {
             name: enum_name.to_string(),
             args,
@@ -1535,7 +1443,7 @@ impl<'a> FnLowerer<'a> {
         let self_list_only = layout
             .match_indices('^')
             .all(|(at, _)| layout[..at].ends_with("B("));
-        (tys.len() == arity && tys.iter().all(leaf) && self_list_only).then_some((tag as i64, tys))
+        (tys.len() == arity && self_list_only).then_some((tag as i64, tys))
     }
 
     /// The field names of the struct variant `Enum.Variant`, in declaration order.

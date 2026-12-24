@@ -9,8 +9,7 @@
 | WASM의 트랩 진단은 호스트 backtrace에 의존한다. | COR-1 필수 검증은 통과했으나 다른 트랩 및 소스 위치·AI-JSON 전달은 아직 통일되지 않았다. RFC-0022의 `E3024`·`E3025`도 코드만 전달하고 타입·폭·횟수·경계 필드는 전달하지 않는다. | [WASM 설계](../design/codegen/wasm.md)의 진단 전달 계약을 별도로 개선한다. |
 | WASM이 `f32`·`f64`·`u64` 값을 문자열로 만들지 못한다. | `print`·보간, `to_fixed`, 실수 `to_str`가 빌드 오류다. RFC-0022의 특수값 문자열 계약(`NaN`, `inf`, `-inf`)과 `to_fixed` 자릿수 규칙은 WASM에서 검증하지 못했다([0.1.4 릴리스 게이트](../reports/release-validation/v0.1.4-release-gate.md)). | WASM 런타임에 네이티브와 같은 형식화 함수를 추가하고 네이티브 출력과 비교한다(`WASM-1`). |
 | 검사된 정수 GPU 실행과 SIMD 정수 합 최적화 | 검사 없는 GPU 산술 실행은 선택하지 않으며, 정수 합은 중간 결과 오버플로를 보존하기 위해 순차 검사 경로를 사용한다. | [ADR-0007](../adr/0007-checked-integer-arithmetic.md)에 따라 정확한 검사 및 동일 진단을 보장하는 최적화를 검증한다. |
-| 리스트의 리스트가 상자 원소를 담는 형태(`[[(i64, str)]]`, `[[i64?]]`)를 네이티브로 해제하지 못한다. | 트리 방출기 제거 전에는 실행되던 형태가 `run`·`build`에서 실패한다. | 안쪽 리스트를 원소 크기와 스캐너로 해제하는 런타임 함수를 추가한다. |
-| Cranelift가 Map 이외 값 위치마다 타입을 따로 분류한다(`payload_kind`, `leaf_payload`, `native_tuple`, `list_field`, `value_kind`, 풀의 해제 배치). | Map 값은 `0.1.5`에서 `MapValuePlan`으로 단일화되었으나 다른 위치는 남아 있어 `Duration`은 튜플 원소·enum payload에서 `E4017`, `u8?`은 enum payload와 풀에서 `E4017`, 다중 워드 enum/튜플/클로저 payload는 `E4017`이다. | [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md) 승인 후 `MapValuePlan`과 같은 공통 저장·해제 분류로 확장한다. |
+| `Pool<T>`와 클로저 캡처가 아직 `ValueDescriptorV1` 이전의 1-word ABI를 사용한다(다중 워드 `Tuple`/`Enum` payload 및 `Pool<Id<T>>`·`Pool<enum>` LLVM 미지원 잔여). | 비-Map 분류 함수와 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`)는 `0.1.6-w3`에서 공통 `ReleasePlan`으로 단일화했으나, `Pool`과 `Closure` 런타임 저장소 및 다중 워드 `Tuple`/`Enum` 상자 이관이 남아 있다. | [ADR-0025](../adr/0025-unified-value-storage-and-release.md)와 [0.1.6-w4~w6](schedule-0.1.6.md#016-w4--poolt의-valuedescriptorv1-abi-이관-rfc-0025-3단계)에서 단계적으로 이관한다. |
 | 0.1.1 Cranelift의 `sort_bench`가 0.1.0보다 약 11% 느리다. `cow_loop`와 `parser_scan`도 약 5% 느리다. | Debug와 LLVM이 없는 Release | 원인을 측정하고 회귀 기준을 둔다. |
 | 0.1.3 PERF-6 정렬 목표 미달: `sort_bench` C 대비 71.7% (목표 90%), `record_sort` 500k가 Rust의 4.08배 (목표 2배) | 힙 정렬 범위·산술 검사 및 안정 병합 정렬의 비교·인덱싱 비용이 남는다. W6에서 `record_sort` 정렬 구간은 25.1% 줄였다. | W6에서 추가한 재현 측정으로 범위 분석과 병합 루프를 개선하고 목표를 다시 판정한다. [W6 보고서](../reports/benchmarks/0.1.3-w6-sort-performance.md) |
 | Windows 패키지는 만들 때 쓴 것과 같은 버전의 `rustc`가 있어야 네이티브 빌드를 한다(0.1.1은 1.100.1). | 다른 버전이면 `E0514`로 링크에 실패한다. `check`와 `test`는 동작한다. | 런타임을 정적 라이브러리로 배포하고 링커를 직접 호출한다. |
@@ -50,7 +49,6 @@
 
 | 구분 / 기술 부채 항목 | 권장 시점 | 판단 근거 |
 | --- | --- | --- |
-| **리스트의 리스트(상자 원소 `[[(i64, str)]]`, `[[i64?]]`) 네이티브 해제 불가** | **0.1.5 (`LANG-7` 전후)** | 트리 방출기 제거 이후 회귀이며, 복합/중첩 값의 해제 검증이 필요한 시점에 함께 묶어 처리하기 좋습니다. |
 | **0.1.1 Cranelift 성능 저하와 0.1.3 PERF-6 정렬 목표 미달** | **0.1.3 배포 후보 전** | PERF-7 비교 절차는 W6에서 연결했습니다. `sort_bench`와 `record_sort` 목표를 채우려면 추가 범위 분석·병합 루프 최적화가 필요합니다. [W6 결과](../reports/benchmarks/0.1.3-w6-sort-performance.md) |
 | **WASM 트랩 진단의 호스트 backtrace 의존** | **0.1.7(`WASM-1`)** | WASM 지원 범위 확대와 진단 통일을 맞추는 단계에서 함께 개선합니다. |
 | **WASM의 `f32`·`f64`·`u64` 형식화 미지원** | **0.1.7(`WASM-1`)** | 문자열 메서드와 함께 WASM 런타임의 형식화 함수를 추가하는 단계가 맞습니다. |

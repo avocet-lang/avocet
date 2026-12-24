@@ -179,15 +179,9 @@ fn boxed_payloads_compare_by_value_on_every_backend() {
         String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
         EXPECTED
     );
-    // Constructing `Holder.Maybe(Some(..))` has no LLVM lowering yet, which keeps `main`, but
-    // no comparison, in Cranelift.
+    // RFC-0025 (`0.1.6-w3`): `Holder.Maybe(Some(..))` lowers directly in LLVM with zero fallback.
     assert_eq!(
-        String::from_utf8(llvm_release_stdout(
-            &source,
-            &dir,
-            &[("main", "Holder.Maybe")]
-        ))
-        .unwrap(),
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
         EXPECTED
     );
     if let Some(run) = wasm_run(&source, &dir) {

@@ -1444,9 +1444,9 @@ fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
             "one-word",
         ),
         (
-            "list_of_maps",
-            "fn main() {\n    let m: {i64: [{i64: str}]} = {:}\n    println(m.len)\n}\n",
-            "list elements",
+            "scoped_handle",
+            "fn main() {\n    let m: {i64: TaskHandle<i64>} = {:}\n    println(m.len)\n}\n",
+            "scoped",
         ),
         (
             "u64_fn_value",
