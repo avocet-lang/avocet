@@ -1,6 +1,6 @@
 # Hotfix: 라이브러리 패키지 빌드 정식 지원 (`avocet build` / `--release`)
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-26`
+상태: `complete` | 담당: `Antigravity` | 작성일: `2026-12-26`
 
 ## 문제
 
@@ -120,23 +120,23 @@ avocet build --release
 
 ## 수정 계획
 
-1. [ ] 아카이버 구현 방식(Windows `lib.exe`/`llvm-ar`/내장 아카이브 작성기, Unix `ar rcs`/`llvm-ar`), 정적 아카이브 내 심볼 테이블·멤버 이름 충돌 방지, `runtime-files` 복사 정책, `workspace_build_cache` 형식 번호 갱신 여부를 검토·확정하고 관련 설계·가이드 문서를 먼저 갱신한다.
-2. [ ] 다중 모듈 라이브러리 패키지(단일 패키지, 작업 공간 `-p <lib>`, `[native]` 선언 포함)에 대해 Debug(`avocet build`), Release(`avocet build --release`), 캐시 적중·증분 재컴파일, `avocet run` 거부를 검증하는 실패 회귀 테스트를 추가한다.
-3. [ ] `BuildOptions`(예: `BuildArtifactKind::{Executable, StaticLibrary, ObjectFile}`)와 `linker.rs`의 정적 아카이브 생성 경로를 구현해 Debug(Cranelift 전체 모듈)와 Release(LLVM + Cranelift 혼합 전체 모듈) 모두 `require_main: false`, `emit_c_main: false`로 모든 모듈을 컴파일·캐싱하고 아카이브 산출물을 생성하도록 수정한다.
-4. [ ] `avocet-cli`(`run_build`, `default_workspace_output`, `workspace_build_cache`, `run_aot_dispatch`)에서 라이브러리 패키지의 출력 경로, 빌드 캐시, `LLVM -O3`/`cranelift-cache`/`llvm-cache` 요약, `--error-format ai-json`, `avocet run` 조기 거부 및 `native_failure_note()` 조건을 정리한다.
-5. [ ] 최소 라이브러리 회귀 테스트, `C:\avocet\gui` 실제 저장소(`avocet build`, `avocet build --release`, 재실행 캐시 적중, 한 모듈 수정 후 객체 캐시 부분 재사용), 기존 작업 공간·객체 캐시·LLVM 회귀 테스트 및 문서 검사를 실행하고 결과를 아래에 기록한다.
+1. [x] 아카이버 구현 방식(Windows `lib.exe`/`llvm-lib`/`llvm-ar`, Unix `ar rcs`/`llvm-ar`, `AVOCET_AR` 재정의), 정적 아카이브 내 심볼 테이블·멤버 이름 충돌 방지(`clif_<idx>_<mod>` / `llvm_<idx>`), `runtime-files` 복사 정책(실행 파일 전용), `workspace_build_cache` 지문 갱신(`avocet-cli-build-cache-v8-static-lib`)을 확정하고 관련 설계·가이드·레퍼런스 문서를 갱신한다.
+2. [x] 다중 모듈·단일 모듈 라이브러리 패키지(단일 패키지, 작업 공간 `-p <lib>`, `[native]` 선언 포함)에 대해 Debug(`avocet build`), Release(`avocet build --release`), 캐시 적중·증분 재컴파일, `avocet run` 거부를 검증하는 회귀 테스트([library_package_build_e2e.rs](../../crates/avocet-cli/tests/library_package_build_e2e.rs))를 추가한다.
+3. [x] `BuildOptions`에 `BuildArtifactKind::{Executable, StaticLibrary, ObjectFile}`를 도입하고 `linker.rs`의 정적 아카이브 생성 경로(`archive_static_library`)를 구현해 Debug(Cranelift 전체 모듈)와 Release(LLVM + Cranelift 혼합 전체 모듈) 모두 `require_main: false`, `emit_c_main: false`로 모든 모듈을 컴파일·캐싱하고 아카이브 산출물을 생성하도록 수정한다.
+4. [x] `avocet-cli`(`run_build_dispatch`, `default_workspace_output`, `workspace_build_cache`, `build_project_with_profile`, `run_aot_dispatch`)에서 라이브러리 패키지의 출력 경로, 빌드 캐시, `LLVM -O3`/`cranelift-cache`/`llvm-cache` 요약, `--error-format ai-json`, `avocet run` 조기 거부 및 `native_failure_note()` 조건을 정리한다.
+5. [x] 최소 라이브러리 회귀 테스트, `C:\avocet\gui` 실제 저장소(`avocet build`, `avocet build --release --verbose`, 재실행 캐시 적중, `avocet run` 거부), Windows 아카이버 3종(`llvm-lib`, `llvm-ar`, MSVC `lib.exe`), 기존 작업 공간·객체 캐시·LLVM 회귀 테스트 및 문서 검사를 실행하고 결과를 아래에 기록한다.
 
 ## 검증 및 완료 조건
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
 | 원인 특정 | `C:\avocet\gui`의 `avocet check` / `build` / `build --release` / `build --emit-obj` 실행 및 소스 추적 | 실패 경로(`select_entry_package` → `run_build` → `linker.rs:355` → `aot.rs:587`)와 정적 아카이브 경로 부재 특정 | 통과 |
-| Debug 라이브러리 빌드 | 최소 다중 모듈 라이브러리 및 `C:\avocet\gui`에서 `avocet build` | 종료 코드 0, 전체 모듈 Cranelift 컴파일, `target/debug/cranelift-objects/` 갱신, `target/debug/<pkg>.lib`(또는 `lib<pkg>.a`) 생성 및 유효한 아카이브 멤버/심볼 확인 | 미실행 |
-| Release 라이브러리 빌드 | `AVOCET_TEST_REQUIRE_LLVM=1` 하에 최소 다중 모듈 라이브러리 및 `C:\avocet\gui`에서 `avocet build --release --verbose` | 종료 코드 0, `LLVM -O3:`로 지원 함수·모듈 컴파일, `target/release/llvm-objects/` 및 `cranelift-objects/` 갱신, `target/release/<pkg>.lib`(또는 `lib<pkg>.a`) 생성 | 미실행 |
-| 캐시·증분 재사용 | 변경 없는 재빌드, `@deprecated` 상태만 변경, 단일 모듈 본문 변경 후 Debug/Release 재빌드 | 무변경 시 `Reused cached` 적중 및 경고 재출력, 부분 변경 시 `cranelift-cache` / `llvm-cache` 재사용 확인 | 미실행 |
-| `avocet run` 및 진단 | 라이브러리 패키지에서 `avocet run`, 실행 패키지에서 기존 `build`/`run`, `--error-format ai-json` | `avocet run`은 코드 생성 전에 명확히 거부(`note: native libraries:` 없음), 실행 패키지와 `ai-json` 무회귀 | 미실행 |
-| 관련 회귀 | `cargo test -p avocet-pkg`; `cargo test -p avocet-codegen-cranelift`; `cargo test -p avocet-codegen-mlir`; `cargo test -p avocet-cli --test pkg_workspace_e2e --test aot_cli_e2e --test object_cache_cli_e2e --test attributes_cli_e2e` | 관련 테스트 모두 통과 | 미실행 |
-| 포맷·문서 검사 | `rustfmt --edition 2024 --check ...`, `.venv\Scripts\python.exe tools/check-docs.py`, `git diff --check` | 포맷·문서·공백 오류 없음 | 미실행 |
+| Debug 라이브러리 빌드 | 최소 다중 모듈·단일 모듈 라이브러리(`library_package_build_e2e`) 및 `C:\avocet\gui`에서 `avocet build` | 종료 코드 0, 전체 모듈 Cranelift 컴파일, `target/debug/cranelift-objects/` 갱신, `target/debug/<pkg>.lib`(또는 `lib<pkg>.a`) 생성 및 유효한 아카이브 멤버/심볼 확인 | 통과 (`gui.lib` 1,142,486 bytes, `cranelift-objects` 19팩; Windows `llvm-lib`·`llvm-ar`·MSVC `lib.exe` 모두 검증) |
+| Release 라이브러리 빌드 | `AVOCET_TEST_REQUIRE_LLVM=1` 하에 최소 다중 모듈·단일 모듈 라이브러리 및 `C:\avocet\gui`에서 `avocet build --release --verbose` | 종료 코드 0, `LLVM -O3:`로 지원 함수·모듈 컴파일, `target/release/llvm-objects/` 및 `cranelift-objects/` 갱신, `target/release/<pkg>.lib`(또는 `lib<pkg>.a`) 생성 | 통과 (`gui.lib` 813,990 bytes, `LLVM -O3` `llvm-fns=979/989`, `llvm-modules=13/19`, `llvm-objects` 17팩 + `cranelift-objects` 19팩) |
+| 캐시·증분 재사용 | 변경 없는 재빌드, `@deprecated` 경고 재출력, 단일 모듈 본문 변경 후 Debug/Release 재빌드 (`library_package_build_e2e`, `C:\avocet\gui`) | 무변경 시 `Reused cached` 적중 및 경고 재출력, 부분 변경 시 `cranelift-cache` / `llvm-cache` 재사용 확인 | 통과 (`Reused cached [debug|release] build`, 부분 `cranelift-cache`·`llvm-cache` 재사용 확인) |
+| `avocet run` 및 진단 | 라이브러리 패키지에서 `avocet run`, 실행 패키지에서 기존 `build`/`run`, `--error-format ai-json` | `avocet run`은 코드 생성 전에 명확히 거부(`note: native libraries:` 없음), 실행 패키지와 `ai-json` 무회귀 | 통과 (`C:\avocet\gui` 및 E2E에서 종료 코드 2, 조기 거부, `ai-json` ok) |
+| 관련 회귀 | `cargo test -p avocet-pkg`; `cargo test -p avocet-codegen-cranelift`; `cargo test -p avocet-codegen-mlir`; `cargo test -p avocet-cli --test library_package_build_e2e --test pkg_workspace_e2e --test aot_cli_e2e --test object_cache_cli_e2e --test attributes_cli_e2e` (`AVOCET_TEST_REQUIRE_LLVM=1`) | 관련 테스트 모두 통과 | 통과 (`avocet-pkg` 31, `avocet-codegen-cranelift` 44, `avocet-codegen-mlir` 46, `library_package_build_e2e` 4, `pkg_workspace_e2e` 15, `aot_cli_e2e`, `object_cache_cli_e2e` 12, `attributes_cli_e2e` 20; Linux/macOS `ar` 경로는 호스트 미보유로 미실행) |
+| 포맷·문서 검사 | `rustfmt --edition 2024 --check ...`, `.venv\Scripts\python.exe tools/check-docs.py`, `git diff --check` | 포맷·문서·공백 오류 없음 | 통과 |
 
 ## 위험과 복구
 
@@ -149,4 +149,7 @@ avocet build --release
 
 ## 결과
 
-라이브러리 패키지 정식 빌드 지원 방향(Debug Cranelift + Release LLVM 전체 모듈 컴파일, 객체 캐시 갱신, 정적 라이브러리 산출물 생성)으로 핫픽스 계획을 확정·갱신했다. 구현과 검증은 아직 수행하지 않았다.
+- `avocet-codegen-cranelift`에 `BuildArtifactKind::{Executable, StaticLibrary, ObjectFile}`와 `archive_static_library`를 추가해 Debug(Cranelift 전체 모듈)와 Release(LLVM `-O3` + Cranelift 혼합 전체 모듈) 모두 `require_main: false`, `emit_c_main: false`로 컴파일·객체 캐싱 후 정적 라이브러리 아카이브(`.lib`/`.a`)를 생성하도록 구현했다.
+- `avocet-cli`에서 매니페스트 라이브러리 패키지의 출력 경로(`target/<profile>/<pkg>.lib` / `lib<pkg>.a`), 작업 공간 빌드 캐시(`avocet-cli-build-cache-v8-static-lib`, `AVOCET_AR` 포함), 단일·다중 모듈 라이브러리 Release LLVM 경로, `avocet run` 조기 거부 및 `native_failure_note()` 조건을 정리했다.
+- `avocet-pkg`의 `has_main_entry` 판정이 `//` 주석 안의 `fn main(`에 오탐하지 않도록 수정했다.
+- `C:\avocet\gui` 실제 저장소에서 Debug(`gui.lib` 1,142,486 bytes, 19팩), Release(`gui.lib` 813,990 bytes, `LLVM -O3` `979/989` 함수, 17 LLVM 팩 + 19 Cranelift 팩), 캐시 적중, `avocet run` 조기 거부(종료 코드 2, `note: native libraries:` 없음)를 검증했다. Windows 호스트에서 `llvm-lib`, `llvm-ar`, MSVC `lib.exe` 3종을 검증했고, Linux/macOS 호스트 `ar` 실행은 Windows 환경 제약으로 미실행 상태로 남았다.

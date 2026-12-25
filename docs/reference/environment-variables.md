@@ -5,6 +5,7 @@
 | 변수 | 동작 |
 | --- | --- |
 | `AVOCET_RT_DIR` | 링크할 런타임 라이브러리의 디렉터리. 지정하지 않으면 CLI 옆과 빌드 폴더에서 찾는다. |
+| `AVOCET_AR` | 라이브러리 패키지의 정적 아카이브(`.lib`/`.a`) 생성에 쓸 아카이버 경로. 지정하지 않으면 Windows는 `lib.exe`·`llvm-lib`·`llvm-ar`, Unix는 `ar`·`llvm-ar`를 찾는다. |
 | `AVOCET_CC` | Unix에서 링크에 쓸 C 컴파일러. 기본값은 `cc`이며, 이 변수가 없고 Linux에 `ld.lld`가 있으면 `cc -fuse-ld=lld`로 링크한다. |
 | `AVOCET_LLVM_CLANG` | Release에 쓸 `clang`의 경로 |
 | `AVOCET_LLC`, `AVOCET_PTXAS` | GPU 커널용 `llc`와 `ptxas`의 경로 |

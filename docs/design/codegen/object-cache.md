@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-26
 related: [ADR-0023, DESIGN-CG-001, DESIGN-CG-002, DESIGN-TOOL-005, DESIGN-FE-002]
 ---
 
@@ -88,7 +88,7 @@ Cranelift 함수 키는 Cranelift `incremental-cache` 기능의 `compute_cache_k
 
 ## Interfaces and Contracts
 
-- `BuildOptions::object_cache`: Cranelift 함수 캐시 디렉터리. CLI는 작업 공간의 `build`·`run`에서 `target/<프로필>/cranelift-objects`를 넘긴다. Release 빌드에서 LLVM이 맡지 않은 함수도 이 캐시를 쓴다.
+- `BuildOptions::object_cache`: Cranelift 함수 캐시 디렉터리. CLI는 작업 공간의 `build`(실행 파일·정적 라이브러리·오브젝트)와 `run`에서 `target/<프로필>/cranelift-objects`를 넘긴다. Release 빌드에서 LLVM이 맡지 않은 함수도 이 캐시를 쓴다. 라이브러리 패키지의 Release 빌드도 실행 파일과 동일하게 `target/release/llvm-objects`와 `target/release/cranelift-objects`를 갱신·재사용한다.
 - `BuildReport::cranelift_cache`: 재사용한 함수 수와 정의한 함수 수. 빌드 요약의 `object` 줄에 `cranelift-cache=k/m`으로 나온다. `--verbose`의 `codegen` 단계와 함께 보면 재사용 효과를 알 수 있다.
 
 ## 무효화와 의존성 추적
@@ -151,6 +151,7 @@ Cranelift 함수 키는 Cranelift `incremental-cache` 기능의 `compute_cache_k
 | 캐시 빌드와 처음 빌드의 실행 결과·진단이 같고 모듈 객체가 바이트 단위로 같음 | `a_cached_build_matches_a_clean_build` |
 | 바이트 뒤집힘·잘림·다른 형식·빈 팩은 그 모듈만 다시 컴파일하고 다시 쓰며, 쓸 수 없는 팩 경로에서도 빌드 성공 | `a_flipped_byte_pack_only_costs_a_recompile`, `a_truncated_pack_only_costs_a_recompile`, `a_foreign_format_pack_only_costs_a_recompile`, `an_empty_pack_only_costs_a_recompile`, `an_unwritable_pack_only_costs_a_recompile` |
 | LLVM 객체 캐시 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs)) |
+| 라이브러리 패키지 Debug/Release 객체 캐시 갱신·재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects`, `single_module_library_package_debug_and_release` ([`library_package_build_e2e.rs`](../../../crates/avocet-cli/tests/library_package_build_e2e.rs)) |
 
 ## Implementation Status
 

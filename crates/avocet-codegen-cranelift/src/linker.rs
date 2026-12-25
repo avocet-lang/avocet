@@ -39,13 +39,26 @@ pub(crate) fn mir_callees(mir: &MirProgram) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Configuration for building a native executable or relocatable object file.
+/// Kind of native artifact produced by an AOT build.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub enum BuildArtifactKind {
+    /// Standalone native executable linked with `avocet-rt`.
+    #[default]
+    Executable,
+    /// Static library archive (`.lib` on Windows MSVC, `.a` on Unix) containing
+    /// compiled module objects without linking `avocet-rt` or requiring `fn main()`.
+    StaticLibrary,
+    /// Single relocatable object file (`.obj`/`.o`) written without linking or archiving.
+    ObjectFile,
+}
+
+/// Configuration for building a native executable, static library, or relocatable object file.
 #[derive(Clone, Debug)]
 pub struct BuildOptions {
-    /// Destination path for the resulting executable (or `.o`/`.obj` when `emit_object_only`).
+    /// Destination path for the resulting executable, static library, or object file.
     pub output_path: PathBuf,
-    /// When `true`, writes the native `.o`/`.obj` object file without invoking the linker.
-    pub emit_object_only: bool,
+    /// Native artifact kind to emit (`Executable`, `StaticLibrary`, or `ObjectFile`).
+    pub artifact_kind: BuildArtifactKind,
     /// Optional explicit Cranelift target triple for cross-compilation (`aarch64-unknown-linux-gnu`,
     /// `riscv64gc-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, ...).
     pub target_triple: Option<String>,
@@ -134,15 +147,15 @@ struct RtArtifacts {
     dep_dirs: Vec<PathBuf>,
 }
 
-/// Compiles `mir` via `cranelift-object` and (unless `emit_object_only`) statically links it
-/// with `avocet-rt` into a standalone native executable.
+/// Compiles `mir` via `cranelift-object` and builds the configured native artifact
+/// (executable, static library, or object file).
 pub(crate) fn build_native(
     mir: &MirProgram,
     opts: &BuildOptions,
     fat: Option<&avocet_hal::FatBinary>,
 ) -> Result<BuildReport, String> {
     let total_start = Instant::now();
-    if !opts.emit_object_only
+    if opts.artifact_kind == BuildArtifactKind::Executable
         && let Some(triple) = opts.target_triple.as_deref()
     {
         create_output_dir(&opts.output_path)?;
@@ -158,8 +171,8 @@ pub(crate) fn build_native(
                     .and_then(|s| s.to_str())
                     .unwrap_or("avocet_aot")
                     .to_string(),
-                require_main: !opts.emit_object_only,
-                emit_c_main,
+                require_main: opts.artifact_kind == BuildArtifactKind::Executable,
+                emit_c_main: emit_c_main && opts.artifact_kind == BuildArtifactKind::Executable,
                 target_triple: opts.target_triple.clone(),
                 llvm_symbols: HashSet::new(),
                 function_cache: None,
@@ -189,8 +202,8 @@ pub fn build_mixed_host(
                     .and_then(|s| s.to_str())
                     .unwrap_or("avocet_aot")
                     .to_string(),
-                require_main: !opts.emit_object_only,
-                emit_c_main,
+                require_main: opts.artifact_kind == BuildArtifactKind::Executable,
+                emit_c_main: emit_c_main && opts.artifact_kind == BuildArtifactKind::Executable,
                 target_triple: None,
                 llvm_symbols,
                 function_cache: None,
@@ -201,7 +214,7 @@ pub fn build_mixed_host(
     })
 }
 
-/// Writes or links an object produced by a host backend. The callback emits a C main
+/// Writes, archives, or links an object produced by a host backend. The callback emits a C main
 /// only when the system linker uses the runtime static library directly.
 pub fn build_host_object(
     mir: &MirProgram,
@@ -222,7 +235,7 @@ fn build_host_objects(
     let total_start = Instant::now();
     create_output_dir(&opts.output_path)?;
 
-    if opts.emit_object_only {
+    if opts.artifact_kind == BuildArtifactKind::ObjectFile {
         let (objects, compile_ms) = compile(false)?;
         let [object] = objects.as_slice() else {
             return Err(
@@ -243,6 +256,48 @@ fn build_host_objects(
             link_ms: 0.0,
             total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
             linker_used: format!("none (--emit-obj, target={target_label})"),
+            cranelift_cache: None,
+        });
+    }
+
+    if opts.artifact_kind == BuildArtifactKind::StaticLibrary {
+        let (objects, compile_ms) = compile(false)?;
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let obj_ext = object_file_extension(opts.target_triple.as_deref());
+        let tmp_dir = std::env::temp_dir().join(format!("avocet_lib_{pid}_{seq}"));
+        fs::create_dir_all(&tmp_dir).map_err(|e| {
+            format!(
+                "failed to create temporary archive directory '{}': {e}",
+                tmp_dir.display()
+            )
+        })?;
+        let mut obj_paths = Vec::with_capacity(objects.len());
+        for (k, object) in objects.iter().enumerate() {
+            let tmp_obj = tmp_dir.join(format!("obj_{k:03}.{obj_ext}"));
+            if let Err(e) = fs::write(&tmp_obj, object) {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err(format!(
+                    "failed to write temporary object '{}': {e}",
+                    tmp_obj.display()
+                ));
+            }
+            obj_paths.push(tmp_obj);
+        }
+        let object_bytes = objects.iter().map(Vec::len).sum();
+        let archive_start = Instant::now();
+        let archive_result =
+            archive_static_library(&obj_paths, &opts.output_path, opts.target_triple.as_deref());
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let linker_used = archive_result?;
+        let link_ms = archive_start.elapsed().as_secs_f64() * 1000.0;
+        return Ok(BuildReport {
+            output_path: opts.output_path.clone(),
+            object_bytes,
+            compile_ms,
+            link_ms,
+            total_ms: total_start.elapsed().as_secs_f64() * 1000.0,
+            linker_used,
             cranelift_cache: None,
         });
     }
@@ -352,8 +407,10 @@ fn compile_project_objects(
             is_entry,
             &ObjectOptions {
                 module_name: base_name.clone(),
-                require_main: is_entry && !opts.emit_object_only,
-                emit_c_main: is_entry && emit_c_main,
+                require_main: is_entry && opts.artifact_kind == BuildArtifactKind::Executable,
+                emit_c_main: is_entry
+                    && emit_c_main
+                    && opts.artifact_kind == BuildArtifactKind::Executable,
                 target_triple: opts.target_triple.clone(),
                 llvm_symbols: llvm
                     .and_then(|symbols| symbols.get(mod_name))
@@ -526,29 +583,55 @@ pub(crate) fn build_project_native(
         ));
     }
 
-    let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
-    let rt = find_rt_artifacts()?;
-    let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+    let (native, rt, prefer_direct_cc) = if opts.artifact_kind == BuildArtifactKind::Executable {
+        let native = NativeLibs::for_programs(opts, modules.iter().map(|(_, m)| *m));
+        let rt = find_rt_artifacts()?;
+        let prefer_direct_cc = cfg!(unix) && rt.staticlib.is_some() && has_cc_linker();
+        (Some(native), Some(rt), prefer_direct_cc)
+    } else {
+        (None, None, false)
+    };
 
     let pid = std::process::id();
-    let obj_ext = if cfg!(windows) { "obj" } else { "o" };
+    let obj_ext = object_file_extension(opts.target_triple.as_deref());
+    let static_lib_dir = if opts.artifact_kind == BuildArtifactKind::StaticLibrary {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("avocet_lib_{pid}_{seq}"));
+        fs::create_dir_all(&dir).map_err(|e| {
+            format!(
+                "failed to create temporary archive directory '{}': {e}",
+                dir.display()
+            )
+        })?;
+        Some(dir)
+    } else {
+        None
+    };
     let mut tmp_objs: Vec<PathBuf> = Vec::with_capacity(modules.len());
     let mut total_obj_bytes = 0usize;
     let mut total_compile_ms = 0.0f64;
 
-    let objects = compile_project_objects(
+    let objects = match compile_project_objects(
         modules,
         entry_module,
         opts,
         fat,
         llvm.as_ref().map(|l| &l.symbols),
         prefer_direct_cc,
-    )?;
+    ) {
+        Ok(objs) => objs,
+        Err(err) => {
+            if let Some(dir) = &static_lib_dir {
+                let _ = fs::remove_dir_all(dir);
+            }
+            return Err(err);
+        }
+    };
     let mut cranelift_cache = opts
         .object_cache
         .as_ref()
         .map(|_| crate::object_cache::CacheUse::default());
-    for ((mod_name, _), obj) in modules.iter().zip(objects) {
+    for (idx, ((mod_name, _), obj)) in modules.iter().zip(objects).enumerate() {
         let is_entry = *mod_name == entry_module;
         total_obj_bytes += obj.bytes.len();
         total_compile_ms += obj.compile_ms;
@@ -556,7 +639,7 @@ pub(crate) fn build_project_native(
             *total += used;
         }
 
-        if opts.emit_object_only {
+        if opts.artifact_kind == BuildArtifactKind::ObjectFile {
             if is_entry {
                 fs::write(&opts.output_path, &obj.bytes).map_err(|e| {
                     format!(
@@ -568,42 +651,63 @@ pub(crate) fn build_project_native(
             continue;
         }
 
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let safe_mod = mod_name.replace(['.', '-'], "_");
-        let tmp_obj =
-            std::env::temp_dir().join(format!("avocet_pkg_{safe_mod}_{pid}_{seq}.{obj_ext}"));
-        fs::write(&tmp_obj, &obj.bytes).map_err(|e| {
-            format!(
+        let tmp_obj = if let Some(dir) = &static_lib_dir {
+            dir.join(format!("clif_{idx:03}_{safe_mod}.{obj_ext}"))
+        } else {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            std::env::temp_dir().join(format!("avocet_pkg_{safe_mod}_{pid}_{seq}.{obj_ext}"))
+        };
+        if let Err(e) = fs::write(&tmp_obj, &obj.bytes) {
+            if let Some(dir) = &static_lib_dir {
+                let _ = fs::remove_dir_all(dir);
+            } else {
+                for obj in &tmp_objs {
+                    let _ = fs::remove_file(obj);
+                }
+            }
+            return Err(format!(
                 "failed to write temporary object '{}': {e}",
                 tmp_obj.display()
-            )
-        })?;
+            ));
+        }
         tmp_objs.push(tmp_obj);
     }
 
     if let Some(llvm) = &llvm {
-        if opts.emit_object_only {
+        if opts.artifact_kind == BuildArtifactKind::ObjectFile {
             return Err(
-                "an object file holds one backend's code; build an executable instead".into(),
+                "an object file holds one backend's code; build an executable or library instead"
+                    .into(),
             );
         }
         total_compile_ms += llvm.compile_ms;
         for (k, object) in llvm.objects.iter().enumerate() {
             total_obj_bytes += object.len();
-            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let tmp_obj =
-                std::env::temp_dir().join(format!("avocet_pkg_llvm{k}_{pid}_{seq}.{obj_ext}"));
-            fs::write(&tmp_obj, object).map_err(|e| {
-                format!(
+            let tmp_obj = if let Some(dir) = &static_lib_dir {
+                dir.join(format!("llvm_{k:03}.{obj_ext}"))
+            } else {
+                let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                std::env::temp_dir().join(format!("avocet_pkg_llvm{k}_{pid}_{seq}.{obj_ext}"))
+            };
+            if let Err(e) = fs::write(&tmp_obj, object) {
+                if let Some(dir) = &static_lib_dir {
+                    let _ = fs::remove_dir_all(dir);
+                } else {
+                    for obj in &tmp_objs {
+                        let _ = fs::remove_file(obj);
+                    }
+                }
+                return Err(format!(
                     "failed to write temporary object '{}': {e}",
                     tmp_obj.display()
-                )
-            })?;
+                ));
+            }
             tmp_objs.push(tmp_obj);
         }
     }
 
-    if opts.emit_object_only {
+    if opts.artifact_kind == BuildArtifactKind::ObjectFile {
         return Ok(BuildReport {
             output_path: opts.output_path.clone(),
             object_bytes: total_obj_bytes,
@@ -616,20 +720,30 @@ pub(crate) fn build_project_native(
     }
 
     let link_start = Instant::now();
-    let link_result = if prefer_direct_cc {
-        let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
-        link_with_cc(&tmp_objs, staticlib, &native, &opts.output_path)
-    } else if let Some(rlib) = &rt.rlib {
-        link_with_rustc(&tmp_objs, rlib, &rt.dep_dirs, &native, &opts.output_path)
-            .map(|()| "rustc (native linker + avocet-rt)".to_string())
+    let link_result = if opts.artifact_kind == BuildArtifactKind::StaticLibrary {
+        archive_static_library(&tmp_objs, &opts.output_path, opts.target_triple.as_deref())
     } else {
-        Err(
-            "could not locate `libavocet_rt.rlib` or `libavocet_rt.a`; build `avocet-rt` first (`cargo build -p avocet-rt`) or set AVOCET_RT_DIR"
-                .to_string(),
-        )
+        let native = native.as_ref().expect("executable native libs");
+        let rt = rt.as_ref().expect("executable rt artifacts");
+        if prefer_direct_cc {
+            let staticlib = rt.staticlib.as_ref().expect("checked is_some above");
+            link_with_cc(&tmp_objs, staticlib, native, &opts.output_path)
+        } else if let Some(rlib) = &rt.rlib {
+            link_with_rustc(&tmp_objs, rlib, &rt.dep_dirs, native, &opts.output_path)
+                .map(|()| "rustc (native linker + avocet-rt)".to_string())
+        } else {
+            Err(
+                "could not locate `libavocet_rt.rlib` or `libavocet_rt.a`; build `avocet-rt` first (`cargo build -p avocet-rt`) or set AVOCET_RT_DIR"
+                    .to_string(),
+            )
+        }
     };
-    for obj in &tmp_objs {
-        let _ = fs::remove_file(obj);
+    if let Some(dir) = &static_lib_dir {
+        let _ = fs::remove_dir_all(dir);
+    } else {
+        for obj in &tmp_objs {
+            let _ = fs::remove_file(obj);
+        }
     }
     let linker_used = link_result?;
     let link_ms = link_start.elapsed().as_secs_f64() * 1000.0;
@@ -652,6 +766,362 @@ pub(crate) fn build_project_native(
         linker_used,
         cranelift_cache,
     })
+}
+
+fn is_windows_target(target_triple: Option<&str>) -> bool {
+    target_triple.map_or(cfg!(windows), |triple| triple.contains("windows"))
+}
+
+fn object_file_extension(target_triple: Option<&str>) -> &'static str {
+    if is_windows_target(target_triple) {
+        "obj"
+    } else {
+        "o"
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum ArchiverKind {
+    /// MSVC `lib.exe` or LLVM `llvm-lib` (`/NOLOGO /IGNORE:4221 /OUT:<out> @<rsp>`).
+    MsvcLib,
+    /// POSIX `ar` or `llvm-ar` (`rcs <out> ...`).
+    PosixAr,
+}
+
+struct ArchiverTool {
+    program: PathBuf,
+    kind: ArchiverKind,
+    label: String,
+}
+
+fn find_on_path(bin: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if cfg!(windows) && !bin.ends_with(".exe") {
+            let exe = dir.join(format!("{bin}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+fn find_llvm_bin_tool(tool_name: &str) -> Option<PathBuf> {
+    if let Some(found) = find_on_path(tool_name) {
+        return Some(found);
+    }
+    let exe_name = if cfg!(windows) && !tool_name.ends_with(".exe") {
+        format!("{tool_name}.exe")
+    } else {
+        tool_name.to_string()
+    };
+    if let Ok(explicit_clang) = std::env::var("AVOCET_LLVM_CLANG")
+        && let Some(dir) = Path::new(&explicit_clang).parent()
+    {
+        let sibling = dir.join(&exe_name);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramW6432"] {
+            if let Some(root) = std::env::var_os(var) {
+                let candidate = Path::new(&root).join("LLVM").join("bin").join(&exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_msvc_lib_exe() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let arch = if cfg!(target_arch = "aarch64") {
+        ("Hostarm64", "arm64")
+    } else {
+        ("Hostx64", "x64")
+    };
+    if let Some(vc_tools) = std::env::var_os("VCToolsInstallDir") {
+        let candidate = Path::new(&vc_tools)
+            .join("bin")
+            .join(arch.0)
+            .join(arch.1)
+            .join("lib.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for var in ["ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"] {
+        let Some(root) = std::env::var_os(var) else {
+            continue;
+        };
+        let vs_root = Path::new(&root).join("Microsoft Visual Studio");
+        let Ok(years) = fs::read_dir(&vs_root) else {
+            continue;
+        };
+        for year in years.flatten() {
+            let Ok(editions) = fs::read_dir(year.path()) else {
+                continue;
+            };
+            for edition in editions.flatten() {
+                let msvc_dir = edition.path().join("VC").join("Tools").join("MSVC");
+                let Ok(versions) = fs::read_dir(&msvc_dir) else {
+                    continue;
+                };
+                for ver in versions.flatten() {
+                    let lib_exe = ver
+                        .path()
+                        .join("bin")
+                        .join(arch.0)
+                        .join(arch.1)
+                        .join("lib.exe");
+                    if lib_exe.is_file() {
+                        found.push((ver.file_name().to_string_lossy().into_owned(), lib_exe));
+                    }
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.pop().map(|(_, path)| path)
+}
+
+fn find_archiver(target_triple: Option<&str>) -> Result<ArchiverTool, String> {
+    if let Ok(explicit) = std::env::var("AVOCET_AR")
+        && !explicit.trim().is_empty()
+    {
+        let program = PathBuf::from(explicit.trim());
+        let stem = program
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("ar")
+            .to_ascii_lowercase();
+        let kind = if stem == "lib" || stem == "llvm-lib" {
+            ArchiverKind::MsvcLib
+        } else {
+            ArchiverKind::PosixAr
+        };
+        let name = program
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&stem)
+            .to_string();
+        return Ok(ArchiverTool {
+            program,
+            kind,
+            label: format!("{name} (staticlib)"),
+        });
+    }
+
+    let is_windows_coff = is_windows_target(target_triple);
+    if cfg!(windows) {
+        if is_windows_coff {
+            if let Some(program) = find_on_path("lib") {
+                return Ok(ArchiverTool {
+                    program,
+                    kind: ArchiverKind::MsvcLib,
+                    label: "lib.exe (staticlib)".to_string(),
+                });
+            }
+            if let Some(program) = find_llvm_bin_tool("llvm-lib") {
+                return Ok(ArchiverTool {
+                    program,
+                    kind: ArchiverKind::MsvcLib,
+                    label: "llvm-lib (staticlib)".to_string(),
+                });
+            }
+            if let Some(program) = find_llvm_bin_tool("llvm-ar") {
+                return Ok(ArchiverTool {
+                    program,
+                    kind: ArchiverKind::PosixAr,
+                    label: "llvm-ar (staticlib)".to_string(),
+                });
+            }
+            if let Some(program) = find_msvc_lib_exe() {
+                return Ok(ArchiverTool {
+                    program,
+                    kind: ArchiverKind::MsvcLib,
+                    label: "lib.exe (staticlib)".to_string(),
+                });
+            }
+            return Err(
+                "could not locate a static library archiver (`lib.exe`, `llvm-lib`, or `llvm-ar`); install Visual Studio Build Tools or LLVM, or set AVOCET_AR"
+                    .to_string(),
+            );
+        }
+        if let Some(program) = find_llvm_bin_tool("llvm-ar") {
+            return Ok(ArchiverTool {
+                program,
+                kind: ArchiverKind::PosixAr,
+                label: "llvm-ar (staticlib)".to_string(),
+            });
+        }
+        if let Some(program) = find_on_path("ar") {
+            return Ok(ArchiverTool {
+                program,
+                kind: ArchiverKind::PosixAr,
+                label: "ar (staticlib)".to_string(),
+            });
+        }
+        return Err(
+            "could not locate a cross-target archiver (`llvm-ar` or `ar`); install LLVM or set AVOCET_AR"
+                .to_string(),
+        );
+    }
+
+    if let Some(program) = find_on_path("ar") {
+        return Ok(ArchiverTool {
+            program,
+            kind: ArchiverKind::PosixAr,
+            label: "ar (staticlib)".to_string(),
+        });
+    }
+    for bin in [
+        "llvm-ar",
+        "llvm-ar-20",
+        "llvm-ar-19",
+        "llvm-ar-18",
+        "llvm-ar-17",
+    ] {
+        if let Some(program) = find_on_path(bin) {
+            return Ok(ArchiverTool {
+                program,
+                kind: ArchiverKind::PosixAr,
+                label: format!("{bin} (staticlib)"),
+            });
+        }
+    }
+    Err(
+        "could not locate a static library archiver (`ar` or `llvm-ar`); install binutils/Xcode CLT or LLVM, or set AVOCET_AR"
+            .to_string(),
+    )
+}
+
+/// Packages compiled object files into a static library archive (`.lib` on Windows, `.a` on Unix).
+///
+/// Writes into a fresh sibling temporary archive and replaces `output_path` so stale members from
+/// previous builds never remain inside the archive.
+fn archive_static_library(
+    obj_paths: &[PathBuf],
+    output_path: &Path,
+    target_triple: Option<&str>,
+) -> Result<String, String> {
+    if obj_paths.is_empty() {
+        return Err("cannot archive static library with zero object files".to_string());
+    }
+    create_output_dir(output_path)?;
+    let archiver = find_archiver(target_triple)?;
+
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = output_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let tmp_out = output_path.with_file_name(format!(".{pid}-{seq}-{file_name}"));
+    let _ = fs::remove_file(&tmp_out);
+
+    let mut rsp_path: Option<PathBuf> = None;
+    let mut cmd = Command::new(&archiver.program);
+    match archiver.kind {
+        ArchiverKind::MsvcLib => {
+            let rsp = std::env::temp_dir().join(format!("avocet_ar_{pid}_{seq}.rsp"));
+            let mut body = String::new();
+            for obj in obj_paths {
+                body.push('"');
+                body.push_str(&obj.to_string_lossy());
+                body.push_str("\"\n");
+            }
+            fs::write(&rsp, body).map_err(|e| {
+                format!(
+                    "failed to write archiver response file '{}': {e}",
+                    rsp.display()
+                )
+            })?;
+            cmd.arg("/NOLOGO")
+                .arg("/IGNORE:4221")
+                .arg(format!("/OUT:{}", tmp_out.display()))
+                .arg(format!("@{}", rsp.display()));
+            rsp_path = Some(rsp);
+        }
+        ArchiverKind::PosixAr => {
+            cmd.arg("rcs").arg(&tmp_out);
+            if cfg!(windows) {
+                // LLVM's GNU response file parser treats `\` as an escape character, so normalize
+                // Windows paths to `/` inside `@rsp`.
+                let rsp = std::env::temp_dir().join(format!("avocet_ar_{pid}_{seq}.rsp"));
+                let mut body = String::new();
+                for obj in obj_paths {
+                    body.push('"');
+                    body.push_str(&obj.to_string_lossy().replace('\\', "/"));
+                    body.push_str("\"\n");
+                }
+                fs::write(&rsp, body).map_err(|e| {
+                    format!(
+                        "failed to write archiver response file '{}': {e}",
+                        rsp.display()
+                    )
+                })?;
+                cmd.arg(format!("@{}", rsp.display()));
+                rsp_path = Some(rsp);
+            } else {
+                for obj in obj_paths {
+                    cmd.arg(obj);
+                }
+            }
+        }
+    }
+
+    let out = cmd.output().map_err(|e| {
+        if let Some(rsp) = &rsp_path {
+            let _ = fs::remove_file(rsp);
+        }
+        let _ = fs::remove_file(&tmp_out);
+        format!(
+            "failed to invoke archiver '{}': {e}",
+            archiver.program.display()
+        )
+    })?;
+    if let Some(rsp) = &rsp_path {
+        let _ = fs::remove_file(rsp);
+    }
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp_out);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(format!(
+            "static library archiver '{}' failed:\n{detail}",
+            archiver.program.display()
+        ));
+    }
+
+    if output_path.exists() {
+        let _ = fs::remove_file(output_path);
+    }
+    fs::rename(&tmp_out, output_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_out);
+        format!(
+            "failed to move static library '{}' into place at '{}': {e}",
+            tmp_out.display(),
+            output_path.display()
+        )
+    })?;
+    Ok(archiver.label)
 }
 
 fn host_cc() -> std::ffi::OsString {
@@ -1263,6 +1733,74 @@ mod tests {
         assert_eq!(
             archive_contains_compiled_symbol(Cursor::new(no_symtab_enabled), marker),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn static_library_archiver_replaces_stale_members() {
+        use super::{BuildArtifactKind, BuildOptions, build_project_native};
+        use avocet_diag::SourceFile;
+
+        let compile_mir = |name: &str, src: &str| {
+            let file = SourceFile::new(name, src);
+            let parsed = avocet_parser::parse(&file);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let hir = avocet_hir::lower_and_check(&file, &parsed.program);
+            assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+            let mir = avocet_mir::lower_and_check(&file, &hir.program);
+            assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
+            mir.program
+        };
+
+        let m1 = compile_mir("a.avo", "pub fn alpha(x: i64) -> i64 { return x + 1 }\n");
+        let m2 = compile_mir("b.avo", "pub fn beta(x: i64) -> i64 { return x + 2 }\n");
+        let seq = super::TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ext = if cfg!(windows) { "lib" } else { "a" };
+        let out = std::env::temp_dir().join(format!(
+            "avocet_unit_staticlib_{}_{seq}.{ext}",
+            std::process::id()
+        ));
+        let opts = BuildOptions {
+            output_path: out.clone(),
+            artifact_kind: BuildArtifactKind::StaticLibrary,
+            target_triple: None,
+            ffi: Default::default(),
+            native_exports: None,
+            object_cache: None,
+        };
+
+        let first = build_project_native(
+            &[("a".to_string(), &m1), ("b".to_string(), &m2)],
+            "a",
+            &opts,
+            None,
+            None,
+        )
+        .expect("initial static library build must succeed");
+        assert!(
+            first.linker_used.contains("staticlib"),
+            "{}",
+            first.linker_used
+        );
+        let bytes1 = std::fs::read(&out).unwrap();
+        assert!(bytes1.starts_with(b"!<arch>\n"));
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(&bytes1), b"avocet_mod_62_fn_beta"),
+            Some(true)
+        );
+
+        // Rebuilding without module `b` must not leave stale `beta` member in the archive.
+        build_project_native(&[("a".to_string(), &m1)], "a", &opts, None, None)
+            .expect("second static library build must succeed");
+        let bytes2 = std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(&bytes2), b"avocet_mod_61_fn_alpha"),
+            Some(true)
+        );
+        assert_eq!(
+            archive_contains_compiled_symbol(Cursor::new(&bytes2), b"avocet_mod_62_fn_beta"),
+            Some(false)
         );
     }
 }

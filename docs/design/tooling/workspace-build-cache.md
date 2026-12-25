@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: complete
 since: v0.1.4
-last-reviewed: 2026-12-22
+last-reviewed: 2026-12-26
 related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
 ---
 
@@ -43,14 +43,14 @@ related: [DESIGN-CG-001, DESIGN-FE-002, ADR-0022]
 
 입력 지문은 다음을 해시한다.
 
-- 형식 문자열 `avocet-cli-build-cache-v4`
+- 형식 문자열 `avocet-cli-build-cache-v8-static-lib`
 - 해석된 모든 패키지의 이름, 버전, 내용 체크섬(매니페스트와 `.avo` 파일)
-- `[native]` 설정, FFI 옵션, `AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
+- `[native]` 설정, FFI 옵션, `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`, 헤더·라이브러리 검색 위치와 runtime 파일의 크기와 수정 시각
 - 작업 공간 루트 경로. 저장한 경고는 소스를 절대 경로로 가리키므로 옮기거나 복사한 작업 공간은 적중하지 않는다.
-- 진입 패키지, 출력 경로, 타깃, 프로필, `--emit-obj`, GPU 옵션
+- 진입 패키지, 출력 경로, 타깃, 프로필, 산출물 종류(`Executable`·`StaticLibrary`·`ObjectFile`), GPU 옵션
 - 실행 중인 `avocet` 실행 파일의 크기와 수정 시각
 
-적중하면 Lockfile을 갱신하고, `[native]` 계획을 설정하고, runtime 파일을 복사한 뒤 저장한 경고를 출력한다. 빗나가면 프런트엔드부터 다시 빌드하고, 출력이 만들어지면 표시 파일을 새로 쓴다.
+적중하면 Lockfile을 갱신하고, `[native]` 계획을 설정한 뒤, 실행 파일 빌드(`Executable`)인 경우 runtime 파일을 복사하고 저장한 경고를 출력한다. 빗나가면 프런트엔드부터 다시 빌드하고, 출력이 만들어지면 표시 파일을 새로 쓴다.
 
 ## Interfaces and Contracts
 
@@ -85,6 +85,7 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 | 적중한 `build`·`run`이 사람용·AI-JSON 형식 모두에서 처음 빌드와 같은 경고를 출력하고 프런트엔드를 실행하지 않음 | `build_cache_hits_replay_warnings_for_*` ([`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs)) |
 | 상태만 바꾸면 빗나가고 새 경고를 보고하며, 다음 적중은 새 경고를 다시 출력 | 같은 테스트 |
 | 상태만 바꾼 Release 빌드의 LLVM 객체 재사용 | `release_object_cache_reuses_objects_after_status_edit`, `release_object_cache_recompiles_module_when_inline_changes` ([`attributes_cli_e2e.rs`](../../../crates/avocet-cli/tests/attributes_cli_e2e.rs)) |
+| 라이브러리 패키지 Debug·Release 정적 아카이브 빌드 캐시 적중·경고 재출력·부분 객체 캐시 재사용 | `single_library_package_debug_build_archives_all_modules_and_updates_cache`, `single_library_package_release_build_uses_llvm_and_caches_objects` ([`library_package_build_e2e.rs`](../../../crates/avocet-cli/tests/library_package_build_e2e.rs)) |
 
 ## Implementation Status
 

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use avocet_codegen_cranelift::{
-    BuildOptions, FfiLinkOptions, build_project_executable, run_project_tests, run_tests_with_ffi,
+    BuildArtifactKind, BuildOptions, FfiLinkOptions, build_project_executable, run_project_tests,
+    run_tests_with_ffi,
 };
 use avocet_diag::SourceFile;
 use avocet_mir::MirProgram;
@@ -153,7 +154,7 @@ fn numpy_normalize_runs_zero_copy_in_jit_and_native_binary() {
         "numpy_normalize",
         &BuildOptions {
             output_path: exe.clone(),
-            emit_object_only: false,
+            artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
             ffi: FfiLinkOptions::default(),
             native_exports: None,
