@@ -369,7 +369,20 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
             | MirExprKind::Unary { operand: body, .. }
             | MirExprKind::Try(body)
             | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
-            MirExprKind::Binary { left, right, .. } => {
+            MirExprKind::Binary {
+                op,
+                left,
+                right,
+                value_eq_plan,
+                ..
+            } => {
+                if matches!(
+                    op,
+                    avocet_parser::BinaryOp::Eq | avocet_parser::BinaryOp::Ne
+                ) && let Some(plan) = value_eq_plan
+                {
+                    map_equality(plan, expr.span, source, reported, out);
+                }
                 map_expr(left, source, reported, out);
                 map_expr(right, source, reported, out);
             }
@@ -528,6 +541,58 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
             map_expr(tail, source, reported, out);
         }
     }
+    /// Equality of a Map, or of a value that holds one, walks the Map with runtime functions
+    /// that `wasm32-wasip2` does not have (DESIGN-FE-003).
+    fn map_equality(
+        plan: &avocet_hir::ValueEqPlan,
+        span: ByteSpan,
+        source: &SourceFile,
+        reported: &mut HashSet<ByteSpan>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        let Some(map) = plan
+            .nodes
+            .iter()
+            .find(|node| matches!(node.kind, avocet_hir::ValueEqKind::MapEq { .. }))
+        else {
+            return;
+        };
+        if !reported.insert(span) {
+            return;
+        }
+        out.push(
+            Diagnostic::builder(
+                ErrorCode::E4017,
+                format!(
+                    "Target 'wasm32-wasip2' does not support equality of the Map '{}' yet.",
+                    map.ty
+                ),
+            )
+            .with_span(source.diagnostic_span(
+                span,
+                SpanRole::Primary,
+                Some("this comparison walks and looks up a Map".into()),
+                true,
+            ))
+            .with_patch(Patch::review_unsupported_operation(
+                "Use a native target for this comparison",
+                "Maps are not available on wasm32-wasip2 yet. Use a native target or compare values that hold no Map.",
+            ))
+            .build(),
+        );
+    }
+    let structs: Vec<_> = program
+        .structs
+        .iter()
+        .chain(&program.imported_structs)
+        .cloned()
+        .collect();
+    let enums: Vec<_> = program
+        .enums
+        .iter()
+        .chain(&program.imported_enums)
+        .cloned()
+        .collect();
     // Generated equality functions are diagnosed at the comparisons that call them.
     for f in program
         .functions
@@ -536,6 +601,16 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
     {
         map_loops(&f.body, source, &mut reported, &mut out);
+        for contract in &f.contracts {
+            crate::value_eq_glue::visit_contract_equalities(
+                &contract.condition,
+                &mut |ty, span| {
+                    if let Ok(plan) = avocet_hir::ValueEqPlan::build(ty, &structs, &enums) {
+                        map_equality(&plan, span, source, &mut reported, &mut out);
+                    }
+                },
+            );
+        }
     }
     for test in &program.tests {
         map_loops(&test.body, source, &mut reported, &mut out);

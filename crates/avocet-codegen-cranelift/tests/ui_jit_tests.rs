@@ -79,6 +79,16 @@ fn structural_comparisons_do_not_allocate() {
             "one round of composites",
             "many rounds of composites",
         ),
+        (
+            "tests/llvm_values/value_eq_maps.avo",
+            "one round of maps",
+            "many rounds of maps",
+        ),
+        (
+            "tests/llvm_values/value_eq_identities.avo",
+            "one round of handles",
+            "many rounds of handles",
+        ),
     ] {
         let once = object_counts(file, once);
         assert!(once.0 > 0, "the compared values are allocated");
@@ -136,6 +146,29 @@ fn list_comparisons_end_at_the_first_difference() {
         let base = object_counts(COMPOSITES, base);
         let compared = object_counts(COMPOSITES, test);
         assert_eq!(compared.0 - base.0, elements, "{test}");
+        assert_eq!(compared.2, base.2, "{test}");
+    }
+}
+
+/// RFC-0019: a Map comparison checks the sizes, then looks each key up and compares only values
+/// found in both, up to the first difference. Each compared `Tree` value allocates one work
+/// stack, which counts them.
+#[test]
+fn map_comparisons_end_at_the_first_difference() {
+    let maps = "tests/llvm_values/value_eq_maps.avo";
+    for (test, base, values) in [
+        ("equal maps", "maps built with 100 values", 100),
+        ("maps of different sizes", "maps built with 101 values", 0),
+        ("maps without a common key", "maps built with 100 values", 0),
+        (
+            "maps without an equal value",
+            "maps built with 100 values",
+            1,
+        ),
+    ] {
+        let base = object_counts(maps, base);
+        let compared = object_counts(maps, test);
+        assert_eq!(compared.0 - base.0, values, "{test}");
         assert_eq!(compared.2, base.2, "{test}");
     }
 }

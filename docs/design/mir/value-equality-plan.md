@@ -57,7 +57,7 @@ plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)�
 - 직접 재귀 Record의 200,000 깊이 값.
 - 구조 `requires`.
 
-모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 중첩 Record·Tuple·List와 여러 재귀 field도 네 실행 경로의 결과, 첫 불일치 종료와 할당 횟수를 확인한다([`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). Map의 계측, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
+모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 중첩 Record·Tuple·List와 여러 재귀 field도 네 실행 경로의 결과, 첫 불일치 종료와 할당 횟수를 확인한다([`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). Map의 계측과 Pool/Id·COW 행렬도 끝났다. 평가 순서 감사, 성능 측정과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

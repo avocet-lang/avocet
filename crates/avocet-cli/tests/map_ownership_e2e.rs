@@ -661,6 +661,82 @@ fn main() {
         }
     }
 
+    /// RFC-0019: comparing Maps looks keys up and does nothing else: no clone, drop, copy,
+    /// copy-on-write or allocation, so only `borrowed_lookups` grows with the comparisons.
+    #[test]
+    fn map_comparisons_only_look_keys_up() {
+        let dir = scratch("equality_counters");
+        let source = dir.join("equality.avo");
+        fs::write(
+            &source,
+            r#"use std.env
+
+struct Rec { x: i64, name: str }
+
+fn compare(times: i64) -> i64 {
+    let texts = {1: "a" + "!", 2: "b" + "!"}
+    let shared = texts
+    let records = {"r": Rec { x: 1, name: "n" + "!" }}
+    let others = {"r": Rec { x: 1, name: "m" + "!" }}
+    let nested = {1: {2: Some("s" + "!"), 3: none}}
+    let mut n = 0
+    let mut i = 0
+    while i < times {
+        if texts == shared { n += 1 }
+        if records != others { n += 1 }
+        if nested == nested { n += 1 }
+        i += 1
+    }
+    return n
+}
+
+fn main() { println(compare(env.args().len * 100 - 100)) }
+"#,
+        )
+        .unwrap();
+        for release in [false, true] {
+            let binary = exe(&dir, if release { "release" } else { "debug" });
+            let mut build = avocet();
+            build.args(["build", "--verbose", "-o"]).arg(&binary);
+            if release {
+                build.arg("--release");
+            }
+            let build = build.arg(&source).output().unwrap();
+            assert!(build.status.success(), "{}", text(&build));
+            if release && used_llvm(&build) {
+                assert!(!text(&build).contains("'__eq$"), "{}", text(&build));
+                assert!(!text(&build).contains("'compare' ("), "{}", text(&build));
+            }
+            let counts = |arguments: &[&str], printed: &str| {
+                let run = Command::new(&binary)
+                    .env("AVOCET_DUMP_MAP_COUNTERS", "1")
+                    .args(arguments)
+                    .output()
+                    .unwrap();
+                assert_eq!(stdout(&run), printed, "{}", text(&run));
+                single_counter(&run, "map equality")
+            };
+            let once = counts(&["x"], "300\n");
+            let twice = counts(&["x", "x"], "600\n");
+            // Two texts, one record, one outer and two inner entries per round.
+            assert_eq!(once.borrowed_lookups, 600);
+            assert_eq!(twice.borrowed_lookups, 1200);
+            assert_eq!(once.live_objects, 0, "{once:?}");
+            // The second argument is one more string for `env.args()` to allocate and free.
+            let comparable = |c: &CounterReport| CounterReport {
+                borrowed_lookups: 0,
+                alloc_count: 0,
+                free_count: 0,
+                ..c.clone()
+            };
+            assert_eq!(comparable(&once), comparable(&twice));
+            assert_eq!(once.clone_callbacks, 0, "{once:?}");
+            assert_eq!(once.map_copies, 0, "{once:?}");
+            assert_eq!(twice.alloc_count, once.alloc_count + 1);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn generated_code_and_mixed_boundaries_match_expected_ownership_counts() {
         let dir = scratch("ownership_counters");

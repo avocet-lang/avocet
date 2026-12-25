@@ -5208,10 +5208,18 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Some((res, MlirType::I1));
                 }
+                // WASM reads a narrow integer in its own width; `Id<T>` and `Id<T>?` are the
+                // two words of an `i128`, which only `==`/`!=` compare.
                 let scalar = |ty: &MlirType| {
                     matches!(
                         ty,
-                        MlirType::I64 | MlirType::I1 | MlirType::F32 | MlirType::F64
+                        MlirType::I1
+                            | MlirType::I8
+                            | MlirType::I16
+                            | MlirType::I32
+                            | MlirType::I64
+                            | MlirType::F32
+                            | MlirType::F64
                     )
                 };
                 let supported = match op {
@@ -5219,6 +5227,7 @@ impl<'a> FnLowerer<'a> {
                         lty == rty && matches!(lty, MlirType::I64 | MlirType::F32 | MlirType::F64)
                     }
                     BinaryOp::Mod => lty == MlirType::I64 && rty == MlirType::I64,
+                    BinaryOp::Eq | BinaryOp::Ne if lty == MlirType::I128 => lty == rty,
                     BinaryOp::Eq
                     | BinaryOp::Ne
                     | BinaryOp::Lt

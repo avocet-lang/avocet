@@ -167,7 +167,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
   - Map `Binary`: 순회 골격은 기존 것을 쓰고, value 비교는 primitive 비교 또는 `eq_function_name(V)` 호출 두 갈래다. Cranelift는 `map_equality_callees(cfg)`로 그 callee를 미리 선언하고, ownership 판정은 callee가 선언됐을 때만 Map 비교를 받는다.
   - `x == none`: `avocet.none_eq`.
 - **지원 판정:** `validate_current_lowering`은 RFC상 비교 불가 타입, Map key 제약과 지원하지 않는 재귀 형태만 판정한다. backend별 조합 허용 목록은 없다. target primitive가 없을 때는 target 진단이다.
-  - WASM Map equality: `E4017`.
+  - WASM Map equality: `E4017`. [`wasm_target_diagnostics`](../../../crates/avocet-mir/src/codegen_support.rs)가 plan에 `MapEq`가 있는 비교를 본문과 계약식의 원래 위치에서 보고한다. 비교 함수 안의 Map 비교는 따로 보고하지 않는다.
 - **Release 혼합 실행:** 비교 함수는 일반 함수이므로 LLVM이 거절하면 그 함수만 Cranelift로 간다. RFC-0019대로 fallback은 LLVM 완료 근거가 아니다. LLVM은 비교 함수를 `define internal … inlinehint`(작은 함수는 `alwaysinline`)로 내고, Cranelift 호출자를 위한 word-ABI bridge는 기존 혼합 Release 구조를 따른다.
 - **증분 캐시:** 이름은 타입 문자열만으로 정해지고, fingerprint는 본문의 field 이름·타입과 inline된 child field를 포함한다. 비교 구조가 바뀌면 비교 함수가 다시 컴파일되고, 무관한 편집은 객체를 재사용한다. 같은 소스는 같은 객체를 만든다. 호출자는 이름으로 부르므로 유효하다. 호출자의 fingerprint가 매개변수 타입의 layout을 포함하므로 그 타입의 field가 바뀌면 호출자도 다시 컴파일된다(기존 동작).
 
@@ -230,12 +230,17 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
   - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 Debug·Release·WASM에서 비교하고, JIT에서는 얕은 값을 Strict Allocation Audit로 비교한다.
   - [`value_eq_composites.avo`](../../../tests/llvm_values/value_eq_composites.avo): 중첩 Record/Tuple의 위치별 불일치, 재사용한 메모리에 만든 padding 있는 값, List의 길이·첫·중간·마지막 불일치와 composite 원소, 재귀 field가 셋이거나 generic인 Record와 재귀 `requires`를 네 실행 경로에서 비교한다.
   - LLVM IR에 `memcmp`/`bcmp`가 없다.
+  - [`value_eq_maps.avo`](../../../tests/llvm_values/value_eq_maps.avo): 삽입 순서, 크기·key·value 불일치, 삭제한 항목, key 부재와 저장된 `none`, NaN, 중첩 Map과 Map을 담은 타입, `Id<T>` value, COW 공유값을 네이티브 세 경로에서 비교한다. WASM은 본문·계약식·generic 비교 위치의 `E4017`을 확인한다.
+  - [`value_eq_identities.avo`](../../../tests/llvm_values/value_eq_identities.avo): Pool·slot·generation이 다른 handle을 13개 형태로 비교하고, stale handle의 동등성과 접근 가능성, Pool 재배치, COW 분기의 공유 identity와 충돌을 네 실행 경로에서 확인한다.
+  - 계약식에서 비교 함수가 필요 없는 타입(좁은 정수, `Id<T>`, `Id<T>?` 포함)을 본문과 같게 비교한다.
 - **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
-  - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다.
-  - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, List 길이와 trap 외의 함수를 호출하지 않는지 확인한다.
+  - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다. 같은 payload를 7개 Map 형태에 넣은 행렬은 네이티브 세 경로에서 실행한다.
+  - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, 길이 읽기, Map의 borrowed 순회·lookup과 trap 외의 함수를 호출하지 않는지 확인한다.
   - [`value_eq_payload_reads.avo`](../../../tests/llvm_values/value_eq_payload_reads.avo): 좁은 음수, 생성자가 저장한 payload, generic Record field, 같은 객체의 NaN, `requires`를 비교한다.
 - **소유권 계측:**
-  - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다. 여러 재귀 field의 비교는 값의 크기와 무관하게 객체 하나를 할당하고 COW 복사가 없다. 비교한 원소마다 객체 하나를 할당하는 `[Tree]`로, 길이가 다르면 원소를 비교하지 않고 첫 불일치에서 끝나는 것을 센다.
+  - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다. 여러 재귀 field의 비교는 값의 크기와 무관하게 객체 하나를 할당하고 COW 복사가 없다. 비교한 원소마다 객체 하나를 할당하는 `[Tree]`로, 길이가 다르면 원소를 비교하지 않고 첫 불일치에서 끝나는 것을 센다. Map도 크기가 다르거나 공통 key가 없으면 value를 비교하지 않고, 첫 value 불일치에서 끝난다.
+  - [`map_ownership_e2e.rs`](../../../crates/avocet-cli/tests/map_ownership_e2e.rs)(`--features map-counters`): Map 비교 횟수를 늘리면 `borrowed_lookups`만 늘고 clone, drop, RC 해제, COW와 할당 횟수는 그대로다.
+  - [`rt_map_storage_tests.rs`](../../../runtime/avocet-rt/tests/rt_map_storage_tests.rs): 10,000개 항목의 순회와 lookup이 모든 저장 정책에서 전역 할당·해제 0회, 사용 메모리 증가 0바이트다.
   - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs): WASM 비교 함수에 RC·할당 op가 없다.
 - **구조 검사** (`value_eq_mir_tests.rs`):
   - CFG에 plan table이 없다.
@@ -251,7 +256,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. Map을 제외한 타입의 소유권 계측은 끝났다. 남은 완료 조건은 Map의 allocation/clone/RC/COW 계측, Pool/Id·COW 행렬, 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w4~w6에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 모든 타입의 소유권 계측과 Pool/Id·COW 행렬은 끝났다. 남은 완료 조건은 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w5~w6에서 추적한다.
 
 ## Known Limitations
 

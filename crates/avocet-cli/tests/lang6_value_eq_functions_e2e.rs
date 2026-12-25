@@ -498,3 +498,246 @@ pub fn main() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Runs `source` on the native backends, with LLVM compiling every function but `fallbacks`.
+fn native_backends_print(source: &Path, dir: &Path, expected: &str, fallbacks: &[(&str, &str)]) {
+    jit_tests_pass(source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(source, dir)).unwrap(),
+        expected
+    );
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(source, dir, fallbacks)).unwrap(),
+        expected
+    );
+}
+
+const IDENTITIES: &str = "same 13\n\
+    slot 0\n\
+    pool 0 true true\n\
+    none true false false true false\n\
+    variant false false\n\
+    requires true\n\
+    removed 13 -1 false\n\
+    reused 13 0 true false\n\
+    access -1 2 false false true 2\n\
+    cleared 13 false\n\
+    after clear 0 -1 3\n\
+    moved 13 7 0 999\n\
+    lists true\n\
+    lists false\n\
+    shared 1 1\n\
+    collide 13 2 3 3\n\
+    diverged 0 1 -1 -1 4\n\
+    ";
+
+/// `Id<T>` equality compares the pool identity, the slot and the generation in every form that
+/// holds a handle, whether or not the handle still reaches a value (RFC-0023, ADR-0004).
+#[test]
+fn handles_compare_by_identity_on_every_backend() {
+    let source = repo().join("tests/llvm_values/value_eq_identities.avo");
+    let dir = scratch("identities");
+    native_backends_print(&source, &dir, IDENTITIES, &[]);
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{IDENTITIES}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const MAPS: &str = "empty true false\n\
+    empty one false true\n\
+    one empty false true\n\
+    order true false\n\
+    subset false true\n\
+    superset false true\n\
+    value false true\n\
+    key false true\n\
+    removed true false\n\
+    edges true false\n\
+    string keys true false\n\
+    string key false true\n\
+    empty key false true\n\
+    string value false true\n\
+    bool keys true false\n\
+    bool values false true\n\
+    bool key false true\n\
+    none true false\n\
+    none key false true\n\
+    none some false true\n\
+    some none false true\n\
+    nested same true false\n\
+    nested none false true\n\
+    nested key false true\n\
+    unit true false\n\
+    unit key false true\n\
+    zero true false\n\
+    nan false true\n\
+    same nan false true\n\
+    same true false\n\
+    record true false\n\
+    record value false true\n\
+    record after false true\n\
+    map of map true false\n\
+    inner list false true\n\
+    inner key false true\n\
+    list true false\n\
+    list order false true\n\
+    enum true false\n\
+    enum value false true\n\
+    variant false true\n\
+    optional true false\n\
+    optional empty false true\n\
+    result true false\n\
+    result error false true\n\
+    id true false\n\
+    id slot false true\n\
+    id pool false true\n\
+    id stale true false\n\
+    id generation false true\n\
+    optional id true false\n\
+    optional id none false true\n\
+    optional id key false true\n\
+    shared true true\n\
+    written false 1 9\n\
+    restored true 2 2\n\
+    ";
+
+/// Maps compare by keys and values on every native backend.
+#[test]
+fn maps_compare_by_keys_and_values_on_native_backends() {
+    let source = repo().join("tests/llvm_values/value_eq_maps.avo");
+    let dir = scratch("maps");
+    native_backends_print(&source, &dir, MAPS, &[]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `wasm32-wasip2` has no Map: every comparison that reaches one is reported where it is written,
+/// in bodies, contracts and generic instances.
+#[test]
+fn wasm_reports_map_equality_at_the_comparison() {
+    let dir = scratch("wasm_maps");
+    let source = dir.join("maps.avo");
+    fs::write(
+        &source,
+        r#"struct Holder { table: {i64: i64} }
+enum Cell { Table({str: i8}) }
+fn direct(a: {i64: i64}, b: {i64: i64}) -> bool { return a == b }
+fn field(a: Holder, b: Holder) -> bool {
+    if a != b { return false }
+    return true
+}
+fn contract(a: [Cell], b: [Cell]) -> bool
+    requires a == b
+{
+    return true
+}
+fn generic<T>(a: T, b: T) -> bool { return a == b }
+fn instance(a: Holder, b: Holder) -> bool { return generic(a, b) }
+fn same_length(a: i64, b: i64) -> bool { return a == b }
+pub fn main() { println(same_length(1, 1)) }
+"#,
+    )
+    .unwrap();
+    let build = avocet()
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(dir.join("maps.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!build.status.success(), "{}", text(&build));
+    let report = text(&build);
+    for (map, position) in [
+        ("{i64: i64}", "maps.avo:3:58"),
+        ("{i64: i64}", "maps.avo:5:8"),
+        ("{str: i8}", "maps.avo:9:14"),
+        ("{i64: i64}", "maps.avo:13:44"),
+    ] {
+        assert!(
+            report.contains(&format!(
+                "error[E4017]: Target 'wasm32-wasip2' does not support equality of the Map '{map}' yet."
+            )),
+            "{report}"
+        );
+        assert!(report.contains(position), "{position}\n{report}");
+    }
+    assert_eq!(report.matches("error[E4017]").count(), 4, "{report}");
+    assert!(!report.contains("__eq$"), "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A contract compares every type that needs no generated function as a body does. LLVM and
+/// WASM had no lowering for `Id<T>` here, nor WASM for narrow integers.
+#[test]
+fn contracts_compare_primitives_on_every_backend() {
+    let dir = scratch("primitive_contracts");
+    let source = dir.join("contracts.avo");
+    let values = [
+        ("i8", "i8(-1)", "i8(1)"),
+        ("i16", "i16(-1)", "i16(1)"),
+        ("i32", "i32(-1)", "i32(1)"),
+        ("i64", "-1", "1"),
+        ("u8", "u8(255)", "u8(1)"),
+        ("u16", "u16(65535)", "u16(1)"),
+        ("u32", "u32(4294967295)", "u32(1)"),
+        ("u64", "~u64(0)", "u64(1)"),
+        ("bool", "true", "false"),
+        ("f32", "f32(1.5)", "f32(0.0 / 0.0)"),
+        ("f64", "1.5", "0.0 / 0.0"),
+        ("str", "\"a\" + \"b\"", "\"ba\""),
+        ("time.Duration", "time.ms(1000)", "time.ms(1)"),
+        ("Id<i64>", "one", "two"),
+        ("Id<i64>?", "Some(one)", "none"),
+    ];
+    let mut code = String::from("use std.arena\nuse std.time\n");
+    let mut main = String::from(
+        "pub fn main() {\n    let mut pool = Pool.new<i64>()\n    let one = pool.insert(1)\n    let two = pool.insert(1)\n",
+    );
+    for (index, (ty, value, other)) in values.iter().enumerate() {
+        code.push_str(&format!(
+            "fn check{index}(a: {ty}, same: {ty}, other: {ty}) -> bool\n    requires a == same and not (a != same)\n    requires a != other and not (a == other)\n{{\n    return true\n}}\n"
+        ));
+        main.push_str(&format!(
+            "    println(check{index}({value}, {value}, {other}))\n"
+        ));
+    }
+    // Narrow integers are ordered with their own sign.
+    code.push_str(
+        "fn ordered(a: i8, b: i8, c: u16, d: u16) -> bool\n    requires a < b and c > d\n{\n    return true\n}\n",
+    );
+    main.push_str("    println(ordered(i8(-1), i8(1), u16(65535), u16(1)))\n}\n");
+    fs::write(&source, code + &main).unwrap();
+    let expected = "true\n".repeat(values.len() + 1);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
+        expected
+    );
+    let binary = exe(&dir, "release");
+    let build = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(&binary)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    assert!(!text(&build).contains("'check"), "{}", text(&build));
+    assert!(!text(&build).contains("'ordered"), "{}", text(&build));
+    let run = Command::new(&binary).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        expected,
+        "{}",
+        text(&run)
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{expected}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

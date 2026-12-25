@@ -46,8 +46,13 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w4 — Map·Pool/Id 비교
 
-- [ ] **Map:** Map 순회와 borrowed lookup만 backend primitive(Cranelift, LLVM `avocet.map_eq`)로 남기고, value는 primitive 비교 또는 value 타입의 비교 함수로 비교한다. key 부재와 `none` 구분, 삽입 순서, NaN·signed zero, 두-word Id 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. runtime borrowed iterator/lookup의 clone/drop 부재 검증은 [`values.rs`](../../runtime/avocet-rt/src/values.rs)에 있다. WASM Map equality는 `E4017`이다. 전용 allocation/clone/drop/RC/COW 계측과 메모리 측정은 남아 있다.
-- [ ] **Pool/Id:** `IdentityEq`가 RFC-0023 및 ADR-0004대로 pool identity와 slot/generation 논리 handle identity를 비교하는지 검증한다. direct `Id` 및 `List<Id>`의 Cranelift JIT/LLVM parity에서 같은 handle, 다른 slot, 제거 후 재사용된 slot의 generation 차이와 다른 Pool identity를 확인했다. `Id<T>?`는 0 word niche라 primitive 비교다. Record field·Map value의 Id 비교는 Debug·Release에서 같은 결과를 낸다. RFC-0023 slot 폐기·`E3026`은 [0.1.6-w2](schedule-0.1.6.md#016-w2--u64-변환-계약-확정-및-rfc-0023-poolid-generation-소진-구현)에서 완료했고, LLVM의 `[Id<T>?]` List 미지원은 [0.1.6-w5](schedule-0.1.6.md#016-w5--다중-워드-tupleenum-상자와-closure-descriptor-캡처-rfc-0025-4단계)에서 선행 해소했다. WASM에서 `none`으로 만든 Record의 `Id<T>?` field가 `Some`으로 읽히던 결함도 같은 작업에서 고쳤다. stale handle 접근 가능성과 COW 분기 비교 행렬 검증은 남아 있다.
+- [x] **Map:** Map 순회와 borrowed lookup만 backend primitive(Cranelift, LLVM `avocet.map_eq`)로 남기고, value는 primitive 비교 또는 value 타입의 비교 함수로 비교한다. 17개 payload 타입을 7개 Map 형태에 넣은 행렬([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs))과 key 부재·`none` 구분, 삽입 순서, 삭제, NaN·signed zero, 두-word Id, 중첩 Map, COW 공유값([`value_eq_maps.avo`](../../tests/llvm_values/value_eq_maps.avo))을 JIT·Debug·Release에서 확인했다.
+  - **소유권 계측:** 비교를 늘려도 `borrowed_lookups`만 늘고 clone·drop·RC·COW·할당 횟수는 그대로다([`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs), [`ui_jit_tests.rs`](../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). 크기가 다르거나 key가 없으면 value를 비교하지 않는다.
+  - **메모리:** 순회와 lookup은 모든 저장 정책에서 전역 할당이 0회이고 사용 메모리가 늘지 않는다([`rt_map_storage_tests.rs`](../../runtime/avocet-rt/tests/rt_map_storage_tests.rs)). 항목 100만 개인 Map 둘을 5회 비교해도 Linux x86-64의 최대 메모리는 만들기만 할 때와 0.3 MiB 안에서 같다(`{i64: i64}` 105 MiB, Record value 147 MiB, `{str: str}` 187 MiB). 시간 기준선은 w6에서 잰다.
+  - **WASM 진단 결함:** 위치 없이 내부 함수 이름만 내던 WASM Map 비교 실패를 비교 위치의 `E4017`로 바꿨다([`codegen_support.rs`](../../crates/avocet-mir/src/codegen_support.rs)).
+- [x] **Pool/Id:** `IdentityEq`는 RFC-0023 및 ADR-0004대로 pool identity와 slot·generation을 비교한다. 단독, Optional, Result, List, Tuple, Record, Enum과 `requires`에서 같은 handle, 다른 slot, 재사용된 slot의 generation 차이, 다른 Pool을 JIT·Debug·Release·WASM에서 확인했다([`value_eq_identities.avo`](../../tests/llvm_values/value_eq_identities.avo), [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)).
+  - **접근 가능성·COW 분기:** stale handle은 복사본과 같지만 `get`·`contains`·`set`·`remove`는 실패한다. Pool 재배치는 identity를 바꾸지 않는다. COW 분기는 복사 전 handle을 공유하고, 복사 뒤 각각 발급한 handle은 ADR-0004의 제한대로 같을 수 있다. slot 폐기와 `E3026`은 [`std_core_arena_e2e.rs`](../../crates/avocet-cli/tests/std_core_arena_e2e.rs)에서 확인한다.
+  - **계약식 결함:** `Id<T>`를 비교하는 `requires`·`ensures`가 LLVM에서는 Cranelift로 전환되고 WASM에서는 빌드에 실패했다. WASM의 좁은 정수도 복합 조건에서 실패했다. [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)에서 본문과 같은 비교로 하강한다.
 
 ### 0.1.7-w5 — 평가 순서 및 소유권 검증
 
@@ -68,4 +73,4 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ## Status
 
-진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서 검증했다. 남은 LANG-6 작업은 w4~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
+진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서, w4의 Map·Pool/Id 비교를 지원하는 모든 backend에서 검증했다. 남은 LANG-6 작업은 w5~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
