@@ -104,7 +104,7 @@
 - [ ] PKG-10: `terminal` 패키지를 새 선언으로 옮기고 이를 Git 의존성으로 쓰는 앱을 Windows와 Linux에서 검증한다.
 - PKG-6~9는 함께 배포한다. 캐시 검증과 원자적 게시 없이 네이티브 빌드를 먼저 활성화하지 않는다.
 - 선행 조건: 0.1.8의 PKG-1, PKG-2, TOOL-5.
-- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [ADR-0026](../adr/0026-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
+- 근거: [PKG-6~10](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.9.md), [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md).
 
 ## 공통 완료 조건
 

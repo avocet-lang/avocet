@@ -6,7 +6,7 @@ status: active
 implementation: not-started
 since: v0.1.9
 last-reviewed: 2026-12-26
-related: [RFC-0024, RFC-0029, ADR-0026, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-RT-001]
+related: [RFC-0024, RFC-0029, ADR-0027, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-RT-001]
 ---
 
 # 패키지 C 소스의 네이티브 빌드
@@ -266,4 +266,4 @@ SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 �
 
 ## Related Documents
 
-[RFC-0029](../../rfcs/0029-native-build-support.md) · [ADR-0026](../../adr/0026-declarative-native-builds.md) · [패키지 관리자](package-manager.md) · [작업 공간 빌드 캐시](workspace-build-cache.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md)
+[RFC-0029](../../rfcs/0029-native-build-support.md) · [ADR-0027](../../adr/0027-declarative-native-builds.md) · [패키지 관리자](package-manager.md) · [작업 공간 빌드 캐시](workspace-build-cache.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md)

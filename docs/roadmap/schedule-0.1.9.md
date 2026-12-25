@@ -6,7 +6,7 @@
 
 ## Related Documents
 
-- [0.1 마일스톤](milestone-0.1.md) · [RFC-0029](../rfcs/0029-native-build-support.md) · [ADR-0026](../adr/0026-declarative-native-builds.md)
+- [0.1 마일스톤](milestone-0.1.md) · [RFC-0029](../rfcs/0029-native-build-support.md) · [ADR-0027](../adr/0027-declarative-native-builds.md)
 - [네이티브 빌드 설계](../design/tooling/native-build.md) · [패키지 관리자 설계](../design/tooling/package-manager.md) · [작업 공간 빌드 캐시](../design/tooling/workspace-build-cache.md) · [FFI 설계](../design/runtime/ffi.md)
 - [매니페스트 표준](../spec/package-manifest.ko.md) · [CLI 레퍼런스](../reference/cli.md) · [빌드 안내서](../guides/avocet-build.md)
 - [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)

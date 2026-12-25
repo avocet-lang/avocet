@@ -1,6 +1,6 @@
 ---
 title: 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다
-id: ADR-0026
+id: ADR-0027
 type: adr
 status: active
 implementation: not-started
@@ -9,7 +9,7 @@ last-reviewed: 2026-12-26
 related: [RFC-0024, RFC-0029, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-TOOL-006]
 ---
 
-# ADR-0026: 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다
+# ADR-0027: 패키지의 C 소스는 선언형으로 소스 밖에서 빌드한다
 
 ## Context
 

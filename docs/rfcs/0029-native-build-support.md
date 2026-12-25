@@ -4,7 +4,7 @@
 - **작성일:** 2026-12-26
 - **승인일:** 2026-12-26
 - **관련 구성 요소:** `avocet-pkg`, CLI, FFI, 네이티브 링커, 작업 공간 빌드 캐시
-- **관련 문서:** [ADR-0026](../adr/0026-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md), [RFC-0024](0024-package-resolution-and-update.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 관리자 설계](../design/tooling/package-manager.md), [작업 공간 빌드 캐시](../design/tooling/workspace-build-cache.md), [FFI 설계](../design/runtime/ffi.md)
+- **관련 문서:** [ADR-0027](../adr/0027-declarative-native-builds.md), [네이티브 빌드 설계](../design/tooling/native-build.md), [RFC-0024](0024-package-resolution-and-update.md), [매니페스트 표준](../spec/package-manifest.ko.md), [패키지 관리자 설계](../design/tooling/package-manager.md), [작업 공간 빌드 캐시](../design/tooling/workspace-build-cache.md), [FFI 설계](../design/runtime/ffi.md)
 
 ## Summary
 
