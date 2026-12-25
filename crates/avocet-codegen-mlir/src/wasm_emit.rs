@@ -2332,7 +2332,10 @@ impl<'a> WasmFnCompiler<'a> {
                         if op_name == "avocet.stack_list" {
                             self.emit_static_header(res);
                         }
-                        for (index, (value, ty)) in operands.iter().enumerate() {
+                        // An element of size 0 (`()`) has no bytes to store.
+                        let zero_sized = attr_int(attrs, "elem_size") == Some(0);
+                        let stored = if zero_sized { &[] } else { operands.as_slice() };
+                        for (index, (value, ty)) in stored.iter().enumerate() {
                             let stride = attr_int(attrs, "stride").unwrap_or(8).max(1) as u32;
                             let elem_addr = self.alloc_anon_local(WasmValType::I32);
                             self.emit_get(res, WasmValType::I32);

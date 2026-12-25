@@ -802,36 +802,16 @@ fn run_everywhere(name: &str, expected: &str) {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Found by the matrix: an unannotated binding (`let out = none`) learned its type only from
-/// an assignment, so returning it as `Id<T>?` crashed Cranelift, a tuple read it as present and
-/// `Result<Id<T>, str>` failed the allocation audit.
-#[test]
-fn open_bindings_take_the_type_of_their_use_in_every_backend() {
-    run_everywhere("open_bindings", "7\n");
-}
-
-/// Found by the matrix: LLVM Release read and wrote `[()]` elements as 8-byte words in a list
-/// laid out with stride 1, and could not push to `[bool]`.
-#[test]
-fn zero_sized_and_bool_list_elements_match_across_backends() {
-    run_everywhere("zero_sized_lists", "407\n152\n");
-}
-
-/// Record and tuple fields of type `()` occupy no bytes. LLVM Release stored them as words,
-/// which overwrote the next field or wrote past the record (found by ASAN in 0.1.6-w7).
-#[test]
-fn zero_sized_record_and_tuple_fields_match_across_backends() {
-    let expected = "10\n403\n9\n55\n1148\n";
-    run_everywhere("zero_sized_fields", expected);
-    // WASM shares the field lowering and stored the field too, printing a garbage `b`.
-    let dir = scratch("zero_sized_fields_wasm");
+fn run_in_wasm(name: &str, expected: &str) {
+    let dir = scratch(&format!("{name}_wasm"));
     let wasm = dir.join("case.wasm");
     let build = avocet()
         .args(["build", "--target=wasm32-wasip2", "-o"])
         .arg(&wasm)
         .arg(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/llvm_values/zero_sized_fields.avo"),
+                .join("../../tests/llvm_values")
+                .join(format!("{name}.avo")),
         )
         .output()
         .unwrap();
@@ -861,4 +841,38 @@ fn zero_sized_record_and_tuple_fields_match_across_backends() {
         assert_eq!(stdout(&run), format!("{expected}ok\n"), "wasm stdout");
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Found by the matrix: an unannotated binding (`let out = none`) learned its type only from
+/// an assignment, so returning it as `Id<T>?` crashed Cranelift, a tuple read it as present and
+/// `Result<Id<T>, str>` failed the allocation audit.
+#[test]
+fn open_bindings_take_the_type_of_their_use_in_every_backend() {
+    run_everywhere("open_bindings", "7\n");
+}
+
+/// Found by the matrix: LLVM Release read and wrote `[()]` elements as 8-byte words in a list
+/// laid out with stride 1, and could not push to `[bool]`.
+#[test]
+fn zero_sized_and_bool_list_elements_match_across_backends() {
+    run_everywhere("zero_sized_lists", "407\n152\n");
+}
+
+/// LLVM Release handed a function with a stack-promoted `[()]` literal to Cranelift because it
+/// expected word elements. WASM stored each element as a word, past the end of the list.
+#[test]
+fn zero_sized_list_literals_match_across_backends() {
+    let expected = "true\nfalse\ntrue\ntrue\n6\n1243\ntrue\n198\n640000\n";
+    run_everywhere("zero_sized_list_literals", expected);
+    run_in_wasm("zero_sized_list_literals", expected);
+}
+
+/// Record and tuple fields of type `()` occupy no bytes. LLVM Release stored them as words,
+/// which overwrote the next field or wrote past the record (found by ASAN in 0.1.6-w7).
+#[test]
+fn zero_sized_record_and_tuple_fields_match_across_backends() {
+    let expected = "10\n403\n9\n55\n1148\n";
+    run_everywhere("zero_sized_fields", expected);
+    // WASM shares the field lowering and stored the field too, printing a garbage `b`.
+    run_in_wasm("zero_sized_fields", expected);
 }

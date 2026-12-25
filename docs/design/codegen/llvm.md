@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-25
 related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, RFC-0003, RFC-0012]
 ---
 
@@ -50,7 +50,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 네이티브 리스트 읽기는 [공통 값 배치](../memory/value-layout.md)와 런타임의 리스트 헤더 오프셋을 사용한다. 범위 검사가 통과하거나 앞선 패스가 유효한 범위를 증명하면, 원소 버퍼에 `index × stride`를 더해 원소를 해당 타입의 폭과 정렬로 읽는다. 중첩 리스트의 바깥 원소는 행 포인터다. 행을 읽은 뒤 행의 배치를 사용해 안쪽 원소를 읽는다. 읽기는 값을 빌리며, 원소가 읽기 이후에도 살아 있어야 할 때 필요한 참조 카운트 조작은 MIR이 결정한다.
 
-원소 간격과 크기는 MLIR 원소 타입이 아니라 공통 값 배치에서 온다. `list_push`·리스트 초기화 연산은 `elem_size` 속성을 싣고, 인라인 한 워드 경로는 간격과 크기가 모두 8일 때만 쓴다. 배치 크기가 0인 원소(현재 `()`)는 메모리를 읽거나 쓰지 않는다. `push`는 런타임이 길이만 늘리고, 인덱스 읽기는 범위 검사 뒤 상수를 내며, 인덱스 쓰기는 범위 검사와 COW 뒤 아무것도 저장하지 않는다. 이 규칙은 `()`만이 아니라 배치 크기가 0인 모든 원소 타입에 적용된다. `[bool]`의 `push`도 1바이트 간격으로 하강한다. [실행 검증](../../../tests/llvm_values/zero_sized_lists.avo)
+원소 간격과 크기는 MLIR 원소 타입이 아니라 공통 값 배치에서 온다. `list_push`·리스트 초기화 연산은 `elem_size` 속성을 싣고, 인라인 한 워드 경로는 간격과 크기가 모두 8일 때만 쓴다. 배치 크기가 0인 원소(현재 `()`)는 메모리를 읽거나 쓰지 않는다. `push`는 런타임이 길이만 늘리고, 인덱스 읽기는 범위 검사 뒤 상수를 내며, 인덱스 쓰기는 범위 검사와 COW 뒤 아무것도 저장하지 않는다. 스택에 두는 리터럴(`stack_list`)은 헤더와 길이만 쓰며, Release의 함수 선택도 `elem_size`가 0이면 한 워드 간격을 요구하지 않는다. 이 규칙은 `()`만이 아니라 배치 크기가 0인 모든 원소 타입에 적용된다. `[bool]`의 `push`도 1바이트 간격으로 하강한다. [실행 검증](../../../tests/llvm_values/zero_sized_lists.avo), [리터럴 검증](../../../tests/llvm_values/zero_sized_list_literals.avo)
 
 레코드와 튜플의 필드도 같다. 공통 배치는 크기 0인 필드에 바이트를 주지 않으므로 그 오프셋은 다음 필드의 오프셋이나 레코드 크기와 같다. 생성 연산(`alloc_struct`, `stack_struct`, `tuple`, 재사용 할당)은 그런 필드에 `field_size_<i>` = 0을 싣고 LLVM은 저장을 내지 않는다. 필드 읽기는 상수가 되고 필드 쓰기는 사라진다. 클로저 캡처의 `value_size_<i>` = 0과 같은 규칙이다. enum payload와 옵션·`Result` 상자는 payload마다 최소 한 워드를 두므로 해당하지 않는다. `0.1.6-w7` 이전에는 한 워드를 저장해 이웃 필드를 덮거나 레코드 끝을 넘었다(ASAN 감사에서 발견). [실행 검증](../../../tests/llvm_values/zero_sized_fields.avo)
 

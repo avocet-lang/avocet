@@ -961,7 +961,10 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             && operands.iter().all(|(_, ty)| ty == elem.as_ref())
                             && stride
                                 == Some(crate::llvm_lower::llvm_size_for_ty(elem) as i64));
-                    ((words || boxed) && stride == Some(8)) || scalar
+                    // A `()` element is the word 0 as a value and has no bytes in the list.
+                    let zero_sized =
+                        words && crate::llvm_lower::find_int_attr(attrs, "elem_size") == Some(0);
+                    ((words || boxed) && stride == Some(8)) || scalar || zero_sized
                 }
                 "avocet.cmp_eq" => matches!(
                     operands.as_slice(),

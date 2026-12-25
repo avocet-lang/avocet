@@ -58,7 +58,6 @@
   - **`std.json` (`std.json.encode`·`std.json.decode`) LLVM 하강 미지원:** `avocet-codegen-mlir`에 `std.json.*` 하강 경로가 없어 JSON 직렬화·역직렬화를 호출하는 함수는 Release 빌드에서 Cranelift로 폴백된다(예: [`map_narrow_json.avo`](../../tests/llvm_values/map_narrow_json.avo)의 `check_json` — `operation 'std.json.decode'`).
   - **`std.time` 생성·호출 함수의 LLVM 하강 미지원 (`Duration` 직접 생성 불가):** `std.time.ms`·`sec`·`us`·`ns`·`secs_f64` 등 `Duration` 생성자와 시간 연산을 호출하는 함수가 `operation 'std.time.ms'` 등으로 Cranelift에 남아, LLVM 함수 내부에서 `Duration`을 직접 생성하지 못하고 Cranelift 호출자에서 생성해 매개변수로 전달해야 한다([LLVM 제한](../design/codegen/llvm.md#known-limitations), [`verify-map-asan.py`](../../tools/verify-map-asan.py)).
   - **Map 레코드 필드 투영 뒤 `.len` 메서드 호출:** [`map_record_projection.avo`](../../tests/llvm_values/map_record_projection.avo)의 `record_field_projection`에서 `method '.len'`이 LLVM으로 하강되지 않고 Cranelift로 폴백된다.
-- **함수 밖으로 나가지 않는 `[()]` 리터럴의 LLVM 하강:** `let a = [(), ()]`처럼 스택에 두는 리스트 리터럴의 원소가 `()`이면 `operation 'avocet.stack_list(i64, i64)'`로 함수 전체가 Cranelift로 전환된다. 결과는 맞고, 힙에 두는 `[()]`와 `[()]`의 `==`는 LLVM으로 하강한다.
 - Release의 Cranelift 자동 전환 제거. LLVM이 없을 때의 설치 안내와 오류 동작을 먼저 정한다. [초기 제안](../archive/historical-plans/llvm-lowering-completion-plan.md#l8-release-자동-fallback-제거-및-정책-전환-p0-최종-단계)
 - WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)

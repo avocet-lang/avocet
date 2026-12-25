@@ -383,7 +383,7 @@ fn scalars_and_variants_compare_by_value_in_llvm_release() {
             );
             continue;
         }
-        // Only functions that build a `std.time` value or a `[()]` literal stay on Cranelift.
+        // Only functions that build a `std.time` value stay on Cranelift.
         for function in ["__eq$", "eq_", "same_", "units"] {
             assert!(!log.contains(&format!("'{function}")), "{log}");
         }
