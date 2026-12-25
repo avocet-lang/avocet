@@ -38,6 +38,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.6-hotfix-value-storage-linux.md](benchmarks/0.1.6-hotfix-value-storage-linux.md) | 0.1.6 풀·`[str]` 성능 회귀 hotfix 뒤 `0.1.5` 대비 15회 교대 비교, 커밋별 원인 실험과 Cranelift 배치 민감도 (Linux) |
 | [0.1.6-w7-value-storage-linux.md](benchmarks/0.1.6-w7-value-storage-linux.md) | `0.1.5` 대비 풀·리스트·클로저·`RFC-0023` 재사용 워크로드 15회 교대 비교와 커밋별 회귀 분해 (Linux) |
 | [0.1.6-w4-pool-descriptor-windows.md](benchmarks/0.1.6-w4-pool-descriptor-windows.md) | `Pool<T>`의 `ValueDescriptorV1` 이관 전후 삽입·조회·교체·그래프 순회 15회 교대 비교 (Windows) |
 | [0.1.6-w5-boxes-closures-windows.md](benchmarks/0.1.6-w5-boxes-closures-windows.md) | 다중 워드 상자와 클로저 descriptor 이관 전후 클로저 생성·호출과 enum 상자 15회 교대 비교 (Windows) |

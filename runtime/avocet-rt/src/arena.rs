@@ -212,6 +212,11 @@ impl<T> Id<T> {
 struct Slot<T> {
     /// `1..=u32::MAX` for `Live(g)` / `Free(g)`; `0` is the internal sentinel for `Retired`
     /// slots (RFC-0023) and is never issued in a live `Id<T>`.
+    ///
+    /// Invariant: a slot with generation `0` holds no value, because `remove` and `clear_with`
+    /// take the value before retiring the slot. Lookups therefore need no separate check for a
+    /// generation-`0` handle: it either names a `Retired` slot, whose value is `None`, or does
+    /// not match the slot's generation.
     generation: u32,
     value: Option<T>,
 }
@@ -331,7 +336,6 @@ impl<T> Pool<T> {
     #[inline]
     pub fn contains(&self, id: Id<T>) -> bool {
         id.pool_id == self.pool_id
-            && id.generation != 0
             && self
                 .slots
                 .get(id.index as usize)
@@ -342,10 +346,11 @@ impl<T> Pool<T> {
     /// out-of-bounds, stale (removed/reused), or retired.
     #[inline]
     pub fn get(&self, id: Id<T>) -> Option<&T> {
-        if id.pool_id != self.pool_id || id.generation == 0 {
+        if id.pool_id != self.pool_id {
             return None;
         }
         let slot = self.slots.get(id.index as usize)?;
+        debug_assert!(slot.generation != 0 || slot.value.is_none());
         if slot.generation == id.generation {
             slot.value.as_ref()
         } else {
@@ -356,10 +361,11 @@ impl<T> Pool<T> {
     /// Returns a mutable reference to the element identified by `id`, or `None` if stale or retired.
     #[inline]
     pub fn get_mut(&mut self, id: Id<T>) -> Option<&mut T> {
-        if id.pool_id != self.pool_id || id.generation == 0 {
+        if id.pool_id != self.pool_id {
             return None;
         }
         let slot = self.slots.get_mut(id.index as usize)?;
+        debug_assert!(slot.generation != 0 || slot.value.is_none());
         if slot.generation == id.generation {
             slot.value.as_mut()
         } else {
@@ -381,10 +387,11 @@ impl<T> Pool<T> {
     /// Removes and returns the value at `id`, incrementing the slot's generation (or retiring
     /// it permanently at `u32::MAX`) so all existing copies of `id` immediately become stale.
     pub fn remove(&mut self, id: Id<T>) -> Option<T> {
-        if id.pool_id != self.pool_id || id.generation == 0 {
+        if id.pool_id != self.pool_id {
             return None;
         }
         let slot = self.slots.get_mut(id.index as usize)?;
+        debug_assert!(slot.generation != 0 || slot.value.is_none());
         if slot.generation != id.generation {
             return None;
         }
@@ -632,11 +639,27 @@ fn moves_word(descriptor: &ValueDescriptorV1, value: *const u8) -> bool {
 struct NativePool {
     storage: PoolStorage,
     descriptor: ValueDescriptorV1,
+    /// The width of a trivial one-word value (1, 2, 4 or 8) that `avocet_arena_set_word_v1`
+    /// writes, or `0` when the values have a clone or release or are not stored in one word.
+    /// Derived from `descriptor` once so the word entry checks one byte.
+    word_size: u8,
+}
+
+/// [`NativePool::word_size`] for `descriptor`.
+fn word_size(descriptor: &ValueDescriptorV1) -> u8 {
+    let trivial = descriptor.clone_into.is_none() && descriptor.drop_at.is_none();
+    match descriptor.size {
+        1 | 2 | 4 | 8 if trivial && descriptor.storage_policy() == StoragePolicy::Inline8 => {
+            descriptor.size as u8
+        }
+        _ => 0,
+    }
 }
 
 impl NativePool {
     fn try_new(capacity: usize, descriptor: ValueDescriptorV1) -> Result<Self, PoolExhaustionKind> {
         Ok(Self {
+            word_size: word_size(&descriptor),
             storage: match descriptor.storage_policy() {
                 StoragePolicy::ZeroSized => PoolStorage::Zero(Pool::try_with_capacity(capacity)?),
                 StoragePolicy::Inline8 => PoolStorage::Inline8(Pool::try_with_capacity(capacity)?),
@@ -669,6 +692,7 @@ impl NativePool {
                 PoolStorage::Indirect(p) => PoolStorage::Indirect(p.empty_copy()),
             },
             descriptor: self.descriptor,
+            word_size: self.word_size,
         };
         match (&self.storage, &mut copy.storage) {
             (PoolStorage::Zero(s), PoolStorage::Zero(d)) => copy_into(s, d, &self.descriptor),
@@ -907,6 +931,18 @@ pub unsafe extern "C" fn avocet_arena_replace_owned_v1(
         unsafe { ptr::swap_nonoverlapping(slot, value, 1) };
         return ARENA_OK;
     }
+    unsafe { replace_general(arena, pool_id, raw_id, value) }
+}
+
+/// [`avocet_arena_replace_owned_v1`] for any descriptor, apart from the word path so that path
+/// needs no frame.
+#[inline(never)]
+unsafe fn replace_general(
+    arena: &mut NativePool,
+    pool_id: u64,
+    raw_id: u64,
+    value: *mut u8,
+) -> i32 {
     if !arena.accepts(value) {
         return ARENA_INVALID;
     }
@@ -920,6 +956,73 @@ pub unsafe extern "C" fn avocet_arena_replace_owned_v1(
             None => ARENA_STALE,
         }
     })
+}
+
+/// Overwrites the value at the handle with `value`: the register form of
+/// [`avocet_arena_replace_owned_v1`] for a pool of trivial values of at most one word, which
+/// Cranelift calls (ADR-0025 Q4). Such a value has no clone or release, so the displaced one is
+/// dropped in place rather than returned. `value` holds the element as an unsigned integer of its
+/// width (`descriptor.size` bytes: 1, 2, 4 or 8). The slot, its generation and the handle checks
+/// are those of the descriptor entry points: this is a calling convention, not another storage.
+///
+/// Returns [`ARENA_OK`], [`ARENA_STALE`] for a stale handle (the pool is unchanged), or
+/// [`ARENA_INVALID`] when `arena` is null or its descriptor is not a trivial `Inline8` value.
+///
+/// # Safety
+/// `arena` must be null or a uniquely owned pool from this ABI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_arena_set_word_v1(
+    arena: *mut u8,
+    pool_id: u64,
+    raw_id: u64,
+    value: u64,
+) -> i32 {
+    if arena.is_null() {
+        return ARENA_INVALID;
+    }
+    let arena = unsafe { &mut *arena.cast::<NativePool>() };
+    if arena.word_size != 8 {
+        return unsafe { set_narrow_word(arena, pool_id, raw_id, value) };
+    }
+    debug_assert!(matches!(arena.storage, PoolStorage::Inline8(_)));
+    let PoolStorage::Inline8(pool) = &mut arena.storage else {
+        // SAFETY: `word_size` is nonzero only for `Inline8` storage (`word_size`, `try_new`),
+        // and neither changes after the pool is made.
+        unsafe { std::hint::unreachable_unchecked() }
+    };
+    let Some(slot) = pool.get_mut(Id::from_raw_parts(pool_id, raw_id)) else {
+        return ARENA_STALE;
+    };
+    // SAFETY: an `Inline8` slot is 8 bytes and 8-aligned.
+    unsafe { slot.as_mut_ptr().cast::<u64>().write(value) };
+    ARENA_OK
+}
+
+/// [`avocet_arena_set_word_v1`] for a value narrower than a word or a pool that takes no words,
+/// apart from the `u64` path so that path checks one byte before the slot.
+///
+/// # Safety
+/// As [`avocet_arena_set_word_v1`].
+#[cold]
+#[inline(never)]
+unsafe fn set_narrow_word(arena: &mut NativePool, pool_id: u64, raw_id: u64, value: u64) -> i32 {
+    let size = arena.word_size;
+    let (1 | 2 | 4, PoolStorage::Inline8(pool)) = (size, &mut arena.storage) else {
+        return ARENA_INVALID;
+    };
+    let Some(slot) = pool.get_mut(Id::from_raw_parts(pool_id, raw_id)) else {
+        return ARENA_STALE;
+    };
+    let slot = slot.as_mut_ptr();
+    // SAFETY: the slot is 8 bytes, 8-aligned, and holds a value of `size` bytes at its start.
+    unsafe {
+        match size {
+            4 => slot.cast::<u32>().write(value as u32),
+            2 => slot.cast::<u16>().write(value as u16),
+            _ => slot.write(value as u8),
+        }
+    }
+    ARENA_OK
 }
 
 /// Removes the value at the handle, which becomes stale, and moves it to `out`, or returns
@@ -1218,6 +1321,88 @@ mod descriptor_tests {
             [Aligned([1; 4]), Aligned([2; 4]), Aligned([3; 4])],
             Aligned([9; 4]),
         );
+    }
+
+    /// `avocet_arena_set_word_v1` writes the same slot the descriptor entry points read, for
+    /// every trivial width, and rejects a pool whose values are not trivial one-word values.
+    fn word_set_round_trip<T: Copy + PartialEq + std::fmt::Debug>(first: T, next: T, bits: u64) {
+        let pool = new_pool(&ValueDescriptorV1::trivial(size_of::<T>(), align_of::<T>()));
+        let mut value = first;
+        let mut id = [0; 2];
+        unsafe {
+            assert_eq!(
+                avocet_arena_insert_owned_v1(pool, (&raw mut value).cast(), &mut id),
+                ARENA_OK
+            );
+            let (pool_id, raw) = (id[1], id[0]);
+            assert_eq!(avocet_arena_set_word_v1(pool, pool_id, raw, bits), ARENA_OK);
+            let mut out = first;
+            assert_eq!(
+                avocet_arena_get_owned_v1(pool, pool_id, raw, (&raw mut out).cast()),
+                ARENA_OK
+            );
+            assert_eq!(out, next);
+            // The descriptor entry points see the word, and a stale handle changes nothing.
+            let mut back = first;
+            assert_eq!(
+                avocet_arena_replace_owned_v1(pool, pool_id, raw, (&raw mut back).cast()),
+                ARENA_OK
+            );
+            assert_eq!(back, next);
+            let mut removed = next;
+            assert_eq!(
+                avocet_arena_remove_owned_v1(pool, pool_id, raw, (&raw mut removed).cast()),
+                ARENA_OK
+            );
+            assert_eq!(removed, first);
+            assert_eq!(
+                avocet_arena_set_word_v1(pool, pool_id, raw, bits),
+                ARENA_STALE
+            );
+            assert_eq!(avocet_arena_len(pool), 0);
+            assert!(avocet_arena_drop(pool));
+        }
+    }
+
+    #[test]
+    fn word_set_shares_the_slot_and_handle_checks_of_the_descriptor_entry_points() {
+        word_set_round_trip(false, true, 1);
+        word_set_round_trip(1u8, 255u8, 255);
+        word_set_round_trip(-3i16, i16::MIN, i16::MIN as u16 as u64);
+        word_set_round_trip(7i32, -123_456i32, -123_456i32 as u32 as u64);
+        word_set_round_trip(1.5f32, -2.25f32, u64::from((-2.25f32).to_bits()));
+        word_set_round_trip(1u64, u64::MAX, u64::MAX);
+        word_set_round_trip(1.0f64, -0.5f64, (-0.5f64).to_bits());
+    }
+
+    #[test]
+    fn word_set_rejects_pools_of_values_that_are_not_trivial_words() {
+        unsafe {
+            assert_eq!(
+                avocet_arena_set_word_v1(ptr::null_mut(), 0, 0, 0),
+                ARENA_INVALID
+            );
+            let boxes = new_pool(&BOXES);
+            let (pool_id, raw) = insert_ptr(boxes, boxed(0));
+            assert_eq!(
+                avocet_arena_set_word_v1(boxes, pool_id, raw, 0),
+                ARENA_INVALID
+            );
+            assert_eq!(avocet_arena_len(boxes), 1, "the value is untouched");
+            assert!(avocet_arena_drop(boxes));
+            let pairs = new_pool(&ValueDescriptorV1::trivial(16, 8));
+            let mut pair = [1u64, 2];
+            let mut id = [0; 2];
+            assert_eq!(
+                avocet_arena_insert_owned_v1(pairs, (&raw mut pair).cast(), &mut id),
+                ARENA_OK
+            );
+            assert_eq!(
+                avocet_arena_set_word_v1(pairs, id[1], id[0], 0),
+                ARENA_INVALID
+            );
+            assert!(avocet_arena_drop(pairs));
+        }
     }
 
     #[test]
@@ -1574,12 +1759,23 @@ mod rfc0023_tests {
         assert_eq!(pool.remove(id_max), None);
         let forged_zero = Id::from_parts(pool.pool_id, 0, 0);
         assert_eq!(pool.get(forged_zero), None);
+        assert_eq!(pool.get_mut(forged_zero), None);
         assert!(!pool.contains(forged_zero));
+        assert!(!pool.set(forged_zero, 41));
+        assert_eq!(pool.remove(forged_zero), None);
 
         // Next insert must allocate a fresh slot index (1), never reusing retired slot 0
         let id_fresh = pool.insert(50);
         assert_eq!(id_fresh.index(), 1);
         assert_eq!(id_fresh.generation(), 1);
+
+        // A generation-0 handle to a live slot is invalid too: generations never match 0
+        let forged_live = Id::from_parts(pool.pool_id, 1, 0);
+        assert_eq!(pool.get(forged_live), None);
+        assert!(!pool.contains(forged_live));
+        assert!(!pool.set(forged_live, 51));
+        assert_eq!(pool.remove(forged_live), None);
+        assert_eq!(pool.get(id_fresh), Some(&50));
         assert_invariants(&pool);
 
         // clear() retires Live(u32::MAX), advances Live(g < u32::MAX), and leaves Free/Retired untouched

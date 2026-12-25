@@ -97,7 +97,10 @@ pub(super) fn branch_if_shared(builder: &mut FunctionBuilder<'_>, value: Value) 
 }
 
 /// Emits a copy of the object `old` of type `ty` that holds a reference of its own to each heap
-/// child, and returns it. The caller releases `old` and stores the copy where `old` was.
+/// child, releases `old` with `release_old`, and returns the copy, which the caller stores where
+/// `old` was. A failed descriptor copy raises an invariant trap and returns from the function
+/// (`ret_ty`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn copy_value(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,
@@ -105,6 +108,8 @@ pub(super) fn copy_value(
     meta: &ProgramMeta<'_>,
     old: Value,
     ty: &Ty,
+    ret_ty: types::Type,
+    release_old: impl FnOnce(&mut FunctionBuilder<'_>),
 ) -> Result<Value, String> {
     // Maps and pools copy their storage through the descriptor they were created with.
     let descriptor_copy = match ty {
@@ -123,15 +128,23 @@ pub(super) fn copy_value(
             .icmp_imm(cranelift_codegen::ir::condcodes::IntCC::Equal, status, 0);
         let success = builder.create_block();
         let failure = builder.create_block();
+        // Both follow the copy, which only a shared object takes.
+        builder.set_cold_block(success);
+        builder.set_cold_block(failure);
         builder.ins().brif(ok, success, &[], failure, &[]);
+        // The failure path does not rejoin: a join here would make every value live across the
+        // copy a parameter of the block after each uniqueness check, also on the unique path.
         builder.switch_to_block(failure);
-        let trap_id = builder.ins().iconst(
-            types::I64,
+        super::emit_trap_return(
+            builder,
+            rt.trap,
+            ret_ty,
             avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
         );
-        builder.ins().call(rt.trap, &[trap_id]);
-        builder.ins().jump(success, &[]);
         builder.switch_to_block(success);
+        // Load the copy after `old` is released, so the two are never live together and the
+        // block after the uniqueness check can keep the object where `old` was.
+        release_old(builder);
         return Ok(builder.ins().stack_load(types::I64, slot, 0));
     }
     if let Ty::List(elem) = ty {
@@ -140,6 +153,7 @@ pub(super) fn copy_value(
         if avocet_mir::needs_rc(elem) {
             builder.ins().call(rt.list_dup_elems, &[copy]);
         }
+        release_old(builder);
         return Ok(copy);
     }
     let words: Vec<Ty> = match ty {
@@ -173,6 +187,7 @@ pub(super) fn copy_value(
             builder.ins().call(rt.dup, &[word]);
         }
     }
+    release_old(builder);
     Ok(copy)
 }
 

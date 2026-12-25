@@ -1,6 +1,6 @@
 # Hotfix: 0.1.6 풀·`[str]` 워크로드의 실행 속도 회귀
 
-상태: `draft` | 담당: `미정` | 작성일: `2026-12-25`
+상태: `complete` | 담당: 구현 완료 | 작성일: `2026-12-25`
 
 ## 문제
 
@@ -82,10 +82,12 @@ python3 tests/benchmarks/value_storage/measure_release_pair.py \
 
 | ID | 원인 | 해당 커밋·백엔드 | 근거 | 판정 |
 | --- | --- | --- | --- | --- |
-| **L** | 런타임 함수의 코드 배치(정렬·주소) 변화 | `6d10d20` 양 백엔드 전 작업(+5.7~17.3%), `2f62b0d` Cranelift `pool_str_get`(+21.5%) | `6d10d20`: `pool_reuse`의 생성 IR이 같다. `arena.rs`·`deferred.rs`는 바뀌지 않았고 반복문이 부르는 `avocet_arena_{get,insert,remove}_owned_v1`, `avocet_tagged_new1`, `avocet_drop_deferred`, `main`의 기계어가 같다. 주소와 64바이트 정렬만 다르다(`avocet_arena_remove_owned_v1` 48→16, `avocet_drop_deferred` 0→16). `2f62b0d`: Cranelift `main`의 구조가 같고(명령 345→343, 레지스터 배정만 다름) 부르는 런타임 함수 16개의 명령 수가 모두 같으며 정렬만 다르다. | `6d10d20`은 확인, `2f62b0d`는 가설 |
+| **L** | 런타임 함수의 코드 배치(정렬·주소) 변화 | `6d10d20` 양 백엔드 전 작업(+5.7~17.3%), `2f62b0d` Cranelift `pool_str_get`(+21.5%) | `6d10d20`: `pool_reuse`의 생성 IR이 같다. `arena.rs`·`deferred.rs`는 바뀌지 않았고 반복문이 부르는 `avocet_arena_{get,insert,remove}_owned_v1`, `avocet_tagged_new1`, `avocet_drop_deferred`, `main`의 기계어가 같다. 주소와 64바이트 정렬만 다르다(`avocet_arena_remove_owned_v1` 48→16, `avocet_drop_deferred` 0→16). `2f62b0d`: Cranelift `main`의 구조가 같고(명령 345→343, 레지스터 배정만 다름) 부르는 런타임 함수 16개의 명령 수가 모두 같으며 정렬만 다르다. | 부정 (H1). 실제 원인은 A·D |
 | **R** | `RFC-0023`이 `Pool::get`·`get_mut`에 추가한 `id.generation == 0` 분기 | `dd67143` LLVM `pool_get_set`(+18.8%), Cranelift(+5.9%) | 생성 IR의 차이는 `Pool.new`·`insert` 뒤 소진 검사뿐이고 반복문 밖이다. 런타임 `avocet_arena_get` 24→27, `avocet_arena_set` 21→24 명령. [`arena.rs`](../../runtime/avocet-rt/src/arena.rs)의 `get`·`get_mut`·`contains`·`remove`에 추가된 검사와 일치한다. 이 분기는 중복이다. `Retired` slot은 세대 0이지만 `remove`와 `clear`가 값을 먼저 꺼내므로 `value`가 항상 `None`이고, 세대 0 ID는 `slot.value`에서 이미 `None`이 된다. | 확인 |
 | **C** | Cranelift가 descriptor ABI(`avocet_arena_replace_owned_v1`·`insert_owned_v1`)를 부르는 호출 지점 | `93b15f5` Cranelift `pool_get_set`(+32.3%), `pool_insert`(+9.4%), `pool_reuse`(+8.4%) | `0.1.5`의 `avocet_arena_set(arena, pool_id, raw_id, val: i64) -> i64`는 명령 23개였다. 값을 레지스터로 받아 slot을 덮어쓰고 살아 있는지(0·1)만 돌려줬으며, 이전 값은 돌려주지 않았다. 지금은 값을 스택 슬롯에 저장해 포인터로 넘긴다. 런타임은 slot과 값을 맞바꿔 밀려난 값을 스택 슬롯에 다시 쓰고, 호출자는 상태 코드(0 성공, 5 이전 세대, 그 밖은 불변식 trap)를 검사한다. 해제가 필요 없는 원소라면 호출자는 밀려난 값을 읽지 않는다([`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs)의 `ArenaOp::Set`, `if rc`). `Pool.set`의 결과도 `bool`이다. 따라서 trivial 값에서는 맞바꾸기의 되쓰기가 순수한 비용이다. 삽입도 같다. 이전 `avocet_arena_insert`는 값을 레지스터로 받아 slot 단어를 레지스터로 돌려줬고, 지금 `avocet_arena_insert_owned_v1`은 값 포인터와 ID 출력 포인터를 받아 상태 코드를 돌려준다. LLVM Release는 같은 런타임 함수를 부르지만 이 왕복과 분기를 최적화해 +0.2%에 그친다. 따라서 비용은 런타임이 아니라 Cranelift 호출 지점에 있다. | 확인 |
-| **M** | `Pool<Msg>`가 LLVM으로 하강하면서 Cranelift 폴백보다 느려짐 | `93b15f5` LLVM `pool_msg`(+5.6%) | 백엔드 전환만 확인했고 enum descriptor의 복제·해제 경로는 분석하지 않았다. | 미확인 |
+| **M** | `Pool<Msg>`가 LLVM으로 하강하면서 Cranelift 폴백보다 느려짐 | `93b15f5` LLVM `pool_msg`(+5.6%) | 백엔드 전환만 확인했고 enum descriptor의 복제·해제 경로는 분석하지 않았다. A 수정 뒤 LLVM `pool_msg`가 `0.1.5`보다 10.7% 빠르다. | 해소 (A에 포함) |
+| **A** | 런타임 할당·해제의 감사 분기와 `replace` 프레임 | `6d10d20` 양 백엔드 전 작업(+5.7~17.3%) | H1에서 두 런타임을 64바이트 정렬해도 `6d10d20`이 +6.2~14.6% 느렸고, `93b15f5` 컴파일러에 `6d10d20` 런타임만 바꿔도 +8.1~16.2% 느렸다. 기계어를 비교하면 `avocet_alloc`·`avocet_free`가 인라인이 바뀌어 할당마다 감사 스레드 로컬(`AUDIT_STACK`의 `LocalKey::with`)을 부르고, `avocet_arena_replace_owned_v1`에 `push`/`pop` 프레임이 생겼다. | 확인 (수정 후 측정) |
+| **D** | `ReleasePlan`의 상자 해제가 지연 해제 목록을 거침 | `2f62b0d` Cranelift `pool_str_get`(+21.5%) | 정렬 런타임에서도 차이가 같다. `0.1.5`는 `Option<str>` 상자를 `avocet_drop_with_dtor`로 놓았고, `2f62b0d`부터 생성한 해제 함수가 `avocet_drop_deferred`를 부른다. 이 함수는 마지막 참조마다 스레드 로컬 `RefCell<Vec>`에 넣고 곧바로 꺼냈다. | 확인 (수정 후 측정) |
 
 `2f62b0d`의 LLVM `pool_get_set`(+3.7%)과 `pool_insert`(+5.2%)는 기준 경계이며 분석하지 않았다.
 
@@ -117,18 +119,18 @@ python3 tests/benchmarks/value_storage/measure_release_pair.py \
 
 ## 수정 계획
 
-1. [ ] **H1, 배치 가설 확인 (코드 변경 없음):** `93b15f5`와 `6d10d20`의 런타임을 `RUSTFLAGS="-C llvm-args=-align-all-functions=6"`(함수 64바이트 정렬)로 다시 빌드해 두 커밋을 15회 교대 비교한다. `6d10d20`의 차이가 `±3%` 안이면 L을 확정한다. `dd67143`→`2f62b0d` Cranelift `pool_str_get`도 같은 방법으로 확인한다.
-2. [ ] **F1, 배치 고정 (원인 L):** H1이 확정되면 Release 런타임 빌드(`avocet-rt`, 배포 패키지)에 함수 정렬을 고정한다. 벤치마크 스크립트에는 정렬을 바꾼 런타임으로도 측정하는 선택 사항을 넣어 배치 민감도를 보고하게 한다. H1이 부정되면 `6d10d20`의 차이를 기계어 단위로 다시 분석한다.
-3. [ ] **F2, `RFC-0023` 중복 분기 제거 (원인 R):** `Pool::get`·`get_mut`·`contains`에서 `id.generation == 0` 검사를 빼고, "`Retired` slot의 `value`는 항상 `None`"을 불변식으로 주석과 `debug_assert`로 남긴다. `remove`는 같은 근거로 검사 없이 동작하는지 확인한다. 세대 0 위조 ID와 `Retired` slot 단위 테스트가 그대로 통과해야 한다.
-4. [ ] **F3a, 기존 ABI 안의 최적화 (원인 C, 1차):** 진입점의 서명과 계약(`value`가 성공 시 밀려난 값을 담는다)은 바꾸지 않고, 아래를 적용한 뒤 F1·F2와 함께 15회 교대로 측정한다.
+1. [x] **H1, 배치 가설 확인 (코드 변경 없음):** `93b15f5`와 `6d10d20`의 런타임을 `RUSTFLAGS="-C llvm-args=-align-all-functions=6"`(함수 64바이트 정렬)로 다시 빌드해 두 커밋을 15회 교대 비교한다. `6d10d20`의 차이가 `±3%` 안이면 L을 확정한다. `dd67143`→`2f62b0d` Cranelift `pool_str_get`도 같은 방법으로 확인한다.
+2. [x] **F1, 배치 고정 (원인 L):** H1이 부정되어 정렬을 고정하지 않고 기계어를 다시 분석해 원인 A를 고쳤다([결과](#결과)). 아래는 원래 계획이다. H1이 확정되면 Release 런타임 빌드(`avocet-rt`, 배포 패키지)에 함수 정렬을 고정한다. 벤치마크 스크립트에는 정렬을 바꾼 런타임으로도 측정하는 선택 사항을 넣어 배치 민감도를 보고하게 한다. H1이 부정되면 `6d10d20`의 차이를 기계어 단위로 다시 분석한다.
+3. [x] **F2, `RFC-0023` 중복 분기 제거 (원인 R):** `Pool::get`·`get_mut`·`contains`에서 `id.generation == 0` 검사를 빼고, "`Retired` slot의 `value`는 항상 `None`"을 불변식으로 주석과 `debug_assert`로 남긴다. `remove`는 같은 근거로 검사 없이 동작하는지 확인한다. 세대 0 위조 ID와 `Retired` slot 단위 테스트가 그대로 통과해야 한다.
+4. [x] **F3a, 기존 ABI 안의 최적화 (원인 C, 1차):** 진입점의 서명과 계약(`value`가 성공 시 밀려난 값을 담는다)은 바꾸지 않고, 아래를 적용한 뒤 F1·F2와 함께 15회 교대로 측정한다.
    - Cranelift 호출 지점에서 상태 ≠ 0 블록(`emit_pool_handle_check`의 `miss_bb`)도 cold로 표시한다. 지금은 불변식 trap 블록만 cold라서 이전 세대 분기가 본 경로 사이에 놓인다.
    - 한 함수 안에서 같은 배치의 staging slot을 호출 지점마다 새로 만들지 않고 다시 쓴다. 프레임과 스택 접근 범위가 줄어든다.
    - 런타임 단어 경로의 조건을 `size == 8`에서 `Inline8` 저장 정책의 trivial 값(`size <= 8`, `align <= 8`)으로 넓히고, `size` 바이트만 복사한다. `bool`·`i32`가 일반 경로로 가지 않게 된다. 단, 위 측정에는 영향이 없다.
    - 값이 메모리를 한 번 오가는 것, 런타임의 맞바꾸기 되쓰기, `i32` 상태 비교는 포인터 ABI에 들어 있는 비용이라 남는다. 그래서 F3a만으로 C를 얼마나 되찾을지는 미리 추정하지 않고 측정으로 정한다.
    - **판정:** F1+F2+F3a 뒤 Cranelift `pool_get_set`·`pool_insert`·`pool_reuse` 가운데 `0.1.5` 대비 `> 3%`인 작업이 남고 그 잔여가 `93b15f5` 몫(C)이면 F3b로 간다. 남지 않으면 F3b를 만들지 않고 ADR-0025 Q4에 "기존 ABI 최적화로 해소"라고 기록한다.
-5. [ ] **F3b, trivial 1-word 레지스터 진입점 (원인 C, 2차, F3a 판정에 따름):** 아래 [F3 설계 원칙](#f3-설계-원칙)에 따라 Cranelift 전용 레지스터 진입점을 추가한다. LLVM은 descriptor 경로를 유지한다(LLVM 영향 +0.2%). 진입점과 선택 조건은 풀 설계와 Cranelift 설계에 적는다.
-6. [ ] **F4, `Pool<Msg>` LLVM 경로 분석 (원인 M):** LLVM이 만든 enum 원소의 복제·해제 호출과 폴백 시절의 크기 함수 경로를 비교해 원인을 기록하고, 필요하면 별도 계획으로 분리한다.
-7. [ ] **재측정과 기록:** 각 단계 뒤에 같은 호스트에서 `f31ad63` 대비 15회 교대로 측정하고, 결과를 이 계획과 새 보고서에 남긴다. Windows는 `0.1.6-w8`에서 측정한다.
+5. [x] **F3b, trivial 1-word 레지스터 진입점 (원인 C, 2차, F3a 판정에 따름):** F3a 뒤 Cranelift `pool_get_set`이 +31.0%여서 진행했다. `set`만 추가했다. 아래 [F3 설계 원칙](#f3-설계-원칙)에 따라 Cranelift 전용 레지스터 진입점을 추가한다. LLVM은 descriptor 경로를 유지한다(LLVM 영향 +0.2%). 진입점과 선택 조건은 풀 설계와 Cranelift 설계에 적는다.
+6. [x] **F4, `Pool<Msg>` LLVM 경로 분석 (원인 M):** A 수정으로 회귀가 사라져 따로 분석하지 않았다. LLVM이 만든 enum 원소의 복제·해제 호출과 폴백 시절의 크기 함수 경로를 비교해 원인을 기록하고, 필요하면 별도 계획으로 분리한다.
+7. [x] **재측정과 기록:** 각 단계 뒤에 같은 호스트에서 `f31ad63` 대비 15회 교대로 측정하고, 결과를 이 계획과 새 보고서에 남긴다. Windows는 `0.1.6-w8`에서 측정한다.
 
 ### F3 설계 원칙
 
@@ -139,7 +141,7 @@ python3 tests/benchmarks/value_storage/measure_release_pair.py \
 - **이전 값을 돌려주지 않는다:** trivial 값은 복제·해제가 없으므로, 밀려난 값을 호출자에게 돌려줘도 호출자가 할 일이 없다. 지금 호출자도 그 값을 읽지 않는다. 따라서 `set` 진입점은 slot을 제자리에서 덮어쓰고 상태만 돌려준다. 이전 값을 레지스터로 돌려주는 방식(이 문서의 이전 판)보다 반환 레지스터 하나와 읽기 하나가 적다. 이는 `0.1.5`의 `avocet_arena_set`과 같은 형태다.
 - **진입점(이름과 세부는 구현 때 풀 설계에 확정):**
   - `avocet_arena_set_word_v1(arena, pool_id, raw_id, value: u64) -> i32`: 값을 레지스터로 받아 덮어쓴다. 결과는 `ARENA_OK`·`ARENA_STALE`·`ARENA_INVALID`다.
-  - `avocet_arena_insert_word_v1(arena, value: u64, ...) -> u64`: slot 단어 `(generation << 32) | index`를 레지스터로 돌려준다. 세대 0 단어는 유효한 ID가 될 수 없으므로(`RFC-0023`) 0을 실패 신호로 쓰고, 소진과 잘못된 호출은 cold 경로에서 구분한다. 풀 식별자를 넘기는 방법은 `0.1.5`처럼 출력 포인터를 쓰는 방법과 레지스터로 두 단어를 돌려주는 방법 중 Windows x64 호출 규약까지 맞는 쪽을 고른다.
+  - (추가하지 않음: 최종 측정에서 Cranelift `pool_insert`가 +2.4%) `avocet_arena_insert_word_v1(arena, value: u64, ...) -> u64`: slot 단어 `(generation << 32) | index`를 레지스터로 돌려준다. 세대 0 단어는 유효한 ID가 될 수 없으므로(`RFC-0023`) 0을 실패 신호로 쓰고, 소진과 잘못된 호출은 cold 경로에서 구분한다. 풀 식별자를 넘기는 방법은 `0.1.5`처럼 출력 포인터를 쓰는 방법과 레지스터로 두 단어를 돌려주는 방법 중 Windows x64 호출 규약까지 맞는 쪽을 고른다.
   - 조회(`get`)와 제거(`remove`)는 회귀가 측정되지 않았으므로 추가하지 않는다. 필요해지면 같은 원칙으로 측정한 뒤 추가한다.
 - **선택과 검사:** Cranelift는 컴파일 시 원소 타입이 trivial일 때만 단어 진입점을 부른다. 런타임도 진입할 때 descriptor가 trivial이고 `Inline8`인지 검사하고, 아니면 `ARENA_INVALID`를 돌려준다. 호출 지점은 이것을 불변식 trap으로 바꾼다. descriptor 경로로 조용히 돌아가지 않는다.
 - **범위:** LLVM과 WASM은 descriptor 진입점만 쓴다. trivial이 아닌 값은 모든 백엔드에서 descriptor 진입점만 쓴다.
@@ -191,13 +193,13 @@ Cranelift에서 F1~F3b 뒤 `3%` 기준을 넘는 작업은 `pool_str_get`(+4.9%)
 
 | 확인 항목 | 명령 또는 근거 | 완료 기준 | 결과 |
 | --- | --- | --- | --- |
-| H1 배치 가설 | 정렬 고정 런타임으로 `93b15f5`·`6d10d20` 15회 교대 비교 | `6d10d20` 차이 `±3%` 안 | 미실행 |
-| F2 의미 보존 | `cargo test --locked -p avocet-rt` (`Retired`·세대 0 테스트), `storage_matrix_e2e`, `verify-map-asan.py` | 전체 통과, ASAN·LSan 0건 | 미실행 |
-| F3a 판정 | F1+F2+F3a 뒤 `measure_release_pair.py` 15회 교대 (Cranelift) | `pool_get_set`·`pool_insert`·`pool_reuse` `+3%` 이하면 F3b 생략, 초과하면 F3b | 미실행 |
-| F3 일치 | `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace`, `storage_matrix_e2e`(trivial 원소 풀의 JIT·Debug·Release 일치), `verify-map-asan.py` | 전체 통과, ASAN·LSan 0건 | 미실행 |
-| F3b 상태 기계 공유 | 한 풀에 단어·descriptor 진입점을 섞어 부르는 런타임 단위 테스트(세대, `Retired`, 세대 0, 소진), trivial이 아닌 descriptor로 단어 진입점을 부르면 `ARENA_INVALID` | 전체 통과 | 미실행 |
-| 성능 | `measure_release_pair.py` `f31ad63` 대비 15회 교대 | 회귀 작업이 `+3%` 이하. 초과하면 원인과 후속 작업 기록 | 미실행 |
-| 문서 | `python tools/check-docs.py` | 0건 | 미실행 |
+| H1 배치 가설 | 정렬 고정 런타임으로 `93b15f5`·`6d10d20` 15회 교대 비교 | `6d10d20` 차이 `±3%` 안 | 부정: 15회 교대 +6.2~14.6% |
+| F2 의미 보존 | `cargo test --locked -p avocet-rt` (`Retired`·세대 0 테스트), `storage_matrix_e2e`, `verify-map-asan.py` | 전체 통과, ASAN·LSan 0건 | 통과. rfc0023 테스트에 위조한 세대 0 ID의 `get_mut`·`set`·`remove`를 추가했다. |
+| F3a 판정 | F1+F2+F3a 뒤 `measure_release_pair.py` 15회 교대 (Cranelift) | `pool_get_set`·`pool_insert`·`pool_reuse` `+3%` 이하면 F3b 생략, 초과하면 F3b | 9회: `pool_get_set` +31.0%, `pool_insert` +9.3%, `pool_reuse` +0.1% → F3b |
+| F3 일치 | `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked --workspace`, `storage_matrix_e2e`(trivial 원소 풀의 JIT·Debug·Release 일치), `verify-map-asan.py` | 전체 통과, ASAN·LSan 0건 | 통과: 996개 통과·실패 0, ASAN·LSan 오류 0·누수 0 |
+| F3b 상태 기계 공유 | 한 풀에 단어·descriptor 진입점을 섞어 부르는 런타임 단위 테스트(세대, `Retired`, 세대 0, 소진), trivial이 아닌 descriptor로 단어 진입점을 부르면 `ARENA_INVALID` | 전체 통과 | 통과 (`word_set_*` 단위 테스트) |
+| 성능 | `measure_release_pair.py` `f31ad63` 대비 15회 교대 | 회귀 작업이 `+3%` 이하. 초과하면 원인과 후속 작업 기록 | LLVM은 모두 기준 안. Cranelift `pool_get_set` +5.4%, `pool_str_get` +9.0%가 남아 원인과 후속 작업을 기록했다([보고서](../reports/benchmarks/0.1.6-hotfix-value-storage-linux.md)). |
+| 문서 | `python tools/check-docs.py` | 0건 | 이 hotfix의 문서 0건 |
 
 ## 위험과 복구
 
@@ -208,4 +210,43 @@ Cranelift에서 F1~F3b 뒤 `3%` 기준을 넘는 작업은 `pool_str_get`(+4.9%)
 
 ## 결과
 
-아직 구현하지 않았다.
+측정과 원인 실험의 상세는 [hotfix 측정 보고서](../reports/benchmarks/0.1.6-hotfix-value-storage-linux.md)에 있다.
+
+### 원인 판정의 변경
+
+- **L(배치) 부정:** H1에서 `93b15f5`·`6d10d20` 런타임을 모두 함수 64바이트 정렬로 빌드해도 `6d10d20`이 +6.2~14.6% 느렸다. 실제 원인은 A(런타임 감사 분기와 `replace` 프레임)였다. 원인 표 L 행의 "`6d10d20`은 기계어가 같다"는 판단은 반복문이 부르는 풀 함수만 비교한 결과였고, 할당·해제 함수를 빠뜨렸다.
+- **`2f62b0d` Cranelift `pool_str_get`도 배치가 아니었다:** 원인 D(상자 해제의 지연 해제 목록 경유)다.
+
+### 적용한 수정
+
+| ID | 수정 | 위치 |
+| --- | --- | --- |
+| A | 감사 범위가 열려 있는지 원자 계수기(`OPEN_AUDIT_SCOPES`)로 먼저 보고, 열려 있을 때만 `#[cold]` 감사 함수를 부른다. `avocet_free`는 감사도 외부 할당도 없으면 바로 해제한다. | [`alloc.rs`](../../runtime/avocet-rt/src/alloc.rs) |
+| A | `avocet_arena_replace_owned_v1`의 일반 경로를 `#[inline(never)]` 함수로 분리해 단어 경로에 프레임이 없다. | [`arena.rs`](../../runtime/avocet-rt/src/arena.rs) |
+| R (F2) | `get`·`get_mut`·`contains`·`remove`의 `generation == 0` 검사를 빼고, `Retired` slot의 값이 `None`인 불변식을 `debug_assert`와 테스트로 고정했다. | [`arena.rs`](../../runtime/avocet-rt/src/arena.rs) |
+| C (F3a) | ID를 `isplit`으로 나누고, ID 검사는 상태가 0이 아닐 때만 cold 블록으로 가며 합류 블록 매개변수를 없앴다. COW 복사 경로 전체(성공·실패)를 cold로 두고, 실패는 합류 없이 트랩으로 반환하며, 이전 객체를 놓은 뒤 복사본을 읽는다. | [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [`jit_cow.rs`](../../crates/avocet-codegen-cranelift/src/jit_cow.rs) |
+| C (F3b) | `avocet_arena_set_word_v1(arena, pool_id, raw_id, value: u64) -> i32`. 풀을 만들 때 descriptor에서 구한 `word_size`(1·2·4·8, 아니면 0) 한 바이트만 검사하고 slot을 덮어쓴다. Cranelift는 trivial 원소(`i64`·`u64`·`f64`·`i32`·`u32`·`f32`·`i16`·`u16`·`i8`·`u8`·`bool`)의 `Pool.set`에서만 부르고 `ARENA_INVALID`만 트랩으로 보낸다. | [`arena.rs`](../../runtime/avocet-rt/src/arena.rs), [`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs), [풀 설계](../design/memory/pool-and-handle.md#performance-considerations) |
+| D | 해제가 진행 중이 아니면 카운트가 다한 객체를 목록에 넣지 않고 바로 스캔·해제한 뒤 스캐너가 넣은 자식을 반복문으로 해제한다. 목록은 나중에 넣은 것을 먼저 꺼내므로 순서·스택 깊이·통계가 같다. LLVM의 같은 해제에도 적용된다. | [`deferred.rs`](../../runtime/avocet-rt/src/deferred.rs), [지연 해제 설계](../design/memory/deferred-drop.md) |
+
+ADR-0025 Q4의 결과는 [ADR](../adr/0025-unified-value-storage-and-release.md#consequences)에 기록했다.
+
+### 측정 (`0.1.5` 대비 15회 교대 짝 비교)
+
+| 작업 | LLVM Release (계획 시 → 수정 후) | Cranelift Debug (계획 시 → 수정 후) |
+| --- | ---: | ---: |
+| `pool_get_set` | +32.9% → **+2.3%** | +56.4% → **+5.4%** |
+| `pool_str_get` | +16.6% → -12.7% | +40.0% → **+9.0%** |
+| `pool_reuse` | +14.7% → -14.6% | +24.7% → -1.9% |
+| `pool_msg` | +19.2% → -10.7% | +20.9% → -5.6% |
+| `list_str` | +11.4% → -11.3% | +11.9% → -12.6% |
+| `pool_insert` | -15.8% → -19.2% | +5.6% → +2.4% |
+| `closure_call`·`closure_make`·`closure_make_str` | -32.3%·-24.4%·-17.3% → -32.6%·-40.5%·-34.8% | -19.3%·-22.2%·-10.1% → -17.4%·-34.2%·-24.4% |
+
+예측과 비교하면 LLVM `pool_get_set`은 예측(+4.0%)보다 좋았다. 예측에서 남는다고 본 `pool_msg`(+7.6%)와 Cranelift `pool_reuse`(+3.2%)도 A·D 수정으로 기준 안에 들어왔다. Cranelift `pool_str_get`은 예측(+4.9%)보다 나빴다. 예측은 L이 맞다는 가정에 기댔는데 L이 부정되었다.
+
+### 남은 회귀와 후속 작업
+
+- **Cranelift `pool_get_set` +5.4%:** `Pool.set` 반복문이 남았다. i7-9700KF는 JCC erratum의 영향을 받고 Cranelift는 반복문을 정렬하지 않는다. 그래서 같은 프로그램이 함수 위치만 바뀌어도 `0.1.5` 0.26~0.33초, 수정 후 0.30~0.38초로 움직인다. 잔여분은 이 범위 안이다. 기계어가 더 짧은 두 변경(COW 복사 함수 분리, null 분기 cold)은 측정 이득이 없어 넣지 않았다.
+- **Cranelift `pool_str_get` +9.0%:** 지연 해제 함수의 프레임·스레드 로컬 표시와 `clone_into` 간접 호출이 `0.1.5`의 전용 해제 함수보다 길다. 구성 요소별로 나눠 측정하지는 않았다.
+- **발견한 기존 결함:** `avocet_drop_deferred`가 고정(pinned) 객체를 검사하지 않는다. 이 hotfix와 무관하며 [기술 부채](../roadmap/technical-debt.md)에 기록했다.
+- Cranelift 잔여 두 건, 측정의 배치 민감도와 Windows 측정(`0.1.6-w8`)은 [기술 부채](../roadmap/technical-debt.md)의 성능 항목으로 넘긴다.

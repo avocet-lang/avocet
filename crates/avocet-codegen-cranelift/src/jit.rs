@@ -4411,7 +4411,7 @@ fn compile_native_cfg_body<M: Module>(
             jit_ownership::CORE_RECEIVERS
                 .iter()
                 .filter_map(|recv| jit_ownership::native_method(recv, method))
-                .filter_map(|(kind, ..)| kind.symbol())
+                .flat_map(|(kind, ..)| kind.symbol().into_iter().chain(kind.word_symbol()))
                 .collect()
         } else {
             jit_ownership::native_sys_call(&normalized)
@@ -5080,8 +5080,10 @@ fn compile_native_cfg_body<M: Module>(
          -> Result<(), String> {
             let (old, ty) = eval_place(builder, place, strings, local_vars, temp_vars)?;
             let (_, done) = jit_cow::branch_if_shared(builder, old);
-            let copy = jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty)?;
-            emit_value_drop(builder, old, &ty);
+            let copy =
+                jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty, ret_clif_ty, |builder| {
+                    emit_value_drop(builder, old, &ty)
+                })?;
             match place {
                 MirPlace::Local { id, .. } => write_local(builder, id.0, copy, local_vars),
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
@@ -5697,10 +5699,10 @@ fn compile_native_cfg_body<M: Module>(
                         builder.inst_results(call).first().copied()
                     };
                     // An `Id` is an i128 CLIF value with the pool identity in its high word.
+                    // `isplit` names the two halves of the register pair; an i128 shift by 64
+                    // would lower to a generic shift sequence on x86-64.
                     let split_id = |builder: &mut FunctionBuilder<'_>, id: Value| {
-                        let raw = builder.ins().ireduce(types::I64, id);
-                        let pool = builder.ins().ushr_imm(id, 64);
-                        let pool = builder.ins().ireduce(types::I64, pool);
+                        let (raw, pool) = builder.ins().isplit(id);
                         (pool, raw)
                     };
                     // Moves an operand into a slot laid out as the pool's descriptor says. The
@@ -5769,6 +5771,32 @@ fn compile_native_cfg_body<M: Module>(
                             );
                             verify(builder, value, canary);
                             builder.ins().stack_load(types::I128, id_slot, 0)
+                        }
+                        ArenaOp::Set if jit_ownership::trivial_word(&elem) => {
+                            // A trivial value needs no release, so the old one is not returned:
+                            // the value goes in a register and only a status comes back.
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
+                            let word = word_bits(builder, args[2].0);
+                            let symbol = op.word_symbol().ok_or("pool set without a word entry")?;
+                            let status =
+                                call(builder, runtime(symbol)?, &[pool, id_pool, id_raw, word])
+                                    .unwrap_or(zero);
+                            // The word entry returns only `ARENA_OK`, `ARENA_STALE` (both go on)
+                            // or `ARENA_INVALID`, so one comparison leaves the hot path.
+                            let invalid = builder.ins().icmp_imm(
+                                IntCC::Equal,
+                                status,
+                                i64::from(avocet_rt::ARENA_INVALID),
+                            );
+                            let invariant_bb = builder.create_block();
+                            let cont_bb = builder.create_block();
+                            builder.set_cold_block(invariant_bb);
+                            builder.ins().brif(invalid, invariant_bb, &[], cont_bb, &[]);
+                            builder.switch_to_block(invariant_bb);
+                            emit_trap_return(builder, rt.trap, ret_clif_ty, INVARIANT_TRAP);
+                            builder.switch_to_block(cont_bb);
+                            let live = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                            builder.ins().uextend(types::I64, live)
                         }
                         ArenaOp::Set => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
@@ -8747,31 +8775,48 @@ fn emit_pool_status_check(
 
 /// Whether the handle a pool method took was live (an `i8` flag): `ARENA_OK` or `ARENA_STALE`.
 /// Any other status is a broken descriptor contract and traps.
+/// A trivial scalar as the unsigned integer of its width in an `i64`, as the word entry points
+/// of the pool take it (`avocet_arena_set_word_v1`).
+fn word_bits(builder: &mut FunctionBuilder<'_>, value: Value) -> Value {
+    let ty = builder.func.dfg.value_type(value);
+    let int = if ty.is_float() {
+        let int_ty = Type::int(ty.bits() as u16).expect("float width");
+        builder.ins().bitcast(int_ty, MemFlags::new(), value)
+    } else {
+        value
+    };
+    if builder.func.dfg.value_type(int) == types::I64 {
+        int
+    } else {
+        builder.ins().uextend(types::I64, int)
+    }
+}
+
 fn emit_pool_handle_check(
     builder: &mut FunctionBuilder<'_>,
     trap: FuncRef,
     ret_ty: Type,
     status: Value,
 ) -> Value {
+    // `live` is computed before the branch, so the paths that meet after it pass no block
+    // parameter. Only a nonzero status leaves the hot path: a stale handle comes back, any other
+    // status raises the invariant trap and returns.
+    let live = builder.ins().icmp_imm(IntCC::Equal, status, 0);
     let miss_bb = builder.create_block();
     let invariant_bb = builder.create_block();
     let cont_bb = builder.create_block();
-    builder.append_block_param(cont_bb, types::I8);
+    builder.set_cold_block(miss_bb);
     builder.set_cold_block(invariant_bb);
-    let live = builder.ins().iconst(types::I8, 1);
-    builder.ins().brif(status, miss_bb, &[], cont_bb, &[live]);
+    builder.ins().brif(status, miss_bb, &[], cont_bb, &[]);
     builder.switch_to_block(miss_bb);
     let stale = builder
         .ins()
         .icmp_imm(IntCC::Equal, status, i64::from(avocet_rt::ARENA_STALE));
-    let not_live = builder.ins().iconst(types::I8, 0);
-    builder
-        .ins()
-        .brif(stale, cont_bb, &[not_live], invariant_bb, &[]);
+    builder.ins().brif(stale, cont_bb, &[], invariant_bb, &[]);
     builder.switch_to_block(invariant_bb);
     emit_trap_return(builder, trap, ret_ty, INVARIANT_TRAP);
     builder.switch_to_block(cont_bb);
-    builder.block_params(cont_bb)[0]
+    live
 }
 
 const INVARIANT_TRAP: i64 = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);

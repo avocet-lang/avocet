@@ -54,6 +54,7 @@ pub use arena::{
     avocet_arena_clear, avocet_arena_contains, avocet_arena_copy_v1, avocet_arena_cow_owned_v1,
     avocet_arena_drop, avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len,
     avocet_arena_new_v1, avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1,
+    avocet_arena_set_word_v1,
 };
 pub use collections::{
     AVOCET_LIST_CAP_OFFSET, AVOCET_LIST_DATA_OFFSET, AVOCET_LIST_LEN_OFFSET, avocet_c_strlen,

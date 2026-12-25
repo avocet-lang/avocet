@@ -77,9 +77,31 @@ static FOREIGN_ALLOCS: LazyLock<Mutex<HashMap<usize, LiveAlloc>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static FOREIGN_ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Audit scopes ([`AuditScope`], [`JitAllocScope`]) open on any thread. While it is `0`, no
+/// thread's audit stack holds an open ledger, so allocation and release skip the thread-local
+/// audit stack entirely and stay a plain `alloc`/`dealloc` whatever the optimizer inlines.
+static OPEN_AUDIT_SCOPES: AtomicUsize = AtomicUsize::new(0);
+
+#[inline(always)]
+fn audit_scopes_open() -> bool {
+    OPEN_AUDIT_SCOPES.load(Relaxed) != 0
+}
+
+fn open_audit_scope() {
+    AUDIT_STACK.with(|stack| {
+        stack
+            .borrow_mut()
+            .push(Arc::new(Mutex::new(AuditState::new())))
+    });
+    OPEN_AUDIT_SCOPES.fetch_add(1, Relaxed);
+}
+
 /// Transfers an audited allocation to reference-counted ownership when a foreign runtime
 /// can retain it beyond the active scope or release it on a different thread.
 pub(crate) fn export_audited_alloc(payload_ptr: *mut u8) {
+    if !audit_scopes_open() {
+        return;
+    }
     let addr = payload_ptr as usize;
     AUDIT_STACK.with(|stack| {
         for scope in stack.borrow().iter().rev() {
@@ -159,7 +181,7 @@ impl TaskAudit {
 /// Registers an optional destructor on a live allocation in the active thread-local audit scope
 /// (used by `AvocetList` so scope teardown also frees its backing array buffer).
 pub(crate) fn register_alloc_dtor(payload_ptr: *mut u8, dtor: DropFn) {
-    if payload_ptr.is_null() {
+    if payload_ptr.is_null() || !audit_scopes_open() {
         return;
     }
     AUDIT_STACK.with(|stack| {
@@ -172,6 +194,8 @@ pub(crate) fn register_alloc_dtor(payload_ptr: *mut u8, dtor: DropFn) {
     });
 }
 
+#[cold]
+#[inline(never)]
 fn audit_on_alloc(
     payload_ptr: *mut u8,
     payload_size: usize,
@@ -198,6 +222,8 @@ fn audit_on_alloc(
 
 /// Checks a free against the active audit scope (if any).
 /// Returns `Some((size, align))` to proceed with deallocation, or `None` if a double-free was caught!
+#[cold]
+#[inline(never)]
 fn audit_on_free(
     payload_ptr: *mut u8,
     payload_size: usize,
@@ -242,11 +268,7 @@ pub struct AuditScope {
 impl AuditScope {
     /// Begins a strict thread-local allocation audit scope.
     pub fn enter() -> Self {
-        AUDIT_STACK.with(|stack| {
-            stack
-                .borrow_mut()
-                .push(Arc::new(Mutex::new(AuditState::new())))
-        });
+        open_audit_scope();
         Self { finished: false }
     }
 
@@ -277,11 +299,7 @@ pub struct JitAllocScope {
 impl JitAllocScope {
     /// Begins a reclaiming JIT allocation scope on the current thread.
     pub fn enter() -> Self {
-        AUDIT_STACK.with(|stack| {
-            stack
-                .borrow_mut()
-                .push(Arc::new(Mutex::new(AuditState::new())))
-        });
+        open_audit_scope();
         Self { finished: false }
     }
 
@@ -309,6 +327,7 @@ fn finish_audit_scope(reclaim_survivors: bool) -> AuditReport {
     let Some(state) = state else {
         return AuditReport::default();
     };
+    OPEN_AUDIT_SCOPES.fetch_sub(1, Relaxed);
     let mut state = std::mem::replace(&mut *state.lock().unwrap(), AuditState::new());
 
     let mut reclaimed = 0usize;
@@ -454,7 +473,9 @@ pub extern "C" fn avocet_alloc(payload_size: usize, payload_align: usize) -> *mu
         ptr::write(header_ptr, ObjHeader::new_thread_local());
     }
     record_alloc(layout.size());
-    audit_on_alloc(payload_ptr, payload_size, payload_align, layout.size());
+    if audit_scopes_open() {
+        audit_on_alloc(payload_ptr, payload_size, payload_align, layout.size());
+    }
     payload_ptr
 }
 
@@ -473,9 +494,15 @@ pub unsafe extern "C" fn avocet_free(
     if payload_ptr.is_null() {
         return;
     }
-    let Some((eff_size, eff_align)) = audit_on_free(payload_ptr, payload_size, payload_align)
-    else {
-        return;
+    // An allocation exported from an audit scope keeps its ledger entry after the scope ends.
+    let tracked = audit_scopes_open() || FOREIGN_ALLOC_COUNT.load(Relaxed) != 0;
+    let (eff_size, eff_align) = if tracked {
+        let Some(layout) = audit_on_free(payload_ptr, payload_size, payload_align) else {
+            return;
+        };
+        layout
+    } else {
+        (payload_size, payload_align)
     };
     let (layout, payload_offset) = object_layout(eff_size, eff_align);
     // SAFETY: `payload_ptr` was constructed as `base + payload_offset`.

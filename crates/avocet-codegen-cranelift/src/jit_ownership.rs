@@ -2371,6 +2371,34 @@ impl ArenaOp {
             ArenaOp::Clear => "avocet_arena_clear",
         }
     }
+
+    /// The register entry point of the operation for a [`trivial_word`] element, if it has one.
+    pub(super) fn word_symbol(self) -> Option<&'static str> {
+        match self {
+            ArenaOp::Set => Some("avocet_arena_set_word_v1"),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a pool element is a trivial one-word value that the word entry points take in a
+/// register: a scalar with no clone or release, stored inline in one word (ADR-0025 Q4). Its
+/// descriptor is the same one the pool was created with; only the calling convention differs.
+pub(super) fn trivial_word(elem: &Ty) -> bool {
+    matches!(
+        elem,
+        Ty::I64
+            | Ty::U64
+            | Ty::F64
+            | Ty::I32
+            | Ty::U32
+            | Ty::F32
+            | Ty::I16
+            | Ty::U16
+            | Ty::I8
+            | Ty::U8
+            | Ty::Bool
+    )
 }
 
 /// `std.arena.Id<T>`: a packed `(generation << 32) | index` word.
@@ -2447,6 +2475,15 @@ impl NativeMethod {
             NativeMethod::MapGet => Some("avocet_map_get_owned_v1"),
             NativeMethod::MapRemove => Some("avocet_map_remove_owned_v1"),
             NativeMethod::MapKeys(_) => Some("avocet_map_keys_v1"),
+            _ => None,
+        }
+    }
+
+    /// The register entry point the method calls instead of [`Self::symbol`] for a trivial
+    /// one-word pool element, which the native body also imports.
+    pub(super) fn word_symbol(self) -> Option<&'static str> {
+        match self {
+            NativeMethod::Arena(op) => op.word_symbol(),
             _ => None,
         }
     }

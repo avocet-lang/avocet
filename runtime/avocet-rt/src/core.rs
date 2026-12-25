@@ -25,6 +25,7 @@ use crate::arena::{
     avocet_arena_clear, avocet_arena_contains, avocet_arena_copy_v1, avocet_arena_cow_owned_v1,
     avocet_arena_drop, avocet_arena_get_owned_v1, avocet_arena_insert_owned_v1, avocet_arena_len,
     avocet_arena_new_v1, avocet_arena_remove_owned_v1, avocet_arena_replace_owned_v1,
+    avocet_arena_set_word_v1,
 };
 use crate::collections::{
     AvocetList, avocet_cow_list, avocet_list_copy, avocet_list_insert_bytes, avocet_list_len,
@@ -316,6 +317,7 @@ core_fns! {
     avocet_arena_contains(I64, I64, I64) -> I64;
     avocet_arena_get_owned_v1(I64, I64, I64, I64) -> I32;
     avocet_arena_replace_owned_v1(I64, I64, I64, I64) -> I32;
+    avocet_arena_set_word_v1(I64, I64, I64, I64) -> I32;
     avocet_arena_remove_owned_v1(I64, I64, I64, I64) -> I32;
     avocet_arena_len(I64) -> I64;
     avocet_arena_clear(I64);
@@ -1541,6 +1543,7 @@ mod tests {
             ("avocet_arena_insert_owned_v1", 3),
             ("avocet_arena_get_owned_v1", 4),
             ("avocet_arena_replace_owned_v1", 4),
+            ("avocet_arena_set_word_v1", 4),
             ("avocet_arena_remove_owned_v1", 4),
             ("avocet_arena_copy_v1", 2),
             ("avocet_arena_cow_owned_v1", 2),

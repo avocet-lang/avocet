@@ -120,41 +120,55 @@ fn pop_deferred() -> Option<DeferredEntry> {
 /// in **O(1)** stack depth. Returns the number of objects freed in this call.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_drain_deferred(max_nodes: usize) -> usize {
-    if max_nodes == 0 {
-        return 0;
-    }
     // Re-entrancy guard: if already inside a drain loop, return immediately so stack stays O(1).
-    let already_draining = IS_DRAINING.with(|flag| {
-        if flag.get() {
-            true
-        } else {
-            flag.set(true);
-            false
-        }
-    });
-    if already_draining {
+    if max_nodes == 0 || !begin_drain() {
         return 0;
     }
+    let freed = drain_pending(max_nodes);
+    end_drain(freed);
+    freed
+}
 
+/// Marks this thread as draining. Returns `false`, changing nothing, when a drain is already
+/// running further up the stack; that drain reclaims whatever is queued.
+#[inline]
+fn begin_drain() -> bool {
+    IS_DRAINING.with(|flag| !flag.replace(true))
+}
+
+/// Ends the drain [`begin_drain`] started, recording `freed` reclaimed objects.
+#[inline]
+fn end_drain(freed: usize) {
+    RECLAIMED_TOTAL.with(|c| c.set(c.get() + freed as u64));
+    IS_DRAINING.with(|flag| flag.set(false));
+}
+
+/// Reclaims up to `max_nodes` queued objects. The caller holds the drain.
+fn drain_pending(max_nodes: usize) -> usize {
     let mut freed = 0usize;
     while freed < max_nodes {
         let Some(entry) = pop_deferred() else {
             break;
         };
-        if let Some(scan) = entry.child_scan {
-            // SAFETY: `entry.payload_ptr` is uniquely owned (RC reached 0) and live until freed below.
-            unsafe { scan(entry.payload_ptr) };
-        }
-        // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
-        unsafe {
-            avocet_free(entry.payload_ptr, entry.payload_size, entry.payload_align);
-        }
+        // SAFETY: the entry's RC reached 0, so it is uniquely owned and live until reclaimed.
+        unsafe { reclaim(entry) };
         freed += 1;
     }
-
-    RECLAIMED_TOTAL.with(|c| c.set(c.get() + freed as u64));
-    IS_DRAINING.with(|flag| flag.set(false));
     freed
+}
+
+/// Scans `entry`'s children, which the scanner queues rather than releasing recursively, and
+/// frees `entry`.
+///
+/// # Safety
+/// `entry.payload_ptr` must be uniquely owned (its RC reached 0) and not yet freed.
+#[inline]
+unsafe fn reclaim(entry: DeferredEntry) {
+    if let Some(scan) = entry.child_scan {
+        unsafe { scan(entry.payload_ptr) };
+    }
+    // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
+    unsafe { avocet_free(entry.payload_ptr, entry.payload_size, entry.payload_align) };
 }
 
 /// Drains ALL pending objects from the thread-local deferred free-list iteratively.
@@ -187,15 +201,23 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
     if hdr.drop_ref() != DropAction::Free {
         return false;
     }
-    push_deferred(DeferredEntry {
+    let entry = DeferredEntry {
         payload_ptr,
         payload_size,
         payload_align,
         child_scan,
-    });
-    if max_nodes > 0 {
-        let _ = avocet_drain_deferred(max_nodes);
+    };
+    if max_nodes == 0 || !begin_drain() {
+        // Inside a drain the running loop reclaims it, so the stack stays O(1).
+        push_deferred(entry);
+        return true;
     }
+    // No drain is running, so the queue would hand this object straight back (it is LIFO):
+    // reclaim it directly, then drain what its scan queued.
+    ENQUEUED_TOTAL.with(|c| c.set(c.get() + 1));
+    unsafe { reclaim(entry) };
+    let freed = 1 + drain_pending(max_nodes - 1);
+    end_drain(freed);
     true
 }
 

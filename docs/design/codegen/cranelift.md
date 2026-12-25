@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-25
 related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ---
 
@@ -25,6 +25,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 - **작업 공간 오브젝트.** 빌드 전 네이티브 검사가 구한 내보내기(`native_codegen_selection`)를 `BuildOptions::native_exports`로 받으면, 모든 모듈이 수렴한 내보내기를 보므로 모듈을 한 번씩 CPU 수만큼 병렬로 컴파일한다. 받지 않으면(명시한 네이티브 타깃 등) 의존 순서대로 컴파일하고, 뒤 모듈의 내보내기를 부르는 모듈을 수렴할 때까지 다시 컴파일한다. 두 방식의 오브젝트는 미정의 심볼의 선언 순서만 다르다.
 - **네이티브 검사의 고정점.** 제네릭 본문이 있으면 내보내기가 바뀌지 않을 때까지 모든 모듈을 다시 선택한다. 두 번째 패스부터는 호출하는 이름들의 가져온 내보내기·함수·메서드가 지난 선택과 같은 모듈을 다시 선택하지 않는다. 선택은 가져온 항목을 호출 대상 이름으로만 읽는다.
 - **쓰지 않는 결과의 적재 제거.** 런타임 함수가 out 슬롯에 돌려준 값을 프로그램이 버려도 하강 코드는 그 값을 읽고, Cranelift 0.116은 결과를 쓰지 않는 적재도 기계어로 만든다. 그래서 CFG 본문의 CLIF를 완성한 뒤 [`jit_unused_loads.rs`](../../../crates/avocet-codegen-cranelift/src/jit_unused_loads.rs)가 쓰이지 않는 적재와 그 결과만 쓰던 순수 명령을 제거한다. 대상은 함수 자신의 스택 슬롯 범위 안을 읽는 적재뿐이다. 다른 메모리의 적재는 트랩할 수 있으므로 남긴다. 함수 캐시의 키는 제거한 뒤의 CLIF로 계산하므로 캐시 신원은 바뀌지 않는다. LLVM은 `-O3`가 같은 적재를 제거한다.
+- **풀 호출 지점과 쓰기 시 복사의 본 경로.** Cranelift 0.116은 분기 확률을 모르므로 드문 경로를 cold 블록으로 표시해 본 경로가 점프 없이 이어지게 한다. 풀 ID 검사는 상태가 0이 아닐 때만 cold 블록으로 가고, 결과 `bool`은 분기 전에 계산해 합류 블록에 매개변수를 두지 않는다. 쓰기 시 복사는 공유된 객체를 복사하는 경로 전체(성공·실패)가 cold이고, 실패하면 합류하지 않고 트랩으로 반환하며, 이전 객체를 먼저 놓은 뒤 복사본을 읽어 두 값이 함께 살아 있지 않게 한다. 128비트 ID는 `isplit`으로 두 워드로 나눈다. trivial 1-word 원소의 `Pool.set`은 [단어 진입점](../memory/pool-and-handle.md#performance-considerations)을 부르고 `ARENA_INVALID`만 트랩으로 보낸다. [hotfix](../../hotfix/2026-12-25-value-storage-performance-regressions.md)
 - **증분 컴파일.** 함수마다 위치를 제외한 MIR의 지문을 계산하고, `(모듈, 심볼, 지문)`으로 오브젝트를 기억한다. 바뀐 함수만 다시 만든다.
 
 ## Invariants
@@ -51,6 +52,7 @@ related: [ARCH-COMP-001, DESIGN-CG-002, ADR-0003]
 ## Known Limitations
 
 - `Map.get`·`remove`, `Pool.get`·`remove`, `List.pop`의 결과는 버려도 `Optional`을 만드는 데 쓰이므로 적재와 상자 할당이 남는다.
+- 반복문 머리를 정렬하지 않고 Intel JCC erratum(32바이트 경계를 걸치는 분기)도 피하지 않는다. 그래서 그 영향을 받는 CPU(예: Coffee Lake)에서는 같은 반복문이 함수 위치만 바뀌어도 6~15% 느려지거나 빨라진다. Cranelift 측정은 위치를 바꾼 여러 빌드로 판단한다.
 - 개발 트리에서 링커는 `debug`와 `release` 중 최근에 수정된 런타임을 고른다. 성능을 측정할 때는 `AVOCET_RT_DIR`을 지정한다.
 - 작업 공간 빌드 캐시의 키, 무효화, 경고 재출력은 [DESIGN-TOOL-005](../tooling/workspace-build-cache.md)가 정한다. 빌드 사이에 유지되는 함수 캐시는 [DESIGN-CG-007](object-cache.md)이 정한다.
 - Linux의 `cc` 링크는 `AVOCET_CC`가 없고 `ld.lld`가 있으면 `-fuse-ld=lld`를 쓴다. 55MB 정적 런타임을 GNU ld보다 몇 배 빨리 링크한다.
