@@ -280,6 +280,80 @@ fn span_level_wasm_diagnostics_match_build_in_check_target() {
 }
 
 #[test]
+fn wasm_check_accepts_defer_in_impl_method() {
+    let dir = TestTempDir::new("impl_method_defer");
+    let file = dir.write(
+        "impl_method_defer.avo",
+        r#"struct Counter { n: i64 }
+impl Counter {
+    fn bump(self) -> i64 {
+        defer println("done")
+        return self.n + 1
+    }
+}
+
+pub fn main() {
+    let c = Counter { n: 1 }
+    println(c.bump())
+}
+"#,
+    );
+    let output = run_avocet(&["check", "--target", "wasm32-wasip2", file.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn wasm_checks_concrete_generic_instances_only() {
+    let dir = TestTempDir::new("generic_template_target");
+    let template =
+        "fn uses_map<T>(value: T) -> i64 {\n    let m: {i64: i64} = {1: 2}\n    return m.len\n}\n";
+    let unused = dir.write(
+        "unused.avo",
+        &format!("{template}pub fn main() {{ println(1) }}\n"),
+    );
+    let unused_check = run_avocet(&[
+        "check",
+        "--target",
+        "wasm32-wasip2",
+        unused.to_str().unwrap(),
+    ]);
+    assert!(unused_check.status.success(), "{unused_check:?}");
+    let used = dir.write(
+        "used.avo",
+        &format!("{template}pub fn main() {{ println(uses_map(1)) }}\n"),
+    );
+    let used_check = run_avocet(&["check", "--target", "wasm32-wasip2", used.to_str().unwrap()]);
+    assert!(!used_check.status.success(), "{used_check:?}");
+    assert!(
+        String::from_utf8_lossy(&used_check.stdout).contains("E4017"),
+        "{used_check:?}"
+    );
+
+    let template = "use std.env\nfn uses_env<T>(value: T) -> i64 { return std.env.args().len }\n";
+    let unused = dir.write(
+        "unused_env.avo",
+        &format!("{template}pub fn main() {{ println(1) }}\n"),
+    );
+    let unused_check = run_avocet(&[
+        "check",
+        "--target",
+        "wasm32-wasip2",
+        unused.to_str().unwrap(),
+    ]);
+    assert!(unused_check.status.success(), "{unused_check:?}");
+    let used = dir.write(
+        "used_env.avo",
+        &format!("{template}pub fn main() {{ println(uses_env(1)) }}\n"),
+    );
+    let used_check = run_avocet(&["check", "--target", "wasm32-wasip2", used.to_str().unwrap()]);
+    assert!(!used_check.status.success(), "{used_check:?}");
+    assert!(
+        String::from_utf8_lossy(&used_check.stdout).contains("E4017"),
+        "{used_check:?}"
+    );
+}
+
+#[test]
 fn lowering_and_wasi_gaps_fail_pre_build_with_e4017_and_function_spans() {
     struct Case {
         name: &'static str,
@@ -366,59 +440,6 @@ pub fn main() {
             expected_substr: "make_count",
         },
         Case {
-            name: "try_propagation",
-            src: r#"fn parse_step(x: i64) -> Result<i64, str> {
-    if x < 0 {
-        return Err("neg")
-    }
-    return Ok(x)
-}
-
-fn propagate(x: i64) -> Result<i64, str> {
-    let v = parse_step(x)?
-    return Ok(v + 1)
-}
-
-pub fn main() {
-    match propagate(1) {
-        Ok(v) => println("{v}"),
-        Err(e) => println(e),
-    }
-}
-"#,
-            expected_line: 8,
-            expected_substr: "propagate",
-        },
-        Case {
-            name: "defer_stmt",
-            src: r#"fn with_defer() -> i64 {
-    defer println("cleanup")
-    return 7
-}
-
-pub fn main() {
-    println("{with_defer()}")
-}
-"#,
-            expected_line: 1,
-            expected_substr: "with_defer",
-        },
-        Case {
-            name: "global_const",
-            src: r#"const LIMIT: i64 = 10
-
-fn read_limit() -> i64 {
-    return LIMIT
-}
-
-pub fn main() {
-    println("{read_limit()}")
-}
-"#,
-            expected_line: 3,
-            expected_substr: "read_limit",
-        },
-        Case {
             name: "f64_print",
             src: r#"fn show_float() {
     let x: f64 = 1.5
@@ -431,27 +452,6 @@ pub fn main() {
 "#,
             expected_line: 1,
             expected_substr: "show_float",
-        },
-        Case {
-            name: "impl_method_defer",
-            src: r#"struct Counter {
-    n: i64,
-}
-
-impl Counter {
-    fn bump(self) -> i64 {
-        defer println("done")
-        return self.n + 1
-    }
-}
-
-pub fn main() {
-    let c = Counter { n: 1 }
-    println("{c.bump()}")
-}
-"#,
-            expected_line: 6,
-            expected_substr: "bump",
         },
     ];
 

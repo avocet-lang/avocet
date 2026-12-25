@@ -1485,7 +1485,10 @@ impl<'a> CfgFnBuilder<'a> {
                 id: *id,
                 name: self.local_name(*id),
             }),
-            MirExprKind::ConstRef { name, .. } => MirOperand::ConstRef(name.clone()),
+            MirExprKind::ConstRef { name, decl_span } => MirOperand::ConstRef {
+                name: name.clone(),
+                decl_span: *decl_span,
+            },
             MirExprKind::FnRef(id) => {
                 let name = self
                     .ctx

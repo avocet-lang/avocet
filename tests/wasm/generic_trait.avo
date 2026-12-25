@@ -1,0 +1,35 @@
+trait Score { fn score(self) -> i64 }
+
+struct Item { value: i64 }
+struct Bonus { value: i64 }
+struct Holder<T> { value: T }
+
+impl<T> Holder<T> {
+    fn get(self) -> T { return self.value }
+}
+
+impl Score for Item {
+    fn score(self) -> i64 { return self.value + 3 }
+}
+
+impl Score for Bonus {
+    fn score(self) -> i64 { return self.value * 4 }
+}
+
+fn calculate<T: Score>(item: T) -> i64 { return item.score() }
+
+pub fn main() {
+    let item = Item { value: 7 }
+    let bonus = Bonus { value: 5 }
+    println(calculate(item))
+    println(calculate(bonus))
+    let holder = Holder { value: 30 }
+    println(holder.get())
+}
+
+test "generic trait dispatch uses each concrete implementation" {
+    assert(calculate(Item { value: 7 }) == 10)
+    assert(calculate(Bonus { value: 5 }) == 20)
+    let holder = Holder { value: 30 }
+    assert(holder.get() == 30)
+}

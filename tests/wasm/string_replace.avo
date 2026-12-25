@@ -1,0 +1,29 @@
+fn show(s: str, from: str, to: str) {
+    println("[{s.replace(from, to)}]")
+}
+
+pub fn main() {
+    show("aaaaa", "aa", "X")
+    show("aaaaa", "aa", "")
+    show("abc", "", "?")
+    show("", "x", "z")
+    show("", "", "z")
+    show("ababa", "aba", "XYZ")
+    show("😀é😀", "😀", "☀")
+    show("prefix-suffix", "longer-pattern", "x")
+    show("abc", "b", "b")
+    let source = "{12}-한-{12}"
+    let copy = source
+    println(source.replace("12", "큰") == "큰-한-큰")
+    println(copy == "12-한-12")
+    println("a\0b\0".replace("\0", "!") == "a!b!")
+    println("a\0b".replace("", "!") == "a\0b")
+}
+
+test "replace keeps native boundaries" {
+    assert("aaaaa".replace("aa", "X") == "XXa")
+    assert("aaaaa".replace("aa", "") == "a")
+    assert("😀é😀".replace("😀", "☀") == "☀é☀")
+    assert("é".replace("", "x") == "é")
+    assert("a\0b".replace("\0", "!") == "a!b")
+}

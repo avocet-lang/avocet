@@ -1,0 +1,30 @@
+fn report(s: str) {
+    let lines = s.lines()
+    println(lines.len)
+    for line in lines { println("[{line}]") }
+}
+
+pub fn main() {
+    report("")
+    report("\n")
+    report("가\r\n😀\r\n\n")
+    report("hello\nworld")
+    let line = "tail\r".lines()
+    println(line.len)
+    println(line[0] == "tail\r")
+    let mut values = "a\nb".lines()
+    let copy = values
+    values.push("c")
+    println(copy.len)
+    println(values.len)
+}
+
+test "lines preserve CR except before LF" {
+    let values = "가\r\n😀\n\nlast\r".lines()
+    assert(values.len == 4)
+    assert(values[0] == "가")
+    assert(values[1] == "😀")
+    assert(values[2] == "")
+    assert(values[3] == "last\r")
+    assert("".lines().len == 0)
+}

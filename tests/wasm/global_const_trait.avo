@@ -1,0 +1,31 @@
+const BASE: i64 = 20
+const TOTAL: i64 = BASE * 2 + 2
+const FLAG: bool = true
+const LABEL: str = "상수"
+const RATIO: f64 = 1.5 * 2.0
+
+trait Score {
+    fn score(self) -> i64
+}
+
+struct Item { value: i64 }
+
+impl Score for Item {
+    fn score(self) -> i64 { return self.value + TOTAL }
+}
+
+pub fn main() {
+    let item = Item { value: 8 }
+    println(item.score())
+    println(LABEL)
+    println(FLAG)
+    println(RATIO == 3.0)
+}
+
+test "global constants and trait method" {
+    let item = Item { value: 8 }
+    assert(item.score() == 50)
+    assert(LABEL == "상수")
+    assert(FLAG)
+    assert(RATIO == 3.0)
+}

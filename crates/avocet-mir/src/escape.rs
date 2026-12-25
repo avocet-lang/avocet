@@ -991,7 +991,7 @@ fn operand_is_stack_safe(
         | MirOperand::ConstBool(_)
         | MirOperand::ConstNone
         | MirOperand::ConstUnit
-        | MirOperand::ConstRef(_)
+        | MirOperand::ConstRef { .. }
         | MirOperand::FnRef { .. }
         | MirOperand::EnumVariant { .. } => true,
         // String literals are static constants in Avocet (`StaticConst`), safe to reference without heap drop.

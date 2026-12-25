@@ -186,7 +186,7 @@ pub(crate) fn inline_imported_consts(
         .chain(mir.tests.iter_mut().map(|t| &mut t.cfg));
     for cfg in bodies {
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef(name) = op
+            if let avocet_mir::MirOperand::ConstRef { name, .. } = op
                 && let Some(literal) = literals.get(name.as_str())
             {
                 *op = literal.clone();
@@ -228,7 +228,7 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef(name) = op
+            if let avocet_mir::MirOperand::ConstRef { name, .. } = op
                 && let Some(literal) = local_literals
                     .get(name.as_str())
                     .or_else(|| literals.get(name.as_str()))

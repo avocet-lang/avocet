@@ -328,9 +328,7 @@ impl Visitor<'_, '_> {
 pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec<Diagnostic> {
     use crate::cfg::{MirInst, MirPlace, MirRvalue};
     let bodies = program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+        .concrete_functions()
         .map(|f| &f.cfg)
         .chain(program.tests.iter().map(|t| &t.cfg));
     let mut reported = HashSet::new();
@@ -595,9 +593,7 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .collect();
     // Generated equality functions are diagnosed at the comparisons that call them.
     for f in program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()))
+        .concrete_functions()
         .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
     {
         map_loops(&f.body, source, &mut reported, &mut out);

@@ -485,10 +485,7 @@ fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
         "std.db.",
         "std.tensor.",
     ];
-    let fns = program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()));
+    let fns = program.concrete_functions();
     for f in fns {
         let cfg = &f.cfg;
         for bb in &cfg.blocks {

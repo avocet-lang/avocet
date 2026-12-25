@@ -263,6 +263,38 @@ fn lower_mir_with_externs(
     native_release: bool,
     externs: &[avocet_mir::MirCfgBody],
 ) -> MlirModule {
+    let mut const_values = HashMap::new();
+    let mut const_literals = HashMap::new();
+    if wasm {
+        for c in &program.consts {
+            if let Ok(value) = avocet_hir::const_eval::eval_const_expr(&c.value, &|name, _| {
+                const_values.get(name).cloned()
+            }) {
+                use avocet_hir::const_eval::ConstVal;
+                let literal = match (&value, &c.ty) {
+                    (ConstVal::Int(n), Ty::Bool) => Some(MirOperand::ConstBool(*n != 0)),
+                    (ConstVal::Int(n), Ty::U64) => {
+                        Some(MirOperand::ConstU64((*n as u64).to_string()))
+                    }
+                    (ConstVal::Int(n), ty) if ty.is_int() => {
+                        Some(MirOperand::ConstInt(n.to_string()))
+                    }
+                    (ConstVal::F32(n), Ty::F32) if n.is_finite() => {
+                        Some(MirOperand::ConstFloat32(format!("{n:?}")))
+                    }
+                    (ConstVal::F64(n), Ty::F64) if n.is_finite() => {
+                        Some(MirOperand::ConstFloat(format!("{n:?}")))
+                    }
+                    (ConstVal::Str(s), Ty::Str) => Some(MirOperand::ConstStr(s.clone())),
+                    _ => None,
+                };
+                if let Some(literal) = literal {
+                    const_literals.insert(c.name.clone(), (c.span, literal));
+                }
+                const_values.insert(c.name.clone(), value);
+            }
+        }
+    }
     let all_structs: Vec<_> = program
         .structs
         .iter()
@@ -346,8 +378,10 @@ fn lower_mir_with_externs(
     let mut functions = Vec::new();
 
     for f in &program.functions {
-        // Skip uninstantiated generic templates? Keep them lowered with concrete placeholder
-        // `!avocet.obj` so generic MLIR inspection also works cleanly.
+        // Inspection keeps templates; executable WASM only emits MIR specializations.
+        if wasm && !f.sig.generic_params.is_empty() {
+            continue;
+        }
         functions.push(lower_cfg_body(
             &f.cfg,
             Some(&f.body),
@@ -363,12 +397,19 @@ fn lower_mir_with_externs(
             &direct_lists,
             &foreign,
             &f.contracts,
+            &const_literals,
         ));
         mark_inline_hint(functions.last_mut(), &f.sig);
     }
 
     for imp in &program.impls {
+        if wasm && !imp.generic_params.is_empty() {
+            continue;
+        }
         for m in &imp.methods {
+            if wasm && !m.sig.generic_params.is_empty() {
+                continue;
+            }
             functions.push(lower_cfg_body(
                 &m.cfg,
                 Some(&m.body),
@@ -384,6 +425,7 @@ fn lower_mir_with_externs(
                 &direct_lists,
                 &foreign,
                 &m.contracts,
+                &const_literals,
             ));
             mark_inline_hint(functions.last_mut(), &m.sig);
         }
@@ -406,6 +448,7 @@ fn lower_mir_with_externs(
                 &direct_lists,
                 &foreign,
                 &[],
+                &const_literals,
             ));
         }
     }
@@ -426,6 +469,7 @@ fn lower_mir_with_externs(
             &direct_lists,
             &foreign,
             &[],
+            &const_literals,
         ));
     }
 
@@ -751,6 +795,7 @@ enum SlotKey {
 
 struct FnLowerer<'a> {
     wasm: bool,
+    const_literals: &'a HashMap<String, (ByteSpan, MirOperand)>,
     wasm_named_receivers: HashMap<String, avocet_hir::LocalId>,
     fn_ret_tys: &'a HashMap<String, Option<MlirType>>,
     fn_ret_avo_tys: &'a HashMap<String, Ty>,
@@ -809,6 +854,7 @@ impl<'a> FnLowerer<'a> {
         native_release: bool,
         is_async: bool,
         direct_lists: &'a DirectListParams,
+        const_literals: &'a HashMap<String, (ByteSpan, MirOperand)>,
     ) -> Self {
         let mut local_tys = HashMap::new();
         let mut avo_tys = HashMap::new();
@@ -1026,6 +1072,7 @@ impl<'a> FnLowerer<'a> {
         let return_ty = ty_to_mlir_ret(&cfg.return_type);
         let mut lowerer = Self {
             wasm,
+            const_literals,
             wasm_named_receivers,
             fn_ret_tys,
             fn_ret_avo_tys,
@@ -2573,7 +2620,13 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::I64)
             }
-            MirOperand::ConstRef(name) => {
+            MirOperand::ConstRef { name, decl_span } => {
+                if let Some((span, literal)) = self.const_literals.get(name)
+                    && span.start <= decl_span.start
+                    && decl_span.end <= span.end
+                {
+                    return self.lower_typed_operand(&literal.clone(), expected, ops);
+                }
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.const_ref".to_string(),
@@ -4289,6 +4342,16 @@ impl<'a> FnLowerer<'a> {
                 // Cranelift's native path hands the box to the unwrap: a heap payload is kept
                 // and the box released, so a native Release build needs its layout.
                 let mut attrs = Vec::new();
+                if self.wasm
+                    && let MirOperand::Place(place) = op
+                    && let Some(box_ty) = self.place_avo_ty(place)
+                    && let Ty::Optional(inner) | Ty::Result { ok: inner, .. } = box_ty
+                {
+                    attrs.push((
+                        "payload_rc".to_string(),
+                        MlirAttr::Bool(avocet_mir::needs_rc(&inner)),
+                    ));
+                }
                 if self.native_release
                     && let MirOperand::Place(place) = op
                     && let Some(box_ty) = self.place_avo_ty(place)
@@ -4321,13 +4384,26 @@ impl<'a> FnLowerer<'a> {
                 // itself for a `Result`, re-boxing when source and return `Result` box sizes
                 // differ (16B <-> 24B).
                 let mut attrs = Vec::new();
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let MirOperand::Place(place) = op
                     && let Some(source) = self.place_avo_ty(place)
                 {
                     let optional = matches!(source, Ty::Optional(_));
                     attrs.push(("optional".to_string(), MlirAttr::Bool(optional)));
-                    if !optional
+                    if self.wasm
+                        && let Ty::Result { err, .. } = &source
+                        && let (Ok(src_size), Ok(dst_size)) = (
+                            self.value_layouts.tagged_box_size(&source),
+                            self.value_layouts.tagged_box_size(&self.return_avo_ty),
+                        )
+                    {
+                        attrs.push(("source_box_size".into(), MlirAttr::Int(src_size as i64)));
+                        attrs.push(("target_box_size".into(), MlirAttr::Int(dst_size as i64)));
+                        attrs.push(("err_ty".into(), MlirAttr::Type(ty_to_mlir(err))));
+                        attrs.push(("err_rc".into(), MlirAttr::Bool(avocet_mir::needs_rc(err))));
+                    }
+                    if self.native_release
+                        && !optional
                         && let Ty::Result { err, .. } = &source
                         && let (Ok(src_size), Ok(dst_size)) = (
                             self.value_layouts.tagged_box_size(&source),
@@ -4995,12 +5071,31 @@ impl<'a> FnLowerer<'a> {
                 }
                 // A built-in `str` method calls the runtime function Cranelift's native path
                 // calls; it borrows its arguments and returns a fresh value (Week 93).
-                if !self.wasm
-                    && !self.fn_ret_tys.contains_key(callee)
+                if !self.fn_ret_tys.contains_key(callee)
                     && let Some((receiver, method, method_args)) =
                         Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && self.place_avo_ty(&receiver) == Some(Ty::Str)
                     && let Some((_, _, ret)) = crate::llvm_lower::str_method_sig(method)
+                    && (!self.wasm
+                        || matches!(
+                            method,
+                            "chars"
+                                | "lines"
+                                | "split"
+                                | "trim"
+                                | "trim_start"
+                                | "trim_end"
+                                | "replace"
+                                | "contains"
+                                | "starts_with"
+                                | "ends_with"
+                                | "__find"
+                                | "repeat"
+                                | "slice"
+                                | "compare"
+                                | "to_upper"
+                                | "to_lower"
+                        ))
                 {
                     let mut operands = vec![self.lower_place_read(&receiver, ops)];
                     operands.extend(
@@ -5026,8 +5121,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 // `parts.join(sep)` over `[str]` calls Cranelift's `avocet_str_join`; it borrows
                 // the list and the separator and returns a fresh string.
-                if !self.wasm
-                    && !self.fn_ret_tys.contains_key(callee)
+                if !self.fn_ret_tys.contains_key(callee)
                     && let Some((receiver, "__join", [sep])) =
                         Self::wasm_method(&self.wasm_named_receivers, callee, args)
                     && matches!(self.place_avo_ty(&receiver), Some(Ty::List(elem)) if *elem == Ty::Str)
@@ -6852,6 +6946,7 @@ fn lower_cfg_body(
     direct_lists: &DirectListParams,
     foreign: &ForeignSigs,
     contracts: &[HirContract],
+    const_literals: &HashMap<String, (ByteSpan, MirOperand)>,
 ) -> MlirFunc {
     let mut lowerer = FnLowerer::new(
         cfg,
@@ -6865,6 +6960,7 @@ fn lower_cfg_body(
         native_release,
         is_async,
         direct_lists,
+        const_literals,
     );
     lowerer.contracts = contracts
         .iter()

@@ -1,0 +1,49 @@
+fn maybe_id(ok: bool, id: Id<i64>) -> Id<i64>? {
+    if ok { return Some(id) }
+    return none
+}
+
+fn forward(ok: bool, id: Id<i64>) -> Id<i64>? {
+    defer println("forward cleanup")
+    let value = maybe_id(ok, id)?
+    return Some(value)
+}
+
+fn narrow(ok: bool, id: Id<i64>) -> i64? {
+    let value = maybe_id(ok, id)?
+    if value == id { return Some(42) }
+    return Some(0)
+}
+
+fn maybe_number(ok: bool) -> i64? {
+    if ok { return Some(7) }
+    return none
+}
+
+fn widen(ok: bool, id: Id<i64>) -> Id<i64>? {
+    let number = maybe_number(ok)?
+    if number == 7 { return Some(id) }
+    return none
+}
+
+pub fn main() {
+    let mut pool = Pool.new<i64>()
+    let id = pool.insert(99)
+    println(forward(true, id) == Some(id))
+    println(forward(false, id) == none)
+    println(narrow(true, id) ?? -1)
+    println(narrow(false, id) ?? -1)
+    println(widen(true, id) == Some(id))
+    println(widen(false, id) == none)
+}
+
+test "multiword optional propagation" {
+    let mut pool = Pool.new<i64>()
+    let id = pool.insert(99)
+    assert(forward(true, id) == Some(id))
+    assert(forward(false, id) == none)
+    assert((narrow(true, id) ?? -1) == 42)
+    assert((narrow(false, id) ?? -1) == -1)
+    assert(widen(true, id) == Some(id))
+    assert(widen(false, id) == none)
+}

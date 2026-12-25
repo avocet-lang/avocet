@@ -78,6 +78,20 @@ pub struct MirTest {
 }
 
 impl MirProgram {
+    /// Executable functions and methods, excluding generic templates retained for inspection.
+    pub fn concrete_functions(&self) -> impl Iterator<Item = &MirFn> {
+        self.functions
+            .iter()
+            .filter(|f| f.sig.generic_params.is_empty())
+            .chain(
+                self.impls
+                    .iter()
+                    .filter(|imp| imp.generic_params.is_empty())
+                    .flat_map(|imp| imp.methods.iter())
+                    .filter(|f| f.sig.generic_params.is_empty()),
+            )
+    }
+
     /// Verifies structural well-formedness of every lowered CFG in this program.
     pub fn verify_cfgs(&self) -> Result<(), String> {
         for f in &self.functions {
