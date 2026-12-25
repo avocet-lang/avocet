@@ -139,7 +139,7 @@ error[E4011]: Field 'count' of 'app.h.Counter' is private; mark it 'pub' to acce
 
 이 RFC로 해결되지 않으며 따로 다뤄야 한다.
 
-- **모듈을 넘는 생성에서 `invariant`가 검사되지 않는다.** 위 `Counter`를 다른 모듈에서 `h.Counter { count: 0 - 1 }`로 만들면 Debug와 Release 모두 오류 없이 실행된다. 같은 모듈의 생성과 다른 모듈의 직접 대입은 `E3014`를 낸다. 명세와 다른 구현 결함이며, 공개 필드만 있는 구조체에도 영향을 주므로 이 RFC와 관계없이 고쳐야 한다.
+- **모듈을 넘는 생성에서 `invariant`가 검사되지 않던 결함은 고쳤다.** 이 RFC와 관계없는 구현 결함이며 [hotfix](../hotfix/2026-12-25-imported-struct-invariant.md)에서 해결했다.
 - **다른 모듈 타입의 연관 함수를 호출할 수 없다.** `h.Counter.new()`는 `E4002`다. 그동안 비공개 필드가 있는 타입은 `h.make()` 같은 모듈 함수로 만든다.
 
 ## Verification

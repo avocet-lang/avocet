@@ -2108,7 +2108,8 @@ pub(crate) fn compile_and_run_project_tests(
         });
     }
 
-    let mut traps = TrapTable::default();
+    let mut traps =
+        TrapTable::for_project(modules.iter().map(|(name, _, _)| name.clone()).collect());
     let mut string_pool = StringPool::default();
     let mut builder_ctx = FunctionBuilderContext::new();
     let mut ctx = jit_mod.make_context();
