@@ -1,5 +1,6 @@
+use std::cell::RefCell;
 use std::io::Cursor;
-use std::time::Instant;
+use std::sync::Once;
 
 use avocet_diag::validate_v1_schema;
 use avocet_mcp::{COMPACT_SPEC, COMPACT_SPEC_URI, McpServer};
@@ -15,6 +16,86 @@ fn extract_tool_json(resp: &Value) -> Value {
         .as_str()
         .expect("MCP tool result must carry text content");
     serde_json::from_str(text).expect("tool content must be valid JSON")
+}
+
+thread_local! {
+    /// The salsa queries executed on this thread while [`executed_queries`] runs.
+    static EXECUTED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Process-wide subscriber that records salsa's `WillExecute` events for threads inside
+/// [`executed_queries`]. salsa 0.18's `DatabaseImpl` reports each query event through
+/// `tracing::debug!` as `salsa_event(Event { .. })`. It is the global default rather than a
+/// scoped one: with a single scoped dispatcher, tracing caches a callsite's interest from
+/// whichever thread reaches it first, so a parallel test could disable it for this one.
+struct QueryLog;
+
+struct Message(String);
+
+impl tracing::field::Visit for Message {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl tracing::Subscriber for QueryLog {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if !EXECUTED.with_borrow(Option::is_some) {
+            return;
+        }
+        // Format before borrowing mutably: the event's `Debug` may emit nested events.
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        let marker = "WillExecute { database_key: ";
+        if message.0.starts_with("salsa_event(")
+            && let Some(start) = message.0.find(marker)
+        {
+            let rest = &message.0[start + marker.len()..];
+            let name = rest.split('(').next().unwrap_or(rest).to_string();
+            EXECUTED.with_borrow_mut(|log| log.as_mut().map(|log| log.push(name)));
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Runs `f` and returns the names of the salsa queries it executed, in order. A memoized
+/// result that salsa reuses is not listed, so the list shows the work a request did.
+fn executed_queries<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        tracing::subscriber::set_global_default(QueryLog)
+            .expect("no other global tracing subscriber in this test binary");
+    });
+    EXECUTED.set(Some(Vec::new()));
+    let result = f();
+    let queries = EXECUTED.take().expect("capture is active");
+    (result, queries)
+}
+
+/// Asserts that a cold check of one buffer runs the front end exactly once.
+fn assert_one_front_end_pass(queries: &[String]) {
+    for query in [
+        "parse_virtual_file",
+        "analyze_virtual_file",
+        "check_virtual_file",
+    ] {
+        assert_eq!(
+            queries.iter().filter(|q| *q == query).count(),
+            1,
+            "{query} must run once per changed buffer: {queries:?}"
+        );
+    }
 }
 
 #[test]
@@ -170,7 +251,7 @@ fn uninferred_type_parameters_carry_an_explicit_type_argument_patch() {
 }
 
 #[test]
-fn self_healing_loop_completes_within_2_iterations_and_under_10ms() {
+fn self_healing_loop_completes_within_2_iterations_with_one_front_end_pass_per_edit() {
     let mut server = McpServer::new();
 
     // Code with 2 distinct mistakes: forbidden semicolon (E1010) + immutable variable (E2042)
@@ -191,10 +272,10 @@ test "withdraw updates balance" {
 }
 "#;
 
-    // Iteration 1: avocet_check detects E1010 (semicolon) in < 10ms
-    let t0 = Instant::now();
-    let check_resp = server
-        .handle_request(&json!({
+    // Iteration 1: avocet_check detects E1010 (semicolon) in one front-end pass. The bound is
+    // the queries the check executes, not wall-clock time, which the scheduler can stretch.
+    let (check_resp, queries) = executed_queries(|| {
+        server.handle_request(&json!({
             "jsonrpc": "2.0",
             "id": 10,
             "method": "tools/call",
@@ -206,12 +287,9 @@ test "withdraw updates balance" {
                 }
             }
         }))
-        .unwrap();
-    let check_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    assert!(
-        check_ms < 10.0,
-        "virtual buffer avocet_check must be < 10ms, took {check_ms:.2}ms"
-    );
+    });
+    let check_resp = check_resp.unwrap();
+    assert_one_front_end_pass(&queries);
 
     let check_payload = extract_tool_json(&check_resp);
     assert_eq!(validate_v1_schema(&check_payload), Ok(()));
@@ -223,8 +301,8 @@ test "withdraw updates balance" {
     );
 
     // Apply patch 1 (`p1` removes `;`) -> re-check automatically reveals E2042
-    let patch1_resp = server
-        .handle_request(&json!({
+    let (patch1_resp, queries) = executed_queries(|| {
+        server.handle_request(&json!({
             "jsonrpc": "2.0",
             "id": 11,
             "method": "tools/call",
@@ -237,7 +315,9 @@ test "withdraw updates balance" {
                 }
             }
         }))
-        .unwrap();
+    });
+    let patch1_resp = patch1_resp.unwrap();
+    assert_one_front_end_pass(&queries);
     let patch1_payload = extract_tool_json(&patch1_resp);
     assert_eq!(patch1_payload["applied"], true);
     assert_eq!(patch1_payload["check"]["status"], "error");
@@ -291,7 +371,7 @@ test "withdraw updates balance" {
 }
 
 #[test]
-fn repeat_error_triggers_escalation_guardrail_and_salsa_cache_stays_under_10ms() {
+fn repeat_error_triggers_escalation_guardrail_from_the_salsa_cache() {
     let mut server = McpServer::new();
     let alias_src = r#"pub fn transfer(from: mut i64, to: mut i64, amount: i64) -> i64
     requires amount > 0
@@ -308,27 +388,29 @@ fn demo() {
 "#;
 
     // 1st check: E2041 without escalation
-    let first = server
-        .tool_check(json!({
+    let (first, queries) = executed_queries(|| {
+        server.tool_check(json!({
             "files": [{ "path": "src/bank.avo", "content": alias_src }],
             "include_patches": true
         }))
-        .unwrap();
+    });
+    let first = first.unwrap();
+    assert_one_front_end_pass(&queries);
     assert_eq!(first["diagnostics"][0]["code"], "E2041");
     assert!(first.get("escalation_recommended").is_none());
 
-    // 2nd identical check (cached by salsa + triggers escalation guardrail)
-    let start = Instant::now();
-    let second = server
-        .tool_check(json!({
+    // 2nd identical check: salsa reuses every memo (no query executes) and the escalation
+    // guardrail still fires on the repeated diagnostic.
+    let (second, queries) = executed_queries(|| {
+        server.tool_check(json!({
             "files": [{ "path": "src/bank.avo", "content": alias_src }],
             "include_patches": true
         }))
-        .unwrap();
-    let cached_ms = start.elapsed().as_secs_f64() * 1000.0;
+    });
+    let second = second.unwrap();
     assert!(
-        cached_ms < 10.0,
-        "cached salsa virtual buffer check must be < 10ms, took {cached_ms:.2}ms"
+        queries.is_empty(),
+        "an unchanged buffer must be served from the salsa cache, executed {queries:?}"
     );
     assert_eq!(second["escalation_recommended"], true);
 }

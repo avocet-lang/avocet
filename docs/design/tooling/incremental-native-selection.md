@@ -5,7 +5,7 @@ type: design
 status: review
 implementation: partial
 since: pending
-last-reviewed: 2026-12-20
+last-reviewed: 2026-12-25
 related: [RFC-0015, ADR-0015, ARCH-AI-001]
 ---
 
@@ -61,10 +61,11 @@ MCP의 `module_closure`는 각 import를 이미 준비된 child `VirtualDeps`에
 
 ## Performance Considerations
 
-짧은 단일 파일 검사의 10ms gate 및 10k 증분 검사 Release 10ms·Debug 100ms gate를 유지한다. 요약 equality에서 span을 빼되 diagnostics 자체를 저장하지 않는다. 영속 캐시는 별도 RFC/ADR로 결정한다.
+짧은 단일 파일 검사는 실행 시간이 아니라 실행한 Salsa 질의로 검증한다. 바뀐 버퍼 하나의 검사는 `parse_virtual_file`·`analyze_virtual_file`·`check_virtual_file`을 한 번씩 실행하고, 같은 버퍼를 다시 검사하면 질의를 실행하지 않는다. 벽시계 10ms gate는 병렬 테스트에서 스레드가 선점된 시간까지 재므로 평소 1–2ms인 검사가 20–46ms로 실패했다. 10k 증분 검사 Release 10ms·Debug 100ms gate는 여러 편집의 중앙값으로 유지한다. 요약 equality에서 span을 빼되 diagnostics 자체를 저장하지 않는다. 영속 캐시는 별도 RFC/ADR로 결정한다.
 
 ## Testing and Verification
 
+- [`mcp_self_healing_tests.rs`](../../../crates/avocet-mcp/tests/mcp_self_healing_tests.rs)는 Salsa의 `WillExecute` 이벤트로 짧은 단일 파일 검사가 앞 단계 질의를 한 번씩만 실행하고, 같은 버퍼를 다시 검사하면 캐시만 쓰는지 검사한다.
 - [`mcp_sibling_modules_tests.rs`](../../../crates/avocet-mcp/tests/mcp_sibling_modules_tests.rs)는 imported unsupported body, dependency native export 변경 전파, 편집 후 진단 span 갱신을 검사한다.
 - [`mcp_symbol_and_slice_tests.rs`](../../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)는 10k fixture에서 incremental `avocet_check` 지연 게이트를 측정한다.
 - [`week89_generic_inference_e2e.rs`](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs)는 라이브러리 generic trait bound가 앱의 구현을 호출하는 경우를 `check`, JIT, Debug 및 Release에서 검사한다.

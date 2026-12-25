@@ -51,6 +51,7 @@ insta = { version = "1.42", features = ["json"] }
 proptest = "1.6"
 pulldown-cmark = "0.13"
 salsa = "0.18"
+tracing = "0.1"
 libloading = "0.8"
 cranelift-codegen = { version = "0.116", features = ["x86", "arm64", "riscv64", "incremental-cache"] }
 cranelift-frontend = "0.116"

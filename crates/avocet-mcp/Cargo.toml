@@ -20,6 +20,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true
