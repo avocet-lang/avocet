@@ -635,12 +635,18 @@ fn maps_compare_by_keys_and_values_on_native_backends() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// `wasm32-wasip2` has no Map: every comparison that reaches one is reported where it is written,
-/// in bodies, contracts and generic instances.
+/// `wasm32-wasip2` compares Maps as the native backends do, in bodies, contracts and generic
+/// instances.
 #[test]
-fn wasm_reports_map_equality_at_the_comparison() {
+fn wasm_compares_maps_as_native_code_does() {
     let dir = scratch("wasm_maps");
-    let source = dir.join("maps.avo");
+    let source = repo().join("tests/llvm_values/value_eq_maps.avo");
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), format!("{MAPS}ok\n"));
+    }
+
+    let source = dir.join("contracts.avo");
     fs::write(
         &source,
         r#"struct Holder { table: {i64: i64} }
@@ -657,35 +663,24 @@ fn contract(a: [Cell], b: [Cell]) -> bool
 }
 fn generic<T>(a: T, b: T) -> bool { return a == b }
 fn instance(a: Holder, b: Holder) -> bool { return generic(a, b) }
-fn same_length(a: i64, b: i64) -> bool { return a == b }
-pub fn main() { println(same_length(1, 1)) }
+pub fn main() {
+    println(direct({1: 2}, {1: 2}))
+    println(field(Holder { table: {1: 2} }, Holder { table: {1: 3} }))
+    println(instance(Holder { table: {1: 2} }, Holder { table: {1: 2} }))
+    println(contract([Cell.Table({"a": 1})], [Cell.Table({"a": 1})]))
+    println(contract([Cell.Table({"a": 1})], [Cell.Table({"a": 2})]))
+}
 "#,
     )
     .unwrap();
-    let build = avocet()
-        .args(["build", "--target=wasm32-wasip2", "-o"])
-        .arg(dir.join("maps.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!build.status.success(), "{}", text(&build));
-    let report = text(&build);
-    for (map, position) in [
-        ("{i64: i64}", "maps.avo:3:58"),
-        ("{i64: i64}", "maps.avo:5:8"),
-        ("{str: i8}", "maps.avo:9:14"),
-        ("{i64: i64}", "maps.avo:13:44"),
-    ] {
-        assert!(
-            report.contains(&format!(
-                "error[E4017]: Target 'wasm32-wasip2' does not support equality of the Map '{map}' yet."
-            )),
-            "{report}"
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(!run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "true\nfalse\ntrue\ntrue\n"
         );
-        assert!(report.contains(position), "{position}\n{report}");
+        assert!(text(&run).contains("E3012"), "{}", text(&run));
     }
-    assert_eq!(report.matches("error[E4017]").count(), 4, "{report}");
-    assert!(!report.contains("__eq$"), "{report}");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -844,15 +839,16 @@ fn operands_keep_the_value_they_had_when_evaluated_on_every_backend() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// The same rule for operands only native targets have: a Map, built-in text methods and the
-/// List methods that remove elements.
+/// The same rule for a Map, built-in text methods and the List methods that remove elements,
+/// which only native targets have.
 #[test]
 fn native_operands_keep_the_value_they_had_when_evaluated() {
     let dir = scratch("native_evaluation");
     let source = dir.join("program.avo");
-    fs::write(
-        &source,
-        r#"fn put(m: mut {str: i64}) -> {str: i64} {
+    let pop = r#"    let mut xs = [1, 2, 3]
+    println("pop {xs == [xs.pop() ?? 0]} {xs.len == (xs.pop() ?? 0)} {xs.len}")
+"#;
+    let code = r#"fn put(m: mut {str: i64}) -> {str: i64} {
     m["a"] = 77
     return m
 }
@@ -870,20 +866,21 @@ fn show() {
     println("key {m[key(m)]} {m["a"]}")
     let mut s = "abc"
     println("text {s.replace(change(s), "-")} {s}")
-    let mut xs = [1, 2, 3]
-    println("pop {xs == [xs.pop() ?? 0]} {xs.len == (xs.pop() ?? 0)} {xs.len}")
-}
+$POP}
 pub fn main() { show() }
 test "show" { show() }
-"#,
-    )
-    .unwrap();
-    native_backends_print(
-        &source,
-        &dir,
-        "map false true 77\nkey 77 5\ntext -bc xyz\npop false true 1\n",
-        &[],
-    );
+"#;
+    let expected = "map false true 77\nkey 77 5\ntext -bc xyz\n";
+    fs::write(&source, code.replace("$POP", pop)).unwrap();
+    native_backends_print(&source, &dir, &format!("{expected}pop false true 1\n"), &[]);
+    fs::write(&source, code.replace("$POP", "")).unwrap();
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{expected}ok\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1141,62 +1138,6 @@ pub fn main() {
             }
         }
     }
-    fs::remove_dir_all(dir).unwrap();
-}
-
-/// `wasm32-wasip2` reports unsupported Map equality in AI-JSON with code `E4017`, the target name,
-/// and the original comparison spans rather than generated `__eq$` symbol names.
-#[test]
-fn wasm_map_equality_ai_json_reports_target_and_span() {
-    let dir = scratch("wasm_maps_json");
-    let source = dir.join("maps.avo");
-    fs::write(
-        &source,
-        r#"struct Holder { table: {i64: i64} }
-fn direct(a: {i64: i64}, b: {i64: i64}) -> bool { return a == b }
-fn generic<T>(a: T, b: T) -> bool { return a != b }
-pub fn main() {
-    let h = Holder { table: {1: 2} }
-    println(direct({1: 2}, {1: 2}))
-    println(generic(h, h))
-}
-"#,
-    )
-    .unwrap();
-    let build = avocet()
-        .args([
-            "build",
-            "--target=wasm32-wasip2",
-            "--error-format",
-            "ai-json",
-            "-o",
-        ])
-        .arg(dir.join("maps.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!build.status.success(), "{}", text(&build));
-    let stdout_str = String::from_utf8_lossy(&build.stdout);
-    let stderr_str = String::from_utf8_lossy(&build.stderr);
-    let raw = if stdout_str.trim_start().starts_with('{') {
-        stdout_str.trim()
-    } else {
-        stderr_str.trim()
-    };
-    let value: serde_json::Value = serde_json::from_str(raw)
-        .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{}", text(&build)));
-    let diags = value["diagnostics"].as_array().unwrap();
-    assert_eq!(diags.len(), 2, "{raw}");
-    let mut lines: Vec<u64> = Vec::new();
-    for diag in diags {
-        assert_eq!(diag["code"], "E4017", "{raw}");
-        let msg = diag["message"].as_str().unwrap();
-        assert!(msg.contains("wasm32-wasip2"), "{msg}");
-        assert!(!msg.contains("__eq$"), "{msg}");
-        lines.push(diag["spans"][0]["line"].as_u64().unwrap());
-    }
-    lines.sort();
-    assert_eq!(lines, vec![2, 3], "{raw}");
     fs::remove_dir_all(dir).unwrap();
 }
 

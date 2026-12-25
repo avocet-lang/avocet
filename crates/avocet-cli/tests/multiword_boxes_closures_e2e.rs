@@ -247,7 +247,8 @@ fn component_exports_translate_narrow_fields() {
             { wasi_snapshot_preview1: new Proxy({}, { get: () => () => 0 }) });
         const all = instance.exports;
         const memory = all.memory;
-        const f = name => all[Object.keys(all).find(key => key.endsWith('#' + name))];
+        const f = name => all[Object.keys(all).find(key =>
+            key.endsWith('#' + name) && !key.startsWith('cabi_post_'))];
         const view = () => new DataView(memory.buffer);
         console.log(f('total')(2, -2, -3, 4n), f('pair')(5, -6));
         let at = f('make-part')(2);

@@ -1,0 +1,25 @@
+struct P {
+    x: i64
+    y: i64
+}
+
+fn mk(i: i64) -> P {
+    return P { x: i, y: i + 1 }
+}
+
+fn pick(p: P, i: i64) -> P {
+    if i % 3 == 0 {
+        return mk(i)
+    }
+    return p
+}
+
+pub fn main() {
+    let mut p = mk(0)
+    let mut t = 0
+    for i in 0.. 10000000 {
+        p = pick(p, i)
+        t += p.y
+    }
+    println(t)
+}

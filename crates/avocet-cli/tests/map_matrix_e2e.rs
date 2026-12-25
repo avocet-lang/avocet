@@ -2,19 +2,20 @@
 //! mixed-backend execution tests.
 //!
 //! Every representative type `T1`..`T22` (plus `T23` Indirect tracked as runtime-only) is
-//! generated from a single table-driven operation template covering `O1`..`O9` across five
+//! generated from a single table-driven operation template covering `O1`..`O9` across six
 //! execution modes:
 //!   1. JIT with `AVOCET_STRICT_ALLOC_AUDIT=1`
 //!   2. Debug AOT
 //!   3. Actual LLVM Release (`llvm-fns` selection + `@avocet_map_*_v1` IR verification)
 //!   4. Cranelift -> LLVM bidirectional boundary
 //!   5. LLVM -> Cranelift bidirectional boundary
+//!   6. `wasm32-wasip2` under Wasmtime, except the function values it does not support
 //!
 //! Additional tests cover:
 //! - `O2` missing-key traps across representative storage categories
 //! - `i64`, `bool`, and `str` keys (including equal-content distinct heap string keys)
 //! - 3-package mixed Cranelift/LLVM workspace passing composite, optional, nested, and `Id<T>` Maps
-//! - `check`/`run`/`build` diagnostic parity for approved unsupported types and WASM-1 `E4017` spans
+//! - `check`/`run`/`build` diagnostic parity for approved unsupported types
 
 use std::{
     fmt::Write as _,
@@ -717,10 +718,11 @@ fn render_type_functions(spec: &TypeSpec) -> String {
     out
 }
 
-fn generate_batch_source(batch: u8) -> (String, Vec<String>, i64) {
+fn generate_batch_source(batch: u8, wasm: bool) -> (String, Vec<String>, i64) {
     let specs: Vec<&TypeSpec> = MATRIX_SPEC
         .iter()
         .filter(|s| s.batch == batch && s.outcome == MatrixOutcome::Pass)
+        .filter(|s| !wasm || !s.avo_ty.contains("fn("))
         .collect();
     assert!(!specs.is_empty());
 
@@ -805,7 +807,7 @@ fn generate_batch_source(batch: u8) -> (String, Vec<String>, i64) {
 fn verify_batch(batch: u8) {
     let dir = scratch(&format!("batch_{batch}"));
     let source = dir.join(format!("matrix_batch_{batch}.avo"));
-    let (code, expected_llvm_fns, expected_total) = generate_batch_source(batch);
+    let (code, expected_llvm_fns, expected_total) = generate_batch_source(batch, false);
     fs::write(&source, &code).unwrap();
 
     // 1. Mode 1: JIT with strict allocation audit
@@ -927,6 +929,49 @@ fn verify_batch(batch: u8) {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The matrix for `wasm32-wasip2`: the same results, and nothing stays allocated.
+fn verify_batch_in_wasm(batch: u8) {
+    let dir = scratch(&format!("wasm_batch_{batch}"));
+    let source = dir.join("matrix.avo");
+    let wasm = dir.join("matrix.wasm");
+    let (code, _, expected) = generate_batch_source(batch, true);
+    fs::write(&source, &code).unwrap();
+    let build = avocet()
+        .env("AVOCET_WASM_HEAP_STATS", "1")
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(&wasm)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build));
+    let run = match Command::new("wasmtime")
+        .args(["run", "-C", "cache=n"])
+        .arg(&wasm)
+        .output()
+    {
+        Ok(run) => run,
+        Err(error) => {
+            assert!(
+                std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
+                "Wasmtime CLI is required: {error}"
+            );
+            return;
+        }
+    };
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), format!("{expected}\n"));
+    let report = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(report.lines().nth(3), Some("0"), "live bytes: {report}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn matrix_passes_on_wasm32_wasip2() {
+    for batch in 1..=3 {
+        verify_batch_in_wasm(batch);
+    }
 }
 
 #[test]
@@ -1481,10 +1526,10 @@ pub fn main() {
 }
 
 #[test]
-fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
-    let dir = scratch("parity_and_wasm");
+fn check_run_build_parity_matches_matrix_contract() {
+    let dir = scratch("parity");
 
-    // 1. Rejected Map values report identical diagnostics across check/run/build: scope-bound
+    // Rejected Map values report identical diagnostics across check/run/build: scope-bound
     //    values in the front end (`E2044`, RFC-0025 §4), unsupported native values as `E4017`.
     let unsupported_cases = [
         (
@@ -1530,45 +1575,6 @@ fn check_run_build_parity_and_wasm_e4017_spans_match_matrix_contract() {
         }
         assert_eq!(reports[0], reports[1], "{name}: check vs run mismatch");
         assert_eq!(reports[0], reports[2], "{name}: check vs build mismatch");
-    }
-
-    // 2. WASM-1 Map operations, iteration, and enumerate report E4017 at their exact spans.
-    let wasm_cases = [
-        (
-            "wasm_map_iter",
-            "fn main() {\n    let values = {\"a\": 1}\n    for (k, v) in values {\n        println(k)\n    }\n}\n",
-            3usize,
-        ),
-        (
-            "wasm_map_enum",
-            "fn main() {\n    let values = {\"a\": 1}\n    println(values.enumerate().len)\n}\n",
-            3usize,
-        ),
-    ];
-    for (name, source_code, expected_line) in wasm_cases {
-        let path = dir.join(format!("{name}.avo"));
-        fs::write(&path, source_code).unwrap();
-        let out = avocet()
-            .args([
-                "build",
-                "--target=wasm32-wasip2",
-                "--error-format",
-                "ai-json",
-                "-o",
-            ])
-            .arg(dir.join(format!("{name}.wasm")))
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert_eq!(out.status.code(), Some(1), "{name}: {}", text(&out));
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let diag = &report["diagnostics"][0];
-        assert_eq!(diag["code"], "E4017", "{name}: {report}");
-        assert_eq!(
-            diag["spans"][0]["line"].as_u64(),
-            Some(expected_line as u64),
-            "{name}: {report}"
-        );
     }
 
     let _ = fs::remove_dir_all(&dir);

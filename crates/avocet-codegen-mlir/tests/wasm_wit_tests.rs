@@ -524,7 +524,7 @@ pub fn nested_eq(a: Nested, b: Nested) -> bool { return a == b }
 }
 
 #[test]
-fn wasm_map_equality_reports_a_target_specific_error() {
+fn wasm_lowers_map_equality() {
     let mir = compile_mir(
         "wasm_map_eq.avo",
         r#"
@@ -539,11 +539,12 @@ pub fn main() {
         module_name: "wasm_map_eq".to_string(),
         include_tests: false,
     };
-    let error = emit_wasm_component(&mir, &opts).unwrap_err();
-    assert!(
-        error.contains("Map equality is not supported by the WASM target"),
-        "{error}"
-    );
+    let report = emit_wasm_component(&mir, &opts).unwrap();
+    let text = report
+        .module
+        .print(avocet_codegen_mlir::MlirPrintMode::Pretty);
+    assert!(text.contains("avocet.map_eq"), "{text}");
+    assert!(!report.binary.core_wasm.is_empty());
 }
 
 #[test]

@@ -26,7 +26,7 @@ pub mod verifier;
 mod wasm_canonical;
 pub mod wasm_emit;
 pub mod wasm_lower;
-mod wasm_pool;
+mod wasm_runtime;
 mod wasm_system;
 pub mod wit;
 
@@ -264,7 +264,8 @@ fn lower_and_emit_wasm_module(
                 .map(move |(tag, variant)| (format!("{}.{}", en.name, variant.name), tag as i32))
         })
         .collect();
-    let binary = wasm_emit::emit_wasm_module(&module, &wit, &enum_tags)?;
+    let release = wasm_runtime::ReleaseTable::new(program);
+    let binary = wasm_emit::emit_wasm_module(&module, &wit, &enum_tags, release)?;
     Ok(WasmLoweredArtifacts {
         module,
         contract_opt,

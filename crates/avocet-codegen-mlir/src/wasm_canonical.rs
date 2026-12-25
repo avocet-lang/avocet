@@ -12,8 +12,11 @@ use wit_parser::{
 };
 
 use super::wasm_emit::{
-    FN_ALLOC, FN_LIST_NEW, LIST_BUFFER, WasmFuncSig, WasmValType, finalize_wasm_body, wasm_i32,
-    wasm_indexed, write_u32_leb,
+    DATA_START, GLOBAL_STACK_POINTER, LIST_BUFFER, WasmFuncSig, WasmValType, finalize_wasm_body,
+    wasm_i32, wasm_indexed, write_u32_leb,
+};
+use super::wasm_runtime::{
+    ExportReleases, FN_ALLOC, FN_DROP_PLAIN, FN_FREE, FN_LIST_NEW, FN_RELEASE,
 };
 
 type ExportBody = (String, WasmFuncSig, Vec<u8>);
@@ -22,7 +25,7 @@ pub(super) fn export_wrappers<'a>(
     resolve: &Resolve,
     world: wit_parser::WorldId,
     imports: u32,
-    lookup: impl Fn(&str) -> Option<(u32, &'a MlirFunc)>,
+    mut lookup: impl FnMut(&str) -> Option<(u32, &'a MlirFunc, ExportReleases)>,
 ) -> Result<Vec<ExportBody>, String> {
     let mut size = SizeAlign::default();
     size.fill(resolve);
@@ -35,12 +38,16 @@ pub(super) fn export_wrappers<'a>(
         for f in resolve.interfaces[*id].functions.values() {
             let core = lookup(&f.name)
                 .ok_or_else(|| format!("WIT export '{}' has no matching core function", f.name))?;
-            let (sig, code) = encode(resolve, &size, f, core.0, core.1, imports)?;
-            result.push((
-                f.legacy_core_export_name(Some(&interface)).into_owned(),
-                sig,
-                code,
-            ));
+            let name = f.legacy_core_export_name(Some(&interface)).into_owned();
+            let (sig, code, post) = encode(resolve, &size, f, core.0, core.1, &core.2, imports)?;
+            if let Some(post) = post {
+                let sig = WasmFuncSig {
+                    params: sig.results.clone(),
+                    results: vec![],
+                };
+                result.push((format!("cabi_post_{name}"), sig, post));
+            }
+            result.push((name, sig, code));
         }
     }
     Ok(result)
@@ -55,14 +62,18 @@ fn core_type(ty: WasmType) -> WasmValType {
     }
 }
 
+/// The signature and body of a wrapper, and the body of its post-return function if it has one.
+type Encoded = (WasmFuncSig, Vec<u8>, Option<Vec<u8>>);
+
 fn encode(
     resolve: &Resolve,
     size: &SizeAlign,
     function: &Function,
     target: u32,
     native: &MlirFunc,
+    releases: &ExportReleases,
     imports: u32,
-) -> Result<(WasmFuncSig, Vec<u8>), String> {
+) -> Result<Encoded, String> {
     let sig = resolve.wasm_signature(AbiVariant::GuestExport, function);
     let params = sig.params.into_iter().map(core_type).collect::<Vec<_>>();
     let results = sig.results.into_iter().map(core_type).collect::<Vec<_>>();
@@ -73,7 +84,15 @@ fn encode(
         locals: Vec::new(),
         code: Vec::new(),
         imports,
+        buffers: 0,
     };
+    // No export runs inside another one, so an export that trapped left the frame stack behind.
+    w.i32(DATA_START as u32);
+    wasm_indexed(&mut w.code, 0x24, GLOBAL_STACK_POINTER);
+    if sig.retptr {
+        w.i32(0);
+        w.buffers = w.save(WasmValType::I32);
+    }
     if function.params.len() != native.params.len() {
         return Err(format!(
             "core argument count does not match WIT export '{}'",
@@ -81,6 +100,7 @@ fn encode(
         ));
     }
     let mut mutable = Vec::new();
+    let mut borrowed = Vec::new();
     let types = function.params.iter().map(|(_, ty)| ty);
     let mut input = 0;
     for (i, (offset, ty)) in size.field_offsets(types).into_iter().enumerate() {
@@ -89,10 +109,16 @@ fn encode(
         } else {
             w.lift_flat(ty, &mut input)?;
         }
-        if native.params[i].attrs.iter().any(|(key, value)| {
-            key == "avocet.ownership"
-                && matches!(value, crate::MlirAttr::Str(ownership) if ownership == "mut")
-        }) {
+        let ownership = native.params[i]
+            .attrs
+            .iter()
+            .find_map(|(key, value)| match value {
+                crate::MlirAttr::Str(ownership) if key == "avocet.ownership" => {
+                    Some(ownership.as_str())
+                }
+                _ => None,
+            });
+        if ownership == Some("mut") {
             let arg = w.save(w.value_type(ty)?);
             let slot = w.alloc_fixed(8);
             w.get(slot);
@@ -100,9 +126,19 @@ fn encode(
             w.avocet_store(ty, 0)?;
             w.get(slot);
             mutable.push((*ty, slot));
+        } else if ownership == Some("borrowed")
+            && let Some(descriptor) = releases.params.get(i).copied().flatten()
+        {
+            let arg = w.save(WasmValType::I32);
+            w.get(arg);
+            borrowed.push((arg, descriptor));
         }
     }
+    if sig.indirect_params {
+        w.free(0);
+    }
     w.call(target);
+    let mut post = None;
     if let Some(ty) = &function.result {
         let count = mutable.len() + usize::from(native.return_ty.is_some());
         let value = if count == 1 {
@@ -139,16 +175,34 @@ fn encode(
             }
             tuple
         };
+        for (_, slot) in mutable {
+            w.drop_plain(slot);
+        }
+        w.release_all(&borrowed);
         if sig.retptr {
-            let ptr = w.alloc_fixed(size.size(ty).size_wasm32() as u32);
+            // The host reads the result from the value and from the list buffers. The two words
+            // after the result keep them for the post-return function.
+            let end = (size.size(ty).size_wasm32() as u32).next_multiple_of(4);
+            let ptr = w.alloc_fixed(end + 8);
             w.lower_memory(ty, value, ptr, 0)?;
+            for (offset, local) in [(0, value), (4, w.buffers)] {
+                w.get(ptr);
+                w.get(local);
+                w.mem(0x36, end + offset);
+            }
             w.get(ptr);
+            post = Some(w.encode_post_return(end, releases.result));
         } else {
             w.lower_flat(ty, value)?;
+            if let Some(descriptor) = releases.result {
+                w.release(value, descriptor);
+            }
         }
+    } else {
+        w.release_all(&borrowed);
     }
     let code = finalize_wasm_body(&w.locals, &w.code);
-    Ok((WasmFuncSig { params, results }, code))
+    Ok((WasmFuncSig { params, results }, code, post))
 }
 
 struct Wrapper<'a> {
@@ -158,6 +212,9 @@ struct Wrapper<'a> {
     locals: Vec<WasmValType>,
     code: Vec<u8>,
     imports: u32,
+    /// The local with the last list buffer of an indirect result. The header of each buffer
+    /// holds the address of the previous one.
+    buffers: u32,
 }
 
 enum Shape {
@@ -280,6 +337,65 @@ impl Wrapper<'_> {
 
     fn call(&mut self, index: u32) {
         wasm_indexed(&mut self.code, 0x10, index);
+    }
+
+    fn release(&mut self, value: u32, descriptor: u32) {
+        self.get(value);
+        self.i32(descriptor);
+        self.call(self.imports + FN_RELEASE);
+    }
+
+    fn release_all(&mut self, values: &[(u32, u32)]) {
+        for &(value, descriptor) in values {
+            self.release(value, descriptor);
+        }
+    }
+
+    fn drop_plain(&mut self, value: u32) {
+        self.get(value);
+        self.call(self.imports + FN_DROP_PLAIN);
+    }
+
+    /// Frees memory the host allocated for an argument.
+    fn free(&mut self, ptr: u32) {
+        self.get(ptr);
+        self.call(self.imports + FN_FREE);
+    }
+
+    /// The function the host calls when it has read the result at its parameter, which `end`
+    /// bytes long precedes the value and the list buffers.
+    fn encode_post_return(&self, end: u32, descriptor: Option<u32>) -> Vec<u8> {
+        let mut w = Wrapper {
+            params: 1,
+            locals: Vec::new(),
+            code: Vec::new(),
+            buffers: 0,
+            ..*self
+        };
+        if let Some(descriptor) = descriptor {
+            w.get(0);
+            w.mem(0x28, end);
+            w.i32(descriptor);
+            w.call(w.imports + FN_RELEASE);
+        }
+        w.get(0);
+        w.mem(0x28, end + 4);
+        let buffer = w.save(WasmValType::I32);
+        w.op(&[0x03, 0x40]); // loop
+        w.get(buffer);
+        w.op(&[0x04, 0x40]); // if there is a buffer
+        w.get(buffer);
+        w.i32(8);
+        w.op(&[0x6B]);
+        w.get(buffer);
+        w.i32(8);
+        w.op(&[0x6B]);
+        w.mem(0x28, 0);
+        w.set(buffer);
+        w.call(w.imports + FN_FREE);
+        w.op(&[0x0C, 1, 0x0B, 0x0B]);
+        w.drop_plain(0);
+        finalize_wasm_body(&w.locals, &w.code)
     }
 
     fn alloc(&mut self) {
@@ -571,6 +687,7 @@ impl Wrapper<'_> {
         self.get(ptr);
         self.get(len);
         self.op(&[0xFC, 10, 0, 0]);
+        self.free(ptr);
         self.get(string);
     }
 
@@ -617,6 +734,7 @@ impl Wrapper<'_> {
         self.lift_memory(elem, slot, 0)?;
         self.avocet_store(elem, 0)?;
         self.end_list_loop(i);
+        self.free(ptr);
         self.get(list);
         Ok(())
     }
@@ -732,6 +850,13 @@ impl Wrapper<'_> {
         self.op(&[0x6C]);
         self.alloc();
         let destination = self.save(WasmValType::I32);
+        self.get(destination);
+        self.i32(8);
+        self.op(&[0x6B]);
+        self.get(self.buffers);
+        self.mem(0x36, 0);
+        self.get(destination);
+        self.set(self.buffers);
         self.get(ret);
         self.get(destination);
         self.mem(0x36, offset);

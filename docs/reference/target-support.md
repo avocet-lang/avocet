@@ -35,23 +35,23 @@
 | 문자열 | ● | ○ 네이티브 `str` 메서드 전체(보간·연결·`split`·`lines`·`chars`·`trim` 계열·`replace`·검색·`slice`·`repeat`·`join`·비교·`to_upper`·`to_lower`·`pad_left`·`pad_right`·`parse_int`·`parse_float`) 지원. `f32`·`f64`·`u64` 형식화·보간과 `to_fixed`·실수 `to_str`는 미지원 |
 | 제네릭 | ● | ○ 직접·제네릭 트레이트 메서드(`mut self`·다중 바운드 포함)와 제네릭 `impl` 지원. 제네릭 타입의 WIT 노출은 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
-| 구조적 `==`/`!=` | ● | ○ Map은 `E4017` |
+| 구조적 `==`/`!=` | ● | ● |
 | `?` 전파, `defer`, 전역·지역 `const` | ● | ○ `Option`·`Result` `?` 전파, `defer`(반복문·중첩 블록·조기 전파), 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함) 지원. 다중 모듈 `const` 참조는 미지원 |
-| 맵 생성, 조회, 변경 | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
-| 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
-| 맵 순회 (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
+| 맵 생성, 조회, 변경 | ○ 공통 `MapValuePlan` 지원 타입 | ○ 네이티브와 같은 값 타입(함수 값 제외). WIT 노출은 미지원 |
+| 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | ○ 네이티브와 같은 값 타입(함수 값 제외). WIT 노출은 미지원 |
+| 맵 순회 (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | ○ 네이티브와 같은 값 타입(함수 값 제외). WIT 노출은 미지원 |
 | 리스트 `pop`, `insert`, `remove`, `clear` (LANG-3) | ● | — `E4017` |
 | 수치 연산과 메서드 (LANG-4, [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md)) | ● | ○ 아래 설명 참고 |
-| 정수 범위와 `enumerate()` (LANG-5) | ● | ○ 리스트·범위·`str.chars()`. 맵은 미지원 |
+| 정수 범위와 `enumerate()` (LANG-5) | ● | ● |
 | `@inline`, `@deprecated`, `@experimental` (LANG-6) | ● | ● |
 | 함수 값과 클로저(`Id<T>`, `Id<T>?` 캡처 포함) | ● | — |
 | `task.scope`와 비동기 | ● | — |
 | C와 Python FFI | ● | — |
 | GPU 디스패치 | ● | — |
 
-네이티브 맵(Cranelift JIT·Debug AOT, LLVM Release 및 양방향 혼합 모듈)은 `i64`·`bool`·`str` 키와 공통 [`MapValuePlan`](../design/memory/generic-map-value-storage.md)이 저장·해제를 기술할 수 있는 모든 구체 값 타입을 지원한다. 대표 타입 행렬(`T1`~`T22` 26개 구체 타입: `unit`, 모든 폭 정수·실수·`bool`, `time.Duration`, `str`, 레코드·튜플·제네릭/재귀 레코드, enum, `Option`, 중첩 `Option`, `Result`, 리스트·중첩 문자열 리스트·중첩 Map, 함수 값, `Id<T>`, `Id<T>?`)의 생성·삽입·`[]`·`get`·`contains`·교체·`remove`·`keys`·`len`·COW·해제·재배치와 `Id<T>?` Map의 `get`/`remove`(`none`·`Some(none)`·`Some(Some(id))` 3상태 구분, 24B 태그 상자)를 `avocet_map_*_v1` 공통 ABI로 검증했다([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs), [`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 스코프에 묶인 타입(`TaskHandle<T>` 등), `fn(u64) -> ()` 등 언어 공통 값 표현/ABI 제한 대상은 `check`·`run`·`build` 모두 동일한 구조적 사유와 함께 `E4017`로 진단한다. Map 연산·순회·`enumerate`는 `wasm32-wasip2`에서 `0.1.7`(`WASM-1`) 범위이며 현재 정확한 source span에 `E4017`을 보고한다.
+네이티브 맵(Cranelift JIT·Debug AOT, LLVM Release 및 양방향 혼합 모듈)은 `i64`·`bool`·`str` 키와 공통 [`MapValuePlan`](../design/memory/generic-map-value-storage.md)이 저장·해제를 기술할 수 있는 모든 구체 값 타입을 지원한다. 대표 타입 행렬(`T1`~`T22` 26개 구체 타입: `unit`, 모든 폭 정수·실수·`bool`, `time.Duration`, `str`, 레코드·튜플·제네릭/재귀 레코드, enum, `Option`, 중첩 `Option`, `Result`, 리스트·중첩 문자열 리스트·중첩 Map, 함수 값, `Id<T>`, `Id<T>?`)의 생성·삽입·`[]`·`get`·`contains`·교체·`remove`·`keys`·`len`·COW·해제·재배치와 `Id<T>?` Map의 `get`/`remove`(`none`·`Some(none)`·`Some(Some(id))` 3상태 구분, 24B 태그 상자)를 `avocet_map_*_v1` 공통 ABI로 검증했다([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs), [`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 스코프에 묶인 타입(`TaskHandle<T>` 등), `fn(u64) -> ()` 등 언어 공통 값 표현/ABI 제한 대상은 `check`·`run`·`build` 모두 동일한 구조적 사유와 함께 `E4017`로 진단한다. `wasm32-wasip2`는 함수 값을 뺀 같은 타입 행렬의 Map 연산·순회·`enumerate`를 [선형 메모리 Map](../design/codegen/wasm.md#wasm-map)으로 지원한다.
 
-LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`는 Map equality에서 비교 위치에 `E4017`을 낸다(human·AI-JSON 동일). 모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result, 중첩 Record·Tuple·List, 단일·다중 재귀 Record, `Pool`/`Id` 핸들의 결과·평가 순서·진단 일치와 무할당·무RC 변경을 네 실행 경로에서 검증했고([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs), [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)), Map은 네이티브 세 경로와 다중 모듈 워크스페이스에서 검증했다. 7개 `value_eq_*.avo` 픽스처의 Nightly ASAN·LSan·LLVM `sanitize_address`와 `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능 및 최대 메모리 기준선은 [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)에 있다. 자세한 설계·한계는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
+LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`도 Map을 포함해 같은 타입을 지원한다. 모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result, 중첩 Record·Tuple·List, 단일·다중 재귀 Record, `Pool`/`Id` 핸들의 결과·평가 순서·진단 일치와 무할당·무RC 변경을 네 실행 경로에서 검증했고([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs), [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)), Map은 네 실행 경로와 네이티브 다중 모듈 워크스페이스에서 검증했다. 7개 `value_eq_*.avo` 픽스처의 Nightly ASAN·LSan·LLVM `sanitize_address`와 `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능 및 최대 메모리 기준선은 [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)에 있다. 자세한 설계·한계는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
 
 `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`를 옵션·`Result`·튜플·레코드·enum·컬렉션·제네릭 값 안에 저장하는 것은 언어 규칙으로 금지되어, 모든 타깃(WASM 포함)에서 코드 생성 전에 `E6010`/`E2044`로 거부한다(`0.1.6-w6`, [명세 3장 규칙 8](../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)). 이전에는 네이티브만 `E4017`로 막았다.
 
@@ -67,9 +67,9 @@ Map 밖의 값 저장도 같은 방식의 행렬로 검증한다([`storage_matri
 | `std.net`, `std.http`, `std.process`, `std.env` | ● | — |
 | JSON, DB | ● | — |
 
-WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값·맵 순회·맵 동등 비교·리스트 `pop`/`insert`/`remove`/`clear`는 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 정확한 소스 위치에 `E4017`로 보고한다. 나머지 WASI·WASM 미지원 연산과 WIT 오류는 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
+WASM 열은 0.1.1 이후 실행 픽스처와 예제를 `--target=wasm32-wasip2`로 검증한 결과다. 지원하지 않는 함수 값과 리스트 `pop`/`insert`/`remove`/`clear`는 `build --target=wasm32-wasip2`와 `check --target wasm32-wasip2` 모두 정확한 소스 위치에 `E4017`로 보고한다. 나머지 WASI·WASM 미지원 연산과 WIT 오류는 `build --target=wasm32-wasip2`에서 빌드 오류로, `check --target wasm32-wasip2`에서는 빌드 전에 `E4017`(human·AI-JSON)로 보고한다. `--target`을 생략한 `check`는 호스트 네이티브 타깃을 검사한다.
 
-WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`ensures`·`assert` 위반(`E3012`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3023`만 실패한 값과 위치를 전역에 남긴다. `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
+WASM의 트랩은 소스 위치와 진단 필드 없이 실행을 중단한다. `requires`·`ensures`·`assert` 위반(`E3012`), 0으로 나누기(`E3020`), 정수 오버플로(`E3021`), 경계 초과(`E3023`), 잘못된 시프트 횟수(`E3024`), 잘못된 `clamp` 경계(`E3025`), 없는 Map 키(`E3099`)는 코드 이름을 가진 함수에서 종료하므로 호스트 backtrace로 코드를 확인할 수 있다. `E3023`만 실패한 값과 위치를 전역에 남긴다. `old(...)`, `invariant`, 실수 조건이 있는 계약은 빌드에 실패한다. [기술 부채](../roadmap/technical-debt.md)
 
 WASM의 RFC-0022 수치 연산은 모든 정수 폭의 검사 산술, `~`·`&`·`^`·`|`·`<<`·`>>`와 복합 대입, `abs`·`min`·`max`·`clamp`, 부동소수점 산술·비교와 특수값, `i64`·`u64`·`f32`·`f64`를 포함한 명시적 변환이 네이티브와 같은 결과와 트랩 코드를 낸다. `f32`·`f64`·`u64`의 출력과 보간, `to_fixed`, 실수 `to_str`는 빌드 오류로 거부한다.
 

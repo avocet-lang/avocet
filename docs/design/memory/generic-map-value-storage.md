@@ -51,7 +51,7 @@ Map 엔트리에 스칼라, 복합 값, 다중 워드 값을 자료형별 `Value
 
 - 공개 Map API, 키 타입(`i64`·`bool`·`str`), `ValueDescriptorV1` C ABI, JSON 직렬화 지원 범위를 확장하지 않는다.
 - Map 순회([RFC-0018](../../rfcs/0018-common-iteration-design.md))와 구조적 동등 비교([RFC-0019](../../rfcs/0019-structural-value-comparison.md))의 알고리즘을 재설계하지 않는다.
-- List·Pool·Closure 저장소 이관([RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)), 상자 없는 Optional(PERF-2), WASM Map 지원 확대(WASM-1), 다중 워드 Tuple·Enum·Closure payload 확장은 별도 작업으로 분리한다.
+- List·Pool·Closure 저장소 이관([RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)), 상자 없는 Optional(PERF-2), 다중 워드 Tuple·Enum·Closure payload 확장은 별도 작업으로 분리한다.
 
 ## Requirements
 
@@ -145,7 +145,7 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 - **Cranelift:** [`MapDescriptorCache`](../../../crates/avocet-codegen-cranelift/src/jit_ownership.rs)가 모듈당 `(구체 타입, ABI v1)`별 읽기 전용 `ValueDescriptorV1` 데이터 객체와 관리형 callback(공유 포인터 clone 1개 + 타입별 drop 1개)을 재사용하고 trivial 값에는 callback을 생성하지 않는다. 테스트 전용 `AVOCET_MAP_SLOT_CANARY=1`로 스테이징 슬롯 앞뒤 8B canary와 `0xA5` 오염을 검증할 수 있다(기본 비활성, 비용 0, 별도 캐시 식별자).
 - **LLVM:** `MapValuePlan`의 `value_size`/`value_align`과 `MlirAttr::Type`으로 모듈 상수 descriptor와 callback을 타입별 중복 제거해 생성하며 COW에 `avocet_map_cow_owned_v1`을 사용한다.
 - **혼합 실행 ABI:** Map은 생성 백엔드의 callback을 보유하고 소비 백엔드는 `ValueLayouts` 크기·정렬만 일치시킨다(I14). 함수·모듈·패키지 경계 양방향 호출에서 복제·해제·COW·RC 횟수가 예상과 일치한다.
-- **WASM:** 네이티브 callback 포인터를 사용하지 않으며 WASM-1 범위에서 정적 dispatch로 확장한다. 현재 `wasm32-wasip2` Map 연산·순회·`enumerate`는 정확한 source span에 `E4017`을 보고한다.
+- **WASM:** 네이티브 callback 포인터와 런타임 테이블을 쓰지 않는다. [WASM 런타임의 Map](../codegen/wasm.md#wasm-map)이 값 타입의 크기와 정적 해제 디스크립터로 같은 계약을 구현한다. 함수 값은 WASM이 지원하지 않으므로 Map 값으로도 쓸 수 없다.
 
 ### 승인된 설계 결정 (`D0`~`D5`)
 
@@ -188,7 +188,6 @@ JSON([`json.rs`](../../../runtime/avocet-rt/src/json.rs))은 스키마의 `Value
 
 - 동적 JIT 모듈 해제는 지원하지 않으며 descriptor/callback 수명은 프로그램 또는 JIT 세션 전체다.
 - 다중 워드 enum·튜플·클로저 payload(`Wrap(Id<i64>)` 등), `[{i64: str}]`, `fn(u64) -> ()`는 언어 공통 값 표현/ABI 제한으로 `E4017`을 유지한다.
-- WASM Map 연산·순회·`enumerate`는 `0.1.7`(`WASM-1`) 범위이며 현재 `E4017`을 보고한다.
 - 상자 없는 `Option`/`Result`(PERF-2), `map[k].field` 빌린 투영, LLVM Map 빌린 순회(RFC-0018), trivial `map_cow_clone` 버퍼 직접 복제는 0.1.5 이후 최적화 항목이다.
 
 ## Related Documents

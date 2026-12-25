@@ -26,7 +26,11 @@ Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였�
 
 ## 구조적 동등 비교 벤치마크 (0.1.7-w6, RFC-0019)
 
-[`value_equality/measure_equality.py`](value_equality/measure_equality.py)는 List(동일·COW 공유·첫/중간/마지막 불일치·레코드/튜플/문자열 원소), 정적 중첩 Record(depth 1/4), Enum, 중첩 List, 단일·다중 재귀 Record(깊이 50k/200k, 이진 트리 depth 16/19), Map(크기·COW·불일치·문자열·레코드·중첩 Map) 24개 워크로드의 실행 시간과 최대 메모리(Peak RSS)를 두 빌드 간 15회 교대 측정하고 WASM(Wasmtime) 실행 및 미지원 Map `E4017` 진단을 함께 확인한다. 측정 결과는 [0.1.7-w6 구조적 동등 비교 검증 보고서](../../docs/reports/release-validation/0.1.7-w6-structural-equality.md)에 있다.
+[`value_equality/measure_equality.py`](value_equality/measure_equality.py)는 List(동일·COW 공유·첫/중간/마지막 불일치·레코드/튜플/문자열 원소), 정적 중첩 Record(depth 1/4), Enum, 중첩 List, 단일·다중 재귀 Record(깊이 50k/200k, 이진 트리 depth 16/19), Map(크기·COW·불일치·문자열·레코드·중첩 Map) 24개 워크로드의 실행 시간과 최대 메모리(Peak RSS)를 두 빌드 간 15회 교대 측정하고 WASM(Wasmtime) 실행도 함께 측정한다. WASM의 Map 비교는 `0.1.7-w11`부터 실행된다. 측정 결과는 [0.1.7-w6 구조적 동등 비교 검증 보고서](../../docs/reports/release-validation/0.1.7-w6-structural-equality.md)에 있다.
+
+## WASM 메모리 관리와 Map (0.1.7-w11)
+
+[`wasm_memory/`](wasm_memory)의 프로그램 7개는 WASM의 할당·해제, 리스트, 문자열과 Map의 삽입·조회·교체·순회·동등 비교 시간을 잰다. [측정 결과와 재현 방법](../../docs/reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)
 
 ## 실제 LLM 자가 치유 (Week 68)
 

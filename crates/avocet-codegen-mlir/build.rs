@@ -90,6 +90,97 @@ fn main() {
         .expect("write WASM ASCII case context table");
     fs::write(out_dir.join("wasm_pow5.bin"), generate_pow5_table())
         .expect("write WASM Eisel-Lemire power-of-5 table");
+
+    const RUNTIME: &str = "src/wasm_runtime.wat";
+    println!("cargo:rerun-if-changed={RUNTIME}");
+    let source = fs::read_to_string(RUNTIME).expect("read the WASM runtime");
+    let release: String = source
+        .lines()
+        .filter(|line| !line.ends_with(";;stats"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let mut runtime = assemble_runtime("RUNTIME", &release, None);
+    runtime += &assemble_runtime("RUNTIME_STATS", &source, Some(&release));
+    fs::write(out_dir.join("wasm_runtime.rs"), runtime).expect("write the WASM runtime");
+}
+
+/// Assembles `source` into `static name: &[RuntimeFn]`, in the order of the functions, and
+/// `const FN_<NAME>: u32` for each function that `base` does not name already.
+fn assemble_runtime(name: &str, source: &str, base: Option<&str>) -> String {
+    use std::fmt::Write;
+    use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload, ValType};
+
+    let wasm = wat::parse_str(source).unwrap_or_else(|error| panic!("WASM runtime: {error}"));
+    wasmparser::validate(&wasm).unwrap_or_else(|error| panic!("WASM runtime: {error}"));
+    let types = |types: &[ValType]| {
+        let types: Vec<&str> = types
+            .iter()
+            .map(|ty| match ty {
+                ValType::I32 => "WasmValType::I32",
+                ValType::I64 => "WasmValType::I64",
+                other => panic!("unexpected type {other} in the WASM runtime"),
+            })
+            .collect();
+        format!("&[{}]", types.join(", "))
+    };
+    let (mut signatures, mut functions, mut bodies) = (Vec::new(), Vec::new(), Vec::new());
+    let mut names = Vec::new();
+    for payload in Parser::new(0).parse_all(&wasm) {
+        match payload.expect("valid WASM runtime") {
+            Payload::TypeSection(section) => {
+                for ty in section.into_iter_err_on_gc_types() {
+                    let ty = ty.expect("function type");
+                    signatures.push((types(ty.params()), types(ty.results())));
+                }
+            }
+            Payload::FunctionSection(section) => {
+                functions = section.into_iter().map(Result::unwrap).collect();
+            }
+            Payload::CodeSectionEntry(body) => {
+                let range = body.range();
+                let bytes = &wasm[range.clone()];
+                // The callee of each `call`, whose index the emitter writes.
+                let mut calls = Vec::new();
+                let mut operators = body.get_operators_reader().expect("operators");
+                while !operators.eof() {
+                    let (operator, at) = operators.read_with_offset().expect("operator");
+                    if let Operator::Call { function_index } = operator {
+                        let start = at + 1 - range.start;
+                        let end = operators.original_position() - range.start;
+                        calls.push((start, end, function_index));
+                    }
+                }
+                bodies.push((bytes.to_vec(), calls));
+            }
+            Payload::CustomSection(section) if section.name() == "name" => {
+                let reader = wasmparser::BinaryReader::new(section.data(), 0);
+                for subsection in NameSectionReader::new(reader) {
+                    if let Name::Function(map) = subsection.expect("name section") {
+                        names = map.into_iter().map(|n| n.unwrap().name).collect();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = format!("pub(crate) static {name}: &[RuntimeFn] = &[\n");
+    for (ty, (body, calls)) in functions.iter().zip(&bodies) {
+        let (params, results) = &signatures[*ty as usize];
+        writeln!(
+            out,
+            "RuntimeFn {{ params: {params}, results: {results}, body: &{body:?}, calls: &{calls:?} }},"
+        )
+        .unwrap();
+    }
+    out += "];\n";
+    // The first name is the import.
+    for (index, function) in names[1..].iter().enumerate() {
+        if base.is_none_or(|base| !base.contains(&format!("(func ${function} "))) {
+            let function = function.to_uppercase();
+            writeln!(out, "pub(crate) const FN_{function}: u32 = {index};").unwrap();
+        }
+    }
+    out
 }
 
 /// Generates 128-bit normalized approximations of `10^q` for `q in -342..=308`:

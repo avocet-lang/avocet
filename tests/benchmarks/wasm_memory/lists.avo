@@ -1,0 +1,13 @@
+pub fn main() {
+    let mut t = 0
+    for r in 0.. 2000 {
+        let mut xs: [i64] = []
+        for i in 0.. 1000 {
+            xs.push(i * r)
+        }
+        for x in xs {
+            t += x % 7
+        }
+    }
+    println(t)
+}
