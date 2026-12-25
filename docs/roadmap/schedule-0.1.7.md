@@ -96,6 +96,7 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w11 — WASM-1 (2단계): WASM 선형 메모리 Map·Map 순회·Map 동등 비교
 
+- [ ] **공통 메모리 관리 선행:** Map과 기존 WASM 힙 객체가 공유할 할당·RC·타입별 해제·메모리 재사용 기반을 구현하고 검증한다. 범위와 Map의 의존 관계는 [WASM 설계](../design/codegen/wasm.md#wasm-공통-메모리-관리-설계-초안)에 둔다.
 - [ ] **설계 선행:** `wasm32-wasip2` 선형 메모리 Map 저장소(COW·`contains`/`get`/`remove`/`keys`·`for` 순회·`enumerate`·RFC-0019 Map 동등 비교)의 메모리·ABI 설계를 [WASM 설계](../design/codegen/wasm.md)에 확정한다.
 - [ ] **구현·검증:** WASM Map과 Map 동등 비교를 구현하고, 기존 `E4017` 진단을 제거한 뒤 Wasmtime에서 네이티브와 같은 결과를 검증한다.
 
