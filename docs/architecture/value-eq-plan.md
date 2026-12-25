@@ -5,7 +5,7 @@ type: architecture
 status: active
 implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-25
 related: [ARCH-SYS-001, ARCH-COMP-001, ARCH-TYPE-001, ARCH-TYPE-002, ARCH-MEM-003, DESIGN-MIR-004, DESIGN-FE-003, DESIGN-MEM-007, DESIGN-CG-004, ADR-0021, ADR-0024, RFC-0019, RFC-0023]
 ---
 
@@ -58,7 +58,7 @@ HIR (avocet-hir)
 
 1. **프런트엔드 판정(HIR):** `==`·`!=` 식에서 양쪽 피연산자 타입을 통합하고(`none == x` 대칭, `Result` 양쪽 추론), 구체 타입이면 즉시 `ValueEqPlan`을 검증하고 제네릭이면 `ValueEqRequirement`를 기록한다.
 2. **단형화 및 비교 함수 생성(MIR):** 제네릭 인스턴스화 후 모든 `ValueEqRequirement`를 concrete `ValueEqPlan`으로 확정하고, `run_value_eq_glue_pass`가 필요한 concrete 타입의 `__eq$T$<hash>` 함수를 결정적 이름으로 생성한다.
-3. **소유권·최적화(Perceus):** 비교 함수의 두 매개변수와 순회 커서는 모두 borrowed이므로 일반 비교에서 `dup`/`drop`, 복제, COW 분리가 삽입되지 않는다(다중 재귀 Record work stack의 예외는 [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md#known-limitations) 참조).
+3. **소유권·최적화(Perceus):** 비교 함수의 두 매개변수와 순회 커서는 모두 borrowed이므로 일반 비교에서 `dup`/`drop`, 복제, COW 분리가 삽입되지 않는다(다중 재귀 Record 비교는 borrowed 참조를 담는 work stack 객체 하나만 할당한다. [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md#known-limitations) 참조).
 4. **백엔드 하강 및 캐시:** 각 백엔드는 비교 함수를 일반 함수로 컴파일하며(LLVM은 `define internal` + `inlinehint`/`alwaysinline`), 결정적 이름과 본문 지문으로 영속 오브젝트 캐시에서 함수 단위로 재사용된다.
 
 ## Constraints
@@ -66,7 +66,7 @@ HIR (avocet-hir)
 - **평가 순서 및 단락:** 피연산자는 호출자에서 좌→우로 각 한 번 평가하며, 비교 함수는 선언·인덱스 순서로 활성 payload만 읽고 첫 불일치에서 즉시 `false`를 반환한다.
 - **비활성 메모리 비관찰:** padding 바이트, 비활성 variant payload, 힙 주소는 비교 결과에 영향을 주지 않는다.
 - **재귀 깊이 독립성:** 직접 재귀 Record(`T?` 필드) 비교 함수는 자기 재귀 호출 없이 반복문으로 순회해 native 스택 깊이에 비례하지 않는다.
-- **진단 구분:** 언어 의미상 비교 불가 타입(함수 값, 상호 재귀 등)은 `E4001`, 타깃 primitive 미지원(WASM Map 비교·다중 재귀 Record 비교)은 비교 위치의 `E4017`로 구분한다.
+- **진단 구분:** 언어 의미상 비교 불가 타입(함수 값, 상호 재귀 등)은 `E4001`, 타깃 primitive 미지원(WASM Map 비교)은 비교 위치의 `E4017`로 구분한다.
 
 ## Related Documents
 

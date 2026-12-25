@@ -369,22 +369,7 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
             | MirExprKind::Unary { operand: body, .. }
             | MirExprKind::Try(body)
             | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
-            MirExprKind::Binary {
-                op,
-                left,
-                right,
-                value_eq_plan,
-                ..
-            } => {
-                if matches!(
-                    op,
-                    avocet_parser::BinaryOp::Eq | avocet_parser::BinaryOp::Ne
-                ) && let Some(record) = value_eq_plan
-                    .as_ref()
-                    .and_then(crate::value_eq_glue::work_stack_record)
-                {
-                    recursive_equality(record, expr.span, source, reported, out);
-                }
+            MirExprKind::Binary { left, right, .. } => {
                 map_expr(left, source, reported, out);
                 map_expr(right, source, reported, out);
             }
@@ -543,38 +528,6 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
             map_expr(tail, source, reported, out);
         }
     }
-    /// Equality of a Record with several recursive fields uses a List work stack, which needs
-    /// List mutation (DESIGN-FE-003).
-    fn recursive_equality(
-        record: &Ty,
-        span: ByteSpan,
-        source: &SourceFile,
-        reported: &mut HashSet<ByteSpan>,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        if !reported.insert(span) {
-            return;
-        }
-        out.push(
-            Diagnostic::builder(
-                ErrorCode::E4017,
-                format!(
-                    "Target 'wasm32-wasip2' does not support equality of '{record}', a Record with several recursive fields, yet."
-                ),
-            )
-            .with_span(source.diagnostic_span(
-                span,
-                SpanRole::Primary,
-                Some("its comparison keeps a List work stack, which needs List mutation".into()),
-                true,
-            ))
-            .with_patch(Patch::review_unsupported_operation(
-                "Use a native target for this comparison",
-                "Comparing values of a Record with more than one field of its own type keeps an explicit List work stack, and List mutation is not available on wasm32-wasip2 in 0.1.4. Use a native target or compare the fields explicitly.",
-            ))
-            .build(),
-        );
-    }
     // Generated equality functions are diagnosed at the comparisons that call them.
     for f in program
         .functions
@@ -583,30 +536,6 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
     {
         map_loops(&f.body, source, &mut reported, &mut out);
-        for contract in &f.contracts {
-            crate::value_eq_glue::visit_contract_equalities(
-                &contract.condition,
-                &mut |ty, span| {
-                    let structs: Vec<_> = program
-                        .structs
-                        .iter()
-                        .chain(&program.imported_structs)
-                        .cloned()
-                        .collect();
-                    let enums: Vec<_> = program
-                        .enums
-                        .iter()
-                        .chain(&program.imported_enums)
-                        .cloned()
-                        .collect();
-                    if let Ok(plan) = avocet_hir::ValueEqPlan::build(ty, &structs, &enums)
-                        && let Some(record) = crate::value_eq_glue::work_stack_record(&plan)
-                    {
-                        recursive_equality(record, span, source, &mut reported, &mut out);
-                    }
-                },
-            );
-        }
     }
     for test in &program.tests {
         map_loops(&test.body, source, &mut reported, &mut out);

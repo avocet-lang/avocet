@@ -40,8 +40,9 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w3 — Record·Tuple·List 비교
 
-- [ ] **Record 및 Tuple:** 임의 중첩 Record/Tuple, List field Record와 직접 재귀 Record(`T?` field)를 비교 함수로 비교한다. 재귀 값은 반복문으로 따라가며 200,000 깊이를 JIT·Debug·Release에서 확인한다([`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)). WASM은 여러 재귀 field Record 비교를 `E4017`로 거부한다. padding 경계와 여러 재귀 field의 work stack이 만드는 allocation·상쇄 RC 변경 처리는 남아 있다.
-- [ ] **List:** 길이 뒤 index 순서로 비교하고 첫 차이에서 끝낸다. 원소는 primitive 비교, 작은 scalar aggregate의 inline 비교, 또는 원소 타입의 비교 함수로 비교하므로 `[S?]`, nested List aggregate, composite Optional/Result 원소가 모두 같은 경로다. 기존 NaN·signed zero·문자열·`List<Id<T>>`·`List<Enum>`·generic `T` 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. early-exit·소유권 계측은 남아 있다.
+- [x] **Record 및 Tuple:** 임의 중첩 Record/Tuple, List field Record와 직접 재귀 Record(`T?` field)를 비교 함수로 비교한다. 각 위치의 불일치와 padding이 있는 값을 JIT·Debug·Release·WASM에서 확인했다([`value_eq_composites.avo`](../../tests/llvm_values/value_eq_composites.avo), [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)). 재귀 값은 반복문으로 따라가며 200,000 깊이를 Debug·Release·WASM에서 확인했다.
+  - **여러 재귀 field:** work stack이 borrowed 참조를 담아 RC 변경이 없고, 비교마다 값의 크기와 무관하게 객체 하나를 할당한다([`value_eq_glue.rs`](../../crates/avocet-mir/src/value_eq_glue.rs), [`ui_jit_tests.rs`](../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). 남은 할당은 [DESIGN-FE-003의 한계](../design/frontend/structural-equality-lowering.md#known-limitations)에 적었다. WASM의 `E4017` 거부도 없앴다.
+- [x] **List:** 길이 뒤 index 순서로 비교하고 첫 차이에서 끝낸다. 원소는 primitive 비교, 작은 scalar aggregate의 inline 비교, 또는 원소 타입의 비교 함수로 비교하므로 `[S?]`, nested List aggregate, composite Optional/Result 원소가 모두 같은 경로다. 기존 NaN·signed zero·문자열·`List<Id<T>>`·`List<Enum>`·generic `T` 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. 길이가 다르면 원소를 비교하지 않고, 100개 원소의 첫·중간·마지막 불일치에서 각각 1·50·100개만 비교하는 것과, 비교 1회와 1,000회의 할당·해제·COW 횟수가 같은 것을 확인했다([`ui_jit_tests.rs`](../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)).
 
 ### 0.1.7-w4 — Map·Pool/Id 비교
 
@@ -67,4 +68,4 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ## Status
 
-진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교를 모든 backend에서 검증했다. 남은 LANG-6 작업은 w3~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
+진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서 검증했다. 남은 LANG-6 작업은 w4~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.

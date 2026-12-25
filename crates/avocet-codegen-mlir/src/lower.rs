@@ -2161,7 +2161,9 @@ impl<'a> FnLowerer<'a> {
                 let mut attrs = attrs;
                 if self.native_release
                     && let Some(Ty::List(element)) = self.place_avo_ty(base)
-                    && avocet_mir::needs_rc(&element)
+                    // An `ffi.Ptr<T>` is stored like a heap value and releases nothing (`w`).
+                    && (avocet_mir::needs_rc(&element)
+                        || ty_to_mlir(&element) == MlirType::AvocetObj)
                 {
                     match displaced {
                         Displaced::Release => {
@@ -6371,7 +6373,10 @@ fn lower_cfg_body(
                     if native_release
                         && let Some(layout) =
                             release_layout(lowerer.value_layouts, lowerer.enum_defs, ty)
-                        && !matches!(layout.as_str(), "w" | "s" | "l") =>
+                        // A list of plain words whose element is a pointer (`[ffi.Ptr<T>]`) has
+                        // the MLIR type of a list of boxes, which only its layout tells apart.
+                        && (!matches!(layout.as_str(), "w" | "s" | "l")
+                            || (layout == "l" && ty_to_mlir(ty) == MlirType::AvocetList)) =>
                 {
                     let (v, mty) = lowerer.lower_place_read(place, &mut ops);
                     ops.push(MlirOp::AvocetGeneric {

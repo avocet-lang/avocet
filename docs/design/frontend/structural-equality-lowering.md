@@ -97,7 +97,7 @@ Cranelift JIT/AOT · LLVM Release · WASM
 
 1. user code의 CFG에서 `==`/`!=`는 두 형태뿐이다. 피연산자가 primitive 비교 타입(`has_primitive_equality`)이면 `Binary(Eq|Ne)`, 그 밖에는 비교 함수 호출이다. `Ne`는 같은 호출 결과의 `Not`이다. `x == none`은 예외로 tag만 읽는 `Binary`다. backend는 비교 방법을 결정하려고 plan이나 span을 찾지 않는다.
 2. 비교 함수 `__eq$<mangle(T)>$<fnv64(T)>`는 concrete 타입 `T` 하나에 대응한다. 이름은 `T`의 타입 문자열만으로 정해지므로 모든 모듈과 빌드에서 같다. 같은 프로그램의 같은 `T`는 하나의 함수를 공유한다.
-3. 비교 함수는 `is_pub = false`, `inline` hint, 두 `Borrowed` 매개변수를 갖는다. 본문의 field·원소·payload 읽기는 borrowed local 또는 place operand만 쓴다. 그래서 Perceus는 `dup`/`drop`, allocation이나 COW 분리를 넣지 않는다. 예외는 [여러 재귀 field](#재귀-record)의 work stack뿐이다.
+3. 비교 함수는 `is_pub = false`, `inline` hint, 두 `Borrowed` 매개변수를 갖는다. 본문의 field·원소·payload 읽기는 borrowed local 또는 place operand만 쓴다. 그래서 Perceus는 `dup`/`drop`, allocation이나 COW 분리를 넣지 않는다. 예외는 [여러 재귀 field](#재귀-record)의 work stack 객체 하나뿐이며, 이때도 비교하는 값에는 `dup`/`drop`이 없다.
 4. 본문은 plan의 비교 순서를 그대로 따른다. Record/Tuple은 선언 순서, List는 길이 뒤 index 순서, Variant는 tag 뒤 활성 payload만 비교하며, 첫 불일치에서 `false`를 반환한다. 비활성 payload, padding과 주소는 읽지 않는다.
 5. 피연산자 평가는 호출 전 caller에서 끝난다. 비교 함수는 입력을 바꾸지 않고, trap은 List index의 경계 검사에서만 이론상 가능하지만 길이를 먼저 확인하므로 실행되지 않는다.
 6. `E4001`은 RFC상 비교 불가능한 타입과 언어가 지원하지 않는 재귀 형태에만 쓴다. target이 primitive를 지원하지 않는 경우는 target을 밝힌 `E4017`이다.
@@ -153,7 +153,9 @@ child 비교 규칙은 셋이다.
 1. 재귀가 아닌 field를 선언 순서로 비교하고, 불일치면 `false`.
 2. 재귀 field마다 `x.f`와 `y.f`를 `match`한다. 한쪽만 `none`이면 `false`, 둘 다 `none`이면 다음 field로 간다.
 3. **재귀 field가 하나:** 둘 다 `Some(p)`, `Some(q)`이면 `x = p; y = q`로 따라간다. 둘 다 `none`이면 `true`. cursor는 borrowed라 allocation과 RC 변경이 없다.
-4. **재귀 field가 여럿:** 첫 field를 제외한 field의 `(p, q)`를 work stack `xs: [T]`, `ys: [T]`에 넣는다. 넣는 위치는 `top`이며, 이미 쓴 칸은 대입하고 넘치면 `push`한다. 첫 field는 따라가고, 끝나면 stack에서 꺼낸다. stack이 비면 `true`.
+4. **재귀 field가 여럿:** 첫 field를 제외한 field의 `(p, q)`를 work stack `stack: [ffi.Ptr<T>]`의 이웃한 두 칸에 넣는다. 넣는 위치는 `top`이며, 이미 쓴 칸은 대입하고 넘치면 `push`한다. 첫 field는 따라가고, 끝나면 stack에서 꺼낸다. stack이 비면 `true`.
+
+work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. 비교하는 두 값은 호출자가 비교가 끝날 때까지 소유하므로 그 안의 node를 가리키는 borrowed 참조는 항상 유효하다. Perceus는 참조 계수 대상이 아닌 지역에 옮기는 값을 `dup`하지 않고, stack 해제도 원소를 `drop`하지 않는다. 그래서 별도의 backend primitive가 필요 없다.
 
 비교 순서는 깊이 우선 선언 순서다. 첫 불일치에서 바로 `false`를 반환한다.
 
@@ -166,7 +168,6 @@ child 비교 규칙은 셋이다.
   - `x == none`: `avocet.none_eq`.
 - **지원 판정:** `validate_current_lowering`은 RFC상 비교 불가 타입, Map key 제약과 지원하지 않는 재귀 형태만 판정한다. backend별 조합 허용 목록은 없다. target primitive가 없을 때는 target 진단이다.
   - WASM Map equality: `E4017`.
-  - WASM 여러 재귀 field Record: 0.1.4 WASM에는 List `push`가 없으므로 비교 위치에서 `E4017`.
 - **Release 혼합 실행:** 비교 함수는 일반 함수이므로 LLVM이 거절하면 그 함수만 Cranelift로 간다. RFC-0019대로 fallback은 LLVM 완료 근거가 아니다. LLVM은 비교 함수를 `define internal … inlinehint`(작은 함수는 `alwaysinline`)로 내고, Cranelift 호출자를 위한 word-ABI bridge는 기존 혼합 Release 구조를 따른다.
 - **증분 캐시:** 이름은 타입 문자열만으로 정해지고, fingerprint는 본문의 field 이름·타입과 inline된 child field를 포함한다. 비교 구조가 바뀌면 비교 함수가 다시 컴파일되고, 무관한 편집은 객체를 재사용한다. 같은 소스는 같은 객체를 만든다. 호출자는 이름으로 부르므로 유효하다. 호출자의 fingerprint가 매개변수 타입의 layout을 포함하므로 그 타입의 field가 바뀌면 호출자도 다시 컴파일된다(기존 동작).
 
@@ -203,7 +204,15 @@ child 비교 규칙은 셋이다.
 - Cranelift List index를 runtime 호출(`avocet_list_len`, `avocet_list_get`)에서 inline load로 바꾸기 전에는 신규 Debug가 1.6~2.6배 느렸다(1065/176/175/396). 그 원인은 원소마다 runtime 호출 네 번이었다.
 - `[Flat]`과 Tuple은 작은 aggregate inline 규칙 덕분에 원소마다 호출이 없다.
 - Tuple Debug는 HEAD보다 약 10% 느리다. 루프 counter의 overflow 검사와 경계 검사가 남은 비용이다. 특수화가 필요한 수준이 아니라고 판단해 범용 경로로 둔다.
-- 재귀 Tree(2^20-1 node) 비교 10회: 신규 Debug 745, Release 655. 같은 비교를 사용자가 재귀 함수로 쓴 경우 Debug 815, Release 780이다. 단일 재귀 field의 200,000 깊이 chain은 native stack을 쓰지 않고 비교한다.
+- 재귀 Tree(2^20-1 node) 비교 10회(아래 work stack 변경 전): 신규 Debug 745, Release 655. 같은 비교를 사용자가 재귀 함수로 쓴 경우 Debug 815, Release 780이다. 단일 재귀 field의 200,000 깊이 chain은 native stack을 쓰지 않고 비교한다.
+- 여러 재귀 field의 work stack을 `[T]` 두 개에서 `[ffi.Ptr<T>]` 하나로 바꾼 효과는 다음과 같다. 같은 방법으로 쟀고(5회 최솟값, ms), 작은 트리일수록 stack 객체의 비중이 커서 차이가 크다.
+
+| Workload | 변경 전 Debug | 변경 후 Debug | 변경 전 Release | 변경 후 Release |
+| --- | --- | --- | --- | --- |
+| node 1개 × 5M회 | 378 | 206 | 340 | 183 |
+| node 7개 × 2M회 | 426 | 203 | 390 | 184 |
+| node 2^19-1개 × 20회 | 679 | 518 | 618 | 480 |
+
 - runtime `avocet_list_eq`는 코드 생성이 더 이상 호출하지 않는다. 범용 경로가 측정에서 더 빠르므로 고속 경로로 남기지 않았다.
 
 ## Testing and Verification
@@ -218,20 +227,22 @@ child 비교 규칙은 셋이다.
 - **[`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs):**
   - [`value_eq_functions.avo`](../../../tests/llvm_values/value_eq_functions.avo): 도입 전 진단의 주소 비교 사례, `[S?]`, `S??`, List field Record 등을 Cranelift JIT(Strict Allocation Audit), Debug, 실제 LLVM Release(비교 함수 fallback 0, `define internal` + `inlinehint`/`alwaysinline`)와 WASM에서 실행한다.
   - 실패한 구조 `requires`가 모든 backend에서 trap한다.
-  - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 JIT·Debug·Release에서 비교한다.
-  - WASM의 여러 재귀 field Record 진단 위치를 확인한다.
+  - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 Debug·Release·WASM에서 비교하고, JIT에서는 얕은 값을 Strict Allocation Audit로 비교한다.
+  - [`value_eq_composites.avo`](../../../tests/llvm_values/value_eq_composites.avo): 중첩 Record/Tuple의 위치별 불일치, 재사용한 메모리에 만든 padding 있는 값, List의 길이·첫·중간·마지막 불일치와 composite 원소, 재귀 field가 셋이거나 generic인 Record와 재귀 `requires`를 네 실행 경로에서 비교한다.
+  - LLVM IR에 `memcmp`/`bcmp`가 없다.
 - **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
   - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다.
   - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, List 길이와 trap 외의 함수를 호출하지 않는지 확인한다.
   - [`value_eq_payload_reads.avo`](../../../tests/llvm_values/value_eq_payload_reads.avo): 좁은 음수, 생성자가 저장한 payload, generic Record field, 같은 객체의 NaN, `requires`를 비교한다.
 - **소유권 계측:**
-  - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다.
+  - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다. 여러 재귀 field의 비교는 값의 크기와 무관하게 객체 하나를 할당하고 COW 복사가 없다. 비교한 원소마다 객체 하나를 할당하는 `[Tree]`로, 길이가 다르면 원소를 비교하지 않고 첫 불일치에서 끝나는 것을 센다.
   - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs): WASM 비교 함수에 RC·할당 op가 없다.
 - **구조 검사** (`value_eq_mir_tests.rs`):
   - CFG에 plan table이 없다.
   - 구조 비교는 비교 함수 호출 하나다.
   - 재귀 Record 비교 함수는 자신을 호출하지 않는다.
   - 단일 재귀 field 함수는 `dup`/`drop`이 0이고 List local이 없다.
+  - 여러 재귀 field 함수는 `[ffi.Ptr<T>]` local이 하나이고, `dup`이 0이며 `drop` 대상은 그 stack뿐이다.
 - **plan 검증** (`value_eq_plan_tests.rs`): 직접 재귀 Record(단일·다중 field)는 허용하고, 상호 재귀는 거부한다.
 - **증분 캐시** ([`incremental_value_eq_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/incremental_value_eq_tests.rs)):
   - 무관한 편집은 비교 함수 객체를 재사용한다.
@@ -240,15 +251,12 @@ child 비교 규칙은 셋이다.
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. scalar·Enum·Optional·Result의 소유권 계측은 끝났다. 남은 완료 조건은 Map과 여러 재귀 field의 allocation/clone/RC/COW 계측, Pool/Id·COW 행렬, 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w3~w6에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. Map을 제외한 타입의 소유권 계측은 끝났다. 남은 완료 조건은 Map의 allocation/clone/RC/COW 계측, Pool/Id·COW 행렬, 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w4~w6에서 추적한다.
 
 ## Known Limitations
 
-- **여러 재귀 field의 work stack.**
-  - 비교 한 번마다 빈 List 두 개를 만든다.
-  - 넣는 child마다 `dup`이 생긴다. 이 `dup`은 같은 비교 안에서 `drop`으로 상쇄되고 값은 쓰지 않으므로 COW 분리는 없다. 그러나 RFC-0019의 무할당·무RC 변경 기준을 이 경우에는 만족하지 않는다.
-  - borrowed 원소를 담는 stack primitive가 필요하며, 승인 대상이다.
-- **WASM:** Map equality와 여러 재귀 field Record 비교는 `E4017`이다.
+- **여러 재귀 field의 work stack.** 비교 한 번마다 List 객체 하나를 할당하고, 미룬 쌍의 수에 따라 원소 버퍼가 커진다. 미룰 쌍이 없는 값도 List 객체는 할당한다. RFC-0019가 요구하는 명시적 work stack의 비용이며, native stack의 고정 크기 구간으로 이를 피하려면 구간이 넘칠 때의 두 번째 경로가 필요해 채택하지 않았다.
+- **WASM:** Map equality는 `E4017`이다.
 - **runtime `avocet_list_eq`:** 코드 생성이 쓰지 않는 runtime 함수와 그 단위 테스트가 남아 있다. 제거 여부는 승인 대상이다.
 
 ## Related Documents

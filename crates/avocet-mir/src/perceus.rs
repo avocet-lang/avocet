@@ -915,6 +915,12 @@ fn collect_owning_sources(
     });
 
     match rvalue {
+        // A variable of a type without reference counts, such as the `ffi.Ptr<T>` references of
+        // a generated equality function (DESIGN-FE-003), owns nothing.
+        MirRvalue::Use(_)
+            if dest_place
+                .and_then(exact_var_key)
+                .is_some_and(|key| !vars.contains_key(&key)) => {}
         MirRvalue::Use(op) => {
             push_if_rc_place(op, vars, struct_fields, &mut out);
         }

@@ -123,6 +123,8 @@ fn llvm_release_stdout(source: &Path, dir: &Path, fallbacks: &[(&str, &str)]) ->
                 && (line.contains("inlinehint") || line.contains("alwaysinline"))),
         "{definitions:#?}"
     );
+    // Values compare by type, never as raw bytes, which would include padding.
+    assert!(!ir.contains("@memcmp") && !ir.contains("@bcmp"), "{ir}");
     let run = Command::new(&binary).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     run.stdout
@@ -209,6 +211,13 @@ fn recursive_records_compare_deeper_than_the_native_stack() {
         String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
         expected
     );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{expected}ok\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -287,36 +296,71 @@ pub fn main() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+const COMPOSITES: &str = "padding 400\n\
+    false false false false\n\
+    same true false\n\
+    head false true\n\
+    inner.tag false true\n\
+    inner.point.0 false true\n\
+    inner.point.1 false true\n\
+    inner.name false true\n\
+    pair.0 false true\n\
+    pair.1.0 false true\n\
+    pair.1.1 false true\n\
+    tail false true\n\
+    nan false true\n\
+    zero true false\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    true\n\
+    true false false\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    ";
+
+/// Every position of nested Records, Tuples and Lists decides, padding never does, and Records
+/// with several recursive fields compare with a work stack on every backend.
 #[test]
-fn wasm_reports_records_with_several_recursive_fields_at_the_comparison() {
-    let dir = scratch("wasm_tree");
-    let source = dir.join("tree.avo");
-    fs::write(
-        &source,
-        r#"struct Tree { v: i64, l: Tree?, r: Tree? }
-fn leaf(v: i64) -> Tree { return Tree { v: v, l: none, r: none } }
-pub fn main() {
-    let a = leaf(1)
-    println(a == leaf(1))
-}
-"#,
-    )
-    .unwrap();
-    let build = avocet()
-        .args(["build", "--target=wasm32-wasip2", "-o"])
-        .arg(dir.join("tree.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!build.status.success(), "{}", text(&build));
-    let report = text(&build);
-    assert!(
-        report.contains(
-            "error[E4017]: Target 'wasm32-wasip2' does not support equality of 'Tree', a Record with several recursive fields, yet."
-        ),
-        "{report}"
+fn composites_compare_by_value_on_every_backend() {
+    let source = repo().join("tests/llvm_values/value_eq_composites.avo");
+    let dir = scratch("composites");
+    jit_tests_pass(&source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
+        COMPOSITES
     );
-    assert!(report.contains("tree.avo:5:13"), "{report}");
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
+        COMPOSITES
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{COMPOSITES}ok\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -49,26 +49,95 @@ fn utf8_iteration_allocates_only_required_string_values() {
     }
 }
 
-/// RFC-0019: comparing enum, `T?` and `Result` values allocates, frees and copies nothing, so
-/// the counts do not depend on the number of comparisons.
+/// Runs one inline test and returns its `(allocated, freed, copied on write)` object counts.
+fn object_counts(file: &str, test: &str) -> (u64, u64, u64) {
+    let before = avocet_rt::alloc_stats();
+    let report = run_file_filtered(file, Some(test));
+    let after = avocet_rt::alloc_stats();
+    assert_eq!(report.passed_count(), 1, "{}", report.format_human());
+    assert!(report.all_passed(), "{}", report.format_human());
+    assert_eq!(after.live_objects, before.live_objects, "{test}");
+    (
+        after.alloc_count - before.alloc_count,
+        after.free_count - before.free_count,
+        after.cow_allocs - before.cow_allocs,
+    )
+}
+
+/// RFC-0019: comparing values without several recursive fields allocates, frees and copies
+/// nothing, so the counts do not depend on the number of comparisons.
 #[test]
-fn variant_comparisons_do_not_allocate() {
-    let counts = |test: &str| {
-        let before = avocet_rt::alloc_stats();
-        let report = run_file_filtered("tests/llvm_values/value_eq_payload_reads.avo", Some(test));
-        let after = avocet_rt::alloc_stats();
-        assert_eq!(report.passed_count(), 1, "{}", report.format_human());
-        assert!(report.all_passed(), "{}", report.format_human());
-        assert_eq!(after.live_objects, before.live_objects, "{test}");
+fn structural_comparisons_do_not_allocate() {
+    for (file, once, many) in [
         (
-            after.alloc_count - before.alloc_count,
-            after.free_count - before.free_count,
-            after.cow_allocs - before.cow_allocs,
-        )
-    };
-    let once = counts("one round of comparisons");
-    assert!(once.0 > 0, "the compared values are allocated");
-    assert_eq!(once, counts("many rounds of comparisons"));
+            "tests/llvm_values/value_eq_payload_reads.avo",
+            "one round of comparisons",
+            "many rounds of comparisons",
+        ),
+        (
+            "tests/llvm_values/value_eq_composites.avo",
+            "one round of composites",
+            "many rounds of composites",
+        ),
+    ] {
+        let once = object_counts(file, once);
+        assert!(once.0 > 0, "the compared values are allocated");
+        assert_eq!(once, object_counts(file, many), "{file}");
+    }
+}
+
+const COMPOSITES: &str = "tests/llvm_values/value_eq_composites.avo";
+
+/// DESIGN-FE-003: comparing Records with several recursive fields allocates one work stack
+/// object whatever the size of the values, and never copies it.
+#[test]
+fn recursive_comparisons_allocate_one_work_stack() {
+    for depth in [1, 10] {
+        let base = object_counts(COMPOSITES, &format!("tree of depth {depth} never compared"));
+        let compared = object_counts(
+            COMPOSITES,
+            &format!("tree of depth {depth} compared 100 times"),
+        );
+        assert_eq!(
+            compared,
+            (base.0 + 100, base.1 + 100, base.2),
+            "depth {depth}"
+        );
+    }
+}
+
+/// RFC-0019: a List comparison checks the lengths, then the elements in index order up to the
+/// first difference. Each compared `Tree` element allocates one work stack, which counts them.
+#[test]
+fn list_comparisons_end_at_the_first_difference() {
+    for (test, base, elements) in [
+        (
+            "lists of different lengths",
+            "lists built with different lengths",
+            0,
+        ),
+        (
+            "lists that differ first",
+            "lists built with equal lengths",
+            1,
+        ),
+        (
+            "lists that differ in the middle",
+            "lists built with equal lengths",
+            50,
+        ),
+        (
+            "lists that differ last",
+            "lists built with equal lengths",
+            100,
+        ),
+        ("equal lists", "lists built with equal lengths", 100),
+    ] {
+        let base = object_counts(COMPOSITES, base);
+        let compared = object_counts(COMPOSITES, test);
+        assert_eq!(compared.0 - base.0, elements, "{test}");
+        assert_eq!(compared.2, base.2, "{test}");
+    }
 }
 
 #[test]
