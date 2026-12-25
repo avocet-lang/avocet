@@ -15,6 +15,8 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [교차 모듈 제네릭 특수화에서 자기 모듈 정규화 타입 누락(`E4017`)](2026-12-26-cross-module-self-qualified-types.md) | 외래 타입 필드가 제네릭 정의 모듈의 타입(`gui.event.Key`)을 정규화 이름으로 참조할 때 `ReleasePlanner` 조회 실패로 발생하는 `E4017` | 초안 |
+| [라이브러리 패키지 빌드 정식 지원 (`avocet build` / `--release`)](2026-12-26-library-package-build.md) | `src/lib.avo` 라이브러리 패키지의 Debug(Cranelift)·Release(LLVM) 전체 모듈 컴파일, 객체 캐시 갱신 및 정적 라이브러리 산출물 생성 지원 | 초안 |
 | [구조체 필드를 인덱스로 쓰는 리스트 원소 대입](2026-12-25-field-index-list-write.md) | 리스트·맵 인덱스 정규화, 중첩 변경 대상 일반화 및 네이티브 코드 생성·소유권 검증 | 완료 |
 | [네이티브 구조체 필드 갱신과 리스트 인덱싱 지원](2026-12-22-restore-revision-native-codegen.md) | restore_revision 예제의 E4017 원인 조사와 네이티브 코드 생성 수정 | 완료 |
 | [네이티브 내장 타입의 Optional 지원 및 소유권 처리 결함 수정](2026-12-22-native-builtin-optional-support.md) | `Duration?`·`Instant?`의 E4017과 옵션·`Result` 상자의 누수 수정, 내장 타입 지원 조사 | 완료 |
