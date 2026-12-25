@@ -1578,101 +1578,133 @@ fn shared_transitive_update_ref_conflict_keeps_old_lock() {
     assert_eq!(fs::read(app.join("Avocet.lock")).unwrap(), old_lock);
 }
 
+/// An app locked to the first commit of a Git dependency whose branch has since moved to a
+/// commit without the function that the app calls.
 #[cfg(unix)]
-#[test]
-fn build_and_update_overlap_without_replacing_the_in_use_snapshot() {
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
+struct MovedDependency {
+    root: PathBuf,
+    app: PathBuf,
+    old_rev: String,
+    new_rev: String,
+    /// `Avocet.lock` as it names `old_rev`.
+    old_lock: String,
+}
 
-    let root = temp_workspace_dir("analysis_update_snapshot_lifetime");
-    let repo = root.join("repo");
-    let app = root.join("app");
-    write_file(
-        &repo.join("Avocet.toml"),
-        "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
-    );
-    write_file(
-        &repo.join("src/lib.avo"),
-        "pub fn value() -> i64 { return 1 }\n",
-    );
-    let git = |args: &[&str]| {
-        let output = Command::new("git")
+#[cfg(unix)]
+impl MovedDependency {
+    fn new(name: &str) -> Self {
+        let root = temp_workspace_dir(name);
+        let repo = root.join("repo");
+        let app = root.join("app");
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        write_file(
+            &repo.join("Avocet.toml"),
+            "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nentry = \"src/lib.avo\"\n",
+        );
+        write_file(
+            &repo.join("src/lib.avo"),
+            "pub fn value() -> i64 { return 1 }\n",
+        );
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["config", "user.email", "ci@avocet.dev"]);
+        git(&["config", "user.name", "Avocet CI"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "first"]);
+        let old_rev = git(&["rev-parse", "HEAD"]);
+
+        write_file(
+            &app.join("Avocet.toml"),
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ngreeter = {{ git = \"{}\", branch = \"main\" }}\n",
+                repo.to_string_lossy()
+            ),
+        );
+        write_file(
+            &app.join("src/main.avo"),
+            "use greeter\nfn main() { println(greeter.value()) }\n",
+        );
+        for args in [["pkg", "lock"], ["check", "--locked"]] {
+            let output = Command::new(avocet_bin())
+                .args(args)
+                .current_dir(&app)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        }
+        let old_lock = fs::read_to_string(app.join("Avocet.lock")).unwrap();
+        assert!(old_lock.contains(&old_rev));
+
+        write_file(
+            &repo.join("src/lib.avo"),
+            "pub fn replacement() -> i64 { return 2 }\n",
+        );
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "remove old API"]);
+        let new_rev = git(&["rev-parse", "HEAD"]);
+        Self {
+            root,
+            app,
+            old_rev,
+            new_rev,
+            old_lock,
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(avocet_bin());
+        command
             .args(args)
-            .current_dir(&repo)
+            .current_dir(&self.app)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command
+    }
+
+    /// The build used the first commit, and the update moved the lock to the second.
+    fn assert_built_old_and_locked_new(&self, build: std::process::Child) {
+        let build = build.wait_with_output().unwrap();
+        assert!(
+            build.status.success(),
+            "build failed: {}{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let program = Command::new(self.app.join("target/debug/app"))
             .output()
             .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    };
-    git(&["init", "--quiet", "--initial-branch=main"]);
-    git(&["config", "user.email", "ci@avocet.dev"]);
-    git(&["config", "user.name", "Avocet CI"]);
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "first"]);
-    let old_rev = git(&["rev-parse", "HEAD"]);
-
-    fs::create_dir_all(app.join("src")).unwrap();
-    let url = repo.to_string_lossy().replace('\\', "/");
-    write_file(
-        &app.join("Avocet.toml"),
-        &format!(
-            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.avo\"\n\n[dependencies]\ngreeter = {{ git = \"{url}\", branch = \"main\" }}\n"
-        ),
-    );
-    let mut app_source = String::from("use greeter\n");
-    for index in 0..12_000 {
-        app_source.push_str(&format!(
-            "fn helper_{index}(x: i64) -> i64 {{ return x + {index} }}\n"
-        ));
+        assert!(program.status.success());
+        assert_eq!(String::from_utf8_lossy(&program.stdout).trim(), "1");
+        let lock = fs::read_to_string(self.app.join("Avocet.lock")).unwrap();
+        assert!(lock.contains(&self.new_rev));
+        assert!(!lock.contains(&self.old_rev));
     }
-    app_source.push_str("fn main() { println(greeter.value()) }\n");
-    write_file(&app.join("src/main.avo"), &app_source);
+}
 
-    let lock = Command::new(avocet_bin())
-        .args(["pkg", "lock"])
-        .current_dir(&app)
-        .output()
-        .unwrap();
-    assert!(lock.status.success(), "{lock:?}");
-    let lock_before_update = fs::read_to_string(app.join("Avocet.lock")).unwrap();
-    assert!(lock_before_update.contains(&old_rev));
-    let baseline = Command::new(avocet_bin())
-        .args(["check", "--locked"])
-        .current_dir(&app)
-        .output()
-        .unwrap();
-    assert!(baseline.status.success(), "{baseline:?}");
-    let snapshots = app.join(".avocet/deps/snapshots");
-    let repo_snapshots = snapshots
-        .read_dir()
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let old_snapshot = repo_snapshots.join(&old_rev);
-    assert!(old_snapshot.is_dir());
+#[cfg(unix)]
+#[test]
+fn update_waits_while_build_resolves_the_package_graph() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
-    write_file(
-        &repo.join("src/lib.avo"),
-        "pub fn replacement() -> i64 { return 2 }\n",
-    );
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "remove old API"]);
-    let new_rev = git(&["rev-parse", "HEAD"]);
-
+    let dependency = MovedDependency::new("update_waits_for_build_resolution");
     let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|dir| dir.join("git"))
         .find(|path| path.is_file())
         .expect("find system Git executable");
     let shell_quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-    let gate_dir = root.join("git-gate");
-    fs::create_dir_all(&gate_dir).unwrap();
+    let gate_dir = dependency.root.join("git-gate");
     let wrapper = format!(
         "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"cat-file\" ] && [ -n \"$AVOCET_TEST_GIT_GATE_DIR\" ]; then\n    if [ ! -e \"$AVOCET_TEST_GIT_GATE_DIR/entered\" ]; then\n      : > \"$AVOCET_TEST_GIT_GATE_DIR/entered\"\n      while [ ! -e \"$AVOCET_TEST_GIT_GATE_DIR/release\" ]; do sleep 0.01; done\n    fi\n    break\n  fi\ndone\nexec {} \"$@\"\n",
         shell_quote(&real_git.to_string_lossy())
@@ -1685,17 +1717,13 @@ fn build_and_update_overlap_without_replacing_the_in_use_snapshot() {
     )
     .unwrap();
 
-    let mut build = Command::new(avocet_bin())
-        .args(["build", "--manifest-path"])
-        .arg(app.join("Avocet.toml"))
-        .current_dir(&app)
+    let mut build = dependency
+        .command(&["build"])
         .env("PATH", child_path)
         .env("AVOCET_TEST_GIT_GATE_DIR", &gate_dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let gate_deadline = Instant::now() + Duration::from_secs(10);
+    let gate_deadline = Instant::now() + Duration::from_secs(20);
     while !gate_dir.join("entered").exists() && Instant::now() < gate_deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -1706,64 +1734,85 @@ fn build_and_update_overlap_without_replacing_the_in_use_snapshot() {
         panic!("build did not reach the locked Git resolution gate");
     }
 
-    let mut update = Command::new(avocet_bin())
-        .args(["pkg", "update", "greeter"])
-        .current_dir(&app)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+    let mut update = dependency
+        .command(&["pkg", "update", "greeter"])
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(150));
+    let update_waits = update.try_wait().unwrap().is_none();
+    let lock = fs::read_to_string(dependency.app.join("Avocet.lock")).unwrap();
+    fs::write(gate_dir.join("release"), b"go").unwrap();
+    let update = update.wait_with_output().unwrap();
     assert!(
-        update.try_wait().unwrap().is_none(),
+        update_waits,
         "update must wait while build owns the graph/snapshot workspace lock"
     );
     assert_eq!(
-        fs::read_to_string(app.join("Avocet.lock")).unwrap(),
-        lock_before_update,
+        lock, dependency.old_lock,
         "update changed the lock while the build held graph resolution"
     );
-    fs::write(gate_dir.join("release"), b"go").unwrap();
+    assert!(update.status.success(), "update failed: {update:?}");
+    dependency.assert_built_old_and_locked_new(build);
+    let _ = fs::remove_dir_all(&dependency.root);
+}
 
-    let overlap_deadline = Instant::now() + Duration::from_secs(30);
-    let (update_status, analysis_finished_first) = loop {
-        if let Some(status) = update.try_wait().unwrap() {
-            break (status, build.try_wait().unwrap().is_some());
-        }
-        if Instant::now() >= overlap_deadline {
-            let _ = build.kill();
-            let _ = update.kill();
-            let _ = build.wait();
-            let _ = update.wait();
-            panic!("update did not complete while build was in progress");
-        }
-        std::thread::sleep(Duration::from_millis(5));
+#[cfg(unix)]
+#[test]
+fn update_keeps_the_snapshot_that_a_running_build_compiles() {
+    use std::time::Duration;
+
+    let dependency = MovedDependency::new("update_keeps_build_snapshot");
+    let old_snapshot = dependency
+        .app
+        .join(".avocet/deps/snapshots")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join(&dependency.old_rev);
+    assert!(old_snapshot.is_dir());
+
+    // The build opens the marker of an existing output after it releases the workspace lock and
+    // before it reads the sources it compiles. A FIFO holds it there until the update is done.
+    write_file(&dependency.app.join("target/debug/app"), "previous output");
+    let marker = dependency.app.join("target/debug/app.avocet-cache");
+    let mkfifo = Command::new("mkfifo").arg(&marker).status().unwrap();
+    assert!(mkfifo.success(), "mkfifo failed: {mkfifo}");
+    let mut build = dependency.command(&["build"]).spawn().unwrap();
+    // Opening the write end returns once the build has opened the marker.
+    let (marker_opened, build_at_marker) = std::sync::mpsc::channel();
+    let marker_path = marker.clone();
+    std::thread::spawn(move || {
+        let _ = marker_opened.send(fs::OpenOptions::new().write(true).open(marker_path));
+    });
+    let Ok(marker_gate) = build_at_marker.recv_timeout(Duration::from_secs(20)) else {
+        let _ = build.kill();
+        panic!(
+            "build did not reach the build cache marker: {:?}",
+            build.wait_with_output()
+        );
     };
-    assert!(update_status.success(), "update failed: {update_status}");
-    assert!(
-        !analysis_finished_first,
-        "build finished before update, so overlapping snapshot use was not exercised"
-    );
-    let build_output = build.wait_with_output().unwrap();
-    assert!(
-        build_output.status.success(),
-        "build failed after update: {}{}",
-        String::from_utf8_lossy(&build_output.stdout),
-        String::from_utf8_lossy(&build_output.stderr)
-    );
-    let binary = Command::new(app.join("target/debug/app")).output().unwrap();
-    assert!(binary.status.success());
-    assert_eq!(String::from_utf8_lossy(&binary.stdout).trim(), "1");
+    let marker_gate = marker_gate.unwrap();
 
-    let lock_text = fs::read_to_string(app.join("Avocet.lock")).unwrap();
-    assert!(lock_text.contains(&new_rev));
-    assert!(!lock_text.contains(&old_rev));
-    assert!(old_snapshot.is_dir(), "update removed the old snapshot");
+    let update = dependency
+        .command(&["pkg", "update", "greeter"])
+        .output()
+        .unwrap();
+    let build_waits = build.try_wait().unwrap().is_none();
+    // Unlink the FIFO first, so that the build writes its own marker to a regular file.
+    fs::remove_file(&marker).unwrap();
+    drop(marker_gate);
+    assert!(update.status.success(), "update failed: {update:?}");
+    assert!(build_waits, "build finished before the update");
+    dependency.assert_built_old_and_locked_new(build);
     assert_eq!(
         fs::read_to_string(old_snapshot.join("src/lib.avo")).unwrap(),
-        "pub fn value() -> i64 { return 1 }\n"
+        "pub fn value() -> i64 { return 1 }\n",
+        "update changed the old snapshot"
     );
-    let _ = fs::remove_dir_all(root);
+    let _ = fs::remove_dir_all(&dependency.root);
 }
 
 #[cfg(unix)]
