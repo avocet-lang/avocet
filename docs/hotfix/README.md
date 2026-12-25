@@ -15,6 +15,7 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [구조체 필드를 인덱스로 쓰는 리스트 원소 대입](2026-12-25-field-index-list-write.md) | 리스트·맵 인덱스 정규화, 중첩 변경 대상 일반화 및 네이티브 코드 생성·소유권 검증 | 완료 |
 | [네이티브 구조체 필드 갱신과 리스트 인덱싱 지원](2026-12-22-restore-revision-native-codegen.md) | restore_revision 예제의 E4017 원인 조사와 네이티브 코드 생성 수정 | 완료 |
 | [네이티브 내장 타입의 Optional 지원 및 소유권 처리 결함 수정](2026-12-22-native-builtin-optional-support.md) | `Duration?`·`Instant?`의 E4017과 옵션·`Result` 상자의 누수 수정, 내장 타입 지원 조사 | 완료 |
 | [제네릭 본문의 동등 비교](2026-12-23-generic-equality-instantiation.md) | 제네릭 `impl` 메서드의 `==`와 제네릭 함수의 `T? == none`이 E4001로 거부되는 회귀. `arena.avo` 검사 실패 포함 | 완료 |

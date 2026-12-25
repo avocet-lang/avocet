@@ -981,6 +981,29 @@ fn cfg_body_supported(
             set
         })
         .collect();
+    // Common mutable-place helpers shared across `MakeUnique`, `Assign`, `CompoundAssign`, and
+    // mutating builtin methods: a root binding must be a non-stack local or staged temp, and no
+    // intermediate container step may be a `Map` (CFG lowering stages Map-intermediate updates
+    // into read-modify-write temporaries).
+    let mut_root_ok = |root: &MirPlace| {
+        matches!(root, MirPlace::Local { .. } | MirPlace::Temp(_))
+            && !stack_records.contains(&format!("{root:?}"))
+            && !stack_lists.contains(&format!("{root:?}"))
+    };
+    let has_map_step = |mut cur: &MirPlace| {
+        while let MirPlace::Field { base, .. } | MirPlace::Index { base, .. } = cur {
+            if matches!(cur, MirPlace::Index { .. })
+                && matches!(
+                    operand_ty(&MirOperand::Place((**base).clone())),
+                    Some(Ty::Map { .. })
+                )
+            {
+                return true;
+            }
+            cur = base;
+        }
+        false
+    };
     // CFG MIR evaluates both operands of `and`/`or` before combining them. That matches the
     // source only when evaluating the right operand early cannot be observed: no output, no
     // user call (which may trap on a contract) and no in-place list mutation.
@@ -1189,53 +1212,37 @@ fn cfg_body_supported(
             let Some((kind, params, ret)) = native_method(&recv_ty, method) else {
                 return false;
             };
-            // `push` grows the list in place, which a stack-promoted list cannot do.
-            // `push` grows the list object in place, so a list in a record field may grow too.
-            // A pool also changes in place: its `mut` receiver passes the pool itself.
+            let mutable_receiver_ok = |operand: &MirOperand| match operand {
+                MirOperand::Place(place @ (MirPlace::Local { .. } | MirPlace::Temp(_))) => {
+                    mut_root_ok(place)
+                }
+                MirOperand::Place(place @ (MirPlace::Field { .. } | MirPlace::Index { .. })) => {
+                    let root = cow_root(place);
+                    place_supported(place)
+                        && !has_map_step(place)
+                        && (matches!(place, MirPlace::Field { .. }) && place_root_local(place)
+                            || mut_root_ok(root))
+                }
+                _ => false,
+            };
+            // In-place container methods (`push`, `insert`, `pop`, `remove`, `clear`, `set`)
+            // share one nested mutable-receiver contract; copy-on-write makes the path unique
+            // before the call (`jit_cow::updated_receiver`).
             let receiver_ok = match kind {
-                NativeMethod::ListPush => match &receiver.operand {
-                    MirOperand::Place(place @ MirPlace::Local { .. }) => {
-                        !stack_lists.contains(&format!("{place:?}"))
+                NativeMethod::ListPush
+                | NativeMethod::ListInsert
+                | NativeMethod::ListPop
+                | NativeMethod::ListRemove
+                | NativeMethod::ListClear
+                | NativeMethod::MapRemove => mutable_receiver_ok(&receiver.operand),
+                NativeMethod::Arena(op) => match op {
+                    ArenaOp::Insert | ArenaOp::Set | ArenaOp::Remove | ArenaOp::Clear => {
+                        mutable_receiver_ok(&receiver.operand)
                     }
-                    // A list in a record field or list element (`o[0].items`, `xss[0]`), which
-                    // copy-on-write made unique first.
-                    MirOperand::Place(
-                        place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
-                    ) => {
-                        let root = cow_root(place);
-                        place_supported(place)
-                            && matches!(root, MirPlace::Local { .. })
-                            && (matches!(place, MirPlace::Field { .. }) && place_root_local(place)
-                                || !stack_records.contains(&format!("{root:?}"))
-                                    && !stack_lists.contains(&format!("{root:?}")))
+                    ArenaOp::Get | ArenaOp::Contains | ArenaOp::Len | ArenaOp::IsEmpty => {
+                        op_supported(&receiver.operand)
                     }
-                    _ => false,
                 },
-                NativeMethod::ListInsert => match &receiver.operand {
-                    MirOperand::Place(place @ MirPlace::Local { .. }) => {
-                        !stack_lists.contains(&format!("{place:?}"))
-                    }
-                    MirOperand::Place(
-                        place @ (MirPlace::Field { .. } | MirPlace::Index { .. }),
-                    ) => {
-                        let root = cow_root(place);
-                        place_supported(place)
-                            && matches!(root, MirPlace::Local { .. })
-                            && (matches!(place, MirPlace::Field { .. }) && place_root_local(place)
-                                || !stack_records.contains(&format!("{root:?}"))
-                                    && !stack_lists.contains(&format!("{root:?}")))
-                    }
-                    _ => false,
-                },
-                NativeMethod::ListPop | NativeMethod::ListRemove | NativeMethod::ListClear => {
-                    op_supported(&receiver.operand)
-                }
-                NativeMethod::Arena(_) => {
-                    matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
-                }
-                NativeMethod::MapRemove => {
-                    matches!(&receiver.operand, MirOperand::Place(place) if simple_place(place))
-                }
                 _ => !receiver.pass_by_mut && op_supported(&receiver.operand),
             };
             let elem = match &recv_ty {
@@ -1415,19 +1422,16 @@ fn cfg_body_supported(
             | MirInst::FfiUnpin { place, .. } => place_supported(place),
             MirInst::PromoteAtomic { place, ty, .. } =>
                 place_supported(place) && super::jit_task::promotable(meta, ty, 0),
-            // MVS copy-on-write of a record, tuple, list or pool binding before an update writes
-            // into it (`jit_cow`).
+            // MVS copy-on-write of a record, tuple, list, map or pool binding (or nested
+            // field/list path into one) before an update writes into it (`jit_cow`).
             MirInst::MakeUnique { place, .. } => match place {
                 MirPlace::Local { .. } | MirPlace::Temp(_) => binding_ty(place)
                     .is_some_and(|ty| supported_ty(&ty) && super::jit_cow::copyable(meta, &ty)),
-                // A record or list inside a heap record or list element, such as `o.inner` or
-                // `xs[0]`: its copy is written back into the (already unique) container.
                 MirPlace::Field { .. } | MirPlace::Index { .. } => {
                     let root = cow_root(place);
                     place_supported(place)
-                        && matches!(root, MirPlace::Local { .. })
-                        && !stack_records.contains(&format!("{root:?}"))
-                        && !stack_lists.contains(&format!("{root:?}"))
+                        && !has_map_step(place)
+                        && mut_root_ok(root)
                         && operand_ty(&MirOperand::Place(place.clone())).is_some_and(|ty| {
                             supported_ty(&ty) && super::jit_cow::copyable(meta, &ty)
                         })
@@ -1449,13 +1453,12 @@ fn cfg_body_supported(
                 // `a.x`, or a path into a heap container such as `o.inner.x` or `xs[0].x`,
                 // which copy-on-write made unique first.
                 let root = cow_root(base);
-                let nested = !matches!(**base, MirPlace::Local { .. });
-                let heap_root = !stack_records.contains(&format!("{root:?}"))
-                    && !stack_lists.contains(&format!("{root:?}"));
+                let nested = !matches!(**base, MirPlace::Local { .. } | MirPlace::Temp(_));
+                let heap_root = mut_root_ok(root);
                 let is_none_opt = matches!(op, MirOperand::ConstNone)
                     && matches!(field_ty, Some(Ty::Optional(_)));
-                matches!(root, MirPlace::Local { .. })
-                    && (!nested || place_supported(place) && heap_root)
+                matches!(root, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && (!nested || place_supported(place) && heap_root && !has_map_step(base))
                     && operand_ty(&MirOperand::Place((**base).clone()))
                         .is_some_and(|ty| record_ty(meta, &ty))
                     && field_ty.as_ref().is_some_and(|ty| {
@@ -1471,10 +1474,8 @@ fn cfg_body_supported(
                     && (operand_ty(op) == field_ty || is_none_opt)
                     && op_supported(op)
             }
-            // Elements of a list change in place after the CFG bounds check. A heap element
-            // takes a value Perceus made owned and releases the one it displaces
-            // (`avocet_list_replace`); string literals are shared constants, so a heap element
-            // comes from a binding.
+            // Elements of a list or entries of a map change in place along any Record/List
+            // container path made unique first; index/key operands are normalized in CFG MIR.
             MirInst::Assign {
                 place: place @ MirPlace::Index { base, .. },
                 rvalue: MirRvalue::Use(op),
@@ -1484,20 +1485,13 @@ fn cfg_body_supported(
                 let elem_ty = operand_ty(&MirOperand::Place(place.clone()));
                 let is_none_opt = matches!(op, MirOperand::ConstNone)
                     && matches!(elem_ty, Some(Ty::Optional(_)));
-                // A Map key is evaluated by the general operand reader, so any readable key
-                // (`m[r.k]`, `m[xs[i].k]`, `m[other[k]]`) is accepted.
-                (place_supported(place)
-                    || matches!(place, MirPlace::Index { index, .. }
-                        if matches!(operand_ty(&MirOperand::Place((**base).clone())), Some(Ty::Map { .. }))
-                            && op_supported(index)))
-                    && matches!(root, MirPlace::Local { .. })
-                    // A list field (`r.items[0]`) lives in a heap record made unique first.
-                    && (matches!(**base, MirPlace::Local { .. })
-                        || !stack_records.contains(&format!("{root:?}"))
-                            && !stack_lists.contains(&format!("{root:?}")))
+                place_supported(place)
+                    && !has_map_step(base)
+                    && matches!(root, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && (matches!(**base, MirPlace::Local { .. } | MirPlace::Temp(_))
+                        || mut_root_ok(root))
                     && match operand_ty(&MirOperand::Place((**base).clone())) {
-                        Some(ty @ Ty::Map { .. }) =>
-                            matches!(**base, MirPlace::Local { .. }) && supported_ty(&ty),
+                        Some(ty @ Ty::Map { .. }) => supported_ty(&ty),
                         Some(Ty::List(elem)) if value(&elem) || narrow_int(&elem) => true,
                         // String literals are immortal constants (`StaticConst`); `none` is the
                         // null optional element.
@@ -1523,9 +1517,16 @@ fn cfg_body_supported(
                 operand,
                 ..
             } => {
+                let root = cow_root(base);
                 place_supported(place)
-                    && matches!(**base, MirPlace::Local { .. })
-                    && matches!(binding_ty(base), Some(Ty::List(elem)) if matches!(*elem, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                    && !has_map_step(base)
+                    && matches!(root, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && (matches!(**base, MirPlace::Local { .. } | MirPlace::Temp(_))
+                        || mut_root_ok(root))
+                    && matches!(
+                        operand_ty(&MirOperand::Place((**base).clone())),
+                        Some(Ty::List(elem)) if matches!(*elem, Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)
+                    )
                     && operand_ty(operand) == operand_ty(&MirOperand::Place(place.clone()))
                     && matches!(
                         op,
@@ -1541,10 +1542,9 @@ fn cfg_body_supported(
                 ..
             } => {
                 let root = cow_root(base);
-                matches!(root, MirPlace::Local { .. })
-                    && (matches!(**base, MirPlace::Local { .. }) || place_supported(place)
-                        && !stack_records.contains(&format!("{root:?}"))
-                        && !stack_lists.contains(&format!("{root:?}")))
+                matches!(root, MirPlace::Local { .. } | MirPlace::Temp(_))
+                    && (matches!(**base, MirPlace::Local { .. } | MirPlace::Temp(_))
+                        || place_supported(place) && !has_map_step(base) && mut_root_ok(root))
                     && path_ty(base).is_some_and(|ty| record_ty(meta, &ty))
                     && matches!(
                         operand_ty(&MirOperand::Place(place.clone())),
@@ -1560,7 +1560,7 @@ fn cfg_body_supported(
             MirInst::CompoundAssign {
                 place, op, operand, ..
             } => {
-                matches!(place, MirPlace::Local { .. })
+                matches!(place, MirPlace::Local { .. } | MirPlace::Temp(_))
                     && binding_ty(place).is_some_and(|ty| ty.is_numeric())
                     && (matches!(op, AssignOp::ShlAssign | AssignOp::ShrAssign)
                         && operand_ty(operand).is_some_and(|ty| ty.is_int())
@@ -2121,9 +2121,8 @@ pub(super) fn method_call<'a>(
         let (receiver, rest) = args.split_first()?;
         return Some((method, receiver.clone(), rest));
     }
-    let (root, rest) = callee.split_once('.')?;
+    let (root, _) = callee.split_once('.')?;
     if root.is_empty()
-        || rest.contains('[')
         || callee.rsplit_once('.').is_some_and(|(module, name)| {
             meta.imported_fns
                 .contains_key(&(module.to_string(), name.to_string()))
@@ -2150,44 +2149,53 @@ fn named_binding(cfg: &avocet_mir::MirCfgBody, name: &str) -> Option<MirPlace> {
 }
 
 /// The method and receiver of a builtin method callee that names its receiver, such as
-/// `s.label.len` or `rows[i].name.len`.
+/// `s.label.len`, `rows[i].name.len`, or `state.history[_t0].tags.push`.
 fn receiver_path<'a>(
     cfg: &avocet_mir::MirCfgBody,
     callee: &'a str,
     args: &'a [avocet_mir::MirCfgArg],
 ) -> Option<(&'a str, avocet_mir::MirCfgArg, &'a [avocet_mir::MirCfgArg])> {
-    let (root, rest) = callee.split_once('.')?;
-    if root.is_empty() || rest.contains('[') {
+    let (target, method) = callee.rsplit_once('.')?;
+    if target.is_empty() || method.is_empty() || method.contains('[') {
         return None;
     }
-    // `s.label.len` reads field `label` of the record in `s`, and `e.from.name.len` a path of
-    // fields; Perceus keeps `s` live.
-    let (fields, method) = match rest.rsplit_once('.') {
-        Some((fields, method)) => (fields.split('.').collect::<Vec<_>>(), method),
-        None => (Vec::new(), rest),
-    };
-    // `cols[1].trim` and `rows[i].name.len` index the root binding by a literal or a binding.
-    let place = match root.strip_suffix(']').and_then(|r| r.split_once('[')) {
-        Some((list, index)) => {
+    let indexed = |mut place: MirPlace, mut rest: &str| {
+        while let Some(inner) = rest.strip_prefix('[') {
+            let (index, tail) = inner.split_once(']')?;
             let index = if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
                 MirOperand::ConstInt(index.to_string())
             } else {
                 MirOperand::Place(named_binding(cfg, index)?)
             };
-            MirPlace::Index {
+            place = MirPlace::Index {
                 site: (0, 0),
-                base: Box::new(named_binding(cfg, list)?),
+                base: Box::new(place),
                 index: Box::new(index),
-            }
+            };
+            rest = tail;
         }
-        None => named_binding(cfg, root)?,
+        rest.is_empty().then_some(place)
     };
-    let place = fields
-        .into_iter()
-        .fold(place, |base, field| MirPlace::Field {
-            base: Box::new(base),
-            field: field.to_string(),
-        });
+    let split = |segment: &'a str| segment.split_at(segment.find('[').unwrap_or(segment.len()));
+    let mut segments = target.split('.');
+    let (root, rest) = split(segments.next()?);
+    if root.is_empty() {
+        return None;
+    }
+    let mut place = indexed(named_binding(cfg, root)?, rest)?;
+    for segment in segments {
+        let (field, rest) = split(segment);
+        if field.is_empty() {
+            return None;
+        }
+        place = indexed(
+            MirPlace::Field {
+                base: Box::new(place),
+                field: field.to_string(),
+            },
+            rest,
+        )?;
+    }
     let receiver = avocet_mir::MirCfgArg {
         operand: MirOperand::Place(place),
         pass_by_mut: false,
@@ -2246,9 +2254,12 @@ pub(super) fn native_call_parts(
     {
         let mut all = Vec::with_capacity(rest.len() + 1);
         let mut receiver = receiver;
+        // Builtin container mutations (`List`, `Map`, `Pool`) make their receiver unique along
+        // `place_path` before the call and operate on the container handle directly, never by
+        // spilling the receiver into a `mut` stack slot.
         if let MirOperand::Place(place) = &receiver.operand
-            && let Some(ty) = cfg_binding_ty(cfg, place)
-            && pool_elem(&ty).is_some()
+            && let Some(ty) = cfg_place_ty(cfg, meta, place)
+            && (matches!(ty, Ty::List(_) | Ty::Map { .. }) || pool_elem(&ty).is_some())
         {
             receiver.pass_by_mut = false;
         }

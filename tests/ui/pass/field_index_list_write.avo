@@ -1,0 +1,305 @@
+struct Snapshot {
+    text: str
+    position: i64
+    tags: [str]
+}
+
+struct State {
+    current: Snapshot
+    history: [Snapshot]
+    revision: i64
+    table: {str: Snapshot}
+    key: str
+    scores: [i64]
+}
+
+struct Cursor {
+    index: i64
+    col: i64
+    key: str
+    sub_key: str
+}
+
+fn make_snapshot(text: str, position: i64, tags: [str]) -> Snapshot {
+    return Snapshot { text: text, position: position, tags: tags }
+}
+
+fn record(state: mut State, next: Snapshot) {
+    state.history[state.revision] = state.current
+    state.history[state.revision] = next
+}
+
+fn record_map(state: mut State, next: Snapshot) {
+    state.table[state.key] = state.current
+    state.table[state.key] = next
+}
+
+fn counted_index(log: mut [i64], index: i64) -> i64 {
+    log.push(1)
+    return index
+}
+
+fn make_logged_snapshot(log: mut [i64], text: str, position: i64) -> Snapshot {
+    log.push(2)
+    return Snapshot { text: text, position: position, tags: ["logged"] }
+}
+
+fn record_ordered(state: mut State, log: mut [i64], text: str, position: i64) {
+    state.history[counted_index(log, state.revision)] = make_logged_snapshot(log, text, position)
+}
+
+fn bump_cursor_and_make(cursor: mut Cursor, text: str) -> Snapshot {
+    cursor.index += 1
+    cursor.key = "next-key"
+    return Snapshot { text: text, position: cursor.index, tags: ["bumped"] }
+}
+
+fn record_with_mutating_rhs(state: mut State, cursor: mut Cursor, text: str) {
+    state.history[cursor.index] = bump_cursor_and_make(cursor, text)
+}
+
+fn record_map_with_mutating_rhs(state: mut State, cursor: mut Cursor, text: str) {
+    state.table[cursor.key] = bump_cursor_and_make(cursor, text)
+}
+
+fn update_nested_field(state: mut State, text: str) {
+    state.history[state.revision].text = text
+}
+
+fn push_nested_tag(state: mut State, tag: str) {
+    state.history[state.revision].tags.push(tag)
+}
+
+fn bump_nested_score(state: mut State, delta: i64) {
+    state.scores[state.revision] += delta
+}
+
+fn write_grid(grid: mut [[i64]], cursor: Cursor, value: i64) {
+    grid[cursor.index][cursor.col] = value
+}
+
+fn update_map_entry_nested(state: mut State, text: str, delta: i64, tag: str) {
+    state.table[state.key].text = text
+    state.table[state.key].position += delta
+    state.table[state.key].tags.push(tag)
+}
+
+fn update_nested_maps(nested: mut {str: {str: i64}}, cursor: Cursor, value: i64, delta: i64) {
+    nested[cursor.key][cursor.sub_key] = value
+    nested[cursor.key][cursor.sub_key] += delta
+}
+
+fn update_map_of_lists(buckets: mut {str: [str]}, cursor: Cursor, replacement: str, appended: str) {
+    buckets[cursor.key][cursor.index] = replacement
+    buckets[cursor.key].push(appended)
+}
+
+fn update_list_of_maps(tables: mut [{str: i64}], cursor: Cursor, value: i64) {
+    tables[cursor.index][cursor.key] = value
+}
+
+fn bump_mut_key_and_text(k: mut str) -> str {
+    k = "other"
+    return "kept-original-key"
+}
+
+test "field indexed list write preserves COW sharing and repeated replacements" {
+    let shared_tags = ["shared"]
+    let initial = make_snapshot("before", 0, shared_tags)
+    let second = make_snapshot("second", 1, shared_tags)
+    let next = make_snapshot("after", 2, ["fresh"])
+    let mut state = State {
+        current: initial,
+        history: [initial, second],
+        revision: 0,
+        table: {"k0": initial},
+        key: "k0",
+        scores: [10, 20],
+    }
+    let saved_state = state
+    let saved_history = state.history
+
+    record(state, next)
+    assert state.history[0].text == "after"
+    assert state.history[0].position == 2
+    assert state.history[0].tags[0] == "fresh"
+    assert state.history[1].text == "second"
+    assert saved_state.history[0].text == "before"
+    assert saved_history[0].text == "before"
+
+    // Mutating through a field-indexed nested list receiver preserves COW.
+    push_nested_tag(state, "mutated")
+    assert state.history[0].tags.len == 2
+    assert state.history[0].tags[1] == "mutated"
+    assert next.tags.len == 1
+    assert saved_state.history[0].tags.len == 1
+
+    bump_nested_score(state, 5)
+    assert state.scores[0] == 15
+    assert saved_state.scores[0] == 10
+
+    // Repeated replacements across slots and self-aliased current value.
+    state.revision = 1
+    state.current = next
+    record(state, initial)
+    assert state.history[1].text == "before"
+    assert saved_state.history[1].text == "second"
+
+    state.revision = 0
+    state.history[state.revision] = state.history[state.revision]
+    assert state.history[0].text == "after"
+}
+
+test "field indexed list and map writes preserve evaluation order and single evaluation" {
+    let first = make_snapshot("zero", 0, ["a"])
+    let second = make_snapshot("one", 1, ["b"])
+    let mut state = State {
+        current: first,
+        history: [first, second],
+        revision: 1,
+        table: {"start": first},
+        key: "start",
+        scores: [1, 2],
+    }
+    let mut log: [i64] = []
+    record_ordered(state, log, "ordered", 7)
+    assert log.len == 2
+    assert log[0] == 1
+    assert log[1] == 2
+    assert state.history[1].text == "ordered"
+    assert state.history[1].position == 7
+
+    let mut cursor = Cursor { index: 0, col: 0, key: "start", sub_key: "s" }
+    record_with_mutating_rhs(state, cursor, "at-zero")
+    assert cursor.index == 1
+    assert state.history[0].text == "at-zero"
+    assert state.history[1].text == "ordered"
+
+    let mut map_cursor = Cursor { index: 0, col: 0, key: "orig-key", sub_key: "s" }
+    record_map_with_mutating_rhs(state, map_cursor, "under-orig")
+    assert map_cursor.key == "next-key"
+    assert state.table["orig-key"].text == "under-orig"
+    assert not state.table.contains("next-key")
+}
+
+test "nested field, matrix, and map mutable places preserve COW and ownership" {
+    let first = make_snapshot("old", 10, ["t"])
+    let next = make_snapshot("replaced", 20, ["r"])
+    let mut state = State {
+        current: first,
+        history: [first],
+        revision: 0,
+        table: {"alpha": first},
+        key: "alpha",
+        scores: [3],
+    }
+    let saved = state
+    update_nested_field(state, "patched")
+    assert state.history[state.revision].text == "patched"
+    assert saved.history[0].text == "old"
+
+    record_map(state, next)
+    assert state.table["alpha"].text == "replaced"
+    assert saved.table["alpha"].text == "old"
+
+    // Mutate fields, compound scalars, and lists inside a Map entry (read-modify-write).
+    let saved_after_map = state
+    update_map_entry_nested(state, "in-map", 5, "from-map")
+    assert state.table["alpha"].text == "in-map"
+    assert state.table["alpha"].position == 25
+    assert state.table["alpha"].tags.len == 2
+    assert state.table["alpha"].tags[1] == "from-map"
+    assert saved_after_map.table["alpha"].text == "replaced"
+    assert saved_after_map.table["alpha"].position == 20
+    assert saved_after_map.table["alpha"].tags.len == 1
+
+    // Nested Map.remove on struct field preserves COW.
+    let removed = state.table.remove(state.key)
+    assert removed != none
+    assert not state.table.contains("alpha")
+    assert saved_after_map.table.contains("alpha")
+
+    // Nested Map-in-Map and Map-of-Lists with COW.
+    let mut nested: {str: {str: i64}} = {"outer": {"inner": 10}}
+    let saved_nested = nested
+    let cursor = Cursor { index: 0, col: 0, key: "outer", sub_key: "inner" }
+    update_nested_maps(nested, cursor, 70, 7)
+    assert nested["outer"]["inner"] == 77
+    assert saved_nested["outer"]["inner"] == 10
+    let removed_inner = nested["outer"].remove("inner")
+    assert removed_inner == Some(77)
+    assert not nested["outer"].contains("inner")
+    assert saved_nested["outer"]["inner"] == 10
+
+    let mut buckets: {str: [str]} = {"outer": ["zero"]}
+    let saved_buckets = buckets
+    update_map_of_lists(buckets, cursor, "updated", "appended")
+    assert buckets["outer"].len == 2
+    assert buckets["outer"][0] == "updated"
+    assert buckets["outer"][1] == "appended"
+    assert saved_buckets["outer"].len == 1
+    assert saved_buckets["outer"][0] == "zero"
+
+    // List-of-Maps write and remove with field indices.
+    let mut tables: [{str: i64}] = [{"outer": 1}]
+    let saved_tables = tables
+    update_list_of_maps(tables, cursor, 42)
+    assert tables[0]["outer"] == 42
+    assert saved_tables[0]["outer"] == 1
+    let removed_from_list_map = tables[cursor.index].remove(cursor.key)
+    assert removed_from_list_map == Some(42)
+    assert not tables[0].contains("outer")
+    assert saved_tables[0]["outer"] == 1
+
+    // Direct Map compound assignment and mutable-local key snapshot.
+    let mut counts: {str: i64} = {"a": 10}
+    let saved_counts = counts
+    counts["a"] += 5
+    assert counts["a"] == 15
+    assert saved_counts["a"] == 10
+
+    let mut snap_map: {str: Snapshot} = {"a": first, "other": next}
+    let mut k = "a"
+    snap_map[k].text = bump_mut_key_and_text(k)
+    assert k == "other"
+    assert snap_map["a"].text == "kept-original-key"
+    assert snap_map["other"].text == "replaced"
+
+    let mut grid = [[1, 2], [3, 4]]
+    let saved_grid = grid
+    write_grid(grid, Cursor { index: 1, col: 0, key: "", sub_key: "" }, 99)
+    assert grid[1][0] == 99
+    assert saved_grid[1][0] == 3
+}
+
+pub fn main() {
+    let initial = make_snapshot("before", 0, ["init"])
+    let second = make_snapshot("second", 1, ["two"])
+    let next = make_snapshot("after", 2, ["next"])
+    let mut state = State {
+        current: initial,
+        history: [initial, second],
+        revision: 0,
+        table: {"k": initial},
+        key: "k",
+        scores: [10, 20],
+    }
+    record(state, next)
+    push_nested_tag(state, "pushed")
+    bump_nested_score(state, 5)
+    record_map(state, next)
+    update_map_entry_nested(state, "in-map", 5, "from-map")
+    let mut log: [i64] = []
+    state.revision = 1
+    record_ordered(state, log, "ordered", 7)
+    let mut cursor = Cursor { index: 0, col: 1, key: "outer", sub_key: "inner" }
+    record_with_mutating_rhs(state, cursor, "at-zero")
+    let map_cursor = Cursor { index: 0, col: 0, key: "outer", sub_key: "inner" }
+    let mut nested: {str: {str: i64}} = {"outer": {"inner": 10}}
+    update_nested_maps(nested, map_cursor, 70, 7)
+    let mut buckets: {str: [str]} = {"outer": ["zero"]}
+    update_map_of_lists(buckets, map_cursor, "updated", "appended")
+    let mut grid = [[1, 2], [3, 4]]
+    write_grid(grid, Cursor { index: 1, col: 0, key: "", sub_key: "" }, 99)
+    println("{state.history[0].text}:{state.history[1].text}:{state.table["k"].text}:{state.table["k"].position}:{state.scores[0]}:{nested["outer"]["inner"]}:{buckets["outer"][1]}:{grid[1][0]}")
+}

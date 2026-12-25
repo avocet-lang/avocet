@@ -726,22 +726,22 @@ impl<'a> FnLowerer<'a> {
 
         for (bb_idx, bb) in cfg.blocks.iter().enumerate() {
             for inst in &bb.insts {
-                if !wasm
-                    && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+                if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
                     && let MirRvalue::Call { callee, args } = rvalue
-                    && let Some((receiver, "push", _)) =
+                    && let Some((receiver, method, _)) =
                         Self::wasm_method(&wasm_named_receivers, callee, args)
+                    && matches!(
+                        method,
+                        "push" | "insert" | "__pop" | "__remove" | "remove" | "clear" | "set"
+                    )
                     && let Some(key) = place_root_slot(&receiver)
-                    && avo_tys
-                        .get(&key)
-                        .is_some_and(|ty| matches!(ty, Ty::List(_)))
                 {
                     *write_counts.entry(key).or_insert(0) += 2;
                     used_blocks.entry(key).or_default().insert(bb_idx);
                 }
                 if (wasm || native_release)
                     && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
-                    && let MirRvalue::Call { callee, args } = rvalue
+                    && let MirRvalue::Call { args, .. } = rvalue
                 {
                     for arg in args.iter().filter(|arg| arg.pass_by_mut) {
                         if let MirOperand::Place(place) = &arg.operand
@@ -753,16 +753,6 @@ impl<'a> FnLowerer<'a> {
                             *write_counts.entry(key).or_insert(0) += 2;
                             used_blocks.entry(key).or_default().insert(bb_idx);
                         }
-                    }
-                    if let Some((receiver, "push", _)) =
-                        Self::wasm_method(&wasm_named_receivers, callee, args)
-                        && let Some(key) = place_root_slot(&receiver)
-                        && avo_tys
-                            .get(&key)
-                            .is_some_and(|ty| matches!(ty, Ty::List(_)))
-                    {
-                        *write_counts.entry(key).or_insert(0) += 2;
-                        used_blocks.entry(key).or_default().insert(bb_idx);
                     }
                 }
                 match inst {
@@ -2433,8 +2423,11 @@ impl<'a> FnLowerer<'a> {
                 let (index, tail) = inner.split_once(']')?;
                 let index = if index.bytes().all(|b| b.is_ascii_digit()) && !index.is_empty() {
                     MirOperand::ConstInt(index.to_string())
+                } else if let Some(local_place) = local(index) {
+                    MirOperand::Place(local_place)
                 } else {
-                    MirOperand::Place(local(index)?)
+                    let id = index.strip_prefix("_t")?.parse().ok()?;
+                    MirOperand::Place(MirPlace::Temp(avocet_mir::TempId(id)))
                 };
                 place = MirPlace::Index {
                     site: (0, 0),

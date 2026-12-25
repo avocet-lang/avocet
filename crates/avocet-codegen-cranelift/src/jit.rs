@@ -6176,11 +6176,7 @@ fn compile_native_cfg_body<M: Module>(
                     let Ty::Map { value, .. } = &args[0].1 else {
                         unreachable!("receiver checked above")
                     };
-                    let map = if kind == NativeMethod::MapRemove {
-                        builder.ins().load(ptr_ty, MemFlags::new(), *map, 0)
-                    } else {
-                        *map
-                    };
+                    let map = *map;
                     let runtime_fn = if kind == NativeMethod::MapGet {
                         "avocet_map_get_owned_v1"
                     } else {
@@ -6775,11 +6771,21 @@ fn compile_native_cfg_body<M: Module>(
                     MirInst::CompoundAssign {
                         place, op, operand, ..
                     } => {
-                        let MirPlace::Local { id, .. } = place else {
-                            return Err("unsupported CFG compound assignment target".to_string());
+                        let (lhs, dst_ty) = match place {
+                            MirPlace::Local { id, .. } => (
+                                read_local(&mut builder, id.0, &local_vars),
+                                &local_vars[&id.0].2,
+                            ),
+                            MirPlace::Temp(tid) => {
+                                let (var, _, ref ty) = temp_vars[&tid.0];
+                                (builder.use_var(var), ty)
+                            }
+                            _ => {
+                                return Err(
+                                    "unsupported CFG compound assignment target".to_string()
+                                );
+                            }
                         };
-                        let (_, _, ref dst_ty) = local_vars[&id.0];
-                        let lhs = read_local(&mut builder, id.0, &local_vars);
                         let (rhs, _) = eval_op(
                             &mut builder,
                             operand,
@@ -6838,7 +6844,15 @@ fn compile_native_cfg_body<M: Module>(
                                 check,
                             );
                         }
-                        write_local(&mut builder, id.0, result, &local_vars);
+                        match place {
+                            MirPlace::Local { id, .. } => {
+                                write_local(&mut builder, id.0, result, &local_vars);
+                            }
+                            MirPlace::Temp(tid) => {
+                                builder.def_var(temp_vars[&tid.0].0, result);
+                            }
+                            _ => unreachable!(),
+                        }
                     }
                     // RFC-0004 rule 1: the native C call pins its list arguments itself, after
                     // the `make_unique` of a `mut` list that follows `ffi_pin` in the CFG.

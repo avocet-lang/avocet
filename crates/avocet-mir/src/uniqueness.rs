@@ -640,6 +640,7 @@ pub(crate) fn place_ty(
         MirPlace::ReturnSlot => Some(body.return_type.clone()),
         MirPlace::Index { base, .. } => match place_ty(body, structs, base)? {
             Ty::List(elem) => Some(*elem),
+            Ty::Map { value, .. } => Some(*value),
             _ => None,
         },
         MirPlace::Field { base, field } => {
