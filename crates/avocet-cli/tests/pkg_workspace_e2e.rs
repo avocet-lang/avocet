@@ -1886,3 +1886,196 @@ fn warm_cached_git_resolution_does_not_start_network_git_commands() {
         "warm-cache resolution attempted a network Git operation"
     );
 }
+
+#[test]
+fn cross_module_generic_resolves_self_qualified_field_types() {
+    let root = temp_workspace_dir("cross_mod_self_qualified");
+    let manifest = root.join("Avocet.toml");
+    write_file(
+        &manifest,
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"main.avo\"\n",
+    );
+    write_file(
+        &root.join("a.avo"),
+        r#"pub enum Key {
+    A
+    Unknown(i64)
+}
+
+pub struct Badge {
+    pub label: str
+    pub code: i64
+}
+
+pub struct SameName {
+    pub a_val: i64
+}
+
+pub enum RunControl<S> {
+    Continue(S)
+    Exit(S)
+}
+
+pub trait Handler {
+    fn handle(self, k: Key) -> Result<RunControl<Self>, i64>
+}
+
+pub fn pass<T>(value: T) -> Result<T, i64> {
+    return Ok(value)
+}
+
+pub fn run_handler<S: Handler>(handler: S) -> Result<S, i64> {
+    let mut state = handler
+    match state.handle(Key.Unknown(7))? {
+        RunControl.Continue(next) => {
+            state = next
+        }
+        RunControl.Exit(done) => {
+            return Ok(done)
+        }
+    }
+    return Ok(state)
+}
+"#,
+    );
+    write_file(
+        &root.join("b.avo"),
+        r#"use a
+
+pub struct SameName {
+    pub b_label: str
+}
+
+pub struct Holder<M> {
+    pub key: a.Key
+    pub keys: [a.Key]
+    pub badge: a.Badge?
+    pub msg: M
+    pub own_same: SameName
+    pub a_same: a.SameName
+}
+"#,
+    );
+    write_file(
+        &root.join("main.avo"),
+        r#"use a
+use b
+
+struct Demo {
+    holder: b.Holder<str>
+    seen: i64
+}
+
+impl a.Handler for Demo {
+    fn handle(self, k: a.Key) -> Result<a.RunControl<Demo>, i64> {
+        let delta = match k {
+            a.Key.Unknown(code) => code
+            a.Key.A => 1
+        }
+        return Ok(a.RunControl.Continue(Demo { holder: self.holder, seen: self.seen + delta }))
+    }
+}
+
+fn make_demo() -> Demo {
+    return Demo {
+        holder: b.Holder<str> {
+            key: a.Key.Unknown(7),
+            keys: [a.Key.A, a.Key.Unknown(9)],
+            badge: Some(a.Badge { label: "ok", code: 3 }),
+            msg: "hi",
+            own_same: b.SameName { b_label: "b" },
+            a_same: a.SameName { a_val: 11 },
+        },
+        seen: 100,
+    }
+}
+
+fn check_demo(d: Demo) -> i64 {
+    let k0 = match d.holder.key {
+        a.Key.Unknown(code) => code
+        a.Key.A => 1
+    }
+    let k1 = match d.holder.keys[1] {
+        a.Key.Unknown(code) => code
+        a.Key.A => 1
+    }
+    let bcode = match d.holder.badge {
+        Some(bg) => bg.code
+        none => 0
+    }
+    return k0 + k1 + bcode + d.holder.a_same.a_val + d.seen
+}
+
+pub fn main() {
+    let v1 = match a.pass<Demo>(make_demo()) {
+        Ok(out) => check_demo(out)
+        Err(_) => -1
+    }
+    let v2 = match a.run_handler<Demo>(make_demo()) {
+        Ok(out) => check_demo(out)
+        Err(_) => -1
+    }
+    println("{v1} {v2}")
+}
+
+test "cross-module generic with self-qualified fields passes strict audit" {
+    let v1 = match a.pass<Demo>(make_demo()) {
+        Ok(out) => check_demo(out)
+        Err(_) => -1
+    }
+    let v2 = match a.run_handler<Demo>(make_demo()) {
+        Ok(out) => check_demo(out)
+        Err(_) => -1
+    }
+    assert v1 == 130
+    assert v2 == 137
+}
+"#,
+    );
+
+    let check = Command::new(avocet_bin())
+        .args(["check", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .expect("check package");
+    assert!(
+        check.status.success(),
+        "check failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let test = Command::new(avocet_bin())
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .args(["test", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .expect("test package");
+    assert!(
+        test.status.success(),
+        "test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test.stdout),
+        String::from_utf8_lossy(&test.stderr)
+    );
+
+    for flags in [&[][..], &["--release"][..]] {
+        let run = Command::new(avocet_bin())
+            .arg("run")
+            .args(flags)
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+            .expect("run package");
+        assert!(
+            run.status.success(),
+            "run {flags:?} failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "130 137",
+            "{flags:?}"
+        );
+    }
+}

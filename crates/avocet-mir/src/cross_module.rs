@@ -161,17 +161,28 @@ impl CrossModuleGenerics {
                 if let Some((_, s)) = export.structs.get(name) {
                     let mut s = s.clone();
                     s.name = qualified.clone();
+                    for field in &mut s.fields {
+                        field.ty = self.to_module_view(&field.ty, module, &self.module);
+                    }
                     pending.extend(s.fields.iter().map(|f| f.ty.clone()));
                     self.foreign_structs.push(s);
                 } else if let Some((_, e)) = export.enums.get(name) {
                     let mut e = e.clone();
                     e.name = qualified.clone();
-                    for variant in &e.variants {
-                        match &variant.kind {
+                    for variant in &mut e.variants {
+                        match &mut variant.kind {
                             HirEnumVariantKind::Unit => {}
-                            HirEnumVariantKind::Tuple(tys) => pending.extend(tys.iter().cloned()),
+                            HirEnumVariantKind::Tuple(tys) => {
+                                for t in tys {
+                                    *t = self.to_module_view(t, module, &self.module);
+                                    pending.push(t.clone());
+                                }
+                            }
                             HirEnumVariantKind::Struct(fields) => {
-                                pending.extend(fields.iter().map(|f| f.ty.clone()));
+                                for f in fields {
+                                    f.ty = self.to_module_view(&f.ty, module, &self.module);
+                                    pending.push(f.ty.clone());
+                                }
                             }
                         }
                     }

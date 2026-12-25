@@ -81,7 +81,10 @@ pub(crate) fn run_perceus_with_imports(
         for m in &mut imp.methods {
             initialize_param_ownership(
                 &mut m.cfg,
-                !crate::cross_module::is_cross_module_instance(&m.sig.name)
+                // Trait impl methods follow a uniform Borrowed calling convention: upstream
+                // generic functions bounded on the trait lower before downstream impls exist.
+                imp.trait_name.is_none()
+                    && !crate::cross_module::is_cross_module_instance(&m.sig.name)
                     && may_promote(&m.contracts),
             );
             let modes: Vec<ParamOwnership> = m.cfg.params.iter().map(|p| p.ownership).collect();
