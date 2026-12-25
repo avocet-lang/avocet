@@ -203,7 +203,9 @@ fn llvm_make_str() -> {i64: str} {
 }
 
 fn clif_make_str() -> {i64: str} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m: {i64: str} = {:}
     m[1] = "alpha" + "!"
     m[2] = "beta" + "!"
@@ -219,7 +221,9 @@ fn llvm_make_rec() -> {i64: Rec} {
 }
 
 fn clif_make_rec() -> {i64: Rec} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m: {i64: Rec} = {:}
     m[1] = Rec { x: 10, name: "r1" + "!" }
     m[2] = Rec { x: 20, name: "r2" + "!" }
@@ -235,7 +239,9 @@ fn llvm_make_i64() -> {i64: i64} {
 }
 
 fn clif_make_i64() -> {i64: i64} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m: {i64: i64} = {:}
     m[1] = 100
     m[2] = 200
@@ -252,7 +258,9 @@ fn llvm_b1_read_str(m: {i64: str}) -> i64 {
 }
 
 fn clif_b1_read_str(m: {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut hits = 0
     if m.contains(1) { hits += 1 }
     if m.contains(2) { hits += 1 }
@@ -266,7 +274,9 @@ fn llvm_b2_move_str(m: {i64: str}) -> {i64: str} {
 }
 
 fn clif_b2_move_str(m: {i64: str}) -> {i64: str} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return m
 }
 
@@ -282,7 +292,9 @@ fn llvm_b3_from_clif_str() -> i64 {
 }
 
 fn clif_b3_from_llvm_str() -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let m = llvm_make_str()
     return m.len
 }
@@ -297,7 +309,9 @@ fn llvm_b4_get_str(m: {i64: str}) -> i64 {
 }
 
 fn clif_b4_get_str(m: {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let a = m[1]
     assert a == "alpha!"
     assert m.get(2) == Some("beta!")
@@ -313,7 +327,9 @@ fn llvm_b5_remove_str(m: mut {i64: str}) -> i64 {
 }
 
 fn clif_b5_remove_str(m: mut {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     assert m.remove(99) == none
     assert m.remove(1) == Some("alpha!")
     return m.len
@@ -326,7 +342,9 @@ fn llvm_b6_replace_str(m: mut {i64: str}) -> i64 {
 }
 
 fn clif_b6_replace_str(m: mut {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     m[1] = "replaced" + "!"
     return m.len
 }
@@ -339,7 +357,9 @@ fn llvm_b7_cow_str(m: mut {i64: str}) -> i64 {
 }
 
 fn clif_b7_cow_str(m: mut {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let snap = m
     m[3] = "gamma" + "!"
     return m.len + snap.len
@@ -355,7 +375,9 @@ fn llvm_rec_lifecycle(m: mut {i64: Rec}) -> i64 {
 }
 
 fn clif_rec_lifecycle(m: mut {i64: Rec}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let snap = m
     m[1] = Rec { x: 99, name: "new" + "!" }
     assert m.remove(2) == Some(Rec { x: 20, name: "r2!" })
@@ -375,7 +397,9 @@ fn llvm_i64_lifecycle(m: mut {i64: i64}) -> i64 {
 }
 
 fn clif_i64_lifecycle(m: mut {i64: i64}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let snap = m
     assert m.contains(1)
     assert m[1] == 100
@@ -915,7 +939,9 @@ fn main() { println(compare(env.args().len * 100 - 100)) }
         fs::write(
             ws.join("clif_pkg/src/lib.avo"),
             r#"pub fn make_str_map() -> {i64: str} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m: {i64: str} = {:}
     m[1] = "c1" + "!"
     m[2] = "c2" + "!"
@@ -923,7 +949,9 @@ fn main() { println(compare(env.args().len * 100 - 100)) }
 }
 
 pub fn mutate_from_llvm(m: mut {i64: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let snap = m
     assert m.contains(1)
     m[1] = "updated" + "!"
@@ -1618,7 +1646,9 @@ fn render_differential_program(
          fn llvm_exec({params}) -> i64 {{\n\
          {body}}}\n\n\
          fn clif_exec({params}) -> i64 {{\n\
-         \x20   let _ = \"a\\nb\".lines()\n\
+         \x20   let mut _cp = std.arena.Pool.new<i64>()\n\
+         \x20   let _cid = _cp.insert(0)\n\
+         \x20   let _ = \"{{_cid.index}}\"\n\
          {body}}}\n\n\
          fn run_both() -> i64 {{\n\
          {setup}\

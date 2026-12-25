@@ -81,8 +81,8 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w8 — LLVM-1 (1단계): 잔여 동기 LLVM 하강
 
-- [ ] **동기 폴백 해소:** `tests/ui/pass`의 남은 동기 Cranelift 폴백 10건(`value.__fmt`, `value.__find`, `value.__reversed`, `words.__sorted_str`, `text.lines`, `std.path.join`, `std.time.ms`, `std.fs.temp_dir`, `std.env.args`, `std.io.eprint`)과 백로그의 Map 투영·계약식·`std.json`·`std.time` 생성자 폴백을 실제 LLVM 하강으로 옮긴다.
-- [ ] **회귀·성능 확인:** `remaining_ui_pass_fallbacks_are_pinned_with_their_reasons`를 갱신해 동기 폴백 0건을 고정하고, Debug·LLVM Release 결과 일치, 엄격 할당 감사 및 성능 회귀 없음을 검증한다.
+- [x] **동기 폴백 해소:** `avocet.rt_call`(`CORE_FNS` `CoreAbi` 공통 하강), 확장 `avocet.str_method`(`lines`/`__find`/`__is_int`/`__to_int`/`__is_float`/`__to_float`/`__fmt`), `std.time.*`·`Duration`/`Instant` 인라인/런타임 하강, `std.json.encode`/`decode`·`std.http.get_json` 스키마 하강, Map 계약 `.len`(`avocet.map_len` 및 Cranelift `jit_contracts.rs` 정합성)과 빌린 Map 투영(`avocet.map_lookup_borrowed`, `avocet_map_lookup_borrowed_v1`)을 구현해 `tests/ui/pass`의 동기 폴백 10건과 백로그 Map/JSON/Time/투영 폴백을 모두 실제 LLVM으로 옮겼다([`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../crates/avocet-codegen-mlir/src/native_release.rs)). 함께 발견한 Cranelift `eval_index`의 중첩 Map 소유 조회 누수도 수정했다([`jit.rs`](../../crates/avocet-codegen-cranelift/src/jit.rs)).
+- [x] **회귀·안전성 확인:** [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `remaining_ui_pass_fallbacks_are_pinned_with_their_reasons`(동기 폴백 0건, 비동기 7건만 잔여), `narrow_json_maps_and_operations_match_llvm`(6/6 LLVM), `maps_store_duration_and_nested_string_lists`(3/3 LLVM), 신규 `map_contracts_borrowed_projections_and_direct_time_compile_with_llvm`([`map_projections_contracts.avo`](../../tests/llvm_values/map_projections_contracts.avo) 4/4 LLVM + `E3099`/계약 트랩), `week93`~`week97`·`map_matrix`·`map_ownership`·`storage_matrix`·`remediation_r2`·`std_json`·`std_fs_time`·`optional_time_values` 및 Nightly ASAN·LSan([`verify-map-asan.py`](../../tools/verify-map-asan.py), LLVM `sanitize_address` 36/36·Cranelift canary 38/38·혼합 4/4 0오류·0누수)를 통과했다.
 
 ### 0.1.7-w9 — LLVM-1 (2단계): `async` 코루틴 LLVM 하강 및 Release 폴백 정책
 
@@ -117,4 +117,4 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리와 `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)). 남은 작업은 `w8`~`w9`(`LLVM-1`) → `w10`~`w11`(`WASM-1`) → `w12`(통합 릴리스 게이트) 순서로 진행한다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`)와 `LLVM-1` 1단계(`w8`, 동기 LLVM 폴백 0건)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs), [LLVM 설계](../design/codegen/llvm.md)). 남은 작업은 `w9`(`LLVM-1` 2단계: `async` 코루틴 하강 및 Release 폴백 정책) → `w10`~`w11`(`WASM-1`) → `w12`(통합 릴리스 게이트) 순서로 진행한다.

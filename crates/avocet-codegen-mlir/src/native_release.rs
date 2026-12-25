@@ -1026,6 +1026,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             "list" => MlirType::AvocetList,
                             "ptr" => MlirType::AvocetStr,
                             "bool" => MlirType::I1,
+                            "double" => MlirType::F64,
                             _ => MlirType::I64,
                         };
                         result.as_ref().is_none_or(|(_, ty)| *ty == ret)
@@ -1110,7 +1111,83 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 )
                         })
                 }
-                "avocet.map_get" => {
+                "avocet.rt_call" => string_attr(attrs, "symbol")
+                    .and_then(avocet_rt::core_fn_index)
+                    .is_some_and(|idx| {
+                        let desc = &avocet_rt::CORE_FNS[idx];
+                        let ptr_like = |ty: &MlirType| {
+                            matches!(
+                                ty,
+                                MlirType::AvocetStr
+                                    | MlirType::AvocetObj
+                                    | MlirType::AvocetList
+                                    | MlirType::AvocetPtr
+                                    | MlirType::TensorDyn(_)
+                                    | MlirType::MemRefDyn(_)
+                            )
+                        };
+                        let arg_ok = |ty: &MlirType, abi: avocet_rt::CoreAbi| match abi {
+                            avocet_rt::CoreAbi::I64 => {
+                                ptr_like(ty)
+                                    || matches!(
+                                        ty,
+                                        MlirType::I64
+                                            | MlirType::I32
+                                            | MlirType::I16
+                                            | MlirType::I8
+                                            | MlirType::I1
+                                            | MlirType::F64
+                                            | MlirType::F32
+                                    )
+                            }
+                            avocet_rt::CoreAbi::I32 => {
+                                matches!(
+                                    ty,
+                                    MlirType::I32
+                                        | MlirType::I64
+                                        | MlirType::I16
+                                        | MlirType::I8
+                                        | MlirType::I1
+                                )
+                            }
+                            avocet_rt::CoreAbi::F64 => matches!(ty, MlirType::F64 | MlirType::F32),
+                        };
+                        let ret_ok = match (desc.ret, result) {
+                            (None, _) => true,
+                            (Some(_), None) => true,
+                            (Some(avocet_rt::CoreAbi::I64), Some((_, ty))) => {
+                                ptr_like(ty)
+                                    || matches!(
+                                        ty,
+                                        MlirType::I64
+                                            | MlirType::I32
+                                            | MlirType::I16
+                                            | MlirType::I8
+                                            | MlirType::I1
+                                            | MlirType::F64
+                                            | MlirType::F32
+                                    )
+                            }
+                            (Some(avocet_rt::CoreAbi::I32), Some((_, ty))) => {
+                                matches!(ty, MlirType::I32 | MlirType::I64 | MlirType::I1)
+                            }
+                            (Some(avocet_rt::CoreAbi::F64), Some((_, ty))) => {
+                                matches!(ty, MlirType::F64 | MlirType::F32)
+                            }
+                        };
+                        let dup_ok = !attrs
+                            .iter()
+                            .any(|(k, v)| k == "dup_elements" && matches!(v, MlirAttr::Bool(true)))
+                            || result.as_ref().is_some_and(|(_, ty)| ptr_like(ty));
+                        operands.len() == desc.params.len()
+                            && operands
+                                .iter()
+                                .zip(desc.params)
+                                .all(|((_, ty), &abi)| arg_ok(ty, abi))
+                            && ret_ok
+                            && dup_ok
+                    }),
+                "avocet.map_get" | "avocet.map_lookup_borrowed" => {
                     matches!(
                         operands.as_slice(),
                         [

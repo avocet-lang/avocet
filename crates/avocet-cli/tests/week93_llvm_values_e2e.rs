@@ -354,16 +354,17 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
 fn mixed_release_links_llvm_and_cranelift_functions_and_keeps_mut_writes() {
     let dir = scratch("mixed");
     let source = dir.join("mixed.avo");
-    // `clif_flip` and `clif_part` call `str.lines`, which LLVM does not lower yet, so
-    // Cranelift compiles them (they held a `[[i64]]` until Week 97 lowered nested lists); `llvm_bump` and `main` are LLVM functions calling across the
-    // boundary.
+    // `clif_flip` and `clif_part` interpolate a `u32` `id.index`, which LLVM leaves to
+    // Cranelift; `llvm_bump` and `main` are LLVM functions calling across the boundary.
     fs::write(
         &source,
         r#"fn clif_flip(flag: mut bool, s: mut str, n: mut i64) {
-    let grid = "a".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
     flag = not flag
     s = s + "!"
-    n += grid.len()
+    n += tag.len()
 }
 
 fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
@@ -372,10 +373,12 @@ fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
 }
 
 fn clif_part() -> str {
-    let grid = "a\nb".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}x"
     let mut f = true
     let mut s = "x"
-    let mut n = grid.len()
+    let mut n = tag.len()
     llvm_bump(f, s, n)
     return "{f} {s} {n}"
 }

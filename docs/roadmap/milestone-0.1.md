@@ -78,7 +78,8 @@
 - [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
 - [ ] WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵(Map 동등 비교 포함)과 트레이트 메서드 지원을 검증한다(`WASM-1`).
 - [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
-- [ ] LLVM 하강 범위 및 자동 전환 정책(`LLVM-1`)을 정리한다.
+- [x] `LLVM-1` 1단계(`0.1.7-w8`): 동기 실행 픽스처(`tests/ui/pass` 동기 폴백 10건 0건화)와 Map 계약식·빌린 투영·`std.json`·`std.time`의 실제 LLVM 하강을 구현하고 Nightly ASAN·LSan으로 검증했다([LLVM 설계](../design/codegen/llvm.md)).
+- [ ] `LLVM-1` 2단계(`0.1.7-w9`): `async` 코루틴 LLVM 하강 및 Release 자동 전환 정책을 확정·구현한다.
 - [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.
 - 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md), [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md).
 

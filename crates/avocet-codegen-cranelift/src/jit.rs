@@ -287,6 +287,7 @@ pub(crate) struct RtFuncs {
     promote_atomic: FuncId,
     str_new: FuncId,
     str_len: FuncId,
+    map_len: FuncId,
     str_eq: FuncId,
     str_concat: FuncId,
     str_append_owned: FuncId,
@@ -377,6 +378,7 @@ struct LocalRtRefs {
     promote_atomic: FuncRef,
     str_new: FuncRef,
     str_len: FuncRef,
+    map_len: FuncRef,
     str_eq: FuncRef,
     str_concat: FuncRef,
     str_append_owned: FuncRef,
@@ -476,6 +478,7 @@ impl RtFuncs {
             promote_atomic: module.declare_func_in_func(self.promote_atomic, func),
             str_new: module.declare_func_in_func(self.str_new, func),
             str_len: module.declare_func_in_func(self.str_len, func),
+            map_len: module.declare_func_in_func(self.map_len, func),
             str_eq: module.declare_func_in_func(self.str_eq, func),
             str_concat: module.declare_func_in_func(self.str_concat, func),
             str_append_owned: module.declare_func_in_func(self.str_append_owned, func),
@@ -2597,6 +2600,7 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
         promote_atomic: declare_import(module, "avocet_promote_atomic", &[i64t], None)?,
         str_new: declare_import(module, "avocet_str_new", &[i64t, i64t], Some(i64t))?,
         str_len: declare_import(module, "avocet_str_len", &[i64t], Some(i64t))?,
+        map_len: declare_import(module, "avocet_map_len", &[i64t], Some(i64t))?,
         str_eq: declare_import(module, "avocet_str_eq", &[i64t, i64t], Some(i64t))?,
         str_concat: declare_import(module, "avocet_str_concat", &[i64t, i64t], Some(i64t))?,
         str_append_owned: declare_import(
@@ -4721,6 +4725,47 @@ fn compile_native_cfg_body<M: Module>(
         };
 
         // Resolve the receiver before checking the index.
+        // Releases one reference to `val`, a heap value of type `ty`, using the shared
+        // `ReleasePlan` (fast inline paths for `str`, runtime handles, and scalar/string lists;
+        // module-cached `ReleasePlan` release functions for all boxes and nested/generic lists).
+        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
+            if !avocet_mir::needs_rc(ty) {
+                return;
+            }
+            if let Some(&drop_fn) = planned_drops.get(&ty.to_string()) {
+                builder.ins().call(drop_fn, &[val]);
+                return;
+            }
+            if let Some(symbol) = jit_values::drop_symbol(meta, ty) {
+                builder.ins().call(core_refs[symbol], &[val]);
+                return;
+            }
+            if *ty == Ty::Str {
+                builder.ins().call(rt.str_drop, &[val]);
+                return;
+            }
+            if let Ty::List(elem) = ty {
+                if **elem == Ty::Str {
+                    builder.ins().call(rt.list_drop_str, &[val]);
+                    return;
+                }
+                if !avocet_mir::needs_rc(elem) {
+                    builder.ins().call(rt.list_drop, &[val]);
+                    return;
+                }
+                if let Ty::List(inner) = elem.as_ref()
+                    && (**inner == Ty::Str || !avocet_mir::needs_rc(inner))
+                {
+                    let strings = builder
+                        .ins()
+                        .iconst(types::I8, i64::from(**inner == Ty::Str));
+                    builder.ins().call(rt.list_drop_lists, &[val, strings]);
+                    return;
+                }
+            }
+            unreachable!("missing ReleasePlan drop function for managed type '{ty}'");
+        };
+
         let eval_index = |builder: &mut FunctionBuilder<'_>,
                           base: &MirPlace,
                           index: &MirOperand,
@@ -4761,6 +4806,9 @@ fn compile_native_cfg_body<M: Module>(
                 ),
                 _ => return Err("unsupported CFG list base".to_string()),
             };
+            // Each intermediate `map[k]` lookup returns an owned copy that must be released
+            // once the final element read completes (matching `eval_field`).
+            let mut owned_intermediates: Vec<(Value, Ty)> = Vec::new();
             for step in steps.into_iter().rev() {
                 match step {
                     IndexStep::Field(field) => {
@@ -4771,58 +4819,25 @@ fn compile_native_cfg_body<M: Module>(
                         list_ty = fty;
                     }
                     IndexStep::Index(idx, step_site) => {
+                        let from_map = matches!(list_ty, Ty::Map { .. });
                         let (elem_val, elem_ty) = index_list(
                             builder, list, &list_ty, idx, step_site, strings, local_vars, temp_vars,
                         )?;
+                        if from_map && avocet_mir::needs_rc(&elem_ty) {
+                            owned_intermediates.push((elem_val, elem_ty.clone()));
+                        }
                         list = elem_val;
                         list_ty = elem_ty;
                     }
                 }
             }
-            index_list(
+            let result = index_list(
                 builder, list, &list_ty, index, site, strings, local_vars, temp_vars,
-            )
-        };
-
-        // Releases one reference to `val`, a heap value of type `ty`, using the shared
-        // `ReleasePlan` (fast inline paths for `str`, runtime handles, and scalar/string lists;
-        // module-cached `ReleasePlan` release functions for all boxes and nested/generic lists).
-        let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            if !avocet_mir::needs_rc(ty) {
-                return;
+            )?;
+            for (val, ty) in owned_intermediates.into_iter().rev() {
+                emit_value_drop(builder, val, &ty);
             }
-            if let Some(&drop_fn) = planned_drops.get(&ty.to_string()) {
-                builder.ins().call(drop_fn, &[val]);
-                return;
-            }
-            if let Some(symbol) = jit_values::drop_symbol(meta, ty) {
-                builder.ins().call(core_refs[symbol], &[val]);
-                return;
-            }
-            if *ty == Ty::Str {
-                builder.ins().call(rt.str_drop, &[val]);
-                return;
-            }
-            if let Ty::List(elem) = ty {
-                if **elem == Ty::Str {
-                    builder.ins().call(rt.list_drop_str, &[val]);
-                    return;
-                }
-                if !avocet_mir::needs_rc(elem) {
-                    builder.ins().call(rt.list_drop, &[val]);
-                    return;
-                }
-                if let Ty::List(inner) = elem.as_ref()
-                    && (**inner == Ty::Str || !avocet_mir::needs_rc(inner))
-                {
-                    let strings = builder
-                        .ins()
-                        .iconst(types::I8, i64::from(**inner == Ty::Str));
-                    builder.ins().call(rt.list_drop_lists, &[val, strings]);
-                    return;
-                }
-            }
-            unreachable!("missing ReleasePlan drop function for managed type '{ty}'");
+            Ok(result)
         };
 
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
@@ -4962,38 +4977,9 @@ fn compile_native_cfg_body<M: Module>(
                     eval_field(builder, base, field, strings, local_vars, temp_vars)
                 }
                 // `r.items[i]`: an element of a list field.
-                MirPlace::Index { base, index, site } => match base.as_ref() {
-                    MirPlace::Field {
-                        base: record,
-                        field,
-                    } => {
-                        let (list, ty) =
-                            eval_field(builder, record, field, strings, local_vars, temp_vars)?;
-                        index_list(
-                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
-                        )
-                    }
-                    // `xss[i][j]`: an element of an inner list.
-                    MirPlace::Index {
-                        base: outer,
-                        index: outer_index,
-                        site: outer_site,
-                    } => {
-                        let (list, ty) = eval_index(
-                            builder,
-                            outer,
-                            outer_index,
-                            *outer_site,
-                            strings,
-                            local_vars,
-                            temp_vars,
-                        )?;
-                        index_list(
-                            builder, list, &ty, index, *site, strings, local_vars, temp_vars,
-                        )
-                    }
-                    _ => eval_index(builder, base, index, *site, strings, local_vars, temp_vars),
-                },
+                MirPlace::Index { base, index, site } => {
+                    eval_index(builder, base, index, *site, strings, local_vars, temp_vars)
+                }
             }
         };
 

@@ -37,7 +37,9 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_id_values.avo",
     "tests/llvm_values/map_iteration.avo",
     "tests/llvm_values/map_iteration_kinds.avo",
+    "tests/llvm_values/map_narrow_json.avo",
     "tests/llvm_values/map_optional_str.avo",
+    "tests/llvm_values/map_projections_contracts.avo",
     "tests/llvm_values/map_reads.avo",
     "tests/llvm_values/map_remove_scalars.avo",
     "tests/llvm_values/multiword_boxes.avo",
@@ -67,7 +69,6 @@ POOL_MSG_MAX_GROWTH_KB = 1024
 MIXED_SINGLE_FIXTURES = [
     "tests/llvm_values/map_mixed.avo",
     "tests/llvm_values/map_narrow_mixed.avo",
-    "tests/llvm_values/map_narrow_json.avo",
 ]
 
 MIXED_WORKSPACES = [

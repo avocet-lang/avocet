@@ -44,7 +44,7 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 `mut` 매개변수는 호출자 변수의 주소를 받는다. 호출된 함수가 대입이나 COW로 힙 객체를 교체해도 호출자가 새 객체를 보아야 하기 때문이다. 예외는 [`direct_list_params`](../../../crates/avocet-codegen-mlir/src/lower.rs)가 교체하지 않음을 증명한 `mut [i64]`다. MIR에는 교체할 수 있는 명령(대입, `make_unique`, 내장 변경 메서드, 교체하는 함수로의 `mut` 전달)이 모두 드러나므로, 프로그램 전체에서 이런 명령이 없는 매개변수만 리스트 포인터를 받는다. 원소 쓰기는 호출자가 단독 소유로 만든 리스트에 남는다. 이 예외가 없으면 `sort_bench`가 0.046초에서 0.062초로 느려지고 경계 검사 제거가 4건에서 0건이 된다(Linux x86-64).
 
-네이티브 맵 읽기 `m[key]`는 MIR의 `value.__map_get`을 `avocet.map_get`으로 하강한다. 맵 생성과 동일하게 `i64`·`bool`·`str` 키와 현재 LLVM이 지원하는 한 워드 값만 허용한다. [런타임 조회](../../../runtime/avocet-rt/src/values.rs)는 맵과 키를 빌리고 성공 시 소유한 값 하나를 출력 슬롯에 쓴다. 함수 진입 블록에 8바이트 슬롯을 확보해 반복문에서 재사용한다. 성공 경로만 값을 읽으며 추가 복제 없이 MIR의 해제 규칙을 따른다. 실패하면 `E3099`(`map key not found`)로 중단한다. `Map.keys()`는 같은 키·값 조건에서 `avocet.map_keys`로 하강해 [`avocet_map_keys_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하고, Cranelift와 같은 원소 간격(`bool` 1바이트, 그 밖 한 워드)의 소유 리스트를 받는다. 문자열 키는 새 문자열로 복사된다. Map 순회는 이 키 스냅샷과 `value.__map_get` 읽기로 하강하므로 LLVM에서도 Cranelift 폴백 없이 생성된다. [실행 검증](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) · [범용 맵 저장으로의 확장](../../roadmap/schedule-0.1.4.md)
+네이티브 맵 읽기 `m[key]`는 MIR의 `value.__map_get`을 `avocet.map_get`으로 하강한다. 맵 생성과 동일하게 `i64`·`bool`·`str` 키와 공통 `MapValuePlan`이 기술하는 모든 구체 값 타입을 허용한다. [런타임 조회](../../../runtime/avocet-rt/src/values.rs)는 맵과 키를 빌리고 성공 시 소유한 값 하나를 출력 슬롯에 쓴다. 함수 진입 블록에 슬롯을 확보해 반복문에서 재사용한다. 성공 경로만 값을 읽으며 추가 복제 없이 MIR의 해제 규칙을 따른다. 실패하면 `E3099`(`map key not found`)로 중단한다. `m[key].field`, `m[key].0`, `m[key].len`, `m[key].name.len()`, `m[key][i]` 같은 투영(`MirPlace::Index` on `Ty::Map`)은 `avocet.map_lookup_borrowed`로 하강해 [`avocet_map_lookup_borrowed_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하므로 중간 값을 복제·해제하지 않고 바로 빌려 읽으며, 없는 키는 동일하게 `E3099`로 중단한다. `requires`·`ensures`·`assert` 계약식의 `m.len`도 `avocet.map_len`으로 하강한다([`map_projections_contracts.avo`](../../../tests/llvm_values/map_projections_contracts.avo)). `Map.keys()`는 같은 키·값 조건에서 `avocet.map_keys`로 하강해 [`avocet_map_keys_v1`](../../../runtime/avocet-rt/src/values.rs)을 호출하고, Cranelift와 같은 원소 간격(`bool` 1바이트, 그 밖 한 워드)의 소유 리스트를 받는다. 문자열 키는 새 문자열로 복사된다. Map 순회는 이 키 스냅샷과 `value.__map_get` 읽기로 하강하므로 LLVM에서도 Cranelift 폴백 없이 생성된다. [실행 검증](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs) · [범용 맵 저장으로의 확장](../../roadmap/schedule-0.1.4.md)
 
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 리스트 읽기·쓰기 검사는 원본 위치를 보존하고 실패하면 인덱스와 실제 길이를 공통 헬퍼로 전달한다. 인덱스 쓰기는 범위 검사 성공 뒤에만 원소 저장소와 참조 카운트를 변경한다. 같은 리스트와 인덱스의 이전 검사 증명은 LLVM 하강에서도 공통 BCE 결과를 따른다.
 
@@ -60,26 +60,26 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 `str`, 리스트, Map의 `len` 필드는 `i64`로 타입이 정해진다. 따라서 문자열 보간의 일부나 C 함수의 정수 인자(`ffi { c.f(s.as_c_str(), s.len) }`)로 쓰여도 LLVM이 그대로 하강한다. [보간 검증](../../../tests/llvm_values/len_interpolation.avo)
 
-내장 `str` 메서드는 `avocet.str_method`로 하강해 Cranelift 네이티브 경로와 같은 런타임 함수를 호출한다. 인자는 빌리고 새 값을 돌려받는다. `chars()`와 `split(sep)`은 [`avocet_str_chars`·`avocet_str_split`](../../../runtime/avocet-rt/src/core.rs)이 만든 새 문자열들의 소유 `[str]` 목록(`AvocetList`)을 받는다. 빈 구분자는 `chars()`와 같다. `[str]`의 `join(sep)`(MIR `__join`)은 `avocet.str_join`으로 하강해 `avocet_str_join`을 호출하고 목록과 구분자를 빌려 새 문자열을 받는다. 받은 값의 해제는 MIR의 규칙을 따른다. [실행 검증](../../../tests/llvm_values/str_split_join.avo)
+내장 `str` 메서드는 `avocet.str_method`로 하강해 Cranelift 네이티브 경로와 같은 런타임 함수를 호출한다. 인자는 빌리고 새 값을 돌려받는다. `chars()`, `split(sep)`, `lines()`는 [`avocet_str_chars`·`avocet_str_split`·`avocet_str_lines`](../../../runtime/avocet-rt/src/core.rs)가 만든 새 문자열들의 소유 `[str]` 목록(`AvocetList`)을 받는다. 빈 구분자는 `chars()`와 같다. `__find`, `__is_int`, `__to_int`, `__is_float`, `__to_float`, `__fmt`도 같은 경로로 하강한다. `[str]`의 `join(sep)`(MIR `__join`)은 `avocet.str_join`으로 하강해 `avocet_str_join`을 호출하고 목록과 구분자를 빌려 새 문자열을 받는다. 받은 값의 해제는 MIR의 규칙을 따른다. [실행 검증](../../../tests/llvm_values/str_split_join.avo)
+
+동기 표준 라이브러리 호출(`std.fs.*`, `std.path.*`, `std.env.*`, `std.io.*`, `std.url.*`, `std.mime.*`, `std.process.*`, `std.net.*`, `std.http.*`, `std.db.*`, `std.tensor.*`), 값 형식화(`__fmt`, `__to_fixed`), 리스트 런타임 메서드(`__reversed`, `__concat`, `__sorted_i64`/`u64`/`f64`/`str`, 참조 카운트 원소는 `dup_elements`로 `avocet_list_dup_elems` 호출)와 `std.json.encode`/`decode`·`std.http.get_json`(컴파일 타임 `JsonType` 스키마 문자열 동반)은 `avocet.rt_call`로 하강해 `avocet_rt::CORE_FNS`의 `CoreAbi`(`I64`/`I32`/`F64`) 시그니처를 그대로 호출한다. `std.time.*` 생성자(`sec`, `ms`, `us`, `ns`, `secs_f64`, `now`, `unix_ms`, `sleep`)와 `Duration`/`Instant` 메서드(`as_*`, `mul`, `div`, `abs`, `to_str`, `elapsed`, `since`, `plus`)도 Cranelift `jit_sys`와 같은 64비트 나노초 연산 및 런타임 호출로 하강한다(`0.1.7-w8`).
 
 LLVM 도구가 없거나, 하강할 수 있는 함수가 없거나, 네이티브 교차 타깃 또는 `--emit-obj`이면 전체를 Cranelift로 빌드한다.
 
 ## Testing and Verification
 
-Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다.
+Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다. Nightly ASAN·LSan 감사([`verify-map-asan.py`](../../../tools/verify-map-asan.py))는 `map_narrow_json.avo`·`map_projections_contracts.avo`를 포함한 36개 전체 LLVM 픽스처에서 0오류·0누수를 검증한다.
 
 ## Implementation Status
 
-`tests/ui/pass`의 실행 픽스처에서 함수 325개 중 307개를 LLVM이 만든다. 스칼라, 문자열, 컬렉션, 레코드, enum, 옵션, `Result`, 함수 값, 풀, 계약, C FFI를 지원한다.
+`tests/ui/pass`의 실행 픽스처에서 모든 동기 함수(동기 폴백 0건)를 LLVM이 만든다. 스칼라, 문자열(메서드·형식화 포함), 컬렉션, 레코드, enum, 옵션, `Result`, 맵(계약식 `.len`·빌린 투영 포함), 함수 값, 풀, 계약, `std.fs`/`path`/`time`/`env`/`io`/`json` 등 동기 시스템 모듈, C FFI를 지원한다.
 
 ## Known Limitations
 
 다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
 
-- 비동기 함수
-- 문자열의 `lines`, 정렬(`__sorted_str`)과 슬라이스
-- `std.path`, `std.time`, `std.fs`, `std.env`, `std.io`
-- 동적 값 메서드(`value.__fmt` 등)
+- 비동기 함수 (`tests/ui/pass`의 `remediation_r4_async_poll` 3건, `remediation_r4_threads` 4건 — `0.1.7-w9` 범위)
+- `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간 (`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
 
 ## Related Documents
 

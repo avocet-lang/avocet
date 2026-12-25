@@ -1017,6 +1017,13 @@ pub(crate) fn str_method_sig(
         "pad_right" => ("avocet_str_pad_right", &["i64", "ptr"], "ptr"),
         "chars" => ("avocet_str_chars", &[], "list"),
         "split" => ("avocet_str_split", &["ptr"], "list"),
+        "lines" => ("avocet_str_lines", &[], "list"),
+        "__find" => ("avocet_str_find", &["ptr"], "i64"),
+        "__is_int" => ("avocet_str_is_int", &[], "bool"),
+        "__to_int" => ("avocet_str_to_int", &[], "i64"),
+        "__is_float" => ("avocet_str_is_float", &[], "bool"),
+        "__to_float" => ("avocet_str_to_float", &[], "double"),
+        "__fmt" => ("avocet_fmt_str", &["ptr"], "ptr"),
         _ => return None,
     })
 }
@@ -2844,6 +2851,29 @@ impl LlvmIrEmitter {
                             );
                         }
                     }
+                    "avocet.map_lookup_borrowed" if self.executable => {
+                        if let (Some((res, ty)), [(map, _), (key, key_ty)]) =
+                            (result, operands.as_slice())
+                        {
+                            let map = self.resolve_val(map, remap);
+                            let key = self.resolve_val(key, remap);
+                            let value_ty = type_attr(attrs, "value_ty").unwrap_or(ty);
+                            let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+                            let value_align =
+                                generic_int_attr(attrs, "value_align").max(1) as usize;
+                            self.emit_map_lookup_borrowed(
+                                out,
+                                res,
+                                &map,
+                                &key,
+                                key_ty,
+                                value_ty,
+                                value_size,
+                                value_align,
+                                cur_label,
+                            );
+                        }
+                    }
                     "avocet.map_try_get" | "avocet.map_remove" if self.executable => {
                         if let (Some((res, result_ty)), [(map, _), (key, key_ty)]) =
                             (result, operands.as_slice())
@@ -3408,6 +3438,9 @@ impl LlvmIrEmitter {
                                 );
                             }
                         }
+                    }
+                    "avocet.rt_call" if self.executable => {
+                        self.emit_rt_call(out, result, operands, attrs, remap);
                     }
                     "avocet.call_builtin"
                         if matches!(builtin_name(attrs), Some("$print" | "$println")) =>
@@ -5910,6 +5943,240 @@ entry:
             "  {boxed} = call ptr @avocet_tagged_new1(i64 1, i64 {word})"
         );
         boxed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_map_lookup_borrowed(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        map: &str,
+        key: &str,
+        key_ty: &MlirType,
+        value_ty: &MlirType,
+        value_size: usize,
+        value_align: usize,
+        cur_label: &mut String,
+    ) {
+        self.decls.insert(
+            "declare i32 @avocet_map_lookup_borrowed_v1(ptr, i64, ptr, i64, ptr, ptr)".into(),
+        );
+        let (key_word, key_bytes, key_len) = if *key_ty == MlirType::AvocetStr {
+            self.decls
+                .insert("declare ptr @avocet_str_as_c_str(ptr)".into());
+            self.decls.insert("declare i64 @avocet_str_len(ptr)".into());
+            let bytes = self.fresh("map_key_bytes");
+            let len = self.fresh("map_key_len");
+            let _ = writeln!(
+                out,
+                "  {bytes} = call ptr @avocet_str_as_c_str(ptr {key})\n  {len} = call i64 @avocet_str_len(ptr {key})"
+            );
+            ("0".to_string(), bytes, len)
+        } else {
+            (
+                self.emit_bits_word(out, key, key_ty),
+                "null".to_string(),
+                "0".to_string(),
+            )
+        };
+        let val_ptr_slot = self.fresh("map_borrow_ptr_slot");
+        let found_slot = self.fresh("map_borrow_found_slot");
+        let _ = writeln!(
+            self.entry_allocas,
+            "  {val_ptr_slot} = alloca ptr, align 8\n  {found_slot} = alloca i8, align 1"
+        );
+        let status = self.fresh("map_borrow_status");
+        let ok = self.fresh("map_borrow_ok");
+        let found = self.fresh("map_borrow_found");
+        let found_bool = self.fresh("map_borrow_found_bool");
+        let _ = writeln!(
+            out,
+            "  {status} = call i32 @avocet_map_lookup_borrowed_v1(ptr {map}, i64 {key_word}, ptr {key_bytes}, i64 {key_len}, ptr {val_ptr_slot}, ptr {found_slot})\n  {ok} = icmp eq i32 {status}, 0"
+        );
+        self.emit_trap_unless(
+            out,
+            &ok,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        let _ = writeln!(
+            out,
+            "  {found} = load i8, ptr {found_slot}, align 1\n  {found_bool} = icmp ne i8 {found}, 0"
+        );
+        self.emit_trap_unless(
+            out,
+            &found_bool,
+            avocet_rt::aot::AotTrapKind::MapKeyNotFound.with_id(0),
+            cur_label,
+        );
+        let res_ir = format_llvm_val(res);
+        if value_size == 0 {
+            let _ = writeln!(out, "  {res_ir} = add i64 0, 0");
+            return;
+        }
+        let val_ptr = self.fresh("map_borrow_val_ptr");
+        let value_ty_ir = mlir_ty_to_llvm_ir(value_ty);
+        let align = value_align.clamp(1, 8);
+        let _ = writeln!(out, "  {val_ptr} = load ptr, ptr {val_ptr_slot}, align 8");
+        if value_ty_ir == "i1" {
+            let byte = self.fresh("map_borrow_bool_byte");
+            let _ = writeln!(
+                out,
+                "  {byte} = load i8, ptr {val_ptr}, align 1\n  {res_ir} = icmp ne i8 {byte}, 0"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "  {res_ir} = load {value_ty_ir}, ptr {val_ptr}, align {align}"
+            );
+        }
+    }
+
+    fn emit_rt_call(
+        &mut self,
+        out: &mut String,
+        result: &Option<(MlirValue, MlirType)>,
+        operands: &[(MlirValue, MlirType)],
+        attrs: &[(String, MlirAttr)],
+        remap: &HashMap<String, String>,
+    ) {
+        let Some(symbol) = string_attr(attrs, "symbol") else {
+            return;
+        };
+        let Some(idx) = avocet_rt::core_fn_index(symbol) else {
+            return;
+        };
+        let desc = &avocet_rt::CORE_FNS[idx];
+        let abi_ir = |abi: avocet_rt::CoreAbi| match abi {
+            avocet_rt::CoreAbi::I64 => "i64",
+            avocet_rt::CoreAbi::I32 => "i32",
+            avocet_rt::CoreAbi::F64 => "double",
+        };
+        let param_irs: Vec<&'static str> = desc.params.iter().copied().map(abi_ir).collect();
+        let ret_ir = desc.ret.map_or("void", abi_ir);
+        self.decls.insert(format!(
+            "declare {ret_ir} @{symbol}({})",
+            param_irs.join(", ")
+        ));
+        let mut call_args = Vec::with_capacity(desc.params.len());
+        for ((val, ty), &param_abi) in operands.iter().zip(desc.params) {
+            let v = self.resolve_val(val, remap);
+            let src_ir = mlir_ty_to_llvm_ir(ty);
+            let arg = match (param_abi, src_ir.as_ref()) {
+                (avocet_rt::CoreAbi::I64, "i64") => v,
+                (avocet_rt::CoreAbi::I64, "ptr") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = ptrtoint ptr {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "i1" | "i8" | "i16" | "i32") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = zext {src_ir} {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "double") => {
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {word} = bitcast double {v} to i64");
+                    word
+                }
+                (avocet_rt::CoreAbi::I64, "float") => {
+                    let bits = self.fresh("rt_arg_f32");
+                    let word = self.fresh("rt_arg");
+                    let _ = writeln!(
+                        out,
+                        "  {bits} = bitcast float {v} to i32\n  {word} = zext i32 {bits} to i64"
+                    );
+                    word
+                }
+                (avocet_rt::CoreAbi::I32, "i32") => v,
+                (avocet_rt::CoreAbi::I32, "i64") => {
+                    let narrow = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {narrow} = trunc i64 {v} to i32");
+                    narrow
+                }
+                (avocet_rt::CoreAbi::I32, "i1" | "i8" | "i16") => {
+                    let wide = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {wide} = zext {src_ir} {v} to i32");
+                    wide
+                }
+                (avocet_rt::CoreAbi::F64, "double") => v,
+                (avocet_rt::CoreAbi::F64, "float") => {
+                    let wide = self.fresh("rt_arg");
+                    let _ = writeln!(out, "  {wide} = fpext float {v} to double");
+                    wide
+                }
+                _ => v,
+            };
+            call_args.push(format!("{} {arg}", abi_ir(param_abi)));
+        }
+        let args_str = call_args.join(", ");
+        if desc.ret.is_none() {
+            let _ = writeln!(out, "  call void @{symbol}({args_str})");
+            if let Some((res, ty)) = result {
+                let ty_ir = mlir_ty_to_llvm_ir(ty);
+                let zero = llvm_zero_literal(&ty_ir);
+                let _ = writeln!(
+                    out,
+                    "  {} = select i1 true, {ty_ir} {zero}, {ty_ir} {zero}",
+                    format_llvm_val(res)
+                );
+            }
+            return;
+        }
+        let Some((res, res_ty)) = result else {
+            let _ = writeln!(out, "  call {ret_ir} @{symbol}({args_str})");
+            return;
+        };
+        let res_ir = format_llvm_val(res);
+        let target_ir = mlir_ty_to_llvm_ir(res_ty);
+        if target_ir == ret_ir {
+            let _ = writeln!(out, "  {res_ir} = call {ret_ir} @{symbol}({args_str})");
+        } else {
+            let raw = self.fresh("rt_ret");
+            let _ = writeln!(out, "  {raw} = call {ret_ir} @{symbol}({args_str})");
+            match (ret_ir, target_ir.as_ref()) {
+                ("i64", "ptr") => {
+                    let _ = writeln!(out, "  {res_ir} = inttoptr i64 {raw} to ptr");
+                }
+                ("i64", "i1") => {
+                    let _ = writeln!(out, "  {res_ir} = icmp ne i64 {raw}, 0");
+                }
+                ("i64", "i8" | "i16" | "i32") => {
+                    let _ = writeln!(out, "  {res_ir} = trunc i64 {raw} to {target_ir}");
+                }
+                ("i64", "double") => {
+                    let _ = writeln!(out, "  {res_ir} = bitcast i64 {raw} to double");
+                }
+                ("i64", "float") => {
+                    let bits = self.fresh("rt_ret_f32");
+                    let _ = writeln!(
+                        out,
+                        "  {bits} = trunc i64 {raw} to i32\n  {res_ir} = bitcast i32 {bits} to float"
+                    );
+                }
+                ("i32", "i64") => {
+                    let _ = writeln!(out, "  {res_ir} = sext i32 {raw} to i64");
+                }
+                ("i32", "i1") => {
+                    let _ = writeln!(out, "  {res_ir} = icmp ne i32 {raw}, 0");
+                }
+                ("double", "float") => {
+                    let _ = writeln!(out, "  {res_ir} = fptrunc double {raw} to float");
+                }
+                _ => {
+                    let zero = llvm_zero_literal(&target_ir);
+                    let _ = writeln!(
+                        out,
+                        "  {res_ir} = select i1 true, {target_ir} {zero}, {target_ir} {zero}"
+                    );
+                }
+            }
+        }
+        if bool_attr(attrs, "dup_elements") && target_ir == "ptr" {
+            self.decls
+                .insert("declare void @avocet_list_dup_elems(ptr)".into());
+            let _ = writeln!(out, "  call void @avocet_list_dup_elems(ptr {res_ir})");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -363,14 +363,18 @@ fn llvm_{p}({PARAMS}) -> i64 {{
     {second}
 }}
 fn clif_make_{p}(first: bool, {PARAMS}) -> {ty} {{
-    let _ = \"a\\nb\".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = \"{{_cid.index}}\"
     if first {{
         {first}
     }}
     {clif_second}
 }}
 fn clif_take_{p}(a: {ty}, b: {ty}, {PARAMS}) -> i64 {{
-    let _ = \"a\\nb\".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = \"{{_cid.index}}\"
     let val = a
     assert {c1}
     let val = b

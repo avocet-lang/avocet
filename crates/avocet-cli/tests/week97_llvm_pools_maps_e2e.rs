@@ -257,7 +257,7 @@ fn main() {
     let executable = exe(&dir, "release");
     let release = build(&source, true, &executable);
     if used_llvm(&release) {
-        assert_eq!(count(&release, "llvm-fns"), (2, 3), "{}", text(&release));
+        assert_eq!(count(&release, "llvm-fns"), (3, 3), "{}", text(&release));
     }
     let run = Command::new(executable).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
@@ -569,14 +569,7 @@ fn narrow_json_maps_and_operations_match_llvm() {
         .output()
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
-    debug_and_release(
-        "map_narrow_json",
-        &source,
-        6,
-        5,
-        &["check_json"],
-        Some("true\ntrue\n"),
-    );
+    debug_and_release("map_narrow_json", &source, 6, 6, &[], Some("true\ntrue\n"));
 }
 
 #[test]
@@ -1516,44 +1509,16 @@ fn fbip_keeps_values_read_by_receiver_methods_alive() {
 }
 
 /// The functions of the runnable `tests/ui/pass` programs that Release leaves to Cranelift
-/// after Week 97, with the reason the build reports; every other function of those programs
-/// compiles with LLVM. `llvm` 0 means no function has an LLVM lowering, so the whole build
-/// falls back.
+/// after `0.1.7-w8` (LLVM-1 Stage 1), with the reason the build reports; every synchronous
+/// function of those programs now compiles with LLVM, leaving only the 7 async functions for
+/// `0.1.7-w9`. `llvm` 0 means no function has an LLVM lowering, so the whole build falls back.
 const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
-    (
-        "locals_named_value_task_py",
-        6,
-        2,
-        &[
-            "'formatting' (operation 'value.__fmt')",
-            "'searching' (operation 'value.__find')",
-            "'reversing' (operation 'value.__reversed')",
-            "'task_named' (operation 'task.__fmt')",
-        ],
-    ),
+    ("locals_named_value_task_py", 6, 6, &[]),
     // Streaming character loops keep both vowels and reverse in LLVM.
     ("remediation_r2_checked", 6, 6, &[]),
-    (
-        "remediation_r2_collections",
-        // One more function: the generated equality function of a compared type
-        // (DESIGN-FE-003), which LLVM compiles.
-        6,
-        4,
-        &[
-            "'summary' (operation 'words.__sorted_str')",
-            "'parsed' (operation 'text.lines')",
-        ],
-    ),
-    (
-        "remediation_r2_sys",
-        4,
-        1,
-        &[
-            "'route' (operation 'std.path.join')",
-            "'budget' (operation 'std.time.ms')",
-            "'main' (operation 'std.fs.temp_dir')",
-        ],
-    ),
+    // One more function: the generated equality function of a compared type (DESIGN-FE-003).
+    ("remediation_r2_collections", 6, 6, &[]),
+    ("remediation_r2_sys", 4, 4, &[]),
     (
         "remediation_r4_async_poll",
         3,
@@ -1575,33 +1540,19 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
             "'$scope$6' (async function)",
         ],
     ),
-    (
-        "std_env_io",
-        3,
-        0,
-        &[
-            "'program_name' (operation 'std.env.args')",
-            "'report' (operation 'std.io.eprint')",
-            "'main' (operation 'std.env.args')",
-        ],
-    ),
-    (
-        "std_fs_no_replace",
-        3,
-        2,
-        &["'run' (operation 'std.fs.temp_dir')"],
-    ),
+    ("std_env_io", 3, 3, &[]),
+    ("std_fs_no_replace", 3, 3, &[]),
 ];
 
-/// Without `--verbose`, functions left to Cranelift are grouped by cause: a method whatever its
-/// receiver, with a count, at most three functions and a pointer to `--verbose`.
+/// Without `--verbose`, functions left to Cranelift are grouped by cause, with a count, at most
+/// three functions and a pointer to `--verbose`.
 #[test]
 fn fallback_warning_groups_functions_by_cause() {
     let dir = scratch("fallback_groups");
     let source = dir.join("groups.avo");
     fs::write(
         &source,
-        "fn rows(table: str) -> i64 {\n    table.lines().len\n}\n\nfn paragraphs(text: str) -> i64 {\n    text.lines().len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
+        "fn rows(table: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return table.len\n}\n\nfn paragraphs(text: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return text.len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
     )
     .unwrap();
     let out = avocet()
@@ -1615,7 +1566,7 @@ fn fallback_warning_groups_functions_by_cause() {
         let stderr = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
         assert!(
             stderr.contains(
-                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  method '.lines': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+                "warning: LLVM Release leaves 2 of 3 functions to Cranelift:\n  2  operation 'avocet.str_interp': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
             ),
             "{}",
             text(&out)
@@ -1986,7 +1937,9 @@ fn match_err_id(pool: Pool<Item>, r: Result<str, Id<Item>>) -> i64 {
 }
 
 fn clif_roundtrip_opt(x: (Id<Item>?)?) -> (Id<Item>?)? {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     match x {
         none => return none,
         Some(inner) => return Some(inner),
@@ -1994,7 +1947,9 @@ fn clif_roundtrip_opt(x: (Id<Item>?)?) -> (Id<Item>?)? {
 }
 
 fn clif_roundtrip_res(r: Result<Id<Item>, str>) -> Result<Id<Item>, str> {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     match r {
         Ok(id) => return Ok(id),
         Err(msg) => return Err(msg),
@@ -2002,7 +1957,9 @@ fn clif_roundtrip_res(r: Result<Id<Item>, str>) -> Result<Id<Item>, str> {
 }
 
 fn clif_read_map(m: {i64: Id<Item>?}, k: i64) -> (Id<Item>?)? {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return m.get(k)
 }
 
@@ -2172,17 +2129,23 @@ fn llvm_read_s(s: S) -> i64 {
 }
 
 fn clif_make_s(a: i32, b: u8) -> S {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return S { small: (a, b) }
 }
 
 fn clif_read_s(s: S) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return i64(s.small.0) * 1000 + i64(s.small.1)
 }
 
 fn clif_cow_update(w: Wide, next_b: u8) -> Wide {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut copy = w
     copy.tag = next_b
     return copy
@@ -2244,7 +2207,7 @@ fn main() {
         .unwrap();
     assert!(jit.status.success(), "{}", text(&jit));
 
-    // Only the three `clif_*` helpers stay on Cranelift (via `str.lines()`); `llvm_make_s`,
+    // Only the three `clif_*` helpers stay on Cranelift (via `u32` interpolation); `llvm_make_s`,
     // `llvm_read_s`, `llvm_read_wide`, `run_all`, and `main` all compile with LLVM.
     debug_and_release(
         "narrow_tuple_fields",
@@ -2254,5 +2217,90 @@ fn main() {
         &["clif_make_s", "clif_read_s", "clif_cow_update"],
         Some("20039399\n"),
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn map_contracts_borrowed_projections_and_direct_time_compile_with_llvm() {
+    let source = repo().join("tests/llvm_values/map_projections_contracts.avo");
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    debug_and_release(
+        "map_projections_contracts",
+        &source,
+        4,
+        4,
+        &[],
+        Some("6\n95\n666\n"),
+    );
+
+    // Missing-key borrowed projection traps with E3099 and violated Map contract traps with E3012.
+    let dir = scratch("map_proj_traps");
+    let missing_key = dir.join("missing_key.avo");
+    fs::write(
+        &missing_key,
+        r#"struct Entry { name: str, value: i64 }
+fn read_missing() -> i64 {
+    let m: {i64: Entry} = {1: Entry { name: "a", value: 1 }}
+    return m[99].value
+}
+pub fn main() {
+    println(read_missing())
+}
+"#,
+    )
+    .unwrap();
+    let missing_exe = exe(&dir, "missing_rel");
+    let missing_build = build(&missing_key, true, &missing_exe);
+    if used_llvm(&missing_build) {
+        assert_eq!(
+            count(&missing_build, "llvm-fns"),
+            (2, 2),
+            "{}",
+            text(&missing_build)
+        );
+        let run = Command::new(&missing_exe).output().unwrap();
+        assert!(!run.status.success(), "missing key must trap");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("E3099"), "expected E3099: {stderr}");
+    }
+
+    let bad_contract = dir.join("bad_contract.avo");
+    fs::write(
+        &bad_contract,
+        r#"fn need_two(m: {i64: i64}) -> i64
+    requires m.len == 2
+{
+    return m.len
+}
+pub fn main() {
+    let m: {i64: i64} = {1: 10}
+    println(need_two(m))
+}
+"#,
+    )
+    .unwrap();
+    let contract_exe = exe(&dir, "contract_rel");
+    let contract_build = build(&bad_contract, true, &contract_exe);
+    if used_llvm(&contract_build) {
+        assert_eq!(
+            count(&contract_build, "llvm-fns"),
+            (2, 2),
+            "{}",
+            text(&contract_build)
+        );
+        let run = Command::new(&contract_exe).output().unwrap();
+        assert!(!run.status.success(), "violated map contract must trap");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains("contract or assertion failed"),
+            "expected contract trap: {stderr}"
+        );
+    }
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1,22 +1,30 @@
 pub fn make_bool() -> {i64: bool} {
-    let lines = "a".lines()
-    return {1: lines.len == 1, 2: false}
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
+    return {1: tag.len == 1, 2: false}
 }
 pub fn check_bool(map: mut {i64: bool}) -> bool {
-    let lines = "a".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
     let first = match map.get(1) { Some(value) => not value, none => false }
     map[2] = false
     let removed = match map.remove(2) { Some(value) => not value, none => false }
-    return first and removed and lines.len == 1
+    return first and removed and tag.len == 1
 }
 pub fn make_float() -> {i64: f32} {
-    let lines = "a".lines()
-    return {1: f32(lines.len), 2: f32(1.5)}
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
+    return {1: f32(tag.len), 2: f32(1.5)}
 }
 pub fn check_float(map: mut {i64: f32}) -> bool {
-    let lines = "a".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
     let first = match map.get(1) { Some(value) => value == f32(-2.5), none => false }
     map[2] = f32(-3.25)
     let removed = match map.remove(2) { Some(value) => value == f32(-3.25), none => false }
-    return first and removed and lines.len == 1
+    return first and removed and tag.len == 1
 }
