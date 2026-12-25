@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use avocet_codegen_cranelift::BuildOptions;
+use avocet_codegen_cranelift::{BuildArtifactKind, BuildOptions};
 use avocet_diag::{AiJsonReport, ReportStatus, SourceFile};
 use avocet_pkg as pkg;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -1815,20 +1815,29 @@ fn default_workspace_output(
     root_dir: &Path,
     pkg_name: &str,
     release: bool,
-    emit_obj: bool,
+    artifact_kind: BuildArtifactKind,
+    target: Option<&str>,
 ) -> PathBuf {
     let profile = if release { "release" } else { "debug" };
-    let ext = if emit_obj {
-        if cfg!(windows) { ".obj" } else { ".o" }
-    } else if cfg!(windows) {
-        ".exe"
-    } else {
-        ""
+    let is_windows = target.map_or(cfg!(windows), |triple| triple.contains("windows"));
+    let filename = match artifact_kind {
+        BuildArtifactKind::ObjectFile => {
+            let ext = if is_windows { ".obj" } else { ".o" };
+            format!("{pkg_name}{ext}")
+        }
+        BuildArtifactKind::StaticLibrary => {
+            if is_windows {
+                format!("{pkg_name}.lib")
+            } else {
+                format!("lib{pkg_name}.a")
+            }
+        }
+        BuildArtifactKind::Executable => {
+            let ext = if is_windows { ".exe" } else { "" };
+            format!("{pkg_name}{ext}")
+        }
     };
-    root_dir
-        .join("target")
-        .join(profile)
-        .join(format!("{pkg_name}{ext}"))
+    root_dir.join("target").join(profile).join(filename)
 }
 
 struct BuildCache {
@@ -1836,8 +1845,10 @@ struct BuildCache {
     plan: pkg::NativePlan,
     output: PathBuf,
     fingerprint: String,
+    artifact_kind: BuildArtifactKind,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn workspace_build_cache(
     workspace: &pkg::ResolvedWorkspace,
     package: Option<&str>,
@@ -1845,6 +1856,7 @@ fn workspace_build_cache(
     target: Option<&str>,
     release: bool,
     emit_obj: bool,
+    is_manifest_workspace: bool,
     gpu: GpuBuild,
 ) -> Option<BuildCache> {
     let os = target.map_or_else(pkg::TargetOs::host, pkg::TargetOs::from_triple);
@@ -1854,8 +1866,21 @@ fn workspace_build_cache(
         c_dirs.extend(package_c_import_dirs(package)?);
     }
     let entry = workspace.select_entry_package(package).ok()?;
+    let artifact_kind = if emit_obj {
+        BuildArtifactKind::ObjectFile
+    } else if is_manifest_workspace && !entry.has_main_entry {
+        BuildArtifactKind::StaticLibrary
+    } else {
+        BuildArtifactKind::Executable
+    };
     let output = output.map(Path::to_path_buf).unwrap_or_else(|| {
-        default_workspace_output(&workspace.root_dir, &entry.name, release, emit_obj)
+        default_workspace_output(
+            &workspace.root_dir,
+            &entry.name,
+            release,
+            artifact_kind,
+            target,
+        )
     });
     let mut inputs = workspace
         .packages
@@ -1877,13 +1902,14 @@ fn workspace_build_cache(
         &output,
         target,
         release,
-        emit_obj,
+        artifact_kind,
         gpu,
     )?;
     Some(BuildCache {
         plan,
         output,
         fingerprint,
+        artifact_kind,
     })
 }
 
@@ -1937,6 +1963,7 @@ fn native_build_inputs(plan: &pkg::NativePlan, c_dirs: &[PathBuf]) -> Vec<String
     let config = ffi_config();
     let mut inputs = vec![format!("{plan:?}"), format!("{config:?}")];
     for var in [
+        "AVOCET_AR",
         "AVOCET_CC",
         "AVOCET_LLVM_CLANG",
         "AVOCET_RT_DIR",
@@ -2010,14 +2037,14 @@ fn build_cache_fingerprint(
     output: &Path,
     target: Option<&str>,
     release: bool,
-    emit_obj: bool,
+    artifact_kind: BuildArtifactKind,
     gpu: GpuBuild,
 ) -> Option<String> {
     use std::hash::{Hash, Hasher};
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v8-strict-release".hash(&mut hasher);
+    "avocet-cli-build-cache-v9-static-lib-strict-release".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
@@ -2026,7 +2053,7 @@ fn build_cache_fingerprint(
     ALLOW_CRANELIFT_FALLBACK
         .load(Ordering::Relaxed)
         .hash(&mut hasher);
-    emit_obj.hash(&mut hasher);
+    artifact_kind.hash(&mut hasher);
     gpu.fat.hash(&mut hasher);
     gpu.strict_gpu.hash(&mut hasher);
     metadata.len().hash(&mut hasher);
@@ -2118,7 +2145,11 @@ fn run_build_dispatch(
                 output_path: output
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| default_build_output(&p, emit_obj)),
-                emit_object_only: emit_obj,
+                artifact_kind: if emit_obj {
+                    BuildArtifactKind::ObjectFile
+                } else {
+                    BuildArtifactKind::Executable
+                },
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: None,
@@ -2141,10 +2172,18 @@ fn run_build_dispatch(
                     workspace.clone()
                 }
             };
+            let is_manifest_workspace = mp.single_file().is_none();
             let cache = if !is_wasm_target(target) && emit_llvm_ir.is_none() {
                 profile::stage("build cache", || {
                     workspace_build_cache(
-                        &workspace, package, output, target, release, emit_obj, gpu,
+                        &workspace,
+                        package,
+                        output,
+                        target,
+                        release,
+                        emit_obj,
+                        is_manifest_workspace,
+                        gpu,
                     )
                     .map(|cache| (cache.current_diagnostics(), cache))
                 })
@@ -2156,7 +2195,9 @@ fn run_build_dispatch(
                 if let Err(code) = cached.reuse() {
                     return code;
                 }
-                if !emit_obj && let Err(err) = copy_runtime_files(&cached.output) {
+                if cached.artifact_kind == BuildArtifactKind::Executable
+                    && let Err(err) = copy_runtime_files(&cached.output)
+                {
                     eprintln!("error: {err}");
                     return ExitCode::from(2);
                 }
@@ -2188,12 +2229,12 @@ fn run_build_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            let entry_mod = compiled
+                .modules
+                .iter()
+                .find(|m| m.module.name == entry_pkg.module_name)
+                .expect("entry package present");
             if is_wasm_target(target) {
-                let entry_mod = compiled
-                    .modules
-                    .iter()
-                    .find(|m| m.module.name == entry_pkg.module_name)
-                    .expect("entry package present");
                 let out_path = output.map(Path::to_path_buf).unwrap_or_else(|| {
                     compiled
                         .workspace
@@ -2220,6 +2261,14 @@ fn run_build_dispatch(
                     error_format,
                 );
             }
+            let entry_has_main = entry_mod.mir.functions.iter().any(|f| f.sig.name == "main");
+            let artifact_kind = if emit_obj {
+                BuildArtifactKind::ObjectFile
+            } else if is_manifest_workspace && !entry_has_main {
+                BuildArtifactKind::StaticLibrary
+            } else {
+                BuildArtifactKind::Executable
+            };
             let output_path =
                 output
                     .map(Path::to_path_buf)
@@ -2229,7 +2278,8 @@ fn run_build_dispatch(
                             &compiled.workspace.root_dir,
                             &entry_pkg.name,
                             release,
-                            emit_obj,
+                            artifact_kind,
+                            target,
                         ),
                     });
 
@@ -2261,17 +2311,12 @@ fn run_build_dispatch(
                 exports.iter().flat_map(|e| e.keys().cloned()).collect();
             let opts = BuildOptions {
                 output_path,
-                emit_object_only: emit_obj,
+                artifact_kind,
                 target_triple: cross_triple,
                 ffi: ffi_link_options(),
                 native_exports: exports,
                 object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
-            let entry_mod = compiled
-                .modules
-                .iter()
-                .find(|m| m.module.name == entry_pkg.module_name)
-                .expect("entry package present");
             let build = profile::stage("codegen", || {
                 build_project_with_profile(
                     (&entry_mod.module.path, &entry_mod.mir),
@@ -2289,7 +2334,7 @@ fn run_build_dispatch(
             });
             match build {
                 Ok((report, backend)) => {
-                    if !emit_obj
+                    if artifact_kind == BuildArtifactKind::Executable
                         && let Err(err) = profile::stage("copy runtime files", || {
                             copy_runtime_files(&report.output_path)
                         })
@@ -2297,7 +2342,10 @@ fn run_build_dispatch(
                         eprintln!("error: {err}");
                         return ExitCode::from(2);
                     }
-                    if let Some(cached) = &cache {
+                    if let Some(cached) = &cache
+                        && cached.artifact_kind == artifact_kind
+                        && cached.output == report.output_path
+                    {
                         profile::stage("write build cache", || {
                             write_build_cache(&report.output_path, &cached.fingerprint, &warnings)
                         });
@@ -2309,6 +2357,7 @@ fn run_build_dispatch(
                             print_built(
                                 profile,
                                 &report,
+                                artifact_kind,
                                 Some(compiled.workspace.packages.len()),
                                 &backend,
                             );
@@ -2318,7 +2367,11 @@ fn run_build_dispatch(
                 }
                 Err(err) => {
                     eprintln!("error: workspace AOT build failed: {err}");
-                    native_failure_note();
+                    if artifact_kind == BuildArtifactKind::Executable
+                        && !err.contains("no 'fn main()'")
+                    {
+                        native_failure_note();
+                    }
                     ExitCode::from(2)
                 }
             }
@@ -2354,9 +2407,33 @@ fn run_aot_dispatch(
                     workspace.clone()
                 }
             };
+            let is_manifest_workspace = mp.single_file().is_none();
+            let selected_entry = match workspace.select_entry_package(package) {
+                Ok(p) => p,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(2);
+                }
+            };
+            if is_manifest_workspace && !selected_entry.has_main_entry {
+                eprintln!(
+                    "error: cannot run library package '{}': no 'fn main()' entry point found (use `avocet build` to build the library)",
+                    selected_entry.name
+                );
+                return ExitCode::from(2);
+            }
             let cache = profile::stage("build cache", || {
-                workspace_build_cache(&workspace, package, None, None, release, false, gpu)
-                    .map(|cache| (cache.current_diagnostics(), cache))
+                workspace_build_cache(
+                    &workspace,
+                    package,
+                    None,
+                    None,
+                    release,
+                    false,
+                    is_manifest_workspace,
+                    gpu,
+                )
+                .map(|cache| (cache.current_diagnostics(), cache))
             });
             if let Some((Some(diagnostics), cached)) = cache {
                 if let Err(code) = cached.reuse() {
@@ -2391,6 +2468,20 @@ fn run_aot_dispatch(
                     return ExitCode::from(2);
                 }
             };
+            let entry_mod = compiled
+                .modules
+                .iter()
+                .find(|m| m.module.name == entry_pkg.module_name)
+                .expect("entry package present");
+            if is_manifest_workspace
+                && !entry_mod.mir.functions.iter().any(|f| f.sig.name == "main")
+            {
+                eprintln!(
+                    "error: cannot run library package '{}': no 'fn main()' entry point found (use `avocet build` to build the library)",
+                    entry_pkg.name
+                );
+                return ExitCode::from(2);
+            }
             let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
             let pid = std::process::id();
             // With a cache, the program is linked next to the cached output and renamed over
@@ -2416,17 +2507,12 @@ fn run_aot_dispatch(
                 .collect();
             let opts = BuildOptions {
                 output_path: tmp_exe.clone(),
-                emit_object_only: false,
+                artifact_kind: BuildArtifactKind::Executable,
                 target_triple: None,
                 ffi: ffi_link_options(),
                 native_exports: Some(selection.exports),
                 object_cache: Some(cranelift_cache_dir(&compiled.workspace.root_dir, release)),
             };
-            let entry_mod = compiled
-                .modules
-                .iter()
-                .find(|m| m.module.name == entry_pkg.module_name)
-                .expect("entry package present");
             if let Err(err) = profile::stage("codegen", || {
                 build_project_with_profile(
                     (&entry_mod.module.path, &entry_mod.mir),
@@ -2444,7 +2530,9 @@ fn run_aot_dispatch(
             }) {
                 let _ = fs::remove_file(&tmp_exe);
                 eprintln!("error: workspace AOT build failed: {err}");
-                native_failure_note();
+                if !err.contains("no 'fn main()'") {
+                    native_failure_note();
+                }
                 return ExitCode::from(2);
             }
 
@@ -3092,7 +3180,7 @@ fn run_build(
                 ErrorFormat::AiJson => report_built(warnings, error_format),
                 ErrorFormat::Human => {
                     let profile = if release { "release" } else { "debug" };
-                    print_built(profile, &report, None, &backend);
+                    print_built(profile, &report, opts.artifact_kind, None, &backend);
                 }
             }
             ExitCode::SUCCESS
@@ -3176,6 +3264,7 @@ type SummaryLine = (&'static str, String);
 fn print_built(
     profile_name: &str,
     report: &avocet_codegen_cranelift::BuildReport,
+    artifact_kind: BuildArtifactKind,
     packages: Option<usize>,
     backend: &[SummaryLine],
 ) {
@@ -3188,14 +3277,25 @@ fn print_built(
         .cranelift_cache
         .map(|used| format!(", cranelift-cache={}/{}", used.reused, used.defined))
         .unwrap_or_default();
+    let verb = if artifact_kind == BuildArtifactKind::StaticLibrary {
+        "archived by"
+    } else {
+        "linked by"
+    };
     lines.push((
         "object",
         format!(
-            "{} bytes, linked by {}{cache}",
+            "{} bytes, {verb} {}{cache}",
             report.object_bytes, report.linker_used
         ),
     ));
-    lines.push(("time", time_summary(report.link_ms)));
+    lines.push((
+        "time",
+        time_summary(
+            report.link_ms,
+            artifact_kind == BuildArtifactKind::StaticLibrary,
+        ),
+    ));
     lines.extend(backend.iter().cloned());
     println!("Built [{profile_name}] {}", report.output_path.display());
     print_summary_lines(&lines);
@@ -3214,8 +3314,8 @@ fn print_summary_lines(lines: &[SummaryLine]) {
 }
 
 /// `total` is the wall clock since the command started; the stages it names are measured
-/// around the frontend, the native selection check, code generation and the link.
-fn time_summary(link_ms: f64) -> String {
+/// around the frontend, the native selection check, code generation and the link/archive.
+fn time_summary(link_ms: f64, is_archive: bool) -> String {
     let check = profile::top_level_ms("native check");
     let codegen = (profile::top_level_ms("codegen") - link_ms).max(0.0);
     let mut parts = vec![format!(
@@ -3227,7 +3327,8 @@ fn time_summary(link_ms: f64) -> String {
     }
     parts.push(format!("code generation {codegen:.2} ms"));
     if link_ms > 0.0 {
-        parts.push(format!("link {link_ms:.2} ms"));
+        let stage = if is_archive { "archive" } else { "link" };
+        parts.push(format!("{stage} {link_ms:.2} ms"));
     }
     format!("{:.2} ms ({})", profile::elapsed_ms(), parts.join(", "))
 }
@@ -3284,11 +3385,14 @@ fn build_project_with_profile(
         .enabled()
         .then_some("GPU fat builds use the Cranelift host wrapper");
     let WorkspaceModules { modules, entry, .. } = workspace;
-    // Week 94: each module of a workspace gets its own LLVM object.
+    // Week 94: each module of a workspace gets its own LLVM object. Static libraries always
+    // use the workspace module pipeline so single-module libraries keep module ABI symbols
+    // and populate `llvm-objects`/`cranelift-objects`.
     build_with_profile(
         path,
         mir,
-        (modules.len() != 1).then_some(workspace),
+        (modules.len() != 1 || opts.artifact_kind == BuildArtifactKind::StaticLibrary)
+            .then_some(workspace),
         opts,
         release,
         emit_llvm_ir,
@@ -3479,8 +3583,7 @@ fn build_with_profile(
     let allow_fallback = ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed);
     let exempt_reason = restriction
         .or_else(|| {
-            build
-                .emit_object_only
+            (build.artifact_kind == BuildArtifactKind::ObjectFile)
                 .then_some("object files use the Cranelift object ABI")
         })
         .or_else(|| {
@@ -3525,6 +3628,16 @@ fn build_with_profile(
     );
     let write_ir = |ir: &str| -> Result<(), String> {
         if let Some(path) = emit_llvm_ir {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::create_dir_all(parent).map_err(|err| {
+                    format!(
+                        "failed to create directory for LLVM IR '{}': {err}",
+                        parent.display()
+                    )
+                })?;
+            }
             fs::write(path, ir)
                 .map_err(|err| format!("failed to write LLVM IR '{}': {err}", path.display()))?;
         }
@@ -3844,8 +3957,9 @@ fn build_with_profile(
         return Err("emitting LLVM IR requires the CLI's mlir feature".into());
     }
     let summary = if release {
-        let exempt =
-            restriction.is_some() || build.emit_object_only || build.target_triple.is_some();
+        let exempt = restriction.is_some()
+            || build.artifact_kind == BuildArtifactKind::ObjectFile
+            || build.target_triple.is_some();
         if !exempt && !ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed) {
             return Err(
                 "LLVM Release unavailable: CLI built without the mlir feature\n  \
@@ -3896,7 +4010,7 @@ fn run_aot(
 
     let opts = BuildOptions {
         output_path: tmp_exe.clone(),
-        emit_object_only: false,
+        artifact_kind: BuildArtifactKind::Executable,
         target_triple: None,
         ffi: ffi_link_options(),
         native_exports: None,

@@ -1,6 +1,6 @@
 # `avocet build` 사용 안내
 
-`avocet build`는 Avocet 프로그램을 독립 실행 파일, 링크하지 않은 오브젝트 파일, 또는 WASM 컴포넌트로 만듭니다. 이 문서는 출력 위치, 빌드 프로필, 타깃 선택, 네이티브 라이브러리, 캐시를 설명합니다. 옵션 목록은 [CLI 레퍼런스](../reference/cli.md#build와-run)에 있습니다. 만든 즉시 실행하려면 `avocet run`을 씁니다.
+`avocet build`는 Avocet 프로그램을 독립 실행 파일, 정적 라이브러리 아카이브, 링크하지 않은 오브젝트 파일, 또는 WASM 컴포넌트로 만듭니다. 이 문서는 출력 위치, 빌드 프로필, 타깃 선택, 네이티브 라이브러리, 캐시를 설명합니다. 옵션 목록은 [CLI 레퍼런스](../reference/cli.md#build와-run)에 있습니다. 만든 즉시 실행하려면 `avocet run`을 씁니다.
 
 ## 기본 사용법
 
@@ -24,8 +24,8 @@ Built [debug] hello
 | 항목 | 내용 |
 | --- | --- |
 | `packages` | 작업 공간 빌드의 패키지 수 |
-| `object` | 오브젝트 크기와 사용한 링커. Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
-| `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크 시간 |
+| `object` | 오브젝트 크기와 사용한 링커(또는 정적 라이브러리 아카이버). Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
+| `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크(또는 아카이브) 시간 |
 | `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
 | `backend` | `--allow-cranelift-fallback` 또는 교차·오브젝트·GPU 경로로 Release가 전체를 Cranelift로 빌드했을 때 `Cranelift fallback` |
 
@@ -74,7 +74,7 @@ profile (wall clock):
 | `.avo` 파일 | 그 파일이 진입 모듈인 프로그램. `use`로 가져오는 형제 모듈 파일을 함께 컴파일한다. |
 | 인자 없음, 디렉터리, `Avocet.toml`, `--manifest-path` | 해당 작업 공간의 진입 패키지와 그 의존성 |
 
-진입 모듈에는 `pub fn main()`이 있어야 실행 파일이 됩니다. 테스트 블록은 포함하지 않습니다.
+진입 모듈에 `fn main()`이 있으면 실행 파일로 빌드하고, 매니페스트 패키지의 진입 모듈에 `fn main()`이 없으면 라이브러리 패키지로 판단해 정적 라이브러리 아카이브(`.lib`/`.a`)로 빌드합니다. 라이브러리 패키지도 Debug에서는 Cranelift AOT로, `--release`에서는 LLVM `-O3`(기본값: 미지원 시 실패, `--allow-cranelift-fallback` 지정 시 미지원 함수만 Cranelift)로 전체 모듈을 컴파일하고 객체 캐시를 갱신합니다. 테스트 블록은 포함하지 않으며, `avocet run`은 실행 진입점 `fn main()`이 있는 패키지만 실행합니다.
 
 ### 작업 공간의 진입 패키지
 
@@ -96,7 +96,8 @@ profile (wall clock):
 | 대상 | 기본 출력 |
 | --- | --- |
 | 단일 파일 | 소스 옆 `<파일 이름>[.exe]` |
-| 작업 공간 | `<루트>/target/debug/<패키지>[.exe]`, `--release`이면 `target/release/` |
+| 작업 공간(실행 패키지) | `<루트>/target/debug/<패키지>[.exe]`, `--release`이면 `target/release/` |
+| 작업 공간(라이브러리 패키지) | `<루트>/target/debug/<패키지>.lib`(Windows) 또는 `lib<패키지>.a`(Unix), `--release`이면 `target/release/` |
 | `--emit-obj` | 위 경로에서 확장자만 `.obj`(Windows) 또는 `.o` |
 | 단일 파일 WASM | 소스 옆 `<파일 이름>.wasm` |
 | 작업 공간 WASM | `<루트>/target/wasm32-wasip2/<패키지>.wasm` |
@@ -232,7 +233,7 @@ Reused cached [debug] build ...\target\debug\checkout.exe
 ```
 
 - 모든 패키지의 체크섬, 진입 패키지, 출력 경로, 타깃, 프로필, GPU 옵션, `avocet` 실행 파일이 같고, 출력 파일이 마지막 빌드 이후 바뀌지 않았을 때 재사용합니다.
-- `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
+- `[native]` 설정과 `-I`·`-l`·`-L` 옵션, 환경 변수 `AVOCET_AR`·`AVOCET_CC`·`AVOCET_LLVM_CLANG`·`AVOCET_RT_DIR`·`AVOCET_C_INCLUDE_PATH`도 같아야 합니다. 헤더와 라이브러리는 체크섬에 들어가지 않으므로, 다음 파일의 크기와 수정 시각을 함께 비교합니다. 헤더 검색 위치(`use c`를 쓰는 소스의 디렉터리, `include-dirs`, `-I`, `AVOCET_C_INCLUDE_PATH`)의 하위 파일 전체, 라이브러리 디렉터리(`lib-dirs`, `-L`)의 파일, `runtime-files`입니다. 시스템 기본 경로의 라이브러리는 비교하지 않습니다.
 - `avocet run`도 작업 공간이면 같은 출력 위치와 캐시를 씁니다. 바뀐 것이 없으면 컴파일 없이 바로 실행하고, `run`이 만든 실행 파일은 다음 `build`가 재사용합니다.
 - 단일 파일 빌드, WASM, `--emit-llvm-ir`, `use py`를 쓰는 패키지가 있는 작업 공간은 캐시를 쓰지 않습니다.
 - 재사용할 때도 처음 빌드가 보고한 경고를 같은 형식으로 다시 출력합니다. 경고는 `<출력>.avocet-cache`에 저장되며, 소스를 다시 검사하지 않습니다. `@deprecated` 같은 API 상태만 바꿔도 소스가 바뀐 것이므로 다시 빌드해 새 경고를 보고합니다. 이때 코드 생성 결과는 아래 함수 캐시와 LLVM 오브젝트 캐시에서 재사용합니다.

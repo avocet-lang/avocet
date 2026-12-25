@@ -1929,7 +1929,7 @@ fn resolve_workspace_with(
             let entry_file = resolve_entry_file(&pkg_dir, meta.entry.as_deref())?;
             let entry_src = fs::read_to_string(&entry_file)
                 .map_err(|e| format!("failed to read '{}': {e}", entry_file.display()))?;
-            let has_main_entry = entry_src.contains("fn main(") || entry_src.contains("fn main (");
+            let has_main_entry = source_has_main_entry(&entry_src);
             let checksum = match self.mode {
                 Resolve::Fetch | Resolve::Update | Resolve::UpdateDryRun => match &source {
                     PackageSource::Git { url, rev, .. } => {
@@ -2804,6 +2804,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn source_has_main_entry(src: &str) -> bool {
+    src.lines().any(|line| {
+        let code = line.split("//").next().unwrap_or("");
+        code.contains("fn main(") || code.contains("fn main (")
+    })
 }
 
 fn resolve_entry_file(pkg_dir: &Path, explicit: Option<&str>) -> Result<PathBuf, String> {

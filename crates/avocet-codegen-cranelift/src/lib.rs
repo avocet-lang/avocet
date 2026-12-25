@@ -24,7 +24,9 @@ pub use jit::jit_project::{
     NativeSelection, native_codegen_diagnostics, native_codegen_diagnostics_prepared,
     native_codegen_selection, native_module_selection,
 };
-pub use linker::{BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host};
+pub use linker::{
+    BuildArtifactKind, BuildOptions, BuildReport, LlvmModules, build_host_object, build_mixed_host,
+};
 
 use std::fmt::Write;
 

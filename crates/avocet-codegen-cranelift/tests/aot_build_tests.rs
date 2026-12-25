@@ -2,7 +2,9 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use avocet_codegen_cranelift::{BuildOptions, ObjectOptions, build_executable, compile_object};
+use avocet_codegen_cranelift::{
+    BuildArtifactKind, BuildOptions, ObjectOptions, build_executable, compile_object,
+};
 use avocet_diag::SourceFile;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -186,7 +188,7 @@ pub fn main() {
         &mir,
         &BuildOptions {
             output_path: exe_path.clone(),
-            emit_object_only: false,
+            artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,
@@ -234,7 +236,7 @@ pub fn main() -> i64 {
         &mir_exit,
         &BuildOptions {
             output_path: exe1.clone(),
-            emit_object_only: false,
+            artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,
@@ -273,7 +275,7 @@ pub fn main() {
         &mir_trap,
         &BuildOptions {
             output_path: exe2.clone(),
-            emit_object_only: false,
+            artifact_kind: BuildArtifactKind::Executable,
             target_triple: None,
             ffi: Default::default(),
             native_exports: None,

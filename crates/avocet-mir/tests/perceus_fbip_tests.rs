@@ -465,11 +465,18 @@ fn fbip_keeps_a_record_read_by_a_map_key_until_the_assignment() {
     assert!(mir.diagnostics.is_empty(), "{:?}", mir.diagnostics);
 
     let dump = mir.program.dump_cfg();
+    let key_read = dump
+        .find("= key.value")
+        .unwrap_or_else(|| panic!("missing materialized Map key read in\n{dump}"));
     let assign_at = dump
-        .find("values[key.value] = 30")
+        .find("values[_t")
         .unwrap_or_else(|| panic!("missing Map assignment in\n{dump}"));
     assert!(
-        !dump[..assign_at].contains("drop_reuse(key)") && !dump[..assign_at].contains("drop(key)"),
+        key_read < assign_at,
+        "Map key read must precede assignment:\n{dump}"
+    );
+    assert!(
+        !dump[..key_read].contains("drop_reuse(key)") && !dump[..key_read].contains("drop(key)"),
         "key is released before the Map assignment reads it:\n{dump}"
     );
 }
