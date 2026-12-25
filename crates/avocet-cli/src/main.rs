@@ -2516,11 +2516,78 @@ fn run_aot_dispatch(
     }
 }
 
+/// Describes a Windows NTSTATUS abnormal exit code (`0xC0000000..=0xCFFFFFFF`, excluding
+/// user-initiated `STATUS_CONTROL_C_EXIT`) so `avocet run` does not silently collapse
+/// loader failures or runtime exceptions into exit code 1.
+fn windows_ntstatus_diagnostic(code: i32) -> Option<String> {
+    let raw = code as u32;
+    if !(0xC000_0000..=0xCFFF_FFFF).contains(&raw) || raw == 0xC000_013A {
+        return None;
+    }
+    let detail = match raw {
+        0xC000_0135 => {
+            "STATUS_DLL_NOT_FOUND: a required DLL or one of its dependencies could not be found"
+        }
+        0xC000_0138 => "STATUS_ORDINAL_NOT_FOUND: a required DLL export ordinal could not be found",
+        0xC000_0139 => {
+            "STATUS_ENTRYPOINT_NOT_FOUND: a required procedure entry point could not be found in a DLL"
+        }
+        0xC000_0142 => "STATUS_DLL_INIT_FAILED: a DLL initialization routine failed",
+        0xC000_007B => {
+            "STATUS_INVALID_IMAGE_FORMAT: invalid executable or DLL image format (e.g., architecture mismatch)"
+        }
+        0xC000_0005 => "STATUS_ACCESS_VIOLATION: invalid memory access",
+        0xC000_001D => "STATUS_ILLEGAL_INSTRUCTION: illegal CPU instruction",
+        0xC000_0094 => "STATUS_INTEGER_DIVIDE_BY_ZERO: integer division by zero",
+        0xC000_0095 => "STATUS_INTEGER_OVERFLOW: integer overflow",
+        0xC000_00FD => "STATUS_STACK_OVERFLOW: stack overflow",
+        0xC000_0374 => "STATUS_HEAP_CORRUPTION: heap corruption detected",
+        0xC000_0409 => "STATUS_STACK_BUFFER_OVERRUN: stack buffer overrun / fast-fail exception",
+        _ => "Windows NTSTATUS exception",
+    };
+    Some(format!(
+        "program terminated abnormally with Windows NTSTATUS 0x{raw:08X} ({detail})"
+    ))
+}
+
+fn format_verbose_exit_code(status: &std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if code < 0 => format!("exit code: {code} (0x{:08X})", code as u32),
+        Some(code) => format!("exit code: {code}"),
+        None => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(signal) = status.signal() {
+                    return format!("exit code: terminated by signal {signal}");
+                }
+            }
+            "exit code: unknown".to_string()
+        }
+    }
+}
+
 /// The exit code of `run`: the program's own, or 2 when it could not be started.
 fn run_exit_code(status: io::Result<std::process::ExitStatus>) -> ExitCode {
     match status {
-        Ok(st) if st.success() => ExitCode::SUCCESS,
-        Ok(st) => ExitCode::from(st.code().unwrap_or(1).clamp(1, 255) as u8),
+        Ok(st) => {
+            if !st.success()
+                && cfg!(windows)
+                && let Some(code) = st.code()
+                && let Some(message) = windows_ntstatus_diagnostic(code)
+            {
+                eprintln!("error: {message}");
+                native_failure_note();
+            }
+            if VERBOSE.load(Ordering::Relaxed) {
+                eprintln!("{}", format_verbose_exit_code(&st));
+            }
+            if st.success() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(st.code().unwrap_or(1).clamp(1, 255) as u8)
+            }
+        }
         Err(err) => {
             eprintln!("error: failed to execute built binary: {err}");
             ExitCode::from(2)
@@ -3816,21 +3883,7 @@ fn run_aot(
         return code;
     }
     let status = execute_built(&tmp_exe, args, false);
-
-    match status {
-        Ok(st) => {
-            if st.success() {
-                ExitCode::SUCCESS
-            } else {
-                let code = st.code().unwrap_or(1).clamp(1, 255) as u8;
-                ExitCode::from(code)
-            }
-        }
-        Err(err) => {
-            eprintln!("error: failed to execute built binary: {err}");
-            ExitCode::from(2)
-        }
-    }
+    run_exit_code(status)
 }
 
 fn collect_avo_targets(paths: &[PathBuf]) -> Result<Vec<PathBuf>, ExitCode> {
@@ -4242,4 +4295,37 @@ fn run_gpu_pipeline(
         eprintln!("  no Metal source for {k}: {reason}");
     }
     Ok(rep.mlir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_ntstatus_diagnostic;
+
+    #[test]
+    fn windows_ntstatus_diagnostic_identifies_dll_and_exception_codes() {
+        let dll = windows_ntstatus_diagnostic(0xC000_0135_u32 as i32)
+            .expect("STATUS_DLL_NOT_FOUND must be diagnosed");
+        assert!(dll.contains("0xC0000135"), "{dll}");
+        assert!(dll.contains("STATUS_DLL_NOT_FOUND"), "{dll}");
+
+        let av = windows_ntstatus_diagnostic(0xC000_0005_u32 as i32)
+            .expect("STATUS_ACCESS_VIOLATION must be diagnosed");
+        assert!(av.contains("0xC0000005"), "{av}");
+        assert!(av.contains("STATUS_ACCESS_VIOLATION"), "{av}");
+
+        let stack = windows_ntstatus_diagnostic(0xC000_00FD_u32 as i32)
+            .expect("STATUS_STACK_OVERFLOW must be diagnosed");
+        assert!(stack.contains("STATUS_STACK_OVERFLOW"), "{stack}");
+
+        let generic = windows_ntstatus_diagnostic(0xC000_DEAD_u32 as i32)
+            .expect("unknown 0xC000xxxx NTSTATUS must be diagnosed");
+        assert!(generic.contains("0xC000DEAD"), "{generic}");
+
+        // Normal exit codes, negative user exit codes, and Ctrl+C must not trigger NTSTATUS errors.
+        assert_eq!(windows_ntstatus_diagnostic(0), None);
+        assert_eq!(windows_ntstatus_diagnostic(1), None);
+        assert_eq!(windows_ntstatus_diagnostic(101), None);
+        assert_eq!(windows_ntstatus_diagnostic(-1), None);
+        assert_eq!(windows_ntstatus_diagnostic(0xC000_013A_u32 as i32), None);
+    }
 }

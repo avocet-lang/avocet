@@ -31,7 +31,7 @@ Built [debug] hello
 
 ### 단계별 시간 측정
 
-`--verbose`를 주면 빌드가 끝난 뒤 단계별 처리 시간을 표준 오류로 출력합니다. `avocet run --verbose`는 실행 시간(`execute`)까지 포함합니다.
+`--verbose`를 주면 빌드가 끝난 뒤 단계별 처리 시간을 표준 오류로 출력합니다. `avocet run --verbose`는 실행 시간(`execute`)과 프로그램 종료 코드(`exit code: ...`)까지 표준 오류로 출력합니다.
 
 ```text
 $ avocet build hello.avo --release --verbose

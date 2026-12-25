@@ -136,3 +136,105 @@ pub fn main() {
     assert_eq!(json["status"], "error");
     assert_eq!(json["diagnostics"][0]["code"], "E4001");
 }
+
+#[test]
+fn cli_run_verbose_prints_exit_code_on_stderr() {
+    let ok_avo = write_temp_avo(
+        "avocet_cli_verbose_ok",
+        "pub fn main() {\n    println(\"ok\")\n}\n",
+    );
+    let ok_out = Command::new(avocet_bin())
+        .args(["run", "--verbose", ok_avo.to_str().unwrap()])
+        .output()
+        .expect("run avocet run --verbose (0)");
+    let _ = fs::remove_file(&ok_avo);
+    assert!(ok_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ok_out.stdout).replace("\r\n", "\n"),
+        "ok\n"
+    );
+    let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
+    assert!(
+        ok_stderr.lines().any(|line| line.trim() == "exit code: 0"),
+        "expected `exit code: 0` on stderr:\n{ok_stderr}"
+    );
+
+    let nz_avo = write_temp_avo(
+        "avocet_cli_verbose_nz",
+        "pub fn main() -> i64 {\n    return 7\n}\n",
+    );
+    let nz_out = Command::new(avocet_bin())
+        .args(["run", "--verbose", nz_avo.to_str().unwrap()])
+        .output()
+        .expect("run avocet run --verbose (7)");
+    let _ = fs::remove_file(&nz_avo);
+    assert_eq!(nz_out.status.code(), Some(7));
+    let nz_stderr = String::from_utf8_lossy(&nz_out.stderr);
+    assert!(
+        nz_stderr.lines().any(|line| line.trim() == "exit code: 7"),
+        "expected `exit code: 7` on stderr:\n{nz_stderr}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn cli_run_reports_windows_ntstatus_and_native_note() {
+    let seq = CLI_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("avocet_ntstatus_{}_{seq}", std::process::id()));
+    fs::create_dir_all(root.join("src")).expect("create src dir");
+    fs::create_dir_all(root.join("native")).expect("create native dir");
+    fs::write(
+        root.join("Avocet.toml"),
+        r#"[package]
+name = "ntstatus-demo"
+version = "0.1.0"
+
+[native.windows]
+lib-dirs = ["native"]
+libs = ["kernel32"]
+"#,
+    )
+    .expect("write manifest");
+    fs::write(
+        root.join("src/main.avo"),
+        "pub fn main() -> i64 {\n    return -1073741515\n}\n",
+    )
+    .expect("write main.avo");
+
+    let manifest = root.join("Avocet.toml");
+    // Check both cold run and cached run reuse path.
+    for pass in ["cold", "cached"] {
+        let out = Command::new(avocet_bin())
+            .args(["run", "--manifest-path", manifest.to_str().unwrap()])
+            .output()
+            .expect("run avocet run");
+        assert_eq!(out.status.code(), Some(1), "{pass}: expected exit code 1");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("0xC0000135") && stderr.contains("STATUS_DLL_NOT_FOUND"),
+            "{pass}: expected NTSTATUS diagnostic on stderr, got:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("note: native libraries:") && stderr.contains("kernel32"),
+            "{pass}: expected native_failure_note() on stderr, got:\n{stderr}"
+        );
+    }
+
+    // Normal negative exit code (-1 == 0xFFFFFFFF) must not be treated as NTSTATUS crash.
+    let neg_avo = write_temp_avo(
+        "avocet_cli_neg_exit",
+        "pub fn main() -> i64 {\n    return -1\n}\n",
+    );
+    let neg_out = Command::new(avocet_bin())
+        .args(["run", neg_avo.to_str().unwrap()])
+        .output()
+        .expect("run avocet run with -1 exit");
+    let _ = fs::remove_file(&neg_avo);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(neg_out.status.code(), Some(1));
+    let neg_stderr = String::from_utf8_lossy(&neg_out.stderr);
+    assert!(
+        !neg_stderr.contains("NTSTATUS"),
+        "exit code -1 must not emit NTSTATUS error:\n{neg_stderr}"
+    );
+}
