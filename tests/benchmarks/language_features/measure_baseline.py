@@ -26,12 +26,21 @@ def run(command, **kwargs):
     return result
 
 
+def avocet_bin(release):
+    for name in ("avocet.exe", "avocet") if os.name == "nt" else ("avocet", "avocet.exe"):
+        candidate = release / name
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"no avocet executable in {release}")
+
+
 def build(work, release, clang, name, extension, source):
     source_path = work / f"{name}.{extension}"
     source_path.write_text(source, encoding="utf-8")
-    program = work / f"{name}_{extension}.exe"
+    suffix = ".exe" if os.name == "nt" else ""
+    program = work / f"{name}_{extension}{suffix}"
     if extension == "avo":
-        command = [release / "avocet.exe", "build", "--release", "--emit-llvm-ir",
+        command = [avocet_bin(release), "build", "--release", "--emit-llvm-ir",
                    work / f"{name}.ll", "-o", program, source_path]
     elif extension == "rs":
         command = ["rustc", "-Copt-level=3", source_path, "-o", program]
@@ -116,7 +125,7 @@ def main():
     report = {
         "platform": platform.platform(),
         "revision": run(["git", "rev-parse", "HEAD"], cwd=HERE).stdout.decode().strip(),
-        "avocet": run([release / "avocet.exe", "--version"]).stdout.decode().strip(),
+        "avocet": run([avocet_bin(release), "--version"]).stdout.decode().strip(),
         "rustc": run(["rustc", "--version"]).stdout.decode().strip(),
         "clang": run([clang, "--version"]).stdout.decode().splitlines()[0],
         "runs": args.runs,

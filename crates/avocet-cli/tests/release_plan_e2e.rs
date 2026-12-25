@@ -5,7 +5,8 @@
 use std::{fs, path::PathBuf, process::Command};
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("avocet_release_plan_{name}_{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("avocet_release_plan_{name}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -32,7 +33,12 @@ fn assert_all_functions_use_llvm(build: &std::process::Output) {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|counts| counts.split_once('/'))
         .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(build)));
-    assert_eq!(counts.0, counts.1, "unexpected Cranelift fallback\n{}", text(build));
+    assert_eq!(
+        counts.0,
+        counts.1,
+        "unexpected Cranelift fallback\n{}",
+        text(build)
+    );
 }
 
 fn run_across_all_native_backends(

@@ -2000,7 +2000,9 @@ fn map_value_rejection(meta: &ProgramMeta<'_>, key: &Ty, value: &Ty) -> Option<S
     if !super::jit_values::map_key(key) {
         return Some(format!("unsupported Map key type '{key}'"));
     }
-    meta.plan_release(value).err().map(|error| error.to_string())
+    meta.plan_release(value)
+        .err()
+        .map(|error| error.to_string())
 }
 
 fn unsupported_binding(
@@ -2012,7 +2014,9 @@ fn unsupported_binding(
     let reason = |ty: &Ty| {
         let detail = match ty {
             Ty::Map { key, value } => map_value_rejection(meta, key, value),
-            _ if pool_elem(ty).is_some() => pool_elem(ty).and_then(|e| pool_elem_supported(meta, &e).err()),
+            _ if pool_elem(ty).is_some() => {
+                pool_elem(ty).and_then(|e| pool_elem_supported(meta, &e).err())
+            }
             _ => meta.plan_release(ty).err().map(|e| e.to_string()),
         };
         detail.map(|r| format!(" ({r})")).unwrap_or_default()
@@ -3631,7 +3635,10 @@ mod map_descriptor_cache_tests {
             owned_method_params: HashMap::new(),
             imported_native: HashMap::new(),
             owned_imports: &owned_imports,
-            release_planner: avocet_mir::ReleasePlanner::from_defs(&hir.program.structs, &hir.program.enums),
+            release_planner: avocet_mir::ReleasePlanner::from_defs(
+                &hir.program.structs,
+                &hir.program.enums,
+            ),
         };
         let mut cache = MapDescriptorCache::default();
 

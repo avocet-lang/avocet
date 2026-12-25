@@ -61,10 +61,11 @@
 
 ### 0.1.6 — 정확성·안정성 정비와 값 저장·해제 단일화
 
-- [ ] LLVM 좁은 정수 튜플 필드 오독, 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`) 해제 불가, `callback.rs` 트랩 정보 누적, 왼쪽 `none`·`Result` 동등 비교 결함과 `u64` 변환 명세·구현을 수정한다.
-- [ ] [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Pool`/`Id` generation 소진 slot 폐기와 `E3026` 트랩을 구현하고 검증한다.
-- [ ] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 검토·승인하고 공통 `ReleasePlan`, `Pool`/`Closure` `ValueDescriptorV1` 이관, 다중 워드 `Tuple`/`Enum` 상자 및 스코프 한정 타입 프런트엔드 진단을 구현한다.
-- 근거: [주간 일정](schedule-0.1.6.md), [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [기술 부채](technical-debt.md), [Hotfix 목록](../hotfix/README.md).
+- [x] LLVM 좁은 정수 튜플 필드 오독, 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`) 해제 불가, `callback.rs` 트랩 정보 누적, 왼쪽 `none`·`Result` 동등 비교 결함, `u64` 변환 명세·구현, 크기 0 필드 덮어쓰기와 고정(`ffi.pin`) 객체 해제·FBIP·COW·리스트 누수를 수정한다.
+- [x] [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Pool`/`Id` generation 소진 slot 폐기와 `E3026` 트랩을 구현하고 검증한다.
+- [x] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 검토·승인하고 공통 `ReleasePlan`, `Pool`/`Closure` `ValueDescriptorV1` 이관, 다중 워드 `Tuple`/`Enum` 상자, 스코프 한정 타입 프런트엔드 진단과 Linux 통합 게이트·배포 아카이브 스모크를 완료한다.
+- [ ] Windows 호스트 최종 통합 검증·성능 비교·ZIP 스모크, 태그 커밋의 원격 CI 전체 작업과 비Linux 배포 타깃 아카이브 스모크를 확인한다.
+- 근거: [주간 일정](schedule-0.1.6.md), [릴리스 문서](releases/v0.1.6.md), [릴리스 게이트](../reports/release-validation/v0.1.6-release-gate.md), [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [기술 부채](technical-debt.md), [Hotfix 목록](../hotfix/README.md).
 
 ### 0.1.7 — WASM과 LLVM 지원
 

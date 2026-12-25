@@ -50,12 +50,6 @@ pub use incremental::{
 pub use inline::{InliningStats, MAX_INLINE_EXPR_NODES, MAX_INLINE_STMTS, run_hot_inlining_pass};
 pub use kernel_safety::{is_device_scalar, run_kernel_safety_pass};
 pub use map_value::{MapValuePlan, MapValuePlanner, UnsupportedMapValue};
-pub use release_plan::{
-    ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
-    StoredScopedValue, UnsupportedRelease, VariantBox, find_stored_scoped, is_scoped_capability,
-    scoped_capability_kind, stored_scoped_capability,
-};
-pub use scoped_storage::run_scoped_storage_pass;
 pub use mir::*;
 pub use monomorph::monomorphize_program;
 pub use perceus::{needs_rc, run_perceus_pass};
@@ -63,6 +57,12 @@ pub use promote::{
     PromoteFieldStep, PromoteFnSpec, PromoteTypeKind, PromoteVariantStep, PromotedCapture,
     SpawnBoundaryPromotion, promote_fn_name_for_ty, run_atomic_promotion_pass,
 };
+pub use release_plan::{
+    ReleaseClass, ReleaseId, ReleaseNode, ReleasePlan, ReleasePlanner, RuntimeRelease,
+    StoredScopedValue, UnsupportedRelease, VariantBox, find_stored_scoped, is_scoped_capability,
+    scoped_capability_kind, stored_scoped_capability,
+};
+pub use scoped_storage::run_scoped_storage_pass;
 pub use uniqueness::run_make_unique_pass;
 
 /// Output of lowering typed HIR into MIR and verifying MVS memory safety rules.

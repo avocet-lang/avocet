@@ -120,9 +120,10 @@ fn promote_plan_node(
             builder.ins().call(atomic, &[value]);
             for &(offset, child) in fields {
                 if !matches!(plan.nodes[child].release, ReleaseClass::Trivial) {
-                    let child_val = builder
-                        .ins()
-                        .load(ptr_ty, MemFlags::new(), value, offset as i32);
+                    let child_val =
+                        builder
+                            .ins()
+                            .load(ptr_ty, MemFlags::new(), value, offset as i32);
                     promote_plan_node(plan, child, builder, child_val, atomic, strings, ptr_ty);
                 }
             }

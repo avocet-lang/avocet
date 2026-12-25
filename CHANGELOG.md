@@ -3,6 +3,35 @@
 Published release changes to **Avocet (`.avo`)** are documented in this file. Plans and release gates are in [`docs/roadmap/`](docs/roadmap/README.md). The weekly log of Weeks 1–98 is archived in [`docs/archive/legacy-milestones/weekly-changelog-week01-98.md`](docs/archive/legacy-milestones/weekly-changelog-week01-98.md).
 Avocet follows [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [0.1.6] - Unreleased
+
+Release 0.1.6 fixes correctness and memory-safety defects, implements Pool/Id generation exhaustion ([RFC-0023](docs/rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)), and unifies native value storage and release classification across all positions ([RFC-0025](docs/rfcs/0025-unified-value-storage-and-release.md)). Its validation is in the [release gate](docs/reports/release-validation/v0.1.6-release-gate.md). The compact language specification is `v0.4.20`.
+
+### Added
+
+- **Unified native `ReleasePlan` ([RFC-0025](docs/rfcs/0025-unified-value-storage-and-release.md), [DESIGN-MEM-011](docs/design/memory/release-plan.md)).** Promotes the MIR release graph to a position-neutral `ReleasePlan` shared by `check`, Cranelift, and MLIR/LLVM across locals, parameters, returns, fields, tuples, enums, lists, maps, pools, and closure captures. Adds `avocet_list_drop_with_drop_at` for nested boxed lists (`[[(i64, str)]]`, `[[i64?]]`, `[{str: i64}]`, `[[[i64]]]`), and supports `Duration`/`Instant` in tuples and enum payloads, narrow-integer `Option`/`Result` in enum payloads and pools, and generic record `Option`/`Result` in fields and enum payloads.
+- **`ValueDescriptorV1` ABI for `Pool<T>` and `ClosureEnvV1` captures.** Migrates `Pool<T>` (`avocet_arena_*_v1`) and closure environments (`ClosureEnvV1`) to descriptor-based storage and release, enabling `Pool<Id<T>>`, `Pool<Id<T>?>`, `Pool<enum>`, multi-word `Tuple`/`Enum` payload boxes (`Id<T>`, `Id<T>?`), `[Id<T>?]` full LLVM Release lowering, and `Id<T>`/`Id<T>?` closure captures across Cranelift and LLVM.
+- **Pool/Id generation exhaustion and `E3026` ([RFC-0023](docs/rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)).** Retires slots after `Live(u32::MAX)` removal/`clear` using generation `0` so stale handles never alias newly inserted values, preserves generation and retired state across `clear`/COW/reallocation, and traps with `E3026` on slot or pool identity exhaustion across Runtime, Cranelift, LLVM, and WASM.
+- **Front-end diagnostics for stored scope-bound types.** Rejects `ffi.View<T>`, `ffi.PinGuard<T>` (`E6010`) and `TaskHandle<T>`, `TaskScope` (`E2044`) inside `Option`, `Result`, tuples, records, enums, collections, and monomorphized generic instantiations in the MIR front end across all targets (including WASM), while continuing to allow `ffi.Ptr<T>?`, `Id<T>?`, and `TaskHandle<T?>`.
+- **Automated non-Map type × position verification matrix.** `storage_matrix_e2e` verifies 54 concrete types × 9 non-Map positions (486 cells) across JIT (strict allocation audit), Debug AOT, and LLVM Release with zero fallback.
+
+### Changed
+
+- **Checked `u64` conversions across all backends.** Specifies and enforces range checks on every integer-to-integer conversion (`u64(negative)`, `i64(u64 > i64::MAX)`, narrow integer overflow → `E3021`), unsigned IEEE 754 `f32(u64)`/`f64(u64)`, and `[0.0, 2^64)` checked truncating `u64(f32)`/`u64(f64)` in `const_eval`, Cranelift, LLVM Release, and WASM.
+- **Unified value-storage performance and runtime hot paths.** Eliminates duplicate `generation == 0` checks in Pool lookup/mutation, bypasses thread-local audit lookups when no audit scope is open, runs non-reentrant deferred drops directly, and adds a Cranelift-only trivial 1-word `Pool.set` register entry point (`avocet_arena_set_word_v1`) sharing the same `NativePool` state machine. LLVM Release Pool/`[str]` workloads recover within `+3%` of `0.1.5` while closure creation and calls improve by 17–40%.
+- **Shallow pinning specification.** Clarifies in both specs and [FFI design](docs/design/runtime/ffi.md) that `ffi.pin` preserves only the pinned object's own address and bytes, foreign code receives addresses of bytes without Avocet-owned references (`str` bytes, C scalar list buffers), and rule 2 copies exposed bytes as well as records/tuples on re-entrant updates while opaque maps/pools update in place.
+- **Removed fallback offset guessing.** Cranelift and WASM no longer guess field offsets when layout metadata is absent, fixing WASM component narrow-field boundary and duplicate-name field offset bugs.
+- **Persistent cache invalidation.** Invalidates older Cranelift/LLVM persistent object caches and CLI build caches for the updated `Pool`, `ClosureEnvV1`, and tuple layout ABIs.
+
+### Fixed
+
+- **Pinned object release, FBIP reuse, COW, and boxed-list leaks.** Parks pinned objects with zero RC on every release path (`avocet_drop_deferred_budget`, `avocet_enqueue_deferred_child`, boxed-element list drops) until final `avocet_pin_exit`, moves out of pinned unique objects in `avocet_drop_reuse_sized` and LLVM `avocet_cow_record`/`avocet_cow_bytes`, and drains deferred children on unpin, eliminating heap-use-after-free and memory leaks.
+- **Zero-sized `()` record and tuple fields in LLVM and WASM.** Stops storing 0-byte `()` fields as a 1-word slot, fixing heap-buffer-overflow when `()` fields sat next to other fields or at the end of an allocation.
+- **LLVM narrow-integer tuple fields in records.** Aligns LLVM Release with `ValueLayouts::record_layout` so fields like `(i32, u8)` no longer misread values across Cranelift and LLVM.
+- **Retained C callback trap history leak.** Stores active callback trap metadata in `Slot` and bounds `released_traps` in `avocet-rt/src/callback.rs` to 4,096 FIFO entries while still reporting `E3022` for evicted generations.
+- **Left-hand `none` and `Result` equality typing.** Removes `E4017` for `none == x`/`none != x` (including contracts and `Id<T>?`), types `Ok(1) == Err("e")` and `Err("a") == Err("a")` without `<error>` diagnostics, and fixes open binding inference (`let out = none`), LLVM `[()]` element stride, `[bool]` `push` fallback, and `let m = {:}` `E4017`.
+- **Deterministic MCP cache testing.** Verifies `avocet_check` Salsa query reuse via executed `WillExecute` events instead of wall-clock thresholds.
+
 ## [0.1.5] - Unreleased
 
 Release 0.1.5 implements the common generic Map architecture (LANG-7, [RFC-0008](docs/rfcs/0008-generic-map-value-storage.md)) and resolves the 0.1.4 Map performance regression. Its validation is in the [release gate](docs/reports/release-validation/v0.1.5-release-gate.md). The compact language specification is `v0.4.19`.

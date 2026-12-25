@@ -1,6 +1,6 @@
 ---
 uri: avocet://spec/compact
-spec_version: 0.4.19-ko
+spec_version: 0.4.20-ko
 language: avocet
 file_extension: .avo
 cli: avocet

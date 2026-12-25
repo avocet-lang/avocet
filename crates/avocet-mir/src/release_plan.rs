@@ -222,10 +222,7 @@ pub struct ReleasePlanner<'a> {
 }
 
 impl<'a> ReleasePlanner<'a> {
-    pub fn new(
-        layouts: &ValueLayouts<'a>,
-        enums: impl IntoIterator<Item = &'a HirEnum>,
-    ) -> Self {
+    pub fn new(layouts: &ValueLayouts<'a>, enums: impl IntoIterator<Item = &'a HirEnum>) -> Self {
         Self {
             layouts: layouts.clone(),
             enums: enums.into_iter().map(|e| (e.name.as_str(), e)).collect(),

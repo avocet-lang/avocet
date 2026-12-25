@@ -3,9 +3,9 @@ title: 네이티브 값의 저장과 해제 분류를 공통 ReleasePlan으로 �
 id: ADR-0025
 type: adr
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.6
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-25
 related: [RFC-0008, RFC-0025, ADR-0006, ADR-0008, ADR-0018, ARCH-TYPE-002, ARCH-MEM-002, ARCH-MEM-003, ARCH-COMP-002, DESIGN-MEM-006, DESIGN-MEM-009, DESIGN-MEM-011]
 ---
 
