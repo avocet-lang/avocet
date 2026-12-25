@@ -1458,6 +1458,97 @@ pub(crate) fn target_type_name(ty: &Ty) -> String {
     }
 }
 
+// JIT allocations are not guaranteed to be within the range of a direct relative call.
+// Mark function references as non-colocated so Cranelift emits address-sized references.
+struct FarJitModule(JITModule);
+
+impl std::ops::Deref for FarJitModule {
+    type Target = JITModule;
+    fn deref(&self) -> &JITModule {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for FarJitModule {
+    fn deref_mut(&mut self) -> &mut JITModule {
+        &mut self.0
+    }
+}
+
+impl Module for FarJitModule {
+    fn isa(&self) -> &dyn cranelift_codegen::isa::TargetIsa {
+        self.0.isa()
+    }
+    fn declarations(&self) -> &cranelift_module::ModuleDeclarations {
+        self.0.declarations()
+    }
+    fn declare_function(
+        &mut self,
+        name: &str,
+        linkage: Linkage,
+        signature: &cranelift_codegen::ir::Signature,
+    ) -> cranelift_module::ModuleResult<FuncId> {
+        self.0.declare_function(name, linkage, signature)
+    }
+    fn declare_anonymous_function(
+        &mut self,
+        signature: &cranelift_codegen::ir::Signature,
+    ) -> cranelift_module::ModuleResult<FuncId> {
+        self.0.declare_anonymous_function(signature)
+    }
+    fn declare_data(
+        &mut self,
+        name: &str,
+        linkage: Linkage,
+        writable: bool,
+        tls: bool,
+    ) -> cranelift_module::ModuleResult<cranelift_module::DataId> {
+        self.0.declare_data(name, linkage, writable, tls)
+    }
+    fn declare_anonymous_data(
+        &mut self,
+        writable: bool,
+        tls: bool,
+    ) -> cranelift_module::ModuleResult<cranelift_module::DataId> {
+        self.0.declare_anonymous_data(writable, tls)
+    }
+    fn declare_func_in_func(
+        &mut self,
+        id: FuncId,
+        func: &mut cranelift_codegen::ir::Function,
+    ) -> cranelift_codegen::ir::FuncRef {
+        let reference = self.0.declare_func_in_func(id, func);
+        func.dfg.ext_funcs[reference].colocated = false;
+        reference
+    }
+    fn define_function_with_control_plane(
+        &mut self,
+        id: FuncId,
+        ctx: &mut cranelift_codegen::Context,
+        control: &mut cranelift_codegen::control::ControlPlane,
+    ) -> cranelift_module::ModuleResult<()> {
+        self.0.define_function_with_control_plane(id, ctx, control)
+    }
+    fn define_function_bytes(
+        &mut self,
+        id: FuncId,
+        func: &cranelift_codegen::ir::Function,
+        alignment: u64,
+        bytes: &[u8],
+        relocs: &[cranelift_codegen::FinalizedMachReloc],
+    ) -> cranelift_module::ModuleResult<()> {
+        self.0
+            .define_function_bytes(id, func, alignment, bytes, relocs)
+    }
+    fn define_data(
+        &mut self,
+        id: cranelift_module::DataId,
+        data: &cranelift_module::DataDescription,
+    ) -> cranelift_module::ModuleResult<()> {
+        self.0.define_data(id, data)
+    }
+}
+
 pub(crate) fn compile_and_run_tests(
     source: &SourceFile,
     raw_mir: &MirProgram,
@@ -1495,7 +1586,7 @@ pub(crate) fn compile_and_run_tests(
     // Kept alive until the tests below have run: JIT code calls into these libraries.
     let _ffi_libs = load_foreign_symbols(&mut jit_builder, &mir, ffi)?;
 
-    let mut module = JITModule::new(jit_builder);
+    let mut module = FarJitModule(JITModule::new(jit_builder));
     let ptr_ty = module.target_config().pointer_type();
     let rt_funcs = declare_runtime_funcs(&mut module, false, false, show_stdout)?;
     let foreign_fns = declare_foreign_fns(&mut module, &mir, ptr_ty)?;
@@ -1750,7 +1841,7 @@ pub(crate) fn compile_and_run_tests(
     // pointer from this module is used again.
     #[allow(unsafe_code)]
     unsafe {
-        module.free_memory()
+        module.0.free_memory()
     };
 
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
@@ -1896,7 +1987,7 @@ pub(crate) fn compile_and_run_project_tests(
         _ffi_libs.push(load_foreign_symbols(&mut jit_builder, m, ffi)?);
     }
 
-    let mut jit_mod = JITModule::new(jit_builder);
+    let mut jit_mod = FarJitModule(JITModule::new(jit_builder));
     let ptr_ty = jit_mod.target_config().pointer_type();
     let rt_funcs = declare_runtime_funcs(&mut jit_mod, false, false, show_stdout)?;
 
@@ -2229,7 +2320,7 @@ pub(crate) fn compile_and_run_project_tests(
     // Every test has returned and its allocation scope reclaimed its objects.
     #[allow(unsafe_code)]
     unsafe {
-        jit_mod.free_memory()
+        jit_mod.0.free_memory()
     };
 
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
@@ -9439,7 +9530,7 @@ pub(crate) fn compile_user_fn<M: Module>(
 /// Compiles one inline `test` on the native ownership CFG path and returns `Ok(true)`.
 #[allow(clippy::too_many_arguments)]
 fn compile_test_fn(
-    module: &mut JITModule,
+    module: &mut FarJitModule,
     ctx: &mut cranelift_codegen::Context,
     builder_ctx: &mut FunctionBuilderContext,
     func_id: FuncId,
@@ -9728,5 +9819,55 @@ mod strict_gate_tests {
         assert!(strict_alloc_gate(Some("1"), false, false));
         assert!(!strict_alloc_gate(Some("0"), false, true));
         assert!(!strict_alloc_gate(Some("1"), true, false));
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod far_jit_tests {
+    use super::*;
+    use cranelift_codegen::binemit::Reloc;
+
+    #[test]
+    fn local_calls_use_address_sized_relocations() {
+        let mut flags = settings::builder();
+        flags.set("is_pic", "false").unwrap();
+        flags.set("use_colocated_libcalls", "false").unwrap();
+        let isa = cranelift_native::builder()
+            .unwrap()
+            .finish(settings::Flags::new(flags))
+            .unwrap();
+        let mut module = FarJitModule(JITModule::new(JITBuilder::with_isa(
+            isa,
+            cranelift_module::default_libcall_names(),
+        )));
+        let sig = module.make_signature();
+        let callee = module
+            .declare_function("callee", Linkage::Local, &sig)
+            .unwrap();
+        let mut ctx = module.make_context();
+        ctx.func.signature = sig;
+        let callee_ref = module.declare_func_in_func(callee, &mut ctx.func);
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+        let block = builder.create_block();
+        builder.switch_to_block(block);
+        builder.seal_block(block);
+        builder.ins().call(callee_ref, &[]);
+        builder.ins().return_(&[]);
+        builder.finalize();
+        let code = ctx.compile(module.isa(), &mut Default::default()).unwrap();
+        assert!(
+            code.buffer
+                .relocs()
+                .iter()
+                .any(|reloc| reloc.kind == Reloc::Abs8)
+        );
+        assert!(
+            !code
+                .buffer
+                .relocs()
+                .iter()
+                .any(|reloc| matches!(reloc.kind, Reloc::X86CallPCRel4 | Reloc::X86PCRel4))
+        );
     }
 }
