@@ -2915,6 +2915,9 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::AvocetStr)
             }
             MirRvalue::DropReuse { place, type_name } => {
+                let layout = self
+                    .place_avo_ty(place)
+                    .and_then(|ty| self.value_layouts.record_layout(&ty).ok());
                 let (val, val_ty) = self.lower_place_read(place, ops);
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetDropReuse {
@@ -2922,6 +2925,8 @@ impl<'a> FnLowerer<'a> {
                     value: val,
                     value_ty: val_ty,
                     avocet_ty: type_name.clone(),
+                    payload_size: layout.as_ref().map_or(0, |layout| layout.size),
+                    payload_align: layout.as_ref().map_or(0, |layout| layout.align),
                 });
                 (res, MlirType::AvocetReuseToken)
             }

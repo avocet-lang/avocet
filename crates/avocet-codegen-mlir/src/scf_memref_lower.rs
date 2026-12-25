@@ -773,11 +773,15 @@ fn bufferize_op_types(op: MlirOp) -> MlirOp {
             value,
             value_ty,
             avocet_ty,
+            payload_size,
+            payload_align,
         } => MlirOp::AvocetDropReuse {
             result,
             value,
             value_ty: bufferize_ty(&value_ty),
             avocet_ty,
+            payload_size,
+            payload_align,
         },
         MlirOp::AvocetAllocAt {
             result,

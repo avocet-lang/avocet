@@ -13,17 +13,16 @@ use avocet_mir::{
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
-    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
-    avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
-    avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
-    avocet_list_set, avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout,
-    avocet_par_dot_f64, avocet_par_map_affine_f64, avocet_par_reduce_sum_f32,
-    avocet_par_reduce_sum_f64, avocet_par_reduce_sum_i64, avocet_par_scale_add_f32,
-    avocet_par_scale_add_f64, avocet_par_zip_binop_f64, avocet_promote_atomic,
-    avocet_str_append_owned, avocet_str_concat, avocet_str_contains, avocet_str_eq,
-    avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
-    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1,
-    avocet_tagged_tag,
+    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_dup, avocet_list_get, avocet_list_get_bytes,
+    avocet_list_insert_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
+    avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes, avocet_list_set,
+    avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
+    avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
+    avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
+    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
+    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
+    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
+    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -1385,6 +1384,25 @@ pub(crate) fn emit_map_eq(
     Ok(builder.block_params(merge)[0])
 }
 
+/// `avocet_drop_reuse_sized(old)` for a record of type `old_ty`, allocated as
+/// `(record_size, 8)` like `alloc_at`: the reuse token, or null. A pinned record the caller
+/// owns alone yields a fresh token holding its fields, and the original stays for foreign code
+/// (RFC-0004 rule 2).
+fn emit_drop_reuse(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    meta: &ProgramMeta<'_>,
+    old_ptr: Value,
+    old_ty: &Ty,
+) -> Result<Value, String> {
+    let size = builder
+        .ins()
+        .iconst(types::I64, meta.record_size(old_ty)? as i64);
+    let align = builder.ins().iconst(types::I64, 8);
+    let call = builder.ins().call(rt.drop_reuse, &[old_ptr, size, align]);
+    Ok(builder.inst_results(call)[0])
+}
+
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
 /// no `alloc_at` on the token keeps in place.
 fn reuse_released_fields(
@@ -2278,7 +2296,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_enqueue_deferred_child",
         avocet_rt::avocet_enqueue_deferred_child as *const u8,
     );
-    jit_builder.symbol("avocet_drop_reuse", avocet_drop_reuse as *const u8);
+    jit_builder.symbol(
+        "avocet_drop_reuse_sized",
+        avocet_rt::avocet_drop_reuse_sized as *const u8,
+    );
     jit_builder.symbol("avocet_alloc_at", avocet_alloc_at as *const u8);
     jit_builder.symbol("avocet_promote_atomic", avocet_promote_atomic as *const u8);
 
@@ -2566,7 +2587,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             &[i64t, i64t, i64t, i64t],
             None,
         )?,
-        drop_reuse: declare_import(module, "avocet_drop_reuse", &[i64t], Some(i64t))?,
+        drop_reuse: declare_import(
+            module,
+            "avocet_drop_reuse_sized",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
         alloc_at: declare_import(module, "avocet_alloc_at", &[i64t, i64t, i64t], Some(i64t))?,
         promote_atomic: declare_import(module, "avocet_promote_atomic", &[i64t], None)?,
         str_new: declare_import(module, "avocet_str_new", &[i64t, i64t], Some(i64t))?,
@@ -7723,15 +7749,14 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().jump(merge_bb, &[old_ptr]);
 
                                     builder.switch_to_block(slow_bb);
-                                    let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                                    let slow_tok = builder.inst_results(call)[0];
+                                    let slow_tok =
+                                        emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?;
                                     builder.ins().jump(merge_bb, &[slow_tok]);
 
                                     builder.switch_to_block(merge_bb);
                                     builder.block_params(merge_bb)[0]
                                 } else {
-                                    let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                                    builder.inst_results(call)[0]
+                                    emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?
                                 };
                                 if !heap_fields.is_empty() {
                                     let release_bb = builder.create_block();
@@ -8308,7 +8333,7 @@ fn compile_native_cfg_body<M: Module>(
             }
 
             if let Some((tok_place, old_p, reuse_bb, cow_bb)) = fused_reuse {
-                let (old_ptr, _) = eval_place(
+                let (old_ptr, old_ty) = eval_place(
                     &mut builder,
                     old_p,
                     &mut local_strings,
@@ -8340,8 +8365,7 @@ fn compile_native_cfg_body<M: Module>(
                 builder.ins().jump(blocks[reuse_bb.0], &[]);
 
                 builder.switch_to_block(slow_tramp);
-                let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                let slow_tok = builder.inst_results(call)[0];
+                let slow_tok = emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?;
                 match tok_place {
                     MirPlace::Local { id, .. } => {
                         write_local(&mut builder, id.0, slow_tok, &local_vars);

@@ -1029,10 +1029,102 @@ pub unsafe extern "C" fn avocet_list_dup_elems(list: *mut u8) {
     }
 }
 
+/// How a list's elements are released when its last owner drops.
+#[derive(Copy, Clone)]
+pub(crate) enum ListElems {
+    /// Heap boxes of `size` bytes released through `scan` on the deferred free-list.
+    Boxed {
+        size: usize,
+        scan: Option<crate::deferred::ChildScanFn>,
+    },
+    /// Heap boxes measured by `size` and released through `scan` on the deferred free-list.
+    Sized {
+        size: ElemSizeFn,
+        scan: Option<crate::deferred::ChildScanFn>,
+    },
+    /// Slots released once each by a `drop_at` callback.
+    DropAt(ElemDropAtFn),
+}
+
+/// Drops one reference to `list`. When it was the last, releases its elements, buffer and
+/// header, or parks a pinned list with its elements until the final unpin (RFC-0004 rule 2).
+/// Returns `true` if the list was freed.
+///
+/// # Safety
+/// As [`avocet_list_drop_boxed`], [`avocet_list_drop_sized`] or
+/// [`avocet_list_drop_with_drop_at`], whichever `elems` describes.
+#[inline(always)]
+unsafe fn drop_list_elems(list: *mut u8, elems: ListElems) -> bool {
+    if list.is_null() {
+        return false;
+    }
+    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
+    if hdr.drop_ref() == crate::header::DropAction::Alive {
+        return false;
+    }
+    if hdr.is_pinned()
+        && crate::pin::park_pinned_object(
+            list,
+            size_of::<AvocetList>(),
+            align_of::<AvocetList>(),
+            crate::pin::ParkedRelease::List(elems),
+        )
+    {
+        return false;
+    }
+    unsafe { release_list(list, elems) };
+    true
+}
+
+/// Releases the elements, buffer and header of `list`, whose last owner dropped, and drains
+/// the deferred free-list the element release queued.
+///
+/// # Safety
+/// `list` must be a live, unowned, unpinned list whose elements `elems` can release.
+#[inline]
+pub(crate) unsafe fn release_list(list: *mut u8, elems: ListElems) {
+    let l = unsafe { &*(list as *const AvocetList) };
+    match elems {
+        ListElems::Boxed { size, scan } => {
+            for i in 0..l.len {
+                unsafe {
+                    crate::deferred::avocet_enqueue_deferred_child(
+                        *l.data.add(i) as *mut u8,
+                        size,
+                        8,
+                        scan,
+                    );
+                }
+            }
+        }
+        ListElems::Sized { size, scan } => {
+            for i in 0..l.len {
+                unsafe {
+                    let elem = *l.data.add(i) as *mut u8;
+                    if !elem.is_null() {
+                        crate::deferred::avocet_enqueue_deferred_child(elem, size(elem), 8, scan);
+                    }
+                }
+            }
+        }
+        ListElems::DropAt(drop_at) => {
+            let base = l.data.cast::<u8>();
+            for i in 0..l.len {
+                unsafe { drop_at(base.add(i * l.stride)) };
+            }
+        }
+    }
+    unsafe {
+        drop_list_buffer(list);
+        crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
+    }
+    crate::deferred::avocet_drain_deferred(usize::MAX);
+}
+
 /// Drops a Perceus heap list whose elements are heap boxes of `elem_size` bytes (tuples,
 /// records). When the last owner drops, each element loses the list's reference, the ones
 /// that die are released through `elem_scan` on the deferred free-list, and the buffer is freed.
-/// A pinned list is parked as a plain list: its elements stay alive.
+/// A pinned list is parked with its elements, which its final unpin releases.
 ///
 /// # Safety
 /// `list` must be null or a valid pointer returned by [`avocet_list_new`] whose elements are
@@ -1043,40 +1135,14 @@ pub unsafe extern "C" fn avocet_list_drop_boxed(
     elem_size: usize,
     elem_scan: Option<crate::deferred::ChildScanFn>,
 ) -> bool {
-    if list.is_null() {
-        return false;
-    }
-    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
-    match hdr.drop_ref() {
-        crate::header::DropAction::Alive => false,
-        crate::header::DropAction::Free if hdr.is_pinned() => {
-            crate::pin::park_pinned_object(
-                list,
-                size_of::<AvocetList>(),
-                align_of::<AvocetList>(),
-                Some(drop_list_buffer),
-            );
-            false
-        }
-        crate::header::DropAction::Free => {
-            let l = unsafe { &*(list as *const AvocetList) };
-            for i in 0..l.len {
-                unsafe {
-                    crate::deferred::avocet_enqueue_deferred_child(
-                        *l.data.add(i) as *mut u8,
-                        elem_size,
-                        8,
-                        elem_scan,
-                    );
-                }
-            }
-            unsafe {
-                drop_list_buffer(list);
-                crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
-            }
-            crate::deferred::avocet_drain_deferred(usize::MAX);
-            true
-        }
+    unsafe {
+        drop_list_elems(
+            list,
+            ListElems::Boxed {
+                size: elem_size,
+                scan: elem_scan,
+            },
+        )
     }
 }
 
@@ -1097,41 +1163,14 @@ pub unsafe extern "C" fn avocet_list_drop_sized(
     elem_size: ElemSizeFn,
     elem_scan: Option<crate::deferred::ChildScanFn>,
 ) {
-    if list.is_null() {
-        return;
-    }
-    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
-    match hdr.drop_ref() {
-        crate::header::DropAction::Alive => {}
-        crate::header::DropAction::Free if hdr.is_pinned() => {
-            crate::pin::park_pinned_object(
-                list,
-                size_of::<AvocetList>(),
-                align_of::<AvocetList>(),
-                Some(drop_list_buffer),
-            );
-        }
-        crate::header::DropAction::Free => {
-            let l = unsafe { &*(list as *const AvocetList) };
-            for i in 0..l.len {
-                unsafe {
-                    let elem = *l.data.add(i) as *mut u8;
-                    if !elem.is_null() {
-                        crate::deferred::avocet_enqueue_deferred_child(
-                            elem,
-                            elem_size(elem),
-                            8,
-                            elem_scan,
-                        );
-                    }
-                }
-            }
-            unsafe {
-                drop_list_buffer(list);
-                crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
-            }
-            crate::deferred::avocet_drain_deferred(usize::MAX);
-        }
+    unsafe {
+        drop_list_elems(
+            list,
+            ListElems::Sized {
+                size: elem_size,
+                scan: elem_scan,
+            },
+        );
     }
 }
 
@@ -1147,35 +1186,8 @@ pub type ElemDropAtFn = unsafe extern "C" fn(slot: *mut u8);
 /// [`avocet_list_new_layout`] whose `0..len` slots can each be released once by `drop_at`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_list_drop_with_drop_at(list: *mut u8, drop_at: ElemDropAtFn) {
-    if list.is_null() {
-        return;
-    }
-    let hdr = unsafe { &*crate::alloc::header_ptr_const(list) };
-    match hdr.drop_ref() {
-        crate::header::DropAction::Alive => {}
-        crate::header::DropAction::Free if hdr.is_pinned() => {
-            crate::pin::park_pinned_object(
-                list,
-                size_of::<AvocetList>(),
-                align_of::<AvocetList>(),
-                Some(drop_list_buffer),
-            );
-        }
-        crate::header::DropAction::Free => {
-            let l = unsafe { &*(list as *const AvocetList) };
-            let stride = l.stride;
-            let base = l.data.cast::<u8>();
-            for i in 0..l.len {
-                unsafe {
-                    drop_at(base.add(i * stride));
-                }
-            }
-            unsafe {
-                drop_list_buffer(list);
-                crate::alloc::avocet_free(list, size_of::<AvocetList>(), align_of::<AvocetList>());
-            }
-            crate::deferred::avocet_drain_deferred(usize::MAX);
-        }
+    unsafe {
+        drop_list_elems(list, ListElems::DropAt(drop_at));
     }
 }
 

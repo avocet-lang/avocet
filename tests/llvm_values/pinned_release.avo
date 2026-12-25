@@ -1,0 +1,130 @@
+// Values pinned with `ffi.pin` whose last owner drops, or that are reassigned or changed, while
+// pinned (RFC-0004 rule 2). Each case keeps the pinned object until `release()` and releases it
+// and its children afterwards: ASAN finds no use after free and LSan no leak.
+
+struct Rec {
+    name: str
+    n: i64
+}
+
+struct Outer {
+    inner: Rec
+    k: i64
+}
+
+enum Msg {
+    Set(str)
+    Inc
+}
+
+fn msg_len(m: Msg) -> i64 {
+    return match m {
+        Msg.Set(s) => s.len()
+        Msg.Inc => 0
+    }
+}
+
+// The local is released at the end of the scope, before the deferred `release()`.
+fn last_owner() -> i64 {
+    let r = Rec { name: "a" + "b", n: 1 }
+    let g = ffi.pin(r)
+    defer g.release()
+    return r.n
+}
+
+// FBIP reuse of a pinned record.
+fn reassigned() -> i64 {
+    let mut r = Rec { name: "a" + "b", n: 1 }
+    let g = ffi.pin(r)
+    defer g.release()
+    r = Rec { name: "c" + "de", n: 2 }
+    return r.n * 10 + r.name.len()
+}
+
+// Copy-on-write of a pinned record.
+fn field_update() -> i64 {
+    let mut r = Rec { name: "a" + "b", n: 1 }
+    let g = ffi.pin(r)
+    defer g.release()
+    r.n = 5
+    r.name = "c" + "de"
+    return r.n * 10 + r.name.len()
+}
+
+fn enum_box() -> i64 {
+    let m = Msg.Set("a" + "b")
+    let g = ffi.pin(m)
+    defer g.release()
+    return msg_len(m)
+}
+
+fn enum_reassigned() -> i64 {
+    let mut m = Msg.Set("a" + "b")
+    let g = ffi.pin(m)
+    defer g.release()
+    m = Msg.Set("c" + "de")
+    return msg_len(m)
+}
+
+fn optional_box() -> i64 {
+    let o: str? = "a" + "b"
+    let g = ffi.pin(o)
+    defer g.release()
+    return (o ?? "").len()
+}
+
+fn tuple_box() -> i64 {
+    let t = ("a" + "b", 4)
+    let g = ffi.pin(t)
+    defer g.release()
+    return t.1 * 10 + t.0.len()
+}
+
+// The pinned record is released as a child of another record.
+fn nested_field() -> i64 {
+    let r = Rec { name: "a" + "b", n: 1 }
+    let g = ffi.pin(r)
+    defer g.release()
+    let o = Outer { inner: r, k: 2 }
+    return o.k * 10 + o.inner.n
+}
+
+fn nested_pins() -> i64 {
+    let r = Rec { name: "a" + "b", n: 3 }
+    let g1 = ffi.pin(r)
+    defer g1.release()
+    let g2 = ffi.pin(r)
+    defer g2.release()
+    return r.n
+}
+
+fn list_of_records() -> i64 {
+    let xs = [Rec { name: "a" + "b", n: 6 }, Rec { name: "c" + "d", n: 7 }]
+    let g = ffi.pin(xs)
+    defer g.release()
+    return xs.len() * 10 + xs[1].n
+}
+
+fn main() {
+    println("{last_owner()} {reassigned()} {field_update()} {enum_box()} {enum_reassigned()}")
+    println("{optional_box()} {tuple_box()} {nested_field()} {nested_pins()} {list_of_records()}")
+}
+
+test "a pinned value survives its last owner until release" {
+    assert last_owner() == 1
+    assert nested_field() == 21
+    assert nested_pins() == 3
+}
+
+test "a pinned value is copied, not reused or changed in place" {
+    assert reassigned() == 23
+    assert field_update() == 53
+    assert enum_reassigned() == 3
+}
+
+test "pinned boxes and lists release their children" {
+    assert enum_box() == 2
+    assert optional_box() == 2
+    assert tuple_box() == 42
+    assert list_of_records() == 27
+}

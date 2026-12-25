@@ -67,7 +67,8 @@ pub extern "C" fn avocet_deferred_pending() -> usize {
 }
 
 /// Decrements RC of `child_ptr`; if it was the last owner, pushes it onto the thread-local
-/// deferred free-list without recursing.
+/// deferred free-list without recursing. A pinned child is parked instead (RFC-0004 rule 2)
+/// and released by its final unpin.
 ///
 /// # Safety
 /// `child_ptr` must be null or a valid Avocet heap/static payload pointer matching
@@ -84,6 +85,11 @@ pub unsafe extern "C" fn avocet_enqueue_deferred_child(
     }
     let hdr = unsafe { &*header_ptr_const(child_ptr) };
     if hdr.drop_ref() == DropAction::Free {
+        if hdr.is_pinned()
+            && crate::pin::park_with_dtor(child_ptr, child_size, child_align, child_scan)
+        {
+            return;
+        }
         push_deferred(DeferredEntry {
             payload_ptr: child_ptr,
             payload_size: child_size,
@@ -158,7 +164,8 @@ fn drain_pending(max_nodes: usize) -> usize {
 }
 
 /// Scans `entry`'s children, which the scanner queues rather than releasing recursively, and
-/// frees `entry`.
+/// frees `entry`. A queued object cannot be pinned: its RC reached 0 and it was unpinned when
+/// queued, so no owner is left to pin it.
 ///
 /// # Safety
 /// `entry.payload_ptr` must be uniquely owned (its RC reached 0) and not yet freed.
@@ -181,7 +188,10 @@ pub extern "C" fn avocet_drain_deferred_all() -> usize {
 /// reclamation budget (`max_nodes`).
 ///
 /// - If `max_nodes == 0`, the object (if dead) is only enqueued for later incremental draining.
-/// - Returns `true` if `payload_ptr`'s own RC reached zero (enqueued/freed), `false` otherwise.
+/// - A pinned object whose RC reaches zero is parked (RFC-0004 rule 2) and released by its
+///   final unpin.
+/// - Returns `true` if `payload_ptr`'s own RC reached zero and it was enqueued or freed,
+///   `false` if it is still owned or was parked.
 ///
 /// # Safety
 /// `payload_ptr` must be null or a valid Avocet heap/static payload pointer matching
@@ -201,16 +211,31 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
     if hdr.drop_ref() != DropAction::Free {
         return false;
     }
+    if hdr.is_pinned()
+        && crate::pin::park_with_dtor(payload_ptr, payload_size, payload_align, child_scan)
+    {
+        return false;
+    }
     let entry = DeferredEntry {
         payload_ptr,
         payload_size,
         payload_align,
         child_scan,
     };
+    unsafe { release_dead(entry, max_nodes) };
+    true
+}
+
+/// Reclaims `entry`, whose RC reached zero, and up to `max_nodes - 1` queued objects.
+///
+/// # Safety
+/// `entry.payload_ptr` must be uniquely owned, unpinned and not yet freed.
+#[inline(always)]
+unsafe fn release_dead(entry: DeferredEntry, max_nodes: usize) {
     if max_nodes == 0 || !begin_drain() {
         // Inside a drain the running loop reclaims it, so the stack stays O(1).
         push_deferred(entry);
-        return true;
+        return;
     }
     // No drain is running, so the queue would hand this object straight back (it is LIFO):
     // reclaim it directly, then drain what its scan queued.
@@ -218,7 +243,28 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
     unsafe { reclaim(entry) };
     let freed = 1 + drain_pending(max_nodes - 1);
     end_drain(freed);
-    true
+}
+
+/// Releases an object parked while pinned, at its final unpin: `child_scan` releases its
+/// children (a deferred scanner queues them) and the queue is drained, as
+/// [`avocet_drop_deferred`] would have done when its last owner dropped.
+///
+/// # Safety
+/// `payload_ptr` must be a parked object of `(payload_size, payload_align)` that is no longer
+/// pinned and has no owner.
+pub(crate) unsafe fn release_unpinned(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+    child_scan: Option<ChildScanFn>,
+) {
+    let entry = DeferredEntry {
+        payload_ptr,
+        payload_size,
+        payload_align,
+        child_scan,
+    };
+    unsafe { release_dead(entry, usize::MAX) };
 }
 
 /// Drops `payload_ptr` and iteratively reclaims all unreachable descendants in **O(1)** stack depth

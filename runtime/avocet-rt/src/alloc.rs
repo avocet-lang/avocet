@@ -517,7 +517,9 @@ pub unsafe extern "C" fn avocet_free(
 /// no layout of its own (the LLVM IR of the MLIR pipeline). Returns `payload_ptr` itself if it
 /// is unique; otherwise a copy that takes a reference to each heap word (bit `i` of
 /// `heap_mask` marks word `i`), after releasing the caller's reference to the original, which
-/// keeps its other owners.
+/// keeps its other owners. A pinned record whose only owner is the caller is not changed in
+/// place: its words and children move to a fresh copy and the original is parked until its
+/// final unpin (RFC-0004 rule 2).
 ///
 /// # Safety
 /// `payload_ptr` must be null or a live record payload of at least `words` words whose marked
@@ -533,10 +535,16 @@ pub unsafe extern "C" fn avocet_cow_record(
     }
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    let size = words.max(1) * 8;
     if hdr.is_unique() {
+        // RFC-0004 rule 2: a pinned record is not changed in place.
+        if hdr.is_pinned()
+            && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, size, 8) }
+        {
+            return fresh;
+        }
         return payload_ptr;
     }
-    let size = words.max(1) * 8;
     let copy = avocet_alloc(size, 8);
     // SAFETY: both payloads span `size` bytes and do not overlap.
     unsafe { ptr::copy_nonoverlapping(payload_ptr, copy, size) };
@@ -569,6 +577,12 @@ pub unsafe extern "C" fn avocet_cow_bytes(
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
     if hdr.is_unique() {
+        // RFC-0004 rule 2: a pinned record is not changed in place.
+        if hdr.is_pinned()
+            && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, size, align) }
+        {
+            return fresh;
+        }
         return payload_ptr;
     }
     let copy = avocet_alloc(size, align);
@@ -628,22 +642,40 @@ pub unsafe extern "C" fn avocet_drop_with_dtor(
         return false;
     }
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
-    match hdr.drop_ref() {
-        DropAction::Alive => false,
-        // RFC-0004 rule 2: foreign code may still read a pinned object; park it and let the
-        // final `avocet_pin_exit` run the destructor and free it.
-        DropAction::Free if hdr.is_pinned() => {
-            crate::pin::park_pinned_object(payload_ptr, payload_size, payload_align, dtor);
-            false
-        }
-        DropAction::Free => {
-            if let Some(f) = dtor {
-                unsafe { f(payload_ptr) };
-            }
-            unsafe { avocet_free(payload_ptr, payload_size, payload_align) };
-            true
-        }
+    if hdr.drop_ref() == DropAction::Alive {
+        return false;
     }
+    // RFC-0004 rule 2: foreign code may still read a pinned object; park it and let the
+    // final `avocet_pin_exit` run the destructor and free it.
+    if hdr.is_pinned() && crate::pin::park_with_dtor(payload_ptr, payload_size, payload_align, dtor)
+    {
+        return false;
+    }
+    if let Some(f) = dtor {
+        unsafe { f(payload_ptr) };
+    }
+    unsafe { avocet_free(payload_ptr, payload_size, payload_align) };
+    true
+}
+
+/// Moves the bytes of a pinned object whose caller is its only owner to a fresh allocation of
+/// `(size, align)` and parks the original, without children to release, until its final unpin
+/// (RFC-0004 rule 2). The fresh object owns the children; foreign code keeps reading the
+/// original bytes. Returns `None`, changing nothing, if the object is no longer pinned.
+///
+/// # Safety
+/// `payload_ptr` must be a live, uniquely owned payload allocated as `(size, align)`.
+#[cold]
+#[inline(never)]
+unsafe fn move_out_of_pinned(payload_ptr: *mut u8, size: usize, align: usize) -> Option<*mut u8> {
+    let fresh = avocet_alloc(size, align);
+    // SAFETY: both payloads span `size` bytes and do not overlap.
+    unsafe { ptr::copy_nonoverlapping(payload_ptr, fresh, size) };
+    if crate::pin::park_with_dtor(payload_ptr, size, align, None) {
+        return Some(fresh);
+    }
+    unsafe { avocet_free(fresh, size, align) };
+    None
 }
 
 /// Perceus FBIP `drop_reuse(old)` primitive.
@@ -656,7 +688,9 @@ pub unsafe extern "C" fn avocet_drop_with_dtor(
 ///
 /// Note: if a uniquely owned object is **pinned** (`rc == 0 && pinned == 1`), its memory cannot
 /// be reused or freed while pinned; `avocet_drop_reuse` returns `null` (forcing CoW allocation)
-/// while leaving the pinned buffer intact for the FFI callee!
+/// while leaving the pinned buffer intact for the FFI callee. Without the object's layout it
+/// cannot park it, so the object is never freed: generated code calls
+/// [`avocet_drop_reuse_sized`] instead.
 ///
 /// # Safety
 /// `payload_ptr` must be null or a live Avocet payload pointer.
@@ -685,6 +719,35 @@ pub unsafe extern "C" fn avocet_drop_reuse(payload_ptr: *mut u8) -> *mut u8 {
         return payload_ptr;
     }
     ptr::null_mut()
+}
+
+/// [`avocet_drop_reuse`] for an object allocated as `(payload_size, payload_align)`, which
+/// generated code calls. If the caller is the only owner of a **pinned** object, the object's
+/// bytes and children move to a fresh allocation returned as the reuse token, and the
+/// original is parked until its final unpin (RFC-0004 rule 2). The caller then treats the
+/// token as the reused object: it releases the fields it replaces and overwrites them.
+///
+/// # Safety
+/// `payload_ptr` must be null or a live Avocet payload allocated as
+/// `(payload_size, payload_align)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_drop_reuse_sized(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+) -> *mut u8 {
+    if payload_ptr.is_null() {
+        return ptr::null_mut();
+    }
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    if hdr.is_pinned()
+        && hdr.is_unique()
+        && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, payload_size, payload_align) }
+    {
+        record_reuse_hit();
+        return fresh;
+    }
+    unsafe { avocet_drop_reuse(payload_ptr) }
 }
 
 /// Perceus FBIP `alloc_at(token, size, align)` primitive.

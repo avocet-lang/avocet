@@ -99,6 +99,7 @@ fn rewrite_wasm_ops(ops: Vec<MlirOp>, stats: &mut WasmRcStats) -> Vec<MlirOp> {
                 value,
                 value_ty,
                 avocet_ty,
+                ..
             } => {
                 stats.nonatomic_fbip_reuse_ops += 1;
                 out.push(MlirOp::AvocetGeneric {

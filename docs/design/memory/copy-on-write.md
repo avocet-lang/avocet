@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-25
 related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 ---
 
@@ -32,7 +32,7 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, DESIGN-MIR-001, ADR-0001]
 - 쓰기는 이름을 지정한 바인딩에만 보인다.
 - 바깥 객체를 먼저 단독 소유로 만든다. 안쪽만 복사하면 공유된 바깥 객체를 고치게 된다.
 - 객체가 자신을 담게 되는 저장은 먼저 복사하므로 포인터 순환이 생기지 않는다.
-- 고정된 객체와 원자적 공유 객체, 정적 상수는 항상 복사 경로로 간다.
+- 고정된 객체와 원자적 공유 객체, 정적 상수는 항상 복사 경로로 간다. 고정된 레코드·튜플의 유일한 소유자가 고치면 자식은 참조를 늘리지 않고 복사본으로 옮기고, 원래 객체는 [고정 해제](../runtime/ffi.md#고정pin)까지 맡긴다. 리스트는 머리를 그대로 두고 버퍼를 새로 만든다.
 - 스택에 둔 값에는 검사를 넣지 않는다. 탈출 분석이 다른 바인딩에서 쓰기를 볼 수 없음을 보장한다.
 
 ## Performance Considerations

@@ -40,10 +40,10 @@ pub use self::core::{CORE_FNS, CoreAbi, CoreFnDesc, core_fn_index};
 pub use alloc::{
     AllocStats, AuditReport, AuditScope, DropFn, JitAllocScope, StaticBox, alloc_at_typed,
     alloc_stats, alloc_typed, avocet_alloc, avocet_alloc_at, avocet_cow_record, avocet_drop,
-    avocet_drop_reuse, avocet_drop_with_dtor, avocet_dup, avocet_free, avocet_header_raw,
-    avocet_is_pinned, avocet_is_unique, avocet_pin, avocet_promote_atomic, avocet_unpin,
-    drop_reuse_typed, drop_typed, dup_typed, header_ptr_const, header_ptr_mut, object_layout,
-    reset_alloc_stats,
+    avocet_drop_reuse, avocet_drop_reuse_sized, avocet_drop_with_dtor, avocet_dup, avocet_free,
+    avocet_header_raw, avocet_is_pinned, avocet_is_unique, avocet_pin, avocet_promote_atomic,
+    avocet_unpin, drop_reuse_typed, drop_typed, dup_typed, header_ptr_const, header_ptr_mut,
+    object_layout, reset_alloc_stats,
 };
 pub use aot::{
     avocet_aot_has_trap, avocet_aot_print_bool, avocet_aot_print_f64, avocet_aot_print_i64,

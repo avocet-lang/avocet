@@ -75,7 +75,8 @@ pub fn needs_rc(ty: &Ty) -> bool {
         }
         // RFC-0004 FFI handles are raw machine words, never Perceus-managed: `ffi.Ptr<T>` and
         // `ffi.View<T>` point at foreign-owned memory, `ffi.CStr` borrows a pinned `str`, and
-        // `ffi.PinGuard<T>` holds its +1 RC inside the runtime until `release()`.
+        // `ffi.PinGuard<T>` is the pinned address: it holds no reference, and the runtime parks
+        // the object if its last owner drops before `release()`.
         Ty::Named { name, .. } if name.starts_with("ffi.") => false,
         // Opaque C handles (`c:sqlite3.h.sqlite3`) are only ever reached through `ffi.Ptr`, so a
         // C type that is a value is a `c_layout` struct (`c:point.h.Point`, FFI-6): a record

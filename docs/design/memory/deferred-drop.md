@@ -32,11 +32,11 @@ related: [DESIGN-MEM-001, DESIGN-MEM-002, ARCH-RT-001]
 - 스캐너는 [Value Layout](value-layout.md)의 포인터 필드만 따라간다. `Id<T>`의 두 워드를 포인터로 해석하지 않는다.
 - 작업 목록은 스레드마다 있고 다른 스레드가 접근하지 않는다.
 - 목록을 비우는 함수를 해제 도중에 다시 부르면 바로 반환하고 바깥쪽 호출이 남은 객체를 처리한다. 다른 값의 자식인 풀은 해제 함수 끝에서 이 함수를 부르므로, 풀이 풀을 담아도 재귀하지 않는다.
-- 고정된 객체는 고정이 풀릴 때까지 해제하지 않는다. 다만 지금 `avocet_drop_deferred`와 목록 해제는 고정 여부를 검사하지 않는다([기술 부채](../../roadmap/technical-debt.md)). `avocet_drop_with_dtor`와 상자 리스트 해제(`avocet_list_drop_boxed` 등)는 고정을 검사한다.
+- 고정된 객체는 고정이 풀릴 때까지 해제하지 않는다. 카운트가 다한 객체가 고정되어 있으면 직접 해제하지도 목록에 넣지도 않고 스캐너와 함께 [고정 표](../runtime/ffi.md#고정pin)에 맡긴다. 자식을 넣을 때도 같다. 마지막 고정 해제가 스캐너를 부르고 목록을 비운다. 목록에 들어간 객체는 소유자가 없어 다시 고정될 수 없으므로 꺼낼 때는 검사하지 않는다.
 
 ## Testing and Verification
 
-CI의 ASAN 작업이 `remediation_r2_deferred` 프로그램의 깊은 구조 해제를 검사한다. [`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)의 `reentrancy_tests`는 10만 단계로 중첩한 풀을 256 KiB 스택에서 해제하고, 풀 1,000개를 담은 풀의 값이 각각 한 번 해제되는지 확인한다. 초기 측정은 [Perceus 감사 보고서](../../reports/memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md)에 있다.
+CI의 ASAN 작업이 `remediation_r2_deferred` 프로그램의 깊은 구조 해제를 검사한다. [`rt_pin_release_tests.rs`](../../../runtime/avocet-rt/tests/rt_pin_release_tests.rs)는 고정된 객체와 자식을 직접 해제·예산 해제·자식 넣기로 놓았을 때 보류되고 마지막 고정 해제에서 남김없이 해제되는지 확인한다. [`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)의 `reentrancy_tests`는 10만 단계로 중첩한 풀을 256 KiB 스택에서 해제하고, 풀 1,000개를 담은 풀의 값이 각각 한 번 해제되는지 확인한다. 초기 측정은 [Perceus 감사 보고서](../../reports/memory-audits/v0.1.0-alpha.3-perceus-memory-audit.md)에 있다.
 
 ## Implementation Status
 

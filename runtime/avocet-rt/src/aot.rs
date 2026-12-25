@@ -8,8 +8,8 @@ use std::hint::black_box;
 use std::process;
 
 use crate::alloc::{
-    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_free,
-    avocet_pin, avocet_promote_atomic, avocet_unpin,
+    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_drop_reuse_sized,
+    avocet_dup, avocet_free, avocet_pin, avocet_promote_atomic, avocet_unpin,
 };
 use crate::collections::{
     avocet_c_strlen, avocet_list_drop, avocet_list_drop_boxed, avocet_list_drop_lists,
@@ -411,12 +411,13 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
 /// `avocet-rt` (`rlib` or `staticlib`) resolve all `avocet_*` references reliably.
 #[inline(never)]
 pub fn force_link() {
-    let syms: [*const u8; 41] = [
+    let syms: [*const u8; 42] = [
         avocet_alloc as *const u8,
         avocet_free as *const u8,
         avocet_dup as *const u8,
         avocet_drop as *const u8,
         avocet_drop_reuse as *const u8,
+        avocet_drop_reuse_sized as *const u8,
         avocet_alloc_at as *const u8,
         avocet_promote_atomic as *const u8,
         avocet_pin as *const u8,

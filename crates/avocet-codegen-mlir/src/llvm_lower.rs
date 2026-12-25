@@ -2062,9 +2062,16 @@ impl LlvmIrEmitter {
                         "  {tmp} = call i1 @avocet_drop(ptr {v}, i64 {size}, i64 {align})"
                     );
                 }
-                MlirOp::AvocetDropReuse { result, value, .. } => {
+                MlirOp::AvocetDropReuse {
+                    result,
+                    value,
+                    payload_size,
+                    payload_align,
+                    ..
+                } => {
                     let v = self.resolve_val(value, remap);
-                    self.emit_drop_reuse_inline(out, result, &v, cur_label);
+                    let layout = (*payload_size, *payload_align);
+                    self.emit_drop_reuse_inline(out, result, &v, layout, cur_label);
                 }
                 MlirOp::AvocetAllocAt {
                     result,
@@ -6556,15 +6563,27 @@ entry:
         *cur_label = done;
     }
 
+    /// The reuse token of `value`: itself when its header word is 0 (unique, thread-local,
+    /// unpinned), otherwise `avocet_drop_reuse_sized`. With the record's allocation `layout`,
+    /// a pinned record the caller owns alone yields a fresh token holding its fields
+    /// (RFC-0004 rule 2).
     fn emit_drop_reuse_inline(
         &mut self,
         out: &mut String,
         result: &MlirValue,
         value: &str,
+        (size, align): (usize, usize),
         cur_label: &mut String,
     ) {
-        self.decls
-            .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+        let slow_call = if size > 0 && align > 0 {
+            self.decls
+                .insert("declare ptr @avocet_drop_reuse_sized(ptr, i64, i64)".into());
+            format!("@avocet_drop_reuse_sized(ptr {value}, i64 {size}, i64 {align})")
+        } else {
+            self.decls
+                .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+            format!("@avocet_drop_reuse(ptr {value})")
+        };
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         let fast = format!("drop_reuse_fast_{id}");
@@ -6576,7 +6595,7 @@ entry:
         let slow_value = self.fresh("reuse_slow_value");
         let _ = writeln!(
             out,
-            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr @avocet_drop_reuse(ptr {value})\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr {slow_call}\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
             std::mem::size_of::<avocet_rt::ObjHeader>(),
             format_llvm_val(result)
         );

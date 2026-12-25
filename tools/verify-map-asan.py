@@ -42,6 +42,7 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_remove_scalars.avo",
     "tests/llvm_values/multiword_boxes.avo",
     "tests/llvm_values/open_bindings.avo",
+    "tests/llvm_values/pinned_release.avo",
     "tests/llvm_values/pool_id_values.avo",
     "tests/llvm_values/pool_value_kinds.avo",
     "tests/llvm_values/zero_sized_lists.avo",
@@ -403,9 +404,11 @@ def main():
     if not asan_rt_lib.is_file():
         raise FileNotFoundError(f"Expected ASAN runtime archive at {asan_rt_lib}")
 
+    # LSan ignores stack and register roots: a stale stack slot (such as an `ffi.pin` guard that
+    # still holds a released value's address) would otherwise hide a leak.
     asan_run_env = os.environ | {
         "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1",
-        "LSAN_OPTIONS": f"suppressions={ROOT / '.github/lsan-suppressions.txt'}",
+        "LSAN_OPTIONS": f"suppressions={ROOT / '.github/lsan-suppressions.txt'}:use_stacks=0:use_registers=0",
     }
 
     report = {
