@@ -325,10 +325,6 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
     );
     let _ = writeln!(out, "  llvm.func @avocet_promote_atomic(!llvm.ptr)");
     let _ = writeln!(out, "  llvm.func @avocet_list_len(!llvm.ptr) -> i64");
-    let _ = writeln!(
-        out,
-        "  llvm.func @avocet_list_eq(!llvm.ptr, !llvm.ptr, i64) -> i64"
-    );
     let _ = writeln!(out, "  llvm.func @avocet_par_alloc_list(i64) -> !llvm.ptr");
     let _ = writeln!(
         out,

@@ -71,13 +71,37 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [ ] **macOS (`aarch64-apple-darwin`) 통합 검증:** macOS 호스트 또는 원격 CI에서 LANG-6 전체 회귀와 백엔드 일치를 검증한다.
 - [ ] **ARM64·RISC-V Linux (`aarch64`/`riscv64gc`) 교차 컴파일·QEMU 검증:** 원격 CI에서 구조적 동등 비교 실행 일치를 확인한다.
 - [ ] **원격 CI 전체 게이트 및 배포 아카이브 스모크:** 원격 CI(`ci.yml`, `release.yml`) 전체 작업 통과와 배포 아카이브 스모크를 확인한다.
-- [ ] **미사용 런타임 `avocet_list_eq` 제거 승인 및 정리:** 코드 생성이 호출하지 않는 `avocet_list_eq` 함수와 단위 테스트 제거 여부를 승인 후 정리한다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md#known-limitations)).
+- [x] **미사용 런타임 `avocet_list_eq` 제거 승인 및 정리:** 코드 생성이 호출하지 않는 `avocet_list_eq` 함수, LLVM extern 선언과 단위 테스트를 제거했다([`core.rs`](../../runtime/avocet-rt/src/core.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)).
 
-### 미배정 — 0.1.7 잔여 패치 작업 (`WASM-1` · `TOOL-4` · `LLVM-1`)
+### 0.1.7-w7 — TOOL-4: `check` 타깃 지정 및 빌드 전 WASI 진단
 
-- [ ] **WASM-1:** WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵(Map 동등 비교 포함)과 트레이트 메서드 지원을 구현하고 검증한다.
-- [ ] **TOOL-4:** `check`에서 `wasm32-wasip2` 타깃을 지정해 미지원 기능을 빌드 전에 진단한다.
-- [ ] **LLVM-1:** 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 폴백 정책을 정리·검증한다.
+- [x] **CLI·진단 계약:** `avocet check`에 `--target <TRIPLE>`을 추가했다([`main.rs`](../../crates/avocet-cli/src/main.rs), [`check_wasm_component`](../../crates/avocet-codegen-mlir/src/lib.rs)). 미지정 시 기존 호스트 네이티브 검사를 유지하고, `wasm32-wasip2` 지정 시 `wasm_target_diagnostics`와 전체 WASM 하강·WIT 검증(`use c`·미지원 `std.*`·미지원 구문·WIT 충돌)을 빌드 전에 human·AI-JSON `E4017`로 보고하며 산출물(`.wasm`·`.wit`)을 쓰지 않는다. 네이티브 교차 타깃은 유효성 검사(오류 시 종료 코드 2)와 `[native.<platform>]` 선택에 반영했다.
+- [x] **단일 파일·워크스페이스 일치:** [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)(6/6)에서 단일 파일·다중 패키지 워크스페이스·경고(`W4025`) 보존·span 기반 `E4017`(`build --target=wasm32-wasip2`와 코드·메시지·위치 일치)·하강/WASI/WIT/C FFI 사전 진단·네이티브 교차 타깃 `[native.<os>]` 선택을 검증했다.
+- [x] **문서 동기화:** [CLI 레퍼런스](../reference/cli.md), [타깃 지원표](../reference/target-support.md), [WASM 설계](../design/codegen/wasm.md), 영문·한국어 압축 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md), [`package-manifest.md`](../spec/package-manifest.md), [`package-manifest.ko.md`](../spec/package-manifest.ko.md))와 [백로그](backlog.md)를 갱신하고 `check-docs.py` 0건을 확인했다.
+
+### 0.1.7-w8 — LLVM-1 (1단계): 잔여 동기 LLVM 하강
+
+- [ ] **동기 폴백 해소:** `tests/ui/pass`의 남은 동기 Cranelift 폴백 10건(`value.__fmt`, `value.__find`, `value.__reversed`, `words.__sorted_str`, `text.lines`, `std.path.join`, `std.time.ms`, `std.fs.temp_dir`, `std.env.args`, `std.io.eprint`)과 백로그의 Map 투영·계약식·`std.json`·`std.time` 생성자 폴백을 실제 LLVM 하강으로 옮긴다.
+- [ ] **회귀·성능 확인:** `remaining_ui_pass_fallbacks_are_pinned_with_their_reasons`를 갱신해 동기 폴백 0건을 고정하고, Debug·LLVM Release 결과 일치, 엄격 할당 감사 및 성능 회귀 없음을 검증한다.
+
+### 0.1.7-w9 — LLVM-1 (2단계): `async` 코루틴 LLVM 하강 및 Release 폴백 정책
+
+- [ ] **설계·정책 결정:** `async`/`task.scope` 코루틴 프레임의 LLVM 하강 설계와 Release의 Cranelift 자동 전환 제거(또는 명시적 옵션) 정책·LLVM 미설치 시 오류 동작을 설계 문서/ADR로 확정한다.
+- [ ] **구현·검증:** 승인된 설계에 따라 `remediation_r4_async_poll`·`remediation_r4_threads`를 포함한 실행 픽스처의 LLVM 폴백 0건과 정책 동작을 검증한다.
+
+### 0.1.7-w10 — WASM-1 (1단계): `?`·`defer`·전역 `const`·트레이트 메서드·문자열 메서드
+
+- [ ] **핵심 언어 구문 하강:** `wasm32-wasip2`에서 `?` 전파, `defer`, 전역 `const` 참조, 트레이트 메서드 호출 및 문자열 메서드(`split`, `trim`, `chars`, `replace`, `lines` 등)를 구현한다.
+- [ ] **네이티브 일치·`check --target` 연동:** Wasmtime 실행 결과를 네이티브(JIT·Debug·LLVM Release)와 비교하고, `check --target wasm32-wasip2`와 [타깃 지원표](../reference/target-support.md)를 갱신한다.
+
+### 0.1.7-w11 — WASM-1 (2단계): WASM 선형 메모리 Map·Map 순회·Map 동등 비교
+
+- [ ] **설계 선행:** `wasm32-wasip2` 선형 메모리 Map 저장소(COW·`contains`/`get`/`remove`/`keys`·`for` 순회·`enumerate`·RFC-0019 Map 동등 비교)의 메모리·ABI 설계를 [WASM 설계](../design/codegen/wasm.md)에 확정한다.
+- [ ] **구현·검증:** WASM Map과 Map 동등 비교를 구현하고, 기존 `E4017` 진단을 제거한 뒤 Wasmtime에서 네이티브와 같은 결과를 검증한다.
+
+### 0.1.7-w12 — 0.1.7 통합 검증 및 릴리스 게이트
+
+- [ ] **Linux·Windows·타 플랫폼 통합 게이트:** 전체 워크스페이스 회귀, Wasmtime 필수 검증, Nightly ASAN·LSan, `0.1.6` 대비 성능 비교, 원격 CI 및 배포 아카이브 스모크를 통과하고 `v0.1.7` 릴리스 게이트 보고서를 기록한다.
 
 ## Acceptance Criteria
 
@@ -85,10 +109,12 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [x] allocation/clone/RC/COW 계측, Pool/Id·COW 행렬과 Linux x86-64 성능 기준선을 보고서에 기록한다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)).
 - [x] 변경한 명세(영문·한국어)·설계·ADR·진단·타깃 지원표 및 백엔드의 일관성을 확인한다.
 - [x] `python tools/check-docs.py`(0건)와 [공통 릴리스 기준](../quality/release-criteria.md)의 Linux x86-64 로컬 검증 항목을 확인한다.
-- [ ] Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
-- [ ] 미사용 런타임 `avocet_list_eq` 제거 여부를 결정하고 정리한다.
-- [ ] `0.1.7` 패치의 남은 작업(`WASM-1`, `TOOL-4`, `LLVM-1`)을 완료한다.
+- [x] 미사용 런타임 `avocet_list_eq`를 제거하고 정리한다.
+- [x] `TOOL-4`(`w7`): `avocet check --target wasm32-wasip2`가 빌드 전에 WASI 미지원 기능을 진단한다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
+- [ ] `LLVM-1`(`w8`~`w9`): 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 폴백 정책을 검증한다.
+- [ ] `WASM-1`(`w10`~`w11`): `?`, `defer`, 전역 `const`, 트레이트 메서드, 문자열 메서드, 맵(Map 동등 비교 포함)이 WASM에서 네이티브와 같은 결과를 낸다.
+- [ ] `w12`: Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`)의 구현과 Linux x86-64 백엔드 통합·진단 일치·Nightly ASAN·LSan(LLVM `mut` 힙 매개변수 덮어쓰기 누수 수정 포함)·성능 기준선 검증을 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증, 원격 CI·배포 아카이브 스모크, 미사용 `avocet_list_eq` 정리와 `WASM-1`·`TOOL-4`·`LLVM-1`은 위 `[ ]` 항목으로 남아 있다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리와 `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)). 남은 작업은 `w8`~`w9`(`LLVM-1`) → `w10`~`w11`(`WASM-1`) → `w12`(통합 릴리스 게이트) 순서로 진행한다.

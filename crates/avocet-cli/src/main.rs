@@ -355,6 +355,9 @@ enum Commands {
         /// Explicit path to `Avocet.toml`.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
+        /// Target triple to check against (default: host native; supports `x86_64-*`, `aarch64-*`, `riscv64-*`, `wasm32-wasip2`).
+        #[arg(long)]
+        target: Option<String>,
         /// Diagnostic output format.
         #[arg(long, value_enum, default_value_t = ErrorFormat::Human)]
         error_format: ErrorFormat,
@@ -595,6 +598,10 @@ fn main() -> ExitCode {
     if let Commands::Build {
         target: Some(target),
         ..
+    }
+    | Commands::Check {
+        target: Some(target),
+        ..
     } = &cli.command
     {
         let _ = BUILD_TARGET.set(target.clone());
@@ -631,11 +638,13 @@ fn main() -> ExitCode {
         Commands::Check {
             file,
             manifest_path,
+            target,
             error_format,
             dump_mir,
         } => run_check_dispatch(
             file.as_deref(),
             manifest_path.as_deref(),
+            target.as_deref(),
             error_format,
             dump_mir,
         ),
@@ -1636,19 +1645,38 @@ fn lower_workspace_mir(
 fn run_check_dispatch(
     file: Option<&Path>,
     manifest_path: Option<&Path>,
+    target: Option<&str>,
     error_format: ErrorFormat,
     dump_mir: bool,
 ) -> ExitCode {
+    let wasm = is_wasm_target(target);
+    if !wasm && let Err(err) = parse_native_target_triple(target) {
+        eprintln!("error: {err}");
+        return ExitCode::from(2);
+    }
     match resolve_target_input(file, manifest_path) {
-        Ok(TargetInput::SingleFile(p)) => run_check(&p, error_format, dump_mir),
+        Ok(TargetInput::SingleFile(p)) => run_check(&p, wasm, error_format, dump_mir),
         Ok(TargetInput::Workspace(mp)) => {
             let compiled = match compile_workspace_to_mir(&mp, None) {
                 Ok(c) => c,
                 Err(failure) => return failure.report(error_format),
             };
-            let native_diagnostics = compiled.native_selection().diagnostics;
-            let mut diagnostics = compiled.diagnostics;
-            diagnostics.extend(native_diagnostics);
+            let mut diagnostics = compiled.diagnostics.clone();
+            if wasm {
+                for m in compiled
+                    .modules
+                    .iter()
+                    .filter(|m| m.pkg.is_workspace_member)
+                {
+                    match wasm_check_diagnostics(&m.source, &m.mir, &m.module.name) {
+                        Ok(target_diags) => diagnostics.extend(target_diags),
+                        Err(code) => return code,
+                    }
+                }
+            } else {
+                let native_diagnostics = compiled.native_selection().diagnostics;
+                diagnostics.extend(native_diagnostics);
+            }
             if dump_mir && diagnostics.is_empty() {
                 for m in &compiled.modules {
                     println!("=== module {} ===\n{}", m.module.name, m.mir.dump_cfg());
@@ -2522,7 +2550,96 @@ fn emit_report(report: &AiJsonReport, error_format: ErrorFormat) -> ExitCode {
     }
 }
 
-fn run_check(path: &Path, error_format: ErrorFormat, dump_mir: bool) -> ExitCode {
+/// Locates the source span of a function or method named in a WASM lowering error line
+/// (`"... (in 'foo') ..."` or `"foo: ..."`), falling back to the start of the file for
+/// module-level errors such as WIT verification.
+fn wasm_error_span(mir: &avocet_mir::MirProgram, line: &str) -> avocet_diag::ByteSpan {
+    let fn_name = line
+        .split_once("(in '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(name, _)| name)
+        .or_else(|| {
+            line.split_once(": ")
+                .map(|(head, _)| head.trim())
+                .filter(|head| !head.contains(' '))
+        });
+    if let Some(name) = fn_name {
+        if let Some(f) = mir
+            .functions
+            .iter()
+            .find(|f| f.sig.name == name || f.cfg.name == name)
+        {
+            return f.sig.span;
+        }
+        for imp in &mir.impls {
+            if let Some(m) = imp.methods.iter().find(|m| {
+                m.sig.name == name
+                    || m.cfg.name == name
+                    || format!("{}.{}", imp.target_type, m.sig.name) == name
+            }) {
+                return m.sig.span;
+            }
+        }
+    }
+    avocet_diag::ByteSpan::new(0, 0)
+}
+
+/// Validates a lowered MIR module against the `wasm32-wasip2` target, combining span-level
+/// `wasm_target_diagnostics` with the full WASM lowering and WIT check (TOOL-4).
+fn wasm_check_diagnostics(
+    source: &SourceFile,
+    mir: &avocet_mir::MirProgram,
+    mod_name: &str,
+) -> Result<Vec<avocet_diag::Diagnostic>, ExitCode> {
+    let target_diagnostics = avocet_mir::codegen_support::wasm_target_diagnostics(source, mir);
+    if !target_diagnostics.is_empty() {
+        return Ok(target_diagnostics);
+    }
+    #[cfg(feature = "mlir")]
+    {
+        let opts = avocet_codegen_mlir::MlirLowerOptions {
+            module_name: mod_name.to_string(),
+            include_tests: false,
+        };
+        if let Err(err) = avocet_codegen_mlir::check_wasm_component(mir, &opts) {
+            let diagnostics = err
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let span = wasm_error_span(mir, line);
+                    avocet_diag::Diagnostic::builder(
+                        avocet_diag::ErrorCode::E4017,
+                        format!("Target 'wasm32-wasip2' cannot lower this module: {line}"),
+                    )
+                    .with_span(source.diagnostic_span(
+                        span,
+                        avocet_diag::SpanRole::Primary,
+                        Some("not supported by target 'wasm32-wasip2'".to_string()),
+                        true,
+                    ))
+                    .with_patch(avocet_diag::Patch::review_unsupported_operation(
+                        "Use a native target or supported WASM constructs",
+                        "This construct is not supported by wasm32-wasip2 yet. Check docs/reference/target-support.md for the supported WASM subset.",
+                    ))
+                    .build()
+                })
+                .collect();
+            return Ok(diagnostics);
+        }
+        Ok(Vec::new())
+    }
+    #[cfg(not(feature = "mlir"))]
+    {
+        let _ = mod_name;
+        eprintln!(
+            "error: WebAssembly target checking requires building `avocet-cli` with `--features mlir`."
+        );
+        Err(ExitCode::from(2))
+    }
+}
+
+fn run_check(path: &Path, wasm: bool, error_format: ErrorFormat, dump_mir: bool) -> ExitCode {
     let source = match load_source(path) {
         Ok(s) => s,
         Err(code) => return code,
@@ -2539,11 +2656,22 @@ fn run_check(path: &Path, error_format: ErrorFormat, dump_mir: bool) -> ExitCode
         let mir = avocet_mir::lower_and_check_for_codegen(&source, &hir.program);
         diagnostics.extend(mir.diagnostics);
         if !has_errors(&diagnostics) {
-            diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
-                "",
-                &source,
-                &mir.program,
-            )]));
+            if wasm {
+                let mod_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("avocet_module");
+                match wasm_check_diagnostics(&source, &mir.program, mod_name) {
+                    Ok(target_diags) => diagnostics.extend(target_diags),
+                    Err(code) => return code,
+                }
+            } else {
+                diagnostics.extend(avocet_codegen_cranelift::native_codegen_diagnostics(&[(
+                    "",
+                    &source,
+                    &mir.program,
+                )]));
+            }
         }
         if dump_mir && diagnostics.is_empty() {
             mir_dump = Some(mir.program.dump_cfg());

@@ -98,7 +98,7 @@ Keys are written with hyphens. `lib_dirs` and the other underscore spellings are
 | `apple`, `darwin` or `macos` | `[native.macos]` |
 | anything else | none: `[native]` alone |
 
-`check`, `test` and `run` target the host. Any other platform name is an error.
+`check --target <TRIPLE>` and `build --target <TRIPLE>` select the specified target platform; `check` without `--target`, `test`, and `run` target the host. Any other platform name is an error.
 
 ### 5.3 Merging
 

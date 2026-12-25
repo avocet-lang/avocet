@@ -61,7 +61,7 @@
 | `--fat` | 둘 다 | GPU 커널을 포함하고, 쓸 수 없으면 CPU로 실행한다. |
 | `--strict-gpu` | 둘 다 | GPU 커널을 포함하고, 디스패치에 실패하면 오류로 알린다. |
 | `-o, --output <PATH>` | `build` | 출력 경로 |
-| `--target <TRIPLE>` | `build` | 대상 플랫폼. [지원 타깃](target-support.md) |
+| `--target <TRIPLE>` | `check`, `build` | 대상 플랫폼. `check`에 `wasm32-wasip2`를 주면 빌드 전에 WASI·WASM 미지원 구문을 `E4017`로 진단하고, 네이티브 교차 타깃을 주면 해당 `[native.<platform>]` 설정을 검사한다. [지원 타깃](target-support.md) |
 | `--emit-obj` | `build` | 링크하지 않고 오브젝트만 만든다. |
 | `--emit-llvm-ir <PATH>` | `build` | LLVM이 컴파일한 함수의 IR을 저장한다. |
 | `--emit-wit <PATH>` | `build` | WASM 컴포넌트의 WIT를 저장한다. |

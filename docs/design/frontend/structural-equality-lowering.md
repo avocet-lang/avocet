@@ -112,7 +112,7 @@ Cranelift JIT/AOT · LLVM Release · WASM
 - **MLIR op.**
   - `avocet.map_eq`: 두 Map operand, `value_kind`(`i8`…`i64`, `f32`, `f64`, `str`, `unit`, `id`) 또는 `value_fn`(value 비교 함수 이름) 문자열 속성과 `negate`. JSON이 없다.
   - `avocet.none_eq`: Optional operand 하나(`x == none`·`none == x` 모두 동일, 계약식 포함), `two_word`, `negate`. LLVM은 `icmp eq ptr v, null` 또는 2-word `Id<T>?`의 `icmp eq i128 v, 0`, WASM은 `i32.eqz` 또는 두 word 0 판정이다.
-- **제거:** `MirCfgBody.value_eq_plans`, 5개 `avocet.value_eq_*` op와 `avocet.wasm_eq`, plan JSON, `sequence_eq_kind`, `list_eq_kind`, backend별 구조 비교 emitter와 지원 판정 cascade.
+- **제거:** `MirCfgBody.value_eq_plans`, 5개 `avocet.value_eq_*` op와 `avocet.wasm_eq`, plan JSON, `sequence_eq_kind`, `list_eq_kind`, runtime `avocet_list_eq`, backend별 구조 비교 emitter와 지원 판정 cascade.
 - **유지:** HIR `ValueEqRequirement`, `ValueEqPlan`, tree MIR의 `Binary { value_eq_plan, value_eq_requirement }`, 증분 fingerprint 입력.
 
 ## Algorithms
@@ -213,7 +213,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 | node 7개 × 2M회 | 426 | 203 | 390 | 184 |
 | node 2^19-1개 × 20회 | 679 | 518 | 618 | 480 |
 
-- runtime `avocet_list_eq`는 코드 생성이 더 이상 호출하지 않는다. 범용 경로가 측정에서 더 빠르므로 고속 경로로 남기지 않았다.
+- runtime `avocet_list_eq`는 범용 경로가 측정에서 더 빠르므로 제거했다.
 
 ## Testing and Verification
 
@@ -269,7 +269,6 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 
 - **여러 재귀 field의 work stack.** 비교 한 번마다 List 객체 하나를 할당하고, 미룬 쌍의 수에 따라 원소 버퍼가 커진다. 미룰 쌍이 없는 값도 List 객체는 할당한다. RFC-0019가 요구하는 명시적 work stack의 비용이며, native stack의 고정 크기 구간으로 이를 피하려면 구간이 넘칠 때의 두 번째 경로가 필요해 채택하지 않았다.
 - **WASM:** Map equality는 `E4017`이다.
-- **runtime `avocet_list_eq`:** 코드 생성이 쓰지 않는 runtime 함수와 그 단위 테스트가 남아 있다. 제거 여부는 승인 대상이다.
 
 ## Related Documents
 

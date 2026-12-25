@@ -75,9 +75,10 @@
 ### 0.1.7 — WASM과 LLVM 지원
 
 - [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). 0.1.4-w7에서 옮겼다.
-- [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증 및 미사용 런타임 `avocet_list_eq` 정리를 완료한다.
+- [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
 - [ ] WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵(Map 동등 비교 포함)과 트레이트 메서드 지원을 검증한다(`WASM-1`).
-- [ ] `check`의 타깃 지정(`TOOL-4`)과 LLVM 하강 범위 및 자동 전환 정책(`LLVM-1`)을 정리한다.
+- [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
+- [ ] LLVM 하강 범위 및 자동 전환 정책(`LLVM-1`)을 정리한다.
 - [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.
 - 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md), [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md).
 
