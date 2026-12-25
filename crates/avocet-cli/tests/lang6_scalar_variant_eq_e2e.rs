@@ -400,7 +400,11 @@ fn only_borrow_in_cranelift(maps: bool) {
             let RelocationTarget::Symbol(target) = relocation.target() else {
                 continue;
             };
-            let target = object.symbol_by_index(target).unwrap();
+            let mut target = object.symbol_by_index(target).unwrap();
+            // Windows objects reach an imported function through a `.refptr.<name>` data stub.
+            if let Some(import) = target.name().unwrap().strip_prefix(".refptr.") {
+                target = object.symbol_by_name(import).unwrap();
+            }
             if target.is_undefined() || target.kind() == object::SymbolKind::Text {
                 // Mach-O prefixes every symbol with `_`.
                 called.insert(target.name().unwrap().trim_start_matches('_').to_string());

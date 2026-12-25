@@ -24,5 +24,6 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 | [0.1.6 풀·`[str]` 실행 속도 회귀](2026-12-25-value-storage-performance-regressions.md) | `0.1.5` 대비 LLVM 11~33%, Cranelift 6~56% 회귀의 커밋별 원인(런타임 감사 분기, `RFC-0023` 중복 분기, Cranelift descriptor 호출 지점, 지연 해제 경유)과 수정. LLVM은 모두 `+3%` 안, Cranelift 2건 잔여 | 완료 |
 | [고정 객체 해제](2026-12-25-pinned-object-release.md) | `ffi.pin`한 레코드·튜플·enum·옵션 상자를 지연 해제 경로가 고정 중에 해제(heap-use-after-free, `0.1.5`부터)하고, FBIP 재사용 경로와 상자 원소 리스트가 보류하지 않아 누수되고, LLVM 쓰기 시 복사가 제자리에서 고치는 결함. 두 백엔드 공통 | 완료 |
 | [동등 비교 테스트 기대값](2026-12-23-equality-test-expectations.md) | 구현과 어긋난 테스트 3개와 옵션 `==`의 LLVM 전환 | 완료 |
+| [가져온 구조체의 `invariant` 검사 누락](2026-12-25-imported-struct-invariant.md) | 다른 모듈의 구조체를 리터럴로 만들 때 `E3014`가 발생하지 않고 잘못된 값으로 계속 실행되는 결함. JIT·Debug·LLVM Release 공통 | 완료 |
 
 hotfix 계획은 [개발 로드맵](../roadmap/README.md)의 버전별 계획을 대체하지 않는다. 공개 의미론이나 내부 설계가 바뀌면 일반 문서 정책에 따라 명세·설계 문서도 함께 갱신한다.

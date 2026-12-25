@@ -12,9 +12,8 @@
 //! whole-graph passes (mark, layout, relax) use an arena.
 //!
 //! The walk order is a random permutation, so every variant chases dependent loads; what
-//! differs is how far apart the nodes sit. The default `N` keeps `cargo test` fast; the
-//! report numbers come from
-//! `AVOCET_ARENA_BENCH_N=2097152 cargo test --release -p avocet-rt --test rt_arena_locality_bench -- --nocapture`.
+//! differs is how far apart the nodes sit. It is a speed test, so `tools/run-local-tests.py --speed`
+//! runs it with a small default `N`; the report numbers come from `AVOCET_ARENA_BENCH_N=2097152`.
 
 #![allow(unsafe_code)] // The pointer-chasing baseline walks raw `next` pointers.
 
@@ -70,6 +69,7 @@ fn median_ns_per_node(n: usize, reps: usize, mut walk: impl FnMut() -> i64) -> (
 }
 
 #[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
 fn arena_traversal_vs_pointer_chasing() {
     let n: usize = std::env::var("AVOCET_ARENA_BENCH_N")
         .ok()

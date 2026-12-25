@@ -8,6 +8,10 @@ Avocet은 **AI-JSON 우선 개발(Diagnostic-First)** 원칙에 따라 컴파일
 - `tests/workspaces/`: 여러 패키지로 된 작업 공간 픽스처 (예: 모듈 간 호출의 메모리 회수 탐침)
 - [`tests/benchmarks/`](benchmarks/README.md): C(`-O3`)/Rust 대비 실행 속도 벤치마크 및 AI 에이전트 1~2회 자가 치유율 평가 스위트
 
+## 실행
+
+푸시하기 전에 `python tools/run-local-tests.py`로 모든 테스트와 속도 측정을 실행합니다. CI와 나눈 기준과 보고서는 [테스트 전략](../docs/quality/testing-strategy.md#로컬-테스트)에 있습니다.
+
 ## CI 검증 도구
 
 - `cargo-nextest` + `insta` + `proptest` (계약 퍼징 테스트)

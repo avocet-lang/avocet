@@ -125,10 +125,10 @@ fn closures_capture_every_width() {
     check_program("closures", &source, CLOSURES, 0);
 }
 
-/// LLVM leaves the interpolation of a `u32` to Cranelift, so each replaced body reads the boxes
-/// and closure environments that LLVM code built.
+/// LLVM leaves the interpolation of a `u32` to Cranelift, so the replaced body reads the boxes
+/// that LLVM code built.
 #[test]
-fn llvm_and_cranelift_share_boxes_and_closure_environments() {
+fn llvm_and_cranelift_share_boxes() {
     let boxes = read("llvm_values/multiword_boxes.avo");
     let mixed = boxes.replace(
         "Msg.Link(id, s) => \"",
@@ -140,7 +140,11 @@ fn llvm_and_cranelift_share_boxes_and_closure_environments() {
     );
     assert_ne!(boxes, mixed);
     check_program("mixed_boxes", &mixed, BOXES, 1);
+}
 
+/// The same for closure environments.
+#[test]
+fn llvm_and_cranelift_share_closure_environments() {
     let closures = read("llvm_values/closure_captures.avo");
     let body = "|p: Pool<str>| \"{name(p, Some(a))} {name(p, b)} {s}\"";
     let mixed = closures.replace(

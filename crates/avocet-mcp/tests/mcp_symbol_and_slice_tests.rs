@@ -145,11 +145,9 @@ test "charge deducts fee" {
 }
 
 /// Generates a 25-module, >10,000-line (~500 functions, 25 structs) synthetic Avocet project
-/// and verifies Week 33 exit criteria:
-/// - Minimal dependency extraction strictly within `max_tokens`
-/// - `< 10 ms` latency for `avocet_query_symbol` and `avocet_slice_context` (cached & post-edit)
-#[test]
-fn large_project_10k_lines_query_and_slice_under_10ms() {
+/// and verifies minimal dependency extraction strictly within `max_tokens`, before and after
+/// edits. Returns the measured latencies.
+fn query_and_slice_large_project() -> LargeProjectLatency {
     const NUM_MODULES: usize = 25;
     const FUNCS_PER_MODULE: usize = 20;
 
@@ -245,10 +243,6 @@ fn large_project_10k_lines_query_and_slice_under_10ms() {
             .iter()
             .any(|s| s["qualified_name"] == "mod_24.Record_24")
     );
-    assert!(
-        query_ms < 10.0,
-        "avocet_query_symbol on {total_lines}-line project must be < 10ms, took {query_ms:.2}ms"
-    );
 
     // 2. Measure `avocet_slice_context` with strict 400-token budget across 25 modules
     let t_slice = Instant::now();
@@ -273,12 +267,8 @@ fn large_project_10k_lines_query_and_slice_under_10ms() {
         slice_resp["included_symbols"].as_array().unwrap().len() < 25,
         "slice must extract only minimal call-graph dependencies, not all 525 symbols"
     );
-    assert!(
-        slice_ms < 10.0,
-        "avocet_slice_context on {total_lines}-line project must be < 10ms, took {slice_ms:.2}ms"
-    );
 
-    // 3. Edit 1 single file (`mod_24.avo`) and verify incremental re-index + slice stays < 10ms
+    // 3. Edit 1 single file (`mod_24.avo`) and slice it again
     let edited_mod24 = r#"use mod_23
 
 pub struct Record_24 {
@@ -297,9 +287,8 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     return rec.score
 }
 "#;
-    // A single wall-clock sample is at the mercy of the scheduler when the workspace suite runs
-    // test binaries in parallel, so the KPI uses the median of several genuine edits: each round
-    // changes the body, which invalidates the salsa inputs before the slice is re-derived.
+    // The KPI uses the median of several genuine edits: each round changes the body, which
+    // invalidates the salsa inputs before the slice is re-derived.
     let mut samples = Vec::new();
     let mut check_samples = Vec::new();
     let mut reported_check_samples = Vec::new();
@@ -332,13 +321,8 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
     let check_ms = check_samples[check_samples.len() / 2];
     reported_check_samples.sort_by(f64::total_cmp);
     let reported_check_ms = reported_check_samples[reported_check_samples.len() / 2];
-    let check_limit_ms = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
     eprintln!(
         "[MCP W7] 10k incremental avocet_check p50 wall={check_ms:.2}ms server={reported_check_ms:.2}ms"
-    );
-    assert!(
-        check_ms < check_limit_ms,
-        "10k incremental avocet_check must be <{check_limit_ms:.0}ms in this profile, took {check_ms:.2}ms"
     );
     assert!(
         inc_slice["context_code"]
@@ -347,14 +331,51 @@ pub fn compute_24_00(x: i64, y: i64) -> i64
             .contains("requires y >= 0")
     );
     assert!(inc_slice["estimated_tokens"].as_u64().unwrap() <= 350);
-    assert!(
-        inc_ms < 10.0,
-        "incremental re-index + avocet_slice_context on {total_lines}-line project must be < 10ms, took {inc_ms:.2}ms"
-    );
 
     println!(
         "[MCP WEEK 33 BENCH] lines={total_lines} modules={NUM_MODULES} | check={check_ms:.2}ms | query_symbol={query_ms:.2}ms | slice_context={slice_ms:.2}ms (tokens={est_tokens}/400) | post_edit_slice={inc_ms:.2}ms"
     );
+    LargeProjectLatency {
+        query_ms,
+        slice_ms,
+        check_ms,
+        post_edit_slice_ms: inc_ms,
+    }
+}
+
+struct LargeProjectLatency {
+    query_ms: f64,
+    slice_ms: f64,
+    check_ms: f64,
+    post_edit_slice_ms: f64,
+}
+
+#[test]
+fn large_project_10k_lines_query_and_slice_extract_minimal_context() {
+    query_and_slice_large_project();
+}
+
+/// Week 33 exit criterion: `< 10 ms` for queries and slices, cached and after an edit.
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn large_project_10k_lines_query_and_slice_under_10ms() {
+    let latency = query_and_slice_large_project();
+    let check_limit_ms = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
+    for (name, ms, limit_ms) in [
+        ("avocet_query_symbol", latency.query_ms, 10.0),
+        ("avocet_slice_context", latency.slice_ms, 10.0),
+        ("incremental avocet_check", latency.check_ms, check_limit_ms),
+        (
+            "avocet_slice_context after an edit",
+            latency.post_edit_slice_ms,
+            10.0,
+        ),
+    ] {
+        assert!(
+            ms < limit_ms,
+            "{name} on a 10k-line project must be < {limit_ms:.0}ms, took {ms:.2}ms"
+        );
+    }
 }
 
 /// Week 42 (RFC-0004 §5): `avocet_query_symbol("c:<header>:<symbol>")` projects C header

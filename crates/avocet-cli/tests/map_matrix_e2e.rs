@@ -960,92 +960,104 @@ fn matrix_catalog_accounts_for_all_23_representative_types_without_silent_skips(
     assert_eq!(runtime_only[0].id, "t23_indirect_32b_align16");
 }
 
-#[test]
-fn o2_missing_map_key_traps_across_representative_categories_and_backends() {
-    let dir = scratch("o2_missing_traps");
-    let cases = [
-        ("i64", "", "let m: {i64: i64} = {1: 10}\nlet _ = m[99]"),
-        ("bool", "", "let m: {i64: bool} = {1: true}\nlet _ = m[99]"),
-        (
-            "f32",
-            "",
-            "let m: {i64: f32} = {1: f32(1.5)}\nlet _ = m[99]",
-        ),
-        ("unit", "", "let m: {i64: ()} = {1: ()}\nlet _ = m[99]"),
-        ("str", "", "let m: {i64: str} = {1: \"a\"}\nlet _ = m[99]"),
-        (
-            "rec",
-            "struct Rec { x: i64, name: str }\n",
-            "let m: {i64: Rec} = {1: Rec { x: 1, name: \"a\" }}\nlet _ = m[99]",
-        ),
-        (
-            "id",
-            "struct Item { v: i64 }\n",
-            "let mut pool = Pool.new<Item>()\nlet id = pool.insert(Item { v: 1 })\nlet m: {i64: Id<Item>} = {1: id}\nlet _ = m[99]",
-        ),
-        (
-            "opt_id",
-            "struct Item { v: i64 }\n",
-            "let mut pool = Pool.new<Item>()\nlet id = pool.insert(Item { v: 1 })\nlet m: {i64: Id<Item>?} = {1: Some(id)}\nlet _ = m[99]",
-        ),
-    ];
-
-    // Verify all 8 missing-key trap categories in JIT `run`, and representative storage
-    // categories (`i64`, `unit`, `Rec`, `Id<Item>?`) in Debug and LLVM Release.
-    for (name, header, body) in &cases {
-        let single = dir.join(format!("trap_{name}.avo"));
-        fs::write(&single, format!("{header}fn main() {{\n    {body}\n}}\n")).unwrap();
-        let jit = avocet().arg("run").arg(&single).output().unwrap();
-        assert!(
-            !jit.status.success(),
-            "missing key trap ({name}) should fail in JIT:\n{}",
-            text(&jit)
-        );
-    }
-
-    for (name, header, body) in [&cases[0], &cases[3], &cases[5], &cases[7]] {
-        let single = dir.join(format!("aot_trap_{name}.avo"));
-        fs::write(&single, format!("{header}fn main() {{\n    {body}\n}}\n")).unwrap();
-        let dbg_exe = exe(&dir, &format!("dbg_{name}"));
-        let dbg_build = avocet()
-            .arg("build")
-            .arg("-o")
-            .arg(&dbg_exe)
-            .arg(&single)
-            .output()
-            .unwrap();
-        assert!(dbg_build.status.success(), "{}", text(&dbg_build));
-        let dbg_run = Command::new(&dbg_exe).output().unwrap();
-        assert!(
-            !dbg_run.status.success(),
-            "missing key trap ({name}) should trap in Debug:\n{}",
-            text(&dbg_run)
-        );
-
-        let rel_exe = exe(&dir, &format!("rel_{name}"));
-        let rel_build = avocet()
-            .args(["build", "--release", "--verbose", "-o"])
-            .arg(&rel_exe)
-            .arg(&single)
-            .output()
-            .unwrap();
-        assert!(rel_build.status.success(), "{}", text(&rel_build));
-        if used_llvm(&rel_build) {
-            assert_eq!(
-                count(&rel_build, "llvm-fns"),
-                (1, 1),
-                "{}",
-                text(&rel_build)
-            );
-        }
-        let rel_run = Command::new(&rel_exe).output().unwrap();
-        assert!(
-            !rel_run.status.success(),
-            "missing key trap ({name}) should trap in LLVM Release:\n{}",
-            text(&rel_run)
-        );
-    }
+fn missing_key_trap_in_jit(name: &str, header: &str, body: &str) {
+    let dir = scratch(&format!("o2_trap_jit_{name}"));
+    let single = dir.join(format!("trap_{name}.avo"));
+    fs::write(&single, format!("{header}fn main() {{\n    {body}\n}}\n")).unwrap();
+    let jit = avocet().arg("run").arg(&single).output().unwrap();
+    assert!(
+        !jit.status.success(),
+        "missing key trap ({name}) should fail in JIT:\n{}",
+        text(&jit)
+    );
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn missing_key_trap_in_executables(name: &str, header: &str, body: &str) {
+    let dir = scratch(&format!("o2_trap_aot_{name}"));
+    let single = dir.join(format!("aot_trap_{name}.avo"));
+    fs::write(&single, format!("{header}fn main() {{\n    {body}\n}}\n")).unwrap();
+    let dbg_exe = exe(&dir, &format!("dbg_{name}"));
+    let dbg_build = avocet()
+        .arg("build")
+        .arg("-o")
+        .arg(&dbg_exe)
+        .arg(&single)
+        .output()
+        .unwrap();
+    assert!(dbg_build.status.success(), "{}", text(&dbg_build));
+    let dbg_run = Command::new(&dbg_exe).output().unwrap();
+    assert!(
+        !dbg_run.status.success(),
+        "missing key trap ({name}) should trap in Debug:\n{}",
+        text(&dbg_run)
+    );
+
+    let rel_exe = exe(&dir, &format!("rel_{name}"));
+    let rel_build = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(&rel_exe)
+        .arg(&single)
+        .output()
+        .unwrap();
+    assert!(rel_build.status.success(), "{}", text(&rel_build));
+    if used_llvm(&rel_build) {
+        assert_eq!(
+            count(&rel_build, "llvm-fns"),
+            (1, 1),
+            "{}",
+            text(&rel_build)
+        );
+    }
+    let rel_run = Command::new(&rel_exe).output().unwrap();
+    assert!(
+        !rel_run.status.success(),
+        "missing key trap ({name}) should trap in LLVM Release:\n{}",
+        text(&rel_run)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `O2` missing-key traps: every category in the JIT, and one per storage class (`i64`, `()`,
+/// `Rec`, `Id<Item>?`) in Debug and LLVM Release.
+macro_rules! missing_key_trap_tests {
+    ($($name:ident: $header:literal, $body:literal, [$($check:ident)*];)*) => {
+        mod o2_missing_map_key_traps {$(
+            mod $name {$(
+                #[test]
+                fn $check() {
+                    super::super::$check(stringify!($name), $header, $body);
+                }
+            )*}
+        )*}
+    };
+}
+
+missing_key_trap_tests! {
+    i64: "",
+        "let m: {i64: i64} = {1: 10}\nlet _ = m[99]",
+        [missing_key_trap_in_jit missing_key_trap_in_executables];
+    bool: "",
+        "let m: {i64: bool} = {1: true}\nlet _ = m[99]",
+        [missing_key_trap_in_jit];
+    f32: "",
+        "let m: {i64: f32} = {1: f32(1.5)}\nlet _ = m[99]",
+        [missing_key_trap_in_jit];
+    unit: "",
+        "let m: {i64: ()} = {1: ()}\nlet _ = m[99]",
+        [missing_key_trap_in_jit missing_key_trap_in_executables];
+    str: "",
+        "let m: {i64: str} = {1: \"a\"}\nlet _ = m[99]",
+        [missing_key_trap_in_jit];
+    rec: "struct Rec { x: i64, name: str }\n",
+        "let m: {i64: Rec} = {1: Rec { x: 1, name: \"a\" }}\nlet _ = m[99]",
+        [missing_key_trap_in_jit missing_key_trap_in_executables];
+    id: "struct Item { v: i64 }\n",
+        "let mut pool = Pool.new<Item>()\nlet id = pool.insert(Item { v: 1 })\nlet m: {i64: Id<Item>} = {1: id}\nlet _ = m[99]",
+        [missing_key_trap_in_jit];
+    opt_id: "struct Item { v: i64 }\n",
+        "let mut pool = Pool.new<Item>()\nlet id = pool.insert(Item { v: 1 })\nlet m: {i64: Id<Item>?} = {1: Some(id)}\nlet _ = m[99]",
+        [missing_key_trap_in_jit missing_key_trap_in_executables];
 }
 
 #[test]

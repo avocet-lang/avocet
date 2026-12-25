@@ -697,112 +697,6 @@ fn encode_release_plan(
     encode(layouts, plan, plan.root, &mut Vec::new(), &mut 0)
 }
 
-#[cfg(test)]
-mod map_release_plan_tests {
-    use super::*;
-
-    #[test]
-    fn planned_map_release_matches_existing_callback_encoding() {
-        let layouts = ValueLayouts::new(&[]);
-        let enums = EnumDefs::new();
-        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
-        let cases = vec![
-            Ty::Bool,
-            Ty::F32,
-            Ty::Str,
-            Ty::List(Box::new(Ty::I64)),
-            Ty::List(Box::new(Ty::Str)),
-            Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
-            Ty::Tuple(vec![Ty::I64, Ty::Str]),
-            Ty::Optional(Box::new(Ty::Str)),
-            Ty::Optional(Box::new(Ty::Optional(Box::new(Ty::Named {
-                name: "std.arena.Id".into(),
-                args: vec![Ty::I64],
-            })))),
-            Ty::Result {
-                ok: Box::new(Ty::Str),
-                err: Box::new(Ty::I64),
-            },
-            Ty::Result {
-                ok: Box::new(Ty::Named {
-                    name: "std.arena.Id".into(),
-                    args: vec![Ty::I64],
-                }),
-                err: Box::new(Ty::Str),
-            },
-            Ty::Map {
-                key: Box::new(Ty::Str),
-                value: Box::new(Ty::I64),
-            },
-        ];
-        for ty in cases {
-            let plan = planner.plan(&ty).unwrap();
-            assert_eq!(
-                encode_release_plan(&layouts, &plan),
-                release_layout(&layouts, &enums, &ty),
-                "{ty}"
-            );
-        }
-        // ADR-0025 Q1: nested box lists and lists of Maps/Pools encode as `D(...)`.
-        let nested_tuple_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Tuple(vec![
-            Ty::I64,
-            Ty::Str,
-        ])))));
-        assert_eq!(
-            release_layout(&layouts, &enums, &nested_tuple_list).as_deref(),
-            Some("D(B(R#0(16;s@8)))")
-        );
-        let nested_opt_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Optional(Box::new(
-            Ty::I64,
-        ))))));
-        assert_eq!(
-            release_layout(&layouts, &enums, &nested_opt_list).as_deref(),
-            Some("D(B(O#0(w)))")
-        );
-        let map_list = Ty::List(Box::new(Ty::Map {
-            key: Box::new(Ty::Str),
-            value: Box::new(Ty::I64),
-        }));
-        assert_eq!(
-            release_layout(&layouts, &enums, &map_list).as_deref(),
-            Some("D(H)")
-        );
-        // ADR-0025 Q2: scoped capabilities are rejected inside boxes/containers.
-        assert_eq!(
-            release_layout(
-                &layouts,
-                &enums,
-                &Ty::Optional(Box::new(Ty::Named {
-                    name: "TaskHandle".into(),
-                    args: vec![Ty::I64],
-                })),
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn planned_runtime_handles_have_distinct_release_encodings() {
-        let layouts = ValueLayouts::new(&[]);
-        let enums = EnumDefs::new();
-        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
-        for (name, code) in [
-            (avocet_ffi::PY_OBJECT, "o"),
-            (avocet_ffi::PY_ERROR, "e"),
-            (avocet_hir::ty::TENSOR, "t"),
-            ("std.db.Pool", "d"),
-            ("std.net.Stream", "n"),
-        ] {
-            let ty = Ty::Named {
-                name: name.into(),
-                args: vec![],
-            };
-            let plan = planner.plan(&ty).unwrap();
-            assert_eq!(encode_release_plan(&layouts, &plan).as_deref(), Some(code));
-        }
-    }
-}
-
 /// Maps an Avocet HIR/MIR [`Ty`] to its corresponding MLIR value [`MlirType`].
 pub fn ty_to_mlir(ty: &Ty) -> MlirType {
     match ty {
@@ -8064,4 +7958,110 @@ fn map_value_kind(ty: &Ty) -> Option<&'static str> {
 fn is_two_word_id_optional(ty: &Ty) -> bool {
     matches!(ty, Ty::Optional(inner)
         if matches!(inner.as_ref(), Ty::Named { name, .. } if name == "std.arena.Id"))
+}
+
+#[cfg(test)]
+mod map_release_plan_tests {
+    use super::*;
+
+    #[test]
+    fn planned_map_release_matches_existing_callback_encoding() {
+        let layouts = ValueLayouts::new(&[]);
+        let enums = EnumDefs::new();
+        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
+        let cases = vec![
+            Ty::Bool,
+            Ty::F32,
+            Ty::Str,
+            Ty::List(Box::new(Ty::I64)),
+            Ty::List(Box::new(Ty::Str)),
+            Ty::List(Box::new(Ty::List(Box::new(Ty::Str)))),
+            Ty::Tuple(vec![Ty::I64, Ty::Str]),
+            Ty::Optional(Box::new(Ty::Str)),
+            Ty::Optional(Box::new(Ty::Optional(Box::new(Ty::Named {
+                name: "std.arena.Id".into(),
+                args: vec![Ty::I64],
+            })))),
+            Ty::Result {
+                ok: Box::new(Ty::Str),
+                err: Box::new(Ty::I64),
+            },
+            Ty::Result {
+                ok: Box::new(Ty::Named {
+                    name: "std.arena.Id".into(),
+                    args: vec![Ty::I64],
+                }),
+                err: Box::new(Ty::Str),
+            },
+            Ty::Map {
+                key: Box::new(Ty::Str),
+                value: Box::new(Ty::I64),
+            },
+        ];
+        for ty in cases {
+            let plan = planner.plan(&ty).unwrap();
+            assert_eq!(
+                encode_release_plan(&layouts, &plan),
+                release_layout(&layouts, &enums, &ty),
+                "{ty}"
+            );
+        }
+        // ADR-0025 Q1: nested box lists and lists of Maps/Pools encode as `D(...)`.
+        let nested_tuple_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Tuple(vec![
+            Ty::I64,
+            Ty::Str,
+        ])))));
+        assert_eq!(
+            release_layout(&layouts, &enums, &nested_tuple_list).as_deref(),
+            Some("D(B(R#0(16;s@8)))")
+        );
+        let nested_opt_list = Ty::List(Box::new(Ty::List(Box::new(Ty::Optional(Box::new(
+            Ty::I64,
+        ))))));
+        assert_eq!(
+            release_layout(&layouts, &enums, &nested_opt_list).as_deref(),
+            Some("D(B(O#0(w)))")
+        );
+        let map_list = Ty::List(Box::new(Ty::Map {
+            key: Box::new(Ty::Str),
+            value: Box::new(Ty::I64),
+        }));
+        assert_eq!(
+            release_layout(&layouts, &enums, &map_list).as_deref(),
+            Some("D(H)")
+        );
+        // ADR-0025 Q2: scoped capabilities are rejected inside boxes/containers.
+        assert_eq!(
+            release_layout(
+                &layouts,
+                &enums,
+                &Ty::Optional(Box::new(Ty::Named {
+                    name: "TaskHandle".into(),
+                    args: vec![Ty::I64],
+                })),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn planned_runtime_handles_have_distinct_release_encodings() {
+        let layouts = ValueLayouts::new(&[]);
+        let enums = EnumDefs::new();
+        let planner = avocet_mir::MapValuePlanner::new(&layouts, enums.values());
+        for (name, code) in [
+            (avocet_ffi::PY_OBJECT, "o"),
+            (avocet_ffi::PY_ERROR, "e"),
+            (avocet_hir::ty::TENSOR, "t"),
+            ("std.db.Pool", "d"),
+            ("std.net.Stream", "n"),
+        ] {
+            let ty = Ty::Named {
+                name: name.into(),
+                args: vec![],
+            };
+            let plan = planner.plan(&ty).unwrap();
+            assert_eq!(encode_release_plan(&layouts, &plan).as_deref(), Some(code));
+        }
+    }
 }

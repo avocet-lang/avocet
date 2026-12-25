@@ -111,7 +111,6 @@
 - 릴리스 사이의 공개 심볼 자동 비교.
 - 명세의 코드 블록 컴파일 검사.
 - **복원 테스트의 공유 임시 폴더:** [`restore_revision_indexed_assignment_e2e.rs`](../../crates/avocet-cli/tests/restore_revision_indexed_assignment_e2e.rs)의 `scratch()`는 폴더 이름에 프로세스 번호만 넣는다. 같은 프로세스에서 함께 도는 두 테스트가 서로의 폴더를 지워, `0.1.6-w5`의 병렬 회귀에서 번갈아 한 번씩 실패했다(파일 없음, `PermissionDenied`). 완료 기준은 테스트마다 다른 폴더를 쓰고 병렬 반복 실행에서 실패가 없는 것이다.
-- **시간 상한이 있는 질의 테스트:** [`mcp_symbol_and_slice_tests.rs`](../../crates/avocet-mcp/tests/mcp_symbol_and_slice_tests.rs)의 `large_project_10k_lines_query_and_slice_under_10ms`가 전체 회귀를 병렬로 돌릴 때 한 번 실패했다. 실제 시간이 10 ms 안인지 검사하므로 다른 부하의 영향을 받는다. 완료 기준은 기능 검사와 성능 측정을 나누는 것이다.
 - **갓 만든 실행 파일을 실행하지 못하는 Windows 테스트:** 빌드에 성공한 직후 그 실행 파일을 실행하면 Windows 오류 2(파일 없음), 32(다른 프로세스가 사용 중), 1392(파일 손상)로 실패할 때가 있다. [`week95_llvm_closures_ffi_e2e.rs`](../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)의 `c_calls_and_callbacks_compile_with_llvm_and_pin_the_fallback_list`와 `remediation_r3_e2e.rs`의 취소 테스트에서 나왔다.
   - 한 개발 PC에서 번갈아 16회씩 실행한 결과, 같은 `0.1.6-w5` 소스가 저장소의 `target`에서는 13회, 다른 `CARGO_TARGET_DIR`에서는 0회 실패했다. `0.1.6-w4` 소스도 다른 폴더에서 0회였다. 따라서 소스의 차이가 아니라 빌드 폴더나 PC 환경에 달린 문제다.
   - 의심하는 원인(미확인): 새 실행 파일을 검사하는 백신이다. 그 PC에는 AhnLab V3가 실행 중이었다.

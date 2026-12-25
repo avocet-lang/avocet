@@ -1571,15 +1571,16 @@ impl<'a> CfgFnBuilder<'a> {
                     .collect();
                 // Omitted fields take their declared default. Scalar literal defaults become
                 // explicit constant operands, so the record is complete in the CFG.
-                // By the type's name: a record of another module carries that module's id.
-                let def = struct_id.and_then(|sid| {
+                // By the type's name: a record of another module carries that module's id, or
+                // none when this module names it through an import (`lib.Plain { .. }`).
+                let def = if enum_variant.is_none() {
                     self.ctx
                         .struct_for_ty(&expr.ty)
-                        .or_else(|| self.ctx.structs.get(sid.0))
-                });
-                if enum_variant.is_none()
-                    && let Some(def) = def
-                {
+                        .or_else(|| struct_id.and_then(|sid| self.ctx.structs.get(sid.0)))
+                } else {
+                    None
+                };
+                if let Some(def) = def {
                     for field in &def.fields {
                         if fields.iter().any(|f| f.name == field.name) {
                             continue;

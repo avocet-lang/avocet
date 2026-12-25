@@ -3,24 +3,53 @@ fail-fast = false
 status-level = "pass"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# CI runs only what depends on the platform (runtime, native code, linking, C ABI, files,
+# processes, network) or decides whether a release works. `tools/run-local-tests.py` runs every
+# test, and CI checks its report. The rules are in docs/quality/testing-strategy.md.
 [profile.ci]
 fail-fast = false
 retries = 0
 status-level = "all"
+default-filter = """
+package(/^avocet-(abi|ffi|hal|rt|wasi|pkg|codegen-cranelift)$/)
+| (package(=avocet-cli) & (
+    binary(/^(aot_cli|release_build|fat_binary|object_cache_cli|pinned_release|pkg_workspace)_e2e$/)
+    | binary(/^std_(db|fs_time|net_http|process)_e2e$/)
+    | binary(/^(week59_values|week66_tensor|week73_stdin|week74_process)_e2e$/)
+    | binary(/^week9[012456]_/)
+    | binary(=remediation_r3_modules_e2e)
+    | (binary(=week97_llvm_pools_maps_e2e) & test(/_cross_/))
+    | binary(/^beta[1-4]_release_qa_e2e$/)
+    | binary(/^(lsp_cli|mcp_stdio|week69_docs_registry)_e2e$/)
+    | binary(=vscode_extension_qa)
+))
+"""
+
+# Every test, on a developer's machine.
+[profile.local]
+status-level = "fail"
+
+[profile.local.junit]
+path = "junit.xml"
+store-success-output = true
+
+# The ignored tests measure time, so they run one at a time. A short burst of other load can
+# exceed a limit, so a failure is measured again; the report names the retried tests.
+[profile.speed]
+test-threads = 1
+retries = 2
+slow-timeout = { period = "120s", terminate-after = 5 }
+
+[profile.speed.junit]
+path = "junit.xml"
+store-success-output = true
 
 [test-groups]
 link-heavy = { max-threads = 2 }
 
-# Wall-clock assertions and end-to-end tests that spawn many compiler processes run alone so
-# parallel tests on a busy runner do not skew their runtime.
+# These end-to-end tests spawn many compiler processes, so they run alone.
 [[profile.default.overrides]]
-filter = """
-test(=tests::executes_bank_ok_natively_under_50ms)
-| test(=fetch_pair_runs_concurrently_and_executes_parent_defer)
-| test(=large_project_10k_lines_query_and_slice_under_10ms)
-| test(=beta2_mcp_and_lsp_latency_and_memory_regression_10k)
-| (package(=avocet-cli) & test(/^release7_recipe_/))
-"""
+filter = "package(=avocet-cli) & test(/^release7_recipe_/)"
 threads-required = "num-test-threads"
 
 # The R2 memory programs build and run Debug and Release executables; CI runners need
@@ -28,12 +57,6 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(remediation_r2_e2e)"
 slow-timeout = { period = "60s", terminate-after = 3 }
-
-# Each boundary case builds Debug, LLVM Release, and WASM executables repeatedly.
-[[profile.default.overrides]]
-filter = "binary(cor6_integer_e2e)"
-test-group = "link-heavy"
-slow-timeout = { period = "120s", terminate-after = 3 }
 
 # The Week 90-97 native and LLVM tests build their fixtures in Debug and Release, some of
 # them several times, which takes over a minute on a busy Linux runner.
@@ -46,11 +69,8 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.overrides]]
 filter = """
 package(=avocet-cli) & (
-    test(=native_executables_report_zero_divisors)
-    | test(=native_executables_report_invalid_structs)
-    | test(/^sized_integer_(addition|compound_assignment|subtraction|negation)_overflow_traps_in_executables$/)
+    test(/^sized_integer_(addition|compound_assignment|subtraction|negation)_overflow_traps_in_executables$/)
     | test(=sized_integer_conversion_and_field_overflow_trap_in_executables)
-    | test(=simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd)
 )
 """
 test-group = "link-heavy"

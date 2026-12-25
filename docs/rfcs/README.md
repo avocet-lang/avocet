@@ -29,7 +29,9 @@
 | [RFC-0023](0023-pool-id-identity-stability-and-generation-exhaustion.md) | Pool/Id identity 안정성과 generation 소진 정책 | Accepted | [ADR-0004](../adr/0004-pool-identity.md) · [설계](../design/memory/pool-and-handle.md) |
 | [RFC-0024](0024-package-resolution-and-update.md) | 패키지 의존성 해석과 업데이트 정책 | Accepted | [패키지 관리자 설계](../design/tooling/package-manager.md) |
 | [RFC-0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류 단일화 | Accepted | [ADR-0025](../adr/0025-unified-value-storage-and-release.md) · [설계](../design/memory/release-plan.md) |
-| [RFC-0026](0026-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | 없음 |
+| [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | 없음 |
+| [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | 없음 |
+| [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Draft | 없음 |
 
 ## 작성
 

@@ -397,3 +397,240 @@ test "last works" {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+const INVARIANT_LIB: &str = r#"// The definition sits after some text, so its offsets differ from the importer's.
+pub struct Plain {
+    pub n: i64
+    invariant n >= 0
+}
+
+pub struct Boxed<T> {
+    pub value: T
+    pub n: i64
+    invariant n >= 0
+}
+
+pub struct Defaulted {
+    pub label: str
+    pub n: i64 = 0 - 1
+    invariant n >= 0
+}
+
+pub struct Named {
+    pub name: str
+    pub tags: [str]
+    pub n: i64 = 0
+    invariant n >= 0
+    invariant n < 100
+}
+"#;
+
+/// Runs `body` as `main` in Debug and Release and as a JIT test, each of which must stop with
+/// `E3014`. LLVM itself must compile the Release body: a fallback would test Cranelift twice.
+fn assert_imported_invariant_traps(dir: &Path, args: &[&std::ffi::OsStr], case: &str) {
+    for (profile, run) in run_native(args, dir) {
+        assert_eq!(
+            run.status.code(),
+            Some(101),
+            "{case} {profile}: {}",
+            text(&run)
+        );
+        assert!(
+            text(&run).contains("E3014"),
+            "{case} {profile}: {}",
+            text(&run)
+        );
+    }
+    let release = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(dir.join("llvm_only.exe"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(release.status.success(), "{case}: {}", text(&release));
+    assert!(
+        !text(&release).contains("to Cranelift") && !text(&release).contains("falling back"),
+        "{case}: {}",
+        text(&release)
+    );
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(jit.status.code(), Some(1), "{case}: {}", text(&jit));
+    assert!(text(&jit).contains("E3014"), "{case}: {}", text(&jit));
+}
+
+/// A literal of another module's struct once skipped its `invariant` checks: MIR looked the
+/// definition up only for structs of the module being compiled.
+fn assert_imported_literal_traps(case: &str, body: &str) {
+    let dir = scratch(&format!("invariant_{case}"));
+    fs::write(dir.join("lib.avo"), INVARIANT_LIB).unwrap();
+    let entry = dir.join("main.avo");
+    fs::write(
+        &entry,
+        format!("use lib\n\nfn main() {{\n    {body}\n}}\n\ntest \"invalid\" {{\n    {body}\n}}\n"),
+    )
+    .unwrap();
+    assert_imported_invariant_traps(&dir, &[entry.as_os_str()], case);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn imported_struct_literals_check_their_invariants() {
+    assert_imported_literal_traps("plain", "let c = lib.Plain { n: 0 - 1 }\n    println(c.n)");
+}
+
+#[test]
+fn imported_generic_struct_literals_check_their_invariants() {
+    assert_imported_literal_traps(
+        "generic",
+        "let c = lib.Boxed { value: \"a\", n: 0 - 1 }\n    println(c.n)",
+    );
+}
+
+#[test]
+fn imported_field_defaults_check_their_invariants() {
+    assert_imported_literal_traps(
+        "default",
+        "let c = lib.Defaulted { label: \"a\" }\n    println(c.n)",
+    );
+}
+
+#[test]
+fn imported_struct_literals_in_lists_check_their_invariants() {
+    assert_imported_literal_traps(
+        "list",
+        "let cs = [lib.Plain { n: 1 }, lib.Plain { n: 0 - 1 }]\n    println(cs.len)",
+    );
+}
+
+#[test]
+fn every_invariant_of_an_imported_struct_is_checked() {
+    assert_imported_literal_traps(
+        "second_clause",
+        "let c = lib.Named { name: \"a\", tags: [\"b\"], n: 100 }\n    println(c.n)",
+    );
+}
+
+#[test]
+fn valid_imported_struct_literals_with_invariants_keep_their_values() {
+    let dir = scratch("invariant_valid");
+    fs::write(dir.join("lib.avo"), INVARIANT_LIB).unwrap();
+    let entry = dir.join("main.avo");
+    let body = r#"let mut total = 0
+    for i in 0..20 {
+        let c = lib.Named { name: "n{i}", tags: ["a{i}", "b"], n: i }
+        let b = lib.Boxed { value: c, n: 0 }
+        total += b.value.n + b.value.tags.len
+    }
+    let d = lib.Named { name: "x", tags: [] }
+    let p = lib.Plain { n: 0 }"#;
+    fs::write(
+        &entry,
+        format!(
+            "use lib\n\nfn main() {{\n    {body}\n    println(\"{{total}} {{d.n}} {{d.name}} {{p.n}}\")\n}}\n\ntest \"valid\" {{\n    {body}\n    assert total == 230\n    assert d.n + p.n == 0\n}}\n"
+        ),
+    )
+    .unwrap();
+    for (profile, run) in run_native(&[entry.as_os_str()], &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "230 0 x 0",
+            "{profile}"
+        );
+    }
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&entry)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `E3014` points at the importer's literal or assignment, and at the `invariant` in the file
+/// that declares it.
+#[test]
+fn imported_invariant_diagnostics_name_the_defining_file() {
+    let dir = scratch("invariant_spans");
+    fs::write(dir.join("lib.avo"), INVARIANT_LIB).unwrap();
+    let entry = dir.join("main.avo");
+    for (body, site_line) in [
+        ("let c = lib.Plain { n: 0 - 1 }\n    assert c.n == 0", 4),
+        (
+            "let mut c = lib.Plain { n: 1 }\n    c.n = 0 - 5\n    assert c.n == 0",
+            5,
+        ),
+    ] {
+        fs::write(
+            &entry,
+            format!("use lib\n\ntest \"invalid\" {{\n    {body}\n}}\n"),
+        )
+        .unwrap();
+        let jit = avocet()
+            .args(["test", "--error-format", "ai-json"])
+            .arg(&entry)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&jit.stdout).unwrap();
+        let diag = &report["diagnostics"][0];
+        assert_eq!(diag["code"], "E3014", "{report}");
+        for (span, role, file, line) in [
+            (&diag["spans"][0], "primary", "main.avo", site_line),
+            (&diag["spans"][1], "secondary", "lib.avo", 4),
+        ] {
+            assert_eq!(span["role"], role, "{report}");
+            assert!(span["file"].as_str().unwrap().ends_with(file), "{report}");
+            assert_eq!(span["line"], line, "{report}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same check across packages, also when only the dependency's `invariant` changed since
+/// the last build.
+#[test]
+fn a_changed_invariant_of_a_dependency_reaches_its_importers() {
+    let dir = scratch("invariant_packages");
+    for args in [&["init", "app"][..], &["init", "--lib", "shared"][..]] {
+        let init = avocet()
+            .arg("pkg")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{}", text(&init));
+    }
+    let library = dir.join("shared/src/lib.avo");
+    let source = "pub struct Plain {\n    pub n: i64\n    invariant n >= 0 - 9\n}\n";
+    fs::write(&library, source).unwrap();
+    let body = "let c = shared.Plain { n: 0 - 1 }\n    println(c.n)";
+    fs::write(
+        dir.join("app/src/main.avo"),
+        format!("use shared\n\npub fn main() {{\n    {body}\n}}\n\ntest \"invalid\" {{\n    {body}\n}}\n"),
+    )
+    .unwrap();
+    let add = avocet()
+        .args(["pkg", "add", "shared", "--path", "../shared"])
+        .current_dir(dir.join("app"))
+        .output()
+        .unwrap();
+    assert!(add.status.success(), "{}", text(&add));
+    let manifest = dir.join("app/Avocet.toml");
+    let args = [
+        std::ffi::OsStr::new("--manifest-path"),
+        manifest.as_os_str(),
+    ];
+    for (profile, run) in run_native(&args, &dir) {
+        assert!(run.status.success(), "{profile}: {}", text(&run));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "-1");
+    }
+    fs::write(&library, source.replace("0 - 9", "0")).unwrap();
+    assert_imported_invariant_traps(&dir, &args, "package");
+    fs::remove_dir_all(dir).unwrap();
+}
