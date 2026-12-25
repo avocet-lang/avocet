@@ -97,4 +97,4 @@ API 상태는 MIR, CLIF, LLVM IR에 들어가지 않는다([DESIGN-FE-002](../fr
 
 ## Related Documents
 
-[Cranelift 백엔드](../codegen/cranelift.md) · [Language Attribute](../frontend/language-attributes.md) · [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)
+[네이티브 빌드(미구현)](native-build.md#작업-공간-빌드) · [Cranelift 백엔드](../codegen/cranelift.md) · [Language Attribute](../frontend/language-attributes.md) · [빌드 가이드](../../guides/avocet-build.md#작업-공간-빌드-캐시)

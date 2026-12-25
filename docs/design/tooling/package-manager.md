@@ -58,4 +58,4 @@ related: [DESIGN-RT-001, ARCH-COMP-001]
 
 ## Related Documents
 
-[FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)
+[네이티브 빌드(미구현)](native-build.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md) · [다중 파일 모듈의 설계 비교](../../archive/historical-plans/multi-file-package-modules-plan.md)

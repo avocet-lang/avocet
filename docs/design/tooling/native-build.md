@@ -1,0 +1,269 @@
+---
+title: 패키지 C 소스의 네이티브 빌드
+id: DESIGN-TOOL-006
+type: design
+status: active
+implementation: not-started
+since: v0.1.9
+last-reviewed: 2026-12-26
+related: [RFC-0024, RFC-0029, ADR-0026, DESIGN-TOOL-001, DESIGN-TOOL-005, DESIGN-RT-001]
+---
+
+# 패키지 C 소스의 네이티브 빌드
+
+## Overview
+
+의존 그래프의 `[[native.build]]` 항목을 공유 라이브러리로 만들어 AOT 링크, `run`, JIT 테스트에 전달한다. 의존성 해석과 작업 공간 빌드 캐시 확인 사이에서 동작한다.
+
+```text
+의존성 해석·스냅샷 검증
+  → 선언 선택·검증
+  → 도구 체인 탐색
+  → 네이티브 캐시 확인 → (없으면) 컴파일·링크·게시
+  → 작업 공간 빌드 캐시 확인
+  → Avocet 컴파일·링크 또는 JIT
+```
+
+매니페스트 키, 명령별 동작, 오류 코드, 호환성은 [RFC-0029](../../rfcs/0029-native-build-support.md)가 정한 공개 계약이다. 구현할 때 [매니페스트 표준](../../spec/package-manifest.ko.md)과 [CLI 레퍼런스](../../reference/cli.md)로 옮긴다. 이 문서는 내부 구조와 알고리즘을 정한다.
+
+## Goals and Non-goals
+
+- Git과 path 패키지를 같은 절차로 빌드한다.
+- 입력이 같으면 컴파일러를 실행하지 않는다.
+- 동시 실행과 강제 종료가 불완전한 산출물을 남겨도 사용하지 않는다.
+- 정적 라이브러리, C++, macOS, 크로스 컴파일, 자동 캐시 정리는 대상이 아니다.
+
+## Invariants
+
+1. 패키지 소스 디렉터리에 쓰지 않는다. 컴파일러의 출력 경로와 작업 디렉터리는 모두 `staging/` 아래다.
+2. CLI의 `build`, `run`, `test`만 네이티브 빌드를 시작한다. `avocet-pkg`, LSP, MCP에는 컴파일러를 실행하는 코드가 없다.
+3. `native_plan`은 파일을 만들지 않는 조회다.
+4. 게시한 결과 디렉터리는 고치지 않는다. 사용 전에 전체 키, 의존 헤더, 산출물 해시를 확인한다.
+5. 빌드 키와 실제 컴파일러 호출은 같은 `ToolInvocation` 값에서 만든다. 키에 없는 옵션이나 환경 변수를 전달하지 않는다.
+6. 생성한 라이브러리는 절대 경로로만 연결하고 읽는다.
+7. 네이티브 빌드 중에는 workspace lock을 잡지 않는다.
+8. 네이티브 결과가 바뀌면 작업 공간 빌드 캐시도 빗나간다.
+9. Cranelift와 LLVM은 같은 `BuiltLibrary` 목록을 받는다.
+
+## Data Structures
+
+### 구성 요소
+
+| 위치 | 책임 |
+| --- | --- |
+| `avocet-pkg`의 `native.rs` | `[[native.build]]` 파싱, 직렬화, 플랫폼 선택, 경로 검증 |
+| `avocet-codegen-cranelift`의 새 모듈 `msvc.rs` | MSVC와 Windows SDK 탐색. 현재 `lib.exe` 탐색도 이 모듈로 합친다. |
+| `avocet-cli`의 새 모듈 `native_build.rs` | 키 계산, 캐시, 컴파일러 실행, 게시 |
+| `FfiLinkOptions` | 생성한 라이브러리를 링커와 JIT에 전달 |
+
+도구 탐색을 링커가 있는 크레이트에 두는 이유는 `lib.exe` 탐색과 규칙이 갈라지지 않게 하기 위해서다. 실행 코드를 CLI에 두어 불변조건 2를 크레이트 경계로 지킨다.
+
+### 주요 타입
+
+```rust
+// avocet-pkg: 매니페스트에 적힌 값
+pub struct NativeBuildSpec {
+    pub name: String,
+    pub language: NativeLanguage,   // C
+    pub kind: NativeLibraryKind,    // Shared
+    pub sources: Vec<String>,
+    pub include_dirs: Vec<String>,
+    pub defines: Vec<String>,
+    pub standard: CStandard,        // C11, C17
+    pub libs: Vec<String>,
+    pub platforms: Vec<TargetOs>,   // 비어 있으면 모든 플랫폼
+}
+
+// avocet-pkg: 대상 플랫폼에 적용되고 경로를 검증한 항목
+pub struct NativeBuildUnit {
+    pub package: String,
+    pub source_id: NativeSourceId,  // Git { url, rev } 또는 Path { root }
+    pub package_root: PathBuf,
+    pub confined: bool,             // 작업 공간 구성원이 아니면 true
+    pub sources: Vec<PathBuf>,
+    pub include_dirs: Vec<PathBuf>,
+    pub spec: NativeBuildSpec,
+}
+
+// 링커와 JIT가 받는 결과
+pub struct BuiltLibrary {
+    pub package: String,
+    pub name: String,
+    pub link_path: PathBuf,         // Windows: .lib, Linux: .so
+    pub runtime_path: PathBuf,      // Windows: .dll, Linux: .so
+    pub result_key: String,
+    pub digest: String,             // 두 파일을 포함한 SHA-256
+}
+```
+
+`NativeSpec`은 `builds: Vec<NativeBuildSpec>`을, `NativePlan`과 `FfiLinkOptions`는 `built: Vec<BuiltLibrary>`를 추가로 갖는다. `is_empty`와 `to_toml_string`은 새 필드를 포함하며, 항목이 없을 때의 직렬화 결과는 지금과 같아야 한다.
+
+### 디스크 배치
+
+```text
+<작업 공간 루트>/.avocet/build/native/
+├── locks/<빌드 키 16자>.lock
+├── staging/<pid>-<순번>/
+└── <패키지>/<트리플>-<프로필>/<빌드 키 16자>/<결과 키 16자>/
+    ├── build-info.json
+    └── 산출물
+```
+
+`build-info.json`은 다음을 담는다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `format` | 캐시 형식 번호. 처음은 1 |
+| `build_key`, `result_key` | 전체 SHA-256 |
+| `package`, `name`, `source` | 진단에 쓰는 식별 정보 |
+| `tool` | 컴파일러와 링커의 경로와 버전 |
+| `package_headers` | 경로와 내용 SHA-256 |
+| `system_headers` | 절대 경로, 크기, 수정 시각 |
+| `artifacts` | 파일 이름, 역할, SHA-256 |
+
+패키지 헤더 경로는 패키지 안이면 루트 기준 상대 경로, 밖이면 절대 경로다.
+
+## Algorithms
+
+### 선언 선택과 검증
+
+1. 파서는 모르는 키, 필수 키 누락, 잘못된 이름과 매크로를 줄 번호와 함께 거부한다. `cpp`와 `static`은 미지원 오류로 구분한다.
+2. 대상 플랫폼에 적용되는 항목을 의존하는 패키지가 앞에 오는 순서로 모은다.
+3. 항목이 있으면 대상이 지원하는 호스트인지 확인한다. 항목이 없으면 도구 체인도 찾지 않는다.
+4. 기존 `[native]`와 같은 경로 해석 함수로 소스와 `include-dirs`를 확인한다.
+5. 생성할 파일 이름을 서로, 그리고 `runtime-files`와 비교한다. Windows에서는 대소문자를 구분하지 않는다.
+
+`check`는 호스트 플랫폼을 기준으로 이 절차의 1, 2, 4, 5번만 수행한다.
+
+### 도구 체인
+
+탐색 규칙과 컴파일 옵션은 [RFC-0029](../../rfcs/0029-native-build-support.md#도구-체인)가 정한다. 탐색 결과는 다음을 갖는다.
+
+- 컴파일러와 링커의 절대 경로, 크기, 수정 시각, 버전
+- 자식 프로세스에 줄 환경 변수
+- 시스템 헤더 디렉터리 목록
+
+버전은 컴파일러의 첫 줄 출력을 그대로 키에 쓰고 해석하지 않는다. 최소 버전은 Visual Studio에서는 MSVC 디렉터리의 버전 번호로 확인한다. 한 프로세스에서 탐색은 한 번만 한다.
+
+`ToolInvocation`은 프로그램, 인자, 환경, 작업 디렉터리로 이루어진다. 부모 환경을 물려받되 RFC가 정한 변수를 제거하고, Windows에서는 `INCLUDE`와 `LIB`를 탐색 결과로 바꾼다. 셸은 쓰지 않는다.
+
+### 키
+
+SHA-256에 각 필드를 `길이 + 바이트`로 넣어 경계가 모호하지 않게 한다. 목록은 개수를 먼저 넣는다.
+
+빌드 키의 입력 순서는 다음과 같다.
+
+1. 도메인 문자열 `AVOCET-NATIVE-BUILD`와 형식 번호
+2. `source_id`와 항목의 정규화한 직렬화
+3. 각 소스의 경로와 내용 해시. 순서는 선언 순서
+4. 소스가 있는 디렉터리와 `include-dirs`의 하위 파일 경로를 바이트 순으로 정렬한 목록
+5. 대상 트리플, 프로필
+6. 도구 식별 정보와 `staging/` 경로를 자리표시자로 바꾼 `ToolInvocation`
+
+4번은 `.git`, `.avocet`, `target`을 제외한다. 파일 내용이 아니라 이름만 넣는다. 읽은 헤더의 내용은 결과 키가 맡는다.
+
+결과 키는 빌드 키와 정렬한 `package_headers`, `system_headers`로 계산한다.
+
+### 캐시 확인
+
+`probe(빌드 키)`는 빌드 키 디렉터리의 결과를 이름순으로 확인하고, 다음을 모두 만족하는 첫 결과를 돌려준다.
+
+1. `build-info.json`을 해석할 수 있고 형식 번호와 전체 빌드 키가 같다.
+2. 기록한 모든 헤더의 해시 또는 크기·수정 시각이 현재 파일과 같다.
+3. 모든 산출물이 있고 해시가 같다.
+
+2번이 다르면 다른 헤더로 만든 정상 결과이므로 그대로 둔다. 1번이나 3번이 다르면 손상된 결과로 분류한다.
+
+### 빌드와 게시
+
+1. 잠금 없이 `probe`한다. 적중하면 끝낸다.
+2. 빌드 키의 잠금을 얻고 다시 `probe`한다. 기다리는 동안 다른 프로세스가 만들었을 수 있다.
+3. 손상된 결과를 `staging/`으로 옮긴다. 옮길 수 없으면 실패한다.
+4. 소스를 하나씩 `<순번>.obj` 또는 `<순번>.o`로 컴파일하고 의존 헤더를 모은다.
+5. 의존 헤더를 정규화해 패키지 헤더와 시스템 헤더로 나눈다. 어느 쪽도 아니고 `confined`이면 `NATIVE_INPUT_OUTSIDE_PACKAGE`로 실패한다. 구성원 패키지면 절대 경로의 패키지 헤더로 기록한다.
+6. 공유 라이브러리를 링크한다. Windows에서 import library가 없으면 내보낸 심볼이 없다는 오류를 낸다.
+7. 빌드 키를 다시 계산하고 패키지 헤더의 수정 시각을 확인한다. 빌드 키가 달라졌거나 헤더가 빌드 시작 이후에 수정됐으면 게시하지 않는다. path 패키지는 `NATIVE_INPUT_CHANGED`, Git 패키지는 `SOURCE_INTEGRITY`다.
+8. 중간 파일을 지우고 `build-info.json`을 쓴 뒤 파일을 sync한다.
+9. `staging/`의 디렉터리를 결과 경로로 이름을 바꾼다. 같은 볼륨이므로 원자적이다.
+
+실패하면 자신의 `staging/` 디렉터리를 지운다. 강제 종료로 남은 디렉터리는 다음 빌드에서 쓰지 않는다. 잠금은 `avocet-pkg`의 workspace lock이 쓰는 운영체제 파일 잠금을 재사용한다.
+
+항목은 순서대로 빌드한다. 병렬 빌드는 측정으로 필요가 확인될 때 추가한다.
+
+### 의존 헤더
+
+| 도구 | 방법 |
+| --- | --- |
+| MSVC | `/sourceDependencies <파일>`이 쓰는 JSON의 `Data.Includes` |
+| GCC, Clang | `-MD -MF <파일>`의 규칙에서 대상과 소스를 뺀 경로. `\` 줄 연결과 이스케이프한 공백, `$$`를 해석 |
+
+의존 파일이 없거나 해석할 수 없으면 빌드를 실패로 처리한다. 추적하지 못한 산출물을 게시하지 않기 위해서다.
+
+## Interfaces and Contracts
+
+### 작업 공간 빌드
+
+네이티브 빌드는 `workspace_build_cache`보다 먼저 실행한다. `BuiltLibrary` 목록을 `NativePlan`에 넣어 [작업 공간 빌드 캐시](workspace-build-cache.md)와 컴파일에 같은 값을 전달하며, 컴파일 중에 계획을 다시 만들어 이 목록을 잃지 않게 한다. 각 항목의 `result_key`와 `digest`를 입력 지문에 넣고 지문의 형식 문자열을 올린다.
+
+`runtime_path`는 `runtime_files`와 같은 복사 절차를 거친다. 라이브러리 패키지는 복사하지 않고 경로를 출력한다.
+
+### 링크와 JIT
+
+- 헤더에서 추론한 라이브러리 이름이 같은 패키지의 `BuiltLibrary::name`과 같으면 그 import의 `link`를 비운다. `[native] libs`가 추론한 이름을 대체하는 현재 위치에서 함께 처리한다.
+- 링커는 `link_path`를 일반 입력 파일로 받는다. `-L`이나 `-l`로 바꾸지 않는다.
+- `built`가 비어 있지 않으면 Linux 실행 파일에 `$ORIGIN` rpath를 넣는다.
+- JIT는 `runtime_path`를 먼저 읽고 심볼을 찾는다. 읽지 못하면 이름 검색으로 대신하지 않고 실패한다.
+- 명령행의 `-l`이 있어도 `built`는 항상 링크한다.
+
+## Error Handling and Edge Cases
+
+- 컴파일과 링크 오류는 `NATIVE_BUILD_FAILED` 뒤에 패키지, 항목 이름, 도구의 표준 출력과 표준 오류를 붙인다. MSVC는 오류를 표준 출력에 쓰므로 둘 다 필요하다. UTF-8이 아닌 출력은 대체 문자로 바꾼다.
+- 성공한 빌드의 C 경고는 표준 오류로 보여 준다. 캐시에 적중하면 다시 출력하지 않는다.
+- 서로 다른 디렉터리에 이름이 같은 소스가 있어도 순번 때문에 오브젝트가 충돌하지 않는다.
+- 실행 중인 프로그램이 이전 DLL을 쓰고 있어도 새 결과는 다른 디렉터리에 게시된다. 실행 파일 옆의 DLL을 바꾸지 못하면 기존 복사 오류로 끝난다.
+- Windows 경로는 구분자와 대소문자를 정규화해 비교하지만, 진단에는 원래 경로를 보여 준다.
+- `.avocet/build/native/`를 지우면 다음 빌드가 모두 다시 만든다.
+
+## Backend-specific Considerations
+
+네이티브 빌드는 백엔드를 구분하지 않는다. Debug와 Release는 C 최적화 옵션만 다르다. WASM 대상은 이 절차 전체를 건너뛴다.
+
+## Performance Considerations
+
+- 적중한 빌드도 소스와 패키지 헤더를 해시하고 시스템 헤더의 메타데이터를 확인한다. `windows.h`를 쓰는 `terminal`은 의존 헤더가 132개였다(MSVC 14.52, SDK 10.0.26100.0).
+- `[[native.build]]`가 없는 작업 공간에는 도구 탐색이나 파일 검사를 추가하지 않는다.
+- 구현한 뒤 `terminal`로 처음 빌드와 적중한 빌드의 시간을 측정한다.
+
+## Testing and Verification
+
+아직 테스트가 없다. 완료 기준은 [RFC-0029의 검증 표](../../rfcs/0029-native-build-support.md#verification)이며 다음처럼 나누어 확인한다.
+
+| 수준 | 대상 |
+| --- | --- |
+| `avocet-pkg` 단위 테스트 | 파싱, 직렬화 왕복, 기존 fingerprint 유지, 플랫폼 선택, 경로와 이름 충돌 |
+| `avocet-codegen-cranelift` 단위 테스트 | 임시 디렉터리로 만든 여러 버전과 불완전한 SDK의 선택 |
+| `avocet-cli` 단위 테스트 | 키의 변화, 의존 파일 해석, 손상 분류 |
+| CLI E2E | Git·path 패키지의 `build`·`run`·`test`, 캐시 적중, 동시 실행, 강제 종료, 스냅샷 불변 |
+| 수동 및 CI | `terminal`과 `todo`를 Windows와 Linux에서 실행 |
+
+기존 [`week90_native_deps_e2e.rs`](../../../crates/avocet-cli/tests/week90_native_deps_e2e.rs)도 계속 통과해야 한다.
+
+## Implementation Status
+
+구현하지 않았다. 연결할 현재 코드는 다음과 같다.
+
+- [`native.rs`](../../../crates/avocet-pkg/src/native.rs): `NativeSpec`, `NativePlan`, `native_plan`
+- [`main.rs`](../../../crates/avocet-cli/src/main.rs): `compile_workspace_to_mir_stages`, `workspace_build_cache`, `ffi_link_options`, `copy_runtime_files`
+- [`linker.rs`](../../../crates/avocet-codegen-cranelift/src/linker.rs): `NativeLibs`, `find_msvc_lib_exe`
+- [`jit_ffi.rs`](../../../crates/avocet-codegen-cranelift/src/jit_ffi.rs): `FfiLinkOptions`, `load_foreign_symbols`
+
+## Known Limitations
+
+- 시스템 라이브러리의 내용 변경과, 시스템 디렉터리에 새로 생겨 먼저 검색되는 헤더는 감지하지 않는다.
+- 크기와 수정 시각이 같은 시스템 헤더의 내용 변경은 감지하지 않는다.
+- 파일 목록이 키에 들어가므로 C 소스와 같은 디렉터리에 관련 없는 파일을 추가해도 다시 빌드한다.
+- 이전 결과를 자동으로 지우지 않는다.
+
+## Related Documents
+
+[RFC-0029](../../rfcs/0029-native-build-support.md) · [ADR-0026](../../adr/0026-declarative-native-builds.md) · [패키지 관리자](package-manager.md) · [작업 공간 빌드 캐시](workspace-build-cache.md) · [FFI](../runtime/ffi.md) · [매니페스트 표준](../../spec/package-manifest.ko.md)

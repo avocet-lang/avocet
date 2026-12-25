@@ -32,6 +32,7 @@
 | [RFC-0026](0026-avocet-stdlib-and-builtin-bindings.md) | Avocet 표준 라이브러리와 내장 구현 연결 | Draft | 없음 |
 | [RFC-0027](0027-pool64.md) | Compact Pool과 `Pool64<T>` 도입 | Draft | 없음 |
 | [RFC-0028](0028-struct-field-visibility.md) | 구조체 필드의 공개 범위 | Draft | 없음 |
+| [RFC-0029](0029-native-build-support.md) | 패키지의 C 소스 빌드 | Accepted | [ADR-0026](../adr/0026-declarative-native-builds.md) · [설계(미구현)](../design/tooling/native-build.md) |
 
 ## 작성
 

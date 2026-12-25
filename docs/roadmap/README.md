@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 로드맵 | [roadmap-1.md](roadmap-1.md) | `v1.0.0`까지 minor별 목표 |
 | 마일스톤 | [milestone-0.1.md](milestone-0.1.md), [milestone-0.2.md](milestone-0.2.md) | 해당 minor의 patch별 작업과 완료 조건 |
-| 주별 일정 | [schedule-0.1.0.md](schedule-0.1.0.md), [schedule-0.1.1.md](schedule-0.1.1.md), [schedule-0.1.2.md](schedule-0.1.2.md), [schedule-0.1.3.md](schedule-0.1.3.md), [schedule-0.1.4.md](schedule-0.1.4.md), [schedule-0.1.5.md](schedule-0.1.5.md), [schedule-0.1.6.md](schedule-0.1.6.md), [schedule-0.1.7.md](schedule-0.1.7.md), [schedule-0.1.8.md](schedule-0.1.8.md) | patch의 주별 계획·실행 기록 |
+| 주별 일정 | [schedule-0.1.0.md](schedule-0.1.0.md), [schedule-0.1.1.md](schedule-0.1.1.md), [schedule-0.1.2.md](schedule-0.1.2.md), [schedule-0.1.3.md](schedule-0.1.3.md), [schedule-0.1.4.md](schedule-0.1.4.md), [schedule-0.1.5.md](schedule-0.1.5.md), [schedule-0.1.6.md](schedule-0.1.6.md), [schedule-0.1.7.md](schedule-0.1.7.md), [schedule-0.1.8.md](schedule-0.1.8.md), [schedule-0.1.9.md](schedule-0.1.9.md) | patch의 주별 계획·실행 기록 |
 | 일정 템플릿 | [schedule-template.md](schedule-template.md) | 새 patch 일정의 공통 형식 |
 | 릴리스 | [v0.1.0](releases/v0.1.0.md), [v0.1.1](releases/v0.1.1.md), [v0.1.2](releases/v0.1.2.md), [v0.1.3](releases/v0.1.3.md), [v0.1.4](releases/v0.1.4.md), [v0.1.5](releases/v0.1.5.md), [v0.1.6](releases/v0.1.6.md) | patch별 릴리스 범위와 상태 |
 | 미배정 작업 | [backlog.md](backlog.md) | 아직 버전이 정해지지 않은 작업 |
