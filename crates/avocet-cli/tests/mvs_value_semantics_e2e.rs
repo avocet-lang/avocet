@@ -302,3 +302,21 @@ fn a_shadowed_binding_is_released_on_its_own() {
         &["inner 3", "outer 2", "3", "213"],
     );
 }
+
+#[test]
+fn borrowed_call_args_and_loop_slot_reuse_stay_sound_across_backends() {
+    let fixture = "tests/ui/pass/escape_borrowed_call_args.avo";
+    // rect_sum = (1+2)+(10+20)+(5+6)+(7+8)+(9+10) + (100+200)+(101+201)+(102+202)+(103+203)
+    //          = 3 + 30 + 11 + 15 + 19 + 300 + 302 + 304 + 306 = 1290
+    // list_sum = 11 + 22 + 33 = 66
+    // loop_val = 614, method_val = 231, ret_val = 72
+    verify_shadowed_fixture(fixture, &["2 1290 66", "614 231 72"]);
+    if let Some(lines) = node_output(
+        "escape_soundness",
+        fixture,
+        "`${e.verify_escape_soundness()}`",
+    ) {
+        // 2*1_000_000 + 1290*1000 + 66 + 614 + 231 + 72 = 3_290_983
+        assert_eq!(lines, ["3290983"]);
+    }
+}

@@ -1,5 +1,6 @@
 ---
 source: crates/avocet-codegen-mlir/tests/gpu_kernel_tests.rs
+assertion_line: 129
 expression: rep.mlir
 ---
 module @scale_add attributes {gpu.container_module} {
@@ -44,13 +45,13 @@ module @scale_add attributes {gpu.container_module} {
     %1 = arith.constant 2.0 : f32
     %2 = arith.constant 3.0 : f32
     %3 = arith.constant 4.0 : f32
-    %4 = "avocet.stack_list"(%0, %1, %2, %3) {stride = 4 : i64, elem_size = 4 : i64, elem_align = 4 : i64, stack_promoted = true} : (f32, f32, f32, f32) -> tensor<?xf32>
+    %4 = "avocet.alloc_list"(%0, %1, %2, %3) {stride = 4 : i64, elem_size = 4 : i64, elem_align = 4 : i64} : (f32, f32, f32, f32) -> tensor<?xf32>
     "avocet.store"(%4, %slot_l0) : (tensor<?xf32>, !avocet.ptr) -> ()
     %5 = arith.constant 0.5 : f32
     %6 = arith.constant 0.5 : f32
     %7 = arith.constant 0.5 : f32
     %8 = arith.constant 0.5 : f32
-    %9 = "avocet.stack_list"(%5, %6, %7, %8) {stride = 4 : i64, elem_size = 4 : i64, elem_align = 4 : i64, stack_promoted = true} : (f32, f32, f32, f32) -> tensor<?xf32>
+    %9 = "avocet.alloc_list"(%5, %6, %7, %8) {stride = 4 : i64, elem_size = 4 : i64, elem_align = 4 : i64} : (f32, f32, f32, f32) -> tensor<?xf32>
     "avocet.store"(%9, %slot_l1) : (tensor<?xf32>, !avocet.ptr) -> ()
     %10 = arith.constant 0 : i64
     "avocet.store"(%10, %slot_l2) : (i64, !avocet.ptr) -> ()
@@ -78,32 +79,36 @@ module @scale_add attributes {gpu.container_module} {
     "avocet.store"(%24, %slot_t6) : (i64, !avocet.ptr) -> ()
     cf.br ^bb4
   ^bb3:
+    %25 = "avocet.load"(%slot_l0) : (!avocet.ptr) -> tensor<?xf32>
+    "avocet.drop"(%25) {ty = "[f32]"} : (tensor<?xf32>) -> ()
+    %26 = "avocet.load"(%slot_l1) : (!avocet.ptr) -> tensor<?xf32>
+    "avocet.drop"(%26) {ty = "[f32]"} : (tensor<?xf32>) -> ()
     func.return
   ^bb4:
-    %25 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
-    %26 = "avocet.load"(%slot_t5) : (!avocet.ptr) -> i64
-    %27 = arith.cmpi slt, %25, %26 : i64
-    cf.cond_br %27, ^bb5, ^bb6
+    %27 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
+    %28 = "avocet.load"(%slot_t5) : (!avocet.ptr) -> i64
+    %29 = arith.cmpi slt, %27, %28 : i64
+    cf.cond_br %29, ^bb5, ^bb6
   ^bb5:
-    %28 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
-    %29 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
-    "avocet.bounds_check"(%28, %29) {base = "_t4", index = "_t6"} : (tensor<?xf32>, i64) -> ()
-    %30 = "avocet.index_get"(%28, %29) {elem_size = 4 : i64, stride = 4 : i64, base = "_t4"} : (tensor<?xf32>, i64) -> f32
-    "avocet.store"(%30, %slot_l4) : (f32, !avocet.ptr) -> ()
+    %30 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
     %31 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
-    %32 = arith.constant 1 : i64
-    %33 = arith.addi %31, %32 : i64
-    "avocet.store"(%33, %slot_t6) : (i64, !avocet.ptr) -> ()
-    %34 = "avocet.load"(%slot_l4) : (!avocet.ptr) -> f32
-    %35 = "avocet.call_builtin"(%34) {callee = "$println"} : (f32) -> !avocet.obj
+    "avocet.bounds_check"(%30, %31) {base = "_t4", index = "_t6"} : (tensor<?xf32>, i64) -> ()
+    %32 = "avocet.index_get"(%30, %31) {elem_size = 4 : i64, stride = 4 : i64, base = "_t4"} : (tensor<?xf32>, i64) -> f32
+    "avocet.store"(%32, %slot_l4) : (f32, !avocet.ptr) -> ()
+    %33 = "avocet.load"(%slot_t6) : (!avocet.ptr) -> i64
+    %34 = arith.constant 1 : i64
+    %35 = arith.addi %33, %34 : i64
+    "avocet.store"(%35, %slot_t6) : (i64, !avocet.ptr) -> ()
+    %36 = "avocet.load"(%slot_l4) : (!avocet.ptr) -> f32
+    %37 = "avocet.call_builtin"(%36) {callee = "$println"} : (f32) -> !avocet.obj
     cf.br ^bb4
   ^bb6:
-    %36 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
-    "avocet.drop"(%36) {ty = "[f32]"} : (tensor<?xf32>) -> ()
-    %37 = "avocet.load"(%slot_l2) : (!avocet.ptr) -> i64
-    %38 = arith.constant 1 : i64
-    %39 = arith.addi %37, %38 : i64
-    "avocet.store"(%39, %slot_l2) : (i64, !avocet.ptr) -> ()
+    %38 = "avocet.load"(%slot_t4) : (!avocet.ptr) -> tensor<?xf32>
+    "avocet.drop"(%38) {ty = "[f32]"} : (tensor<?xf32>) -> ()
+    %39 = "avocet.load"(%slot_l2) : (!avocet.ptr) -> i64
+    %40 = arith.constant 1 : i64
+    %41 = arith.addi %39, %40 : i64
+    "avocet.store"(%41, %slot_l2) : (i64, !avocet.ptr) -> ()
     cf.br ^bb1
   }
 }

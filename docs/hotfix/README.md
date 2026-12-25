@@ -15,6 +15,7 @@ hotfix 계획은 정식 로드맵이나 다음 patch 일정을 기다리지 않�
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [탈출 분석이 호출의 `Borrowed` 인자를 비탈출로 오판해 스택 승격하는 결함](2026-12-26-escape-analysis-borrowed-call-args.md) | `mut` 매개변수·외부 호출 등으로 보관되는 `Borrowed` 인자를 `escape.rs`가 `StackStructInit`/`StackListInit`으로 승격해 Use-After-Return(`0xC0000005`/`0xC0000374`)을 일으키는 결함 (`gui` `examples/m7` `VirtualTable` 포함, 전체 백엔드 공통) | 완료 |
 | [교차 모듈 제네릭 특수화에서 자기 모듈 정규화 타입 누락(`E4017`)](2026-12-26-cross-module-self-qualified-types.md) | 외래 타입 필드가 제네릭 정의 모듈의 타입(`gui.event.Key`)을 정규화 이름으로 참조할 때 `ReleasePlanner` 조회 실패로 발생하는 `E4017` | 초안 |
 | [라이브러리 패키지 빌드 정식 지원 (`avocet build` / `--release`)](2026-12-26-library-package-build.md) | `src/lib.avo` 라이브러리 패키지의 Debug(Cranelift)·Release(LLVM) 전체 모듈 컴파일, 객체 캐시 갱신 및 정적 라이브러리 산출물 생성 지원 | 완료 |
 | [구조체 필드를 인덱스로 쓰는 리스트 원소 대입](2026-12-25-field-index-list-write.md) | 리스트·맵 인덱스 정규화, 중첩 변경 대상 일반화 및 네이티브 코드 생성·소유권 검증 | 완료 |

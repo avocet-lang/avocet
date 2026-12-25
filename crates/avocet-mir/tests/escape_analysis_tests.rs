@@ -135,3 +135,466 @@ fn escape_analysis_promotes_non_escaping_structs_and_small_arrays_with_zero_rc()
         insta::assert_snapshot!("mir_escape_analysis_stack_promotion", dump);
     });
 }
+
+fn compile_mir(name: &str, code: &str) -> avocet_mir::MirProgram {
+    let src = SourceFile::new(name, code);
+    let parsed = avocet_parser::parse(&src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "unexpected parse errors in {name}: {:#?}",
+        parsed.diagnostics
+    );
+    let hir = avocet_hir::lower_and_check(&src, &parsed.program);
+    assert!(
+        hir.diagnostics.is_empty(),
+        "unexpected HIR errors in {name}: {:#?}",
+        hir.diagnostics
+    );
+    let mir = avocet_mir::lower_and_check(&src, &hir.program);
+    assert!(
+        mir.diagnostics.is_empty(),
+        "unexpected MIR errors in {name}: {:#?}",
+        mir.diagnostics
+    );
+    assert_eq!(mir.program.verify_cfgs(), Ok(()));
+    mir.program
+}
+
+fn fn_cfg<'a>(program: &'a avocet_mir::MirProgram, name: &str) -> &'a avocet_mir::MirCfgBody {
+    &program
+        .functions
+        .iter()
+        .find(|f| f.sig.name == name)
+        .unwrap_or_else(|| panic!("missing fn {name}"))
+        .cfg
+}
+
+#[test]
+fn borrowed_arg_stored_in_mut_param_stays_on_heap() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+struct Wrapper {
+    rect: Rect
+}
+
+struct Scene {
+    rects: [Rect]
+    lists: [[i64]]
+}
+
+fn push_rect(scene: mut Scene, r: Rect) {
+    scene.rects.push(r)
+}
+
+fn push_rect_count(scene: mut Scene, r: Rect) -> i64 {
+    scene.rects.push(r)
+    return scene.rects.len
+}
+
+fn push_list(scene: mut Scene, xs: [i64]) {
+    scene.lists.push(xs)
+}
+
+fn push_wrapper_field(scene: mut Scene, w: Wrapper) {
+    scene.rects.push(w.rect)
+}
+
+fn multi_hop(scene: mut Scene, r: Rect) {
+    push_rect(scene, r)
+}
+
+fn eval_struct_escape(scene: mut Scene) {
+    let r = Rect { x: 1, y: 2 }
+    push_rect(scene, r)
+}
+
+fn scalar_return_side_effect_escape(scene: mut Scene) -> i64 {
+    let r = Rect { x: 3, y: 4 }
+    return push_rect_count(scene, r)
+}
+
+fn list_literal_escape(scene: mut Scene) {
+    let xs = [1, 2, 3]
+    push_list(scene, xs)
+}
+
+fn nested_struct_field_escape(scene: mut Scene) {
+    let r = Rect { x: 5, y: 6 }
+    let w = Wrapper { rect: r }
+    push_wrapper_field(scene, w)
+}
+
+fn copied_and_multi_hop_escape(scene: mut Scene) {
+    let r = Rect { x: 7, y: 8 }
+    let r2 = r
+    multi_hop(scene, r2)
+}
+"#;
+
+    let program = compile_mir("mut_param_escape.avo", code);
+    for name in [
+        "eval_struct_escape",
+        "scalar_return_side_effect_escape",
+        "list_literal_escape",
+        "nested_struct_field_escape",
+        "copied_and_multi_hop_escape",
+    ] {
+        let cfg = fn_cfg(&program, name);
+        assert_eq!(
+            cfg.rc_stats().stack_promotions,
+            0,
+            "{name} must not stack-promote escaping values:\n{}",
+            cfg.dump()
+        );
+    }
+}
+
+#[test]
+fn recursive_and_mutually_recursive_escape_summary() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+struct Scene {
+    rects: [Rect]
+}
+
+fn rec_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        scene.rects.push(r)
+        return
+    }
+    rec_store(scene, r, n - 1)
+}
+
+fn even_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        scene.rects.push(r)
+        return
+    }
+    odd_store(scene, r, n - 1)
+}
+
+fn odd_store(scene: mut Scene, r: Rect, n: i64) {
+    if n <= 0 {
+        return
+    }
+    even_store(scene, r, n - 1)
+}
+
+fn rec_read(r: Rect, n: i64) -> i64 {
+    if n <= 0 {
+        return r.x + r.y
+    }
+    return rec_read(r, n - 1)
+}
+
+fn even_read(r: Rect, n: i64) -> i64 {
+    if n <= 0 {
+        return r.x
+    }
+    return odd_read(r, n - 1)
+}
+
+fn odd_read(r: Rect, n: i64) -> i64 {
+    if n <= 0 {
+        return r.y
+    }
+    return even_read(r, n - 1)
+}
+
+fn call_rec_store(scene: mut Scene) {
+    let r = Rect { x: 1, y: 2 }
+    rec_store(scene, r, 3)
+}
+
+fn call_mutual_store(scene: mut Scene) {
+    let r = Rect { x: 3, y: 4 }
+    even_store(scene, r, 4)
+}
+
+fn call_rec_read() -> i64 {
+    let r = Rect { x: 5, y: 6 }
+    return rec_read(r, 3)
+}
+
+fn call_mutual_read() -> i64 {
+    let r = Rect { x: 7, y: 8 }
+    return even_read(r, 4)
+}
+"#;
+
+    let program = compile_mir("recursive_escape.avo", code);
+    for name in ["call_rec_store", "call_mutual_store"] {
+        let cfg = fn_cfg(&program, name);
+        assert_eq!(
+            cfg.rc_stats().stack_promotions,
+            0,
+            "{name} must not stack-promote argument escaping through recursion:\n{}",
+            cfg.dump()
+        );
+    }
+    for name in ["call_rec_read", "call_mutual_read"] {
+        let cfg = fn_cfg(&program, name);
+        assert_eq!(
+            cfg.rc_stats().stack_promotions,
+            1,
+            "{name} should keep stack-promoting pure read-only recursion:\n{}",
+            cfg.dump()
+        );
+        assert_eq!(
+            cfg.rc_stats().total_rc_ops(),
+            0,
+            "{name} should stay 0 RC:\n{}",
+            cfg.dump()
+        );
+    }
+}
+
+#[test]
+fn returned_reference_escape_is_conservative() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+struct Wrapper {
+    rect: Rect
+}
+
+fn id_rect(r: Rect) -> Rect {
+    return r
+}
+
+fn wrap_rect(r: Rect) -> Wrapper {
+    return Wrapper { rect: r }
+}
+
+fn call_direct_return() -> i64 {
+    let r = Rect { x: 10, y: 20 }
+    let out = id_rect(r)
+    return out.x
+}
+
+fn call_indirect_return() -> i64 {
+    let r = Rect { x: 30, y: 40 }
+    let w = wrap_rect(r)
+    return w.rect.y
+}
+"#;
+
+    let program = compile_mir("returned_ref_escape.avo", code);
+    for name in ["call_direct_return", "call_indirect_return"] {
+        let cfg = fn_cfg(&program, name);
+        assert_eq!(
+            cfg.rc_stats().stack_promotions,
+            0,
+            "{name} must conservatively keep returned-reference arguments on heap:\n{}",
+            cfg.dump()
+        );
+    }
+}
+
+#[test]
+fn closure_and_async_task_parameter_escape() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+fn make_reader(r: Rect) -> fn() -> i64 {
+    return || r.x + r.y
+}
+
+async fn spawn_reader(r: Rect) -> i64 {
+    return await task.scope(|s| async {
+        let t = s.spawn(|| r.x + r.y)
+        return await t
+    })
+}
+
+fn call_closure_escape() -> i64 {
+    let r = Rect { x: 1, y: 2 }
+    let f = make_reader(r)
+    return f()
+}
+
+async fn call_async_escape() -> i64 {
+    let r = Rect { x: 3, y: 4 }
+    return await spawn_reader(r)
+}
+"#;
+
+    let program = compile_mir("closure_async_escape.avo", code);
+    for name in ["call_closure_escape", "call_async_escape"] {
+        let cfg = fn_cfg(&program, name);
+        assert_eq!(
+            cfg.rc_stats().stack_promotions,
+            0,
+            "{name} must not stack-promote argument captured by closure/task:\n{}",
+            cfg.dump()
+        );
+    }
+}
+
+#[test]
+fn loop_slot_reuse_prevents_stack_promotion() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+fn loop_carry_overwrites_slot() -> i64 {
+    let mut prev = Rect { x: 0, y: 0 }
+    let mut sum: i64 = 0
+    let mut i: i64 = 0
+    while i < 4 {
+        let cur = Rect { x: i, y: i * 10 }
+        sum = sum + prev.x + cur.x
+        prev = cur
+        i = i + 1
+    }
+    return sum + prev.x
+}
+
+fn loop_ephemeral_stays_on_stack() -> i64 {
+    let mut sum: i64 = 0
+    let mut i: i64 = 0
+    while i < 4 {
+        let tmp = Rect { x: i, y: i * 10 }
+        sum = sum + tmp.x + tmp.y
+        i = i + 1
+    }
+    return sum
+}
+"#;
+
+    let program = compile_mir("loop_slot_reuse.avo", code);
+    let carried = fn_cfg(&program, "loop_carry_overwrites_slot");
+    assert!(
+        carried
+            .locals
+            .iter()
+            .find(|l| l.name == "cur")
+            .is_some_and(|l| !l.stack_promoted),
+        "loop-carried `cur` must not be stack-promoted across slot reuse:\n{}",
+        carried.dump()
+    );
+
+    let ephemeral = fn_cfg(&program, "loop_ephemeral_stays_on_stack");
+    assert!(
+        ephemeral
+            .locals
+            .iter()
+            .find(|l| l.name == "tmp")
+            .is_some_and(|l| l.stack_promoted),
+        "ephemeral loop local `tmp` should remain stack-promoted:\n{}",
+        ephemeral.dump()
+    );
+}
+
+#[test]
+fn same_named_methods_are_order_independent() {
+    let alpha_first = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+struct Alpha {
+    bias: i64
+}
+
+struct Beta {
+    rects: [Rect]
+}
+
+impl Alpha {
+    fn touch(self, r: Rect) -> i64 {
+        return self.bias + r.x
+    }
+}
+
+impl Beta {
+    fn touch(mut self, r: Rect) -> i64 {
+        self.rects.push(r)
+        return self.rects.len
+    }
+}
+
+fn call_alpha(a: Alpha) -> i64 {
+    let r = Rect { x: 1, y: 2 }
+    return a.touch(r)
+}
+
+fn call_beta(b: mut Beta) -> i64 {
+    let r = Rect { x: 3, y: 4 }
+    return b.touch(r)
+}
+"#;
+
+    let beta_first = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+struct Alpha {
+    bias: i64
+}
+
+struct Beta {
+    rects: [Rect]
+}
+
+impl Beta {
+    fn touch(mut self, r: Rect) -> i64 {
+        self.rects.push(r)
+        return self.rects.len
+    }
+}
+
+impl Alpha {
+    fn touch(self, r: Rect) -> i64 {
+        return self.bias + r.x
+    }
+}
+
+fn call_alpha(a: Alpha) -> i64 {
+    let r = Rect { x: 1, y: 2 }
+    return a.touch(r)
+}
+
+fn call_beta(b: mut Beta) -> i64 {
+    let r = Rect { x: 3, y: 4 }
+    return b.touch(r)
+}
+"#;
+
+    for (label, src) in [("alpha_first", alpha_first), ("beta_first", beta_first)] {
+        let program = compile_mir(label, src);
+        let beta_cfg = fn_cfg(&program, "call_beta");
+        assert_eq!(
+            beta_cfg.rc_stats().stack_promotions,
+            0,
+            "{label}: call_beta must not stack-promote `r`:\n{}",
+            beta_cfg.dump()
+        );
+        let alpha_cfg = fn_cfg(&program, "call_alpha");
+        assert_eq!(
+            alpha_cfg.rc_stats().stack_promotions,
+            1,
+            "{label}: call_alpha should stack-promote `r` regardless of impl order:\n{}",
+            alpha_cfg.dump()
+        );
+    }
+}
