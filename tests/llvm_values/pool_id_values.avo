@@ -1,0 +1,104 @@
+// Pools of handles: `Id<T>` and `Id<T>?` take two-word slots (RFC-0025 stage 3).
+use std.arena
+
+struct Node {
+    v: i64
+}
+
+struct Index {
+    name: str
+    ids: Pool<Id<Node>>
+}
+
+struct Links {
+    parents: Pool<Id<Node>?>
+}
+
+fn value(nodes: Pool<Node>, id: Id<Node>?) -> i64 {
+    return match id {
+        Some(found) => (nodes.get(found) ?? Node { v: -1 }).v
+        none => -2
+    }
+}
+
+fn collect(a: Id<Node>, b: Id<Node>) -> Pool<Id<Node>> {
+    let mut ids = Pool.with_capacity<Id<Node>>(1)
+    ids.insert(a)
+    ids.insert(b)
+    return ids
+}
+
+fn swap(ids: mut Pool<Id<Node>>, at: Id<Id<Node>>, to: Id<Node>) -> bool {
+    return ids.set(at, to)
+}
+
+fn handles(n: i64) -> i64 {
+    let mut nodes = Pool.new<Node>()
+    let a = nodes.insert(Node { v: n })
+    let b = nodes.insert(Node { v: n * 10 })
+    let mut ids = collect(a, b)
+    let third = ids.insert(b)
+    let before = ids
+    let mut total = value(nodes, ids.get(third))
+    if swap(ids, third, a) {
+        total += value(nodes, ids.get(third)) * 100
+    }
+    total += value(nodes, before.get(third)) * 1000
+    let removed = ids.remove(third)
+    total += value(nodes, removed) + value(nodes, ids.get(third))
+    if ids.contains(third) or ids.set(third, b) or ids.remove(third) != none {
+        total += 1000000
+    }
+    let index = Index { name: "nodes", ids: ids }
+    let mut more = index.ids
+    more.insert(a)
+    total += more.len() * 10 + ids.len()
+    ids.clear()
+    if ids.is_empty() == false or ids.contains(third) {
+        total += 1000000
+    }
+    return total + index.name.len()
+}
+
+fn parent(links: Links, at: Id<Id<Node>?>) -> str {
+    let parents = links.parents
+    return match parents.get(at) {
+        Some(found) => match found {
+            Some(id) => "parent {i64(id.index)}"
+            none => "root"
+        }
+        none => "gone"
+    }
+}
+
+fn optionals() -> str {
+    let mut nodes = Pool.new<Node>()
+    nodes.insert(Node { v: 1 })
+    let b = nodes.insert(Node { v: 2 })
+    let mut parents = Pool.new<Id<Node>?>()
+    let root = parents.insert(none)
+    let child = parents.insert(Some(b))
+    let kept = Links { parents: parents }
+    parents.set(root, Some(b))
+    parents.set(child, none)
+    let changed = Links { parents: parents }
+    let taken = parents.remove(root)
+    let after = Links { parents: parents }
+    let had = match taken {
+        Some(found) => found == Some(b)
+        none => false
+    }
+    return "{parent(kept, root)}, {parent(kept, child)}, {parent(changed, root)}, {parent(changed, child)}, {parent(after, root)}, {had}"
+}
+
+pub fn main() {
+    println(handles(3))
+    println(optionals())
+    let mut total = 0
+    let mut i = 0
+    while i < 500 {
+        total += handles(i) + optionals().len()
+        i += 1
+    }
+    println(total)
+}

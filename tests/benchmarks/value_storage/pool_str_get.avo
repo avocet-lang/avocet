@@ -1,0 +1,10 @@
+// Reads one owned string element 20 million times.
+pub fn main() {
+    let mut pool = Pool.new<str>()
+    let id = pool.insert("value {7}")
+    let mut sum = 0
+    for i in 0..20000000 {
+        sum = (sum + (pool.get(id) ?? "").len() + i) % 1000003
+    }
+    println(sum)
+}

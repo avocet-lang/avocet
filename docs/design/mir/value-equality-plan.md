@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-25
 related: [RFC-0019, RFC-0023, ADR-0021, ADR-0024, DESIGN-FE-003, DESIGN-MEM-007]
 ---
 
@@ -48,7 +48,7 @@ related: [RFC-0019, RFC-0023, ADR-0021, ADR-0024, DESIGN-FE-003, DESIGN-MEM-007]
 
 계약은 [RFC-0019](../../rfcs/0019-structural-value-comparison.md)와 ADR-0021에서 승인됐다. HIR에는 공통 plan graph, proof/property 타입, concrete 타입 plan builder와 typed equality requirement가 있다. 재귀 generic Record·Enum·Map 생성, generic requirement의 operator/type/span 보존, unsupported payload 경로 진단, 단형화의 concrete plan 생성을 테스트한다.
 
-plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)의 MIR 비교 함수다([ADR-0024](../../adr/0024-structural-equality-functions.md)). `validate_current_lowering`은 비교 불가 타입, Map key 제약과 직접 재귀 Record 밖의 순환만 거부한다. 다음을 Cranelift JIT, Debug, 실제 LLVM Release에서 확인한다. WASM은 Map 비교와 여러 재귀 field Record 비교를 `E4017`로 거부한다.
+plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)의 MIR 비교 함수다([ADR-0024](../../adr/0024-structural-equality-functions.md)). `validate_current_lowering`은 비교 불가 타입, Map key 제약과 직접 재귀 Record 밖의 순환만 거부한다. 다음을 Cranelift JIT, Debug, 실제 LLVM Release에서 확인한다. WASM은 Map 비교를 `E4017`로 거부한다.
 
 - scalar leaf의 NaN·signed zero·문자열 내용.
 - Record/Tuple/Enum/Optional/Result/List의 임의 중첩과 generic `T` 단형화 인스턴스.
@@ -57,7 +57,7 @@ plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)�
 - 직접 재귀 Record의 200,000 깊이 값.
 - 구조 `requires`.
 
-별도 allocation/RC/COW 계측 테스트, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
+모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 중첩 Record·Tuple·List와 여러 재귀 field도 네 실행 경로의 결과, 첫 불일치 종료와 할당 횟수를 확인한다([`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). Map의 계측, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

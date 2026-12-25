@@ -1,4 +1,4 @@
-//! MVS copy-on-write in the runtime (`avocet_cow_record`, `avocet_cow_list`, `avocet_cow_pool`):
+//! MVS copy-on-write in the runtime (`avocet_cow_record`, `avocet_cow_list`, `avocet_arena_cow_owned_v1`):
 //! a unique object is returned as is; a shared one is copied, the copy takes its own reference
 //! to each heap child, and the caller's reference to the original is released, which leaves the
 //! original with its other owners.
@@ -6,10 +6,10 @@
 #![allow(unsafe_code)]
 
 use avocet_rt::{
-    avocet_alloc, avocet_arena_drop, avocet_arena_insert, avocet_arena_len, avocet_arena_new,
-    avocet_cow_list, avocet_cow_pool, avocet_cow_record, avocet_drop, avocet_dup,
-    avocet_header_raw, avocet_is_unique, avocet_list_drop, avocet_list_get, avocet_list_len,
-    avocet_list_new, avocet_list_push,
+    ARENA_OK, ValueDescriptorV1, avocet_alloc, avocet_arena_cow_owned_v1, avocet_arena_drop,
+    avocet_arena_insert_owned_v1, avocet_arena_len, avocet_arena_new_v1, avocet_cow_list,
+    avocet_cow_record, avocet_drop, avocet_dup, avocet_header_raw, avocet_is_unique,
+    avocet_list_drop, avocet_list_get, avocet_list_len, avocet_list_new, avocet_list_push,
 };
 
 #[test]
@@ -96,14 +96,25 @@ fn a_shared_list_of_heap_values_takes_a_reference_to_each() {
 #[test]
 fn a_shared_pool_is_cloned_before_an_update() {
     unsafe {
-        let pool = avocet_arena_new(4);
-        let _ = avocet_arena_insert(pool, 5, std::ptr::null_mut());
-        assert_eq!(avocet_cow_pool(pool), pool, "unique: no copy");
+        let word = ValueDescriptorV1::trivial(8, 8);
+        let insert = |pool: *mut u8, mut value: i64| {
+            let mut id = [0; 2];
+            assert_eq!(
+                avocet_arena_insert_owned_v1(pool, (&raw mut value).cast(), &mut id),
+                ARENA_OK
+            );
+        };
+        let mut pool = std::ptr::null_mut();
+        assert_eq!(avocet_arena_new_v1(4, &word, &mut pool), ARENA_OK);
+        insert(pool, 5);
+        let mut copy = std::ptr::null_mut();
+        assert_eq!(avocet_arena_cow_owned_v1(pool, &mut copy), ARENA_OK);
+        assert_eq!(copy, pool, "unique: no copy");
 
         avocet_dup(pool);
-        let copy = avocet_cow_pool(pool);
+        assert_eq!(avocet_arena_cow_owned_v1(pool, &mut copy), ARENA_OK);
         assert_ne!(copy, pool);
-        let _ = avocet_arena_insert(copy, 6, std::ptr::null_mut());
+        insert(copy, 6);
         assert_eq!(avocet_arena_len(pool), 1);
         assert_eq!(avocet_arena_len(copy), 2);
         assert!(avocet_is_unique(pool));

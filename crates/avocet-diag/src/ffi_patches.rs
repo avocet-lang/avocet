@@ -4,6 +4,9 @@
 //!   `.to_owned()` copy patch (`safe_auto_apply: true`).
 //! - `E6022 (ffi_unchecked_null)`: a nullable C pointer (`ffi.Ptr<T>?`) is used unchecked →
 //!   `?? return <fallback>` guard patch.
+//! - `E6010` / `E2044` (RFC-0025 §4): an `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, or
+//!   `TaskScope` is stored inside an optional, `Result`, tuple, record, enum, or collection →
+//!   guidance patch without edits.
 //! - `W6030 (ffi_missing_defer)`: a C resource creator (`*_open`, `*_create`, `malloc`) or an
 //!   `ffi.pin` guard is not released through `defer` → `defer ...` insertion patch.
 
@@ -88,6 +91,83 @@ pub fn build_ffi_view_escape(
         },
     };
     builder.with_patch(patch).build()
+}
+
+/// Scope-bound value that an optional, `Result`, tuple, record, enum, or collection stores
+/// (RFC-0025 §4).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ScopedValueKind {
+    /// `ffi.View<T>`: reported as `E6010`.
+    FfiView,
+    /// `ffi.PinGuard<T>`: reported as `E6010`.
+    FfiPinGuard,
+    /// `TaskHandle<T>` or `TaskScope`: reported as `E2044`.
+    Task,
+}
+
+impl ScopedValueKind {
+    pub fn code(self) -> ErrorCode {
+        match self {
+            Self::FfiView | Self::FfiPinGuard => ErrorCode::E6010,
+            Self::Task => ErrorCode::E2044,
+        }
+    }
+}
+
+/// Builds the RFC-0025 §4 diagnostic for a scope-bound value stored inside an optional,
+/// `Result`, tuple, record, enum, or collection: `E6010` for FFI types, `E2044` for task
+/// types. The value is valid only in a plain local or parameter, so the patch explains what to
+/// keep instead and has no edits.
+pub fn build_scoped_value_storage(
+    source: &SourceFile,
+    kind: ScopedValueKind,
+    message: impl Into<String>,
+    primary_span: ByteSpan,
+    primary_label: impl Into<String>,
+    secondary: Option<(ByteSpan, String)>,
+) -> Diagnostic {
+    let mut builder = Diagnostic::builder(kind.code(), message).with_span(source.diagnostic_span(
+        primary_span,
+        SpanRole::Primary,
+        Some(primary_label.into()),
+        true,
+    ));
+    if let Some((span, label)) = secondary {
+        builder = builder.with_span(source.diagnostic_span(
+            span,
+            SpanRole::Secondary,
+            Some(label),
+            false,
+        ));
+    }
+    let (title, strategy, hint) = match kind {
+        ScopedValueKind::FfiView => (
+            "Store an owned copy instead of the 'ffi.View<T>'",
+            "use_owned_value",
+            "'ffi.View<T>' borrows memory owned by C/Python and is valid only as a plain local or parameter; call '.to_owned()' and store the owned 'T'.",
+        ),
+        ScopedValueKind::FfiPinGuard => (
+            "Keep the 'ffi.PinGuard<T>' in a plain local",
+            "keep_guard_local",
+            "'ffi.PinGuard<T>' is valid only as a plain local or parameter; bind it with 'let' and release it with 'defer guard.release()'.",
+        ),
+        ScopedValueKind::Task => (
+            "Keep 'TaskScope' and 'TaskHandle' in plain locals inside 'task.scope(|s| ...)'",
+            "confine_task_to_scope",
+            "'TaskHandle<T>' and 'TaskScope' are valid only as plain locals or parameters inside 'task.scope'; await each handle there instead of storing it.",
+        ),
+    };
+    builder
+        .with_patch(Patch {
+            patch_id: "p1".to_string(),
+            title: title.to_string(),
+            strategy: strategy.to_string(),
+            confidence: 0.88,
+            safe_auto_apply: false,
+            hint: Some(hint.to_string()),
+            edits: Vec::new(),
+        })
+        .build()
 }
 
 /// Fallback statement used by an `E6022` guard, chosen from the enclosing function's return

@@ -1,0 +1,82 @@
+// Closures keep each capture at its own width (RFC-0025 stage 4): two-word handles, narrow
+// scalars, floats, `()`, containers, records, tuples, enums and other closures.
+
+enum Msg { Link(Id<str>, str), Quit }
+struct Row { id: Id<str>, s: str }
+
+fn name(p: Pool<str>, at: Id<str>?) -> str {
+    return match at {
+        Some(id) => p.get(id) ?? "gone",
+        none => "none",
+    }
+}
+
+fn handles(a: Id<str>, b: Id<str>?, s: str) -> fn(Pool<str>) -> str {
+    return |p: Pool<str>| "{name(p, Some(a))} {name(p, b)} {s}"
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x)
+}
+
+fn scalars() -> fn(i64) -> i64 {
+    let a: i8 = -5
+    let b: u8 = 250
+    let c: i16 = -300
+    let d: i32 = -70000
+    let e: u32 = 4000000000
+    let f: u64 = 77
+    let g: f32 = 1.5
+    let h = 2.25
+    let i = true
+    let unit = ()
+    return |x: i64| {
+        let floats = i64(g * 2.0) + i64(h * 4.0)
+        let whole = i64(a) + i64(b) + i64(c) + i64(d) + i64(e) + i64(f)
+        if i { x + whole + floats } else { 0 }
+    }
+}
+
+fn values(p: Pool<str>, a: Id<str>) {
+    let m: {str: i64} = {"a{1}": 5}
+    let r = Row { id: a, s: "r{2}" }
+    let t = (a, "t{3}")
+    let e = Msg.Link(a, "e{4}")
+    let ids: [Id<str>] = [a, a]
+    let maybe: [Id<str>?] = [Some(a), none]
+    let inner = |x: i64| x + m["a1"]
+    let f = |x: i64| {
+        let base = inner(x) + ids.len() + maybe.len()
+        let k = match e {
+            Msg.Link(id, s) => if id == r.id { s.len() } else { 0 },
+            Msg.Quit => 100,
+        }
+        base + k + r.s.len() + t.1.len()
+    }
+    println(apply(f, 1))
+    let mut fs = [f]
+    fs.push(|x: i64| x)
+    for g in fs {
+        println(g(10))
+    }
+    for i in 0..3 {
+        let c = |x: i64| if t.0 == a { x + i } else { 0 }
+        println(c(1))
+    }
+    println(p.len())
+}
+
+pub fn main() {
+    let mut p = Pool.new<str>()
+    let a = p.insert("one")
+    let f = handles(a, Some(a), "s{1}")
+    let g = handles(a, none, "s{2}")
+    println(f(p))
+    println(g(p))
+    println(scalars()(0))
+    values(p, a)
+    let is_none = |o: Id<str>?| o == none
+    println("{is_none(none)} {is_none(Some(a))}")
+    p.remove(a)
+    println(f(p))
+}

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from measure_baseline import EMPTY, SIZES, build, run
+from measure_baseline import EMPTY, SIZES, avocet_bin, build, run
 
 
 def output(program):
@@ -139,11 +139,11 @@ def main():
         "runs": args.runs,
         "baseline": {
             "revision": args.baseline_revision,
-            "version": run([baseline / "avocet.exe", "--version"]).stdout.decode().strip(),
+            "version": run([avocet_bin(baseline), "--version"]).stdout.decode().strip(),
         },
         "candidate": {
             "revision": args.candidate_revision,
-            "version": run([candidate / "avocet.exe", "--version"]).stdout.decode().strip(),
+            "version": run([avocet_bin(candidate), "--version"]).stdout.decode().strip(),
         },
         "startup_ms": [round(value, 3) for value in startup_ms],
         "cases": results,

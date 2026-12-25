@@ -87,3 +87,7 @@ error: AOT build failed: failed to compile native CFG function 'main': Compilati
 `Pool<Id<T>>`와 `Pool<Id<T>?>`가 `check`를 통과한 뒤 Cranelift에서 `i128` 원소를 `i64` arena ABI로 전달해 verifier 오류를 냈다. `cfg_body_supported`가 이 원소들을 지원 값으로 분류했기 때문이다. 지원 판정에서만 두 워드 Id와 niche Optional Id를 제외해, 지역 변수·사용된 구조체 필드·매개변수·반환값에서 `check`, `run`, Debug/Release build 요청이 모두 같은 E4017을 내도록 수정했다. 저장 배치와 Pool 런타임 ABI는 바꾸지 않았다.
 
 회귀 테스트와 기존 arena/LLVM 테스트가 통과했다. Release 요청도 native precheck 단계에서 같은 진단으로 종료되므로 LLVM 직접 lowering은 이 타입에 실행되지 않는다. 두 워드 값을 실제 풀에 저장하는 지원은 별도 설계 및 RFC-0025 승인 이후 범위다.
+
+## 후속
+
+`0.1.6-w4`에서 풀을 `ValueDescriptorV1`으로 옮겨 `Pool<Id<T>>`와 `Pool<Id<T>?>`를 지원한다([풀 설계](../design/memory/pool-and-handle.md)). 이 문서의 E4017 진단과 그 회귀 테스트는 실행 테스트로 바뀌었다.

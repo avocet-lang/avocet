@@ -32,6 +32,7 @@ pub use index::{
     SymbolMember, SymbolQueryMatch, SymbolQueryResponse, UsageSite, build_module_index,
     estimate_tokens, index_module_documentation, module_name_from_path,
 };
+pub use lower::refine_expr_ty;
 pub use modules::{ExportedMethod, ModuleExport, ModuleRegistry, ProjectHirResult};
 pub use ty::{Ty, int_literal_value};
 pub use value_eq::{
@@ -40,7 +41,8 @@ pub use value_eq::{
     ValueEqRequirement, has_primitive_equality,
 };
 pub use value_layout::{
-    AbiLowering, MemoryLayout, ValueLayouts, ValueRepresentation, is_niche_optional, needs_rc,
+    AbiLowering, BOX_PAYLOAD_OFFSET, MemoryLayout, ValueLayouts, ValueRepresentation,
+    is_niche_optional, needs_rc,
 };
 
 /// A resolved source reference and the declaration it denotes.
@@ -270,6 +272,86 @@ fn bad(
                 .iter()
                 .all(|d| !d.message.contains("Map value")),
             "Map equality over u8 values is accepted, got {:?}",
+            hir.diagnostics
+        );
+        assert!(
+            hir.diagnostics
+                .iter()
+                .all(|d| !d.message.contains("<error>")),
+            "equality diagnostics must not expose '<error>', got {:#?}",
+            hir.diagnostics
+        );
+        assert!(
+            hir.diagnostics.iter().any(|d| d
+                .message
+                .contains("through Result.Ok payload -> Handler.run")),
+            "expected Err(\"err\") == Ok(a) to report Handler.run, got {:#?}",
+            hir.diagnostics
+        );
+    }
+
+    #[test]
+    fn allows_left_none_and_two_sided_result_equality_without_error_ty() {
+        let src = SourceFile::new(
+            "eq_hotfix.avo",
+            r#"
+struct Point { x: i64, y: i64 }
+
+fn ok(oi: i64?, op: Point?, r: Result<i64, str>) -> bool {
+    let _a = none == oi
+    let _b = none != oi
+    let _c = none == op
+    let _d = none != op
+    let _e = none == none
+    let _f = none != none
+    let _g = Ok(1) == Ok(1)
+    let _h = Ok(1) != Ok(2)
+    let _i = Ok(1) == Err("e")
+    let _j = Ok(1) != Err("e")
+    let _k = Err("e") == Ok(1)
+    let _l = Err("e") != Ok(1)
+    let _m = Err("a") == Err("a")
+    let _n = Err("a") != Err("b")
+    let _o = Ok(1) == r
+    let _p = r == Ok(1)
+    let _q = Err("e") == r
+    let _r = r == Err("e")
+    return _a
+}
+"#,
+        );
+        let parsed = avocet_parser::parse(&src);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let hir = lower_and_check(&src, &parsed.program);
+        assert!(
+            hir.diagnostics.is_empty(),
+            "expected zero diagnostics, got:\n{:#?}",
+            hir.diagnostics
+        );
+
+        let mismatched = SourceFile::new(
+            "eq_hotfix_bad.avo",
+            r#"
+fn bad() -> bool {
+    let _m1 = Err("a") == Err(1)
+    let _m2 = Ok(1) == Ok("a")
+    let _m3 = Ok(1) == Err(unknown_var)
+    return _m1
+}
+"#,
+        );
+        let parsed = avocet_parser::parse(&mismatched);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let hir = lower_and_check(&mismatched, &parsed.program);
+        assert!(
+            hir.has_errors(),
+            "expected errors for bad Result comparisons"
+        );
+        assert!(
+            hir.diagnostics
+                .iter()
+                .all(|d| !d.message.contains("<error>")),
+            "diagnostics must not expose '<error>', got:\n{:#?}",
             hir.diagnostics
         );
     }

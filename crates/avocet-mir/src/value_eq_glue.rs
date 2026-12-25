@@ -61,6 +61,8 @@ pub fn visit_contract_equalities(expr: &HirExpr, visit: &mut dyn FnMut(&Ty, Byte
     match &expr.kind {
         HirExprKind::Binary { op, left, right } => {
             if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                && !matches!(left.kind, HirExprKind::NoneLit)
+                && !matches!(right.kind, HirExprKind::NoneLit)
                 && !avocet_hir::has_primitive_equality(&left.ty)
             {
                 visit(&left.ty, expr.span);
@@ -142,15 +144,6 @@ pub fn map_equality_callees(cfg: &MirCfgBody) -> Vec<String> {
         }
     }
     callees
-}
-
-/// The Record type of `plan` whose equality function needs a work stack: one with more than
-/// one direct recursive field (see `ValueEqPlan::self_recursive_fields`).
-pub fn work_stack_record(plan: &ValueEqPlan) -> Option<&Ty> {
-    (0..plan.nodes.len())
-        .map(|index| ValueEqPlanId(index as u32))
-        .find(|id| plan.self_recursive_fields(*id).len() > 1)
-        .map(|id| &plan.node(id).ty)
 }
 
 /// Whether `name` is a generated equality function.
@@ -594,6 +587,11 @@ impl BodyBuilder<'_, '_> {
     /// cursors, and defers the pairs of the other fields to an explicit work stack. The native
     /// stack therefore does not grow with the value depth, and a Record with one recursive
     /// field (a linked list) needs no stack at all.
+    ///
+    /// The work stack is one List that holds the two values of a pair next to each other. Its
+    /// elements are borrowed references of the type `ffi.Ptr<T>`, which every backend
+    /// represents as the Record's own pointer and Perceus does not count, so a comparison
+    /// changes no reference count.
     fn recursive_record(
         &mut self,
         fields: &[(String, ValueEqPlanId)],
@@ -602,14 +600,18 @@ impl BodyBuilder<'_, '_> {
         b: LocalId,
         ty: &Ty,
     ) -> MirBlock {
-        let list_ty = Ty::List(Box::new(ty.clone()));
+        let reference = Ty::Named {
+            name: avocet_ffi::FFI_PTR.to_string(),
+            args: vec![ty.clone()],
+        };
+        let list_ty = Ty::List(Box::new(reference.clone()));
         let x = self.local("x", ty.clone(), true, true, false);
         let y = self.local("y", ty.clone(), true, true, false);
         let stack = (edges.len() > 1).then(|| {
             (
-                self.local("xs", list_ty.clone(), true, false, false),
-                self.local("ys", list_ty.clone(), true, false, false),
+                self.local("stack", list_ty.clone(), true, false, false),
                 self.local("top", Ty::I64, true, false, false),
+                self.local("next", Ty::I64, true, false, false),
             )
         });
         let (cx, cy) = (local(x, ty), local(y, ty));
@@ -628,35 +630,41 @@ impl BodyBuilder<'_, '_> {
         // current pair has been read.
         for &edge in edges.iter().skip(1).rev() {
             let (p, q) = (self.edge_binding("p", ty), self.edge_binding("q", ty));
-            let (xs, ys, top) = stack.expect("several recursive fields use the work stack");
+            let (pairs, top, next) = stack.expect("several recursive fields use the work stack");
+            let top_value = || local(top, &Ty::I64);
+            let slot = |at| index(pairs, at, &list_ty, &reference);
+            let (pr, qr) = (
+                self.edge_binding("pr", &reference),
+                self.edge_binding("qr", &reference),
+            );
             let push = block(
                 vec![
+                    let_(pr, local(p, ty)),
+                    let_(qr, local(q, ty)),
                     MirStmt::Expr(if_else(
                         binary(
                             BinaryOp::Lt,
-                            local(top, &Ty::I64),
-                            field(&local(xs, &list_ty), "len", &Ty::I64),
+                            top_value(),
+                            field(&local(pairs, &list_ty), "len", &Ty::I64),
                             Ty::Bool,
                         ),
                         block(
                             vec![
-                                assign(index(xs, top, &list_ty, ty), local(p, ty)),
-                                assign(index(ys, top, &list_ty, ty), local(q, ty)),
+                                assign(slot(top), local(pr, &reference)),
+                                assign(local(next, &Ty::I64), plus(top_value(), 1)),
+                                assign(slot(next), local(qr, &reference)),
                             ],
                             None,
                         ),
                         Some(block(
                             vec![
-                                MirStmt::Expr(push_call(xs, &list_ty, local(p, ty))),
-                                MirStmt::Expr(push_call(ys, &list_ty, local(q, ty))),
+                                MirStmt::Expr(push_call(pairs, &list_ty, local(pr, &reference))),
+                                MirStmt::Expr(push_call(pairs, &list_ty, local(qr, &reference))),
                             ],
                             None,
                         )),
                     )),
-                    assign(
-                        local(top, &Ty::I64),
-                        binary(BinaryOp::Add, local(top, &Ty::I64), int_lit(1), Ty::I64),
-                    ),
+                    assign(top_value(), plus(top_value(), 2)),
                 ],
                 None,
             );
@@ -680,7 +688,7 @@ impl BodyBuilder<'_, '_> {
         );
         let exhausted = match stack {
             None => block(vec![return_bool(true)], None),
-            Some((xs, ys, top)) => block(
+            Some((pairs, top, next)) => block(
                 vec![
                     MirStmt::Expr(if_else(
                         binary(BinaryOp::Eq, local(top, &Ty::I64), int_lit(0), Ty::Bool),
@@ -689,10 +697,11 @@ impl BodyBuilder<'_, '_> {
                     )),
                     assign(
                         local(top, &Ty::I64),
-                        binary(BinaryOp::Sub, local(top, &Ty::I64), int_lit(1), Ty::I64),
+                        binary(BinaryOp::Sub, local(top, &Ty::I64), int_lit(2), Ty::I64),
                     ),
-                    assign(cx.clone(), index(xs, top, &list_ty, ty)),
-                    assign(cy.clone(), index(ys, top, &list_ty, ty)),
+                    assign(local(next, &Ty::I64), plus(local(top, &Ty::I64), 1)),
+                    assign(cx.clone(), index(pairs, top, &list_ty, &reference)),
+                    assign(cy.clone(), index(pairs, next, &list_ty, &reference)),
                 ],
                 None,
             ),
@@ -708,10 +717,10 @@ impl BodyBuilder<'_, '_> {
         )));
 
         let mut stmts = vec![let_(x, local(a, ty)), let_(y, local(b, ty))];
-        if let Some((xs, ys, top)) = stack {
-            stmts.push(let_(xs, list_lit(&list_ty)));
-            stmts.push(let_(ys, list_lit(&list_ty)));
+        if let Some((pairs, top, next)) = stack {
+            stmts.push(let_(pairs, list_lit(&list_ty)));
             stmts.push(let_(top, int_lit(0)));
+            stmts.push(let_(next, int_lit(0)));
         }
         stmts.push(MirStmt::While {
             condition: bool_lit(true),
@@ -969,6 +978,10 @@ fn return_bool(value: bool) -> MirStmt {
         value: Some(bool_lit(value)),
         span: SPAN,
     }
+}
+
+fn plus(value: MirExpr, offset: i64) -> MirExpr {
+    binary(BinaryOp::Add, value, int_lit(offset), Ty::I64)
 }
 
 fn index(list: LocalId, at: LocalId, list_ty: &Ty, element_ty: &Ty) -> MirExpr {

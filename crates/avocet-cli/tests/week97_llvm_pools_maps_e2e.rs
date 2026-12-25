@@ -448,7 +448,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
     let source = dir.join("map_unsupported_value.avo");
     fs::write(
         &source,
-        "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
+        "enum Wrap {\n    One(fn(u64) -> ())\n}\nfn main() {\n    let values: {i64: Wrap} = {:}\n    println(\"{values.len}\")\n}\n",
     )
     .unwrap();
     for command in ["check", "run", "build"] {
@@ -462,7 +462,7 @@ fn unsupported_map_value_reports_its_structural_reason() {
         let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
         assert!(diagnostic.contains("E4017"), "{diagnostic}");
         assert!(
-            diagnostic.contains("tagged payload exceeds the current one-word storage"),
+            diagnostic.contains("function signature is not supported by the native callable ABI"),
             "{diagnostic}"
         );
         assert!(diagnostic.contains("let values:"), "{diagnostic}");
@@ -803,26 +803,31 @@ fn main() {
 }
 
 #[test]
-fn multi_word_enum_payload_still_reports_e4017() {
-    let dir = scratch("multi_word_enum_limit");
+fn a_map_holds_enums_with_two_word_payloads() {
+    let dir = scratch("multi_word_enum");
     let source = dir.join("multi_word_enum.avo");
     fs::write(
         &source,
-        "struct Item { value: i64 }\nenum Entry {\n    Empty\n    Handle(Id<Item>)\n}\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 1 })\n    let values: {i64: Entry} = {1: Entry.Handle(id)}\n    println(values.len)\n}\n",
+        "struct Item { value: i64 }\nenum Entry {\n    Empty\n    Handle(Id<Item>)\n}\nfn main() {\n    let mut pool = Pool.new<Item>()\n    let id = pool.insert(Item { value: 7 })\n    let values: {i64: Entry} = {1: Entry.Handle(id), 2: Entry.Empty}\n    let found = match values[1] {\n        Entry.Handle(at) => (pool.get(at) ?? Item { value: -1 }).value,\n        Entry.Empty => 0,\n    }\n    println(\"{values.len} {found}\")\n}\n",
     )
     .unwrap();
-    let out = avocet()
-        .arg("check")
-        .arg("--error-format")
-        .arg("ai-json")
+    let run = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("run")
         .arg(&source)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["code"], "E4017", "{report}");
-    assert!(diagnostic.to_string().contains("one-word"), "{report}");
+    assert_eq!(stdout(&run), "2 7\n", "{}", text(&run));
+    for release in [false, true] {
+        let executable = exe(&dir, if release { "release" } else { "debug" });
+        let out = build(&source, release, &executable);
+        assert!(out.status.success(), "{}", text(&out));
+        let run = Command::new(executable)
+            .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+            .output()
+            .unwrap();
+        assert_eq!(stdout(&run), "2 7\n", "{}", text(&run));
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2138,6 +2143,116 @@ fn main() {
         16,
         &["clif_roundtrip_opt", "clif_roundtrip_res", "clif_read_map"],
         Some("3424\n"),
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn narrow_integer_tuple_record_fields_match_across_cranelift_and_llvm() {
+    let dir = scratch("narrow_tuple_fields_src");
+    let source = dir.join("narrow_tuple_fields.avo");
+    fs::write(
+        &source,
+        r#"struct S {
+    small: (i32, u8)
+}
+
+struct Wide {
+    tag: u8
+    packed: (i8, u16, i32, u8)
+    label: str
+}
+
+fn llvm_make_s(a: i32, b: u8) -> S {
+    return S { small: (a, b) }
+}
+
+fn llvm_read_s(s: S) -> i64 {
+    return i64(s.small.0) * 1000 + i64(s.small.1)
+}
+
+fn clif_make_s(a: i32, b: u8) -> S {
+    let _ = "a\nb".lines()
+    return S { small: (a, b) }
+}
+
+fn clif_read_s(s: S) -> i64 {
+    let _ = "a\nb".lines()
+    return i64(s.small.0) * 1000 + i64(s.small.1)
+}
+
+fn clif_cow_update(w: Wide, next_b: u8) -> Wide {
+    let _ = "a\nb".lines()
+    let mut copy = w
+    copy.tag = next_b
+    return copy
+}
+
+fn llvm_read_wide(w: Wide) -> i64 {
+    return i64(w.tag) + i64(w.packed.0) + i64(w.packed.1) + i64(w.packed.2) + i64(w.packed.3) + w.label.len
+}
+
+fn run_all() -> i64 {
+    // Direct reproducer from technical-debt.md: LLVM Release previously read 255 instead of 200.
+    let s0 = S { small: (12, 200) }
+    assert i64(s0.small.0) == 12
+    assert i64(s0.small.1) == 200
+
+    // Cranelift -> LLVM and LLVM -> Cranelift boundaries in both directions.
+    let from_clif = clif_make_s(34, 200)
+    assert llvm_read_s(from_clif) == 34200
+    assert clif_read_s(from_clif) == 34200
+
+    let from_llvm = llvm_make_s(-5, 250)
+    assert clif_read_s(from_llvm) == -4750
+    assert llvm_read_s(from_llvm) == -4750
+
+    // Standalone narrow tuple and multi-width tuple inside a COW-copied record.
+    let pair: (i32, u8) = (-100, 200)
+    assert i64(pair.0) == -100
+    assert i64(pair.1) == 200
+
+    let w0 = Wide {
+        tag: 201,
+        packed: (-7, 40000, -1000, 200),
+        label: "ab" + "cd",
+    }
+    let w1 = clif_cow_update(w0, 202)
+    // w0 must keep its original narrow tuple and tag bytes after COW copy.
+    assert llvm_read_wide(w0) == 201 - 7 + 40000 - 1000 + 200 + 4
+    assert llvm_read_wide(w1) == 202 - 7 + 40000 - 1000 + 200 + 4
+
+    return i64(s0.small.1) * 100000 + llvm_read_wide(w1)
+}
+
+test "narrow integer tuple fields" {
+    assert run_all() == 20039399
+}
+
+fn main() {
+    println(run_all())
+}
+"#,
+    )
+    .unwrap();
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+
+    // Only the three `clif_*` helpers stay on Cranelift (via `str.lines()`); `llvm_make_s`,
+    // `llvm_read_s`, `llvm_read_wide`, `run_all`, and `main` all compile with LLVM.
+    debug_and_release(
+        "narrow_tuple_fields",
+        &source,
+        8,
+        5,
+        &["clif_make_s", "clif_read_s", "clif_cow_update"],
+        Some("20039399\n"),
     );
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,15 @@
+// Builds, reads and drops a list of 64 owned strings 100,000 times.
+pub fn main() {
+    let mut sum = 0
+    for round in 0..100000 {
+        let mut words: [str] = []
+        for i in 0..64 {
+            words.push("w{i}")
+        }
+        words[round % 64] = "changed"
+        let last = words[63]
+        let changed = words[round % 64]
+        sum = (sum + last.len() + changed.len() + words.len()) % 1000003
+    }
+    println(sum)
+}

@@ -1,27 +1,21 @@
 //! Runtime layout selection and callable adapters for native values.
 
 use avocet_hir::Ty;
-use avocet_rt::{MapKeyKind, ValueKind};
+use avocet_mir::{ReleaseClass, ReleasePlan, RuntimeRelease};
+use avocet_rt::MapKeyKind;
 use cranelift_codegen::ir::{AbiParam, InstBuilder, Signature, types};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
 
-use super::{FuncId, RtFuncs, clif_val_ty};
+use super::{FuncId, ProgramMeta, RtFuncs, clif_val_ty};
 
-pub(super) fn value_kind(ty: &Ty) -> Option<ValueKind> {
-    match ty {
-        Ty::Str => Some(ValueKind::String),
-        Ty::List(elem) if **elem == Ty::Str => Some(ValueKind::StringList),
-        Ty::List(elem) if !avocet_mir::needs_rc(elem) => Some(ValueKind::List),
-        Ty::Map { key, .. } if map_key(key) => Some(ValueKind::Map),
-        Ty::Fn { params, ret } if params.iter().all(callable_word) && callable_word(ret) => {
-            Some(ValueKind::Closure)
-        }
-        Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit => Some(ValueKind::Scalar),
-        Ty::Named { name, .. } if name == avocet_ffi::PY_OBJECT => Some(ValueKind::PythonObject),
-        Ty::Named { name, .. } if name == avocet_ffi::PY_ERROR => Some(ValueKind::PythonError),
-        _ => None,
-    }
+/// Whether `ty` is a `Map<str, V>` value type supported by the JSON serializer (`jit_json.rs`).
+pub(super) fn json_map_value_supported(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Str | Ty::I64 | Ty::U64 | Ty::Bool | Ty::F64 | Ty::F32 | Ty::Unit
+    ) || matches!(ty, Ty::List(elem) if **elem == Ty::Str || !avocet_mir::needs_rc(elem))
+        || matches!(ty, Ty::Map { key, .. } if map_key(key))
 }
 
 pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
@@ -32,64 +26,34 @@ pub(super) fn map_key_kind(ty: &Ty) -> Option<MapKeyKind> {
     }
 }
 
-/// A parameter or return type of a function value: one machine word (an integer but `u64`, float,
-/// `bool`, `()` or a pointer to a heap value) or an `std.arena.Id` handle (two words, `i128`).
-/// An indirect call passes arguments borrowed and the adapter takes the references an
-/// `owned` parameter needs, so a heap value of any layout follows the direct-call rules.
-pub(super) fn callable_word(ty: &Ty) -> bool {
-    avocet_mir::map_value::native_callable_value(ty)
-}
-
 pub(super) fn map_key(ty: &Ty) -> bool {
-    matches!(ty, Ty::I64 | Ty::Bool | Ty::Str)
+    avocet_mir::map_value::is_supported_map_key(ty)
 }
 
-pub(super) fn is_str_pair_list(ty: &Ty) -> bool {
-    matches!(ty, Ty::List(pair) if matches!(pair.as_ref(), Ty::Tuple(fields) if fields.as_slice() == [Ty::Str, Ty::Str]))
-}
-
-pub(super) fn drop_symbol(ty: &Ty) -> Option<&'static str> {
-    if matches!(ty, Ty::Optional(inner) if **inner == Ty::Str) {
-        return Some("avocet_optional_str_drop");
-    }
-    if is_str_pair_list(ty) {
-        return Some("avocet_list_drop_str_pairs");
-    }
-    if matches!(ty, Ty::List(elem) if matches!(elem.as_ref(), Ty::Fn { .. }) && value_kind(elem).is_some())
-    {
-        return Some("avocet_list_drop_closures");
-    }
-    if ty.named_type_name() == Some(avocet_hir::ty::TENSOR) {
-        return Some("avocet_tensor_drop");
-    }
-    if matches!(ty, Ty::List(row)
-        if matches!(row.as_ref(), Ty::List(cell)
-            if matches!(cell.as_ref(), Ty::Optional(text) if **text == Ty::Str)))
-    {
-        return Some("avocet_list_drop_optional_str_lists");
-    }
-    if ty
-        .named_type_name()
-        .is_some_and(avocet_hir::ty::is_db_handle)
-    {
-        return Some("avocet_db_drop");
-    }
-    if ty
-        .named_type_name()
-        .is_some_and(avocet_hir::ty::is_network_handle)
-    {
-        return Some("avocet_net_drop");
-    }
-    if matches!(ty, Ty::Map { key, .. } if map_key(key)) {
-        return Some("avocet_map_drop_v1");
-    }
-    match value_kind(ty)? {
-        ValueKind::Map => Some("avocet_map_drop_v1"),
-        ValueKind::Closure => Some("avocet_closure_drop"),
-        ValueKind::PythonObject => Some("avocet_py_object_drop"),
-        ValueKind::PythonError => Some("avocet_py_error_drop"),
+/// Returns the direct `CORE_FNS` drop symbol for a [`ReleasePlan`] when one exists (runtime
+/// handles other than `str` and lists of closures). All other managed plans use either inline
+/// fast-path list/str drops or `compile_planned_release`.
+pub(super) fn drop_symbol_from_plan(plan: &ReleasePlan) -> Option<&'static str> {
+    match &plan.root().release {
+        ReleaseClass::Runtime(RuntimeRelease::String) => None,
+        ReleaseClass::Runtime(kind) => Some(kind.clone().drop_symbol()),
+        ReleaseClass::List(elem)
+            if matches!(
+                plan.nodes[*elem].release,
+                ReleaseClass::Runtime(RuntimeRelease::Closure)
+            ) =>
+        {
+            Some("avocet_list_drop_closures")
+        }
         _ => None,
     }
+}
+
+/// Convenience wrapper deriving the direct `CORE_FNS` drop symbol from `meta`'s cached
+/// [`ReleasePlanner`].
+pub(super) fn drop_symbol(meta: &ProgramMeta<'_>, ty: &Ty) -> Option<&'static str> {
+    let plan = meta.plan_release(ty).ok()?;
+    drop_symbol_from_plan(&plan)
 }
 
 pub(super) fn is_native_handle_call(callee: &str) -> bool {
@@ -103,23 +67,9 @@ pub(super) fn closure_target(callee: &str) -> Option<&str> {
     callee.strip_prefix("value.__closure$")
 }
 
-pub(super) fn from_word(
-    b: &mut FunctionBuilder<'_>,
-    word: cranelift_codegen::ir::Value,
-    ty: &Ty,
-) -> cranelift_codegen::ir::Value {
-    use cranelift_codegen::ir::MemFlags;
-    match ty {
-        Ty::F64 => b.ins().bitcast(types::F64, MemFlags::new(), word),
-        Ty::F32 => {
-            let word = b.ins().ireduce(types::I32, word);
-            b.ins().bitcast(types::F32, MemFlags::new(), word)
-        }
-        _ => word,
-    }
-}
-
-pub(super) fn coerce_float(
+/// A call argument or stored value in the representation of its declared type `ty`:
+/// a float literal at the declared width, a literal `none` as a whole `Id<T>?`.
+pub(super) fn coerce_arg(
     b: &mut FunctionBuilder<'_>,
     value: cranelift_codegen::ir::Value,
     ty: &Ty,
@@ -127,6 +77,7 @@ pub(super) fn coerce_float(
     match (b.func.dfg.value_type(value), ty) {
         (types::F64, Ty::F32) => b.ins().fdemote(types::F32, value),
         (types::F32, Ty::F64) => b.ins().fpromote(types::F64, value),
+        (types::I64, ty) if clif_val_ty(ty) == types::I128 => b.ins().uextend(types::I128, value),
         _ => value,
     }
 }
@@ -139,12 +90,16 @@ pub(super) fn signature(mut sig: Signature, params: &[Ty], ret: &Ty) -> Signatur
     sig
 }
 
+/// The entry of a closure of `target`: it takes the closure and the call's arguments, adds the
+/// reference an owned parameter consumes, loads the captures from the environment laid out as
+/// `env` and calls `target`.
 pub(super) fn compile_adapter<M: Module>(
     module: &mut M,
     rt: &RtFuncs,
     target: FuncId,
     ty: &Ty,
     captures: &[Ty],
+    env: Option<&avocet_hir::MemoryLayout>,
     owned: &[bool],
 ) -> Result<FuncId, String> {
     let Ty::Fn { params, ret } = ty else {
@@ -156,8 +111,9 @@ pub(super) fn compile_adapter<M: Module>(
         .declare_anonymous_function(&ctx.func.signature)
         .map_err(|e| e.to_string())?;
     let target = module.declare_func_in_func(target, &mut ctx.func);
-    let capture = avocet_rt::core_fn_index("avocet_closure_capture").unwrap();
-    let capture = module.declare_func_in_func(rt.core[capture], &mut ctx.func);
+    let env_fn = avocet_rt::core_fn_index("avocet_closure_env_v1")
+        .ok_or("missing runtime function avocet_closure_env_v1")?;
+    let env_fn = module.declare_func_in_func(rt.core[env_fn], &mut ctx.func);
     let dup = module.declare_func_in_func(rt.dup, &mut ctx.func);
     let mut fctx = FunctionBuilderContext::new();
     let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
@@ -172,11 +128,12 @@ pub(super) fn compile_adapter<M: Module>(
             b.ins().call(dup, &[arg]);
         }
     }
-    for (index, ty) in captures.iter().enumerate() {
-        let index = b.ins().iconst(types::I64, index as i64);
-        let call = b.ins().call(capture, &[closure, index]);
-        let word = b.inst_results(call)[0];
-        args.push(from_word(&mut b, word, ty));
+    if let Some(env) = env {
+        let call = b.ins().call(env_fn, &[closure]);
+        let values = b.inst_results(call)[0];
+        for (ty, offset) in captures.iter().zip(&env.field_offsets) {
+            args.push(super::load_layout_value(&mut b, values, *offset as i32, ty));
+        }
     }
     let call = b.ins().call(target, &args);
     let result = b.inst_results(call)[0];

@@ -1,0 +1,64 @@
+// Unannotated bindings (`let out = none`, `Err(e)`, `[]`, `{:}`) take the type of the use that
+// expects one: a return, an element, a payload, a branch (0.1.6-w7).
+struct Item { value: i64 }
+enum Slot { Held(Id<Item>?) }
+
+fn returned() -> Id<Item>? {
+    let out = none
+    return out
+}
+
+fn result(first: bool, id: Id<Item>) -> Result<Id<Item>, str> {
+    if first {
+        return Ok(id)
+    }
+    let out = Err("e" + "!")
+    return out
+}
+
+fn element() -> (Id<Item>?, i64) {
+    let out = none
+    return (out, 2)
+}
+
+fn payload() -> Slot {
+    let out = none
+    return Slot.Held(out)
+}
+
+fn branch(id: Id<Item>, first: bool) -> Id<Item>? {
+    let out = none
+    let copy = out
+    let picked = if first { copy } else { Some(id) }
+    return picked
+}
+
+fn containers() -> i64 {
+    let list = []
+    let map = {:}
+    let both: ([Id<Item>?], {i64: Id<Item>?}) = (list, map)
+    return both.0.len() + both.1.len
+}
+
+fn score() -> i64 {
+    let mut items = Pool.new<Item>()
+    let id = items.insert(Item { value: 1 })
+    let mut n = 0
+    if returned() == none { n += 1 }
+    if result(true, id) == Ok(id) { n += 1 }
+    if result(false, id) == Err("e!") { n += 1 }
+    if element().0 == none { n += 1 }
+    let held = match payload() { Slot.Held(at) => at }
+    if held == none { n += 1 }
+    if branch(id, true) == none { n += 1 }
+    if branch(id, false) == Some(id) { n += 1 }
+    return n + containers()
+}
+
+test "open bindings" {
+    assert score() == 7
+}
+
+pub fn main() {
+    println(score())
+}

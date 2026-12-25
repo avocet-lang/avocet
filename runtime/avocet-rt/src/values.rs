@@ -5,7 +5,7 @@ use std::collections::{HashMap, hash_map::Iter as HashMapIter};
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ptr::NonNull;
 
-use crate::alloc::{alloc_typed, avocet_dup, drop_typed};
+use crate::alloc::{alloc_typed, avocet_alloc, avocet_drop_with_dtor, avocet_dup, drop_typed};
 use crate::collections::{
     avocet_list_drop, avocet_list_drop_str, avocet_list_new_layout, avocet_list_push_bytes,
     avocet_str_bytes, avocet_str_drop, avocet_str_new,
@@ -22,9 +22,6 @@ pub enum ValueKind {
     Closure = 5,
     PythonObject = 6,
     PythonError = 7,
-    /// A heap value the code generator releases with a typed function: a closure capture
-    /// registered through [`avocet_closure_set_release`]. The slot itself does nothing.
-    Released = 8,
 }
 
 /// Key representation accepted by the Map ABI. This is separate from `ValueKind`, which
@@ -40,7 +37,7 @@ pub type CloneIntoV1 = unsafe extern "C" fn(dst: *mut u8, src: *const u8) -> i32
 pub type DropAtV1 = unsafe extern "C" fn(slot: *mut u8);
 
 /// Stable, type-neutral description of a stored value representation. The pointed-to descriptor
-/// and callback code must outlive every map that uses them.
+/// and callback code must outlive every map, pool and closure that uses them.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ValueDescriptorV1 {
@@ -64,7 +61,7 @@ impl ValueDescriptorV1 {
         }
     }
 
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.abi_version == 1
             && self.flags == 0
             && self.align.is_power_of_two()
@@ -317,7 +314,7 @@ pub fn dump_map_counters_if_requested(label: Option<&str>) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StoragePolicy {
+pub(crate) enum StoragePolicy {
     ZeroSized,
     Inline8,
     Inline16,
@@ -325,7 +322,7 @@ enum StoragePolicy {
 }
 
 impl ValueDescriptorV1 {
-    fn storage_policy(&self) -> StoragePolicy {
+    pub(crate) fn storage_policy(&self) -> StoragePolicy {
         if self.size == 0 {
             StoragePolicy::ZeroSized
         } else if self.size <= 8 && self.align <= 8 {
@@ -338,13 +335,13 @@ impl ValueDescriptorV1 {
     }
 }
 
-/// Raw, initialized value bytes stored inside a `HashMap`.
+/// Raw, initialized value bytes stored inside a Map's `HashMap` or a `std.arena.Pool`.
 ///
-/// Implementations intentionally have no `Drop`: `NativeMap` owns the single `ValueDescriptorV1`
-/// and every entry inside its table is initialized, while temporary values outside the table are
+/// Implementations intentionally have no `Drop`: the container (`NativeMap`, `NativePool`) owns
+/// the single `ValueDescriptorV1` and every entry inside its table is initialized, while temporary values outside the table are
 /// owned by [`OwnedSlot`]. This prevents Rust's container moves/rehashes from fighting typed
 /// `drop_at` callbacks.
-trait RawSlot: Sized {
+pub(crate) trait RawSlot: Sized {
     const NEEDS_DEALLOC: bool = false;
 
     fn alloc_uninit(descriptor: ValueDescriptorV1) -> Result<Self, i32>;
@@ -353,7 +350,7 @@ trait RawSlot: Sized {
     unsafe fn dealloc_storage(self, descriptor: ValueDescriptorV1);
 }
 
-struct ZeroSizedSlot;
+pub(crate) struct ZeroSizedSlot;
 
 impl RawSlot for ZeroSizedSlot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -372,7 +369,7 @@ impl RawSlot for ZeroSizedSlot {
 }
 
 #[repr(align(8))]
-struct Inline8Slot([MaybeUninit<u8>; 8]);
+pub(crate) struct Inline8Slot([MaybeUninit<u8>; 8]);
 
 impl RawSlot for Inline8Slot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -391,7 +388,7 @@ impl RawSlot for Inline8Slot {
 }
 
 #[repr(align(8))]
-struct Inline16Slot([MaybeUninit<u8>; 16]);
+pub(crate) struct Inline16Slot([MaybeUninit<u8>; 16]);
 
 impl RawSlot for Inline16Slot {
     fn alloc_uninit(_descriptor: ValueDescriptorV1) -> Result<Self, i32> {
@@ -409,7 +406,7 @@ impl RawSlot for Inline16Slot {
     unsafe fn dealloc_storage(self, _descriptor: ValueDescriptorV1) {}
 }
 
-struct IndirectSlot(NonNull<u8>);
+pub(crate) struct IndirectSlot(NonNull<u8>);
 
 impl RawSlot for IndirectSlot {
     const NEEDS_DEALLOC: bool = true;
@@ -634,10 +631,7 @@ unsafe fn insert_string_entry<S: RawSlot>(
     key_word: u64,
     value: *mut u8,
 ) -> i32 {
-    let _owned_key = CaptureSlot {
-        word: key_word,
-        kind: ValueKind::String,
-    };
+    let _owned_key = OwnedKey(key_word);
     let incoming = match unsafe { OwnedSlot::<S>::move_from(descriptor, value) } {
         Ok(slot) => slot,
         Err(status) => return status,
@@ -769,41 +763,12 @@ impl MapTable {
     }
 }
 
-#[repr(C)]
-struct CaptureSlot {
-    word: u64,
-    kind: ValueKind,
-}
+/// The string key a map insertion consumes, released on every path out of it.
+struct OwnedKey(u64);
 
-impl Drop for CaptureSlot {
+impl Drop for OwnedKey {
     fn drop(&mut self) {
-        let ptr = self.word as *mut u8;
-        unsafe {
-            match self.kind {
-                ValueKind::Scalar | ValueKind::Released => {}
-                ValueKind::String => {
-                    avocet_str_drop(ptr);
-                }
-                ValueKind::List => {
-                    avocet_list_drop(ptr);
-                }
-                ValueKind::StringList => {
-                    avocet_list_drop_str(ptr);
-                }
-                ValueKind::Map => {
-                    avocet_map_drop_v1(ptr);
-                }
-                ValueKind::Closure => {
-                    avocet_closure_drop(ptr);
-                }
-                ValueKind::PythonObject => {
-                    crate::python::avocet_py_object_drop(ptr);
-                }
-                ValueKind::PythonError => {
-                    crate::python::avocet_py_error_drop(ptr);
-                }
-            }
-        }
+        unsafe { avocet_str_drop(self.0 as *mut u8) };
     }
 }
 
@@ -1143,7 +1108,7 @@ pub(crate) fn value_descriptor_for_kind(
 ) -> ValueDescriptorV1 {
     let base = ValueDescriptorV1::trivial(size, align);
     match kind {
-        ValueKind::Scalar | ValueKind::Released => base,
+        ValueKind::Scalar => base,
         ValueKind::String => ValueDescriptorV1 {
             clone_into: Some(clone_pointer),
             drop_at: Some(drop_string),
@@ -1560,60 +1525,104 @@ pub unsafe extern "C" fn avocet_map_cow_owned_v1(owned_map: *mut u8, out_map: *m
     status
 }
 
-/// Releases one reference to a heap value of a type the runtime does not classify itself.
-pub type ReleaseFn = unsafe extern "C" fn(value: *mut u8);
-
-struct Closure {
-    entry: usize,
-    captures: Vec<CaptureSlot>,
-    /// The release functions of the `Released` captures, by capture index.
-    releases: Vec<(usize, ReleaseFn)>,
+/// One captured value of a closure: how it is stored, and where in the environment.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClosureCaptureV1 {
+    pub descriptor: *const ValueDescriptorV1,
+    pub offset: usize,
+    /// [`CAPTURE_PINNED`] or 0.
+    pub flags: usize,
 }
 
-impl Drop for Closure {
-    fn drop(&mut self) {
-        for &(index, release) in &self.releases {
-            unsafe { release(self.captures[index].word as *mut u8) };
+/// The capture is a string or a list whose buffer stays pinned while a synchronous C callback
+/// runs the closure (RFC-0004 rule 1).
+pub const CAPTURE_PINNED: usize = 1;
+
+/// The environment of the closures of one function: `count` captures in `size` bytes, aligned
+/// to at most 8. `count` [`ClosureCaptureV1`]s follow the header. Generated code emits one
+/// constant per capture list, which outlives every closure that uses it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ClosureEnvV1 {
+    pub abi_version: u32,
+    pub count: u32,
+    pub size: usize,
+    pub captures: [ClosureCaptureV1; 0],
+}
+
+/// The header of a closure object; the captured values follow it.
+#[repr(C)]
+struct Closure {
+    entry: usize,
+    /// Null when nothing is captured.
+    env: *const ClosureEnvV1,
+}
+
+const CLOSURE_HEADER: usize = size_of::<Closure>();
+
+impl Closure {
+    /// The environment size and the captures of the live closure `closure`.
+    unsafe fn env<'a>(closure: *const u8) -> (usize, &'a [ClosureCaptureV1]) {
+        unsafe {
+            let env = (*closure.cast::<Closure>()).env;
+            if env.is_null() {
+                return (0, &[]);
+            }
+            let captures = (&raw const (*env).captures).cast::<ClosureCaptureV1>();
+            (
+                (*env).size,
+                std::slice::from_raw_parts(captures, (*env).count as usize),
+            )
         }
     }
 }
 
-/// Takes ownership of each capture word from the initialized `(word, kind)` array.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_closure_new(
-    entry: usize,
-    slots: *const u64,
-    count: usize,
-) -> *mut u8 {
-    let mut captures = Vec::with_capacity(count);
-    for index in 0..count {
-        let slot = unsafe { slots.add(index * 2).cast::<CaptureSlot>().read() };
-        captures.push(slot);
+unsafe extern "C" fn drop_captures(closure: *mut u8) {
+    let (_, captures) = unsafe { Closure::env(closure) };
+    for capture in captures {
+        if let Some(drop_at) = unsafe { &*capture.descriptor }.drop_at {
+            unsafe { drop_at(closure.add(CLOSURE_HEADER + capture.offset)) };
+        }
     }
-    alloc_typed(Closure {
-        entry,
-        captures,
-        releases: Vec::new(),
-    })
-    .as_ptr()
-    .cast()
 }
 
-/// Makes `release` release capture `index` of the new closure `closure` when it is freed. The
-/// capture must have been stored with [`ValueKind::Released`].
+/// A closure that runs `entry` and owns the captured values at `values`, which are moved into it.
+/// `env` describes them; it is null when nothing is captured.
+///
+/// Aborts when `env` has another ABI version: generated code and the runtime do not match.
 ///
 /// # Safety
-/// `closure` must come from [`avocet_closure_new`] and not be shared yet; `release` must
-/// release a value of the capture's type.
+/// `env` must be null or a valid environment that outlives the closure, with valid descriptors
+/// and captures inside its size, and `values` must hold an initialized value of each capture.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_closure_set_release(
-    closure: *mut u8,
-    index: usize,
-    release: ReleaseFn,
-) {
-    let closure = unsafe { &mut *closure.cast::<Closure>() };
-    debug_assert_eq!(closure.captures[index].kind, ValueKind::Released);
-    closure.releases.push((index, release));
+pub unsafe extern "C" fn avocet_closure_new_v1(
+    entry: usize,
+    env: *const ClosureEnvV1,
+    values: *const u8,
+) -> *mut u8 {
+    let size = match unsafe { env.as_ref() } {
+        Some(env) => {
+            assert_eq!(env.abi_version, 1, "closure environment ABI");
+            env.size
+        }
+        None => 0,
+    };
+    let closure = avocet_alloc(CLOSURE_HEADER + size, align_of::<Closure>());
+    unsafe {
+        closure.cast::<Closure>().write(Closure { entry, env });
+        if size != 0 {
+            std::ptr::copy_nonoverlapping(values, closure.add(CLOSURE_HEADER), size);
+        }
+    }
+    debug_assert!(unsafe { Closure::env(closure) }.1.iter().all(|capture| {
+        let descriptor = unsafe { &*capture.descriptor };
+        descriptor.is_valid()
+            && descriptor.align <= align_of::<Closure>()
+            && capture.offset % descriptor.align == 0
+            && capture.offset + descriptor.size <= size
+    }));
+    closure
 }
 
 #[unsafe(no_mangle)]
@@ -1621,15 +1630,26 @@ pub unsafe extern "C" fn avocet_closure_entry(closure: *const u8) -> usize {
     unsafe { &*closure.cast::<Closure>() }.entry
 }
 
+/// The captured values of `closure`, at the offsets of its [`ClosureEnvV1`]. The closure keeps
+/// owning them.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avocet_closure_capture(closure: *const u8, index: usize) -> u64 {
-    unsafe { &*closure.cast::<Closure>() }.captures[index].word
+pub unsafe extern "C" fn avocet_closure_env_v1(closure: *const u8) -> *const u8 {
+    unsafe { closure.add(CLOSURE_HEADER) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
-    if let Some(closure) = NonNull::new(closure.cast::<Closure>()) {
-        unsafe { drop_typed(closure) };
+    if closure.is_null() {
+        return;
+    }
+    let (size, _) = unsafe { Closure::env(closure) };
+    unsafe {
+        avocet_drop_with_dtor(
+            closure,
+            CLOSURE_HEADER + size,
+            align_of::<Closure>(),
+            Some(drop_captures),
+        );
     }
 }
 
@@ -1637,22 +1657,112 @@ pub unsafe extern "C" fn avocet_closure_drop(closure: *mut u8) {
 /// synchronous C callback (RFC-0004 rule 1).
 ///
 /// # Safety
-/// `closure` must be a live closure from [`avocet_closure_new`].
+/// `closure` must be a live closure from [`avocet_closure_new_v1`].
 pub(crate) unsafe fn pin_closure_captures(closure: *const u8, enter: bool) {
-    let captures = &unsafe { &*closure.cast::<Closure>() }.captures;
-    let pinned = |slot: &&CaptureSlot| {
-        matches!(
-            slot.kind,
-            ValueKind::String | ValueKind::List | ValueKind::StringList
-        )
+    let (_, captures) = unsafe { Closure::env(closure) };
+    let pinned = captures.iter().filter(|c| c.flags & CAPTURE_PINNED != 0);
+    let buffer = |capture: &ClosureCaptureV1| unsafe {
+        closure
+            .add(CLOSURE_HEADER + capture.offset)
+            .cast::<*mut u8>()
+            .read()
     };
     if enter {
-        for slot in captures.iter().filter(pinned) {
-            unsafe { crate::pin::avocet_pin_enter(slot.word as *mut u8) };
+        for capture in pinned {
+            unsafe { crate::pin::avocet_pin_enter(buffer(capture)) };
         }
     } else {
-        for slot in captures.iter().rev().filter(pinned) {
-            unsafe { crate::pin::avocet_pin_exit(slot.word as *mut u8) };
+        for capture in pinned.rev() {
+            unsafe { crate::pin::avocet_pin_exit(buffer(capture)) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod closure_env_tests {
+    use super::*;
+    use crate::alloc::avocet_dup;
+    use std::cell::RefCell;
+
+    #[repr(C)]
+    struct Env<const N: usize> {
+        header: ClosureEnvV1,
+        captures: [ClosureCaptureV1; N],
+    }
+
+    fn env<const N: usize>(size: usize, captures: [ClosureCaptureV1; N]) -> Env<N> {
+        let header = ClosureEnvV1 {
+            abi_version: 1,
+            count: N as u32,
+            size,
+            captures: [],
+        };
+        Env { header, captures }
+    }
+
+    thread_local! {
+        static DROPPED: RefCell<Vec<[u64; 2]>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn record_drop(slot: *mut u8) {
+        let value = unsafe { slot.cast::<[u64; 2]>().read() };
+        DROPPED.with_borrow_mut(|dropped| dropped.push(value));
+    }
+
+    #[test]
+    fn captures_keep_their_layout_and_drop_once_with_the_last_reference() {
+        let byte = ValueDescriptorV1::trivial(1, 1);
+        let wide = ValueDescriptorV1 {
+            clone_into: Some(clone_pointer),
+            drop_at: Some(record_drop),
+            ..ValueDescriptorV1::trivial(16, 8)
+        };
+        let capture = |descriptor: &ValueDescriptorV1, offset| ClosureCaptureV1 {
+            descriptor,
+            offset,
+            flags: 0,
+        };
+        let env = env(
+            32,
+            [capture(&byte, 0), capture(&wide, 8), capture(&byte, 24)],
+        );
+        let values = [7u64, 0x1111, 0x2222, 9];
+        DROPPED.with_borrow_mut(Vec::clear);
+        unsafe {
+            let closure =
+                avocet_closure_new_v1(0x1234, (&raw const env).cast(), values.as_ptr().cast());
+            assert_eq!(avocet_closure_entry(closure), 0x1234);
+            let stored = avocet_closure_env_v1(closure);
+            assert_eq!(stored.cast::<[u64; 4]>().read(), values);
+            avocet_dup(closure);
+            avocet_closure_drop(closure);
+            DROPPED.with_borrow(|dropped| assert!(dropped.is_empty()));
+            avocet_closure_drop(closure);
+            DROPPED.with_borrow(|dropped| assert_eq!(*dropped, [[0x1111, 0x2222]]));
+            // No environment, and a null closure.
+            avocet_closure_drop(avocet_closure_new_v1(1, std::ptr::null(), std::ptr::null()));
+            avocet_closure_drop(std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn only_flagged_captures_are_pinned() {
+        let text = value_descriptor_for_kind(ValueKind::String, 8, 8);
+        let captures = [0, CAPTURE_PINNED].map(|flags| ClosureCaptureV1 {
+            descriptor: &text,
+            offset: 8 * usize::from(flags != 0),
+            flags,
+        });
+        let env = env(16, captures);
+        unsafe {
+            let values = [b"plain", b"fixed"].map(|s| avocet_str_new(s.as_ptr(), s.len()));
+            let closure = avocet_closure_new_v1(1, (&raw const env).cast(), values.as_ptr().cast());
+            let pinned = || values.map(|v| (*crate::alloc::header_ptr_const(v)).is_pinned());
+            pin_closure_captures(closure, true);
+            assert_eq!(pinned(), [false, true]);
+            pin_closure_captures(closure, false);
+            assert_eq!(pinned(), [false, false]);
+            avocet_closure_drop(closure);
         }
     }
 }

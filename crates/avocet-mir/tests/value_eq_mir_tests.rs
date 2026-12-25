@@ -405,17 +405,28 @@ fn maybe(a: Cell?, b: Cell?) -> bool { a == b }
         "{}",
         cell.dump()
     );
-    // Several recursive fields: the deferred pairs go to an explicit List work stack.
+    // Several recursive fields: the deferred pairs go to one explicit List work stack of
+    // references that own nothing, so no Record is retained or released.
     let tree = &function(&named("Tree")).cfg;
-    assert_eq!(
-        tree.locals
-            .iter()
-            .filter(|l| l.ty == avocet_hir::Ty::List(Box::new(named("Tree"))))
-            .count(),
-        2,
-        "{}",
-        tree.dump()
-    );
+    let reference = avocet_hir::Ty::Named {
+        name: avocet_ffi::FFI_PTR.into(),
+        args: vec![named("Tree")],
+    };
+    let stack = avocet_hir::Ty::List(Box::new(reference));
+    let stacks: Vec<_> = tree
+        .locals
+        .iter()
+        .filter(|l| matches!(l.ty, avocet_hir::Ty::List(_)))
+        .map(|l| &l.ty)
+        .collect();
+    assert_eq!(stacks, [&stack], "{}", tree.dump());
+    for inst in tree.blocks.iter().flat_map(|block| &block.insts) {
+        match inst {
+            MirInst::Dup { .. } => panic!("{}", tree.dump()),
+            MirInst::Drop { ty, .. } => assert_eq!(ty, &stack, "{}", tree.dump()),
+            _ => {}
+        }
+    }
     // `Cell?` compares its payloads with the Record's function.
     let maybe = &function(&avocet_hir::Ty::Optional(Box::new(named("Cell")))).cfg;
     assert_eq!(

@@ -246,6 +246,7 @@ fn native_project_selection(
                 owned_method_params,
                 imported_native: imported_native.clone(),
                 owned_imports: &mir.owned_imports,
+                release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
             };
             meta.select_owned_cfg(&mir.functions, &mir.impls);
             let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();
@@ -434,6 +435,7 @@ fn native_module_selection_once(
         owned_method_params,
         imported_native: dependency_exports.clone(),
         owned_imports: &mir.owned_imports,
+        release_planner: avocet_mir::ReleasePlanner::from_defs(&structs, &enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
     let native_ids: HashSet<_> = meta.cfg_callees.values().map(|(id, _)| *id).collect();

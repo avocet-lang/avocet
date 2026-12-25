@@ -73,7 +73,7 @@ fn native_commands_report_the_same_unsupported_map_diagnostic() {
     .unwrap();
     fs::write(
         &source,
-        "use std.arena\nenum Wrap {\n    One(arena.Id<i64>)\n}\npub fn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
+        "enum Wrap {\n    One(fn(u64) -> ())\n}\npub fn main() {\n    let m: {i64: Wrap} = {:}\n    println(m.len)\n}\n",
     )
     .unwrap();
     for args in [
@@ -378,7 +378,7 @@ fn main() {
 fn rejected_bodies_have_identical_native_errors_with_or_without_allocation_auditing() {
     let dir = scratch("native_rejection");
     let source = dir.join("main.avo");
-    fs::write(&source, "fn bad() -> i64 {\n    let rows: [[i64?]] = [[Some(1)]]\n    return rows.len\n}\nfn main() { println(bad()) }\n").unwrap();
+    fs::write(&source, "fn bad() -> i64 {\n    let rows: {u8: i64} = {:}\n    return 0\n}\nfn main() { println(bad()) }\n").unwrap();
     let mut expected = None;
     for audit in [None, Some("0"), Some("1")] {
         for command in ["check", "run", "build"] {
@@ -402,7 +402,7 @@ fn rejected_bodies_have_identical_native_errors_with_or_without_allocation_audit
                 errors[0]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("binding 'rows' of type '[[i64?]]'")
+                    .contains("binding 'rows' of type '{u8: i64}'")
             );
             assert_eq!(errors[0]["spans"][0]["line"], 2);
             assert_eq!(errors[0]["spans"][0]["col_start"], 5);
@@ -427,13 +427,13 @@ fn native_check_includes_uncalled_methods_and_inline_tests() {
         r#"struct Sample { value: i64 }
 impl Sample {
     fn size(self) -> i64 {
-        let rows: [[i64?]] = [[Some(self.value)]]
-        return rows.len
+        let rows: {u8: i64} = {:}
+        return self.value
     }
 }
 test "rejected test" {
-    let rows: [[i64?]] = [[Some(1)]]
-    assert rows.len == 1
+    let rows: {u8: i64} = {:}
+    assert true
 }
 fn main() {}"#,
     )

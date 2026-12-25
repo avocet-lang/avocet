@@ -1,0 +1,79 @@
+// `[Id<T>?]` in every list operation and position, with literal `none` elements.
+
+struct Row { ids: [Id<str>?], n: i64 }
+enum Bag { Ids([Id<str>?], i64), Empty }
+
+fn make(a: Id<str>) -> [Id<str>?] {
+    return [Some(a), none, Some(a)]
+}
+
+fn count(l: [Id<str>?]) -> i64 {
+    let mut n = 0
+    for o in l {
+        if o != none {
+            n += 1
+        }
+    }
+    return n
+}
+
+fn mutate(a: Id<str>, b: Id<str>) -> [Id<str>?] {
+    let mut l = make(a)
+    println("{count(l)} {l == make(a)} {l == make(b)} {l != [none]}")
+    l.insert(1, Some(b))
+    l.insert(0, none)
+    println("{l.len()} {l[0] == none} {l[2] == Some(b)}")
+    let gone = l.remove(1)
+    l[1] = none
+    println("{gone == Some(Some(a))} {l[1] == none} {count(l)}")
+    let kept = l
+    l.push(none)
+    println("{l.pop() == Some(none)} {l == kept}")
+    return l
+}
+
+// The results of `pop` and `remove` on `[Id<T>]` are `Id<T>?` values. The enclosing function
+// returns an `f64`, which must not decide their width.
+fn plain(a: Id<str>, b: Id<str>) -> f64 {
+    let mut ids: [Id<str>] = [a, b, a]
+    ids.insert(0, b)
+    println("{ids.pop() == Some(a)} {ids.remove(0) == Some(b)} {ids.len()}")
+    ids.clear()
+    println(ids.pop() == none)
+    return 0.5
+}
+
+fn nest(l: [Id<str>?], a: Id<str>) {
+    let mut longer = l
+    longer.push(Some(a))
+    println("{count(l)} {count(longer)}")
+    let row = Row { ids: l, n: 3 }
+    println("{count(row.ids)} {row == Row { ids: l, n: 3 }}")
+    let pair = (l, 4)
+    println("{count(pair.0)} {pair == (longer, 4)}")
+    let bag = Bag.Ids(l, 2)
+    println("{bag == Bag.Ids(l, 2)} {bag == Bag.Ids(longer, 2)}")
+    let m: {i64: [Id<str>?]} = {1: l}
+    println("{count(m[1])} {m == {1: longer}}")
+    let nested: [[Id<str>?]] = [l, longer]
+    println("{count(nested[1])} {nested == [l, longer]}")
+    let maybe: [Id<str>?]? = Some(l)
+    println(maybe == Some(l))
+}
+
+pub fn main() {
+    let mut p = Pool.new<str>()
+    let a = p.insert("one")
+    let b = p.insert("two")
+    let mut l = mutate(a, b)
+    nest(l, a)
+    println(plain(a, b))
+    for o in l {
+        match o {
+            Some(id) => println(p.get(id) ?? "gone"),
+            none => println("none"),
+        }
+    }
+    l.clear()
+    println(l.len())
+}

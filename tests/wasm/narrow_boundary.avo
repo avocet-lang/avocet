@@ -1,0 +1,71 @@
+// Values narrower than a word cross the component boundary, and fields that share a name lie at
+// different offsets. The WIT layout and the Avocet layout of each type differ.
+
+pub struct Part { a: i32, b: i32, c: i8, d: i64 }
+
+pub struct Head { x: i64, flag: bool }
+
+pub struct Tail { flag: bool, y: i16, x: i64 }
+
+pub enum Step {
+    Stop
+    Move(i32, i8)
+    Turn { by: i16, far: bool }
+}
+
+pub fn total(p: Part) -> i64 {
+    return i64(p.a) * 1000 + i64(p.b) * 100 + i64(p.c) * 10 + p.d
+}
+
+pub fn pair(t: (i32, i32)) -> i64 {
+    return i64(t.0) * 10 + i64(t.1)
+}
+
+pub fn make_part(n: i32) -> Part {
+    return Part { a: n, b: -n, c: i8(-3), d: 4 }
+}
+
+pub fn octets() -> [u8] {
+    return [u8(1), u8(2), u8(253)]
+}
+
+pub fn sum_octets(values: [u8]) -> i64 {
+    let mut sum = 0
+    for v in values {
+        sum += i64(v)
+    }
+    return sum
+}
+
+pub fn make_step(kind: i64) -> Step {
+    if kind == 0 {
+        return Step.Stop
+    }
+    if kind == 1 {
+        return Step.Move(i32(-70000), i8(-5))
+    }
+    return Step.Turn { by: i16(-300), far: true }
+}
+
+pub fn measure(s: Step) -> i64 {
+    match s {
+        Step.Stop => { return 1 }
+        Step.Move(n, m) => { return i64(n) * 10 + i64(m) }
+        Step.Turn { by, far } => { return if far { i64(by) } else { 0 } }
+    }
+}
+
+fn swap(h: Head, t: Tail) -> str {
+    let mut head = h
+    let mut tail = t
+    head.x = 6
+    tail.x = 7
+    tail.flag = false
+    return "{head.x} {head.flag} {tail.x} {tail.y} {tail.flag} {h.x} {t.x}"
+}
+
+pub fn main() {
+    println("{total(make_part(i32(2)))} {pair((i32(5), i32(-6)))} {sum_octets(octets())}")
+    println("{measure(make_step(0))} {measure(make_step(1))} {measure(make_step(2))}")
+    println(swap(Head { x: 1, flag: true }, Tail { flag: true, y: i16(-9), x: 2 }))
+}

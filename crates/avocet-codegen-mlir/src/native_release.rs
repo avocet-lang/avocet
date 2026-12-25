@@ -228,7 +228,7 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
         Ty::Optional(inner) if inner.named_type_name() == Some("std.arena.Id") => true,
         Ty::Named { name, args } if name == "std.arena.Pool" => args
             .first()
-            .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_layout(ctx, elem)),
+            .is_some_and(|elem| supported_ty(ctx, elem) && pool_elem_supported(ctx, elem)),
         Ty::Named { name, .. }
             if name.starts_with("std.arena.")
                 || name.starts_with("ffi.")
@@ -240,12 +240,10 @@ fn supported_ty(ctx: &TypeCtx<'_>, ty: &Ty) -> bool {
     }
 }
 
-/// Whether a pool can release values of type `elem` as Cranelift's `avocet_arena_new_owned`
-/// pools do: plain words, strings and record, tuple, optional or `Result` boxes.
-fn pool_elem_layout(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
-    crate::lower::release_layout(&ctx.layouts, &ctx.enums, elem)
-        .is_some_and(|layout| layout == "w" || layout == "s" || layout.starts_with(['R', 'O', 'X']))
-        // `get` boxes its result: an element with a niche optional has none.
+/// Whether LLVM can store values of type `elem` in a pool: their `ValueDescriptorV1` is known.
+fn pool_elem_supported(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
+    crate::lower::pool_elem_supported(&ctx.layouts, &ctx.enums, elem)
+        // The niche optional `get` returns for a C handle is not lowered here.
         && !elem.named_type_name().is_some_and(|name| name.starts_with("ffi."))
 }
 
@@ -875,6 +873,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         && result
                             .as_ref()
                             .is_some_and(|(_, ty)| box_payload(ty) || *ty == MlirType::I128)
+                        && (op_name == "avocet.variant_tag"
+                            || attrs.iter().any(|(key, _)| key == "offset"))
                 }
                 "avocet.drop_value" => string_attr(attrs, "layout").is_some(),
                 "avocet.reuse_release" => string_attr(attrs, "fields").is_some(),
@@ -890,11 +890,25 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             *ty == MlirType::AvocetObj || (optional && *ty == MlirType::I128)
                         })
                 }
-                "avocet.tuple" => operands.iter().all(|(_, ty)| box_payload(ty)),
+                "avocet.tuple" => {
+                    operands.iter().all(|(_, ty)| {
+                        box_payload(ty)
+                            || matches!(
+                                ty,
+                                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I128
+                            )
+                    }) && (0..operands.len()).all(|index| {
+                        let key = format!("field_offset_{index}");
+                        attrs.iter().any(|(k, _)| *k == key)
+                    })
+                }
                 "avocet.closure_new" => {
                     string_attr(attrs, "target").is_some()
                         && operands.iter().all(|(_, ty)| {
-                            box_payload(ty) || int_bits(ty).is_some() || is_scalar_list(ty)
+                            box_payload(ty)
+                                || int_bits(ty).is_some()
+                                || is_scalar_list(ty)
+                                || *ty == MlirType::I128
                         })
                 }
                 // An `Id<T>` argument or result is Cranelift's `i128` (Week 97).
@@ -906,6 +920,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 }),
                 "avocet.enum_new" | "avocet.enum_variant" => {
                     attrs.iter().any(|(key, _)| key == "tag")
+                        && (operands.is_empty() || attrs.iter().any(|(key, _)| key == "size"))
                         && operands.iter().all(|(_, ty)| {
                             box_payload(ty)
                                 || matches!(ty, MlirType::MemRefDyn(_))
@@ -946,17 +961,23 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                             && operands.iter().all(|(_, ty)| ty == elem.as_ref())
                             && stride
                                 == Some(crate::llvm_lower::llvm_size_for_ty(elem) as i64));
-                    ((words || boxed) && stride == Some(8)) || scalar
+                    // A `()` element is the word 0 as a value and has no bytes in the list.
+                    let zero_sized =
+                        words && crate::llvm_lower::find_int_attr(attrs, "elem_size") == Some(0);
+                    ((words || boxed) && stride == Some(8)) || scalar || zero_sized
                 }
                 "avocet.cmp_eq" => matches!(
                     operands.as_slice(),
                     [(_, MlirType::AvocetStr), (_, MlirType::AvocetStr)]
                 ),
-                // `x == none` on a boxed optional: a null test of the box.
+                // `x == none` / `none == x` on a boxed or two-word `Id?` optional.
                 "avocet.none_eq" => {
                     matches!(
                         (operands.as_slice(), result),
-                        ([(_, MlirType::AvocetObj)], Some((_, MlirType::I1)))
+                        (
+                            [(_, MlirType::AvocetObj | MlirType::I128)],
+                            Some((_, MlirType::I1))
+                        )
                     ) && attrs
                         .iter()
                         .any(|(key, value)| key == "negate" && matches!(value, MlirAttr::Bool(_)))
@@ -1065,7 +1086,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // `std.arena` pools and handles (Week 97).
                 "avocet.pool_new" => {
                     matches!(operands.as_slice(), [(_, MlirType::I64)])
-                        && string_attr(attrs, "elem_layout").is_some()
+                        && string_attr(attrs, "value_release").is_some()
                 }
                 "avocet.id_part" => matches!(operands.as_slice(), [(_, MlirType::I128)]),
                 op if op.starts_with("avocet.pool.") => {
@@ -1073,7 +1094,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         &op["avocet.pool.".len()..],
                         operands,
                         result.as_ref().map(|(_, ty)| ty),
-                    ) && string_attr(attrs, "elem_layout").is_some()
+                    ) && string_attr(attrs, "value_release").is_some()
                 }
                 // A map literal with the slot kinds of its keys and values (Week 97).
                 "avocet.map" => {
@@ -1219,7 +1240,8 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                     | MlirType::I8
                                     | MlirType::F64
                                     | MlirType::F32
-                                    | MlirType::I1,
+                                    | MlirType::I1
+                                    | MlirType::I128,
                                 ),
                             ] => true,
                             [(_, MlirType::AvocetObj), (_, value)] => {
@@ -1237,7 +1259,11 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 // Any other one-word element goes through `avocet_list_push`, which writes
                 // the low `stride` bytes of the word (Week 95).
                 "avocet.list_push" => match operands.as_slice() {
-                    [(_, list_ty), (_, MlirType::I64)] if is_word_list(list_ty) => true,
+                    [(_, list_ty), (_, MlirType::I64)]
+                        if is_word_list(list_ty) && crate::llvm_lower::word_stride(attrs) =>
+                    {
+                        true
+                    }
                     // An `Id<T>` element: its 16 bytes (Week 97).
                     [(_, list_ty), (_, MlirType::I128)] => {
                         is_scalar_list(list_ty)
@@ -1253,6 +1279,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                         (is_scalar_list(list_ty) || *list_ty == MlirType::AvocetList)
                             && stride.is_some_and(|stride| (1..=8).contains(&stride))
                             && (int_bits(value).is_some()
+                                || *value == MlirType::I1
                                 // An inner list of `[[T]]` (Week 97).
                                 || is_scalar_list(value)
                                 || matches!(
@@ -1410,22 +1437,29 @@ fn str_interp_supported(operands: &[(MlirValue, MlirType)], attrs: &[(String, Ml
 }
 
 /// Whether LLVM lowers `pool.method(...)` with these operands and result: the pool, then an
-/// `Id` and a value word as the method takes them (Week 97).
+/// `Id` and a value as the method takes them (Week 97).
 fn pool_method_supported(
     method: &str,
     operands: &[(MlirValue, MlirType)],
     result: Option<&MlirType>,
 ) -> bool {
-    let word = |ty: &MlirType| box_payload(ty) && *ty != MlirType::I128;
+    let value = |ty: &MlirType| {
+        box_payload(ty)
+            || matches!(
+                ty,
+                MlirType::I8 | MlirType::I16 | MlirType::I32 | MlirType::I128
+            )
+    };
     let flag = matches!(result, Some(MlirType::I1 | MlirType::I64));
     match (method, operands) {
-        ("insert", [(_, MlirType::AvocetObj), (_, value)]) => {
-            word(value) && result == Some(&MlirType::I128)
+        ("insert", [(_, MlirType::AvocetObj), (_, ty)]) => {
+            value(ty) && result == Some(&MlirType::I128)
         }
         ("get" | "remove", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => {
-            result == Some(&MlirType::AvocetObj)
+            // The `Id<T>?` a pool of handles returns is itself an `i128`.
+            matches!(result, Some(MlirType::AvocetObj | MlirType::I128))
         }
-        ("set", [(_, MlirType::AvocetObj), (_, MlirType::I128), (_, value)]) => word(value) && flag,
+        ("set", [(_, MlirType::AvocetObj), (_, MlirType::I128), (_, ty)]) => value(ty) && flag,
         ("contains", [(_, MlirType::AvocetObj), (_, MlirType::I128)]) => flag,
         ("len" | "is_empty" | "clear", [(_, MlirType::AvocetObj)]) => flag,
         _ => false,
@@ -1502,7 +1536,7 @@ pub fn native_release_ir(release: &NativeRelease) -> Result<String, String> {
         }
     }
     let mut adapted = HashSet::new();
-    for (target, captures) in closures {
+    for (target, env) in closures {
         if !adapted.insert(target.clone()) {
             continue;
         }
@@ -1513,17 +1547,17 @@ pub fn native_release_ir(release: &NativeRelease) -> Result<String, String> {
             return Err(format!("closure target '{target}' has no signature"));
         };
         let owned = release.owned.get(&target).map_or(&[][..], Vec::as_slice);
-        emit_closure_adapter(&mut ir, func, abi, owned, captures);
+        emit_closure_adapter(&mut ir, func, abi, owned, &env);
     }
     for decl in [
         "declare void @avocet_dup(ptr)",
-        "declare i64 @avocet_closure_capture(ptr, i64)",
+        "declare ptr @avocet_closure_env_v1(ptr)",
     ] {
         let name = decl.split('@').nth(1).and_then(|s| s.split('(').next());
         if name.is_some_and(|name| {
             ir.contains(&format!("@{name}("))
                 && !ir.contains(&format!("declare void @{name}("))
-                && !ir.contains(&format!("declare i64 @{name}("))
+                && !ir.contains(&format!("declare ptr @{name}("))
         }) {
             let _ = writeln!(ir, "{decl}");
         }
@@ -1679,8 +1713,8 @@ fn emit_export_adapter(ir: &mut String, func: &crate::MlirFunc, abi: &CraneliftA
 }
 
 /// An internal function with the LLVM signature of `func` calling its Cranelift symbol.
-/// The closure targets of `ops` with their number of captures.
-fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
+/// The closure targets of `ops` with the `(offset, size)` of each capture in the environment.
+fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, Vec<(i64, i64)>)>) {
     for op in ops {
         match op {
             MlirOp::AvocetGeneric {
@@ -1690,7 +1724,18 @@ fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
                 ..
             } if op_name == "avocet.closure_new" => {
                 if let Some(target) = string_attr(attrs, "target") {
-                    out.push((target.to_string(), operands.len()));
+                    let env = (0..operands.len())
+                        .map(|index| {
+                            let int = |name: &str| {
+                                crate::llvm_lower::generic_int_attr(
+                                    attrs,
+                                    &format!("{name}_{index}"),
+                                )
+                            };
+                            (int("field_offset"), int("value_size"))
+                        })
+                        .collect();
+                    out.push((target.to_string(), env));
                 }
             }
             MlirOp::ScfIf {
@@ -1709,15 +1754,15 @@ fn collect_closures(ops: &[MlirOp], out: &mut Vec<(String, usize)>) {
 
 /// The entry of a closure of `func` (Week 95), as Cranelift's `jit_values::compile_adapter`
 /// builds it: it takes the closure and the call's arguments as words, adds the reference an
-/// `owned` parameter consumes, appends the captures and calls `func`.
+/// `owned` parameter consumes, loads the captures from the environment and calls `func`.
 fn emit_closure_adapter(
     ir: &mut String,
     func: &crate::MlirFunc,
     abi: &CraneliftAbi,
     owned: &[bool],
-    captures: usize,
+    env: &[(i64, i64)],
 ) {
-    let arity = abi.params.len().saturating_sub(captures);
+    let arity = abi.params.len().saturating_sub(env.len());
     let params: Vec<String> = std::iter::once("i64 %c".to_string())
         .chain(
             abi.params[..arity]
@@ -1733,6 +1778,9 @@ fn emit_closure_adapter(
         crate::llvm_lower::closure_adapter_symbol(&func.name),
         params.join(", ")
     );
+    if !env.is_empty() {
+        ir.push_str("  %env = call ptr @avocet_closure_env_v1(ptr %cp)\n");
+    }
     let mut args = Vec::new();
     for (i, param) in func.params.iter().enumerate() {
         let native = native_ty(&param.ty);
@@ -1743,25 +1791,18 @@ fn emit_closure_adapter(
             }
             v
         } else {
+            // The environment stores each capture in its memory layout, a unit in no bytes.
             let index = i - arity;
-            let word = format!("%cw{index}");
-            let _ = writeln!(
-                ir,
-                "  {word} = call i64 @avocet_closure_capture(ptr %cp, i64 {index})"
-            );
-            match native.as_str() {
-                "double" => {
-                    let _ = writeln!(ir, "  %cv{index} = bitcast i64 {word} to double");
-                    format!("%cv{index}")
-                }
-                "float" => {
-                    let _ = writeln!(
-                        ir,
-                        "  %cn{index} = trunc i64 {word} to i32\n  %cv{index} = bitcast i32 %cn{index} to float"
-                    );
-                    format!("%cv{index}")
-                }
-                _ => word_to_native(ir, &format!("%cv{index}"), &word, &native),
+            let (offset, size) = env[index];
+            if size == 0 {
+                "0".to_string()
+            } else {
+                let _ = writeln!(
+                    ir,
+                    "  %cs{index} = getelementptr i8, ptr %env, i64 {offset}\n  %cv{index} = load {native}, ptr %cs{index}, align {}",
+                    size.min(8)
+                );
+                format!("%cv{index}")
             }
         };
         args.push(format!("{native} {value}"));

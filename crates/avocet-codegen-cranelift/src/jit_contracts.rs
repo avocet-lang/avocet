@@ -158,15 +158,16 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 }
                 let base_val = self.eval_expr(base)?;
                 let sname = target_type_name(&base.ty);
-                let (fidx, fty) = self
-                    .meta
-                    .struct_field_index(&sname, field)
-                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
-                let offset = self
+                let (offset, fty) = self
                     .meta
                     .record_slot(&base.ty, field)
-                    .map_or((fidx * 8) as i32, |(offset, _)| offset as i32);
-                Ok(load_layout_value(&mut self.builder, base_val, offset, fty))
+                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in contract"))?;
+                Ok(load_layout_value(
+                    &mut self.builder,
+                    base_val,
+                    offset as i32,
+                    &fty,
+                ))
             }
             HirExprKind::Old { .. } => {
                 let var = self
@@ -249,28 +250,23 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
     }
 
     fn emit_numeric_cast(&mut self, val: Value, from_ty: &Ty, to_ty: &Ty, span: ByteSpan) -> Value {
-        let converted = match (from_ty.is_float(), to_ty) {
-            (false, Ty::F64) => self.builder.ins().fcvt_from_sint(types::F64, val),
-            (false, Ty::F32) => self.builder.ins().fcvt_from_sint(types::F32, val),
-            (true, Ty::F64) if *from_ty == Ty::F32 => self.builder.ins().fpromote(types::F64, val),
-            (true, Ty::F32) if *from_ty == Ty::F64 => self.builder.ins().fdemote(types::F32, val),
-            (true, t) if t.is_int() => self.builder.ins().fcvt_to_sint_sat(types::I64, val),
-            _ => val,
-        };
-        if let Some((min, max)) = to_ty.narrow_int_range() {
+        let overflow_trap = if to_ty.is_int() {
             let id = self
                 .traps
                 .register_integer_overflow(span, to_ty.to_string());
-            let operand = self.trap_operand(id);
-            emit_native_narrow_check(
-                &mut self.builder,
-                self.rt.trap,
-                self.ret_clif_ty,
-                converted,
-                (operand, min, max),
-            );
-        }
-        converted
+            Some(self.trap_operand(id))
+        } else {
+            None
+        };
+        super::emit_native_numeric_cast(
+            &mut self.builder,
+            self.rt.trap,
+            self.ret_clif_ty,
+            val,
+            from_ty,
+            to_ty,
+            overflow_trap,
+        )
     }
 
     fn eval_binary(
@@ -327,7 +323,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                 _ => Err(format!("unsupported string binary op {op:?} in contract")),
             };
         }
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && !avocet_hir::has_primitive_equality(left_ty)
+        let compares_none =
+            matches!(left.kind, HirExprKind::NoneLit) || matches!(right.kind, HirExprKind::NoneLit);
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && !compares_none
+            && !avocet_hir::has_primitive_equality(left_ty)
         {
             // DESIGN-FE-003: the same generated equality function the body calls.
             let name = avocet_mir::value_eq_glue::eq_function_name(left_ty);

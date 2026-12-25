@@ -84,7 +84,7 @@ fn generic_recursive_record_uses_finite_type_references() {
     let ReleaseClass::Variant { variants } = &plan.nodes[fields[1].1].release else {
         panic!("expected optional")
     };
-    assert_eq!(variants[1], vec![plan.root]);
+    assert_eq!(variants[1].fields, vec![(8, plan.root)]);
     assert_eq!(plan.nodes.len(), 3);
 }
 
@@ -109,7 +109,7 @@ fn expanding_polymorphic_recursion_is_rejected_without_unbounded_planning() {
 }
 
 #[test]
-fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
+fn enum_payloads_are_instantiated_at_their_own_width() {
     let enums = vec![HirEnum {
         id: EnumId(0),
         is_pub: false,
@@ -135,7 +135,7 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     let ReleaseClass::Variant { variants } = &plan.root().release else {
         panic!("expected enum")
     };
-    assert_eq!(plan.nodes[variants[1][0]].ty, Ty::Str);
+    assert_eq!(plan.nodes[variants[1].fields[0].1].ty, Ty::Str);
     let id = named("std.arena.Id", vec![Ty::I64]);
     let niche = Ty::Optional(Box::new(id.clone()));
     let plan = planner.plan(&niche).unwrap();
@@ -146,9 +146,9 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     let ReleaseClass::Variant { variants } = &nested_plan.root().release else {
         panic!("expected nested optional variant")
     };
-    assert_eq!(nested_plan.nodes[variants[1][0]].ty, niche);
+    assert_eq!(nested_plan.nodes[variants[1].fields[0].1].ty, niche);
     assert_eq!(
-        nested_plan.nodes[variants[1][0]].release,
+        nested_plan.nodes[variants[1].fields[0].1].release,
         ReleaseClass::Trivial
     );
     let res_id = Ty::Result {
@@ -159,22 +159,32 @@ fn enum_payloads_are_instantiated_and_oversized_tags_are_rejected() {
     let ReleaseClass::Variant { variants } = &res_plan.root().release else {
         panic!("expected result variant")
     };
-    assert_eq!(res_plan.nodes[variants[0][0]].ty, id);
-    assert_eq!(res_plan.nodes[variants[1][0]].ty, Ty::Str);
-    // Enum multi-word payloads remain out of scope (D2: Optional and Result only).
-    let error = planner.plan(&named("Choice", vec![id])).unwrap_err();
-    assert!(error.reason.contains("one-word"));
+    assert_eq!(res_plan.nodes[variants[0].fields[0].1].ty, id);
+    assert_eq!(res_plan.nodes[variants[1].fields[0].1].ty, Ty::Str);
+    // An enum payload takes its own words, so the variants differ in size (RFC-0025 section 2).
+    for payload in [id, niche] {
+        let plan = planner.plan(&named("Choice", vec![payload])).unwrap();
+        let ReleaseClass::Variant { variants } = &plan.root().release else {
+            panic!("expected enum")
+        };
+        assert_eq!((variants[0].size, variants[1].size), (8, 24));
+        assert_eq!(plan.payload_offset(1, 0), Some(8));
+        assert_eq!(plan.payload_offset(0, 0), None);
+    }
     assert!(planner.plan(&named("Missing", vec![])).is_err());
+    // ADR-0025 Q1: lists of managed handles such as Map and nested box lists are supported
+    // via `avocet_list_drop_with_drop_at`.
     let map_list = Ty::List(Box::new(Ty::Map {
         key: Box::new(Ty::I64),
         value: Box::new(Ty::Str),
     }));
-    assert!(
-        planner
-            .plan(&map_list)
-            .unwrap_err()
-            .reason
-            .contains("list elements")
+    let map_list_plan = planner.plan(&map_list).unwrap();
+    let ReleaseClass::List(child) = map_list_plan.root().release else {
+        panic!("expected list of maps")
+    };
+    assert_eq!(
+        map_list_plan.nodes[child].release,
+        ReleaseClass::Runtime(RuntimeRelease::Map)
     );
     let invalid_callable = Ty::Fn {
         params: vec![Ty::U64],
@@ -377,12 +387,11 @@ mod property_tests {
                                 }
                             }
                             ReleaseClass::Variant { variants } => {
-                                let max_payload = match &node.ty {
-                                    Ty::Optional(_) | Ty::Result { .. } => 16usize,
-                                    _ => 8usize,
-                                };
-                                for payloads in variants {
-                                    for &child in payloads {
+                                let max_payload = 16;
+                                for variant in variants {
+                                    let mut end = 8;
+                                    for &(offset, child) in &variant.fields {
+                                        prop_assert_eq!(offset, end);
                                         prop_assert!(child < plan.nodes.len());
                                         let child_layout = &plan.nodes[child].layout;
                                         prop_assert!(
@@ -393,6 +402,8 @@ mod property_tests {
                                             plan.nodes[child].ty,
                                             max_payload
                                         );
+                                        end += child_layout.size.max(1).next_multiple_of(8);
+                                        prop_assert!(end <= variant.size);
                                     }
                                 }
                             }

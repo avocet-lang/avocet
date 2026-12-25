@@ -19,15 +19,17 @@
 use std::collections::{HashMap, HashSet};
 
 use avocet_diag::{
-    ByteSpan, Diagnostic, NullGuardFallback, NullGuardSite, SourceFile, build_ffi_missing_defer,
-    build_ffi_null_unchecked, build_ffi_view_escape,
+    ByteSpan, Diagnostic, NullGuardFallback, NullGuardSite, ScopedValueKind, SourceFile,
+    build_ffi_missing_defer, build_ffi_null_unchecked, build_ffi_view_escape,
+    build_scoped_value_storage,
 };
 use avocet_ffi::{
     FFI_BUILTIN_MODULE, FFI_CALLBACK, FFI_PIN_GUARD, FFI_PTR, FFI_VIEW, ResourceRole,
 };
-use avocet_hir::{FnId, HirEnum, HirEnumVariantKind, LocalId, LocalInfo, Ty};
+use avocet_hir::{FnId, FnSig, HirEnum, HirEnumVariantKind, LocalId, LocalInfo, Ty};
 
 use crate::mir::{MirBlock, MirCallee, MirExpr, MirExprKind, MirProgram, MirStmt, MirStringPart};
+use crate::release_plan::{find_stored_scoped, scoped_capability_kind};
 
 /// Runs the RFC-0004 FFI safety checks (`E6010`, `E6022`, `W6030`) over `program`.
 pub fn run_ffi_safety_pass(
@@ -52,6 +54,8 @@ pub fn run_ffi_safety_pass(
                 None,
                 None,
             ));
+        } else {
+            check_returned_storage(source, &f.sig, diagnostics);
         }
         FnChecker::new(
             source,
@@ -65,6 +69,7 @@ pub fn run_ffi_safety_pass(
     }
     for imp in &program.impls {
         for m in &imp.methods {
+            check_returned_storage(source, &m.sig, diagnostics);
             let ret_declares_view = contains_view(&m.sig.return_type);
             FnChecker::new(
                 source,
@@ -115,6 +120,41 @@ fn is_pin_guard(ty: &Ty) -> bool {
     matches!(ty, Ty::Named { name, .. } if name == FFI_PIN_GUARD)
 }
 
+/// An `ffi.PinGuard<T>` that a record or enum field holds, directly or inside another value
+/// (RFC-0025 §4). Views are found by [`find_view`].
+fn find_stored_pin_guard(ty: &Ty) -> Option<&Ty> {
+    if scoped_capability_kind(ty) == Some(ScopedValueKind::FfiPinGuard) {
+        return Some(ty);
+    }
+    find_stored_scoped(ty)
+        .filter(|found| found.kind == ScopedValueKind::FfiPinGuard)
+        .map(|found| found.capability)
+}
+
+/// `E6010` for a return type that stores an `ffi.View<T>` or `ffi.PinGuard<T>` inside another
+/// value (RFC-0025 §4). A guard returned by itself moves to the caller and stays allowed.
+fn check_returned_storage(source: &SourceFile, sig: &FnSig, out: &mut Vec<Diagnostic>) {
+    let Some(found) = find_stored_scoped(&sig.return_type) else {
+        return;
+    };
+    // Task capabilities are reported by the `task.scope` pass (`E2044`).
+    if found.kind == ScopedValueKind::Task {
+        return;
+    }
+    let (ret, cap, path) = (&sig.return_type, found.capability, found.path_text());
+    out.push(build_scoped_value_storage(
+        source,
+        found.kind,
+        format!(
+            "Function '{}' cannot return '{ret}': scope-bound '{cap}' ({path}) cannot be stored in an optional, Result, tuple, record, enum, or collection.",
+            sig.name
+        ),
+        sig.span,
+        format!("'{ret}' stores '{cap}' as {path}"),
+        None,
+    ));
+}
+
 /// `ffi.PinGuard<T>` and `ffi.Callback<F>`: handles that `release()` must end (rule 4, FFI-8).
 fn is_released_handle(ty: &Ty) -> bool {
     is_pin_guard(ty) || matches!(ty, Ty::Named { name, .. } if name == FFI_CALLBACK)
@@ -156,6 +196,18 @@ fn check_declarations(source: &SourceFile, program: &MirProgram, out: &mut Vec<D
                     Some((s.span, format!("in struct '{}'", s.name))),
                     None,
                 ));
+            } else if let Some(guard_ty) = find_stored_pin_guard(&field.ty) {
+                out.push(build_scoped_value_storage(
+                    source,
+                    ScopedValueKind::FfiPinGuard,
+                    format!(
+                        "Struct '{}' field '{}' cannot store scope-bound '{guard_ty}'.",
+                        s.name, field.name
+                    ),
+                    field.span,
+                    format!("'{guard_ty}' is valid only as a plain local or parameter"),
+                    Some((s.span, format!("in struct '{}'", s.name))),
+                ));
             }
         }
     }
@@ -166,7 +218,7 @@ fn check_declarations(source: &SourceFile, program: &MirProgram, out: &mut Vec<D
                 HirEnumVariantKind::Tuple(tys) => tys.iter().collect(),
                 HirEnumVariantKind::Struct(fields) => fields.iter().map(|f| &f.ty).collect(),
             };
-            if let Some(view_ty) = tys.into_iter().find_map(find_view) {
+            if let Some(view_ty) = tys.iter().copied().find_map(find_view) {
                 out.push(build_ffi_view_escape(
                     source,
                     format!(
@@ -177,6 +229,18 @@ fn check_declarations(source: &SourceFile, program: &MirProgram, out: &mut Vec<D
                     format!("'{view_ty}' borrows C/Python memory and cannot be stored"),
                     Some((e.span, format!("in enum '{}'", e.name))),
                     None,
+                ));
+            } else if let Some(guard_ty) = tys.iter().copied().find_map(find_stored_pin_guard) {
+                out.push(build_scoped_value_storage(
+                    source,
+                    ScopedValueKind::FfiPinGuard,
+                    format!(
+                        "Enum '{}' variant '{}' cannot store scope-bound '{guard_ty}'.",
+                        e.name, variant.name
+                    ),
+                    variant.span,
+                    format!("'{guard_ty}' is valid only as a plain local or parameter"),
+                    Some((e.span, format!("in enum '{}'", e.name))),
                 ));
             }
         }
@@ -887,7 +951,7 @@ fn visit_block_children(block: &MirBlock, f: &mut dyn FnMut(&MirExpr)) {
 }
 
 /// Calls `f` on each direct sub-expression of `expr`.
-fn visit_children(expr: &MirExpr, f: &mut dyn FnMut(&MirExpr)) {
+pub(crate) fn visit_children(expr: &MirExpr, f: &mut dyn FnMut(&MirExpr)) {
     match &expr.kind {
         MirExprKind::IntLit(_)
         | MirExprKind::FloatLit(_)

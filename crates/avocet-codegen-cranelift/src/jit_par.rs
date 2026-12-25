@@ -340,15 +340,11 @@ impl KernelEnv<'_> {
                     return Ok(builder.ins().load(types::I64, MemFlags::new(), base_val, 0));
                 }
                 let sname = target_type_name(&base.ty);
-                let (fidx, fty) = self
-                    .meta
-                    .struct_field_index(&sname, field)
-                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in std.par kernel"))?;
-                let offset = self
+                let (offset, fty) = self
                     .meta
                     .record_slot(&base.ty, field)
-                    .map_or((fidx * 8) as i32, |(offset, _)| offset as i32);
-                Ok(load_layout_value(builder, base_val, offset, fty))
+                    .ok_or_else(|| format!("unknown field '{sname}.{field}' in std.par kernel"))?;
+                Ok(load_layout_value(builder, base_val, offset as i32, &fty))
             }
             MirExprKind::Unary { op, operand } => {
                 let v = self.eval(builder, operand)?;

@@ -13,17 +13,16 @@ use avocet_mir::{
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use avocet_rt::{
-    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_list_get,
-    avocet_list_get_bytes, avocet_list_insert_bytes, avocet_list_len, avocet_list_new,
-    avocet_list_new_layout, avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes,
-    avocet_list_set, avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout,
-    avocet_par_dot_f64, avocet_par_map_affine_f64, avocet_par_reduce_sum_f32,
-    avocet_par_reduce_sum_f64, avocet_par_reduce_sum_i64, avocet_par_scale_add_f32,
-    avocet_par_scale_add_f64, avocet_par_zip_binop_f64, avocet_promote_atomic,
-    avocet_str_append_owned, avocet_str_concat, avocet_str_contains, avocet_str_eq,
-    avocet_str_from_bool, avocet_str_from_f64, avocet_str_from_i64, avocet_str_len, avocet_str_new,
-    avocet_str_starts_with, avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1,
-    avocet_tagged_tag,
+    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_dup, avocet_list_get, avocet_list_get_bytes,
+    avocet_list_insert_bytes, avocet_list_len, avocet_list_new, avocet_list_new_layout,
+    avocet_list_push, avocet_list_push_bytes, avocet_list_remove_bytes, avocet_list_set,
+    avocet_list_set_bytes, avocet_par_alloc_list, avocet_par_alloc_list_layout, avocet_par_dot_f64,
+    avocet_par_map_affine_f64, avocet_par_reduce_sum_f32, avocet_par_reduce_sum_f64,
+    avocet_par_reduce_sum_i64, avocet_par_scale_add_f32, avocet_par_scale_add_f64,
+    avocet_par_zip_binop_f64, avocet_promote_atomic, avocet_str_append_owned, avocet_str_concat,
+    avocet_str_contains, avocet_str_eq, avocet_str_from_bool, avocet_str_from_f64,
+    avocet_str_from_i64, avocet_str_len, avocet_str_new, avocet_str_starts_with,
+    avocet_tagged_alloc, avocet_tagged_field, avocet_tagged_new1, avocet_tagged_tag,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -53,6 +52,8 @@ mod jit_par;
 pub(crate) mod jit_project;
 #[path = "jit_task.rs"]
 mod jit_task;
+#[path = "jit_unused_loads.rs"]
+mod jit_unused_loads;
 #[path = "jit_values.rs"]
 mod jit_values;
 
@@ -238,7 +239,7 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
     }
     mir
 }
-use jit_ownership::{compile_record_scanners, optional_inner, stack_object};
+use jit_ownership::stack_object;
 #[path = "jit_json.rs"]
 pub(crate) mod jit_json;
 #[path = "jit_py.rs"]
@@ -263,6 +264,7 @@ pub(crate) struct RtFuncs {
     has_trap: FuncId,
     record_shift_context: FuncId,
     record_clamp_context: FuncId,
+    record_pool_exhaustion_context: FuncId,
     print_str: Option<FuncId>,
     print_i64: Option<FuncId>,
     print_f64: Option<FuncId>,
@@ -278,6 +280,7 @@ pub(crate) struct RtFuncs {
     list_dup_elems: FuncId,
     list_replace: FuncId,
     drop_deferred: FuncId,
+    #[allow(dead_code)]
     enqueue_deferred_child: FuncId,
     drop_reuse: FuncId,
     alloc_at: FuncId,
@@ -353,6 +356,7 @@ struct LocalRtRefs {
     has_trap: FuncRef,
     record_shift_context: FuncRef,
     record_clamp_context: FuncRef,
+    record_pool_exhaustion_context: FuncRef,
     print_str: Option<FuncRef>,
     print_i64: Option<FuncRef>,
     print_f64: Option<FuncRef>,
@@ -442,6 +446,8 @@ impl RtFuncs {
             has_trap: module.declare_func_in_func(self.has_trap, func),
             record_shift_context: module.declare_func_in_func(self.record_shift_context, func),
             record_clamp_context: module.declare_func_in_func(self.record_clamp_context, func),
+            record_pool_exhaustion_context: module
+                .declare_func_in_func(self.record_pool_exhaustion_context, func),
             print_str: self
                 .print_str
                 .map(|id| module.declare_func_in_func(id, func)),
@@ -702,9 +708,21 @@ pub(crate) struct ProgramMeta<'a> {
     /// types. Native bodies of this module may call them.
     pub(crate) imported_native: HashMap<String, NativeExport>,
     pub(crate) owned_imports: &'a std::collections::BTreeSet<String>,
+    pub(crate) release_planner: avocet_mir::ReleasePlanner<'a>,
 }
 
 impl<'a> ProgramMeta<'a> {
+    pub(crate) fn plan_release(
+        &self,
+        ty: &Ty,
+    ) -> Result<avocet_mir::ReleasePlan, avocet_mir::UnsupportedRelease> {
+        self.release_planner.plan(ty)
+    }
+
+    pub(crate) fn layouts(&self) -> &avocet_hir::ValueLayouts<'a> {
+        self.release_planner.layouts()
+    }
+
     pub(crate) fn can_call_native_import(&self, name: &str) -> bool {
         self.imported_native.get(name).is_some_and(|export| {
             !export.owned_params.contains(&true) || self.owned_imports.contains(name)
@@ -883,14 +901,20 @@ impl<'a> ProgramMeta<'a> {
         }
     }
 
-    fn struct_payload_size(&self, name: &str) -> usize {
-        let ty = Ty::Named {
-            name: name.to_string(),
-            args: Vec::new(),
-        };
+    /// The body size of the record or tuple type `record`.
+    fn record_size(&self, record: &Ty) -> Result<usize, String> {
         avocet_hir::ValueLayouts::new(self.structs)
-            .record_layout(&ty)
-            .map_or(8, |layout| layout.size)
+            .record_layout(record)
+            .map(|layout| layout.size)
+            .map_err(|e| format!("no layout for '{record}': {e}"))
+    }
+
+    /// The byte offset of field `index` in the body of the record or tuple type `record`.
+    fn record_offset(&self, record: &Ty, index: usize) -> Result<i32, String> {
+        avocet_hir::ValueLayouts::new(self.structs)
+            .field_offset(record, index)
+            .map(|offset| offset as i32)
+            .map_err(|e| format!("no layout for field {index} of '{record}': {e}"))
     }
 
     fn struct_field_index(&self, name: &str, field: &str) -> Option<(usize, &'a Ty)> {
@@ -918,14 +942,18 @@ impl<'a> ProgramMeta<'a> {
                 let layouts = avocet_hir::ValueLayouts::new(self.structs);
                 let offset = layouts.field_offset(ty, idx).ok()?;
                 let field_ty = layouts.record_field_types(ty).ok()?.get(idx)?.clone();
-                // A tuple field points to the tuple its binding built, whose narrow elements
-                // are words (see `jit_ownership::cfg_place_ty`).
-                let field_ty = match &field_ty {
-                    Ty::Tuple(_) => jit_ownership::widened(&field_ty),
-                    _ => field_ty,
-                };
                 Some((offset, field_ty))
             }
+        }
+    }
+
+    /// The heap box variant `tag` of the enum, `Optional` or `Result` type `ty` allocates.
+    fn variant_box(&self, ty: &Ty, tag: usize) -> Option<avocet_mir::VariantBox> {
+        match self.plan_release(ty).ok()?.root().release.clone() {
+            avocet_mir::ReleaseClass::Variant { mut variants } if tag < variants.len() => {
+                Some(variants.swap_remove(tag))
+            }
+            _ => None,
         }
     }
 
@@ -1073,6 +1101,8 @@ fn store_layout_value(
         (from, to) if from.is_int() && to.is_int() && from.bits() > to.bits() => {
             builder.ins().ireduce(to, value)
         }
+        // A literal `none` is one zero word; an `Id<T>?` slot holds two.
+        (types::I64, types::I128) => builder.ins().uextend(types::I128, value),
         _ => value,
     };
     builder.ins().store(MemFlags::new(), value, ptr, offset);
@@ -1354,6 +1384,25 @@ pub(crate) fn emit_map_eq(
     Ok(builder.block_params(merge)[0])
 }
 
+/// `avocet_drop_reuse_sized(old)` for a record of type `old_ty`, allocated as
+/// `(record_size, 8)` like `alloc_at`: the reuse token, or null. A pinned record the caller
+/// owns alone yields a fresh token holding its fields, and the original stays for foreign code
+/// (RFC-0004 rule 2).
+fn emit_drop_reuse(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    meta: &ProgramMeta<'_>,
+    old_ptr: Value,
+    old_ty: &Ty,
+) -> Result<Value, String> {
+    let size = builder
+        .ins()
+        .iconst(types::I64, meta.record_size(old_ty)? as i64);
+    let align = builder.ins().iconst(types::I64, 8);
+    let call = builder.ins().call(rt.drop_reuse, &[old_ptr, size, align]);
+    Ok(builder.inst_results(call)[0])
+}
+
 /// The heap fields `(index, type)` a record reused through the token `tok` releases: those
 /// no `alloc_at` on the token keeps in place.
 fn reuse_released_fields(
@@ -1537,6 +1586,7 @@ pub(crate) fn compile_and_run_tests(
         owned_method_params: HashMap::new(),
         imported_native: HashMap::new(),
         owned_imports: &mir.owned_imports,
+        release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
 
@@ -2001,6 +2051,7 @@ pub(crate) fn compile_and_run_project_tests(
                 owned_method_params: HashMap::new(),
                 imported_native: native_exports.clone(),
                 owned_imports: &mir.owned_imports,
+                release_planner: avocet_mir::ReleasePlanner::from_defs(structs, enums),
             };
             jit_project::add_foreign_methods(
                 &jit_project::foreign_methods(m_idx, &project),
@@ -2047,6 +2098,7 @@ pub(crate) fn compile_and_run_project_tests(
             owned_method_params: HashMap::new(),
             imported_native: native_exports.clone(),
             owned_imports: &mir.owned_imports,
+            release_planner: avocet_mir::ReleasePlanner::from_defs(structs, enums),
         };
         jit_project::add_foreign_methods(
             &jit_project::foreign_methods(m_idx, &project),
@@ -2197,6 +2249,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_record_clamp_context",
         avocet_rt::aot::avocet_record_clamp_context as *const u8,
     );
+    jit_builder.symbol(
+        "avocet_record_pool_exhaustion_context",
+        avocet_rt::aot::avocet_record_pool_exhaustion_context as *const u8,
+    );
     jit_builder.symbol("avocet_rt_trap", avocet_rt_trap as *const u8);
     jit_builder.symbol("avocet_rt_has_trap", avocet_rt_has_trap as *const u8);
     jit_builder.symbol(
@@ -2240,7 +2296,10 @@ fn register_runtime_symbols(jit_builder: &mut JITBuilder) {
         "avocet_enqueue_deferred_child",
         avocet_rt::avocet_enqueue_deferred_child as *const u8,
     );
-    jit_builder.symbol("avocet_drop_reuse", avocet_drop_reuse as *const u8);
+    jit_builder.symbol(
+        "avocet_drop_reuse_sized",
+        avocet_rt::avocet_drop_reuse_sized as *const u8,
+    );
     jit_builder.symbol("avocet_alloc_at", avocet_alloc_at as *const u8);
     jit_builder.symbol("avocet_promote_atomic", avocet_promote_atomic as *const u8);
 
@@ -2481,6 +2540,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             &[i64t, i64t, i64t],
             None,
         )?,
+        record_pool_exhaustion_context: declare_import(
+            module,
+            "avocet_record_pool_exhaustion_context",
+            &[i64t, i64t],
+            None,
+        )?,
         print_str,
         print_i64,
         print_f64,
@@ -2522,7 +2587,12 @@ pub(crate) fn declare_runtime_funcs<M: Module>(
             &[i64t, i64t, i64t, i64t],
             None,
         )?,
-        drop_reuse: declare_import(module, "avocet_drop_reuse", &[i64t], Some(i64t))?,
+        drop_reuse: declare_import(
+            module,
+            "avocet_drop_reuse_sized",
+            &[i64t, i64t, i64t],
+            Some(i64t),
+        )?,
         alloc_at: declare_import(module, "avocet_alloc_at", &[i64t, i64t, i64t], Some(i64t))?,
         promote_atomic: declare_import(module, "avocet_promote_atomic", &[i64t], None)?,
         str_new: declare_import(module, "avocet_str_new", &[i64t, i64t], Some(i64t))?,
@@ -3343,6 +3413,29 @@ fn frame_var_offset(index: u32) -> i32 {
     16 + (index as i32) * 8
 }
 
+/// Allocates an enum box and moves `payloads` into it at the offsets of its release plan. The box
+/// starts zeroed, so the one zero word of a literal `none` is a whole `Id<T>?` payload.
+fn emit_enum_box_new(
+    builder: &mut FunctionBuilder<'_>,
+    rt: &LocalRtRefs,
+    layout: &avocet_mir::VariantBox,
+    tag: i64,
+    payloads: &[Value],
+) -> Value {
+    let tag = builder.ins().iconst(types::I64, tag);
+    let words = builder
+        .ins()
+        .iconst(types::I64, (layout.size / 8 - 1) as i64);
+    let call = builder.ins().call(rt.tagged_alloc, &[tag, words]);
+    let boxed = builder.inst_results(call)[0];
+    for (&value, &(offset, _)) in payloads.iter().zip(&layout.fields) {
+        builder
+            .ins()
+            .store(MemFlags::new(), value, boxed, offset as i32);
+    }
+    boxed
+}
+
 enum MapReadMode<'a> {
     Index {
         missing_trap: i64,
@@ -3503,9 +3596,8 @@ fn emit_map_read(
     mode: MapReadMode<'_>,
     ptr_ty: Type,
 ) -> Result<Value, String> {
-    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
-    let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
-        .plan(value_ty)
+    let plan = meta
+        .plan_release(value_ty)
         .map_err(|error| format!("unsupported Map value {error}"))?;
     let layout = &plan.root().layout;
     let (out, canary) = create_map_value_staging_slot(builder, layout, ptr_ty);
@@ -3587,12 +3679,11 @@ fn emit_map_insert_owned(
     value_ty: &Ty,
     ptr_ty: Type,
 ) -> Result<(), String> {
-    let layouts = avocet_hir::ValueLayouts::new(meta.structs);
-    let plan = avocet_mir::MapValuePlanner::new(&layouts, meta.enums)
-        .plan(value_ty)
+    let plan = meta
+        .plan_release(value_ty)
         .map_err(|error| format!("unsupported Map value {error}"))?;
     let layout = &plan.root().layout;
-    let val = jit_values::coerce_float(builder, val, value_ty);
+    let val = jit_values::coerce_arg(builder, val, value_ty);
     let (value_ptr, canary) = create_map_value_staging_slot(builder, layout, ptr_ty);
     store_layout_value(builder, val, value_ptr, 0, value_ty);
     if canary {
@@ -3642,9 +3733,6 @@ fn compile_native_cfg_body<M: Module>(
     // CLIF does not depend on hash order (DESIGN-CG-007).
     let mut spawn_adapters = std::collections::BTreeMap::new();
     let mut closure_adapters = std::collections::BTreeMap::new();
-    // Release functions of the captures the runtime does not classify (records, enums, ...).
-    let mut capture_releases: std::collections::BTreeMap<String, FuncId> =
-        std::collections::BTreeMap::new();
     for inst in cfg.blocks.iter().flat_map(|bb| &bb.insts) {
         if let MirInst::Assign {
             place,
@@ -3669,31 +3757,22 @@ fn compile_native_cfg_body<M: Module>(
                 })
                 .collect::<Option<Vec<_>>>()
                 .ok_or("closure capture has no type")?;
-            for capture in &captures {
-                if jit_values::value_kind(capture).is_none()
-                    && !capture_releases.contains_key(&capture.to_string())
-                {
-                    let release = jit_ownership::compile_value_release(
-                        module, rt_funcs, meta, capture, ptr_ty,
-                    )?;
-                    capture_releases.insert(capture.to_string(), release);
-                }
-            }
-            closure_adapters.insert(
-                callee.clone(),
-                jit_values::compile_adapter(
-                    module,
-                    rt_funcs,
-                    *id,
-                    &ty,
-                    &captures,
-                    meta.fn_ids
-                        .iter()
-                        .position(|candidate| *candidate == Some(*id))
-                        .and_then(|index| meta.owned_params.get(index))
-                        .map_or(&[], Vec::as_slice),
-                )?,
-            );
+            let env = map_descriptors
+                .get_or_define_closure_env(module, rt_funcs, meta, &captures, ptr_ty)?;
+            let adapter = jit_values::compile_adapter(
+                module,
+                rt_funcs,
+                *id,
+                &ty,
+                &captures,
+                env.as_ref().map(|(_, layout)| layout),
+                meta.fn_ids
+                    .iter()
+                    .position(|candidate| *candidate == Some(*id))
+                    .and_then(|index| meta.owned_params.get(index))
+                    .map_or(&[], Vec::as_slice),
+            )?;
+            closure_adapters.insert(callee.clone(), (adapter, env));
         }
         let (MirInst::Assign {
             rvalue: MirRvalue::Call { callee, args },
@@ -3964,8 +4043,8 @@ fn compile_native_cfg_body<M: Module>(
             };
             assert_traps.insert(inst as *const MirInst, operand);
         }
-        // A conversion to a sized integer narrower than 64 bits (`u8(n)`, also inserted after
-        // narrow arithmetic by `check_narrow_results`) and a compound assignment to a narrow
+        // Any checked integer conversion (`u8(n)`, `u64(x)`, `i64(u)`, also inserted after
+        // narrow arithmetic by `check_narrow_results`) and compound assignment to a narrow
         // struct field raise `E3021` for a value outside the type's range.
         let checked: Option<(Ty, ByteSpan)> = match inst {
             MirInst::Assign {
@@ -3976,21 +4055,24 @@ fn compile_native_cfg_body<M: Module>(
             | MirInst::Eval {
                 rvalue: MirRvalue::Call { callee, .. },
                 span,
-            } => Ty::from_primitive_name(callee).map(|ty| (ty, *span)),
+            } => Ty::from_primitive_name(callee)
+                .filter(|ty| ty.is_int())
+                .map(|ty| (ty, *span)),
             MirInst::CompoundAssign { place, span, .. } => {
-                jit_ownership::cfg_place_ty(cfg, meta, place).map(|ty| (ty, *span))
+                jit_ownership::cfg_place_ty(cfg, meta, place)
+                    .filter(|ty| ty.narrow_int_range().is_some())
+                    .map(|ty| (ty, *span))
             }
             _ => None,
         };
-        if let Some((ty, span)) = checked
-            && let Some((min, max)) = ty.narrow_int_range()
-        {
+        if let Some((ty, span)) = checked {
             let trap_id = traps.register_integer_overflow(span, ty.to_string());
             let operand = if is_aot_src {
                 traps.aot_operand(trap_id)
             } else {
                 i64::from(trap_id)
             };
+            let (min, max) = ty.narrow_int_range().unwrap_or((0, 0));
             narrow_checks.insert(inst as *const MirInst, (operand, min, max));
         }
     }
@@ -4119,13 +4201,6 @@ fn compile_native_cfg_body<M: Module>(
     let mut fused_dot_inputs: HashMap<usize, (Value, Value)> = HashMap::new();
     let is_aot = matches!(string_src, StringSource::Aot(_));
     let mut local_strings = string_src.bind_in_func(module, &mut ctx.func);
-    let mut struct_scanners = HashMap::new();
-    // Tuples with `str` elements: a child scanner per tuple type. Lists of tuples or records
-    // release each element with its box scanner (`None`: no heap children).
-    let mut tuple_scanners: HashMap<String, FuncRef> = HashMap::new();
-    let mut list_elems: HashMap<String, (i64, Option<FuncRef>)> = HashMap::new();
-    // Lists of leaf enums: the boxes differ in size by variant, so each element is measured.
-    let mut list_enum_elems: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
     // Heap fields and list elements overwritten in place, plus heap fields released when
     // `DropReuse` reuses a record, are dropped through `emit_value_drop` even when no local
     // or temp of their type appears in the body (e.g. `b.status = none`).
@@ -4161,181 +4236,85 @@ fn compile_native_cfg_body<M: Module>(
                 .map(|p| p.ty.clone()),
         )
         .collect();
+    // Collect every concrete managed type that `emit_value_drop` may release in deterministic
+    // sorted order (DESIGN-CG-007) and compile its `ReleasePlan` function once per module.
+    let mut candidate_drops: std::collections::BTreeMap<String, Ty> =
+        std::collections::BTreeMap::new();
+    let mut register_drop_ty = |ty: &Ty| {
+        if avocet_mir::needs_rc(ty) {
+            candidate_drops
+                .entry(ty.to_string())
+                .or_insert_with(|| ty.clone());
+        }
+    };
     for ty in cfg
         .blocks
         .iter()
         .flat_map(|bb| &bb.insts)
         .filter_map(|inst| match inst {
-            MirInst::Drop { ty, .. } => Some(ty),
+            MirInst::Drop { ty, .. } | MirInst::MakeUnique { ty, .. } => Some(ty),
             _ => None,
         })
         .chain(displaced_drop_types.iter())
-    {
-        match ty {
-            Ty::Tuple(elems)
-                if jit_ownership::tuple_needs_scanner(elems)
-                    && !tuple_scanners.contains_key(&ty.to_string()) =>
-            {
-                let id =
-                    jit_ownership::compile_tuple_scanner(module, rt_funcs, meta, elems, ptr_ty)?;
-                tuple_scanners.insert(
-                    ty.to_string(),
-                    module.declare_func_in_func(id, &mut ctx.func),
-                );
-            }
-            Ty::List(elem)
-                if matches!(elem.as_ref(), Ty::Named { .. })
-                    && meta.struct_def(elem).is_none()
-                    && jit_ownership::tagged_variants(meta, elem).is_some() =>
-            {
-                if let std::collections::hash_map::Entry::Vacant(entry) =
-                    list_enum_elems.entry(ty.to_string())
-                {
-                    let sizer = jit_ownership::compile_tagged_sizer(module, meta, elem, ptr_ty)?;
-                    let scan = jit_ownership::compile_tagged_scanner(
-                        module, rt_funcs, meta, elem, ptr_ty,
-                    )?;
-                    entry.insert((
-                        module.declare_func_in_func(sizer, &mut ctx.func),
-                        scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
-                    ));
-                }
-            }
-            Ty::List(elem) if !list_elems.contains_key(&ty.to_string()) => {
-                let layout = match elem.as_ref() {
-                    Ty::Tuple(tys) if !jit_ownership::native_tuple(meta, elem) => {
-                        let scan = if jit_ownership::tuple_needs_scanner(tys) {
-                            Some(jit_ownership::compile_tuple_scanner(
-                                module, rt_funcs, meta, tys, ptr_ty,
-                            )?)
-                        } else {
-                            None
-                        };
-                        Some(((tys.len() * 8) as i64, scan))
-                    }
-                    boxed if jit_ownership::boxed_list_elem(meta, boxed) => {
-                        Some(jit_ownership::compile_boxed_list_elem(
-                            module, rt_funcs, meta, boxed, ptr_ty,
-                        )?)
-                    }
-                    Ty::Optional(inner) if meta.struct_def(inner).is_some() => {
-                        let def = meta.struct_def(inner).unwrap();
-                        let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
-                        Some((16, Some(scan)))
-                    }
-                    other => match meta.struct_def(other) {
-                        Some(def) => {
-                            let scan = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
-                                Some(
-                                    compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.0,
-                                )
-                            } else {
-                                None
-                            };
-                            Some((meta.struct_payload_size(&def.name) as i64, scan))
-                        }
-                        None => None,
-                    },
-                };
-                if let Some((size, scan)) = layout {
-                    let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-                    list_elems.insert(ty.to_string(), (size, scan));
-                }
-            }
-            _ => {}
-        }
-    }
-    // Records released through their scanners: the types of `drop`s, and optional records,
-    // whose boxes `unwrap_try` releases. A reused record's heap fields were released when it
-    // was reused (see `MirRvalue::DropReuse`).
-    let drop_types: Vec<&Ty> = cfg
-        .blocks
-        .iter()
-        .flat_map(|bb| &bb.insts)
-        .filter_map(|inst| match inst {
-            MirInst::Drop { ty, .. } => Some(ty),
-            _ => None,
-        })
-        .chain(
-            cfg.locals
-                .iter()
-                .map(|l| &l.ty)
-                .chain(cfg.temps.iter().map(|t| &t.ty))
-                .filter(|ty| matches!(ty, Ty::Optional(_))),
-        )
-        // The optional record fields a reused record releases (`next: Node?`).
-        .chain(
-            cfg.blocks
-                .iter()
-                .flat_map(|bb| &bb.insts)
-                .filter_map(|inst| match inst {
-                    MirInst::Assign {
-                        rvalue: MirRvalue::DropReuse { type_name, .. },
-                        ..
-                    } => meta.struct_by_name.get(type_name.as_str()),
-                    _ => None,
-                })
-                .flat_map(|&id| &meta.structs[id].fields)
-                .map(|f| &f.ty)
-                .filter(|ty| matches!(ty, Ty::Optional(_))),
-        )
-        .chain(displaced_drop_types.iter())
-        .collect();
-    for ty in drop_types {
-        let Some(s) = meta.struct_def(optional_inner(ty)) else {
-            continue;
-        };
-        if (matches!(ty, Ty::Optional(_)) || s.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)))
-            && !struct_scanners.contains_key(&s.name)
-        {
-            let (record, optional) = compile_record_scanners(module, rt_funcs, meta, s, ptr_ty)?;
-            struct_scanners.insert(
-                s.name.clone(),
-                (
-                    module.declare_func_in_func(record, &mut ctx.func),
-                    module.declare_func_in_func(optional, &mut ctx.func),
-                ),
-            );
-        }
-    }
-    // Optional, `Result` and leaf enum boxes: payload layout, fixed size (`None` for enums),
-    // and child scanner per type.
-    type TaggedLayout = (
-        Option<FuncRef>,
-        Vec<(i64, Vec<jit_ownership::Payload>)>,
-        Option<i64>,
-    );
-    let mut tagged_layouts: HashMap<String, TaggedLayout> = HashMap::new();
-    for ty in cfg
-        .locals
-        .iter()
-        .map(|l| &l.ty)
+        .chain(cfg.locals.iter().map(|l| &l.ty))
         .chain(cfg.temps.iter().map(|t| &t.ty))
+        .chain(cfg.params.iter().map(|p| &p.ty))
         .chain(std::iter::once(&cfg.return_type))
-        .chain(displaced_drop_types.iter())
     {
-        let key = ty.to_string();
-        if tagged_layouts.contains_key(&key) {
-            continue;
+        register_drop_ty(ty);
+    }
+    // Expand transitive child types from each root `ReleasePlan` (field reads, list/map
+    // indexing, `MakeUnique`, `DropReuse`) so `emit_value_drop` never misses a reachable type.
+    let roots: Vec<Ty> = candidate_drops.values().cloned().collect();
+    for root_ty in roots {
+        if let Ok(plan) = meta.plan_release(&root_ty) {
+            for node in &plan.nodes {
+                if avocet_mir::needs_rc(&node.ty) {
+                    candidate_drops
+                        .entry(node.ty.to_string())
+                        .or_insert_with(|| node.ty.clone());
+                }
+            }
         }
-        let Some(variants) = jit_ownership::tagged_variants(meta, ty) else {
-            continue;
+    }
+    let mut planned_drops: HashMap<String, FuncRef> = HashMap::new();
+    for (key, ty) in candidate_drops {
+        let plan = meta
+            .plan_release(&ty)
+            .map_err(|e| format!("unsupported release for '{ty}': {e}"))?;
+        let is_inline_fast_path = match &plan.root().release {
+            avocet_mir::ReleaseClass::Trivial | avocet_mir::ReleaseClass::Runtime(_) => true,
+            avocet_mir::ReleaseClass::List(child) => match &plan.nodes[*child].release {
+                avocet_mir::ReleaseClass::Trivial
+                | avocet_mir::ReleaseClass::Runtime(
+                    avocet_mir::RuntimeRelease::String | avocet_mir::RuntimeRelease::Closure,
+                ) => true,
+                avocet_mir::ReleaseClass::List(inner) => matches!(
+                    plan.nodes[*inner].release,
+                    avocet_mir::ReleaseClass::Trivial
+                        | avocet_mir::ReleaseClass::Runtime(avocet_mir::RuntimeRelease::String)
+                ),
+                _ => false,
+            },
+            _ => false,
         };
-        let scanner = jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, ty, ptr_ty)?
-            .map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        let fixed_size = jit_ownership::tagged_box_size(meta, ty);
-        tagged_layouts.insert(key, (scanner, variants, fixed_size));
+        if !is_inline_fast_path {
+            let release_id =
+                map_descriptors.get_or_define_release(module, rt_funcs, meta, &ty, ptr_ty)?;
+            planned_drops.insert(key, module.declare_func_in_func(release_id, &mut ctx.func));
+        }
     }
     let mut callee_refs: HashMap<String, FuncRef> = HashMap::new();
     let mut core_refs: HashMap<&'static str, FuncRef> = HashMap::new();
     let mut c_refs: HashMap<String, jit_ffi::ForeignRef> = HashMap::new();
-    let capture_release_refs: HashMap<_, _> = capture_releases
-        .into_iter()
-        .map(|(ty, id)| (ty, module.declare_func_in_func(id, &mut ctx.func)))
-        .collect();
     let closure_refs: HashMap<_, _> = closure_adapters
         .into_iter()
-        .map(|(name, id)| (name, module.declare_func_in_func(id, &mut ctx.func)))
+        .map(|(name, (id, env))| {
+            let adapter = module.declare_func_in_func(id, &mut ctx.func);
+            let env = env
+                .map(|(data, layout)| (module.declare_data_in_func(data, &mut ctx.func), layout));
+            (name, (adapter, env))
+        })
         .collect();
     let spawn_refs: HashMap<_, _> = spawn_adapters
         .into_iter()
@@ -4363,6 +4342,8 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_map_copy_v1",
         "avocet_map_cow_owned_v1",
         "avocet_map_drop_v1",
+        "avocet_arena_new_v1",
+        "avocet_arena_drop",
         "avocet_optional_str_drop",
         "avocet_json_encode",
         "avocet_json_decode",
@@ -4376,8 +4357,7 @@ fn compile_native_cfg_body<M: Module>(
         "avocet_list_drop_closures",
         "avocet_list_insert_bytes",
         "avocet_list_remove_bytes",
-        "avocet_closure_new",
-        "avocet_closure_set_release",
+        "avocet_closure_new_v1",
         "avocet_closure_entry",
         "avocet_closure_drop",
         "avocet_callback_new",
@@ -4457,7 +4437,7 @@ fn compile_native_cfg_body<M: Module>(
             jit_ownership::CORE_RECEIVERS
                 .iter()
                 .filter_map(|recv| jit_ownership::native_method(recv, method))
-                .filter_map(|(kind, ..)| kind.symbol())
+                .flat_map(|(kind, ..)| kind.symbol().into_iter().chain(kind.word_symbol()))
                 .collect()
         } else {
             jit_ownership::native_sys_call(&normalized)
@@ -4488,104 +4468,6 @@ fn compile_native_cfg_body<M: Module>(
         {
             let func_ref = module.declare_func_in_func(id, &mut ctx.func);
             callee_refs.insert(name, func_ref);
-        }
-    }
-
-    // A native pool records how it releases its values: `(kind, size, scanner)` per value type
-    // (see `avocet_arena_new_owned`), or the sizer and scanner of an enum, whose box size
-    // differs by variant (see `avocet_arena_new_sized`).
-    let mut pool_layouts: HashMap<String, (i64, i64, Option<FuncRef>)> = HashMap::new();
-    let mut pool_enum_layouts: HashMap<String, (FuncRef, Option<FuncRef>)> = HashMap::new();
-    let pool_types = cfg
-        .locals
-        .iter()
-        .map(|l| &l.ty)
-        .chain(cfg.temps.iter().map(|t| &t.ty))
-        .chain(cfg.params.iter().map(|p| &p.ty));
-    let mut uses_pools = false;
-    for ty in pool_types {
-        let Some(elem) = jit_ownership::pool_elem(ty) else {
-            continue;
-        };
-        uses_pools = true;
-        let key = elem.to_string();
-        if pool_layouts.contains_key(&key) || pool_enum_layouts.contains_key(&key) {
-            continue;
-        }
-        if matches!(elem, Ty::Named { .. })
-            && meta.struct_def(&elem).is_none()
-            && jit_ownership::tagged_variants(meta, &elem).is_some()
-        {
-            let sizer = jit_ownership::compile_tagged_sizer(module, meta, &elem, ptr_ty)?;
-            let scan =
-                jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
-            pool_enum_layouts.insert(
-                key,
-                (
-                    module.declare_func_in_func(sizer, &mut ctx.func),
-                    scan.map(|id| module.declare_func_in_func(id, &mut ctx.func)),
-                ),
-            );
-            continue;
-        }
-        let layout = if elem == Ty::Str {
-            (1, 0, None)
-        } else if let Ty::Tuple(tys) = &elem {
-            let scan = if jit_ownership::tuple_needs_scanner(tys) {
-                Some(jit_ownership::compile_tuple_scanner(
-                    module, rt_funcs, meta, tys, ptr_ty,
-                )?)
-            } else {
-                None
-            };
-            (2, (tys.len() * 8) as i64, scan)
-        } else if matches!(elem, Ty::Optional(_) | Ty::Result { .. })
-            && !jit_ffi::is_niche_optional(&elem)
-            && jit_ownership::tagged_variants(meta, &elem).is_some()
-        {
-            let scan =
-                jit_ownership::compile_tagged_scanner(module, rt_funcs, meta, &elem, ptr_ty)?;
-            (2, 16, scan)
-        } else if let Ty::Optional(inner) = &elem
-            && let Some(def) = meta.struct_def(inner)
-        {
-            let scan = compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.1;
-            (2, 16, Some(scan))
-        } else if let Some(def) = meta.struct_def(&elem) {
-            let scan = if def.fields.iter().any(|f| avocet_mir::needs_rc(&f.ty)) {
-                Some(compile_record_scanners(module, rt_funcs, meta, def, ptr_ty)?.0)
-            } else {
-                None
-            };
-            (2, meta.struct_payload_size(&def.name) as i64, scan)
-        } else if avocet_mir::needs_rc(&elem) {
-            return Err(format!(
-                "no release layout for the values of 'Pool<{elem}>'"
-            ));
-        } else {
-            (0, 0, None)
-        };
-        let (kind, size, scan) = layout;
-        let scan = scan.map(|id| module.declare_func_in_func(id, &mut ctx.func));
-        pool_layouts.insert(key, (kind, size, scan));
-    }
-    if uses_pools {
-        for symbol in [
-            "avocet_arena_new_owned",
-            "avocet_arena_new_sized",
-            "avocet_arena_drop",
-            "avocet_arena_set",
-            "avocet_arena_contains",
-            "avocet_arena_owns",
-        ] {
-            if !core_refs.contains_key(symbol) {
-                let idx = avocet_rt::core_fn_index(symbol)
-                    .ok_or_else(|| format!("runtime symbol '{symbol}' is not in CORE_FNS"))?;
-                core_refs.insert(
-                    symbol,
-                    module.declare_func_in_func(rt_funcs.core[idx], &mut ctx.func),
-                );
-            }
         }
     }
 
@@ -4847,12 +4729,26 @@ fn compile_native_cfg_body<M: Module>(
                           local_vars: &HashMap<usize, (Variable, Type, Ty)>,
                           temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
          -> Result<(Value, Ty), String> {
-            // `p.pts[i]`: load each record on the field path from the root binding.
-            let mut path = Vec::new();
+            // `p.pts[i]`, `cubes[i][j][k]`, `maps[i]["a"]`: replay field and index steps
+            // from the root binding before evaluating the final index.
+            enum IndexStep<'s> {
+                Field(&'s str),
+                Index(&'s MirOperand, (u32, u32)),
+            }
+            let mut steps = Vec::new();
             let mut root = base;
-            while let MirPlace::Field { base, field } = root {
-                path.push(field.as_str());
-                root = base.as_ref();
+            loop {
+                match root {
+                    MirPlace::Field { base, field } => {
+                        steps.push(IndexStep::Field(field.as_str()));
+                        root = base.as_ref();
+                    }
+                    MirPlace::Index { base, index, site } => {
+                        steps.push(IndexStep::Index(index.as_ref(), *site));
+                        root = base.as_ref();
+                    }
+                    _ => break,
+                }
             }
             let (mut list, mut list_ty) = match root {
                 MirPlace::Local { id, .. } => (
@@ -4865,127 +4761,68 @@ fn compile_native_cfg_body<M: Module>(
                 ),
                 _ => return Err("unsupported CFG list base".to_string()),
             };
-            for step in path.into_iter().rev() {
-                let (offset, fty) = meta
-                    .record_slot(&list_ty, step)
-                    .ok_or_else(|| format!("unknown field '{step}' in CFG list base"))?;
-                list = load_layout_value(&mut *builder, list, offset as i32, &fty);
-                list_ty = fty.clone();
+            for step in steps.into_iter().rev() {
+                match step {
+                    IndexStep::Field(field) => {
+                        let (offset, fty) = meta
+                            .record_slot(&list_ty, field)
+                            .ok_or_else(|| format!("unknown field '{field}' in CFG list base"))?;
+                        list = load_layout_value(&mut *builder, list, offset as i32, &fty);
+                        list_ty = fty;
+                    }
+                    IndexStep::Index(idx, step_site) => {
+                        let (elem_val, elem_ty) = index_list(
+                            builder, list, &list_ty, idx, step_site, strings, local_vars, temp_vars,
+                        )?;
+                        list = elem_val;
+                        list_ty = elem_ty;
+                    }
+                }
             }
             index_list(
                 builder, list, &list_ty, index, site, strings, local_vars, temp_vars,
             )
         };
 
-        // Releases one reference to a tagged box; returns `false` if `ty` is not a tagged type.
-        let emit_tagged_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            let Some((scanner, variants, fixed_size)) = tagged_layouts.get(&ty.to_string()) else {
-                return false;
-            };
-            let size = jit_ownership::emit_tagged_size(builder, variants, *fixed_size, val);
-            let align = builder.ins().iconst(types::I64, 8);
-            match scanner {
-                Some(scanner) => {
-                    let scanner = builder.ins().func_addr(ptr_ty, *scanner);
-                    builder
-                        .ins()
-                        .call(rt.drop_deferred, &[val, size, align, scanner]);
-                }
-                None => {
-                    builder.ins().call(rt.drop, &[val, size, align]);
-                }
-            }
-            true
-        };
-
-        // Releases one reference to `val`, a heap value of type `ty`, through its layout.
+        // Releases one reference to `val`, a heap value of type `ty`, using the shared
+        // `ReleasePlan` (fast inline paths for `str`, runtime handles, and scalar/string lists;
+        // module-cached `ReleasePlan` release functions for all boxes and nested/generic lists).
         let emit_value_drop = |builder: &mut FunctionBuilder<'_>, val: Value, ty: &Ty| {
-            if let Some(symbol) = jit_values::drop_symbol(ty) {
+            if !avocet_mir::needs_rc(ty) {
+                return;
+            }
+            if let Some(&drop_fn) = planned_drops.get(&ty.to_string()) {
+                builder.ins().call(drop_fn, &[val]);
+                return;
+            }
+            if let Some(symbol) = jit_values::drop_symbol(meta, ty) {
                 builder.ins().call(core_refs[symbol], &[val]);
                 return;
             }
-            if jit_ownership::pool_elem(ty).is_some() {
-                let drop = core_refs["avocet_arena_drop"];
-                builder.ins().call(drop, &[val]);
+            if *ty == Ty::Str {
+                builder.ins().call(rt.str_drop, &[val]);
                 return;
             }
-            if emit_tagged_drop(builder, val, ty) {
-                return;
-            }
-            if let Some(&(size, scan)) = list_elems.get(&ty.to_string()) {
-                let size = builder.ins().iconst(types::I64, size);
-                let scan = match scan {
-                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
-                    None => builder.ins().iconst(ptr_ty, 0),
-                };
-                builder.ins().call(rt.list_drop_boxed, &[val, size, scan]);
-                return;
-            }
-            if let Some(&(sizer, scan)) = list_enum_elems.get(&ty.to_string()) {
-                let sizer = builder.ins().func_addr(ptr_ty, sizer);
-                let scan = match scan {
-                    Some(scan) => builder.ins().func_addr(ptr_ty, scan),
-                    None => builder.ins().iconst(ptr_ty, 0),
-                };
-                builder
-                    .ins()
-                    .call(core_refs["avocet_list_drop_sized"], &[val, sizer, scan]);
-                return;
-            }
-            // `[[i64]]` / `[[str]]`: each inner list loses the outer list's reference.
-            if let Ty::List(elem) = ty
-                && let Ty::List(inner) = elem.as_ref()
-            {
-                let strings = builder
-                    .ins()
-                    .iconst(types::I8, i64::from(**inner == Ty::Str));
-                builder.ins().call(rt.list_drop_lists, &[val, strings]);
-                return;
-            }
-            if *ty == Ty::Str || matches!(ty, Ty::List(_)) {
-                let drop = match ty {
-                    Ty::Str => rt.str_drop,
-                    Ty::List(elem) if **elem == Ty::Str => rt.list_drop_str,
-                    _ => rt.list_drop,
-                };
-                builder.ins().call(drop, &[val]);
-                return;
-            }
-            if let Ty::Tuple(elems) = ty {
-                let tuple_ty = Ty::Tuple(elems.clone());
-                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
-                    .record_layout(&tuple_ty)
-                    .map_or(elems.len() * 8, |layout| layout.size);
-                let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
-                let al_v = builder.ins().iconst(types::I64, 8);
-                if let Some(&scanner) = tuple_scanners.get(&ty.to_string()) {
-                    let scanner = builder.ins().func_addr(ptr_ty, scanner);
-                    builder
-                        .ins()
-                        .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
-                } else {
-                    builder.ins().call(rt.drop, &[val, sz_v, al_v]);
+            if let Ty::List(elem) = ty {
+                if **elem == Ty::Str {
+                    builder.ins().call(rt.list_drop_str, &[val]);
+                    return;
                 }
-                return;
+                if !avocet_mir::needs_rc(elem) {
+                    builder.ins().call(rt.list_drop, &[val]);
+                    return;
+                }
+                if let Ty::List(inner) = elem.as_ref()
+                    && (**inner == Ty::Str || !avocet_mir::needs_rc(inner))
+                {
+                    let strings = builder
+                        .ins()
+                        .iconst(types::I8, i64::from(**inner == Ty::Str));
+                    builder.ins().call(rt.list_drop_lists, &[val, strings]);
+                    return;
+                }
             }
-            let name = target_type_name(optional_inner(ty));
-            let is_optional = matches!(ty, Ty::Optional(_));
-            let size = if is_optional {
-                16
-            } else {
-                meta.struct_payload_size(&name)
-            } as i64;
-            let sz_v = builder.ins().iconst(types::I64, size);
-            let al_v = builder.ins().iconst(types::I64, 8);
-            if let Some(&(record, optional)) = struct_scanners.get(&name) {
-                let scanner = if is_optional { optional } else { record };
-                let scanner = builder.ins().func_addr(ptr_ty, scanner);
-                builder
-                    .ins()
-                    .call(rt.drop_deferred, &[val, sz_v, al_v, scanner]);
-            } else {
-                builder.ins().call(rt.drop, &[val, sz_v, al_v]);
-            }
+            unreachable!("missing ReleasePlan drop function for managed type '{ty}'");
         };
 
         // `r.size.x`, `xs[i].name`: a field at the end of a path of records.
@@ -5087,6 +4924,9 @@ fn compile_native_cfg_body<M: Module>(
                 let (offset, ety) = ety;
                 let val = load_layout_value(builder, base_ptr, offset as i32, ety);
                 release_root(builder);
+                if jit_ownership::narrow_int(ety) {
+                    return Ok((val, Ty::I64));
+                }
                 return Ok((val, ety.clone()));
             }
             let (field_offset, fty) = meta
@@ -5266,8 +5106,10 @@ fn compile_native_cfg_body<M: Module>(
          -> Result<(), String> {
             let (old, ty) = eval_place(builder, place, strings, local_vars, temp_vars)?;
             let (_, done) = jit_cow::branch_if_shared(builder, old);
-            let copy = jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty)?;
-            emit_value_drop(builder, old, &ty);
+            let copy =
+                jit_cow::copy_value(builder, &rt, &cow, meta, old, &ty, ret_clif_ty, |builder| {
+                    emit_value_drop(builder, old, &ty)
+                })?;
             match place {
                 MirPlace::Local { id, .. } => write_local(builder, id.0, copy, local_vars),
                 MirPlace::Temp(id) => builder.def_var(temp_vars[&id.0].0, copy),
@@ -5538,50 +5380,33 @@ fn compile_native_cfg_body<M: Module>(
                 };
                 return Ok(builder.inst_results(call)[0]);
             }
-            if let Some(&adapter) = closure_refs.get(callee) {
-                let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    (args.len().max(1) * 16) as u32,
-                    3,
-                ));
-                for (index, (word, ty)) in args.iter().enumerate() {
-                    let kind = match jit_values::value_kind(ty) {
-                        Some(kind) => kind,
-                        None if capture_release_refs.contains_key(&ty.to_string()) => {
-                            avocet_rt::ValueKind::Released
+            if let Some((adapter, env)) = closure_refs.get(callee) {
+                let code = builder.ins().func_addr(ptr_ty, *adapter);
+                let (env, values) = match env {
+                    Some((env, layout)) => {
+                        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            layout.size as u32,
+                            3,
+                        ));
+                        let values = builder.ins().stack_addr(ptr_ty, slot, 0);
+                        for ((value, ty), offset) in args.iter().zip(&layout.field_offsets) {
+                            if avocet_mir::needs_rc(ty) {
+                                builder.ins().call(rt.dup, &[*value]);
+                            }
+                            store_layout_value(builder, *value, values, *offset as i32, ty);
                         }
-                        None => return Err("unsupported closure capture type".into()),
-                    };
-                    let word = float_to_word(builder, *word);
-                    if avocet_mir::needs_rc(ty) {
-                        builder.ins().call(rt.dup, &[word]);
+                        (builder.ins().symbol_value(ptr_ty, *env), values)
                     }
-                    let kind = builder.ins().iconst(types::I64, kind as i64);
-                    builder.ins().stack_store(word, slot, (index * 16) as i32);
-                    builder
-                        .ins()
-                        .stack_store(kind, slot, (index * 16 + 8) as i32);
-                }
-                let ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
-                let code = builder.ins().func_addr(ptr_ty, adapter);
-                let count = builder.ins().iconst(types::I64, args.len() as i64);
+                    None => {
+                        let null = builder.ins().iconst(ptr_ty, 0);
+                        (null, null)
+                    }
+                };
                 let call = builder
                     .ins()
-                    .call(core_refs["avocet_closure_new"], &[code, ptr, count]);
-                let closure = builder.inst_results(call)[0];
-                for (index, (_, ty)) in args.iter().enumerate() {
-                    if jit_values::value_kind(ty).is_none() {
-                        let release = builder
-                            .ins()
-                            .func_addr(ptr_ty, capture_release_refs[&ty.to_string()]);
-                        let index = builder.ins().iconst(types::I64, index as i64);
-                        builder.ins().call(
-                            core_refs["avocet_closure_set_release"],
-                            &[closure, index, release],
-                        );
-                    }
-                }
-                return Ok(closure);
+                    .call(core_refs["avocet_closure_new_v1"], &[code, env, values]);
+                return Ok(builder.inst_results(call)[0]);
             }
             if callee == "value.__invoke" {
                 let [(closure, Ty::Fn { params, ret }), rest @ ..] = args else {
@@ -5597,7 +5422,7 @@ fn compile_native_cfg_body<M: Module>(
                     let sig = builder.import_signature(jit_values::signature(abi, params, ret));
                     let mut values = vec![*closure];
                     for ((value, _), ty) in rest.iter().zip(params) {
-                        values.push(jit_values::coerce_float(builder, *value, ty));
+                        values.push(jit_values::coerce_arg(builder, *value, ty));
                     }
                     builder.ins().call_indirect(sig, address, &values)
                 };
@@ -5884,6 +5709,10 @@ fn compile_native_cfg_body<M: Module>(
                     use jit_ownership::ArenaOp;
                     let elem = jit_ownership::pool_elem(&args[0].1)
                         .ok_or("arena method without a pool receiver")?;
+                    let layout = jit_ownership::pool_elem_supported(meta, &elem)?
+                        .root()
+                        .layout
+                        .clone();
                     let rc = avocet_mir::needs_rc(&elem);
                     let runtime = |symbol: &str| {
                         core_refs
@@ -5895,132 +5724,154 @@ fn compile_native_cfg_body<M: Module>(
                         let call = builder.ins().call(f, vals);
                         builder.inst_results(call).first().copied()
                     };
-                    // Pools store 64-bit words; floats travel as their bit patterns. IDs use
-                    // an i128 CLIF value containing the pool token in the high word.
-                    let word =
-                        |builder: &mut FunctionBuilder<'_>, v: Value| float_to_word(builder, v);
+                    // An `Id` is an i128 CLIF value with the pool identity in its high word.
+                    // `isplit` names the two halves of the register pair; an i128 shift by 64
+                    // would lower to a generic shift sequence on x86-64.
                     let split_id = |builder: &mut FunctionBuilder<'_>, id: Value| {
-                        let raw = builder.ins().ireduce(types::I64, id);
-                        let pool = builder.ins().ushr_imm(id, 64);
-                        let pool = builder.ins().ireduce(types::I64, pool);
+                        let (raw, pool) = builder.ins().isplit(id);
                         (pool, raw)
                     };
-                    let id_from_parts =
-                        |builder: &mut FunctionBuilder<'_>, pool: Value, raw: Value| {
-                            let pool = builder.ins().uextend(types::I128, pool);
-                            let pool = builder.ins().ishl_imm(pool, 64);
-                            let raw = builder.ins().uextend(types::I128, raw);
-                            builder.ins().bor(pool, raw)
+                    // Moves an operand into a slot laid out as the pool's descriptor says. The
+                    // pool takes a reference of its own; the operand keeps the caller's.
+                    let stage = |builder: &mut FunctionBuilder<'_>, value: Value| {
+                        // `none` is a zero word, also for a two-word `Id<T>?`.
+                        let value = if clif_val_ty(&elem) == types::I128
+                            && builder.func.dfg.value_type(value) == types::I64
+                        {
+                            builder.ins().uextend(types::I128, value)
+                        } else {
+                            value
                         };
+                        if rc {
+                            builder.ins().call(rt.dup, &[value]);
+                        }
+                        let (slot, canary) =
+                            create_map_value_staging_slot(builder, &layout, ptr_ty);
+                        store_layout_value(builder, value, slot, 0, &elem);
+                        (slot, canary)
+                    };
+                    let verify = |builder: &mut FunctionBuilder<'_>, slot, canary| {
+                        if canary {
+                            emit_verify_map_slot_canary(
+                                builder,
+                                &rt,
+                                slot,
+                                layout.size,
+                                Some(ret_clif_ty),
+                            );
+                        }
+                    };
                     let pool = args[0].0;
                     let zero = builder.ins().iconst(types::I64, 0);
                     return Ok(match op {
                         ArenaOp::Insert => {
-                            let value = word(builder, args[1].0);
-                            if rc {
-                                builder.ins().call(rt.dup, &[value]);
-                            }
-                            let pool_slot = builder.create_sized_stack_slot(StackSlotData::new(
+                            let (value, canary) = stage(builder, args[1].0);
+                            let id_slot = builder.create_sized_stack_slot(StackSlotData::new(
                                 StackSlotKind::ExplicitSlot,
-                                8,
+                                16,
                                 3,
                             ));
-                            let pool_out = builder.ins().stack_addr(ptr_ty, pool_slot, 0);
-                            let raw =
-                                call(builder, runtime(op.symbol())?, &[pool, value, pool_out])
+                            let id_out = builder.ins().stack_addr(ptr_ty, id_slot, 0);
+                            let status =
+                                call(builder, runtime(op.symbol())?, &[pool, value, id_out])
                                     .unwrap_or(zero);
-                            let pool_id = builder.ins().stack_load(types::I64, pool_slot, 0);
-                            id_from_parts(builder, pool_id, raw)
-                        }
-                        ArenaOp::Set if rc => {
-                            let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let value = args[2].0;
-                            let live = call(
+                            let trap_id = traps.register_pool_identity_exhausted(
+                                span,
+                                "pool_slot_identity_exhausted",
+                                "Pool.insert",
+                            );
+                            let operand = if is_aot_src {
+                                traps.aot_operand(trap_id)
+                            } else {
+                                i64::from(trap_id)
+                            };
+                            emit_pool_status_check(
                                 builder,
-                                runtime("avocet_arena_contains")?,
-                                &[pool, id_pool, id_raw],
-                            )
-                            .unwrap_or(zero);
-                            builder.ins().call(rt.dup, &[value]);
-                            let old = call(
+                                rt.record_pool_exhaustion_context,
+                                rt.trap,
+                                ret_clif_ty,
+                                status,
+                                1,
+                                1,
+                                operand,
+                            );
+                            verify(builder, value, canary);
+                            builder.ins().stack_load(types::I128, id_slot, 0)
+                        }
+                        ArenaOp::Set if jit_ownership::trivial_word(&elem) => {
+                            // A trivial value needs no release, so the old one is not returned:
+                            // the value goes in a register and only a status comes back.
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
+                            let word = word_bits(builder, args[2].0);
+                            let symbol = op.word_symbol().ok_or("pool set without a word entry")?;
+                            let status =
+                                call(builder, runtime(symbol)?, &[pool, id_pool, id_raw, word])
+                                    .unwrap_or(zero);
+                            // The word entry returns only `ARENA_OK`, `ARENA_STALE` (both go on)
+                            // or `ARENA_INVALID`, so one comparison leaves the hot path.
+                            let invalid = builder.ins().icmp_imm(
+                                IntCC::Equal,
+                                status,
+                                i64::from(avocet_rt::ARENA_INVALID),
+                            );
+                            let invariant_bb = builder.create_block();
+                            let cont_bb = builder.create_block();
+                            builder.set_cold_block(invariant_bb);
+                            builder.ins().brif(invalid, invariant_bb, &[], cont_bb, &[]);
+                            builder.switch_to_block(invariant_bb);
+                            emit_trap_return(builder, rt.trap, ret_clif_ty, INVARIANT_TRAP);
+                            builder.switch_to_block(cont_bb);
+                            let live = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                            builder.ins().uextend(types::I64, live)
+                        }
+                        ArenaOp::Set => {
+                            let (id_pool, id_raw) = split_id(builder, args[1].0);
+                            let (value, canary) = stage(builder, args[2].0);
+                            let status = call(
                                 builder,
                                 runtime(op.symbol())?,
                                 &[pool, id_pool, id_raw, value],
                             )
                             .unwrap_or(zero);
-                            // A stale handle hands `value` back; a pool that does not own its
-                            // values (one from tree code) keeps the old value's reference.
-                            let owns = call(builder, runtime("avocet_arena_owns")?, &[pool])
-                                .unwrap_or(zero);
-                            let owns = builder.ins().icmp_imm(IntCC::NotEqual, owns, 0);
-                            let stale = builder.ins().icmp_imm(IntCC::Equal, live, 0);
-                            let release = builder.ins().bor(owns, stale);
-                            let release_bb = builder.create_block();
-                            let done_bb = builder.create_block();
-                            builder.ins().brif(release, release_bb, &[], done_bb, &[]);
-                            builder.switch_to_block(release_bb);
-                            emit_value_drop(builder, old, &elem);
-                            builder.ins().jump(done_bb, &[]);
-                            builder.switch_to_block(done_bb);
-                            live
-                        }
-                        ArenaOp::Set => {
-                            let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let value = word(builder, args[2].0);
-                            call(
-                                builder,
-                                runtime("avocet_arena_set")?,
-                                &[pool, id_pool, id_raw, value],
-                            )
-                            .unwrap_or(zero)
+                            let live =
+                                emit_pool_handle_check(builder, rt.trap, ret_clif_ty, status);
+                            verify(builder, value, canary);
+                            // The slot holds the displaced value, or the rejected one of a
+                            // stale handle.
+                            if rc {
+                                let old = load_layout_value(builder, value, 0, &elem);
+                                emit_value_drop(builder, old, &elem);
+                            }
+                            builder.ins().uextend(types::I64, live)
                         }
                         ArenaOp::Get | ArenaOp::Remove => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
-                            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                                StackSlotKind::ExplicitSlot,
-                                8,
-                                3,
-                            ));
-                            let out = builder.ins().stack_addr(ptr_ty, slot, 0);
-                            let live = call(
+                            let (out, canary) =
+                                create_map_value_staging_slot(builder, &layout, ptr_ty);
+                            let status = call(
                                 builder,
                                 runtime(op.symbol())?,
                                 &[pool, id_pool, id_raw, out],
                             )
                             .unwrap_or(zero);
-                            let raw = builder.ins().stack_load(types::I64, slot, 0);
+                            let live =
+                                emit_pool_handle_check(builder, rt.trap, ret_clif_ty, status);
+                            verify(builder, out, canary);
                             let optional = Ty::Optional(Box::new(elem.clone()));
-                            if jit_ffi::is_niche_optional(&optional) {
-                                builder.ins().select(live, raw, zero)
-                            } else {
-                                let some_bb = builder.create_block();
-                                let merge_bb = builder.create_block();
-                                builder.append_block_param(merge_bb, types::I64);
-                                builder.ins().brif(live, some_bb, &[], merge_bb, &[zero]);
-                                builder.switch_to_block(some_bb);
-                                // `get` shares the pool's value; `remove` moves it out of a pool
-                                // that owns it and shares it with one that does not.
-                                if rc && op == ArenaOp::Get {
-                                    builder.ins().call(rt.dup, &[raw]);
-                                } else if rc {
-                                    let owns =
-                                        call(builder, runtime("avocet_arena_owns")?, &[pool])
-                                            .unwrap_or(zero);
-                                    let share_bb = builder.create_block();
-                                    let boxed_bb = builder.create_block();
-                                    builder.ins().brif(owns, boxed_bb, &[], share_bb, &[]);
-                                    builder.switch_to_block(share_bb);
-                                    builder.ins().call(rt.dup, &[raw]);
-                                    builder.ins().jump(boxed_bb, &[]);
-                                    builder.switch_to_block(boxed_bb);
-                                }
-                                let tag = builder.ins().iconst(types::I64, 1);
-                                let boxed = builder.ins().call(rt.tagged_new1, &[tag, raw]);
-                                let boxed = builder.inst_results(boxed)[0];
-                                builder.ins().jump(merge_bb, &[boxed]);
-                                builder.switch_to_block(merge_bb);
-                                builder.block_params(merge_bb)[0]
-                            }
+                            let clif_ty = clif_val_ty(&optional);
+                            let some_bb = builder.create_block();
+                            let merge_bb = builder.create_block();
+                            builder.append_block_param(merge_bb, clif_ty);
+                            let none = zero_value(builder, clif_ty);
+                            builder.ins().brif(live, some_bb, &[], merge_bb, &[none]);
+                            builder.switch_to_block(some_bb);
+                            // The slot owns the value: a clone of `get`, the pool's own of
+                            // `remove`.
+                            let value = load_layout_value(builder, out, 0, &elem);
+                            let some = emit_map_make_some(builder, &rt, meta, &optional, value);
+                            builder.ins().jump(merge_bb, &[some]);
+                            builder.switch_to_block(merge_bb);
+                            builder.block_params(merge_bb)[0]
                         }
                         ArenaOp::Contains => {
                             let (id_pool, id_raw) = split_id(builder, args[1].0);
@@ -6065,8 +5916,8 @@ fn compile_native_cfg_body<M: Module>(
                         stride.max(8) as u32,
                         3,
                     ));
-                    builder.ins().stack_store(*element, slot, 0);
                     let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    store_layout_value(builder, *element, value_ptr, 0, elem_ty);
                     let size = builder.ins().iconst(types::I64, stride as i64);
                     let call = builder.ins().call(
                         core_refs["avocet_list_insert_bytes"],
@@ -6093,7 +5944,7 @@ fn compile_native_cfg_body<M: Module>(
                     let zero = zero_value(builder, ret_clif_ty);
                     builder.ins().return_(&[zero]);
                     builder.switch_to_block(success);
-                    return Ok(zero_value(builder, ret_clif_ty));
+                    return Ok(builder.ins().iconst(types::I64, 0));
                 }
                 if matches!(kind, NativeMethod::ListPop | NativeMethod::ListRemove) {
                     let (list, elem_ty, index) = match (kind, args) {
@@ -6108,6 +5959,7 @@ fn compile_native_cfg_body<M: Module>(
                         }
                         _ => return Err("invalid List removal arguments".into()),
                     };
+                    let optional_clif_ty = clif_val_ty(result_ty);
                     let stride = list_element_stride(elem_ty, meta.structs);
                     let slot = builder.create_sized_stack_slot(StackSlotData::new(
                         StackSlotKind::ExplicitSlot,
@@ -6127,11 +5979,11 @@ fn compile_native_cfg_body<M: Module>(
                     let has_value = builder.create_block();
                     let no_value = builder.create_block();
                     let join = builder.create_block();
-                    builder.append_block_param(join, ret_clif_ty);
+                    builder.append_block_param(join, optional_clif_ty);
                     builder.ins().brif(found, has_value, &[], no_value, &[]);
                     builder.switch_to_block(has_value);
                     let some = if jit_ffi::is_niche_optional(result_ty) {
-                        builder.ins().stack_load(ret_clif_ty, slot, 0)
+                        builder.ins().stack_load(optional_clif_ty, slot, 0)
                     } else if stride > 8 {
                         let payload = builder.ins().stack_load(clif_val_ty(elem_ty), slot, 0);
                         let box_size =
@@ -6143,7 +5995,7 @@ fn compile_native_cfg_body<M: Module>(
                     };
                     builder.ins().jump(join, &[some]);
                     builder.switch_to_block(no_value);
-                    let none = zero_value(builder, ret_clif_ty);
+                    let none = zero_value(builder, optional_clif_ty);
                     builder.ins().jump(join, &[none]);
                     builder.switch_to_block(join);
                     return Ok(builder.block_params(join)[0]);
@@ -6191,7 +6043,7 @@ fn compile_native_cfg_body<M: Module>(
                     builder.switch_to_block(continue_bb);
                     builder.ins().jump(head, &[]);
                     builder.switch_to_block(done);
-                    return Ok(zero_value(builder, ret_clif_ty));
+                    return Ok(builder.ins().iconst(types::I64, 0));
                 }
                 if matches!(kind, NativeMethod::MapGet | NativeMethod::MapRemove) {
                     let [(map, Ty::Map { .. }), (key, _)] = args else {
@@ -6272,8 +6124,8 @@ fn compile_native_cfg_body<M: Module>(
                         stride as u32,
                         3,
                     ));
-                    builder.ins().stack_store(*element, slot, 0);
                     let value_ptr = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    store_layout_value(builder, *element, value_ptr, 0, elem_ty);
                     let size = builder.ins().iconst(types::I64, stride as i64);
                     builder
                         .ins()
@@ -6464,23 +6316,20 @@ fn compile_native_cfg_body<M: Module>(
                                 })?;
                             builder.use_var(temp_vars[&temp].0)
                         };
+                        let record_ty = Ty::Named {
+                            name: def.name.clone(),
+                            args: Vec::new(),
+                        };
                         let fields: Vec<(Value, Ty)> = def
                             .fields
                             .iter()
                             .enumerate()
                             .map(|(i, f)| {
-                                let record_ty = Ty::Named {
-                                    name: def.name.clone(),
-                                    args: Vec::new(),
-                                };
-                                let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .field_offset(&record_ty, i)
-                                    .unwrap_or(i * 8)
-                                    as i32;
+                                let offset = meta.record_offset(&record_ty, i)?;
                                 let value = load_layout_value(&mut builder, ptr, offset, &f.ty);
-                                (value, f.ty.clone())
+                                Ok((value, f.ty.clone()))
                             })
-                            .collect();
+                            .collect::<Result<_, String>>()?;
                         let (cond, _) = emit_invariant_condition(
                             &mut builder,
                             &inv.condition,
@@ -6892,7 +6741,8 @@ fn compile_native_cfg_body<M: Module>(
                         rvalue: MirRvalue::Call { callee, args },
                         span,
                     } => {
-                        if let Some(target) = jit_ownership::numeric_cast(callee) {
+                        if jit_ownership::numeric_cast(callee).is_some() {
+                            let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
                             let (v, from) = eval_op(
                                 &mut builder,
                                 &args[0].operand,
@@ -6900,29 +6750,18 @@ fn compile_native_cfg_body<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            let converted = match (from, target) {
-                                (Ty::I64 | Ty::U64, Ty::F64) => {
-                                    builder.ins().fcvt_from_sint(types::F64, v)
-                                }
-                                (Ty::I64 | Ty::U64, Ty::F32) => {
-                                    builder.ins().fcvt_from_sint(types::F32, v)
-                                }
-                                (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
-                                    builder.ins().fcvt_to_sint_sat(types::I64, v)
-                                }
-                                (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
-                                (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, v),
-                                _ => v,
-                            };
-                            if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
-                                emit_native_narrow_check(
-                                    &mut builder,
-                                    rt.trap,
-                                    ret_clif_ty,
-                                    converted,
-                                    check,
-                                );
-                            }
+                            let trap_operand = narrow_checks
+                                .get(&(inst as *const MirInst))
+                                .map(|(operand, _, _)| *operand);
+                            let _ = emit_native_numeric_cast(
+                                &mut builder,
+                                rt.trap,
+                                ret_clif_ty,
+                                v,
+                                &from,
+                                &target,
+                                trap_operand,
+                            );
                             continue;
                         }
                         if let Some(&(state, resume)) = resume_sites.get(&(inst as *const MirInst))
@@ -7070,7 +6909,7 @@ fn compile_native_cfg_body<M: Module>(
                             // duplicated into the new box.
                             MirRvalue::Call { callee, args }
                                 if callee.rsplit_once('.').is_some_and(|(enum_name, _)| {
-                                    jit_ownership::leaf_enum(meta, enum_name).is_some()
+                                    meta.enum_by_name.contains_key(enum_name)
                                 }) =>
                             {
                                 let (enum_name, variant) =
@@ -7078,11 +6917,13 @@ fn compile_native_cfg_body<M: Module>(
                                 let (tag, _) = meta
                                     .enum_variant_tag(None, enum_name, variant)
                                     .ok_or_else(|| format!("unknown enum variant '{callee}'"))?;
-                                let tag = builder.ins().iconst(types::I64, tag);
-                                let arity = builder.ins().iconst(types::I64, args.len() as i64);
-                                let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
-                                let boxed = builder.inst_results(call)[0];
-                                for (slot, arg) in args.iter().enumerate() {
+                                // A generic enum takes its payload types from the instance.
+                                let layout = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .and_then(|ty| meta.variant_box(&ty, tag as usize))
+                                    .filter(|layout| layout.fields.len() == args.len())
+                                    .ok_or_else(|| format!("no box layout for '{callee}'"))?;
+                                let mut payloads = Vec::with_capacity(args.len());
+                                for arg in args {
                                     let (value, ty) = eval_op(
                                         &mut builder,
                                         &arg.operand,
@@ -7093,10 +6934,9 @@ fn compile_native_cfg_body<M: Module>(
                                     if avocet_mir::needs_rc(&ty) {
                                         builder.ins().call(rt.dup, &[value]);
                                     }
-                                    let offset = ((1 + slot) * 8) as i32;
-                                    builder.ins().store(MemFlags::new(), value, boxed, offset);
+                                    payloads.push(value);
                                 }
-                                boxed
+                                emit_enum_box_new(&mut builder, &rt, &layout, tag, &payloads)
                             }
                             // Perceus hands the box to an `UnwrapTry` with a heap destination:
                             // keep the payload alive and release the box.
@@ -7139,7 +6979,11 @@ fn compile_native_cfg_body<M: Module>(
                                 )?;
                                 builder.ins().load(types::I64, MemFlags::new(), boxed, 0)
                             }
-                            MirRvalue::VariantField { operand, index } => {
+                            MirRvalue::VariantField {
+                                operand,
+                                variant,
+                                index,
+                            } => {
                                 let (boxed, boxed_ty) = eval_op(
                                     &mut builder,
                                     operand,
@@ -7155,8 +6999,19 @@ fn compile_native_cfg_body<M: Module>(
                                 if jit_ffi::is_niche_optional(&boxed_ty) {
                                     boxed
                                 } else {
-                                    let offset = ((1 + index) * 8) as i32;
-                                    builder.ins().load(dest_ty, MemFlags::new(), boxed, offset)
+                                    let offset = meta
+                                        .plan_release(&boxed_ty)
+                                        .ok()
+                                        .and_then(|plan| plan.payload_offset(*variant, *index))
+                                        .ok_or_else(|| {
+                                            format!("no payload layout for {boxed_ty}")
+                                        })?;
+                                    builder.ins().load(
+                                        dest_ty,
+                                        MemFlags::new(),
+                                        boxed,
+                                        offset as i32,
+                                    )
                                 }
                             }
                             // Optional `?` returns `none` in the caller's return representation;
@@ -7378,40 +7233,51 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => builder.ins().iconst(types::I64, 0),
                                 };
-                                let key = elem.to_string();
-                                let scan_addr =
-                                    |builder: &mut FunctionBuilder<'_>, scan: Option<FuncRef>| {
-                                        match scan {
-                                            Some(f) => builder.ins().func_addr(ptr_ty, f),
-                                            None => builder.ins().iconst(ptr_ty, 0),
-                                        }
-                                    };
-                                let call = if let Some(&(sizer, scan)) = pool_enum_layouts.get(&key)
-                                {
-                                    let sizer = builder.ins().func_addr(ptr_ty, sizer);
-                                    let scan = scan_addr(&mut builder, scan);
-                                    builder.ins().call(
-                                        core_refs["avocet_arena_new_sized"],
-                                        &[cap, sizer, scan],
-                                    )
+                                let (descriptor, _) = map_descriptors
+                                    .get_or_define(module, rt_funcs, meta, &elem, ptr_ty)?;
+                                let descriptor =
+                                    module.declare_data_in_func(descriptor, builder.func);
+                                let descriptor = builder.ins().symbol_value(ptr_ty, descriptor);
+                                let pool_slot = builder.create_sized_stack_slot(
+                                    StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3),
+                                );
+                                let pool_out = builder.ins().stack_addr(ptr_ty, pool_slot, 0);
+                                let call = builder.ins().call(
+                                    core_refs["avocet_arena_new_v1"],
+                                    &[cap, descriptor, pool_out],
+                                );
+                                let status = builder.inst_results(call)[0];
+                                let (op_name, op_code) = if callee.ends_with(".with_capacity") {
+                                    ("Pool.with_capacity", 3)
                                 } else {
-                                    let (kind, size, scan) = pool_layouts[&key];
-                                    let kind = builder.ins().iconst(types::I64, kind);
-                                    let size = builder.ins().iconst(types::I64, size);
-                                    let scan = scan_addr(&mut builder, scan);
-                                    builder.ins().call(
-                                        core_refs["avocet_arena_new_owned"],
-                                        &[cap, kind, size, scan],
-                                    )
+                                    ("Pool.new", 2)
                                 };
-                                builder.inst_results(call)[0]
+                                let trap_id = traps.register_pool_identity_exhausted(
+                                    *span,
+                                    "pool_identity_exhausted",
+                                    op_name,
+                                );
+                                let operand = if is_aot_src {
+                                    traps.aot_operand(trap_id)
+                                } else {
+                                    i64::from(trap_id)
+                                };
+                                emit_pool_status_check(
+                                    &mut builder,
+                                    rt.record_pool_exhaustion_context,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    status,
+                                    2,
+                                    op_code,
+                                    operand,
+                                );
+                                builder.ins().stack_load(ptr_ty, pool_slot, 0)
                             }
                             MirRvalue::Call { callee, args }
                                 if jit_ownership::numeric_cast(callee).is_some() =>
                             {
-                                // As `emit_numeric_cast`: integers convert to floats exactly and
-                                // floats to integers with saturation.
-                                let target = jit_ownership::numeric_cast(callee).unwrap_or(Ty::I64);
+                                let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
                                 let (v, from) = eval_op(
                                     &mut builder,
                                     &args[0].operand,
@@ -7419,30 +7285,18 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
-                                let converted = match (from, target) {
-                                    (Ty::I64 | Ty::U64, Ty::F64) => {
-                                        builder.ins().fcvt_from_sint(types::F64, v)
-                                    }
-                                    (Ty::I64 | Ty::U64, Ty::F32) => {
-                                        builder.ins().fcvt_from_sint(types::F32, v)
-                                    }
-                                    (Ty::F64 | Ty::F32, Ty::I64 | Ty::U64) => {
-                                        builder.ins().fcvt_to_sint_sat(types::I64, v)
-                                    }
-                                    (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, v),
-                                    (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, v),
-                                    _ => v,
-                                };
-                                if let Some(&check) = narrow_checks.get(&(inst as *const MirInst)) {
-                                    emit_native_narrow_check(
-                                        &mut builder,
-                                        rt.trap,
-                                        ret_clif_ty,
-                                        converted,
-                                        check,
-                                    );
-                                }
-                                converted
+                                let trap_operand = narrow_checks
+                                    .get(&(inst as *const MirInst))
+                                    .map(|(operand, _, _)| *operand);
+                                emit_native_numeric_cast(
+                                    &mut builder,
+                                    rt.trap,
+                                    ret_clif_ty,
+                                    v,
+                                    &from,
+                                    &target,
+                                    trap_operand,
+                                )
                             }
                             MirRvalue::Lambda { .. } => {
                                 if let MirPlace::Temp(tid) = place
@@ -7895,15 +7749,14 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().jump(merge_bb, &[old_ptr]);
 
                                     builder.switch_to_block(slow_bb);
-                                    let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                                    let slow_tok = builder.inst_results(call)[0];
+                                    let slow_tok =
+                                        emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?;
                                     builder.ins().jump(merge_bb, &[slow_tok]);
 
                                     builder.switch_to_block(merge_bb);
                                     builder.block_params(merge_bb)[0]
                                 } else {
-                                    let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                                    builder.inst_results(call)[0]
+                                    emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?
                                 };
                                 if !heap_fields.is_empty() {
                                     let release_bb = builder.create_block();
@@ -7911,10 +7764,7 @@ fn compile_native_cfg_body<M: Module>(
                                     builder.ins().brif(token, release_bb, &[], done_bb, &[]);
                                     builder.switch_to_block(release_bb);
                                     for (index, ty) in &heap_fields {
-                                        let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                            .field_offset(&old_ty, *index)
-                                            .unwrap_or(index * 8)
-                                            as i32;
+                                        let offset = meta.record_offset(&old_ty, *index)?;
                                         let child = builder.ins().load(
                                             ptr_ty,
                                             MemFlags::new(),
@@ -7936,15 +7786,17 @@ fn compile_native_cfg_body<M: Module>(
                                 let (tag, _, slots) =
                                     jit_ownership::struct_variant(meta, type_name)
                                         .ok_or("unknown struct variant")?;
-                                let tag = builder.ins().iconst(types::I64, tag);
-                                let arity = builder.ins().iconst(types::I64, slots.len() as i64);
-                                let call = builder.ins().call(rt.tagged_alloc, &[tag, arity]);
-                                let boxed = builder.inst_results(call)[0];
-                                for (field, op) in fields {
-                                    let slot =
-                                        slots.iter().position(|s| s.name == *field).ok_or_else(
-                                            || format!("unknown field '{type_name}.{field}'"),
-                                        )?;
+                                let layout = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .and_then(|ty| meta.variant_box(&ty, tag as usize))
+                                    .ok_or_else(|| format!("no box layout for '{type_name}'"))?;
+                                let mut payloads = Vec::with_capacity(slots.len());
+                                for slot in slots {
+                                    let (_, op) = fields
+                                        .iter()
+                                        .find(|(field, _)| *field == slot.name)
+                                        .ok_or_else(|| {
+                                            format!("missing field '{type_name}.{}'", slot.name)
+                                        })?;
                                     let (value, _) = eval_op(
                                         &mut builder,
                                         op,
@@ -7952,10 +7804,9 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let offset = ((1 + slot) * 8) as i32;
-                                    builder.ins().store(MemFlags::new(), value, boxed, offset);
+                                    payloads.push(value);
                                 }
-                                boxed
+                                emit_enum_box_new(&mut builder, &rt, &layout, tag, &payloads)
                             }
                             MirRvalue::StructInit {
                                 type_name, fields, ..
@@ -7968,12 +7819,7 @@ fn compile_native_cfg_body<M: Module>(
                                         name: type_name.clone(),
                                         args: Vec::new(),
                                     });
-                                let sz = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .record_layout(&record_ty)
-                                    .map_or_else(
-                                        |_| meta.struct_payload_size(type_name),
-                                        |l| l.size,
-                                    );
+                                let sz = meta.record_size(&record_ty)?;
                                 let ptr = if matches!(rvalue, MirRvalue::StackStructInit { .. }) {
                                     stack_object(&mut builder, ptr_ty, sz)
                                 } else {
@@ -7999,26 +7845,28 @@ fn compile_native_cfg_body<M: Module>(
                                         )?
                                         .0
                                     };
-                                    if let Some((offset, field_ty)) =
-                                        meta.record_slot(&record_ty, fname)
-                                    {
-                                        store_layout_value(
-                                            &mut builder,
-                                            fval,
-                                            ptr,
-                                            offset as i32,
-                                            &field_ty,
-                                        );
-                                    }
+                                    let (offset, field_ty) =
+                                        meta.record_slot(&record_ty, fname).ok_or_else(|| {
+                                            format!("no layout for field '{type_name}.{fname}'")
+                                        })?;
+                                    store_layout_value(
+                                        &mut builder,
+                                        fval,
+                                        ptr,
+                                        offset as i32,
+                                        &field_ty,
+                                    );
                                 }
                                 ptr
                             }
                             MirRvalue::TupleInit(items) => {
                                 let tuple_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
                                     .ok_or("untyped tuple")?;
-                                let tuple_size = avocet_hir::ValueLayouts::new(meta.structs)
-                                    .record_layout(&tuple_ty)
-                                    .map_or(items.len() * 8, |layout| layout.size);
+                                let elem_tys = match &tuple_ty {
+                                    Ty::Tuple(elems) => elems.clone(),
+                                    _ => return Err("invalid tuple type".into()),
+                                };
+                                let tuple_size = meta.record_size(&tuple_ty)?;
                                 let sz_v = builder.ins().iconst(types::I64, tuple_size as i64);
                                 let al_v = builder.ins().iconst(types::I64, 8);
                                 let call = builder.ins().call(rt.alloc, &[sz_v, al_v]);
@@ -8031,12 +7879,9 @@ fn compile_native_cfg_body<M: Module>(
                                         &local_vars,
                                         &temp_vars,
                                     )?;
-                                    let offset = avocet_hir::ValueLayouts::new(meta.structs)
-                                        .field_offset(&tuple_ty, i)
-                                        .map_err(|e| format!("invalid tuple layout: {e}"))?;
-                                    builder
-                                        .ins()
-                                        .store(MemFlags::new(), value, ptr, offset as i32);
+                                    let offset = meta.record_offset(&tuple_ty, i)?;
+                                    let elem_ty = elem_tys.get(i).unwrap_or(&Ty::I64);
+                                    store_layout_value(&mut builder, value, ptr, offset, elem_ty);
                                 }
                                 ptr
                             }
@@ -8253,6 +8098,11 @@ fn compile_native_cfg_body<M: Module>(
                                 fields,
                                 ..
                             } => {
+                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
+                                    .unwrap_or_else(|| Ty::Named {
+                                        name: type_name.clone(),
+                                        args: Vec::new(),
+                                    });
                                 let ptr = match token {
                                     Some(tok_op) if is_aot => {
                                         // On `fbip.fast` in AOT mode, `tok_op` is already verified
@@ -8275,7 +8125,7 @@ fn compile_native_cfg_body<M: Module>(
                                             &temp_vars,
                                         )?
                                         .0;
-                                        let sz = meta.struct_payload_size(type_name) as i64;
+                                        let sz = meta.record_size(&record_ty)? as i64;
                                         let sz_v = builder.ins().iconst(types::I64, sz);
                                         let al_v = builder.ins().iconst(types::I64, 8);
                                         let call =
@@ -8284,7 +8134,7 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                     None => {
                                         let tok_v = builder.ins().iconst(types::I64, 0);
-                                        let sz = meta.struct_payload_size(type_name) as i64;
+                                        let sz = meta.record_size(&record_ty)? as i64;
                                         let sz_v = builder.ins().iconst(types::I64, sz);
                                         let al_v = builder.ins().iconst(types::I64, 8);
                                         let call =
@@ -8296,10 +8146,6 @@ fn compile_native_cfg_body<M: Module>(
                                 // fields stay untouched in-place!). In `fbip.cow`, `fields` has all fields.
                                 // Every operand is read before any store: on `fbip.fast` an operand
                                 // may read a field of the record being overwritten.
-                                let record_ty = Ty::Named {
-                                    name: type_name.clone(),
-                                    args: Vec::new(),
-                                };
                                 let mut values = Vec::with_capacity(fields.len());
                                 for (fname, fop) in fields {
                                     let fval = if matches!(fop, MirOperand::ConstNone) {
@@ -8320,23 +8166,18 @@ fn compile_native_cfg_body<M: Module>(
                                     };
                                     values.push((fname, fval));
                                 }
-                                let record_ty = jit_ownership::cfg_place_ty(cfg, meta, place)
-                                    .unwrap_or_else(|| Ty::Named {
-                                        name: type_name.clone(),
-                                        args: Vec::new(),
-                                    });
                                 for (fname, fval) in values {
-                                    if let Some((offset, field_ty)) =
-                                        meta.record_slot(&record_ty, fname)
-                                    {
-                                        store_layout_value(
-                                            &mut builder,
-                                            fval,
-                                            ptr,
-                                            offset as i32,
-                                            &field_ty,
-                                        );
-                                    }
+                                    let (offset, field_ty) =
+                                        meta.record_slot(&record_ty, fname).ok_or_else(|| {
+                                            format!("no layout for field '{type_name}.{fname}'")
+                                        })?;
+                                    store_layout_value(
+                                        &mut builder,
+                                        fval,
+                                        ptr,
+                                        offset as i32,
+                                        &field_ty,
+                                    );
                                 }
                                 ptr
                             }
@@ -8382,12 +8223,6 @@ fn compile_native_cfg_body<M: Module>(
                                         .ins()
                                         .load(ptr_ty, MemFlags::new(), base_ptr, offset)
                                 });
-                                // Tuple elements are whole words (see `float_to_word`).
-                                let val = if matches!(base_ty, Ty::Tuple(_)) {
-                                    float_to_word(&mut builder, val)
-                                } else {
-                                    val
-                                };
                                 store_layout_value(&mut builder, val, base_ptr, offset, &field_ty);
                                 if let Some(old) = displaced {
                                     emit_value_drop(&mut builder, old, &field_ty);
@@ -8498,7 +8333,7 @@ fn compile_native_cfg_body<M: Module>(
             }
 
             if let Some((tok_place, old_p, reuse_bb, cow_bb)) = fused_reuse {
-                let (old_ptr, _) = eval_place(
+                let (old_ptr, old_ty) = eval_place(
                     &mut builder,
                     old_p,
                     &mut local_strings,
@@ -8530,8 +8365,7 @@ fn compile_native_cfg_body<M: Module>(
                 builder.ins().jump(blocks[reuse_bb.0], &[]);
 
                 builder.switch_to_block(slow_tramp);
-                let call = builder.ins().call(rt.drop_reuse, &[old_ptr]);
-                let slow_tok = builder.inst_results(call)[0];
+                let slow_tok = emit_drop_reuse(&mut builder, &rt, meta, old_ptr, &old_ty)?;
                 match tok_place {
                     MirPlace::Local { id, .. } => {
                         write_local(&mut builder, id.0, slow_tok, &local_vars);
@@ -8639,6 +8473,7 @@ fn compile_native_cfg_body<M: Module>(
         builder.finalize();
     }
 
+    jit_unused_loads::remove_unused_slot_loads(&mut ctx.func);
     module.define_function(func_id, ctx).map_err(|e| {
         format!(
             "failed to compile native CFG function '{}': {e:?}",
@@ -8823,6 +8658,90 @@ fn reload_mut_args(builder: &mut FunctionBuilder<'_>, spills: &[(Variable, Stack
 }
 
 /// The zero of a Cranelift value type: what an aborted or valueless return yields.
+/// Lowers a numeric conversion on Cranelift (`u64(x)`, `i64(x)`, `f64(u)`, `u8(x)`, etc.)
+/// according to the finalized 64-bit conversion contract.
+pub(super) fn emit_native_numeric_cast(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    ret_ty: Type,
+    val: Value,
+    from_ty: &Ty,
+    target_ty: &Ty,
+    overflow_trap: Option<i64>,
+) -> Value {
+    match (from_ty, target_ty) {
+        (Ty::U64, Ty::F64) => builder.ins().fcvt_from_uint(types::F64, val),
+        (Ty::U64, Ty::F32) => builder.ins().fcvt_from_uint(types::F32, val),
+        (from, Ty::F64) if from.is_int() => builder.ins().fcvt_from_sint(types::F64, val),
+        (from, Ty::F32) if from.is_int() => builder.ins().fcvt_from_sint(types::F32, val),
+        (Ty::F64, Ty::F32) => builder.ins().fdemote(types::F32, val),
+        (Ty::F32, Ty::F64) => builder.ins().fpromote(types::F64, val),
+        (Ty::F32 | Ty::F64, Ty::U64) => {
+            if let Some(operand) = overflow_trap {
+                let (zero, limit) = if *from_ty == Ty::F32 {
+                    (
+                        builder.ins().f32const(0.0_f32),
+                        builder.ins().f32const(18446744073709551616.0_f32),
+                    )
+                } else {
+                    (
+                        builder.ins().f64const(0.0_f64),
+                        builder.ins().f64const(18446744073709551616.0_f64),
+                    )
+                };
+                // Ordered comparisons yield false on NaN and reject negative or >= 2^64 inputs.
+                let ge_zero = builder.ins().fcmp(FloatCC::GreaterThanOrEqual, val, zero);
+                let lt_limit = builder.ins().fcmp(FloatCC::LessThan, val, limit);
+                let fits = builder.ins().band(ge_zero, lt_limit);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            builder.ins().fcvt_to_uint_sat(types::I64, val)
+        }
+        (Ty::F32 | Ty::F64, target) if target.is_int() => {
+            let converted = builder.ins().fcvt_to_sint_sat(types::I64, val);
+            if let (Some((min, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                emit_native_narrow_check(builder, trap, ret_ty, converted, (operand, min, max));
+            }
+            converted
+        }
+        (Ty::U64, Ty::U64) => val,
+        (Ty::U64, Ty::I64) => {
+            if let Some(operand) = overflow_trap {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, val, 0);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (Ty::U64, target) if target.narrow_int_range().is_some() => {
+            if let (Some((_, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::UnsignedLessThanOrEqual, val, max);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (from, Ty::U64) if from.is_int() => {
+            if let Some(operand) = overflow_trap {
+                let fits = builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThanOrEqual, val, 0);
+                emit_native_check(builder, trap, ret_ty, fits, operand);
+            }
+            val
+        }
+        (from, target) if from.is_int() && target.narrow_int_range().is_some() => {
+            if let (Some((min, max)), Some(operand)) = (target.narrow_int_range(), overflow_trap) {
+                emit_native_narrow_check(builder, trap, ret_ty, val, (operand, min, max));
+            }
+            val
+        }
+        _ => val,
+    }
+}
+
 /// Traps with `E3021` (the pre-registered operand of `check`) when `val` lies outside the
 /// sized integer range `check` carries, then returns a zero of `ret_ty` from the cold path.
 fn emit_native_narrow_check(
@@ -8837,6 +8756,101 @@ fn emit_native_narrow_check(
         .ins()
         .icmp_imm(IntCC::UnsignedLessThanOrEqual, offset, max - min);
     emit_native_check(builder, trap, ret_ty, fits, operand);
+}
+
+/// Continues when a pool operation returned `ARENA_OK`. `ARENA_EXHAUSTED` raises `E3026` (RFC-0023)
+/// with its context; any other status is a broken descriptor contract and traps.
+#[allow(clippy::too_many_arguments)]
+fn emit_pool_status_check(
+    builder: &mut FunctionBuilder<'_>,
+    record_context: FuncRef,
+    trap: FuncRef,
+    ret_ty: Type,
+    status: Value,
+    kind_code: i64,
+    op_code: i64,
+    operand: i64,
+) {
+    let failed_bb = builder.create_block();
+    let exhausted_bb = builder.create_block();
+    let invariant_bb = builder.create_block();
+    let cont_bb = builder.create_block();
+    builder.set_cold_block(failed_bb);
+    builder.set_cold_block(exhausted_bb);
+    builder.set_cold_block(invariant_bb);
+    builder.ins().brif(status, failed_bb, &[], cont_bb, &[]);
+    builder.switch_to_block(failed_bb);
+    let exhausted =
+        builder
+            .ins()
+            .icmp_imm(IntCC::Equal, status, i64::from(avocet_rt::ARENA_EXHAUSTED));
+    builder
+        .ins()
+        .brif(exhausted, exhausted_bb, &[], invariant_bb, &[]);
+    builder.switch_to_block(exhausted_bb);
+    let kind_val = builder.ins().iconst(types::I64, kind_code);
+    let op_val = builder.ins().iconst(types::I64, op_code);
+    builder.ins().call(record_context, &[kind_val, op_val]);
+    emit_trap_return(builder, trap, ret_ty, operand);
+    builder.switch_to_block(invariant_bb);
+    emit_trap_return(builder, trap, ret_ty, INVARIANT_TRAP);
+    builder.switch_to_block(cont_bb);
+}
+
+/// Whether the handle a pool method took was live (an `i8` flag): `ARENA_OK` or `ARENA_STALE`.
+/// Any other status is a broken descriptor contract and traps.
+/// A trivial scalar as the unsigned integer of its width in an `i64`, as the word entry points
+/// of the pool take it (`avocet_arena_set_word_v1`).
+fn word_bits(builder: &mut FunctionBuilder<'_>, value: Value) -> Value {
+    let ty = builder.func.dfg.value_type(value);
+    let int = if ty.is_float() {
+        let int_ty = Type::int(ty.bits() as u16).expect("float width");
+        builder.ins().bitcast(int_ty, MemFlags::new(), value)
+    } else {
+        value
+    };
+    if builder.func.dfg.value_type(int) == types::I64 {
+        int
+    } else {
+        builder.ins().uextend(types::I64, int)
+    }
+}
+
+fn emit_pool_handle_check(
+    builder: &mut FunctionBuilder<'_>,
+    trap: FuncRef,
+    ret_ty: Type,
+    status: Value,
+) -> Value {
+    // `live` is computed before the branch, so the paths that meet after it pass no block
+    // parameter. Only a nonzero status leaves the hot path: a stale handle comes back, any other
+    // status raises the invariant trap and returns.
+    let live = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+    let miss_bb = builder.create_block();
+    let invariant_bb = builder.create_block();
+    let cont_bb = builder.create_block();
+    builder.set_cold_block(miss_bb);
+    builder.set_cold_block(invariant_bb);
+    builder.ins().brif(status, miss_bb, &[], cont_bb, &[]);
+    builder.switch_to_block(miss_bb);
+    let stale = builder
+        .ins()
+        .icmp_imm(IntCC::Equal, status, i64::from(avocet_rt::ARENA_STALE));
+    builder.ins().brif(stale, cont_bb, &[], invariant_bb, &[]);
+    builder.switch_to_block(invariant_bb);
+    emit_trap_return(builder, trap, ret_ty, INVARIANT_TRAP);
+    builder.switch_to_block(cont_bb);
+    live
+}
+
+const INVARIANT_TRAP: i64 = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+
+/// Ends the current block by raising `operand` and returning a zero value.
+fn emit_trap_return(builder: &mut FunctionBuilder<'_>, trap: FuncRef, ret_ty: Type, operand: i64) {
+    let operand = builder.ins().iconst(types::I64, operand);
+    builder.ins().call(trap, &[operand]);
+    let zero = zero_value(builder, ret_ty);
+    builder.ins().return_(&[zero]);
 }
 
 fn emit_native_check(

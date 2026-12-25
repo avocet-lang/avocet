@@ -1,0 +1,42 @@
+// Lists of a zero-sized element (`[()]`) and of `bool` in every backend (0.1.6-w7).
+fn units(n: i64) -> i64 {
+    let mut l: [()] = [(), ()]
+    for i in 0..n {
+        l.push(())
+    }
+    l[1] = ()
+    let x = l[0]
+    let mut c = 0
+    for u in l {
+        c += 1
+    }
+    let snap = l
+    let popped = l.pop()
+    l.insert(0, ())
+    let removed = l.remove(0)
+    let nested: [[()]] = [l, snap, []]
+    return c + snap.len() + l.len() + nested[1].len()
+}
+
+fn bools(n: i64) -> i64 {
+    let mut l: [bool] = [false]
+    for i in 0..n {
+        l.push(i % 2 == 0)
+    }
+    l[0] = true
+    let mut c = 0
+    for b in l {
+        if b { c += 1 }
+    }
+    return c + l.len()
+}
+
+test "zero-sized and bool lists" {
+    assert units(100) == 407
+    assert bools(100) == 152
+}
+
+pub fn main() {
+    println(units(100))
+    println(bools(100))
+}

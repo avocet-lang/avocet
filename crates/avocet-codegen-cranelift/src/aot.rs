@@ -322,6 +322,7 @@ pub(crate) fn compile_to_object(
         owned_method_params: HashMap::new(),
         imported_native: HashMap::new(),
         owned_imports: &mir.owned_imports,
+        release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
 
@@ -724,6 +725,7 @@ pub(crate) fn compile_module_object(
         owned_method_params,
         imported_native: imported_native.clone(),
         owned_imports: &mir.owned_imports,
+        release_planner: avocet_mir::ReleasePlanner::from_defs(&project_structs, &project_enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
     let native_exports = meta.native_exports(module_name, &mir);
@@ -1048,6 +1050,7 @@ pub(crate) fn compile_single_unit_object(
         owned_method_params: HashMap::new(),
         imported_native,
         owned_imports: &mir.owned_imports,
+        release_planner: avocet_mir::ReleasePlanner::from_defs(&mir.structs, &mir.enums),
     };
     meta.select_owned_cfg(&mir.functions, &mir.impls);
 

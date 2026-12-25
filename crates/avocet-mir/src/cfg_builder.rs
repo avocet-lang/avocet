@@ -2623,7 +2623,7 @@ impl<'a> CfgFnBuilder<'a> {
                 );
                 self.branch_on(cond, fail);
                 for (index, pat, ty) in fields {
-                    self.lower_payload_test(pat, value, index, &ty, fail, span);
+                    self.lower_payload_test(pat, value, (tag as usize, index), &ty, fail, span);
                 }
                 return;
             }
@@ -2640,7 +2640,8 @@ impl<'a> CfgFnBuilder<'a> {
         });
         self.switch_to(pass);
         if let Some((inner, inner_ty)) = payload {
-            self.lower_payload_test(inner, value, 0, &inner_ty, fail, span);
+            let variant = usize::from(!matches!(pat.kind, HirPatternKind::Ok(_)));
+            self.lower_payload_test(inner, value, (variant, 0), &inner_ty, fail, span);
         }
     }
 
@@ -2660,7 +2661,7 @@ impl<'a> CfgFnBuilder<'a> {
         &mut self,
         pat: &HirPattern,
         parent: &MirOperand,
-        index: usize,
+        (variant, index): (usize, usize),
         ty: &Ty,
         fail: BlockId,
         span: ByteSpan,
@@ -2675,6 +2676,7 @@ impl<'a> CfgFnBuilder<'a> {
             ty.clone(),
             MirRvalue::VariantField {
                 operand: parent.clone(),
+                variant,
                 index,
             },
             span,
@@ -2715,17 +2717,18 @@ impl<'a> CfgFnBuilder<'a> {
                 },
             ) => {
                 let payload_ty = payload_ty.as_ref().clone();
-                self.lower_payload_bindings(inner, value, 0, &payload_ty, span);
+                let variant = usize::from(!matches!(pat.kind, HirPatternKind::Ok(_)));
+                self.lower_payload_bindings(inner, value, (variant, 0), &payload_ty, span);
             }
             (
                 pat @ (HirPatternKind::EnumVariant { .. } | HirPatternKind::StructVariant { .. }),
                 _,
             ) => {
-                let Some((_, fields)) = self.pattern_variant_layout(pat, ty) else {
+                let Some((tag, fields)) = self.pattern_variant_layout(pat, ty) else {
                     return;
                 };
                 for (index, pat, ty) in fields {
-                    self.lower_payload_bindings(pat, value, index, &ty, span);
+                    self.lower_payload_bindings(pat, value, (tag as usize, index), &ty, span);
                 }
             }
             _ => {}
@@ -2736,12 +2739,13 @@ impl<'a> CfgFnBuilder<'a> {
         &mut self,
         pat: &HirPattern,
         parent: &MirOperand,
-        index: usize,
+        (variant, index): (usize, usize),
         ty: &Ty,
         span: ByteSpan,
     ) {
         let field = MirRvalue::VariantField {
             operand: parent.clone(),
+            variant,
             index,
         };
         match &pat.kind {

@@ -1,0 +1,222 @@
+// RFC-0019 comparison of nested Records, Tuples and Lists: every position decides, padding never
+// does, and a List ends at the first difference. Every backend must print the same lines.
+
+struct Bits { a: i64, b: i64, c: i64, d: i64 }
+struct Padded { a: i8, b: i64, c: bool, d: i32 }
+struct Inner { tag: u8, point: (i16, f64), name: str }
+struct Outer { head: bool, inner: Inner, pair: (i8, (Inner, [i64])), tail: u16 }
+struct Tree { v: i64, l: Tree?, r: Tree? }
+struct Node { tag: i8, names: [str], a: Node?, mid: (i8, i64), b: Node?, c: Node?, last: str }
+struct Rose<T> { value: T, l: Rose<T>?, r: Rose<T>? }
+
+fn same_padded(a: Padded, b: Padded) -> bool { return a == b }
+fn same_padded_tuple(a: (i8, i64, bool), b: (i8, i64, bool)) -> bool { return a == b }
+fn same_padded_list(a: [Padded], b: [Padded]) -> bool { return a == b }
+fn same_padded_optional(a: Padded?, b: Padded?) -> bool { return a == b }
+fn padded(n: i64) -> Padded { return Padded { a: i8(-1), b: n, c: true, d: i32(-7) } }
+
+// Leaves memory behind whose every bit is `fill`, for the next allocation to reuse.
+fn dirty(fill: i64) -> i64 {
+    let bits = [Bits { a: fill, b: fill, c: fill, d: fill }, Bits { a: fill, b: fill, c: fill, d: fill }]
+    return bits[0].a + bits[1].d
+}
+
+// How many of the four padded forms of the same values compare equal.
+fn equal_padded(n: i64) -> i64 {
+    let x = dirty(-1)
+    let a = padded(n)
+    let ta = (i8(-1), n, true)
+    let la = [padded(n), padded(n + 1)]
+    let y = dirty(0)
+    let b = padded(n)
+    let tb = (i8(-1), n, true)
+    let lb = [padded(n), padded(n + 1)]
+    let mut equal = x + 2 + y
+    if same_padded(a, b) { equal = equal + 1 }
+    if same_padded_tuple(ta, tb) { equal = equal + 1 }
+    if same_padded_list(la, lb) { equal = equal + 1 }
+    if same_padded_optional(Some(a), Some(b)) { equal = equal + 1 }
+    return equal
+}
+
+fn padding() {
+    let mut equal = 0
+    let mut i = 0
+    while i < 100 {
+        equal = equal + equal_padded(i)
+        i = i + 1
+    }
+    println("padding {equal}")
+    let p = padded(1)
+    println("{same_padded(p, Padded { a: i8(1), b: 1, c: true, d: i32(-7) })} {same_padded(p, Padded { a: i8(-1), b: 2, c: true, d: i32(-7) })} {same_padded(p, Padded { a: i8(-1), b: 1, c: false, d: i32(-7) })} {same_padded(p, Padded { a: i8(-1), b: 1, c: true, d: i32(7) })}")
+}
+
+fn inner(tag: u8, x: i16, y: f64, name: str) -> Inner { return Inner { tag: tag, point: (x, y), name: name } }
+fn outer(head: bool, a: Inner, n: i8, b: Inner, items: [i64], tail: u16) -> Outer {
+    return Outer { head: head, inner: a, pair: (n, (b, items)), tail: tail }
+}
+fn show(name: str, a: Outer, b: Outer) { println("{name} {a == b} {a != b}") }
+
+fn nested() {
+    let i = inner(u8(1), i16(-2), 0.5, "a")
+    let base = outer(true, i, i8(3), i, [1, 2], u16(9))
+    show("same", base, outer(true, inner(u8(1), i16(-2), 0.5, "a"), i8(3), inner(u8(1), i16(-2), 0.5, "a"), [1, 2], u16(9)))
+    show("head", base, outer(false, i, i8(3), i, [1, 2], u16(9)))
+    show("inner.tag", base, outer(true, inner(u8(2), i16(-2), 0.5, "a"), i8(3), i, [1, 2], u16(9)))
+    show("inner.point.0", base, outer(true, inner(u8(1), i16(2), 0.5, "a"), i8(3), i, [1, 2], u16(9)))
+    show("inner.point.1", base, outer(true, inner(u8(1), i16(-2), 1.5, "a"), i8(3), i, [1, 2], u16(9)))
+    show("inner.name", base, outer(true, inner(u8(1), i16(-2), 0.5, "b"), i8(3), i, [1, 2], u16(9)))
+    show("pair.0", base, outer(true, i, i8(-3), i, [1, 2], u16(9)))
+    show("pair.1.0", base, outer(true, i, i8(3), inner(u8(1), i16(-2), 0.5, "b"), [1, 2], u16(9)))
+    show("pair.1.1", base, outer(true, i, i8(3), i, [1, 3], u16(9)))
+    show("tail", base, outer(true, i, i8(3), i, [1, 2], u16(8)))
+    let nan = inner(u8(1), i16(-2), 0.0 / 0.0, "a")
+    show("nan", outer(true, nan, i8(3), i, [], u16(9)), outer(true, nan, i8(3), i, [], u16(9)))
+    let zero = inner(u8(1), i16(-2), 0.0, "a")
+    show("zero", outer(true, zero, i8(3), i, [], u16(9)), outer(true, inner(u8(1), i16(-2), -0.0, "a"), i8(3), i, [], u16(9)))
+}
+
+fn ints(a: [i64], b: [i64]) { println("{a == b} {a != b}") }
+fn nested_lists(a: [[i8]], b: [[i8]]) { println("{a == b} {a != b}") }
+fn padded_lists(a: [(i8, Padded?)], b: [(i8, Padded?)]) { println("{a == b} {a != b}") }
+fn results(a: [Result<[Inner], (i8, str)>], b: [Result<[Inner], (i8, str)>]) { println("{a == b} {a != b}") }
+fn trees(a: [Tree], b: [Tree]) { println("{a == b} {a != b}") }
+
+fn lists() {
+    ints([], [])
+    ints([], [1])
+    ints([1, 2, 3], [1, 2])
+    ints([1, 2, 3], [1, 2, 3])
+    ints([1, 2, 3], [0, 2, 3])
+    ints([1, 2, 3], [1, 0, 3])
+    ints([1, 2, 3], [1, 2, 0])
+    nested_lists([[], [i8(-1)]], [[], [i8(-1)]])
+    nested_lists([[], [i8(-1)]], [[i8(-1)], []])
+    nested_lists([[i8(1)], [i8(2)]], [[i8(1)], [i8(2), i8(3)]])
+    padded_lists([(i8(1), Some(padded(1))), (i8(2), none)], [(i8(1), Some(padded(1))), (i8(2), none)])
+    padded_lists([(i8(1), Some(padded(1))), (i8(2), none)], [(i8(1), Some(padded(2))), (i8(2), none)])
+    padded_lists([(i8(1), none), (i8(2), none)], [(i8(1), none), (i8(2), Some(padded(0)))])
+    let i = inner(u8(1), i16(-2), 0.5, "a")
+    results([Ok([i]), Err((i8(1), "e"))], [Ok([i]), Err((i8(1), "e"))])
+    results([Ok([i]), Err((i8(1), "e"))], [Ok([i]), Err((i8(1), "f"))])
+    results([Ok([i])], [Ok([i, i])])
+    trees([leaf(1), leaf(2)], [leaf(1), leaf(2)])
+    trees([leaf(1), leaf(2)], [leaf(1), leaf(3)])
+}
+
+fn leaf(v: i64) -> Tree { return Tree { v: v, l: none, r: none } }
+// A complete tree of `2^(depth + 1) - 1` nodes; `last` is the value of its rightmost leaf.
+fn full(depth: i64, last: i64) -> Tree {
+    if depth == 0 { return leaf(last) }
+    return Tree { v: depth, l: Some(full(depth - 1, 0)), r: Some(full(depth - 1, last)) }
+}
+
+fn node(tag: i8, name: str, a: Node?, b: Node?, c: Node?, last: str) -> Node {
+    return Node { tag: tag, names: [name, "n"], a: a, mid: (tag, 5), b: b, c: c, last: last }
+}
+fn nodes(a: Node, b: Node) { println("{a == b} {a != b}") }
+fn end(name: str) -> Node { return node(i8(-1), name, none, none, none, "z") }
+fn wide(a: str, b: str, c: str, last: str) -> Node {
+    return node(i8(2), "w", Some(end(a)), Some(node(i8(3), "x", none, Some(end(b)), none, "y")), Some(end(c)), last)
+}
+fn rose(v: str) -> Rose<str> {
+    return Rose { value: "r", l: Some(Rose { value: v, l: none, r: none }), r: Some(Rose { value: "s", l: none, r: none }) }
+}
+fn roses(a: Rose<str>, b: Rose<str>) -> bool { return a == b }
+
+fn agreed(a: Tree, b: Tree) -> bool
+    requires a == b
+{
+    return true
+}
+
+fn recursive() {
+    println(agreed(full(2, 1), full(2, 1)))
+    println("{full(6, 1) == full(6, 1)} {full(6, 1) == full(6, 2)} {full(6, 1) == full(5, 1)}")
+    nodes(wide("a", "b", "c", "d"), wide("a", "b", "c", "d"))
+    nodes(wide("a", "b", "c", "d"), wide("-", "b", "c", "d"))
+    nodes(wide("a", "b", "c", "d"), wide("a", "-", "c", "d"))
+    nodes(wide("a", "b", "c", "d"), wide("a", "b", "-", "d"))
+    nodes(wide("a", "b", "c", "d"), wide("a", "b", "c", "-"))
+    nodes(end("a"), node(i8(-1), "a", none, none, Some(end("a")), "z"))
+    println("{roses(rose("a"), rose("a"))} {roses(rose("a"), rose("b"))}")
+}
+
+pub fn main() {
+    padding()
+    nested()
+    lists()
+    recursive()
+}
+
+test "composites compare by value" {
+    padding()
+    nested()
+    lists()
+    recursive()
+}
+
+// The allocation tests run the following and compare their allocation counts.
+fn compare_repeatedly(times: i64) -> i64 {
+    let i = inner(u8(1), i16(-2), 0.5, "a")
+    let a = outer(true, i, i8(3), i, [1, 2], u16(9))
+    let b = outer(true, i, i8(3), i, [1, 3], u16(9))
+    let xs = [Some((i8(1), [a])), none]
+    let ys = [Some((i8(1), [b])), none]
+    let mut equal = 0
+    let mut n = 0
+    while n < times {
+        if a == a { equal = equal + 1 }
+        if a != b { equal = equal + 1 }
+        if xs == xs { equal = equal + 1 }
+        if xs != ys { equal = equal + 1 }
+        n = n + 1
+    }
+    return equal
+}
+
+test "one round of composites" { assert compare_repeatedly(1) == 4 }
+
+test "many rounds of composites" { assert compare_repeatedly(1000) == 4000 }
+
+fn compare_trees(depth: i64, times: i64) -> i64 {
+    let a = full(depth, 1)
+    let b = full(depth, 1)
+    let mut equal = 0
+    let mut n = 0
+    while n < times {
+        if a == b { equal = equal + 1 }
+        n = n + 1
+    }
+    return equal
+}
+
+test "tree of depth 1 never compared" { assert compare_trees(1, 0) == 0 }
+test "tree of depth 1 compared 100 times" { assert compare_trees(1, 100) == 100 }
+test "tree of depth 10 never compared" { assert compare_trees(10, 0) == 0 }
+test "tree of depth 10 compared 100 times" { assert compare_trees(10, 100) == 100 }
+
+// Comparing two trees allocates one work stack, which counts the compared elements.
+fn compare_lists(length: i64, extra: i64, different: i64) -> bool {
+    let mut xs: [Tree] = []
+    let mut ys: [Tree] = []
+    let mut i = 0
+    while i < 100 {
+        xs.push(leaf(i))
+        let mut v = i
+        if i == different { v = -1 }
+        ys.push(leaf(v))
+        i = i + 1
+    }
+    if extra == 1 { ys.push(leaf(0)) }
+    if length == 0 { return false }
+    return xs == ys
+}
+
+test "lists built with equal lengths" { assert not compare_lists(0, 0, 0) }
+test "lists built with different lengths" { assert not compare_lists(0, 1, 100) }
+test "lists of different lengths" { assert not compare_lists(1, 1, 100) }
+test "lists that differ first" { assert not compare_lists(1, 0, 0) }
+test "lists that differ in the middle" { assert not compare_lists(1, 0, 49) }
+test "lists that differ last" { assert not compare_lists(1, 0, 99) }
+test "equal lists" { assert compare_lists(1, 0, 100) }

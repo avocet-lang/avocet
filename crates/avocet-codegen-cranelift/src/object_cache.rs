@@ -147,8 +147,8 @@ pub fn file_segment(text: &str) -> String {
 
 /// The identity of Cranelift function packs. Cranelift's own key covers the function, the
 /// target and the flags, and each entry carries the Cranelift version.
-const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-tagged-box-v4";
-const CRANELIFT_CANARY_IDENTITY: &str = "avocet-cranelift-functions-tagged-box-v4-map-slot-canary";
+const CRANELIFT_IDENTITY: &str = "avocet-cranelift-functions-closure-env-v7";
+const CRANELIFT_CANARY_IDENTITY: &str = "avocet-cranelift-functions-closure-env-v7-map-slot-canary";
 const CRANELIFT_PACK_EXTENSION: &str = "clif-pack";
 
 fn cranelift_identity() -> &'static str {
@@ -458,6 +458,7 @@ mod tests {
             "avocet-cranelift-functions",
             "avocet-cranelift-functions-map-layout-v2",
             "avocet-cranelift-functions-map-v1-abi-v3",
+            "avocet-cranelift-functions-tuple-layout-v5",
         ] {
             assert!(write_pack(
                 &path,

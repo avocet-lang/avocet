@@ -8,12 +8,8 @@ use std::hint::black_box;
 use std::process;
 
 use crate::alloc::{
-    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_dup, avocet_free,
-    avocet_pin, avocet_promote_atomic, avocet_unpin,
-};
-use crate::arena::{
-    avocet_arena_clear, avocet_arena_contains, avocet_arena_drop, avocet_arena_get,
-    avocet_arena_insert, avocet_arena_len, avocet_arena_new, avocet_arena_remove, avocet_arena_set,
+    avocet_alloc, avocet_alloc_at, avocet_drop, avocet_drop_reuse, avocet_drop_reuse_sized,
+    avocet_dup, avocet_free, avocet_pin, avocet_promote_atomic, avocet_unpin,
 };
 use crate::collections::{
     avocet_c_strlen, avocet_list_drop, avocet_list_drop_boxed, avocet_list_drop_lists,
@@ -56,6 +52,7 @@ thread_local! {
     static LAST_CALL_SITE: Cell<i64> = const { Cell::new(0) };
     static LAST_SHIFT_CONTEXT: Cell<Option<(i64, i64, i64, i64)>> = const { Cell::new(None) };
     static LAST_CLAMP_CONTEXT: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
+    static LAST_POOL_EXHAUSTION_CONTEXT: Cell<Option<(i64, i64)>> = const { Cell::new(None) };
 }
 
 /// Records the active call-site ID before a function call in AOT binaries.
@@ -92,6 +89,19 @@ pub fn take_clamp_context() -> Option<(i64, i64, i64)> {
     LAST_CLAMP_CONTEXT.with(Cell::take)
 }
 
+/// Records the RFC-0023 exhaustion kind (`1` = `pool_slot_identity_exhausted`,
+/// `2` = `pool_identity_exhausted`) and operation (`1` = `Pool.insert`, `2` = `Pool.new`,
+/// `3` = `Pool.with_capacity`) immediately before an `E3026` trap.
+#[unsafe(no_mangle)]
+pub extern "C" fn avocet_record_pool_exhaustion_context(kind_code: i64, op_code: i64) {
+    LAST_POOL_EXHAUSTION_CONTEXT.with(|context| context.set(Some((kind_code, op_code))));
+}
+
+/// Takes the exhaustion kind and operation recorded before an `E3026` trap.
+pub fn take_pool_exhaustion_context() -> Option<(i64, i64)> {
+    LAST_POOL_EXHAUSTION_CONTEXT.with(Cell::take)
+}
+
 /// A source-level check identified in the high bits of an AOT trap operand.
 #[repr(u32)]
 pub enum AotTrapKind {
@@ -100,6 +110,7 @@ pub enum AotTrapKind {
     IntegerOverflow = 3021,
     InvalidShiftCount = 3024,
     InvalidClampBounds = 3025,
+    PoolIdentityExhausted = 3026,
     CallbackReleased = 3022,
     MapKeyNotFound = 3099,
 }
@@ -186,6 +197,24 @@ pub extern "C" fn avocet_aot_trap(trap: i64) {
             };
             eprintln!(
                 "avocet runtime error: E3025 invalid_clamp_bounds: lo={lo}, hi={hi} ({ty}); expected non-NaN lo <= hi (trap_id={trap_id}, call_site={cs})"
+            );
+            process::exit(101);
+        }
+        code if code == AotTrapKind::PoolIdentityExhausted as u32 => {
+            let (kind_code, op_code) = take_pool_exhaustion_context().unwrap_or((0, 0));
+            let kind = match kind_code {
+                1 => "pool_slot_identity_exhausted",
+                2 => "pool_identity_exhausted",
+                _ => "pool_identity_exhausted",
+            };
+            let op = match op_code {
+                1 => "Pool.insert",
+                2 => "Pool.new",
+                3 => "Pool.with_capacity",
+                _ => "Pool",
+            };
+            eprintln!(
+                "avocet runtime error: E3026 {kind}: {op} (trap_id={trap_id}, call_site={cs})"
             );
             process::exit(101);
         }
@@ -382,12 +411,13 @@ pub unsafe extern "C" fn avocet_aot_gpu_dispatch(
 /// `avocet-rt` (`rlib` or `staticlib`) resolve all `avocet_*` references reliably.
 #[inline(never)]
 pub fn force_link() {
-    let syms: [*const u8; 41] = [
+    let syms: [*const u8; 42] = [
         avocet_alloc as *const u8,
         avocet_free as *const u8,
         avocet_dup as *const u8,
         avocet_drop as *const u8,
         avocet_drop_reuse as *const u8,
+        avocet_drop_reuse_sized as *const u8,
         avocet_alloc_at as *const u8,
         avocet_promote_atomic as *const u8,
         avocet_pin as *const u8,
@@ -425,9 +455,10 @@ pub fn force_link() {
         avocet_drop_deferred as *const u8,
         avocet_enqueue_deferred_child as *const u8,
     ];
-    let aot_syms: [*const u8; 29] = [
+    let aot_syms: [*const u8; 21] = [
         avocet_aot_set_call_site as *const u8,
         avocet_aot_trap as *const u8,
+        avocet_record_pool_exhaustion_context as *const u8,
         avocet_trap_list_bounds as *const u8,
         avocet_aot_has_trap as *const u8,
         avocet_aot_print_str as *const u8,
@@ -446,15 +477,6 @@ pub fn force_link() {
         avocet_promote_list_shallow as *const u8,
         avocet_promote_list as *const u8,
         avocet_promote_tagged as *const u8,
-        avocet_arena_new as *const u8,
-        avocet_arena_insert as *const u8,
-        avocet_arena_contains as *const u8,
-        avocet_arena_get as *const u8,
-        avocet_arena_set as *const u8,
-        avocet_arena_remove as *const u8,
-        avocet_arena_len as *const u8,
-        avocet_arena_clear as *const u8,
-        avocet_arena_drop as *const u8,
     ];
     let simd_syms: [*const u8; 10] = [
         avocet_par_alloc_list as *const u8,

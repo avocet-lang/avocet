@@ -38,14 +38,29 @@ use crate::noalias::{
 
 static LLVM_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
-    attrs
-        .iter()
-        .find_map(|(key, value)| match value {
-            MlirAttr::Int(value) if key == name => Some(*value),
-            _ => None,
-        })
-        .unwrap_or(0)
+pub(crate) fn generic_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> i64 {
+    find_int_attr(attrs, name).unwrap_or(0)
+}
+
+pub(crate) fn find_int_attr(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
+    attrs.iter().find_map(|(key, value)| match value {
+        MlirAttr::Int(value) if key == name => Some(*value),
+        _ => None,
+    })
+}
+
+/// Whether operand `index` of a record or tuple construction is a field of size 0 (`()`). It
+/// has no bytes: its offset may be the next field's or the record's size, so nothing is stored.
+pub(crate) fn zero_sized_field(attrs: &[(String, MlirAttr)], index: usize) -> bool {
+    find_int_attr(attrs, &format!("field_size_{index}")) == Some(0)
+}
+
+/// Whether a list operation's element is laid out at its own `stride` of 8 bytes, which the
+/// word fast paths (`i64` stores at `index * 8`) assume. An element of size 0 (`()`) has
+/// `stride` 1 and none of its bytes are read or written.
+pub(crate) fn word_stride(attrs: &[(String, MlirAttr)]) -> bool {
+    find_int_attr(attrs, "stride").is_none_or(|stride| stride == 8)
+        && find_int_attr(attrs, "elem_size").is_none_or(|size| size == 8)
 }
 
 fn integer_type_code(ty: &str) -> i64 {
@@ -333,7 +348,6 @@ pub fn emit_llvm_dialect_mlir(module: &MlirModule) -> String {
         out,
         "  llvm.func @avocet_cow_list(!llvm.ptr, i64) -> !llvm.ptr"
     );
-    let _ = writeln!(out, "  llvm.func @avocet_cow_pool(!llvm.ptr) -> !llvm.ptr");
 
     for func in &module.functions {
         out.push('\n');
@@ -827,7 +841,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                     && let (Some((res, rty)), Some((val, _))) = (result, operands.first())
                     && mlir_ty_to_llvm_dialect_ty(rty) == "!llvm.ptr"
                 {
-                    if string_attr(attrs, "kind") == Some("map") {
+                    if let Some(symbol) = descriptor_cow_symbol(attrs) {
                         let id = *lbl_counter;
                         *lbl_counter += 1;
                         let one = format!("%cow_one_{id}");
@@ -840,7 +854,7 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
                         );
                         let _ = writeln!(
                             out,
-                            "    {status} = llvm.call @avocet_map_cow_owned_v1({val}, {slot}) : (!llvm.ptr, !llvm.ptr) -> i32"
+                            "    {status} = llvm.call @{symbol}({val}, {slot}) : (!llvm.ptr, !llvm.ptr) -> i32"
                         );
                         let _ = writeln!(
                             out,
@@ -902,8 +916,19 @@ fn emit_llvm_dialect_ops(out: &mut String, ops: &[MlirOp], lbl_counter: &mut usi
     }
 }
 
+/// The copy-on-write function of a container that clones its values through a descriptor:
+/// `fn(owned, out) -> status`.
+fn descriptor_cow_symbol(attrs: &[(String, crate::MlirAttr)]) -> Option<&'static str> {
+    match string_attr(attrs, "kind") {
+        Some("map") => Some("avocet_map_cow_owned_v1"),
+        Some("pool") => Some("avocet_arena_cow_owned_v1"),
+        _ => None,
+    }
+}
+
 /// The runtime declaration and call (`$v` stands for the object) of `avocet.make_unique` for
-/// its layout attributes: `avocet_cow_list`, `avocet_cow_pool` or `avocet_cow_record`.
+/// its layout attributes: `avocet_cow_list` or `avocet_cow_record`. Maps and pools use the status
+/// ABI of [`descriptor_cow_symbol`].
 fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
     let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v);
     let int = |name: &str| match attr(name) {
@@ -918,10 +943,6 @@ fn make_unique_call(attrs: &[(String, crate::MlirAttr)]) -> (String, String) {
                 format!("@avocet_cow_list(ptr $v, i64 {elem_rc})"),
             )
         }
-        Some(crate::MlirAttr::Str(k)) if k == "pool" => (
-            "declare ptr @avocet_cow_pool(ptr)".to_string(),
-            "@avocet_cow_pool(ptr $v)".to_string(),
-        ),
         // A record without heap fields, copied by its size (Week 97).
         _ if attr("cow_bytes").is_some() => (
             "declare ptr @avocet_cow_bytes(ptr, i64, i64)".to_string(),
@@ -1228,6 +1249,8 @@ struct LlvmIrEmitter {
     /// Scanners and sizers of the release layouts (`lower::release_layout`) emitted so far.
     dtors: HashMap<String, String>,
     map_descriptors: HashMap<String, String>,
+    /// The `ClosureEnvV1` constants, by definition.
+    closure_envs: HashMap<String, String>,
     /// Fixed-size `alloca`s of the current function, placed in its entry block so a stack
     /// object built in a loop reuses one frame slot.
     entry_allocas: String,
@@ -1266,6 +1289,7 @@ impl LlvmIrEmitter {
             globals: Vec::new(),
             dtors: HashMap::new(),
             map_descriptors: HashMap::new(),
+            closure_envs: HashMap::new(),
             entry_allocas: String::new(),
             executable: false,
             c_abi: None,
@@ -1282,7 +1306,8 @@ impl LlvmIrEmitter {
         format!("%{prefix}{id}")
     }
 
-    /// Emit a module-lifetime descriptor for a concrete stored representation. Boxed values
+    /// Emit a module-lifetime descriptor for a concrete representation stored in a Map or a
+    /// `std.arena` pool. Boxed values
     /// retain their top-level owner when cloned and use the shared release-layout machinery
     /// to release active nested payloads.
     fn map_value_descriptor(&mut self, size: usize, align: usize, layout: &str) -> String {
@@ -1313,6 +1338,46 @@ impl LlvmIrEmitter {
         ));
         self.map_descriptors.insert(key, descriptor.clone());
         descriptor
+    }
+
+    /// The `ClosureEnvV1` constant of a closure with `count` captures, described by the
+    /// attributes of its `avocet.closure_new`.
+    fn closure_env(&mut self, count: usize, attrs: &[(String, MlirAttr)]) -> String {
+        let captures: Vec<String> = (0..count)
+            .map(|index| {
+                let int = |name: &str| generic_int_attr(attrs, &format!("{name}_{index}"));
+                let descriptor = self.map_value_descriptor(
+                    int("value_size").max(0) as usize,
+                    int("value_align").max(1) as usize,
+                    string_attr(attrs, &format!("value_release_{index}")).unwrap_or("w"),
+                );
+                let flags = if bool_attr(attrs, &format!("pinned_{index}")) {
+                    avocet_rt::CAPTURE_PINNED
+                } else {
+                    0
+                };
+                format!(
+                    "{{ ptr, i64, i64 }} {{ ptr {descriptor}, i64 {}, i64 {flags} }}",
+                    int("field_offset")
+                )
+            })
+            .collect();
+        let ty = format!("{{ i32, i32, i64, [{count} x {{ ptr, i64, i64 }}] }}");
+        let constant = format!(
+            "internal constant {ty} {{ i32 1, i32 {count}, i64 {}, [{count} x {{ ptr, i64, i64 }}] [{}] }}, align 8",
+            generic_int_attr(attrs, "size"),
+            captures.join(", ")
+        );
+        let next = format!("@avocet.closure.env.{}", self.closure_envs.len());
+        let symbol = self
+            .closure_envs
+            .entry(constant.clone())
+            .or_insert_with(|| next.clone())
+            .clone();
+        if symbol == next {
+            self.globals.push(format!("{symbol} = {constant}"));
+        }
+        symbol
     }
 
     fn emit_module(&mut self, module: &MlirModule) -> String {
@@ -1997,9 +2062,16 @@ impl LlvmIrEmitter {
                         "  {tmp} = call i1 @avocet_drop(ptr {v}, i64 {size}, i64 {align})"
                     );
                 }
-                MlirOp::AvocetDropReuse { result, value, .. } => {
+                MlirOp::AvocetDropReuse {
+                    result,
+                    value,
+                    payload_size,
+                    payload_align,
+                    ..
+                } => {
                     let v = self.resolve_val(value, remap);
-                    self.emit_drop_reuse_inline(out, result, &v, cur_label);
+                    let layout = (*payload_size, *payload_align);
+                    self.emit_drop_reuse_inline(out, result, &v, layout, cur_label);
                 }
                 MlirOp::AvocetAllocAt {
                     result,
@@ -2030,6 +2102,9 @@ impl LlvmIrEmitter {
                         );
                     }
                     for (index, (_, value, ty)) in fields.iter().enumerate() {
+                        if zero_sized_field(layout_attrs, index) {
+                            continue;
+                        }
                         let offset =
                             generic_int_attr(layout_attrs, &format!("field_offset_{index}"));
                         let value = self.resolve_val(value, remap);
@@ -2653,8 +2728,7 @@ impl LlvmIrEmitter {
                     "avocet.pool_new" if self.executable => {
                         if let (Some((res, _)), [(cap, _)]) = (result, operands.as_slice()) {
                             let cap = self.resolve_val(cap, remap);
-                            let layout = string_attr(attrs, "elem_layout").unwrap_or("w");
-                            self.emit_pool_new(out, res, &cap, layout);
+                            self.emit_pool_new(out, res, &cap, attrs, cur_label);
                         }
                     }
                     "avocet.id_part" if self.executable => {
@@ -2974,11 +3048,15 @@ impl LlvmIrEmitter {
                         {
                             let v = self.resolve_val(value, remap);
                             let callee = builtin_name(attrs).unwrap_or_default();
+                            let from_u64 = attrs.iter().any(|(key, value)| {
+                                key == "from_u64" && matches!(value, MlirAttr::Bool(true))
+                            });
                             self.emit_numeric_cast(
                                 out,
                                 (res, res_ty),
                                 (&v, from),
                                 callee,
+                                from_u64,
                                 cur_label,
                             );
                         }
@@ -3016,8 +3094,10 @@ impl LlvmIrEmitter {
                     }
                     "avocet.none_eq"
                         if self.executable
-                            && let (Some((res, _)), [(value, MlirType::AvocetObj)]) =
-                                (result, operands.as_slice()) =>
+                            && let (
+                                Some((res, _)),
+                                [(value, value_ty @ (MlirType::AvocetObj | MlirType::I128))],
+                            ) = (result, operands.as_slice()) =>
                     {
                         let value = self.resolve_val(value, remap);
                         let pred = if bool_attr(attrs, "negate") {
@@ -3025,11 +3105,19 @@ impl LlvmIrEmitter {
                         } else {
                             "eq"
                         };
-                        let _ = writeln!(
-                            out,
-                            "  {} = icmp {pred} ptr {value}, null",
-                            format_llvm_val(res)
-                        );
+                        if *value_ty == MlirType::I128 {
+                            let _ = writeln!(
+                                out,
+                                "  {} = icmp {pred} i128 {value}, 0",
+                                format_llvm_val(res)
+                            );
+                        } else {
+                            let _ = writeln!(
+                                out,
+                                "  {} = icmp {pred} ptr {value}, null",
+                                format_llvm_val(res)
+                            );
+                        }
                     }
                     "avocet.map_eq"
                         if self.executable
@@ -3096,9 +3184,7 @@ impl LlvmIrEmitter {
                             let v = self.resolve_val(value, remap);
                             let offset = match op_name.as_str() {
                                 "avocet.variant_tag" => 0,
-                                "avocet.variant_field" => {
-                                    (generic_int_attr(attrs, "index") + 1) * 8
-                                }
+                                "avocet.variant_field" => generic_int_attr(attrs, "offset"),
                                 _ => 8,
                             };
                             self.emit_word_load(out, res, ty, &v, offset);
@@ -3398,7 +3484,12 @@ impl LlvmIrEmitter {
                                 out,
                                 "  {slot} = getelementptr i8, ptr {list}, i64 16\n  store ptr {data}, ptr {slot}, align 8"
                             );
+                            // An element of size 0 (`()`) has no bytes to store.
+                            let zero_sized = find_int_attr(attrs, "elem_size") == Some(0);
                             for (i, (value, ty)) in operands.iter().enumerate() {
+                                if zero_sized {
+                                    break;
+                                }
                                 let v = self.resolve_val(value, remap);
                                 let slot = self.fresh("stack_elem");
                                 let _ = writeln!(
@@ -3429,8 +3520,9 @@ impl LlvmIrEmitter {
                     "avocet.list_push" => match operands.as_slice() {
                         [(list, list_ty), (value, MlirType::I64)]
                             if !self.executable
-                                || matches!(list_ty, MlirType::TensorDyn(e) | MlirType::MemRefDyn(e)
-                                    if **e == MlirType::I64) =>
+                                || (word_stride(attrs)
+                                    && matches!(list_ty, MlirType::TensorDyn(e) | MlirType::MemRefDyn(e)
+                                        if **e == MlirType::I64)) =>
                         {
                             self.decls
                                 .insert("declare void @avocet_list_push(ptr, i64)".into());
@@ -3720,47 +3812,15 @@ impl LlvmIrEmitter {
                             let v = self.resolve_val(val, remap);
                             let lty = mlir_ty_to_llvm_ir(rty);
                             let r = format_llvm_val(res);
-                            if string_attr(attrs, "kind") == Some("map") {
-                                self.decls.insert(
-                                    "declare i32 @avocet_map_cow_owned_v1(ptr, ptr)".into(),
-                                );
-                                let out_slot = self.fresh("map_cow_out");
-                                let status = self.fresh("map_cow_status");
-                                let ok = self.fresh("map_cow_ok");
-                                let _ = writeln!(
-                                    self.entry_allocas,
-                                    "  {out_slot} = alloca ptr, align 8"
-                                );
+                            if let Some(symbol) = descriptor_cow_symbol(attrs) {
                                 if lty == "ptr" {
-                                    let _ = writeln!(
-                                        out,
-                                        "  {status} = call i32 @avocet_map_cow_owned_v1(ptr {v}, ptr {out_slot})\n  {ok} = icmp eq i32 {status}, 0"
-                                    );
-                                    self.emit_trap_unless(
-                                        out,
-                                        &ok,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        cur_label,
-                                    );
-                                    let _ =
-                                        writeln!(out, "  {r} = load ptr, ptr {out_slot}, align 8");
+                                    self.emit_descriptor_cow(out, &r, &v, symbol, cur_label);
                                 } else if lty == "i64" {
                                     let tmp = format!("{r}.p");
                                     let tmp2 = format!("{r}.u");
-                                    let _ = writeln!(
-                                        out,
-                                        "  {tmp} = inttoptr i64 {v} to ptr\n  {status} = call i32 @avocet_map_cow_owned_v1(ptr {tmp}, ptr {out_slot})\n  {ok} = icmp eq i32 {status}, 0"
-                                    );
-                                    self.emit_trap_unless(
-                                        out,
-                                        &ok,
-                                        avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
-                                        cur_label,
-                                    );
-                                    let _ = writeln!(
-                                        out,
-                                        "  {tmp2} = load ptr, ptr {out_slot}, align 8\n  {r} = ptrtoint ptr {tmp2} to i64"
-                                    );
+                                    let _ = writeln!(out, "  {tmp} = inttoptr i64 {v} to ptr");
+                                    self.emit_descriptor_cow(out, &tmp2, &tmp, symbol, cur_label);
+                                    let _ = writeln!(out, "  {r} = ptrtoint ptr {tmp2} to i64");
                                 } else {
                                     let _ = writeln!(
                                         out,
@@ -3880,73 +3940,48 @@ impl LlvmIrEmitter {
                                 writeln!(out, "  {} = icmp ne ptr {t}, null", format_llvm_val(res));
                         }
                     }
-                    // A closure (Week 95): `(word, kind)` slots the runtime takes ownership of,
-                    // the adapter of the target as entry, and a release function for each
-                    // capture the runtime does not classify, as Cranelift builds it.
+                    // A closure (Week 95): the captures in an environment laid out like a tuple of
+                    // them, which the runtime moves into the closure, and the adapter of the
+                    // target as entry, as Cranelift builds it.
                     "avocet.closure_new" if self.executable => {
                         if let Some((res, _)) = result {
                             let target = string_attr(attrs, "target").unwrap_or_default();
-                            let list = |key: &str| -> Vec<String> {
-                                attrs
-                                    .iter()
-                                    .find_map(|(name, value)| match value {
-                                        MlirAttr::StrArray(items) if name == key => {
-                                            Some(items.clone())
-                                        }
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default()
+                            let (env, values) = if operands.is_empty() {
+                                ("null".to_string(), "null".to_string())
+                            } else {
+                                let values = self.fresh("closure_env");
+                                let _ = writeln!(
+                                    self.entry_allocas,
+                                    "  {values} = alloca [{} x i8], align 8",
+                                    generic_int_attr(attrs, "size").max(1)
+                                );
+                                for (index, (operand, ty)) in operands.iter().enumerate() {
+                                    // A unit capture has no bytes.
+                                    if generic_int_attr(attrs, &format!("value_size_{index}")) == 0
+                                    {
+                                        continue;
+                                    }
+                                    let value = self.resolve_val(operand, remap);
+                                    let slot = self.fresh("closure_slot");
+                                    let _ = writeln!(
+                                        out,
+                                        "  {slot} = getelementptr i8, ptr {values}, i64 {}\n  store {} {value}, ptr {slot}, align {}",
+                                        generic_int_attr(attrs, &format!("field_offset_{index}")),
+                                        mlir_ty_to_llvm_ir(ty),
+                                        llvm_align_for_ty(ty)
+                                    );
+                                }
+                                (self.closure_env(operands.len(), attrs), values)
                             };
-                            let (kinds, layouts) = (list("kinds"), list("layouts"));
-                            let slots = self.fresh("closure_slots");
-                            let _ = writeln!(
-                                self.entry_allocas,
-                                "  {slots} = alloca [{} x i64], align 8",
-                                2 * operands.len().max(1)
-                            );
-                            for (index, (operand, ty)) in operands.iter().enumerate() {
-                                let value = self.resolve_val(operand, remap);
-                                let word = self.emit_bits_word(out, &value, ty);
-                                let slot = self.fresh("closure_slot");
-                                let _ = writeln!(
-                                    out,
-                                    "  {slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {word}, ptr {slot}, align 8",
-                                    16 * index
-                                );
-                                let kind_slot = self.fresh("closure_kind");
-                                let _ = writeln!(
-                                    out,
-                                    "  {kind_slot} = getelementptr i8, ptr {slots}, i64 {}\n  store i64 {}, ptr {kind_slot}, align 8",
-                                    16 * index + 8,
-                                    kinds.get(index).map_or("0", String::as_str)
-                                );
-                            }
                             self.decls
-                                .insert("declare ptr @avocet_closure_new(i64, ptr, i64)".into());
+                                .insert("declare ptr @avocet_closure_new_v1(i64, ptr, ptr)".into());
                             let entry = self.fresh("closure_entry");
-                            let closure = format_llvm_val(res);
                             let _ = writeln!(
                                 out,
-                                "  {entry} = ptrtoint ptr {} to i64\n  {closure} = call ptr @avocet_closure_new(i64 {entry}, ptr {slots}, i64 {})",
+                                "  {entry} = ptrtoint ptr {} to i64\n  {} = call ptr @avocet_closure_new_v1(i64 {entry}, ptr {env}, ptr {values})",
                                 closure_adapter_symbol(target),
-                                operands.len()
+                                format_llvm_val(res)
                             );
-                            let released = avocet_rt::ValueKind::Released as i64;
-                            for (index, kind) in kinds.iter().enumerate() {
-                                if *kind != released.to_string() {
-                                    continue;
-                                }
-                                let layout = layouts.get(index).cloned().unwrap_or_default();
-                                let release = self.release_fn(&layout);
-                                self.decls.insert(
-                                    "declare void @avocet_closure_set_release(ptr, i64, ptr)"
-                                        .into(),
-                                );
-                                let _ = writeln!(
-                                    out,
-                                    "  call void @avocet_closure_set_release(ptr {closure}, i64 {index}, ptr {release})"
-                                );
-                            }
                         }
                     }
                     // `ffi.callback(f)` (Week 95). A call after `release()` traps with
@@ -4074,7 +4109,7 @@ impl LlvmIrEmitter {
                             }
                         }
                     }
-                    // An enum box: the tag, then one word per payload (Week 94).
+                    // An enum box: the tag, then each payload in whole words (Week 94).
                     "avocet.enum_new" | "avocet.enum_variant" if self.executable => {
                         if let Some((res, _)) = result {
                             self.decls
@@ -4084,7 +4119,7 @@ impl LlvmIrEmitter {
                                 out,
                                 "  {boxed} = call ptr @avocet_tagged_alloc(i64 {}, i64 {})",
                                 generic_int_attr(attrs, "tag"),
-                                operands.len()
+                                (generic_int_attr(attrs, "size") / 8 - 1).max(0)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
                                 let mut value = self.resolve_val(operand, remap);
@@ -4099,7 +4134,7 @@ impl LlvmIrEmitter {
                                 let _ = writeln!(
                                     out,
                                     "  {slot} = getelementptr i8, ptr {boxed}, i64 {}\n  store {lty} {value}, ptr {slot}, align 8",
-                                    (index + 1) * 8
+                                    generic_int_attr(attrs, &format!("field_offset_{index}"))
                                 );
                             }
                         }
@@ -4122,6 +4157,9 @@ impl LlvmIrEmitter {
                                 "  store i64 {header}, ptr {stack}, align 8\n  {record} = getelementptr i8, ptr {stack}, i64 8"
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4147,6 +4185,9 @@ impl LlvmIrEmitter {
                                 "  {tuple} = call ptr @avocet_alloc(i64 {size}, i64 8)"
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4170,6 +4211,9 @@ impl LlvmIrEmitter {
                                 format_llvm_val(res)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4204,6 +4248,9 @@ impl LlvmIrEmitter {
                                 format_llvm_val(res)
                             );
                             for (index, (operand, ty)) in operands.iter().enumerate() {
+                                if zero_sized_field(attrs, index) {
+                                    continue;
+                                }
                                 let offset =
                                     generic_int_attr(attrs, &format!("field_offset_{index}"));
                                 let value = self.resolve_val(operand, remap);
@@ -4977,64 +5024,154 @@ impl LlvmIrEmitter {
         };
     }
 
-    /// A function releasing one reference to a value of release layout `layout`, for a
-    /// closure capture the runtime does not classify (Week 95).
-    fn release_fn(&mut self, layout: &str) -> String {
-        let key = format!("release:{layout}");
-        if let Some(symbol) = self.dtors.get(&key) {
-            return symbol.clone();
-        }
-        let symbol = format!("@avocet.release.{}", self.dtors.len());
-        self.dtors.insert(key, symbol.clone());
-        let mut body = String::new();
-        self.emit_drop_value(&mut body, "%p", layout);
-        self.globals.push(format!(
-            "define internal void {symbol}(ptr %p) {{\nentry:\n{body}  ret void\n}}"
-        ));
-        symbol
-    }
-
-    /// `Pool.new` / `Pool.with_capacity(cap)` (Week 97): a pool owning its values, released as
-    /// Cranelift's `avocet_arena_new_owned` pools release them (kind 0 for plain words, 1
-    /// for strings, 2 for boxes of a size with the scanner of their children). A negative
-    /// capacity requests no pre-allocation.
-    fn emit_pool_new(&mut self, out: &mut String, res: &MlirValue, cap: &str, layout: &str) {
-        let (kind, size, scan) = match layout {
-            "w" => (0, 0, "null".to_string()),
-            "s" => (1, 0, "null".to_string()),
-            _ => {
-                let rel = parse_release(layout);
-                let mut defs = HashMap::new();
-                if let Some(rel) = &rel {
-                    collect_release_defs(rel, &mut defs);
-                }
-                match rel {
-                    Some(Release::Def(id, def)) => {
-                        let size = match def.as_ref() {
-                            BoxDef::Record(size, _) => *size,
-                            _ => 16,
-                        };
-                        (2, size, self.release_scanner(layout, id, &defs))
-                    }
-                    _ => (0, 0, "null".to_string()),
-                }
-            }
-        };
+    /// Copy-on-write of a map or pool `value` into `result` with the status ABI of `symbol`. A
+    /// uniquely owned container, whose header word is zero, skips the call: the pointer then
+    /// stays in a register across the updates of a loop.
+    fn emit_descriptor_cow(
+        &mut self,
+        out: &mut String,
+        result: &str,
+        value: &str,
+        symbol: &str,
+        cur_label: &mut String,
+    ) {
         self.decls
-            .insert("declare ptr @avocet_arena_new_owned(i64, i64, i64, ptr)".into());
-        let (negative, capacity) = (self.fresh("pool_neg"), self.fresh("pool_cap"));
+            .insert(format!("declare i32 @{symbol}(ptr, ptr)"));
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let (header, word, unique) = (
+            self.fresh("cow_header"),
+            self.fresh("cow_word"),
+            self.fresh("cow_unique"),
+        );
+        let (slot, status, ok, copy) = (
+            self.fresh("cow_out"),
+            self.fresh("cow_status"),
+            self.fresh("cow_ok"),
+            self.fresh("cow_copy"),
+        );
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
+        let entry = cur_label.clone();
         let _ = writeln!(
             out,
-            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {} = call ptr @avocet_arena_new_owned(i64 {capacity}, i64 {kind}, i64 {size}, ptr {scan})",
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {unique} = icmp eq i64 {word}, 0\n  br i1 {unique}, label %cow_done_{id}, label %cow_shared_{id}\ncow_shared_{id}:\n  {status} = call i32 @{symbol}(ptr {value}, ptr {slot})\n  {ok} = icmp eq i32 {status}, 0",
+            std::mem::size_of::<avocet_rt::ObjHeader>()
+        );
+        *cur_label = format!("cow_shared_{id}");
+        self.emit_trap_unless(
+            out,
+            &ok,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        let _ = writeln!(
+            out,
+            "  {copy} = load ptr, ptr {slot}, align 8\n  br label %cow_done_{id}\ncow_done_{id}:\n  {result} = phi ptr [ {value}, %{entry} ], [ {copy}, %{cur_label} ]"
+        );
+        *cur_label = format!("cow_done_{id}");
+    }
+
+    /// Continues when the pool operation `status` is `ARENA_OK`. `ARENA_EXHAUSTED` raises
+    /// `E3026` (RFC-0023) with its context; any other status is a broken descriptor contract.
+    fn emit_pool_status_check(
+        &mut self,
+        out: &mut String,
+        status: &str,
+        kind_code: i64,
+        op_code: i64,
+        cur_label: &mut String,
+    ) {
+        self.decls
+            .insert("declare void @avocet_record_pool_exhaustion_context(i64, i64)".into());
+        self.decls
+            .insert("declare void @avocet_aot_trap(i64) noreturn".into());
+        let id = self.tmp_seq;
+        self.tmp_seq += 1;
+        let (succeeded, exhausted) = (self.fresh("pool_status_ok"), self.fresh("pool_exhausted"));
+        let ok = format!("pool_ok_{id}");
+        let exhausted_code = avocet_rt::ARENA_EXHAUSTED;
+        let trap = avocet_rt::aot::AotTrapKind::PoolIdentityExhausted.with_id(0);
+        let invariant = avocet_rt::aot::AotTrapKind::Invariant.with_id(0);
+        let _ = writeln!(
+            out,
+            "  {succeeded} = icmp eq i32 {status}, 0\n  br i1 {succeeded}, label %{ok}, label %pool_failed_{id}\npool_failed_{id}:\n  {exhausted} = icmp eq i32 {status}, {exhausted_code}\n  br i1 {exhausted}, label %pool_exhausted_{id}, label %pool_invariant_{id}\npool_exhausted_{id}:\n  call void @avocet_record_pool_exhaustion_context(i64 {kind_code}, i64 {op_code})\n  call void @avocet_aot_trap(i64 {trap})\n  unreachable\npool_invariant_{id}:\n  call void @avocet_aot_trap(i64 {invariant})\n  unreachable\n{ok}:"
+        );
+        *cur_label = ok;
+    }
+
+    /// Whether the handle a pool method took was live, as an `i1`: `ARENA_OK` or
+    /// `ARENA_STALE`. Any other status is a broken descriptor contract and traps.
+    fn emit_pool_handle_check(
+        &mut self,
+        out: &mut String,
+        status: &str,
+        cur_label: &mut String,
+    ) -> String {
+        let (live, stale, known) = (
+            self.fresh("pool_live"),
+            self.fresh("pool_stale"),
+            self.fresh("pool_known"),
+        );
+        let _ = writeln!(
+            out,
+            "  {live} = icmp eq i32 {status}, 0\n  {stale} = icmp eq i32 {status}, {}\n  {known} = or i1 {live}, {stale}",
+            avocet_rt::ARENA_STALE
+        );
+        self.emit_trap_unless(
+            out,
+            &known,
+            avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
+            cur_label,
+        );
+        live
+    }
+
+    /// `Pool.new` / `Pool.with_capacity(cap)` (Week 97): a pool that owns its values and clones
+    /// and releases them through the element's `ValueDescriptorV1`. A negative capacity
+    /// requests no pre-allocation.
+    fn emit_pool_new(
+        &mut self,
+        out: &mut String,
+        res: &MlirValue,
+        cap: &str,
+        attrs: &[(String, MlirAttr)],
+        cur_label: &mut String,
+    ) {
+        let descriptor = self.map_value_descriptor(
+            generic_int_attr(attrs, "value_size").max(0) as usize,
+            generic_int_attr(attrs, "value_align").max(1) as usize,
+            string_attr(attrs, "value_release").unwrap_or("w"),
+        );
+        self.decls
+            .insert("declare i32 @avocet_arena_new_v1(i64, ptr, ptr)".into());
+        let (negative, capacity, slot, status) = (
+            self.fresh("pool_neg"),
+            self.fresh("pool_cap"),
+            self.fresh("pool_out"),
+            self.fresh("pool_new_status"),
+        );
+        let _ = writeln!(self.entry_allocas, "  {slot} = alloca ptr, align 8");
+        let _ = writeln!(
+            out,
+            "  {negative} = icmp slt i64 {cap}, 0\n  {capacity} = select i1 {negative}, i64 0, i64 {cap}\n  {status} = call i32 @avocet_arena_new_v1(i64 {capacity}, ptr {descriptor}, ptr {slot})"
+        );
+        let op_code = if string_attr(attrs, "op") == Some("Pool.with_capacity") {
+            3
+        } else {
+            2
+        };
+        self.emit_pool_status_check(out, &status, 2, op_code, cur_label);
+        let _ = writeln!(
+            out,
+            "  {} = load ptr, ptr {slot}, align 8",
             format_llvm_val(res)
         );
     }
 
     /// `pool.method(...)` as Cranelift's native `ArenaOp`s lower it (Week 97). An `Id` is an
     /// `i128` with the pool token in its high word and the packed index in its low word; the
-    /// pool owns one reference to each value (`elem_layout`): `insert` and `set` take one,
-    /// `set` releases the value it replaces, `get` boxes a fresh reference and `remove`
-    /// moves the pool's reference into its box.
+    /// pool owns one reference to each value: `insert` and `set` move one into it, `set` releases
+    /// the value it displaces, `get` boxes a clone and `remove` boxes the pool's own value.
     fn emit_pool_op(
         &mut self,
         out: &mut String,
@@ -5047,8 +5184,16 @@ impl LlvmIrEmitter {
         let Some((res, res_ty)) = result else {
             return;
         };
-        let rc = bool_attr(attrs, "elem_rc");
-        let layout = string_attr(attrs, "elem_layout").unwrap_or("w").to_string();
+        let release = string_attr(attrs, "value_release")
+            .unwrap_or("w")
+            .to_string();
+        let rc = release != "w";
+        let value_size = generic_int_attr(attrs, "value_size").max(0) as usize;
+        let value_align = generic_int_attr(attrs, "value_align").max(1) as usize;
+        let value_ty = type_attr(attrs, "value_ty")
+            .cloned()
+            .unwrap_or(MlirType::I64);
+        let value_ir = mlir_ty_to_llvm_ir(&value_ty);
         let pool = operands[0].0.clone();
         let res = format_llvm_val(res);
         let call = |this: &mut Self, out: &mut String, ret: &str, symbol: &str, args: &str| {
@@ -5088,13 +5233,30 @@ impl LlvmIrEmitter {
             };
             let _ = writeln!(out, "  {line}");
         };
-        let dup = |this: &mut Self, out: &mut String, word: &str| {
-            this.decls.insert("declare void @avocet_dup(ptr)".into());
-            let ptr = this.fresh("arena_ptr");
+        // Stack storage laid out as the pool's descriptor says.
+        let value_slot = |this: &mut Self| {
+            let slot = this.fresh("pool_value");
+            let ty = if value_size == 0 { "i8" } else { &value_ir };
             let _ = writeln!(
-                out,
-                "  {ptr} = inttoptr i64 {word} to ptr\n  call void @avocet_dup(ptr {ptr})"
+                this.entry_allocas,
+                "  {slot} = alloca {ty}, align {value_align}"
             );
+            slot
+        };
+        // Moves an operand into such a slot with a reference of its own for the pool.
+        let stage = |this: &mut Self, out: &mut String, value: &str| {
+            let slot = value_slot(this);
+            if rc {
+                this.decls.insert("declare void @avocet_dup(ptr)".into());
+                let _ = writeln!(out, "  call void @avocet_dup(ptr {value})");
+            }
+            if value_size != 0 {
+                let _ = writeln!(
+                    out,
+                    "  store {value_ir} {value}, ptr {slot}, align {value_align}"
+                );
+            }
+            slot
         };
         let label = |this: &mut Self, name: &str| {
             let id = this.tmp_seq;
@@ -5103,133 +5265,82 @@ impl LlvmIrEmitter {
         };
         match method {
             "insert" => {
-                let (value, ty) = &operands[1];
-                let word = self.emit_bits_word(out, value, ty);
-                if rc {
-                    dup(self, out, &word);
-                }
-                let slot = self.fresh("pool_out");
-                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
-                let raw = call(
+                let value = stage(self, out, &operands[1].0);
+                let slot = self.fresh("pool_id_out");
+                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i128, align 8");
+                let status = call(
                     self,
                     out,
-                    "i64",
-                    "avocet_arena_insert",
-                    &format!("ptr {pool}, i64 {word}, ptr {slot}"),
+                    "i32",
+                    "avocet_arena_insert_owned_v1",
+                    &format!("ptr {pool}, ptr {value}, ptr {slot}"),
                 );
-                let (pool_id, wide_pool, wide_raw, high) = (
-                    self.fresh("pool_id"),
-                    self.fresh("pool_wide"),
-                    self.fresh("raw_wide"),
-                    self.fresh("pool_high"),
-                );
-                let _ = writeln!(
-                    out,
-                    "  {pool_id} = load i64, ptr {slot}, align 8\n  {wide_pool} = zext i64 {pool_id} to i128\n  {high} = shl i128 {wide_pool}, 64\n  {wide_raw} = zext i64 {raw} to i128\n  {res} = or i128 {high}, {wide_raw}"
-                );
+                self.emit_pool_status_check(out, &status, 1, 1, cur_label);
+                let _ = writeln!(out, "  {res} = load i128, ptr {slot}, align 8");
             }
             "set" => {
                 let (pool_id, raw) = split(self, out, &operands[1].0);
-                let (value, ty) = &operands[2];
-                let word = self.emit_bits_word(out, value, ty);
-                let ids = format!("ptr {pool}, i64 {pool_id}, i64 {raw}");
-                if !rc {
-                    let live = call(
-                        self,
-                        out,
-                        "i64",
-                        "avocet_arena_set",
-                        &format!("{ids}, i64 {word}"),
-                    );
-                    set_word(out, &live);
-                    return;
+                let value = stage(self, out, &operands[2].0);
+                let status = call(
+                    self,
+                    out,
+                    "i32",
+                    "avocet_arena_replace_owned_v1",
+                    &format!("ptr {pool}, i64 {pool_id}, i64 {raw}, ptr {value}"),
+                );
+                let live = self.emit_pool_handle_check(out, &status, cur_label);
+                // The slot holds the displaced value, or the rejected one of a stale handle.
+                if rc {
+                    let old = self.fresh("displaced");
+                    let _ = writeln!(out, "  {old} = load ptr, ptr {value}, align 8");
+                    self.emit_drop_value(out, &old, &release);
                 }
-                let live = call(self, out, "i64", "avocet_arena_contains", &ids);
-                dup(self, out, &word);
-                let old = call(
-                    self,
-                    out,
-                    "i64",
-                    "avocet_arena_replace",
-                    &format!("{ids}, i64 {word}"),
-                );
-                // A stale handle hands `value` back; a pool that does not own its values (one
-                // from Cranelift's tree code) keeps the old value's reference.
-                let owns = call(
-                    self,
-                    out,
-                    "i64",
-                    "avocet_arena_owns",
-                    &format!("ptr {pool}"),
-                );
-                let (owned, stale, release, old_ptr) = (
-                    self.fresh("owned"),
-                    self.fresh("stale"),
-                    self.fresh("release"),
-                    self.fresh("old"),
-                );
-                let (drop_label, done) = (label(self, "release"), label(self, "set_done"));
-                let _ = writeln!(
-                    out,
-                    "  {owned} = icmp ne i64 {owns}, 0\n  {stale} = icmp eq i64 {live}, 0\n  {release} = or i1 {owned}, {stale}\n  br i1 {release}, label %{drop_label}, label %{done}\n{drop_label}:\n  {old_ptr} = inttoptr i64 {old} to ptr"
-                );
-                self.emit_drop_value(out, &old_ptr, &layout);
-                let _ = writeln!(out, "  br label %{done}\n{done}:");
-                *cur_label = done;
-                set_word(out, &live);
+                let word = self.fresh("pool_set");
+                let _ = writeln!(out, "  {word} = zext i1 {live} to i64");
+                set_word(out, &word);
             }
             "get" | "remove" => {
                 let (pool_id, raw) = split(self, out, &operands[1].0);
-                let slot = self.fresh("pool_val");
-                let _ = writeln!(self.entry_allocas, "  {slot} = alloca i64, align 8");
-                let symbol = format!("avocet_arena_{method}");
-                let live = call(
+                let slot = value_slot(self);
+                let status = call(
                     self,
                     out,
-                    "i64",
-                    &symbol,
+                    "i32",
+                    &format!("avocet_arena_{method}_owned_v1"),
                     &format!("ptr {pool}, i64 {pool_id}, i64 {raw}, ptr {slot}"),
                 );
-                let (word, found) = (self.fresh("pool_word"), self.fresh("found"));
+                let live = self.emit_pool_handle_check(out, &status, cur_label);
                 let (some, join) = (label(self, "some"), label(self, "join"));
                 let entry = cur_label.clone();
-                let _ = writeln!(
-                    out,
-                    "  {word} = load i64, ptr {slot}, align 8\n  {found} = icmp ne i64 {live}, 0\n  br i1 {found}, label %{some}, label %{join}\n{some}:"
-                );
-                let mut last = some.clone();
-                if rc && method == "get" {
-                    dup(self, out, &word);
-                } else if rc {
-                    // `remove` moves the value out of a pool that owns it and shares it with
-                    // one that does not.
-                    let owns = call(
-                        self,
-                        out,
-                        "i64",
-                        "avocet_arena_owns",
-                        &format!("ptr {pool}"),
-                    );
-                    let owned = self.fresh("owned");
-                    let (share, boxed) = (label(self, "share"), label(self, "boxed"));
+                let _ = writeln!(out, "  br i1 {live}, label %{some}, label %{join}\n{some}:");
+                // The slot owns the value: a clone of `get`, the pool's own of `remove`.
+                let value = if value_size == 0 {
+                    "0".to_string()
+                } else {
+                    let value = self.fresh("pool_value");
                     let _ = writeln!(
                         out,
-                        "  {owned} = icmp ne i64 {owns}, 0\n  br i1 {owned}, label %{boxed}, label %{share}\n{share}:"
+                        "  {value} = load {value_ir}, ptr {slot}, align {value_align}"
                     );
-                    dup(self, out, &word);
-                    let _ = writeln!(out, "  br label %{boxed}\n{boxed}:");
-                    last = boxed;
-                }
-                let boxed_value = call(
-                    self,
+                    value
+                };
+                let niche = bool_attr(attrs, "niche_optional");
+                let boxed = self.emit_map_make_some(
                     out,
-                    "ptr",
-                    "avocet_tagged_new1",
-                    &format!("i64 1, i64 {word}"),
+                    &value,
+                    &value_ty,
+                    value_size,
+                    bool_attr(attrs, "value_signed"),
+                    niche,
                 );
+                let (ty, none) = if niche {
+                    ("i128", "0")
+                } else {
+                    ("ptr", "null")
+                };
                 let _ = writeln!(
                     out,
-                    "  br label %{join}\n{join}:\n  {res} = phi ptr [ null, %{entry} ], [ {boxed_value}, %{last} ]"
+                    "  br label %{join}\n{join}:\n  {res} = phi {ty} [ {none}, %{entry} ], [ {boxed}, %{some} ]"
                 );
                 *cur_label = join;
             }
@@ -5334,6 +5445,16 @@ impl LlvmIrEmitter {
             let _ = writeln!(out, "  {tmp} = call i1 @{symbol}(ptr {value})");
             return;
         }
+        if let Release::DropAtList(elem) = rel {
+            let drop_at = self.release_elem_drop_at(layout, elem, defs);
+            self.decls
+                .insert("declare void @avocet_list_drop_with_drop_at(ptr, ptr)".into());
+            let _ = writeln!(
+                out,
+                "  call void @avocet_list_drop_with_drop_at(ptr {value}, ptr {drop_at})"
+            );
+            return;
+        }
         if let Release::Boxes(elem) = rel {
             let Some(id) = elem.box_id() else {
                 return;
@@ -5397,9 +5518,8 @@ impl LlvmIrEmitter {
         match def {
             BoxDef::Record(size, _) | BoxDef::Opt(size, _) | BoxDef::Res(size, ..) => Some(*size),
             BoxDef::Enum(variants) => {
-                let sizes: std::collections::HashSet<usize> =
-                    variants.iter().map(Vec::len).collect();
-                (sizes.len() <= 1).then(|| (1 + variants.first().map_or(0, Vec::len)) as i64 * 8)
+                let size = variants.first().map_or(8, |(size, _)| *size);
+                variants.iter().all(|(s, _)| *s == size).then_some(size)
             }
         }
     }
@@ -5423,12 +5543,11 @@ some:
         );
         let mut size = "8".to_string();
         if let Some(BoxDef::Enum(variants)) = defs.get(&id) {
-            for (tag, payloads) in variants.iter().enumerate() {
+            for (tag, (box_size, _)) in variants.iter().enumerate() {
                 let _ = writeln!(
                     body,
                     "  %is{tag} = icmp eq i64 %tag, {tag}
-  %s{tag} = select i1 %is{tag}, i64 {}, i64 {size}",
-                    (1 + payloads.len()) * 8
+  %s{tag} = select i1 %is{tag}, i64 {box_size}, i64 {size}"
                 );
                 size = format!("%s{tag}");
             }
@@ -5438,6 +5557,31 @@ some:
 entry:
 {body}  ret i64 {size}
 }}"
+        ));
+        symbol
+    }
+
+    /// `void (ptr)`: `ValueDescriptorV1::drop_at`-compatible slot callback for
+    /// `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
+    fn release_elem_drop_at(
+        &mut self,
+        layout: &str,
+        elem: &Release,
+        defs: &HashMap<usize, BoxDef>,
+    ) -> String {
+        let key = format!("drop_at:{elem:?}:{layout}");
+        if let Some(symbol) = self.dtors.get(&key) {
+            return symbol.clone();
+        }
+        let symbol = format!("@avocet.elem_drop_at.{}", self.dtors.len());
+        self.dtors.insert(key, symbol.clone());
+        let mut body = String::from("  %elem = load ptr, ptr %slot, align 8\n");
+        self.emit_release(&mut body, "%elem", elem, layout, defs, false);
+        body.push_str("  ret void\n");
+        self.globals.push(format!(
+            "define internal void {symbol}(ptr %slot) {{
+entry:
+{body}}}"
         ));
         symbol
     }
@@ -5459,7 +5603,11 @@ entry:
             BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
             BoxDef::Opt(_, r) => vec![r],
             BoxDef::Res(_, ok, err) => vec![ok, err],
-            BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+            BoxDef::Enum(variants) => variants
+                .iter()
+                .flat_map(|(_, f)| f)
+                .map(|(r, _)| r)
+                .collect(),
         };
         let any = children.iter().any(|r| !matches!(r, Release::Word));
         if !any {
@@ -5520,10 +5668,10 @@ done:
                     .map(|tag| format!("i64 {tag}, label %v{tag}"))
                     .collect();
                 let _ = writeln!(body, "  switch i64 %tag, label %done [{}]", cases.join(" "));
-                for (tag, payloads) in variants.iter().enumerate() {
+                for (tag, (_, payloads)) in variants.iter().enumerate() {
                     let _ = writeln!(body, "v{tag}:");
-                    for (index, rel) in payloads.iter().enumerate() {
-                        release_at(self, &mut body, rel, 8 * (1 + index as i64));
+                    for (rel, offset) in payloads {
+                        release_at(self, &mut body, rel, *offset);
                     }
                     body.push_str(
                         "  br label %done
@@ -6152,15 +6300,15 @@ entry:
         );
     }
 
-    /// A numeric conversion call (`f64(n)`, `u8(x)`) as Cranelift's native path computes it:
-    /// integers convert to floats exactly, floats to integers with saturation, and a sized
-    /// integer target narrower than 64 bits raises `E3021` for a value outside its range.
+    /// A numeric conversion call (`f64(n)`, `u64(x)`, `i64(u)`, `u8(x)`) matching Cranelift's
+    /// native path and the 64-bit conversion contract.
     fn emit_numeric_cast(
         &mut self,
         out: &mut String,
         (result, result_ty): (&MlirValue, &MlirType),
         (value, from): (&str, &MlirType),
         callee: &str,
+        from_u64: bool,
         cur_label: &mut String,
     ) {
         let res = format_llvm_val(result);
@@ -6168,7 +6316,25 @@ entry:
         let from_ir = mlir_ty_to_llvm_ir(from);
         let converted = self.fresh("cast");
         let line = match (from_ir.as_ref(), to.as_ref()) {
-            ("i64", "double" | "float") => format!("{converted} = sitofp i64 {value} to {to}"),
+            ("i64", "double" | "float") => {
+                let op = if from_u64 { "uitofp" } else { "sitofp" };
+                format!("{converted} = {op} i64 {value} to {to}")
+            }
+            (src @ ("double" | "float"), "i64") if callee == "u64" => {
+                // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
+                let ge_zero = self.fresh("cast_ge0");
+                let lt_max = self.fresh("cast_lt2p64");
+                let fits = self.fresh("cast_fits");
+                let _ = writeln!(
+                    out,
+                    "  {ge_zero} = fcmp oge {src} {value}, 0.0\n  {lt_max} = fcmp olt {src} {value}, 0x43F0000000000000\n  {fits} = and i1 {ge_zero}, {lt_max}"
+                );
+                self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                let suffix = if src == "double" { "f64" } else { "f32" };
+                let intrinsic = format!("@llvm.fptoui.sat.i64.{suffix}");
+                self.decls.insert(format!("declare i64 {intrinsic}({src})"));
+                format!("{converted} = call i64 {intrinsic}({src} {value})")
+            }
             (src @ ("double" | "float"), "i64") => {
                 let suffix = if src == "double" { "f64" } else { "f32" };
                 let intrinsic = format!("@llvm.fptosi.sat.i64.{suffix}");
@@ -6180,7 +6346,31 @@ entry:
             (src, _) => format!("{converted} = select i1 true, {src} {value}, {src} {value}"),
         };
         let _ = writeln!(out, "  {line}");
-        if let Some((min, max)) =
+        if from_ir == "i64" && to == "i64" {
+            if (callee == "u64" && !from_u64) || (callee == "i64" && from_u64) {
+                let fits = self.fresh("cast_fits");
+                let _ = writeln!(out, "  {fits} = icmp sge i64 {converted}, 0");
+                self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+            } else if let Some((min, max)) =
+                avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
+            {
+                if from_u64 {
+                    let fits = self.fresh("cast_fits");
+                    let _ = writeln!(out, "  {fits} = icmp ule i64 {converted}, {max}");
+                    self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                } else {
+                    let offset = self.fresh("cast_offset");
+                    let fits = self.fresh("cast_fits");
+                    let _ = writeln!(
+                        out,
+                        "  {offset} = add i64 {converted}, {}\n  {fits} = icmp ule i64 {offset}, {}",
+                        min.wrapping_neg(),
+                        max - min
+                    );
+                    self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
+                }
+            }
+        } else if let Some((min, max)) =
             avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
         {
             let offset = self.fresh("cast_offset");
@@ -6248,12 +6438,12 @@ entry:
         attrs: &[(String, MlirAttr)],
         remap: &HashMap<String, String>,
     ) {
-        let requested_size = generic_int_attr(attrs, "elem_size").max(0) as usize;
+        let requested_size = find_int_attr(attrs, "elem_size");
         let requested_stride = generic_int_attr(attrs, "stride").max(0) as usize;
-        let elem_size = if requested_size == 0 {
-            operands.first().map_or(8, |(_, ty)| llvm_size_for_ty(ty))
-        } else {
-            requested_size
+        // An element of size 0 (`()`) writes no bytes: the list only counts it.
+        let elem_size = match requested_size {
+            Some(size) => size.max(0) as usize,
+            None => operands.first().map_or(8, |(_, ty)| llvm_size_for_ty(ty)),
         };
         let stride = if requested_stride == 0 {
             elem_size.max(8)
@@ -6373,15 +6563,27 @@ entry:
         *cur_label = done;
     }
 
+    /// The reuse token of `value`: itself when its header word is 0 (unique, thread-local,
+    /// unpinned), otherwise `avocet_drop_reuse_sized`. With the record's allocation `layout`,
+    /// a pinned record the caller owns alone yields a fresh token holding its fields
+    /// (RFC-0004 rule 2).
     fn emit_drop_reuse_inline(
         &mut self,
         out: &mut String,
         result: &MlirValue,
         value: &str,
+        (size, align): (usize, usize),
         cur_label: &mut String,
     ) {
-        self.decls
-            .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+        let slow_call = if size > 0 && align > 0 {
+            self.decls
+                .insert("declare ptr @avocet_drop_reuse_sized(ptr, i64, i64)".into());
+            format!("@avocet_drop_reuse_sized(ptr {value}, i64 {size}, i64 {align})")
+        } else {
+            self.decls
+                .insert("declare ptr @avocet_drop_reuse(ptr)".into());
+            format!("@avocet_drop_reuse(ptr {value})")
+        };
         let id = self.tmp_seq;
         self.tmp_seq += 1;
         let fast = format!("drop_reuse_fast_{id}");
@@ -6393,7 +6595,7 @@ entry:
         let slow_value = self.fresh("reuse_slow_value");
         let _ = writeln!(
             out,
-            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr @avocet_drop_reuse(ptr {value})\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
+            "  {header} = getelementptr i8, ptr {value}, i64 -{}\n  {word} = load atomic i64, ptr {header} acquire, align 8\n  {valid} = icmp eq i64 {word}, 0\n  br i1 {valid}, label %{fast}, label %{slow}\n{fast}:\n  br label %{done}\n{slow}:\n  {slow_value} = call ptr {slow_call}\n  br label %{done}\n{done}:\n  {} = phi ptr [ {value}, %{fast} ], [ {slow_value}, %{slow} ]",
             std::mem::size_of::<avocet_rt::ObjHeader>(),
             format_llvm_val(result)
         );
@@ -6771,17 +6973,20 @@ enum Release {
     /// A `std.arena.Pool`, which releases the values it owns (Week 97).
     Pool,
     Boxes(Box<Release>),
+    /// A list whose elements are released via `avocet_list_drop_with_drop_at` (ADR-0025 Q1).
+    DropAtList(Box<Release>),
     Def(usize, Box<BoxDef>),
     Ref(usize),
 }
 
-/// A box definition of a release layout; payload words follow an 8-byte tag except in records.
+/// A box definition of a release layout; payloads follow an 8-byte tag except in records. An enum
+/// has the size and the managed `(child, offset)` payloads of each variant.
 #[derive(Clone, Debug)]
 enum BoxDef {
     Record(i64, Vec<(Release, i64)>),
     Opt(i64, Release),
     Res(i64, Release, Release),
-    Enum(Vec<Vec<Release>>),
+    Enum(Vec<(i64, Vec<(Release, i64)>)>),
 }
 
 impl Release {
@@ -6795,14 +7000,18 @@ impl Release {
 
 fn collect_release_defs(rel: &Release, defs: &mut HashMap<usize, BoxDef>) {
     match rel {
-        Release::Boxes(elem) => collect_release_defs(elem, defs),
+        Release::Boxes(elem) | Release::DropAtList(elem) => collect_release_defs(elem, defs),
         Release::Def(id, def) => {
             defs.insert(*id, def.as_ref().clone());
             let children: Vec<&Release> = match def.as_ref() {
                 BoxDef::Record(_, fields) => fields.iter().map(|(r, _)| r).collect(),
                 BoxDef::Opt(_, r) => vec![r],
                 BoxDef::Res(_, ok, err) => vec![ok, err],
-                BoxDef::Enum(variants) => variants.iter().flatten().collect(),
+                BoxDef::Enum(variants) => variants
+                    .iter()
+                    .flat_map(|(_, f)| f)
+                    .map(|(r, _)| r)
+                    .collect(),
             };
             for child in children {
                 collect_release_defs(child, defs);
@@ -6839,6 +7048,21 @@ fn parse_release(layout: &str) -> Option<Release> {
             self.eat(b'#')?;
             usize::try_from(self.num()?).ok()
         }
+        /// `SIZE;K@OFFSET,...` of a record or an enum variant.
+        fn fields(&mut self) -> Option<(i64, Vec<(Release, i64)>)> {
+            let size = self.num()?;
+            self.eat(b';')?;
+            let mut fields = Vec::new();
+            while !matches!(self.peek()?, b')' | b'|') {
+                let rel = self.rel()?;
+                self.eat(b'@')?;
+                fields.push((rel, self.num()?));
+                if self.peek() == Some(b',') {
+                    self.i += 1;
+                }
+            }
+            Some((size, fields))
+        }
         fn rel(&mut self) -> Option<Release> {
             let c = self.peek()?;
             self.i += 1;
@@ -6865,20 +7089,16 @@ fn parse_release(layout: &str) -> Option<Release> {
                     self.eat(b')')?;
                     Release::Boxes(Box::new(elem))
                 }
+                b'D' => {
+                    self.eat(b'(')?;
+                    let elem = self.rel()?;
+                    self.eat(b')')?;
+                    Release::DropAtList(Box::new(elem))
+                }
                 b'R' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
-                    let size = self.num()?;
-                    self.eat(b';')?;
-                    let mut fields = Vec::new();
-                    while self.peek() != Some(b')') {
-                        let rel = self.rel()?;
-                        self.eat(b'@')?;
-                        fields.push((rel, self.num()?));
-                        if self.peek() == Some(b',') {
-                            self.i += 1;
-                        }
-                    }
+                    let (size, fields) = self.fields()?;
                     self.eat(b')')?;
                     Release::Def(id, Box::new(BoxDef::Record(size, fields)))
                 }
@@ -6915,20 +7135,10 @@ fn parse_release(layout: &str) -> Option<Release> {
                 b'E' => {
                     let id = self.id()?;
                     self.eat(b'(')?;
-                    let mut variants = vec![Vec::new()];
-                    loop {
-                        match self.peek()? {
-                            b')' => break,
-                            b'|' => {
-                                self.i += 1;
-                                variants.push(Vec::new());
-                            }
-                            b',' => self.i += 1,
-                            _ => {
-                                let rel = self.rel()?;
-                                variants.last_mut()?.push(rel);
-                            }
-                        }
+                    let mut variants = vec![self.fields()?];
+                    while self.peek() == Some(b'|') {
+                        self.i += 1;
+                        variants.push(self.fields()?);
                     }
                     self.eat(b')')?;
                     Release::Def(id, Box::new(BoxDef::Enum(variants)))

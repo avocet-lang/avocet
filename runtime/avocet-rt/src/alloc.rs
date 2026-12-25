@@ -77,9 +77,31 @@ static FOREIGN_ALLOCS: LazyLock<Mutex<HashMap<usize, LiveAlloc>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static FOREIGN_ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Audit scopes ([`AuditScope`], [`JitAllocScope`]) open on any thread. While it is `0`, no
+/// thread's audit stack holds an open ledger, so allocation and release skip the thread-local
+/// audit stack entirely and stay a plain `alloc`/`dealloc` whatever the optimizer inlines.
+static OPEN_AUDIT_SCOPES: AtomicUsize = AtomicUsize::new(0);
+
+#[inline(always)]
+fn audit_scopes_open() -> bool {
+    OPEN_AUDIT_SCOPES.load(Relaxed) != 0
+}
+
+fn open_audit_scope() {
+    AUDIT_STACK.with(|stack| {
+        stack
+            .borrow_mut()
+            .push(Arc::new(Mutex::new(AuditState::new())))
+    });
+    OPEN_AUDIT_SCOPES.fetch_add(1, Relaxed);
+}
+
 /// Transfers an audited allocation to reference-counted ownership when a foreign runtime
 /// can retain it beyond the active scope or release it on a different thread.
 pub(crate) fn export_audited_alloc(payload_ptr: *mut u8) {
+    if !audit_scopes_open() {
+        return;
+    }
     let addr = payload_ptr as usize;
     AUDIT_STACK.with(|stack| {
         for scope in stack.borrow().iter().rev() {
@@ -159,7 +181,7 @@ impl TaskAudit {
 /// Registers an optional destructor on a live allocation in the active thread-local audit scope
 /// (used by `AvocetList` so scope teardown also frees its backing array buffer).
 pub(crate) fn register_alloc_dtor(payload_ptr: *mut u8, dtor: DropFn) {
-    if payload_ptr.is_null() {
+    if payload_ptr.is_null() || !audit_scopes_open() {
         return;
     }
     AUDIT_STACK.with(|stack| {
@@ -172,6 +194,8 @@ pub(crate) fn register_alloc_dtor(payload_ptr: *mut u8, dtor: DropFn) {
     });
 }
 
+#[cold]
+#[inline(never)]
 fn audit_on_alloc(
     payload_ptr: *mut u8,
     payload_size: usize,
@@ -198,6 +222,8 @@ fn audit_on_alloc(
 
 /// Checks a free against the active audit scope (if any).
 /// Returns `Some((size, align))` to proceed with deallocation, or `None` if a double-free was caught!
+#[cold]
+#[inline(never)]
 fn audit_on_free(
     payload_ptr: *mut u8,
     payload_size: usize,
@@ -242,11 +268,7 @@ pub struct AuditScope {
 impl AuditScope {
     /// Begins a strict thread-local allocation audit scope.
     pub fn enter() -> Self {
-        AUDIT_STACK.with(|stack| {
-            stack
-                .borrow_mut()
-                .push(Arc::new(Mutex::new(AuditState::new())))
-        });
+        open_audit_scope();
         Self { finished: false }
     }
 
@@ -277,11 +299,7 @@ pub struct JitAllocScope {
 impl JitAllocScope {
     /// Begins a reclaiming JIT allocation scope on the current thread.
     pub fn enter() -> Self {
-        AUDIT_STACK.with(|stack| {
-            stack
-                .borrow_mut()
-                .push(Arc::new(Mutex::new(AuditState::new())))
-        });
+        open_audit_scope();
         Self { finished: false }
     }
 
@@ -309,6 +327,7 @@ fn finish_audit_scope(reclaim_survivors: bool) -> AuditReport {
     let Some(state) = state else {
         return AuditReport::default();
     };
+    OPEN_AUDIT_SCOPES.fetch_sub(1, Relaxed);
     let mut state = std::mem::replace(&mut *state.lock().unwrap(), AuditState::new());
 
     let mut reclaimed = 0usize;
@@ -454,7 +473,9 @@ pub extern "C" fn avocet_alloc(payload_size: usize, payload_align: usize) -> *mu
         ptr::write(header_ptr, ObjHeader::new_thread_local());
     }
     record_alloc(layout.size());
-    audit_on_alloc(payload_ptr, payload_size, payload_align, layout.size());
+    if audit_scopes_open() {
+        audit_on_alloc(payload_ptr, payload_size, payload_align, layout.size());
+    }
     payload_ptr
 }
 
@@ -473,9 +494,15 @@ pub unsafe extern "C" fn avocet_free(
     if payload_ptr.is_null() {
         return;
     }
-    let Some((eff_size, eff_align)) = audit_on_free(payload_ptr, payload_size, payload_align)
-    else {
-        return;
+    // An allocation exported from an audit scope keeps its ledger entry after the scope ends.
+    let tracked = audit_scopes_open() || FOREIGN_ALLOC_COUNT.load(Relaxed) != 0;
+    let (eff_size, eff_align) = if tracked {
+        let Some(layout) = audit_on_free(payload_ptr, payload_size, payload_align) else {
+            return;
+        };
+        layout
+    } else {
+        (payload_size, payload_align)
     };
     let (layout, payload_offset) = object_layout(eff_size, eff_align);
     // SAFETY: `payload_ptr` was constructed as `base + payload_offset`.
@@ -490,7 +517,9 @@ pub unsafe extern "C" fn avocet_free(
 /// no layout of its own (the LLVM IR of the MLIR pipeline). Returns `payload_ptr` itself if it
 /// is unique; otherwise a copy that takes a reference to each heap word (bit `i` of
 /// `heap_mask` marks word `i`), after releasing the caller's reference to the original, which
-/// keeps its other owners.
+/// keeps its other owners. A pinned record whose only owner is the caller is not changed in
+/// place: its words and children move to a fresh copy and the original is parked until its
+/// final unpin (RFC-0004 rule 2).
 ///
 /// # Safety
 /// `payload_ptr` must be null or a live record payload of at least `words` words whose marked
@@ -506,10 +535,16 @@ pub unsafe extern "C" fn avocet_cow_record(
     }
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    let size = words.max(1) * 8;
     if hdr.is_unique() {
+        // RFC-0004 rule 2: a pinned record is not changed in place.
+        if hdr.is_pinned()
+            && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, size, 8) }
+        {
+            return fresh;
+        }
         return payload_ptr;
     }
-    let size = words.max(1) * 8;
     let copy = avocet_alloc(size, 8);
     // SAFETY: both payloads span `size` bytes and do not overlap.
     unsafe { ptr::copy_nonoverlapping(payload_ptr, copy, size) };
@@ -542,6 +577,12 @@ pub unsafe extern "C" fn avocet_cow_bytes(
     // SAFETY: the caller passes a live payload.
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
     if hdr.is_unique() {
+        // RFC-0004 rule 2: a pinned record is not changed in place.
+        if hdr.is_pinned()
+            && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, size, align) }
+        {
+            return fresh;
+        }
         return payload_ptr;
     }
     let copy = avocet_alloc(size, align);
@@ -601,22 +642,40 @@ pub unsafe extern "C" fn avocet_drop_with_dtor(
         return false;
     }
     let hdr = unsafe { &*header_ptr_const(payload_ptr) };
-    match hdr.drop_ref() {
-        DropAction::Alive => false,
-        // RFC-0004 rule 2: foreign code may still read a pinned object; park it and let the
-        // final `avocet_pin_exit` run the destructor and free it.
-        DropAction::Free if hdr.is_pinned() => {
-            crate::pin::park_pinned_object(payload_ptr, payload_size, payload_align, dtor);
-            false
-        }
-        DropAction::Free => {
-            if let Some(f) = dtor {
-                unsafe { f(payload_ptr) };
-            }
-            unsafe { avocet_free(payload_ptr, payload_size, payload_align) };
-            true
-        }
+    if hdr.drop_ref() == DropAction::Alive {
+        return false;
     }
+    // RFC-0004 rule 2: foreign code may still read a pinned object; park it and let the
+    // final `avocet_pin_exit` run the destructor and free it.
+    if hdr.is_pinned() && crate::pin::park_with_dtor(payload_ptr, payload_size, payload_align, dtor)
+    {
+        return false;
+    }
+    if let Some(f) = dtor {
+        unsafe { f(payload_ptr) };
+    }
+    unsafe { avocet_free(payload_ptr, payload_size, payload_align) };
+    true
+}
+
+/// Moves the bytes of a pinned object whose caller is its only owner to a fresh allocation of
+/// `(size, align)` and parks the original, without children to release, until its final unpin
+/// (RFC-0004 rule 2). The fresh object owns the children; foreign code keeps reading the
+/// original bytes. Returns `None`, changing nothing, if the object is no longer pinned.
+///
+/// # Safety
+/// `payload_ptr` must be a live, uniquely owned payload allocated as `(size, align)`.
+#[cold]
+#[inline(never)]
+unsafe fn move_out_of_pinned(payload_ptr: *mut u8, size: usize, align: usize) -> Option<*mut u8> {
+    let fresh = avocet_alloc(size, align);
+    // SAFETY: both payloads span `size` bytes and do not overlap.
+    unsafe { ptr::copy_nonoverlapping(payload_ptr, fresh, size) };
+    if crate::pin::park_with_dtor(payload_ptr, size, align, None) {
+        return Some(fresh);
+    }
+    unsafe { avocet_free(fresh, size, align) };
+    None
 }
 
 /// Perceus FBIP `drop_reuse(old)` primitive.
@@ -629,7 +688,9 @@ pub unsafe extern "C" fn avocet_drop_with_dtor(
 ///
 /// Note: if a uniquely owned object is **pinned** (`rc == 0 && pinned == 1`), its memory cannot
 /// be reused or freed while pinned; `avocet_drop_reuse` returns `null` (forcing CoW allocation)
-/// while leaving the pinned buffer intact for the FFI callee!
+/// while leaving the pinned buffer intact for the FFI callee. Without the object's layout it
+/// cannot park it, so the object is never freed: generated code calls
+/// [`avocet_drop_reuse_sized`] instead.
 ///
 /// # Safety
 /// `payload_ptr` must be null or a live Avocet payload pointer.
@@ -658,6 +719,35 @@ pub unsafe extern "C" fn avocet_drop_reuse(payload_ptr: *mut u8) -> *mut u8 {
         return payload_ptr;
     }
     ptr::null_mut()
+}
+
+/// [`avocet_drop_reuse`] for an object allocated as `(payload_size, payload_align)`, which
+/// generated code calls. If the caller is the only owner of a **pinned** object, the object's
+/// bytes and children move to a fresh allocation returned as the reuse token, and the
+/// original is parked until its final unpin (RFC-0004 rule 2). The caller then treats the
+/// token as the reused object: it releases the fields it replaces and overwrites them.
+///
+/// # Safety
+/// `payload_ptr` must be null or a live Avocet payload allocated as
+/// `(payload_size, payload_align)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn avocet_drop_reuse_sized(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+) -> *mut u8 {
+    if payload_ptr.is_null() {
+        return ptr::null_mut();
+    }
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    if hdr.is_pinned()
+        && hdr.is_unique()
+        && let Some(fresh) = unsafe { move_out_of_pinned(payload_ptr, payload_size, payload_align) }
+    {
+        record_reuse_hit();
+        return fresh;
+    }
+    unsafe { avocet_drop_reuse(payload_ptr) }
 }
 
 /// Perceus FBIP `alloc_at(token, size, align)` primitive.

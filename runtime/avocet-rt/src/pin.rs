@@ -7,15 +7,18 @@
 //!   every foreign call with `ffi_pin` / `ffi_unpin`. Pins nest (the same buffer passed twice,
 //!   or a scope pin inside an `ffi.pin` guard): the header bit marks depth ≥ 1 and a side table
 //!   tracks the extra depth, so only the *outermost* exit clears `flags.pinned`.
-//! - **Rule 2 — no reuse / move while pinned**: `avocet_drop_reuse` already refuses pinned
-//!   objects (CoW slow path). Additionally, a pinned object whose last owner drops is *parked*
-//!   instead of freed, and a pinned list's data buffer is never reallocated or overwritten in
-//!   place: [`detach_list_buffer_if_pinned`] copies it to fresh memory first and parks the old
+//! - **Rule 2 — no reuse / move while pinned**: FBIP reuse and record copy-on-write never
+//!   overwrite a pinned object; they move its bytes to fresh memory and park the original.
+//!   A pinned object whose last owner drops on any release path is *parked* instead of freed,
+//!   and a pinned list's data buffer is never reallocated or overwritten in place:
+//!   [`detach_list_buffer_if_pinned`] copies it to fresh memory first and parks the old
 //!   buffer. Foreign code therefore observes a stable address and stable bytes until the
 //!   final unpin, which releases everything parked.
-//! - **Rule 4 — long-lived guards (`ffi.pin(buf)` → `ffi.PinGuard<T>`)**:
-//!   `avocet_pin_guard_acquire` takes `+1` RC and a pin; `avocet_pin_guard_release` (called by
-//!   `defer guard.release()` or by a C completion callback) undoes both.
+//! - **Rule 4 — long-lived guards (`ffi.pin(buf)` → `ffi.PinGuard<T>`)**: generated code
+//!   lowers `ffi.pin` to [`avocet_pin_enter`] and `release()` to [`avocet_pin_exit`]. The guard
+//!   holds no reference: parking keeps the object alive until the final unpin. The Rust
+//!   embedding API `avocet_pin_guard_acquire` / `avocet_pin_guard_release` takes and drops a
+//!   `+1` RC instead, for objects without children.
 //!
 //! Pins can cross threads (asynchronous C I/O completes elsewhere), so the side table is a
 //! process-wide mutex. Shared objects serialize pin transitions with this table, while
@@ -27,13 +30,22 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use crate::alloc::{DropFn, avocet_dup, avocet_free, drop_typed, header_ptr_const};
+use crate::alloc::{DropFn, avocet_dup, drop_typed, header_ptr_const};
 use crate::header::HeaderKind;
 
 struct ParkedObject {
     size: usize,
     align: usize,
-    dtor: Option<DropFn>,
+    release: ParkedRelease,
+}
+
+/// How the final unpin releases a parked object's children before freeing it.
+#[derive(Copy, Clone)]
+pub(crate) enum ParkedRelease {
+    /// A destructor or deferred child scanner (`None`: no children to release).
+    Dtor(Option<DropFn>),
+    /// A list's elements, released as its release function would have.
+    List(crate::collections::ListElems),
 }
 
 struct GuardEntry {
@@ -169,10 +181,16 @@ pub unsafe extern "C" fn avocet_pin_exit(payload_ptr: *mut u8) -> bool {
         unsafe { dealloc(buf as *mut u8, layout) };
     }
     if let Some(obj) = parked_obj {
-        if let Some(dtor) = obj.dtor {
-            unsafe { dtor(payload_ptr) };
+        // The children are released as the dropping release path would have: a deferred
+        // scanner queues them, so the release drains what it queued.
+        match obj.release {
+            ParkedRelease::Dtor(dtor) => unsafe {
+                crate::deferred::release_unpinned(payload_ptr, obj.size, obj.align, dtor)
+            },
+            ParkedRelease::List(elems) => unsafe {
+                crate::collections::release_list(payload_ptr, elems)
+            },
         }
-        unsafe { avocet_free(payload_ptr, obj.size, obj.align) };
     }
     true
 }
@@ -196,18 +214,48 @@ pub unsafe extern "C" fn avocet_pin_depth(payload_ptr: *const u8) -> u32 {
             .unwrap_or(0)
 }
 
-/// Rule 2: called by the allocator when the last owner of a *pinned* object drops. The object
-/// is kept alive (foreign code may still read it) and freed by the final [`avocet_pin_exit`].
+/// Rule 2: called by a release path when the last owner of a *pinned* object drops. The object
+/// is kept alive (foreign code may still read it) and released by the final [`avocet_pin_exit`]
+/// through `release`. Returns `false`, parking nothing, if the final unpin already happened:
+/// the caller then releases the object itself. The pin bit is read under the table lock, which
+/// [`avocet_pin_exit`] holds when it clears it, so a parked object is never missed.
+#[cold]
 pub(crate) fn park_pinned_object(
     payload_ptr: *mut u8,
     size: usize,
     align: usize,
-    dtor: Option<DropFn>,
-) {
-    table()
-        .parked_objects
-        .insert(payload_ptr as usize, ParkedObject { size, align, dtor });
+    release: ParkedRelease,
+) -> bool {
+    let hdr = unsafe { &*header_ptr_const(payload_ptr) };
+    {
+        let mut t = table();
+        if !hdr.is_pinned() {
+            return false;
+        }
+        t.parked_objects.insert(
+            payload_ptr as usize,
+            ParkedObject {
+                size,
+                align,
+                release,
+            },
+        );
+    }
     bump(|s| s.parked_frees += 1);
+    true
+}
+
+/// [`park_pinned_object`] with a destructor or deferred scanner (`None`: no children). Kept out
+/// of line so the release paths that check the pin bit stay small enough to inline.
+#[cold]
+#[inline(never)]
+pub(crate) fn park_with_dtor(
+    payload_ptr: *mut u8,
+    size: usize,
+    align: usize,
+    dtor: Option<DropFn>,
+) -> bool {
+    park_pinned_object(payload_ptr, size, align, ParkedRelease::Dtor(dtor))
 }
 
 /// Rule 2 for list buffers: if `list_payload` is pinned, copies its data buffer (capacity
@@ -457,6 +505,21 @@ mod tests {
             0,
             "parked object freed at final unpin"
         );
+    }
+
+    #[test]
+    fn park_refuses_an_object_that_is_no_longer_pinned() {
+        let p = alloc_typed(11u64);
+        let raw = p.as_ptr() as *mut u8;
+        assert!(
+            !park_pinned_object(raw, 8, 8, ParkedRelease::Dtor(None)),
+            "after the final unpin the caller releases the object itself"
+        );
+        unsafe {
+            avocet_pin_enter(raw);
+            avocet_pin_exit(raw);
+            assert!(drop_typed(p));
+        }
     }
 
     #[test]

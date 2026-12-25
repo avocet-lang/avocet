@@ -5,7 +5,7 @@ type: adr
 status: active
 implementation: partial
 since: v0.1.7
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-25
 related: [ADR-0021, RFC-0019, DESIGN-FE-003, DESIGN-MIR-004, ADR-0023]
 ---
 
@@ -40,7 +40,7 @@ related: [ADR-0021, RFC-0019, DESIGN-FE-003, DESIGN-MIR-004, ADR-0023]
 - 새 중첩 조합에 코드를 추가하지 않는다. `[S?]`, `S??`, List field Record와 직접 재귀 Record가 비교 가능해졌다.
 - 비교 함수는 영속 객체 캐시([ADR-0023](0023-persistent-object-cache.md))에서 일반 함수처럼 재사용된다. 이름이 타입만으로 정해지므로 결정적이다.
 - Cranelift는 호출을 inline하지 않는다. 그래서 primitive part만 가진 작은 Record/Tuple은 호출자 안에 펼치고, List index를 inline load로 바꿨다. 측정은 DESIGN-FE-003에 있다.
-- 여러 재귀 field를 가진 Record의 work stack은 allocation과 상쇄되는 RC 변경을 만든다. WASM은 이 비교와 Map 비교를 `E4017`로 거부한다. 다시 검토할 조건은 DESIGN-FE-003의 Known Limitations에 있다.
+- 여러 재귀 field를 가진 Record의 work stack은 비교마다 객체 하나를 할당한다. 원소가 borrowed 참조이므로 RC 변경은 없다. WASM은 Map 비교를 `E4017`로 거부한다. 남은 한계는 DESIGN-FE-003의 Known Limitations에 있다.
 
 ## Related Documents
 

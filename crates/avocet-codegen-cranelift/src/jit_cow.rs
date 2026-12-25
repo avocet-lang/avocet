@@ -9,7 +9,7 @@
 
 use super::{
     FuncRef, FunctionBuilder, InstBuilder, LocalRtRefs, MemFlags, ProgramMeta, StackSlotData,
-    StackSlotKind, Ty, Value, clif_val_ty,
+    StackSlotKind, Ty, Value, load_layout_value, store_layout_value,
 };
 use super::{jit_ownership, types};
 use cranelift_codegen::ir::Block;
@@ -19,7 +19,7 @@ use cranelift_codegen::ir::Block;
 pub(super) struct CowRefs {
     map_copy: FuncRef,
     pub(super) list_copy: FuncRef,
-    pub(super) arena_clone: FuncRef,
+    arena_copy: FuncRef,
 }
 
 impl CowRefs {
@@ -30,7 +30,7 @@ impl CowRefs {
         Ok(Self {
             map_copy: get("avocet_map_copy_v1")?,
             list_copy: get("avocet_list_copy")?,
-            arena_clone: get("avocet_arena_clone")?,
+            arena_copy: get("avocet_arena_copy_v1")?,
         })
     }
 }
@@ -97,7 +97,10 @@ pub(super) fn branch_if_shared(builder: &mut FunctionBuilder<'_>, value: Value) 
 }
 
 /// Emits a copy of the object `old` of type `ty` that holds a reference of its own to each heap
-/// child, and returns it. The caller releases `old` and stores the copy where `old` was.
+/// child, releases `old` with `release_old`, and returns the copy, which the caller stores where
+/// `old` was. A failed descriptor copy raises an invariant trap and returns from the function
+/// (`ret_ty`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn copy_value(
     builder: &mut FunctionBuilder<'_>,
     rt: &LocalRtRefs,
@@ -105,27 +108,43 @@ pub(super) fn copy_value(
     meta: &ProgramMeta<'_>,
     old: Value,
     ty: &Ty,
+    ret_ty: types::Type,
+    release_old: impl FnOnce(&mut FunctionBuilder<'_>),
 ) -> Result<Value, String> {
-    if matches!(ty, Ty::Map { .. }) {
+    // Maps and pools copy their storage through the descriptor they were created with.
+    let descriptor_copy = match ty {
+        Ty::Map { .. } => Some(cow.map_copy),
+        _ if jit_ownership::pool_elem(ty).is_some() => Some(cow.arena_copy),
+        _ => None,
+    };
+    if let Some(copy) = descriptor_copy {
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         let out = builder.ins().stack_addr(types::I64, slot, 0);
-        let call = builder.ins().call(cow.map_copy, &[old, out]);
+        let call = builder.ins().call(copy, &[old, out]);
         let status = builder.inst_results(call)[0];
         let ok = builder
             .ins()
             .icmp_imm(cranelift_codegen::ir::condcodes::IntCC::Equal, status, 0);
         let success = builder.create_block();
         let failure = builder.create_block();
+        // Both follow the copy, which only a shared object takes.
+        builder.set_cold_block(success);
+        builder.set_cold_block(failure);
         builder.ins().brif(ok, success, &[], failure, &[]);
+        // The failure path does not rejoin: a join here would make every value live across the
+        // copy a parameter of the block after each uniqueness check, also on the unique path.
         builder.switch_to_block(failure);
-        let trap_id = builder.ins().iconst(
-            types::I64,
+        super::emit_trap_return(
+            builder,
+            rt.trap,
+            ret_ty,
             avocet_rt::aot::AotTrapKind::Invariant.with_id(0),
         );
-        builder.ins().call(rt.trap, &[trap_id]);
-        builder.ins().jump(success, &[]);
         builder.switch_to_block(success);
+        // Load the copy after `old` is released, so the two are never live together and the
+        // block after the uniqueness check can keep the object where `old` was.
+        release_old(builder);
         return Ok(builder.ins().stack_load(types::I64, slot, 0));
     }
     if let Ty::List(elem) = ty {
@@ -134,11 +153,8 @@ pub(super) fn copy_value(
         if avocet_mir::needs_rc(elem) {
             builder.ins().call(rt.list_dup_elems, &[copy]);
         }
+        release_old(builder);
         return Ok(copy);
-    }
-    if jit_ownership::pool_elem(ty).is_some() {
-        let call = builder.ins().call(cow.arena_clone, &[old]);
-        return Ok(builder.inst_results(call)[0]);
     }
     let words: Vec<Ty> = match ty {
         Ty::Tuple(elems) => elems.clone(),
@@ -156,10 +172,7 @@ pub(super) fn copy_value(
                 .collect()
         }
     };
-    let layout = avocet_hir::ValueLayouts::new(meta.structs).record_layout(ty);
-    let size = layout
-        .as_ref()
-        .map_or(words.len().max(1) * 8, |layout| layout.size);
+    let size = meta.record_size(ty)?;
     // Record and tuple boxes are allocated and released 8-aligned, whatever their fields'
     // alignment (`struct Flags { a: bool }` has 1): the copy is released like the original.
     let size = builder.ins().iconst(types::I64, size as i64);
@@ -167,17 +180,14 @@ pub(super) fn copy_value(
     let call = builder.ins().call(rt.alloc, &[size, align]);
     let copy = builder.inst_results(call)[0];
     for (i, word_ty) in words.iter().enumerate() {
-        let offset = avocet_hir::ValueLayouts::new(meta.structs)
-            .field_offset(ty, i)
-            .unwrap_or(i * 8) as i32;
-        let word = builder
-            .ins()
-            .load(clif_val_ty(word_ty), MemFlags::new(), old, offset);
-        builder.ins().store(MemFlags::new(), word, copy, offset);
+        let offset = meta.record_offset(ty, i)?;
+        let word = load_layout_value(builder, old, offset, word_ty);
+        store_layout_value(builder, word, copy, offset, word_ty);
         if avocet_mir::needs_rc(word_ty) {
             builder.ins().call(rt.dup, &[word]);
         }
     }
+    release_old(builder);
     Ok(copy)
 }
 

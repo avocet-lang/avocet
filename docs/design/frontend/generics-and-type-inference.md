@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: verified
 since: v0.1.1
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-24
 related: [ARCH-COMP-001, DESIGN-MIR-001, DESIGN-CG-002]
 ---
 
@@ -47,6 +47,17 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 
 트레이트 제약은 트레이트와 구현을 모두 정의 모듈 이름으로 한정해 비교한다.
 
+### 열린 바인딩
+
+타입 주석 없는 `let`의 값이 타입 일부를 모르면(`none`은 `Optional(Error)`, `Err(e)`는 `Result<Error, E>`, `[]`, `{:}`) 바인딩은 열린 타입으로 시작한다. 이후 타입을 기대하는 사용처가 바인딩의 타입을 정한다(`BodyChecker::learn_local_ty`, [`lower.rs`](../../../crates/avocet-hir/src/lower.rs)).
+
+1. 대입, 그리고 기대 타입과 함께 검사하는 식별자(`return`, 꼬리 식, 타입 주석 `let`, 인자, 필드, 원소, payload)에서 `unify_branch_types`로 좁힌다. 생성자가 같을 때만 좁힌다. `T?` 자리의 일반 값은 `Some`으로 감싸지므로 `T`를 배운다.
+2. `if`·`match` 분기가 통합되면 분기 값인 바인딩도 통합된 타입을 배운다.
+3. 열린 동안 만든 복사본(`let copy = out`, `copy = out`)은 서로 연결되어 한쪽이 배운 타입을 같이 배운다.
+4. MIR은 열린 초기화 식(`let m = {:}`)을 바인딩이 배운 타입으로 다듬어 만든다(`refine_expr_ty`, [`mvs.rs`](../../../crates/avocet-mir/src/mvs.rs)). 그래야 바인딩을 저장하고 해제하는 레이아웃이 하나다.
+
+0.1.6-w7 전에는 대입만 바인딩을 좁혔다. 다른 사용처로 흘러간 `none`은 1워드로 저장되어 `Id<T>?`에서 Cranelift가 멈추거나 튜플에서 값을 잘못 읽었다.
+
 ## Interfaces and Contracts
 
 - 증분 캐시 키에는 인스턴스 요청이 들어간다.
@@ -59,6 +70,7 @@ MIR에서 구체 타입이 정해진 호출을 모아 인스턴스를 만들고,
 | 모듈 간 인스턴스, `check`와 실행의 일치 | [week85_check_build_parity_e2e.rs](../../../crates/avocet-cli/tests/week85_check_build_parity_e2e.rs) |
 | 선언 기본값 | [week86_declaration_defaults_e2e.rs](../../../crates/avocet-cli/tests/week86_declaration_defaults_e2e.rs) |
 | 기대 타입 추론 | [week89_generic_inference_e2e.rs](../../../crates/avocet-cli/tests/week89_generic_inference_e2e.rs) |
+| 열린 바인딩 | [open_binding_tests.rs](../../../crates/avocet-hir/tests/open_binding_tests.rs), [storage_matrix_e2e.rs](../../../crates/avocet-cli/tests/storage_matrix_e2e.rs)의 `open_bindings_take_the_type_of_their_use_in_every_backend` |
 
 ## Implementation Status
 

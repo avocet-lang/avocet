@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.1
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-24
 related: [DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-002, DESIGN-RT-001]
 ---
 
@@ -29,13 +29,24 @@ related: [DESIGN-CG-001, DESIGN-CG-002, DESIGN-MEM-002, DESIGN-RT-001]
 - `a.f(x)`의 해석은 하나다. 같은 타입에서 함수 값 필드와 메서드의 이름이 같으면 선언에서 `E4004`다.
 - 함수 값은 비교하거나 출력할 수 없다.
 
+## Data Structures
+
+클로저 객체는 한 번 할당한다. 앞의 두 워드는 어댑터의 주소와 `ClosureEnvV1`의 주소이고, 그 뒤에 캡처 값이 이어진다. 캡처가 없으면 `ClosureEnvV1`의 주소는 0이다.
+
+- `ClosureEnvV1`은 컴파일러가 만드는 읽기 전용 상수다. ABI 버전, 캡처 수, 값 영역의 크기, 캡처별 `(ValueDescriptorV1 주소, 오프셋, 플래그)`를 갖는다. 같은 캡처 타입 목록은 모듈 안에서 상수 하나를 함께 쓴다.
+- 캡처의 오프셋은 같은 타입의 [튜플 본문](../memory/value-layout.md#algorithms)과 같다. `Id<T>`와 `Id<T>?`는 16바이트를 차지하고 좁은 숫자는 자기 폭으로 저장한다.
+- 캡처의 복사와 해제는 [`ReleasePlan`](../memory/release-plan.md)에서 만든 descriptor가 맡는다. 계획이 있는 타입은 모두 캡처할 수 있다.
+- `CAPTURE_PINNED` 플래그는 C 콜백으로 등록하는 동안 고정할 문자열과 스칼라 리스트를 표시한다.
+
+`avocet_closure_new_v1(entry, env, values)`은 값의 소유권을 가져간다. 어댑터는 `avocet_closure_env_v1`로 값 영역의 주소를 한 번 얻고 각 캡처를 타입에 맞게 읽는다. 정의는 [`values.rs`](../../../runtime/avocet-rt/src/values.rs)에 있다.
+
 ## Backend-specific Considerations
 
 Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 함수 값을 호출할 수 있다. WASM은 함수 값을 지원하지 않는다. [WebAssembly](wasm.md#known-limitations)
 
 ## Testing and Verification
 
-[`week87_function_values_e2e.rs`](../../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [`week88_function_storage_e2e.rs`](../../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [`week95_llvm_closures_ffi_e2e.rs`](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
+[`week87_function_values_e2e.rs`](../../../crates/avocet-cli/tests/week87_function_values_e2e.rs), [`week88_function_storage_e2e.rs`](../../../crates/avocet-cli/tests/week88_function_storage_e2e.rs), [`week95_llvm_closures_ffi_e2e.rs`](../../../crates/avocet-cli/tests/week95_llvm_closures_ffi_e2e.rs), [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)가 JIT, Debug, Release와 엄격 할당 감사를 검사한다. 마지막 테스트는 모든 폭의 캡처와, LLVM이 만든 환경을 Cranelift가 읽는 경우를 포함한다. [Elm 구조 예제](../../../examples/elm)는 여러 패키지에서 함께 사용하는 형태를 검사한다.
 
 ## Implementation Status
 
@@ -44,7 +55,6 @@ Cranelift와 LLVM이 같은 객체와 호출 규약을 쓰므로 서로 만든 �
 ## Known Limitations
 
 - `u64`를 인자나 반환으로 쓰는 함수 값은 만들 수 없다. `u64` 바인딩이 네이티브 소유권 경로 밖에 있기 때문이다.
-- `Id<T>`는 인자와 반환에 쓸 수 있지만 캡처할 수 없다. 캡처 슬롯이 한 워드이기 때문이다.
 - 메서드 참조와 가변 캡처를 지원하지 않는다.
 
 ## Related Documents

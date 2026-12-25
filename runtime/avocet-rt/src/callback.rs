@@ -22,7 +22,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 
 use crate::alloc::avocet_dup;
+use crate::aot::AotTrapKind;
 use crate::values::{avocet_closure_drop, pin_closure_captures};
+
+/// Maximum number of released callback handles whose per-call-site `E3022` trap operand is
+/// retained for late C calls. Older released handles are evicted FIFO and fall back to a
+/// generic `E3022` (`CallbackReleased`) trap so long-lived programs stay bounded in memory.
+const MAX_RELEASED_TRAPS: usize = 4096;
 
 /// Runs the closure on the argument words and stores the result word in `ret`.
 type Replay = unsafe extern "C" fn(closure: *const u8, args: *const u64, ret: *mut u64);
@@ -33,19 +39,23 @@ struct Slot {
     closure: usize,
     /// The thread that registered the current (or last) callback of this slot.
     owner: Option<ThreadId>,
+    /// The `E3022` trap operand for the live handle in this slot.
+    trap: i64,
 }
 
 struct Table {
     slots: Vec<Slot>,
     free: Vec<usize>,
-    /// The trap operand of every live handle, kept after release to report late calls.
-    traps: Option<HashMap<u64, i64>>,
+    /// Bounded FIFO map of recently released handles -> their `E3022` trap operands.
+    released_traps: Option<HashMap<u64, i64>>,
+    released_order: VecDeque<u64>,
 }
 
 static TABLE: Mutex<Table> = Mutex::new(Table {
     slots: Vec::new(),
     free: Vec::new(),
-    traps: None,
+    released_traps: None,
+    released_order: VecDeque::new(),
 });
 
 static TRAP_HOOK: AtomicUsize = AtomicUsize::new(0);
@@ -130,11 +140,42 @@ impl Table {
     }
 
     fn trap(&self, handle: u64) -> i64 {
-        self.traps
+        if let Some((index, generation)) = split(handle)
+            && let Some(slot) = self.slots.get(index)
+            && slot.generation == generation
+            && slot.closure != 0
+        {
+            return slot.trap;
+        }
+        self.released_traps
             .as_ref()
             .and_then(|t| t.get(&handle))
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_else(|| AotTrapKind::CallbackReleased.with_id(0))
+    }
+
+    fn record_released_trap(&mut self, handle: u64, trap: i64) {
+        let traps = self.released_traps.get_or_insert_with(HashMap::new);
+        let existed = traps.insert(handle, trap).is_some();
+        if !existed {
+            self.released_order.push_back(handle);
+        }
+        while traps.len() > MAX_RELEASED_TRAPS {
+            let Some(oldest) = self.released_order.pop_front() else {
+                break;
+            };
+            traps.remove(&oldest);
+        }
+        // Keep the eviction queue bounded if handles were re-inserted or removed on reuse.
+        while self.released_order.len() > MAX_RELEASED_TRAPS {
+            if let Some(front) = self.released_order.front()
+                && !traps.contains_key(front)
+            {
+                self.released_order.pop_front();
+            } else {
+                break;
+            }
+        }
     }
 }
 
@@ -143,7 +184,7 @@ impl Table {
 /// operand of the `E3022` raised when C calls the callback after its release.
 ///
 /// # Safety
-/// `closure` must be a live closure from [`crate::values::avocet_closure_new`].
+/// `closure` must be a live closure from [`crate::values::avocet_closure_new_v1`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn avocet_callback_new(closure: *mut u8, trap: i64) -> u64 {
     unsafe { avocet_dup(closure) };
@@ -156,6 +197,7 @@ pub unsafe extern "C" fn avocet_callback_new(closure: *mut u8, trap: i64) -> u64
                 generation: 1,
                 closure: 0,
                 owner: None,
+                trap: 0,
             });
             table.slots.len() - 1
         }
@@ -163,11 +205,11 @@ pub unsafe extern "C" fn avocet_callback_new(closure: *mut u8, trap: i64) -> u64
     let slot = &mut table.slots[index];
     slot.closure = closure as usize;
     slot.owner = owner;
+    slot.trap = trap;
     let handle = (u64::from(slot.generation) << 32) | (index as u64 + 1);
-    table
-        .traps
-        .get_or_insert_with(HashMap::new)
-        .insert(handle, trap);
+    if let Some(released) = table.released_traps.as_mut() {
+        released.remove(&handle);
+    }
     handle
 }
 
@@ -192,9 +234,12 @@ pub unsafe extern "C" fn avocet_callback_release(handle: u64) {
             return;
         }
         let closure = slot.closure;
+        let released_trap = slot.trap;
         slot.closure = 0;
+        slot.trap = 0;
         slot.generation = slot.generation.checked_add(1).unwrap_or(1);
         table.free.push(index);
+        table.record_released_trap(handle, released_trap);
         closure
     };
     unsafe { avocet_closure_drop(closure as *mut u8) };
@@ -340,5 +385,53 @@ unsafe fn drain(only: Option<u64>) -> i64 {
         if has_trap() {
             return ran;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::avocet_closure_new_v1;
+
+    #[test]
+    fn released_callback_traps_stay_bounded_across_one_million_cycles() {
+        let closure = unsafe { avocet_closure_new_v1(0x1234, std::ptr::null(), std::ptr::null()) };
+        let mut first_handle = 0u64;
+        let mut last_handle = 0u64;
+        let total = 1_000_000u64;
+        for i in 0..total {
+            let trap = AotTrapKind::CallbackReleased.with_id((i % 1000 + 1) as u32);
+            let h = unsafe { avocet_callback_new(closure, trap) };
+            if i == 0 {
+                first_handle = h;
+            }
+            if i + 1 == total {
+                last_handle = h;
+            }
+            unsafe { avocet_callback_release(h) };
+        }
+        unsafe { avocet_closure_drop(closure) };
+
+        let table = lock(&TABLE);
+        let trap_count = table.released_traps.as_ref().map_or(0, HashMap::len);
+        assert!(
+            trap_count <= MAX_RELEASED_TRAPS,
+            "released trap metadata grew past cap: {trap_count} > {MAX_RELEASED_TRAPS}"
+        );
+        assert!(
+            table.released_order.len() <= MAX_RELEASED_TRAPS,
+            "released trap eviction queue grew past cap: {}",
+            table.released_order.len()
+        );
+        // Most recently released handle preserves its exact call-site trap operand.
+        assert_eq!(
+            table.trap(last_handle),
+            AotTrapKind::CallbackReleased.with_id(((total - 1) % 1000 + 1) as u32)
+        );
+        // Evicted old handle falls back to the generic E3022 CallbackReleased trap.
+        assert_eq!(
+            table.trap(first_handle),
+            AotTrapKind::CallbackReleased.with_id(0)
+        );
     }
 }

@@ -1,0 +1,61 @@
+// `Id<T>` and `Id<T>?` in enum, `Result` and record storage, and field writes when an enum
+// variant places a field of the same name elsewhere. WASM prints what native code prints.
+
+enum Tree { Leaf, Node(Tree, Id<i64>?, i64) }
+enum R { Rec { n: i32, at: Id<i64>?, x: f32, m: i64 }, F(f32, i32, Id<i64>?, i64), None }
+struct H { at: Id<i64>?, k: i64 }
+struct A { x: i64, y: i64 }
+fn f(p: Pool<i64>, o: Id<i64>?) -> i64 {
+    return match o { Some(id) => p.get(id) ?? -1, none => -2 }
+}
+fn t(p: Pool<i64>, x: Tree) -> i64 {
+    return match x { Tree.Leaf => 0, Tree.Node(a, o, n) => t(p, a) * 1000 + f(p, o) * 10 + n }
+}
+fn r(p: Pool<i64>, x: R) -> i64 {
+    return match x {
+        R.Rec { n, at, x, m } => i64(n) * 1000 + f(p, at) * 100 + i64(x * 2.0) * 10 + m,
+        R.F(x, n, o, m) => i64(x * 2.0) * 1000 + i64(n) * 100 + f(p, o) * 10 + m,
+        R.None => 0,
+    }
+}
+fn res(ok: bool, id: Id<i64>?) -> Result<Id<i64>?, str> {
+    if ok { return Ok(id) }
+    return Ok(none)
+}
+fn q(p: Pool<i64>, x: Result<Id<i64>?, str>) -> i64 {
+    return match x { Ok(o) => f(p, o), Err(e) => e.len }
+}
+fn back(b: bool, id: Id<i64>) -> Id<i64>? {
+    if b { return Some(id) }
+    return none
+}
+fn next(r: H) -> H {
+    return H { at: none, k: r.k + 1 }
+}
+pub fn main() {
+    let mut p = Pool.new<i64>()
+    let a = p.insert(7)
+    println(t(p, Tree.Node(Tree.Node(Tree.Leaf, Some(a), 4), none, 5)))
+    println(r(p, R.Rec { m: 1, x: 1.5, at: Some(a), n: 2 }))
+    println(r(p, R.Rec { m: 1, x: 1.5, at: none, n: 2 }))
+    println(r(p, R.F(1.5, 2, none, 3)))
+    println(r(p, R.F(1.5, 2, Some(a), 3)))
+    println(q(p, res(true, Some(a))))
+    println(q(p, res(false, Some(a))))
+    println(q(p, Err("abc")))
+    println(f(p, back(true, a)) + f(p, back(false, a)))
+    let mut h = H { at: none, k: 9 }
+    println(f(p, h.at) + h.k)
+    h.at = Some(a)
+    println(f(p, h.at) + h.k)
+    h.at = none
+    println(f(p, h.at) + h.k)
+    let mut m = H { at: Some(a), k: 1 }
+    m = next(m)
+    println("{m.at == none} {m.k}")
+    let pair = (a, 9, Some(a))
+    println(f(p, Some(pair.0)) * 100 + pair.1 * 10 + f(p, pair.2))
+    let mut b = A { x: 1, y: 2 }
+    b.x = 6
+    println("{b.x} {b.y}")
+}

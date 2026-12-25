@@ -1,0 +1,15 @@
+// Creates, calls and drops a closure that captures a string and a list 3 million times.
+fn build(a: str, b: [i64]) -> fn(i64) -> i64 {
+    return |x: i64| x + a.len() + b.len()
+}
+
+pub fn main() {
+    let s = "ab{1}"
+    let l = [1, 2, 3]
+    let mut sum = 0
+    for i in 0..3000000 {
+        let f = build(s, l)
+        sum = (sum + f(i)) % 1000003
+    }
+    println(sum)
+}

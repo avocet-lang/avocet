@@ -1,7 +1,8 @@
 //! Core Wasm arena helpers. IDs carry a packed slot word and a stable pool identity token.
 
 use super::wasm_emit::{
-    FN_ALLOC, FN_LIST_NEW, FN_LIST_PUSH, FN_LIST_UNIQUE, FN_RC_DEC, FN_RC_INC, LIST_BUFFER,
+    FN_ALLOC, FN_LIST_NEW, FN_LIST_PUSH, FN_LIST_UNIQUE, FN_POOL_ID_EXHAUSTED_TRAP,
+    FN_POOL_SLOT_EXHAUSTED_TRAP, FN_RC_DEC, FN_RC_INC, GLOBAL_NEXT_POOL_ID, LIST_BUFFER,
     WasmValType, finalize_wasm_body, wasm_i32, wasm_indexed,
 };
 
@@ -95,6 +96,19 @@ impl Code {
 /// (capacity: i64) -> pool
 pub(super) fn new(imports: u32) -> Vec<u8> {
     let mut c = Code::new(imports);
+    // Allocate a unique nonzero monotonic u64 pool identity (RFC-0023); 0 means exhausted.
+    c.op(&[0x23, GLOBAL_NEXT_POOL_ID]); // global.get NEXT_POOL_ID
+    c.tee(3);
+    c.op(&[0x50, 0x04, 0x40]); // i64.eqz; if
+    c.call(FN_POOL_ID_EXHAUSTED_TRAP);
+    c.op(&[0x00, 0x0B]); // unreachable; end
+    c.get(3);
+    c.op(&[0x42, 0x7F, 0x51, 0x04, 0x7E]); // local.get 3 == u64::MAX (-1i64) -> if (result i64)
+    c.op(&[0x42, 0x00, 0x05]); // 0 else
+    c.get(3);
+    c.op(&[0x42, 0x01, 0x7C, 0x0B]); // local 3 + 1 end
+    c.op(&[0x24, GLOBAL_NEXT_POOL_ID]); // global.set NEXT_POOL_ID
+
     c.i32(24);
     c.call(FN_ALLOC);
     c.set(1);
@@ -111,10 +125,13 @@ pub(super) fn new(imports: u32) -> Vec<u8> {
     c.get(2);
     c.store(SLOTS);
     c.get(1);
+    c.get(3);
+    c.op(&[0x37, 3, POOL_ID]); // preserve monotonic pool identity across clones
     c.get(1);
-    c.op(&[0xAD, 0x37, 3, POOL_ID]); // preserve identity across pool clones
-    c.get(1);
-    c.finish(2)
+    finalize_wasm_body(
+        &[WasmValType::I32, WasmValType::I32, WasmValType::I64],
+        &c.bytes,
+    )
 }
 
 /// (pool: i32) -> pool with a private slot table
@@ -197,7 +214,11 @@ pub(super) fn insert(imports: u32) -> Vec<u8> {
     c.op(&[0x05]); // append a new slot otherwise
     c.get(2);
     c.load(0);
-    c.set(3);
+    c.tee(3);
+    // `FREE` stores `index + 1` in a u32, so `u32::MAX` (-1i32) is reserved and marks exhaustion.
+    c.op(&[0x41, 0x7F, 0x46, 0x04, 0x40]); // if slots_len == u32::MAX
+    c.call(FN_POOL_SLOT_EXHAUSTED_TRAP);
+    c.op(&[0x00, 0x0B]); // unreachable; end
     c.i32(16);
     c.call(FN_ALLOC);
     c.tee(4);
@@ -271,6 +292,21 @@ pub(super) fn remove(imports: u32) -> Vec<u8> {
     c.get(3);
     c.i32(0);
     c.store(VALUE);
+    // RFC-0023: retire slot permanently at u32::MAX (generation = 0, excluded from FREE);
+    // otherwise advance to Free(g + 1) and push index + 1 onto FREE.
+    c.get(3);
+    c.load(GENERATION);
+    c.op(&[0x41, 0x7F, 0x46, 0x04, 0x40]); // if gen == u32::MAX (-1i32)
+    c.get(3);
+    c.i32(0);
+    c.store(GENERATION);
+    c.op(&[0x05]); // else
+    c.get(3);
+    c.get(3);
+    c.load(GENERATION);
+    c.i32(1);
+    c.op(&[0x6A]);
+    c.store(GENERATION);
     c.get(3);
     c.get(0);
     c.load(FREE);
@@ -281,15 +317,7 @@ pub(super) fn remove(imports: u32) -> Vec<u8> {
     c.i32(1);
     c.op(&[0x6A]);
     c.store(FREE);
-    c.get(3);
-    c.get(3);
-    c.load(GENERATION);
-    c.i32(1);
-    c.op(&[0x6A]);
-    c.tee(5);
-    c.get(5);
-    c.op(&[0x45, 0x6A]); // generations wrap from u32::MAX to 1
-    c.store(GENERATION);
+    c.op(&[0x0B]); // end
     c.update_count(0x7D); // live count - 1
     c.get(4);
     c.finish(3)

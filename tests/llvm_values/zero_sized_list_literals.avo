@@ -1,0 +1,80 @@
+// Literals of a zero-sized element (`[()]`) that stay in their function, and one that leaves it.
+fn length(n: i64) -> bool {
+    let a = [(), ()]
+    return a.len == n
+}
+
+fn read(i: i64) -> bool {
+    let a = [(), (), ()]
+    let x = a[i]
+    return x == ()
+}
+
+fn walk(n: i64) -> i64 {
+    let a = [(), (), (), (), ()]
+    let mut c = n
+    for u in a {
+        c += 1
+    }
+    return c
+}
+
+fn neighbours(n: i64) -> i64 {
+    let before = [n, n + 1]
+    let a = [(), (), (), (), (), (), (), (), ()]
+    let after = [n + 2, n + 3]
+    return before[0] * 1000 + before[1] * 100 + after[0] * 10 + after[1] + a.len
+}
+
+fn single() -> bool {
+    return [()] == [()]
+}
+
+fn set_last(n: i64) -> i64 {
+    let mut a = [(), (), (), (), (), (), (), ()]
+    let mut b = [n, n + 1]
+    a[7] = ()
+    a[6] = ()
+    b.push(n)
+    let c = b
+    b[0] = 9
+    return c[0] * 100 + b[0] * 10 + a.len
+}
+
+fn escaping() -> [()] {
+    return [(), (), (), (), (), (), (), (), (), (), (), (), (), (), (), ()]
+}
+
+// In WASM a round takes 56 bytes. Once the first MiB is used up, one list in 8192 ends exactly
+// at the end of the memory, where a write past the list traps.
+fn many(n: i64) -> i64 {
+    let mut total = 0
+    for i in 0..n {
+        total += escaping().len
+    }
+    return total
+}
+
+test "zero-sized list literals" {
+    assert length(2)
+    assert not length(3)
+    assert read(0)
+    assert read(2)
+    assert walk(1) == 6
+    assert neighbours(1) == 1243
+    assert single()
+    assert set_last(1) == 198
+    assert many(40000) == 640000
+}
+
+pub fn main() {
+    println(length(2))
+    println(length(3))
+    println(read(0))
+    println(read(2))
+    println(walk(1))
+    println(neighbours(1))
+    println(single())
+    println(set_last(1))
+    println(many(40000))
+}

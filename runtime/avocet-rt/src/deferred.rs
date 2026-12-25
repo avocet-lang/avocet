@@ -67,7 +67,8 @@ pub extern "C" fn avocet_deferred_pending() -> usize {
 }
 
 /// Decrements RC of `child_ptr`; if it was the last owner, pushes it onto the thread-local
-/// deferred free-list without recursing.
+/// deferred free-list without recursing. A pinned child is parked instead (RFC-0004 rule 2)
+/// and released by its final unpin.
 ///
 /// # Safety
 /// `child_ptr` must be null or a valid Avocet heap/static payload pointer matching
@@ -84,6 +85,11 @@ pub unsafe extern "C" fn avocet_enqueue_deferred_child(
     }
     let hdr = unsafe { &*header_ptr_const(child_ptr) };
     if hdr.drop_ref() == DropAction::Free {
+        if hdr.is_pinned()
+            && crate::pin::park_with_dtor(child_ptr, child_size, child_align, child_scan)
+        {
+            return;
+        }
         push_deferred(DeferredEntry {
             payload_ptr: child_ptr,
             payload_size: child_size,
@@ -120,41 +126,56 @@ fn pop_deferred() -> Option<DeferredEntry> {
 /// in **O(1)** stack depth. Returns the number of objects freed in this call.
 #[unsafe(no_mangle)]
 pub extern "C" fn avocet_drain_deferred(max_nodes: usize) -> usize {
-    if max_nodes == 0 {
-        return 0;
-    }
     // Re-entrancy guard: if already inside a drain loop, return immediately so stack stays O(1).
-    let already_draining = IS_DRAINING.with(|flag| {
-        if flag.get() {
-            true
-        } else {
-            flag.set(true);
-            false
-        }
-    });
-    if already_draining {
+    if max_nodes == 0 || !begin_drain() {
         return 0;
     }
+    let freed = drain_pending(max_nodes);
+    end_drain(freed);
+    freed
+}
 
+/// Marks this thread as draining. Returns `false`, changing nothing, when a drain is already
+/// running further up the stack; that drain reclaims whatever is queued.
+#[inline]
+fn begin_drain() -> bool {
+    IS_DRAINING.with(|flag| !flag.replace(true))
+}
+
+/// Ends the drain [`begin_drain`] started, recording `freed` reclaimed objects.
+#[inline]
+fn end_drain(freed: usize) {
+    RECLAIMED_TOTAL.with(|c| c.set(c.get() + freed as u64));
+    IS_DRAINING.with(|flag| flag.set(false));
+}
+
+/// Reclaims up to `max_nodes` queued objects. The caller holds the drain.
+fn drain_pending(max_nodes: usize) -> usize {
     let mut freed = 0usize;
     while freed < max_nodes {
         let Some(entry) = pop_deferred() else {
             break;
         };
-        if let Some(scan) = entry.child_scan {
-            // SAFETY: `entry.payload_ptr` is uniquely owned (RC reached 0) and live until freed below.
-            unsafe { scan(entry.payload_ptr) };
-        }
-        // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
-        unsafe {
-            avocet_free(entry.payload_ptr, entry.payload_size, entry.payload_align);
-        }
+        // SAFETY: the entry's RC reached 0, so it is uniquely owned and live until reclaimed.
+        unsafe { reclaim(entry) };
         freed += 1;
     }
-
-    RECLAIMED_TOTAL.with(|c| c.set(c.get() + freed as u64));
-    IS_DRAINING.with(|flag| flag.set(false));
     freed
+}
+
+/// Scans `entry`'s children, which the scanner queues rather than releasing recursively, and
+/// frees `entry`. A queued object cannot be pinned: its RC reached 0 and it was unpinned when
+/// queued, so no owner is left to pin it.
+///
+/// # Safety
+/// `entry.payload_ptr` must be uniquely owned (its RC reached 0) and not yet freed.
+#[inline]
+unsafe fn reclaim(entry: DeferredEntry) {
+    if let Some(scan) = entry.child_scan {
+        unsafe { scan(entry.payload_ptr) };
+    }
+    // SAFETY: All child references have been scanned/enqueued; now deallocate this node.
+    unsafe { avocet_free(entry.payload_ptr, entry.payload_size, entry.payload_align) };
 }
 
 /// Drains ALL pending objects from the thread-local deferred free-list iteratively.
@@ -167,7 +188,10 @@ pub extern "C" fn avocet_drain_deferred_all() -> usize {
 /// reclamation budget (`max_nodes`).
 ///
 /// - If `max_nodes == 0`, the object (if dead) is only enqueued for later incremental draining.
-/// - Returns `true` if `payload_ptr`'s own RC reached zero (enqueued/freed), `false` otherwise.
+/// - A pinned object whose RC reaches zero is parked (RFC-0004 rule 2) and released by its
+///   final unpin.
+/// - Returns `true` if `payload_ptr`'s own RC reached zero and it was enqueued or freed,
+///   `false` if it is still owned or was parked.
 ///
 /// # Safety
 /// `payload_ptr` must be null or a valid Avocet heap/static payload pointer matching
@@ -187,16 +211,60 @@ pub unsafe extern "C" fn avocet_drop_deferred_budget(
     if hdr.drop_ref() != DropAction::Free {
         return false;
     }
-    push_deferred(DeferredEntry {
+    if hdr.is_pinned()
+        && crate::pin::park_with_dtor(payload_ptr, payload_size, payload_align, child_scan)
+    {
+        return false;
+    }
+    let entry = DeferredEntry {
         payload_ptr,
         payload_size,
         payload_align,
         child_scan,
-    });
-    if max_nodes > 0 {
-        let _ = avocet_drain_deferred(max_nodes);
-    }
+    };
+    unsafe { release_dead(entry, max_nodes) };
     true
+}
+
+/// Reclaims `entry`, whose RC reached zero, and up to `max_nodes - 1` queued objects.
+///
+/// # Safety
+/// `entry.payload_ptr` must be uniquely owned, unpinned and not yet freed.
+#[inline(always)]
+unsafe fn release_dead(entry: DeferredEntry, max_nodes: usize) {
+    if max_nodes == 0 || !begin_drain() {
+        // Inside a drain the running loop reclaims it, so the stack stays O(1).
+        push_deferred(entry);
+        return;
+    }
+    // No drain is running, so the queue would hand this object straight back (it is LIFO):
+    // reclaim it directly, then drain what its scan queued.
+    ENQUEUED_TOTAL.with(|c| c.set(c.get() + 1));
+    unsafe { reclaim(entry) };
+    let freed = 1 + drain_pending(max_nodes - 1);
+    end_drain(freed);
+}
+
+/// Releases an object parked while pinned, at its final unpin: `child_scan` releases its
+/// children (a deferred scanner queues them) and the queue is drained, as
+/// [`avocet_drop_deferred`] would have done when its last owner dropped.
+///
+/// # Safety
+/// `payload_ptr` must be a parked object of `(payload_size, payload_align)` that is no longer
+/// pinned and has no owner.
+pub(crate) unsafe fn release_unpinned(
+    payload_ptr: *mut u8,
+    payload_size: usize,
+    payload_align: usize,
+    child_scan: Option<ChildScanFn>,
+) {
+    let entry = DeferredEntry {
+        payload_ptr,
+        payload_size,
+        payload_align,
+        child_scan,
+    };
+    unsafe { release_dead(entry, usize::MAX) };
 }
 
 /// Drops `payload_ptr` and iteratively reclaims all unreachable descendants in **O(1)** stack depth

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-25
 related: [ADR-0004, RFC-0023, DESIGN-MEM-006, DESIGN-MEM-004, ARCH-MEM-001]
 ---
 
@@ -48,14 +48,29 @@ ID는 두 개의 64비트 워드다.
 | `get`, `remove` | `none` |
 | `contains`, `set` | `false` |
 
-풀은 저장한 값마다 참조 하나를 소유하고 `clear`, 교체, 풀 해제에서 놓는다. 해제 방법은 풀을 만들 때 정한다.
+풀은 저장한 값마다 참조 하나를 소유하고 `clear`, 교체, 풀 해제에서 놓는다. 값을 복제하고 해제하는 방법은 풀을 만들 때 넘긴 [`ValueDescriptorV1`](generic-map-value-storage.md)이 정한다. 같은 원소 타입의 Map과 Pool은 모듈 안에서 descriptor 하나를 함께 쓴다. descriptor는 [`ReleasePlan`](release-plan.md)에서 만들며, 계획을 도출할 수 없는 원소는 `check`부터 `E4017`이다. 스코프에 묶인 핸들(`Pool<TaskHandle<T>>`, `Pool<ffi.View<T>>` 등)은 언어 규칙으로 금지되어 프런트엔드가 먼저 `E2044`·`E6010`으로 거부하고, `ReleasePlan`도 따로 거부한다([명세 3장 규칙 8](../../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)).
 
-| 값 | 생성 함수 | 해제 |
-| --- | --- | --- |
-| 참조를 세지 않는 워드, `str`, 크기가 고정된 상자 | `avocet_arena_new_owned` | 종류와 고정 크기, 자식 스캐너 |
-| enum | `avocet_arena_new_sized` | variant마다 상자 크기가 다르므로 값마다 크기 함수를 부른다. 리스트의 `avocet_list_drop_sized`와 같은 함수를 쓴다. |
+생성 코드는 값을 스택 슬롯의 주소로 주고받는다. 상태는 `i32`다. trivial 1-word 값의 `set`만 값을 레지스터로 넘기는 진입점을 따로 둔다(아래 표의 `avocet_arena_set_word_v1`).
 
-참조를 세는 타입의 해제 방법을 정할 수 없으면 코드 생성을 오류로 끝낸다. 해제할 것이 없는 값으로 처리하지 않는다. LLVM은 enum 값의 풀을 다루는 함수를 Cranelift로 넘긴다. 이 방식을 descriptor로 바꾸는 제안은 [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md)에 있다.
+| 함수 | 소유권 |
+| --- | --- |
+| `avocet_arena_new_v1(cap, desc, out)` | descriptor를 복사해 보관한다. |
+| `avocet_arena_insert_owned_v1(pool, value, out_id)` | 값을 소비한다. slot이 고갈되면 값을 해제하고 풀은 그대로 둔다. |
+| `avocet_arena_get_owned_v1(pool, pool_id, raw, out)` | `clone_into`로 만든 새 소유 값을 준다. |
+| `avocet_arena_replace_owned_v1(pool, pool_id, raw, value)` | 슬롯과 `value`를 맞바꾼다. ID가 무효면 `value`는 그대로다. 어느 쪽이든 호출자가 `value`에 남은 값을 해제한다. |
+| `avocet_arena_set_word_v1(pool, pool_id, raw, value: u64)` | trivial 1-word 값(`clone_into`·`drop_at`이 없고 `Inline8`에 저장하는 1·2·4·8바이트 값)의 `replace`. 값을 레지스터로 받아 slot을 제자리에서 덮어쓰고 상태만 돌려준다. 밀려난 값은 해제할 것이 없으므로 돌려주지 않는다. 결과는 `ARENA_OK`·`ARENA_STALE`·`ARENA_INVALID`(trivial 1-word가 아닌 풀)뿐이다. |
+| `avocet_arena_remove_owned_v1(pool, pool_id, raw, out)` | 풀의 값을 복제 없이 넘긴다. |
+| `avocet_arena_copy_v1`, `avocet_arena_cow_owned_v1` | 값마다 `clone_into`를 한 번 부른다. 실패하면 이미 복제한 값을 해제한다. COW는 실패해도 받은 참조를 소비한다. |
+| `avocet_arena_contains`, `len`, `clear`, `drop` | 값의 배치와 무관하므로 이름과 시그니처를 유지한다. |
+
+| 상태 | 값 | 생성 코드의 처리 |
+| --- | ---: | --- |
+| `ARENA_OK` | 0 | 계속 |
+| `ARENA_INVALID`, `ARENA_ALLOC`, `ARENA_CLONE` | 1, 2, 3 | 내부 불변식 트랩 |
+| `ARENA_EXHAUSTED` | 4 | `E3026` |
+| `ARENA_STALE` | 5 | `none` 또는 `false` |
+
+슬롯은 Map과 같은 저장 분류를 쓴다: 크기 0, 8바이트 이하, 16바이트 이하(`Id<T>`, `Id<T>?`), 그 밖의 간접 저장. 네 분류가 하나의 `Pool<S>` 상태 기계를 공유하므로 위 불변식은 분류와 무관하다.
 
 ## Error Handling and Edge Cases
 
@@ -84,19 +99,21 @@ ID는 프로세스 밖에 저장하는 키가 아니며, 이번 설계는 `Id<T>
 
 ID 저장 공간은 16바이트다. 조회에는 식별자 비교가 추가된다. 슬롯 순회의 캐시 효과는 [지역성 보고서](../../reports/benchmarks/week49-arena-cache-locality.md), 식별자 추가 후의 측정은 [Week 82 보고서](../../reports/release-validation/v0.1.0-week82-value-layout-backend-validation.md)에 있다.
 
+크기가 8바이트인 값(`i64`, `f64`와 참조를 세는 모든 값)은 `_v1` 함수 안에서 저장 분류와 크기 분기를 건너뛴다. [ADR-0025](../../adr/0025-unified-value-storage-and-release.md) Q4의 측정 조건(15회 교대에서 `> 3%` 회귀)이 Cranelift `Pool.set`에서 충족되어, trivial 1-word 값의 `set`에 한해 레지스터 진입점 `avocet_arena_set_word_v1`을 둔다([hotfix](../../hotfix/2026-12-25-value-storage-performance-regressions.md)). 이 진입점은 호출 규약만 다르다. 같은 `NativePool`의 `Inline8` slot과 같은 `Pool` 상태 기계(세대, `Retired`, 세대 0 무효)를 지나므로 descriptor 진입점과 섞어 불러도 결과가 같다. 저장 방식이나 소유권 규칙을 따로 두지 않는다. 런타임은 풀을 만들 때 descriptor에서 값의 폭(`word_size`, trivial 1-word가 아니면 0)을 한 번 구해 두고, 진입점은 그 한 바이트만 검사한다. Cranelift는 원소 타입이 trivial 1-word일 때만 이 진입점을 부르고 `ARENA_INVALID`를 불변식 트랩으로 바꾼다. descriptor 경로로 조용히 돌아가지 않는다. LLVM·WASM과 다른 연산(`get`·`insert`·`remove`)은 descriptor 진입점만 쓴다. LLVM은 COW 전에 객체 헤더를 직접 검사해, 단독 소유한 풀을 고치는 루프에서 런타임을 부르지 않는다. [이관 전후 측정](../../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)
+
 ## Testing and Verification
 
-[`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs), [`std_arena_graph.avo`](../../../tests/ui/pass/std_arena_graph.avo), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`pool_enum_release.avo`](../../../tests/ui/pass/pool_enum_release.avo)와 런타임의 `arena` 테스트가 검사한다.
+[`std_core_arena_e2e.rs`](../../../crates/avocet-cli/tests/std_core_arena_e2e.rs), [`std_arena_graph.avo`](../../../tests/ui/pass/std_arena_graph.avo), [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`pool_enum_release.avo`](../../../tests/ui/pass/pool_enum_release.avo), [`pool_id_layout_e2e.rs`](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs)(모든 저장 분류와 `Id<T>` 원소, Cranelift와 LLVM 혼합)와 런타임의 `arena` 테스트가 검사한다. 런타임의 `word_set_*` 테스트는 1·2·4·8바이트 값에서 단어 진입점과 descriptor 진입점을 한 풀에 섞어 부르고(이전 세대, 해제), trivial 1-word가 아닌 풀을 `ARENA_INVALID`로 거부하는지 확인한다. [`storage_matrix_e2e.rs`](../../../crates/avocet-cli/tests/storage_matrix_e2e.rs)는 `i64`·`u8`·`i32`·`f32`·`f64`·`bool` 풀의 `set`을 JIT·Debug·Release에서 비교한다. [`verify-map-asan.py`](../../../tools/verify-map-asan.py)는 풀 픽스처의 생성 코드와 런타임을 ASAN·LSan으로 검사한다.
 
 ## Implementation Status
 
-기존 128-bit Id ABI와 Pool operation은 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs)) 및 backend에 구현되어 있다. RFC-0023의 retired sentinel, `E3026`, generation 경계 회귀와 backend parity는 아직 구현해야 한다.
+기존 128-bit Id ABI, Pool 연산과 [RFC-0023](../../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Retired` sentinel(`generation == 0`), `clear`/COW/재배치 시 generation·retired 보존, `E3026`(`pool_slot_identity_exhausted`, `pool_identity_exhausted`) 트랩을 런타임([`arena.rs`](../../../runtime/avocet-rt/src/arena.rs), [`aot.rs`](../../../runtime/avocet-rt/src/aot.rs)), Cranelift JIT/AOT, LLVM Release, WASM([`wasm_pool.rs`](../../../crates/avocet-codegen-mlir/src/wasm_pool.rs), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs))에 구현하고 회귀 검증을 완료했다(`0.1.6-w2`). Cranelift와 LLVM의 풀은 [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md) 3단계에 따라 `ValueDescriptorV1`을 쓰며 `Pool<Id<T>>`, `Pool<Id<T>?>`, `Pool<enum>`을 두 백엔드가 지원한다(`0.1.6-w4`). WASM은 자체 풀 구현을 유지하고 16바이트 원소를 빌드 오류로 거부하므로 `implementation: partial`을 유지한다.
 
 ## Known Limitations
 
-Cranelift arena slots currently pass one-word values through the Pool runtime ABI. `Pool<Id<T>>` and `Pool<Id<T>?>` are rejected with `E4017`; descriptor-sized slots are proposed in [RFC-0025](../../rfcs/0025-unified-value-storage-and-release.md). [The diagnostic regression](../../../crates/avocet-cli/tests/pool_id_layout_e2e.rs) checks local, field, parameter and return positions.
+풀 메서드의 수신자는 지역 변수나 매개변수여야 한다. `holder.pool.get(id)`처럼 필드에서 바로 부르면 `E4017`이다. 먼저 `let pool = holder.pool`로 꺼낸다.
 
-클로저의 캡처 슬롯은 한 워드라서 `Id<T>`를 캡처할 수 없다. [함수 값](../codegen/function-values.md#known-limitations)
+LLVM은 `ffi.Ptr<T>` 원소의 풀을 다루는 함수를 Cranelift로 넘긴다.
 
 ## Related Documents
 

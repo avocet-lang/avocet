@@ -6,7 +6,7 @@ expression: report
   "schema_version": "1.0",
   "status": "error",
   "summary": {
-    "errors": 4,
+    "errors": 5,
     "warnings": 0,
     "auto_fixable": 3
   },
@@ -133,6 +133,34 @@ expression: report
     },
     {
       "id": "diag_04",
+      "code": "E2044",
+      "severity": "error",
+      "category": "orphan_task_escape",
+      "message": "Variable 'escaped' cannot have type 'TaskHandle<i64>?': scope-bound 'TaskHandle<i64>' (optional payload) cannot be stored in an optional, Result, tuple, record, enum, or collection.",
+      "spans": [
+        {
+          "role": "primary",
+          "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
+          "line": 13,
+          "col_start": 5,
+          "col_end": 45,
+          "snippet": "let mut escaped: TaskHandle<i64>? = none",
+          "label": "'TaskHandle<i64>?' stores 'TaskHandle<i64>' as optional payload"
+        }
+      ],
+      "patches": [
+        {
+          "patch_id": "p1",
+          "title": "Keep 'TaskScope' and 'TaskHandle' in plain locals inside 'task.scope(|s| ...)'",
+          "strategy": "confine_task_to_scope",
+          "confidence": 0.88,
+          "safe_auto_apply": false,
+          "hint": "'TaskHandle<T>' and 'TaskScope' are valid only as plain locals or parameters inside 'task.scope'; await each handle there instead of storing it."
+        }
+      ]
+    },
+    {
+      "id": "diag_05",
       "code": "E2044",
       "severity": "error",
       "category": "orphan_task_escape",

@@ -123,6 +123,8 @@ fn llvm_release_stdout(source: &Path, dir: &Path, fallbacks: &[(&str, &str)]) ->
                 && (line.contains("inlinehint") || line.contains("alwaysinline"))),
         "{definitions:#?}"
     );
+    // Values compare by type, never as raw bytes, which would include padding.
+    assert!(!ir.contains("@memcmp") && !ir.contains("@bcmp"), "{ir}");
     let run = Command::new(&binary).output().unwrap();
     assert!(run.status.success(), "{}", text(&run));
     run.stdout
@@ -179,15 +181,9 @@ fn boxed_payloads_compare_by_value_on_every_backend() {
         String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
         EXPECTED
     );
-    // Constructing `Holder.Maybe(Some(..))` has no LLVM lowering yet, which keeps `main`, but
-    // no comparison, in Cranelift.
+    // RFC-0025 (`0.1.6-w3`): `Holder.Maybe(Some(..))` lowers directly in LLVM with zero fallback.
     assert_eq!(
-        String::from_utf8(llvm_release_stdout(
-            &source,
-            &dir,
-            &[("main", "Holder.Maybe")]
-        ))
-        .unwrap(),
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
         EXPECTED
     );
     if let Some(run) = wasm_run(&source, &dir) {
@@ -215,6 +211,13 @@ fn recursive_records_compare_deeper_than_the_native_stack() {
         String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
         expected
     );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{expected}ok\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -293,35 +296,205 @@ pub fn main() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+const COMPOSITES: &str = "padding 400\n\
+    false false false false\n\
+    same true false\n\
+    head false true\n\
+    inner.tag false true\n\
+    inner.point.0 false true\n\
+    inner.point.1 false true\n\
+    inner.name false true\n\
+    pair.0 false true\n\
+    pair.1.0 false true\n\
+    pair.1.1 false true\n\
+    tail false true\n\
+    nan false true\n\
+    zero true false\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    false true\n\
+    true\n\
+    true false false\n\
+    true false\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    false true\n\
+    true false\n\
+    ";
+
+/// Every position of nested Records, Tuples and Lists decides, padding never does, and Records
+/// with several recursive fields compare with a work stack on every backend.
 #[test]
-fn wasm_reports_records_with_several_recursive_fields_at_the_comparison() {
-    let dir = scratch("wasm_tree");
-    let source = dir.join("tree.avo");
+fn composites_compare_by_value_on_every_backend() {
+    let source = repo().join("tests/llvm_values/value_eq_composites.avo");
+    let dir = scratch("composites");
+    jit_tests_pass(&source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir)).unwrap(),
+        COMPOSITES
+    );
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[])).unwrap(),
+        COMPOSITES
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            format!("{COMPOSITES}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn left_none_and_result_equality_match_on_every_backend() {
+    let dir = scratch("left_none_result");
+    let source = dir.join("left_none_result.avo");
     fs::write(
         &source,
-        r#"struct Tree { v: i64, l: Tree?, r: Tree? }
-fn leaf(v: i64) -> Tree { return Tree { v: v, l: none, r: none } }
+        r#"struct Flat { id: i64, label: str }
+
+enum Color {
+    Red
+    Blue
+}
+
+fn mk(id: i64) -> Flat {
+    return Flat { id: id, label: "tag" + "!" }
+}
+
+fn expect_none_left(x: Flat?) -> bool
+    requires none == x
+{
+    return true
+}
+
+fn bump_and_some(hits: mut i64) -> str? {
+    hits += 1
+    return Some("hit" + "!")
+}
+
+fn check_optionals() -> bool {
+    let mut hits = 0
+    assert (none == bump_and_some(hits)) == false
+    assert hits == 1
+    assert (none != bump_and_some(hits)) == true
+    assert hits == 2
+
+    let mi_none: i64? = none
+    let mi_some: i64? = Some(7)
+    let ms_none: str? = none
+    let ms_some: str? = Some("he" + "llo")
+    let mf_none: Flat? = none
+    let mf_some: Flat? = Some(mk(1))
+    let mc_none: Color? = none
+    let mc_some: Color? = Some(Color.Blue)
+
+    let mut pool = Pool.new<Flat>()
+    let id1 = pool.insert(mk(9))
+    let mid_none: Id<Flat>? = none
+    let mid_some: Id<Flat>? = Some(id1)
+
+    assert (none == mi_none) == (mi_none == none)
+    assert (none != mi_none) == (mi_none != none)
+    assert (none == mi_some) == (mi_some == none)
+    assert (none != mi_some) == (mi_some != none)
+    assert (none == ms_none) == (ms_none == none)
+    assert (none != ms_some) == (ms_some != none)
+    assert (none == Some("temp" + "!")) == false
+    assert (none != Some("temp" + "!")) == true
+    assert (none == mf_none) == true
+    assert (none == mf_some) == false
+    assert (none != mf_some) == true
+    assert (none == mc_none) == true
+    assert (none == mc_some) == false
+    assert (none == mid_none) == true
+    assert (none != mid_none) == false
+    assert (none == mid_some) == false
+    assert (none != mid_some) == true
+    assert (none == none) == true
+    assert (none != none) == false
+    assert expect_none_left(mf_none)
+    return true
+}
+
+fn check_results() -> bool {
+    let r_ok: Result<i64, str> = Ok(1)
+    let r_err: Result<i64, str> = Err("e")
+
+    assert (Ok(1) == Ok(1)) == true
+    assert (Ok(1) != Ok(2)) == true
+    assert (Ok(1) == Err("e")) == false
+    assert (Ok(1) != Err("e")) == true
+    assert (Err("e") == Ok(1)) == false
+    assert (Err("e") != Ok(1)) == true
+    assert (Err("a") == Err("a")) == true
+    assert (Err("a") != Err("b")) == true
+    assert (Ok(1) == r_ok) == true
+    assert (Ok(1) == r_err) == false
+    assert (Err("e") == r_ok) == false
+    assert (Err("e") == r_err) == true
+    assert (Err("he" + "llo") == Err("hel" + "lo")) == true
+    assert (Ok("a" + "b") == Err("c" + "d")) == false
+    assert (Err("c" + "d") == Ok("a" + "b")) == false
+    return true
+}
+
+test "left none and Result equality" {
+    assert check_optionals()
+    assert check_results()
+}
+
 pub fn main() {
-    let a = leaf(1)
-    println(a == leaf(1))
+    println(check_optionals())
+    println(check_results())
+    println(none == none)
+    println(Ok(1) == Err("e"))
+    println(Err("e") == Ok(1))
+    println(Err("a") == Err("a"))
 }
 "#,
     )
     .unwrap();
-    let build = avocet()
-        .args(["build", "--target=wasm32-wasip2", "-o"])
-        .arg(dir.join("tree.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!build.status.success(), "{}", text(&build));
-    let report = text(&build);
-    assert!(
-        report.contains(
-            "error[E4017]: Target 'wasm32-wasip2' does not support equality of 'Tree', a Record with several recursive fields, yet."
-        ),
-        "{report}"
+
+    let expected = "true\ntrue\ntrue\nfalse\nfalse\ntrue\n";
+    jit_tests_pass(&source);
+    assert_eq!(
+        String::from_utf8(debug_stdout(&source, &dir))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        expected
     );
-    assert!(report.contains("tree.avo:5:13"), "{report}");
+    assert_eq!(
+        String::from_utf8(llvm_release_stdout(&source, &dir, &[]))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        expected
+    );
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
+            format!("{expected}ok\n")
+        );
+    }
     fs::remove_dir_all(dir).unwrap();
 }

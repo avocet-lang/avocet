@@ -166,11 +166,23 @@ impl<'a> MirBuilder<'a> {
                 local_id,
                 value,
                 span,
-            } => MirStmt::Let {
-                local_id: *local_id,
-                value: self.lower_expr(value, locals),
-                span: *span,
-            },
+            } => {
+                // An open initializer (`let m = {:}`) takes the type its binding learned from
+                // a later use, so it is built with the layout the binding is stored with.
+                let learned = &locals[local_id.0].ty;
+                let value = if value.ty.contains_error() && !learned.contains_error() {
+                    let mut value = value.clone();
+                    avocet_hir::refine_expr_ty(&mut value, learned);
+                    self.lower_expr(&value, locals)
+                } else {
+                    self.lower_expr(value, locals)
+                };
+                MirStmt::Let {
+                    local_id: *local_id,
+                    value,
+                    span: *span,
+                }
+            }
             HirStmt::Const(c) => {
                 if let HirExprKind::IntLit(v) = &c.value.kind {
                     let cleaned: String = v.chars().filter(|&ch| ch != '_').collect();

@@ -59,9 +59,18 @@
 - [ ] 태그 커밋의 원격 CI 전체 작업과 비Windows 배포 타깃 아카이브 스모크를 확인한다.
 - 근거: [주간 일정](schedule-0.1.5.md), [릴리스 문서](releases/v0.1.5.md), [릴리스 게이트](../reports/release-validation/v0.1.5-release-gate.md), [RFC-0008](../rfcs/0008-generic-map-value-storage.md), [범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md), [LANG-7](#작업-정의-및-완료-조건).
 
-### 0.1.6 — 미정
+### 0.1.6 — 정확성·안정성 정비와 값 저장·해제 단일화
 
-범위를 정하지 않았다. 이전의 빌드와 배포 도구 작업은 0.1.8로 옮겼다. [0.1.6 일정](schedule-0.1.6.md)
+- [x] LLVM 좁은 정수 튜플 필드 오독, 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`) 해제 불가, `callback.rs` 트랩 정보 누적, 왼쪽 `none`·`Result` 동등 비교 결함, `u64` 변환 명세·구현, 크기 0 필드 덮어쓰기와 고정(`ffi.pin`) 객체 해제·FBIP·COW·리스트 누수를 수정한다.
+- [x] [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Pool`/`Id` generation 소진 slot 폐기와 `E3026` 트랩을 구현하고 검증한다.
+- [x] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)를 검토·승인하고 공통 `ReleasePlan`, `Pool`/`Closure` `ValueDescriptorV1` 이관, 다중 워드 `Tuple`/`Enum` 상자, 스코프 한정 타입 프런트엔드 진단을 구현한다.
+- [x] Linux (`x86_64-unknown-linux-gnu`) 통합 게이트 및 배포 아카이브 스모크를 통과한다.
+- [x] Windows (`x86_64-pc-windows-msvc`) 통합 게이트 및 배포 아카이브 스모크를 통과한다.
+- [ ] ARM64 Linux (`aarch64-unknown-linux-gnu`) 배포 아카이브 스모크를 확인한다.
+- [ ] RISC-V Linux (`riscv64gc-unknown-linux-gnu`) 배포 아카이브 스모크를 확인한다.
+- [ ] macOS (`aarch64-apple-darwin`) 통합 검증 및 배포 아카이브 스모크를 확인한다.
+- [ ] 태그 커밋의 원격 CI 전체 작업, VS Code VSIX 패키징 및 `v0.1.6` 태그 발행을 확인한다.
+- 근거: [주간 일정](schedule-0.1.6.md), [릴리스 문서](releases/v0.1.6.md), [릴리스 게이트](../reports/release-validation/v0.1.6-release-gate.md), [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md), [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md), [기술 부채](technical-debt.md), [Hotfix 목록](../hotfix/README.md).
 
 ### 0.1.7 — WASM과 LLVM 지원
 

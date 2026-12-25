@@ -1,0 +1,66 @@
+use std.arena
+
+struct Rec {
+    name: str
+    value: i64
+}
+
+fn pools(n: i64) -> i64 {
+    let mut numbers = Pool.new<i64>()
+    let mut texts = Pool.new<str>()
+    let kept = texts.insert("kept{n}")
+    let mut i = 0
+    while i < n {
+        numbers.insert(i)
+        texts.insert("text{i}")
+        let id = texts.insert("gone{i}")
+        texts.get(kept)
+        texts.remove(id)
+        texts.remove(id)
+        i += 1
+    }
+    return numbers.len() * 1000 + texts.len()
+}
+
+fn maps(n: i64) -> i64 {
+    let numbers: {i64: i64} = {1: 7}
+    let texts: {i64: str} = {1: "a{n}"}
+    let records: {i64: Rec} = {1: Rec { name: "r{n}", value: n }}
+    let mut changing: {i64: str} = {}
+    let mut i = 0
+    while i < n {
+        numbers[1]
+        texts[1]
+        records[1]
+        texts.get(1)
+        records.get(2)
+        changing[i] = "v{i}"
+        changing[i + n] = "w{i}"
+        changing.remove(i)
+        changing.remove(i)
+        i += 1
+    }
+    return numbers.len + texts.len + records.len + changing.len
+}
+
+fn lists(n: i64) -> i64 {
+    let mut numbers: [i64] = []
+    let mut texts: [str] = []
+    let mut i = 0
+    while i < n {
+        numbers.push(i)
+        numbers.push(i)
+        numbers.pop()
+        texts.push("a{i}")
+        texts.push("b{i}")
+        texts.pop()
+        i += 1
+    }
+    return numbers.len() * 1000 + texts.len()
+}
+
+pub fn main() {
+    println(pools(50))
+    println(maps(50))
+    println(lists(50))
+}

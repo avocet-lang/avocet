@@ -125,7 +125,7 @@ pub fn dot_product(a: [f64], b: [f64]) -> f64
         "define double @dot_product(ptr noalias readonly %arg0, ptr noalias readonly %arg1)"
     ));
     assert!(ll.contains("call void @llvm.assume(i1 "));
-    assert!(ll.contains("call ptr @avocet_drop_reuse(ptr "));
+    assert!(ll.contains("call ptr @avocet_drop_reuse_sized(ptr "));
     assert!(ll.contains("call ptr @avocet_alloc_at(ptr "));
     assert!(ll.contains("@avocet_list_get_bytes(ptr "));
     assert!(ll.contains("fmul double "));
