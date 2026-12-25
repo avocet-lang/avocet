@@ -811,8 +811,8 @@ pub fn build_invariant_violation(
     source: &SourceFile,
     type_name: &str,
     invariant_text: &str,
-    invariant_span: ByteSpan,
-    site_span: Option<ByteSpan>,
+    invariant: Option<(&SourceFile, ByteSpan)>,
+    site_span: ByteSpan,
     phase: &str,
 ) -> Diagnostic {
     let cond = invariant_text
@@ -828,25 +828,18 @@ pub fn build_invariant_violation(
         ErrorCode::E3014,
         format!("Invariant '{cond}' of '{type_name}' failed {when}."),
     );
-    if let Some(site) = site_span {
-        builder = builder.with_span(source.diagnostic_span(
-            site,
-            SpanRole::Primary,
-            Some(format!("this leaves '{type_name}' violating '{cond}'")),
-            true,
-        ));
-        builder = builder.with_span(source.diagnostic_span(
-            invariant_span,
+    builder = builder.with_span(source.diagnostic_span(
+        site_span,
+        SpanRole::Primary,
+        Some(format!("this leaves '{type_name}' violating '{cond}'")),
+        true,
+    ));
+    if let Some((definition, span)) = invariant {
+        builder = builder.with_span(definition.diagnostic_span(
+            span,
             SpanRole::Secondary,
             Some("invariant defined here".to_string()),
             false,
-        ));
-    } else {
-        builder = builder.with_span(source.diagnostic_span(
-            invariant_span,
-            SpanRole::Primary,
-            Some("invariant evaluated to false".to_string()),
-            true,
         ));
     }
     builder.build()

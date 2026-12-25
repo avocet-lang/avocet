@@ -84,3 +84,37 @@ fn native_selection_summary_propagates_dependency_export_changes() {
     let restored = check(&mut server, "pub fn value() -> i64 { return 42 }");
     assert_eq!(restored["status"], "ok", "{restored}");
 }
+
+/// Importers are checked against span-free exports, which once dropped the `invariant` clauses:
+/// a JIT test built or changed another module's record without checking it.
+#[test]
+fn jit_tests_check_invariants_of_imported_structs() {
+    let library = "// Offsets differ from the importer's.\npub struct Plain {\n    pub n: i64\n    invariant n >= 0\n}\n";
+    for (body, line) in [
+        ("let c = lib.Plain { n: 0 - 1 }\n    assert c.n < 0", 4),
+        (
+            "let mut c = lib.Plain { n: 0 }\n    c.n = 0 - 5\n    assert c.n < 0",
+            5,
+        ),
+    ] {
+        let mut server = McpServer::new();
+        let main = format!("use lib\n\ntest \"invalid\" {{\n    {body}\n}}\n");
+        let check = server
+            .tool_check(json!({ "files": [
+                { "path": "lib.avo", "content": library },
+                { "path": "main.avo", "content": main },
+            ] }))
+            .unwrap();
+        assert_eq!(check["status"], "ok", "{check:#}");
+        let run = server
+            .tool_run_tests(json!({ "target_files": ["main.avo"] }))
+            .unwrap();
+        assert_eq!(run["summary"]["failed"], 1, "{run:#}");
+        let diag = &run["results"][0]["diagnostics"]["diagnostics"][0];
+        assert_eq!(diag["code"], "E3014", "{run:#}");
+        assert_eq!(diag["spans"][0]["file"], "main.avo", "{run:#}");
+        assert_eq!(diag["spans"][0]["line"], line, "{run:#}");
+        assert_eq!(diag["spans"][1]["file"], "lib.avo", "{run:#}");
+        assert_eq!(diag["spans"][1]["line"], 4, "{run:#}");
+    }
+}

@@ -134,6 +134,8 @@ pub(crate) enum TrapEntry {
         type_name: String,
         invariant_text: String,
         invariant_span: ByteSpan,
+        /// The module whose source `invariant_span` indexes; `None` when it is not known.
+        invariant_module: Option<usize>,
         site_span: ByteSpan,
         phase: String,
     },
@@ -146,6 +148,8 @@ pub(crate) struct TrapTable {
     call_sites: Vec<ByteSpan>,
     call_site_modules: Vec<usize>,
     current_module: usize,
+    /// Project module names by index; empty when a single module is compiled.
+    module_names: Vec<String>,
 }
 
 fn format_clamp_values(lo: i64, hi: i64, type_code: i64) -> (String, String) {
@@ -181,6 +185,23 @@ impl TrapTable {
             TrapEntry::Invariant { .. } => AotTrapKind::Invariant.with_id(id),
             TrapEntry::CallbackReleased { .. } => AotTrapKind::CallbackReleased.with_id(id),
             _ => i64::from(id),
+        }
+    }
+
+    pub(crate) fn for_project(module_names: Vec<String>) -> Self {
+        Self {
+            module_names,
+            ..Self::default()
+        }
+    }
+
+    /// The module that declares `type_name`: the current one, or the one that qualifies the
+    /// name (`lib.Plain`, `lib.Boxed<str>`).
+    fn defining_module(&self, type_name: &str) -> Option<usize> {
+        let base = type_name.split('<').next().unwrap_or(type_name);
+        match base.rsplit_once('.') {
+            None => Some(self.current_module),
+            Some((module, _)) => self.module_names.iter().position(|name| name == module),
         }
     }
 
@@ -327,10 +348,12 @@ impl TrapTable {
         phase: String,
     ) -> u32 {
         let id = self.traps.len() as u32;
+        let invariant_module = self.defining_module(&type_name);
         self.traps.push(TrapEntry::Invariant {
             type_name,
             invariant_text,
             invariant_span,
+            invariant_module,
             site_span,
             phase,
         });
@@ -338,9 +361,11 @@ impl TrapTable {
         id
     }
 
-    pub(crate) fn to_diagnostic(
+    /// The diagnostic of a trap raised in `source`; `sources` holds every module by index.
+    fn to_diagnostic_in(
         &self,
         source: &SourceFile,
+        sources: &[&SourceFile],
         trap_id: u32,
         call_site_id: Option<u32>,
     ) -> Diagnostic {
@@ -433,17 +458,29 @@ impl TrapTable {
                 type_name,
                 invariant_text,
                 invariant_span,
+                invariant_module,
                 site_span,
                 phase,
             } => build_invariant_violation(
                 source,
                 type_name,
                 invariant_text,
-                *invariant_span,
-                Some(*site_span),
+                invariant_module
+                    .and_then(|module| sources.get(module))
+                    .map(|definition| (*definition, *invariant_span)),
+                *site_span,
                 phase,
             ),
         }
+    }
+
+    pub(crate) fn to_diagnostic(
+        &self,
+        source: &SourceFile,
+        trap_id: u32,
+        call_site_id: Option<u32>,
+    ) -> Diagnostic {
+        self.to_diagnostic_in(source, &[source], trap_id, call_site_id)
     }
 
     pub(crate) fn to_diagnostic_multi(
@@ -465,6 +502,6 @@ impl TrapTable {
                 .unwrap_or(usize::MAX)
                 == trap_mod
         });
-        self.to_diagnostic(source, trap_id, same_mod_call_site)
+        self.to_diagnostic_in(source, sources, trap_id, same_mod_call_site)
     }
 }

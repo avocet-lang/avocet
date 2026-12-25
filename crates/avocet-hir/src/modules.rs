@@ -132,8 +132,9 @@ impl ModuleExport {
         export
     }
 
-    /// Zeroes all source byte spans in this export surface so `salsa` early-cutoff compares
+    /// Zeroes the source byte spans in this export surface so `salsa` early-cutoff compares
     /// pure semantic API signatures (immune to line-number shifts from function body edits).
+    /// Struct `invariant` clauses keep theirs, so an edit above one reaches the importers.
     pub fn strip_spans(&mut self) {
         self.normalize_spans(false);
     }
@@ -161,6 +162,8 @@ impl ModuleExport {
             }
         }
         for (_, s) in self.structs.values_mut() {
+            // `s.invariants` stay as they are: an importer checks them where it builds or
+            // changes a record, and code generation finds each clause by its span.
             if !keep_definitions {
                 s.span = z;
             }
@@ -178,7 +181,6 @@ impl ModuleExport {
                     });
                 }
             }
-            s.invariants.clear();
         }
         for (_, t) in self.traits.values_mut() {
             if !keep_definitions {
