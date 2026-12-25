@@ -1,0 +1,226 @@
+// RFC-0019 comparison of Maps: the same keys with equal values, in any order. A missing key is not
+// a key whose value is `none`, and a comparison changes neither Map. Every native backend must
+// print the same lines; `wasm32-wasip2` rejects Map comparison (E4017).
+use std.arena
+
+struct Item { v: i64 }
+struct Inner { tag: i8, name: str, at: (i16, f64) }
+struct Holder { before: i8, table: {str: Inner}, after: bool }
+struct Tree { v: i64, l: Tree?, r: Tree? }
+enum Cell {
+    Empty
+    Table({i64: str?})
+}
+
+fn show(name: str, equal: bool, different: bool) { println("{name} {equal} {different}") }
+
+fn ints(name: str, a: {i64: i64}, b: {i64: i64}) { show(name, a == b, a != b) }
+// `count` entries inserted upwards or downwards, so equal Maps have different histories.
+fn filled(count: i64, up: bool) -> {i64: i64} {
+    let mut m: {i64: i64} = {:}
+    let mut i = 0
+    while i < count {
+        let key = if up { i } else { count - 1 - i }
+        m[key] = key * 3
+        i = i + 1
+    }
+    return m
+}
+
+fn order_and_size() {
+    ints("empty", {:}, {:})
+    ints("empty one", {:}, {1: 1})
+    ints("one empty", {1: 1}, {:})
+    ints("order", filled(1000, true), filled(1000, false))
+    ints("subset", filled(999, true), filled(1000, true))
+    ints("superset", filled(1000, true), filled(999, true))
+    let mut changed = filled(1000, false)
+    changed[500] = 0
+    ints("value", filled(1000, true), changed)
+    let mut moved = filled(1000, true)
+    moved.remove(500)
+    moved[1000] = 1500
+    ints("key", filled(1000, true), moved)
+    // Removed entries leave no trace.
+    let mut shrunk = filled(1000, true)
+    let mut i = 3
+    while i < 1000 {
+        shrunk.remove(i)
+        i = i + 1
+    }
+    ints("removed", shrunk, filled(3, false))
+    let low = -9223372036854775807
+    ints("edges", {low: 1, 9223372036854775807: 2, 0: 3}, {0: 3, 9223372036854775807: 2, low: 1})
+}
+
+fn strings(name: str, a: {str: str}, b: {str: str}) { show(name, a == b, a != b) }
+fn bools(name: str, a: {bool: i8}, b: {bool: i8}) { show(name, a == b, a != b) }
+fn keys() {
+    strings("string keys", {"": "e", "a" + "b": "x"}, {"ab": "x", "": "e"})
+    strings("string key", {"a": "x"}, {"b": "x"})
+    strings("empty key", {"": "x"}, {"a": "x"})
+    strings("string value", {"a": "x"}, {"a": "y"})
+    bools("bool keys", {true: i8(-1), false: i8(1)}, {false: i8(1), true: i8(-1)})
+    bools("bool values", {true: i8(-1), false: i8(1)}, {false: i8(-1), true: i8(1)})
+    bools("bool key", {true: i8(1)}, {false: i8(1)})
+}
+
+// A lookup that finds nothing must not read as a stored `none`, at any depth.
+fn optional(name: str, a: {i64: i64?}, b: {i64: i64?}) { show(name, a == b, a != b) }
+fn nested(name: str, a: {i64: (str?)?}, b: {i64: (str?)?}) { show(name, a == b, a != b) }
+fn units(name: str, a: {i64: ()}, b: {i64: ()}) { show(name, a == b, a != b) }
+fn absent_and_none() {
+    optional("none", {1: none}, {1: none})
+    optional("none key", {1: none}, {2: none})
+    optional("none some", {1: none}, {1: Some(0)})
+    optional("some none", {1: Some(0)}, {1: none})
+    nested("nested same", {1: none, 2: Some(none), 3: Some(Some("x"))}, {3: Some(Some("x")), 2: Some(none), 1: none})
+    nested("nested none", {1: none}, {1: Some(none)})
+    nested("nested key", {1: Some(none)}, {2: Some(none)})
+    units("unit", {1: (), 2: ()}, {2: (), 1: ()})
+    units("unit key", {1: ()}, {2: ()})
+}
+
+fn floats(name: str, a: {i64: f64}, b: {i64: f64}) { show(name, a == b, a != b) }
+fn self_equal(m: {i64: f64}) -> bool { return m == m }
+fn self_different(m: {i64: f64}) -> bool { return m != m }
+fn ieee() {
+    let nan = 0.0 / 0.0
+    floats("zero", {1: 0.0}, {1: -0.0})
+    floats("nan", {1: nan}, {1: nan})
+    show("same nan", self_equal({1: 1.0, 2: nan}), self_different({1: 1.0, 2: nan}))
+    show("same", self_equal({1: 1.0}), self_different({1: 1.0}))
+}
+
+fn inner(tag: i8, name: str, y: f64) -> Inner { return Inner { tag: tag, name: name, at: (i16(-2), y) } }
+fn holder(name: str, a: Holder, b: Holder) { show(name, a == b, a != b) }
+fn hold(before: i8, table: {str: Inner}, after: bool) -> Holder { return Holder { before: before, table: table, after: after } }
+fn tables(name: str, a: {str: {i64: [Inner]}}, b: {str: {i64: [Inner]}}) { show(name, a == b, a != b) }
+fn listed(name: str, a: [{i64: str}], b: [{i64: str}]) { show(name, a == b, a != b) }
+fn cells(name: str, a: Cell, b: Cell) { show(name, a == b, a != b) }
+fn maybe(name: str, a: {i64: str}?, b: {i64: str}?) { show(name, a == b, a != b) }
+fn outcome(name: str, a: Result<{i64: str}, {str: i64}>, b: Result<{i64: str}, {str: i64}>) { show(name, a == b, a != b) }
+fn composites() {
+    let x = inner(i8(-1), "x", 0.5)
+    let y = inner(i8(-1), "y", 0.5)
+    holder("record", hold(i8(1), {"x": x, "y": y}, true), hold(i8(1), {"y": y, "x": inner(i8(-1), "x", 0.5)}, true))
+    holder("record value", hold(i8(1), {"x": x}, true), hold(i8(1), {"x": inner(i8(-1), "x", 1.5)}, true))
+    holder("record after", hold(i8(1), {"x": x}, true), hold(i8(1), {"x": x}, false))
+    tables("map of map", {"a": {1: [x, y], 2: []}, "b": {:}}, {"b": {:}, "a": {2: [], 1: [x, y]}})
+    tables("inner list", {"a": {1: [x, y]}}, {"a": {1: [x, x]}})
+    tables("inner key", {"a": {1: []}}, {"a": {2: []}})
+    listed("list", [{1: "a"}, {:}], [{1: "a"}, {:}])
+    listed("list order", [{1: "a"}, {:}], [{:}, {1: "a"}])
+    cells("enum", Cell.Table({1: Some("a"), 2: none}), Cell.Table({2: none, 1: Some("a")}))
+    cells("enum value", Cell.Table({1: none}), Cell.Table({1: Some("a")}))
+    cells("variant", Cell.Table({:}), Cell.Empty)
+    maybe("optional", Some({1: "a"}), Some({1: "a"}))
+    maybe("optional empty", Some({:}), none)
+    outcome("result", Ok({1: "a"}), Ok({1: "a"}))
+    outcome("result error", Err({"a": 1}), Err({"a": 2}))
+}
+
+fn ids(name: str, a: {str: Id<Item>}, b: {str: Id<Item>}) { show(name, a == b, a != b) }
+fn optional_ids(name: str, a: {i64: Id<Item>?}, b: {i64: Id<Item>?}) { show(name, a == b, a != b) }
+fn handles() {
+    let mut pool = Pool.new<Item>()
+    let mut other = Pool.new<Item>()
+    let a = pool.insert(Item { v: 1 })
+    let b = pool.insert(Item { v: 1 })
+    let foreign = other.insert(Item { v: 1 })
+    ids("id", {"a": a, "b": b}, {"b": b, "a": a})
+    ids("id slot", {"a": a}, {"a": b})
+    ids("id pool", {"a": a}, {"a": foreign})
+    pool.remove(a)
+    let reused = pool.insert(Item { v: 1 })
+    ids("id stale", {"a": a}, {"a": a})
+    ids("id generation", {"a": a}, {"a": reused})
+    optional_ids("optional id", {1: Some(a), 2: none}, {2: none, 1: Some(a)})
+    optional_ids("optional id none", {1: Some(a)}, {1: none})
+    optional_ids("optional id key", {1: none}, {2: none})
+}
+
+fn agreed(a: {i64: Inner}, b: {i64: Inner}) -> bool
+    requires a == b
+{
+    return true
+}
+
+// A comparison reads shared storage; later writes still separate the copies.
+fn copies() {
+    let mut a = {1: inner(i8(1), "a", 0.0), 2: inner(i8(2), "b", 0.0)}
+    let b = a
+    println("shared {a == b} {agreed(a, b)}")
+    a[1] = inner(i8(9), "a", 0.0)
+    let (old_value, new_value) = (b[1], a[1])
+    println("written {a == b} {old_value.tag} {new_value.tag}")
+    a[1] = b[1]
+    println("restored {a == b} {a.len} {b.len}")
+}
+
+pub fn main() {
+    order_and_size()
+    keys()
+    absent_and_none()
+    ieee()
+    composites()
+    handles()
+    copies()
+}
+
+test "maps compare by keys and values" {
+    order_and_size()
+    keys()
+    absent_and_none()
+    ieee()
+    composites()
+    handles()
+    copies()
+}
+
+// The allocation tests run the following and compare their allocation counts.
+fn compare_repeatedly(times: i64) -> i64 {
+    let x = inner(i8(1), "x", 0.5)
+    let a = {"a": {1: [x], 2: [x, x]}, "b": {:}}
+    let b = {"b": {:}, "a": {2: [x, x], 1: [x]}}
+    let c = {"b": {:}, "a": {2: [x, x], 1: [inner(i8(1), "x", 1.5)]}}
+    let s = {"k": Some("v"), "n": none}
+    let t = {"n": none, "k": Some("v")}
+    let mut n = 0
+    let mut i = 0
+    while i < times {
+        if a == b { n = n + 1 }
+        if a != c { n = n + 1 }
+        if s == t { n = n + 1 }
+        i = i + 1
+    }
+    return n
+}
+
+test "one round of maps" { assert compare_repeatedly(1) == 3 }
+
+test "many rounds of maps" { assert compare_repeatedly(1000) == 3000 }
+
+// Comparing two trees allocates one work stack, which counts the compared values.
+fn trees(count: i64, first: i64, change: i64) -> {i64: Tree} {
+    let mut m: {i64: Tree} = {:}
+    let mut i = 0
+    while i < count {
+        m[first + i] = Tree { v: i + change, l: none, r: none }
+        i = i + 1
+    }
+    return m
+}
+fn compare_trees(count: i64, first: i64, change: i64, compare: bool) -> bool {
+    let a = trees(100, 0, 0)
+    let b = trees(count, first, change)
+    if not compare { return false }
+    return a == b
+}
+
+test "maps built with 100 values" { assert not compare_trees(100, 0, 0, false) }
+test "maps built with 101 values" { assert not compare_trees(101, 0, 0, false) }
+test "equal maps" { assert compare_trees(100, 0, 0, true) }
+test "maps of different sizes" { assert not compare_trees(101, 0, 0, true) }
+test "maps without a common key" { assert not compare_trees(100, 100, 0, true) }
+test "maps without an equal value" { assert not compare_trees(100, 0, 1, true) }

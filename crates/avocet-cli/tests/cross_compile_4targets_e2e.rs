@@ -181,7 +181,7 @@ pub fn main() {
     let host_ext = if cfg!(windows) { ".exe" } else { "" };
     let host_exe = temp_file("host_x86_64", host_ext);
     let host_build = Command::new(avocet_bin())
-        .args(["build", "--release", "-o"])
+        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
         .arg(&host_exe)
         .arg(&src_path)
         .output()

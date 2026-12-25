@@ -69,6 +69,27 @@ const IOVEC: i32 = 8;
 const NWRITTEN: i32 = 16;
 const NEWLINE: i32 = DATA_START;
 
+// Generated at build time from the same Rust Unicode table as the native runtime.
+include!(concat!(env!("OUT_DIR"), "/wasm_whitespace.rs"));
+const UPPERCASE_TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasm_uppercase.bin"));
+const LOWERCASE_TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasm_lowercase.bin"));
+const CASE_CONTEXT_TABLE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wasm_case_context.bin"));
+const CASE_ASCII_TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasm_case_ascii.bin"));
+const POW5_TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasm_pow5.bin"));
+const POW5_MIN_EXP: i32 = -342;
+const POW5_MAX_EXP: i32 = 308;
+
+#[derive(Clone, Copy, Default)]
+struct UnicodeTables {
+    upper: Option<i32>,
+    lower: Option<i32>,
+    context: Option<i32>,
+    ascii: Option<i32>,
+    final_sigma: Option<i32>,
+    pow5: Option<i32>,
+}
+
 const EXPORT_FUNC: u8 = 0x00;
 const EXPORT_MEMORY: u8 = 0x02;
 
@@ -188,6 +209,29 @@ pub(crate) fn emit_wasm_module(
         })
     });
     let mut data = vec![b'\n'];
+    let uses_method = |method| {
+        module.functions.iter().any(|f| {
+            f.blocks
+                .iter()
+                .any(|bb| uses_string_method(&bb.ops, method))
+        })
+    };
+    let mut add_table = |table: &[u8]| {
+        let offset = (DATA_START as usize + data.len()).next_multiple_of(8);
+        data.resize(offset - DATA_START as usize, 0);
+        data.extend_from_slice(table);
+        offset as i32
+    };
+    let upper = uses_method("to_upper").then(|| add_table(UPPERCASE_TABLE));
+    let uses_lower = uses_method("to_lower");
+    let tables = UnicodeTables {
+        upper,
+        lower: uses_lower.then(|| add_table(LOWERCASE_TABLE)),
+        context: uses_lower.then(|| add_table(CASE_CONTEXT_TABLE)),
+        ascii: uses_lower.then(|| add_table(CASE_ASCII_TABLE)),
+        final_sigma: uses_lower.then(|| add_table("ς".as_bytes())),
+        pow5: uses_method("__to_float").then(|| add_table(POW5_TABLE)),
+    };
 
     let mut func_type_indices: Vec<u32> = Vec::new();
     let mut code_bodies: Vec<Vec<u8>> = Vec::new();
@@ -330,8 +374,15 @@ pub(crate) fn emit_wasm_module(
     // Map equality) reaches the diagnostic even when its caller fails too.
     let mut errors = Vec::new();
     for f in &module.functions {
-        match compile_mlir_func_to_wasm(f, &fn_index_map, enum_tags, imports, sys_index, &mut data)
-        {
+        match compile_mlir_func_to_wasm(
+            f,
+            &fn_index_map,
+            enum_tags,
+            imports,
+            sys_index,
+            &mut data,
+            tables,
+        ) {
             Ok(body) => code_bodies.push(body),
             Err(error) => errors.push(error),
         }
@@ -1162,6 +1213,7 @@ struct WasmFnCompiler<'a> {
     imports: u32,
     sys_index: Option<u32>,
     data: &'a mut Vec<u8>,
+    unicode_tables: UnicodeTables,
     locals: HashMap<String, Vec<(u32, WasmValType)>>,
     extra_local_types: Vec<WasmValType>,
     param_count: u32,
@@ -1181,6 +1233,7 @@ impl<'a> WasmFnCompiler<'a> {
         imports: u32,
         sys_index: Option<u32>,
         data: &'a mut Vec<u8>,
+        unicode_tables: UnicodeTables,
     ) -> Self {
         let mut locals = HashMap::new();
         let mut param_count = 0u32;
@@ -1201,6 +1254,7 @@ impl<'a> WasmFnCompiler<'a> {
             imports,
             sys_index,
             data,
+            unicode_tables,
             locals,
             extra_local_types: Vec::new(),
             param_count,
@@ -1315,6 +1369,24 @@ impl<'a> WasmFnCompiler<'a> {
                 write_u32_leb(&mut self.code, *idx);
             }
         }
+    }
+
+    // WASM's box decrement does not recursively release its payload. Move the payload out
+    // of an exclusive box, or retain it when another reference still owns the box.
+    fn emit_transfer_box(&mut self, boxed: &MlirValue, payload_rc: bool) {
+        if payload_rc {
+            self.emit_get(boxed, WasmValType::I32);
+            wasm_i32(&mut self.code, 8);
+            self.code.push(0x6B);
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.extend([0x50, 0x45, 0x04, 0x40]); // header != 0
+            self.emit_get(boxed, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I32, 8);
+            self.call_runtime(FN_RC_INC);
+            self.code.push(0x0B);
+        }
+        self.emit_get(boxed, WasmValType::I32);
+        self.call_runtime(FN_RC_DEC);
     }
 
     fn emit_store_typed(
@@ -2165,6 +2237,9 @@ impl<'a> WasmFnCompiler<'a> {
                 operands,
                 attrs,
             } => match op_name.as_str() {
+                // MIR has already expanded the cleanup body in LIFO order. This operation
+                // marks the cleanup for analysis and has no runtime effect.
+                "avocet.defer_cleanup" => {}
                 "avocet.float_neg" | "avocet.float_abs" | "avocet.float_minmax" => {
                     if let Some((res, result_ty)) = result {
                         let wasm_ty = mlir_ty_to_wasm(result_ty);
@@ -2741,6 +2816,114 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_utf8_cursor(res, text, index, op_name == "avocet.utf8_byte");
                     }
                 }
+                "avocet.str_method" => {
+                    if let (Some((res, _)), [(text, MlirType::AvocetStr)], Some("chars")) =
+                        (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_chars(res, text);
+                    } else if let (Some((res, _)), [(text, MlirType::AvocetStr)], Some("lines")) =
+                        (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_lines(res, text);
+                    } else if let (
+                        Some((res, _)),
+                        [
+                            (text, MlirType::AvocetStr),
+                            (separator, MlirType::AvocetStr),
+                        ],
+                        Some("split"),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_split(res, text, separator);
+                    } else if let (
+                        Some((res, _)),
+                        [
+                            (text, MlirType::AvocetStr),
+                            (from, MlirType::AvocetStr),
+                            (to, MlirType::AvocetStr),
+                        ],
+                        Some("replace"),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_replace(res, text, from, to);
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr), (needle, MlirType::AvocetStr)],
+                        Some(method @ ("contains" | "starts_with" | "ends_with" | "__find")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_search(res, text, needle, method);
+                    } else if let (
+                        Some((res, _)),
+                        [(left, MlirType::AvocetStr), (right, MlirType::AvocetStr)],
+                        Some("compare"),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_compare(res, left, right);
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr), (count, MlirType::I64)],
+                        Some("repeat"),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_repeat(res, text, count);
+                    } else if let (
+                        Some((res, _)),
+                        [
+                            (text, MlirType::AvocetStr),
+                            (start, MlirType::I64),
+                            (end, MlirType::I64),
+                        ],
+                        Some("slice"),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_slice(res, text, start, end);
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr)],
+                        Some(method @ ("trim" | "trim_start" | "trim_end")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_trim(res, text, method);
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr)],
+                        Some(method @ ("to_upper" | "to_lower")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_case(res, text, method == "to_upper");
+                    } else if let (
+                        Some((res, _)),
+                        [
+                            (text, MlirType::AvocetStr),
+                            (width, MlirType::I64),
+                            (fill, MlirType::AvocetStr),
+                        ],
+                        Some(method @ ("pad_left" | "pad_right")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_pad(res, text, width, fill, method == "pad_left");
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr)],
+                        Some(method @ ("__is_int" | "__to_int")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_parse_int(res, text, method == "__to_int");
+                    } else if let (
+                        Some((res, _)),
+                        [(text, MlirType::AvocetStr)],
+                        Some(method @ ("__is_float" | "__to_float")),
+                    ) = (result, operands.as_slice(), attr_str(attrs, "method"))
+                    {
+                        self.emit_string_parse_float(res, text, method == "__to_float");
+                    } else {
+                        self.unsupported.push(format!(
+                            "str.{}",
+                            attr_str(attrs, "method").unwrap_or("unknown")
+                        ));
+                    }
+                }
                 "avocet.str_concat" | "avocet.str_interp" => {
                     if attrs.iter().any(|(key, value)| {
                         key == "has_format_spec" && matches!(value, MlirAttr::Bool(true))
@@ -2749,6 +2932,20 @@ impl<'a> WasmFnCompiler<'a> {
                             .push("explicit string interpolation formats".into());
                     } else if let Some((res, _)) = result {
                         self.emit_string_interp(res, operands);
+                    }
+                }
+                "avocet.str_join" => {
+                    if let (
+                        Some((res, _)),
+                        [
+                            (list, MlirType::AvocetList),
+                            (separator, MlirType::AvocetStr),
+                        ],
+                    ) = (result, operands.as_slice())
+                    {
+                        self.emit_string_join(res, list, separator);
+                    } else {
+                        self.unsupported.push("invalid string join".into());
                     }
                 }
                 "avocet.arena_id_field" => {
@@ -2796,16 +2993,72 @@ impl<'a> WasmFnCompiler<'a> {
                         self.emit_set(res, WasmValType::I32);
                     }
                 }
+                "avocet.propagate_try" => {
+                    if let Some((res, ty)) = result
+                        && attrs.iter().any(|(key, val)| {
+                            key == "optional" && matches!(val, MlirAttr::Bool(true))
+                        })
+                    {
+                        if *ty == MlirType::I128 {
+                            self.code.extend([0x42, 0, 0x42, 0]);
+                            self.emit_set_typed(res, ty);
+                        } else {
+                            wasm_i32(&mut self.code, 0);
+                            self.emit_set(res, WasmValType::I32);
+                        }
+                    } else if let (
+                        Some((res, _)),
+                        [(value, _)],
+                        Some(src_size),
+                        Some(dst_size),
+                        Some(err_ty),
+                    ) = (
+                        result,
+                        operands.as_slice(),
+                        attr_int(attrs, "source_box_size"),
+                        attr_int(attrs, "target_box_size"),
+                        attr_type(attrs, "err_ty"),
+                    ) {
+                        let payload_size = if *err_ty == MlirType::I128 { 16 } else { 8 };
+                        if !matches!(src_size, 16 | 24)
+                            || !matches!(dst_size, 16 | 24)
+                            || src_size < payload_size + 8
+                            || dst_size < payload_size + 8
+                        {
+                            self.unsupported
+                                .push("invalid Result propagation layout".into());
+                        } else if src_size == dst_size {
+                            self.emit_get(value, WasmValType::I32);
+                            self.emit_set(res, WasmValType::I32);
+                        } else {
+                            wasm_i32(&mut self.code, dst_size as i32);
+                            self.call_runtime(FN_ALLOC);
+                            self.emit_set(res, WasmValType::I32);
+                            self.emit_get(res, WasmValType::I32);
+                            self.emit_get(value, WasmValType::I32);
+                            wasm_i32(&mut self.code, (payload_size + 8) as i32);
+                            self.code.extend([0xFC, 10, 0, 0]); // memory.copy tag and error
+                            let err_rc = attrs.iter().any(|(key, val)| {
+                                key == "err_rc" && matches!(val, MlirAttr::Bool(true))
+                            });
+                            self.emit_transfer_box(value, err_rc);
+                        }
+                    } else {
+                        self.unsupported.push(op_name.clone());
+                    }
+                }
                 "avocet.unwrap_try" => {
                     if let (Some((res, ty)), Some((value, _))) = (result, operands.first()) {
                         if *ty == MlirType::I128 && operands[0].1 == MlirType::I128 {
                             self.emit_get_typed(value, ty);
                             self.emit_set_typed(res, ty);
                         } else {
-                            let wt = mlir_ty_to_wasm(ty);
-                            self.emit_get(value, WasmValType::I32);
-                            self.emit_wasm_load(wt, 8);
-                            self.emit_set(res, wt);
+                            self.emit_load_typed(value, res, ty, 8);
+                            if attrs.iter().any(|(key, val)| {
+                                key == "payload_rc" && matches!(val, MlirAttr::Bool(true))
+                            }) {
+                                self.emit_transfer_box(value, true);
+                            }
                         }
                     }
                 }
@@ -3529,6 +3782,2248 @@ impl<'a> WasmFnCompiler<'a> {
         self.code.extend([0xFC, 10, 0, 0]); // memory.copy
     }
 
+    fn emit_string_chars(&mut self, result: &MlirValue, text: &MlirValue) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let pos = self.alloc_anon_local(WasmValType::I32);
+        let source = self.alloc_anon_local(WasmValType::I32);
+        let first = self.alloc_anon_local(WasmValType::I32);
+        let width = self.alloc_anon_local(WasmValType::I32);
+        let character = self.alloc_anon_local(WasmValType::I32);
+
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7); // string lengths fit the WASM address space
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.code.extend([0x42, 0]);
+        wasm_i32(&mut self.code, 8); // list of one-word string pointers
+        self.call_runtime(FN_LIST_NEW);
+        self.emit_set(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, pos);
+
+        self.code.extend([0x02, 0x40, 0x03, 0x40]); // block, loop
+        wasm_indexed(&mut self.code, 0x20, pos);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]); // break when pos >= len
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, pos);
+        self.code.push(0x6A);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x22, source);
+        self.code.extend([0x2D, 0, 0]); // first byte
+        wasm_indexed(&mut self.code, 0x21, first);
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]);
+        }
+        wasm_indexed(&mut self.code, 0x22, width);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        wasm_indexed(&mut self.code, 0x22, character);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0xAD);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x20, character);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, source);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0xFC, 10, 0, 0]); // memory.copy
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, character);
+        self.code.extend([0xAD, 0x42, 0]); // pointer as one word; unused second word
+        self.call_runtime(FN_LIST_PUSH);
+        wasm_indexed(&mut self.code, 0x20, pos);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, pos);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]); // repeat; end loop and block
+    }
+
+    /// Append an owned copy of text[start..end] to a fresh string list.
+    fn emit_append_substring(&mut self, list: &MlirValue, text: &MlirValue, start: u32, end: u32) {
+        let size = self.alloc_anon_local(WasmValType::I32);
+        let part = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, end);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, size);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        wasm_indexed(&mut self.code, 0x22, part);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.push(0xAD);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x20, part);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.emit_get(text, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.extend([0xFC, 10, 0, 0]);
+        self.emit_get(list, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, part);
+        self.code.extend([0xAD, 0x42, 0]);
+        self.call_runtime(FN_LIST_PUSH);
+    }
+
+    fn emit_string_lines(&mut self, result: &MlirValue, text: &MlirValue) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let start = self.alloc_anon_local(WasmValType::I32);
+        let end = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.code.extend([0x42, 0]);
+        wasm_i32(&mut self.code, 8);
+        self.call_runtime(FN_LIST_NEW);
+        self.emit_set(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, start);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 10);
+        self.code.extend([0x46, 0x04, 0x40]); // if LF
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x21, end);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.extend([0x4B, 0x04, 0x40]); // if nonempty line
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 7]); // byte preceding LF
+        wasm_i32(&mut self.code, 13);
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, end);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x21, end);
+        self.code.extend([0x0B, 0x0B]);
+        self.emit_append_substring(result, text, start, end);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, start);
+        self.code.push(0x0B); // end if LF
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, start);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x49, 0x04, 0x40]); // append unterminated final line
+        self.emit_append_substring(result, text, start, len);
+        self.code.push(0x0B);
+    }
+
+    /// Compare a nonempty needle at an in-bounds cursor; write the result to `matched`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_byte_match(
+        &mut self,
+        text: &MlirValue,
+        needle: &MlirValue,
+        cursor: u32,
+        needle_len: u32,
+        index: u32,
+        matched: u32,
+    ) {
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, index);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, matched);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, index);
+        wasm_indexed(&mut self.code, 0x20, needle_len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, index);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8]);
+        self.emit_get(needle, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, index);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8, 0x47, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, matched);
+        self.code.extend([0x0C, 2, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, index);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, index);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+    }
+
+    fn emit_string_compare(&mut self, result: &MlirValue, left: &MlirValue, right: &MlirValue) {
+        let left_len = self.alloc_anon_local(WasmValType::I32);
+        let right_len = self.alloc_anon_local(WasmValType::I32);
+        let left_byte = self.alloc_anon_local(WasmValType::I32);
+        let right_byte = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let order = self.alloc_anon_local(WasmValType::I32);
+        for (value, local) in [(left, left_len), (right, right_len)] {
+            self.emit_get(value, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.push(0xA7);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        for local in [cursor, order] {
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        for len in [left_len, right_len] {
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, len);
+            self.code.extend([0x4F, 0x0D, 1]);
+        }
+        for (value, local) in [(left, left_byte), (right, right_byte)] {
+            self.emit_get(value, WasmValType::I32);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            self.code.extend([0x6A, 0x2D, 0, 8]);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        wasm_indexed(&mut self.code, 0x20, left_byte);
+        wasm_indexed(&mut self.code, 0x20, right_byte);
+        self.code.extend([0x47, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, left_byte);
+        wasm_indexed(&mut self.code, 0x20, right_byte);
+        self.code.extend([0x49, 0x04, 0x7F]);
+        wasm_i32(&mut self.code, -1);
+        self.code.push(0x05);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x21, order);
+        self.code.extend([0x0C, 2, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, order);
+        self.code.extend([0x45, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, left_len);
+        wasm_indexed(&mut self.code, 0x20, right_len);
+        self.code.extend([0x49, 0x04, 0x7F]);
+        wasm_i32(&mut self.code, -1);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, left_len);
+        wasm_indexed(&mut self.code, 0x20, right_len);
+        self.code.extend([0x4B, 0x04, 0x7F]);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x05);
+        wasm_i32(&mut self.code, 0);
+        self.code.extend([0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x21, order);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, order);
+        self.code.push(0xAC);
+        self.emit_set(result, WasmValType::I64);
+    }
+
+    fn emit_string_search(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        needle: &MlirValue,
+        method: &str,
+    ) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let needle_len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let index = self.alloc_anon_local(WasmValType::I32);
+        let matched = self.alloc_anon_local(WasmValType::I32);
+        let found = self.alloc_anon_local(WasmValType::I32);
+        for (value, local) in [(text, len), (needle, needle_len)] {
+            self.emit_get(value, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.push(0xA7);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        wasm_i32(&mut self.code, -1);
+        wasm_indexed(&mut self.code, 0x21, found);
+        wasm_indexed(&mut self.code, 0x20, needle_len);
+        self.code.extend([0x45, 0x04, 0x40]); // empty needle matches at byte zero
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, found);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, needle_len);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4D, 0x04, 0x40]); // needle fits
+        if method == "ends_with" {
+            wasm_indexed(&mut self.code, 0x20, len);
+            wasm_indexed(&mut self.code, 0x20, needle_len);
+            self.code.push(0x6B);
+        } else {
+            wasm_i32(&mut self.code, 0);
+        }
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        if matches!(method, "contains" | "__find") {
+            self.code.extend([0x02, 0x40, 0x03, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, len);
+            wasm_indexed(&mut self.code, 0x20, needle_len);
+            self.code.extend([0x6B, 0x4B, 0x0D, 1]); // cursor > len - needle_len
+        }
+        self.emit_byte_match(text, needle, cursor, needle_len, index, matched);
+        wasm_indexed(&mut self.code, 0x20, matched);
+        self.code.extend([0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x21, found);
+        if matches!(method, "contains" | "__find") {
+            self.code.extend([0x0C, 2]); // leave scan block after first match
+        }
+        self.code.push(0x0B);
+        if matches!(method, "contains" | "__find") {
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_i32(&mut self.code, 1);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        }
+        self.code.extend([0x0B, 0x0B]); // needle fits; empty needle
+        wasm_indexed(&mut self.code, 0x20, found);
+        if method == "__find" {
+            self.code.push(0xAC); // i64.extend_i32_s preserves -1
+            self.emit_set(result, WasmValType::I64);
+        } else {
+            wasm_i32(&mut self.code, -1);
+            self.code.push(0x47);
+            self.emit_set(result, WasmValType::I32);
+        }
+    }
+
+    fn emit_string_split(&mut self, result: &MlirValue, text: &MlirValue, separator: &MlirValue) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let separator_len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let start = self.alloc_anon_local(WasmValType::I32);
+        let index = self.alloc_anon_local(WasmValType::I32);
+        let matched = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.emit_get(separator, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x22, separator_len);
+        self.code.extend([0x45, 0x04, 0x40]); // empty separator
+        self.emit_string_chars(result, text);
+        self.code.push(0x05);
+        self.code.extend([0x42, 0]);
+        wasm_i32(&mut self.code, 8);
+        self.call_runtime(FN_LIST_NEW);
+        self.emit_set(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, start);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+
+        self.code.extend([0x02, 0x40, 0x03, 0x40]); // scan block and loop
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        // Compare only when the remaining input can contain the whole separator.
+        wasm_indexed(&mut self.code, 0x20, separator_len);
+        wasm_indexed(&mut self.code, 0x20, len);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6B);
+        self.code.extend([0x4D, 0x04, 0x40]);
+        self.emit_byte_match(text, separator, cursor, separator_len, index, matched);
+        wasm_indexed(&mut self.code, 0x20, matched);
+        self.code.extend([0x04, 0x40]);
+        self.emit_append_substring(result, text, start, cursor);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, separator_len);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x22, cursor);
+        wasm_indexed(&mut self.code, 0x21, start);
+        self.code.extend([0x0C, 2]); // continue scan loop
+        self.code.extend([0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        self.emit_append_substring(result, text, start, len);
+        self.code.push(0x0B); // end empty separator if
+    }
+
+    /// Copy source[start..end] into the result's byte buffer, advancing the destination cursor.
+    fn emit_copy_string_range(
+        &mut self,
+        result: &MlirValue,
+        source: &MlirValue,
+        start: u32,
+        end: u32,
+        destination: u32,
+    ) {
+        let size = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, end);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x21, size);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, destination);
+        self.code.push(0x6A);
+        self.emit_get(source, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.extend([0xFC, 10, 0, 0]);
+        wasm_indexed(&mut self.code, 0x20, destination);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, destination);
+    }
+
+    fn emit_string_replace(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        from: &MlirValue,
+        to: &MlirValue,
+    ) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let from_len = self.alloc_anon_local(WasmValType::I32);
+        let to_len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let index = self.alloc_anon_local(WasmValType::I32);
+        let matched = self.alloc_anon_local(WasmValType::I32);
+        let start = self.alloc_anon_local(WasmValType::I32);
+        let destination = self.alloc_anon_local(WasmValType::I32);
+        let zero = self.alloc_anon_local(WasmValType::I32);
+        let total = self.alloc_anon_local(WasmValType::I64);
+        for (value, local) in [(text, len), (from, from_len), (to, to_len)] {
+            self.emit_get(value, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.push(0x42);
+            write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+            self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+            self.emit_get(value, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I64, 0);
+            self.code.push(0xA7);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.push(0xAD);
+        wasm_indexed(&mut self.code, 0x21, total);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, zero);
+        for copy in [false, true] {
+            if copy {
+                // `total` uses i64 so replacements cannot wrap a 32-bit allocation.
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.push(0x42);
+                write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.push(0xA7);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                self.call_runtime(FN_ALLOC);
+                self.emit_set(result, WasmValType::I32);
+                self.emit_get(result, WasmValType::I32);
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.emit_wasm_store(WasmValType::I64, 0);
+                for local in [start, destination] {
+                    wasm_i32(&mut self.code, 0);
+                    wasm_indexed(&mut self.code, 0x21, local);
+                }
+            }
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            wasm_indexed(&mut self.code, 0x20, from_len);
+            self.code.extend([0x04, 0x40]); // a zero-length pattern copies the input unchanged
+            self.code.extend([0x02, 0x40, 0x03, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, len);
+            self.code.extend([0x4F, 0x0D, 1]);
+            wasm_indexed(&mut self.code, 0x20, from_len);
+            wasm_indexed(&mut self.code, 0x20, len);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            self.code.extend([0x6B, 0x4B, 0x0D, 1]); // not enough bytes remain
+            self.emit_byte_match(text, from, cursor, from_len, index, matched);
+            wasm_indexed(&mut self.code, 0x20, matched);
+            self.code.extend([0x04, 0x40]);
+            if copy {
+                self.emit_copy_string_range(result, text, start, cursor, destination);
+                self.emit_copy_string_range(result, to, zero, to_len, destination);
+            } else {
+                wasm_indexed(&mut self.code, 0x20, total);
+                wasm_indexed(&mut self.code, 0x20, from_len);
+                self.code.extend([0xAD, 0x7D]); // subtract matched bytes
+                wasm_indexed(&mut self.code, 0x20, to_len);
+                self.code.extend([0xAD, 0x7C]);
+                wasm_indexed(&mut self.code, 0x21, total);
+            }
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, from_len);
+            self.code.push(0x6A);
+            if copy {
+                wasm_indexed(&mut self.code, 0x22, cursor);
+                wasm_indexed(&mut self.code, 0x21, start);
+            } else {
+                wasm_indexed(&mut self.code, 0x21, cursor);
+            }
+            self.code.push(0x05);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_i32(&mut self.code, 1);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            self.code.extend([0x0B, 0x0C, 0, 0x0B, 0x0B, 0x0B]);
+        }
+        self.emit_copy_string_range(result, text, start, len, destination);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_decode_utf8(
+        &mut self,
+        text: &MlirValue,
+        cursor: u32,
+        first: u32,
+        width: u32,
+        point: u32,
+        byte_index: u32,
+    ) {
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x21, first);
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]);
+        }
+        wasm_indexed(&mut self.code, 0x22, width);
+        wasm_i32(&mut self.code, 1);
+        self.code.extend([0x46, 0x04, 0x7F]);
+        wasm_indexed(&mut self.code, 0x20, first);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, first);
+        wasm_i32(&mut self.code, 127);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0x76, 0x71, 0x0B]);
+        wasm_indexed(&mut self.code, 0x21, point);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, byte_index);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, point);
+        wasm_i32(&mut self.code, 6);
+        self.code.push(0x74);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 63);
+        self.code.extend([0x71, 0x72]);
+        wasm_indexed(&mut self.code, 0x21, point);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, byte_index);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+    }
+
+    /// Classify a scalar for Final_Sigma: 0 other, 1 cased, 2 case-ignorable.
+    fn emit_case_context(&mut self, point: u32, class: u32, table: i32, ascii: i32) {
+        let low = self.alloc_anon_local(WasmValType::I32);
+        let high = self.alloc_anon_local(WasmValType::I32);
+        let mid = self.alloc_anon_local(WasmValType::I32);
+        let probe = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, point);
+        wasm_i32(&mut self.code, 128);
+        self.code.extend([0x49, 0x04, 0x40]);
+        wasm_i32(&mut self.code, ascii);
+        wasm_indexed(&mut self.code, 0x20, point);
+        self.code.extend([0x6A, 0x2D, 0, 0]);
+        wasm_indexed(&mut self.code, 0x21, class);
+        self.code.push(0x05);
+        for (local, value) in [
+            (low, 0),
+            (high, (CASE_CONTEXT_TABLE.len() / 12) as i32),
+            (class, 0),
+        ] {
+            wasm_i32(&mut self.code, value);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, low);
+        wasm_indexed(&mut self.code, 0x20, high);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, low);
+        wasm_indexed(&mut self.code, 0x20, high);
+        self.code.push(0x6A);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x76);
+        wasm_indexed(&mut self.code, 0x22, mid);
+        wasm_i32(&mut self.code, 12);
+        self.code.push(0x6C);
+        wasm_i32(&mut self.code, table);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, probe);
+        wasm_indexed(&mut self.code, 0x20, point);
+        wasm_indexed(&mut self.code, 0x20, probe);
+        self.emit_wasm_load(WasmValType::I32, 0);
+        self.code.extend([0x49, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, mid);
+        wasm_indexed(&mut self.code, 0x21, high);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, point);
+        wasm_indexed(&mut self.code, 0x20, probe);
+        self.emit_wasm_load(WasmValType::I32, 4);
+        self.code.extend([0x4B, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, mid);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, low);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, probe);
+        self.emit_wasm_load(WasmValType::I32, 8);
+        wasm_indexed(&mut self.code, 0x21, class);
+        self.code.extend([0x0C, 3, 0x0B, 0x0B]); // leave search block
+        self.code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B]);
+    }
+
+    fn emit_update_case_before(&mut self, class: u32, before: u32) {
+        wasm_indexed(&mut self.code, 0x20, class);
+        wasm_i32(&mut self.code, 2);
+        self.code.extend([0x47, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, class);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x46);
+        wasm_indexed(&mut self.code, 0x21, before);
+        self.code.push(0x0B);
+    }
+
+    fn emit_string_case(&mut self, result: &MlirValue, text: &MlirValue, upper: bool) {
+        let Some(table) = (if upper {
+            self.unicode_tables.upper
+        } else {
+            self.unicode_tables.lower
+        }) else {
+            self.unsupported.push("missing Unicode case table".into());
+            return;
+        };
+        let table_len = if upper {
+            UPPERCASE_TABLE.len()
+        } else {
+            LOWERCASE_TABLE.len()
+        };
+        let context_tables = if upper {
+            None
+        } else if let (Some(context), Some(ascii), Some(sigma)) = (
+            self.unicode_tables.context,
+            self.unicode_tables.ascii,
+            self.unicode_tables.final_sigma,
+        ) {
+            Some((context, ascii, sigma))
+        } else {
+            self.unsupported
+                .push("missing Unicode case context tables".into());
+            return;
+        };
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let first = self.alloc_anon_local(WasmValType::I32);
+        let width = self.alloc_anon_local(WasmValType::I32);
+        let point = self.alloc_anon_local(WasmValType::I32);
+        let byte_index = self.alloc_anon_local(WasmValType::I32);
+        let low = self.alloc_anon_local(WasmValType::I32);
+        let high = self.alloc_anon_local(WasmValType::I32);
+        let mid = self.alloc_anon_local(WasmValType::I32);
+        let entry = self.alloc_anon_local(WasmValType::I32);
+        let probe = self.alloc_anon_local(WasmValType::I32);
+        let source = self.alloc_anon_local(WasmValType::I32);
+        let size = self.alloc_anon_local(WasmValType::I32);
+        let destination = self.alloc_anon_local(WasmValType::I32);
+        let total = self.alloc_anon_local(WasmValType::I64);
+        let before = self.alloc_anon_local(WasmValType::I32);
+        let class = self.alloc_anon_local(WasmValType::I32);
+        let final_sigma = self.alloc_anon_local(WasmValType::I32);
+        let next_cursor = self.alloc_anon_local(WasmValType::I32);
+        let next_first = self.alloc_anon_local(WasmValType::I32);
+        let next_width = self.alloc_anon_local(WasmValType::I32);
+        let next_point = self.alloc_anon_local(WasmValType::I32);
+        let next_byte_index = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, total);
+        for copy in [false, true] {
+            if copy {
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.push(0x42);
+                write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.push(0xA7);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                self.call_runtime(FN_ALLOC);
+                self.emit_set(result, WasmValType::I32);
+                self.emit_get(result, WasmValType::I32);
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.emit_wasm_store(WasmValType::I64, 0);
+                wasm_i32(&mut self.code, 0);
+                wasm_indexed(&mut self.code, 0x21, destination);
+            }
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            if !upper {
+                wasm_i32(&mut self.code, 0);
+                wasm_indexed(&mut self.code, 0x21, before);
+            }
+            self.code.extend([0x02, 0x40, 0x03, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, len);
+            self.code.extend([0x4F, 0x0D, 1]);
+            self.emit_get(text, WasmValType::I32);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            self.code.extend([0x6A, 0x2D, 0, 8]);
+            wasm_indexed(&mut self.code, 0x22, first);
+            wasm_i32(&mut self.code, 128);
+            self.code.extend([0x49, 0x04, 0x40]); // ASCII fast path
+            wasm_i32(&mut self.code, 1);
+            wasm_indexed(&mut self.code, 0x21, width);
+            if copy {
+                self.emit_get(result, WasmValType::I32);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x20, destination);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x20, first);
+                wasm_i32(&mut self.code, i32::from(if upper { b'a' } else { b'A' }));
+                self.code.push(0x4F);
+                wasm_indexed(&mut self.code, 0x20, first);
+                wasm_i32(&mut self.code, i32::from(if upper { b'z' } else { b'Z' }));
+                self.code.extend([0x4D, 0x71, 0x04, 0x7F]);
+                wasm_indexed(&mut self.code, 0x20, first);
+                wasm_i32(&mut self.code, 32);
+                self.code.push(if upper { 0x6B } else { 0x6A });
+                self.code.push(0x05);
+                wasm_indexed(&mut self.code, 0x20, first);
+                self.code.extend([0x0B, 0x3A, 0, 0]);
+                wasm_indexed(&mut self.code, 0x20, destination);
+                wasm_i32(&mut self.code, 1);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x21, destination);
+            } else {
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.extend([0x42, 1, 0x7C]);
+                wasm_indexed(&mut self.code, 0x21, total);
+            }
+            if let Some((_, ascii, _)) = context_tables {
+                wasm_i32(&mut self.code, ascii);
+                wasm_indexed(&mut self.code, 0x20, first);
+                self.code.extend([0x6A, 0x2D, 0, 0]);
+                wasm_indexed(&mut self.code, 0x21, class);
+                self.emit_update_case_before(class, before);
+            }
+            self.code.push(0x05); // non-ASCII
+            self.emit_decode_utf8(text, cursor, first, width, point, byte_index);
+            if let Some((context, ascii, _)) = context_tables {
+                wasm_i32(&mut self.code, 0);
+                wasm_indexed(&mut self.code, 0x21, final_sigma);
+                wasm_indexed(&mut self.code, 0x20, point);
+                wasm_i32(&mut self.code, 0x03A3);
+                self.code.push(0x46);
+                wasm_indexed(&mut self.code, 0x20, before);
+                self.code.extend([0x71, 0x04, 0x40]);
+                wasm_i32(&mut self.code, 1);
+                wasm_indexed(&mut self.code, 0x21, final_sigma);
+                wasm_indexed(&mut self.code, 0x20, cursor);
+                wasm_indexed(&mut self.code, 0x20, width);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x21, next_cursor);
+                self.code.extend([0x02, 0x40, 0x03, 0x40]);
+                wasm_indexed(&mut self.code, 0x20, next_cursor);
+                wasm_indexed(&mut self.code, 0x20, len);
+                self.code.extend([0x4F, 0x0D, 1]);
+                self.emit_decode_utf8(
+                    text,
+                    next_cursor,
+                    next_first,
+                    next_width,
+                    next_point,
+                    next_byte_index,
+                );
+                self.emit_case_context(next_point, class, context, ascii);
+                wasm_indexed(&mut self.code, 0x20, class);
+                wasm_i32(&mut self.code, 2);
+                self.code.extend([0x47, 0x04, 0x40]); // first non-ignorable character
+                wasm_indexed(&mut self.code, 0x20, class);
+                wasm_i32(&mut self.code, 1);
+                self.code.extend([0x46, 0x04, 0x40]);
+                wasm_i32(&mut self.code, 0);
+                wasm_indexed(&mut self.code, 0x21, final_sigma);
+                self.code.push(0x0B);
+                self.code.extend([0x0C, 2, 0x0B]);
+                wasm_indexed(&mut self.code, 0x20, next_cursor);
+                wasm_indexed(&mut self.code, 0x20, next_width);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x21, next_cursor);
+                self.code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B]);
+                self.emit_case_context(point, class, context, ascii);
+                self.emit_update_case_before(class, before);
+            }
+            for (local, value) in [(low, 0), (high, (table_len / 16) as i32), (entry, 0)] {
+                wasm_i32(&mut self.code, value);
+                wasm_indexed(&mut self.code, 0x21, local);
+            }
+            self.code.extend([0x02, 0x40, 0x03, 0x40]); // binary search
+            wasm_indexed(&mut self.code, 0x20, low);
+            wasm_indexed(&mut self.code, 0x20, high);
+            self.code.extend([0x4F, 0x0D, 1]);
+            wasm_indexed(&mut self.code, 0x20, low);
+            wasm_indexed(&mut self.code, 0x20, high);
+            self.code.push(0x6A);
+            wasm_i32(&mut self.code, 1);
+            self.code.push(0x76);
+            wasm_indexed(&mut self.code, 0x22, mid);
+            wasm_i32(&mut self.code, 16);
+            self.code.push(0x6C);
+            wasm_i32(&mut self.code, table);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x22, probe);
+            self.emit_wasm_load(WasmValType::I32, 0);
+            wasm_indexed(&mut self.code, 0x20, point);
+            self.code.extend([0x46, 0x04, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, probe);
+            wasm_indexed(&mut self.code, 0x21, entry);
+            self.code.extend([0x0C, 2, 0x0B]);
+            wasm_indexed(&mut self.code, 0x20, probe);
+            self.emit_wasm_load(WasmValType::I32, 0);
+            wasm_indexed(&mut self.code, 0x20, point);
+            self.code.extend([0x49, 0x04, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, mid);
+            wasm_i32(&mut self.code, 1);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, low);
+            self.code.push(0x05);
+            wasm_indexed(&mut self.code, 0x20, mid);
+            wasm_indexed(&mut self.code, 0x21, high);
+            self.code.extend([0x0B, 0x0C, 0, 0x0B, 0x0B]);
+            wasm_indexed(&mut self.code, 0x20, entry);
+            self.code.extend([0x04, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, entry);
+            self.emit_wasm_load(WasmValType::I32, 4);
+            wasm_indexed(&mut self.code, 0x21, size);
+            wasm_indexed(&mut self.code, 0x20, entry);
+            wasm_i32(&mut self.code, 8);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, source);
+            self.code.push(0x05);
+            wasm_indexed(&mut self.code, 0x20, width);
+            wasm_indexed(&mut self.code, 0x21, size);
+            self.emit_get(text, WasmValType::I32);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            self.code.push(0x6A);
+            wasm_i32(&mut self.code, 8);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, source);
+            self.code.push(0x0B);
+            if let Some((_, _, sigma)) = context_tables {
+                wasm_indexed(&mut self.code, 0x20, final_sigma);
+                self.code.extend([0x04, 0x40]);
+                wasm_i32(&mut self.code, 2);
+                wasm_indexed(&mut self.code, 0x21, size);
+                wasm_i32(&mut self.code, sigma);
+                wasm_indexed(&mut self.code, 0x21, source);
+                self.code.push(0x0B);
+            }
+            if copy {
+                self.emit_get(result, WasmValType::I32);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x20, destination);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x20, source);
+                wasm_indexed(&mut self.code, 0x20, size);
+                self.code.extend([0xFC, 10, 0, 0]);
+                wasm_indexed(&mut self.code, 0x20, destination);
+                wasm_indexed(&mut self.code, 0x20, size);
+                self.code.push(0x6A);
+                wasm_indexed(&mut self.code, 0x21, destination);
+            } else {
+                wasm_indexed(&mut self.code, 0x20, total);
+                wasm_indexed(&mut self.code, 0x20, size);
+                self.code.extend([0xAD, 0x7C]);
+                wasm_indexed(&mut self.code, 0x21, total);
+            }
+            self.code.push(0x0B); // end ASCII branch
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, width);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        }
+    }
+
+    fn emit_string_trim(&mut self, result: &MlirValue, text: &MlirValue, method: &str) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let first = self.alloc_anon_local(WasmValType::I32);
+        let width = self.alloc_anon_local(WasmValType::I32);
+        let point = self.alloc_anon_local(WasmValType::I32);
+        let byte_index = self.alloc_anon_local(WasmValType::I32);
+        let start = self.alloc_anon_local(WasmValType::I32);
+        let end = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x22, len);
+        wasm_indexed(&mut self.code, 0x21, start); // len denotes no non-whitespace yet
+        for local in [cursor, end] {
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x21, first);
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]);
+        }
+        wasm_indexed(&mut self.code, 0x22, width);
+        wasm_i32(&mut self.code, 1);
+        self.code.extend([0x46, 0x04, 0x7F]); // if ASCII, produce first byte
+        wasm_indexed(&mut self.code, 0x20, first);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, first);
+        wasm_i32(&mut self.code, 127);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0x76, 0x71, 0x0B]); // first & (127 >> width)
+        wasm_indexed(&mut self.code, 0x21, point);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, byte_index);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, point);
+        wasm_i32(&mut self.code, 6);
+        self.code.push(0x74);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 63);
+        self.code.extend([0x71, 0x72]);
+        wasm_indexed(&mut self.code, 0x21, point);
+        wasm_indexed(&mut self.code, 0x20, byte_index);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, byte_index);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+
+        // Generate comparisons from the same Unicode table as native char::is_whitespace.
+        wasm_i32(&mut self.code, 0);
+        for &(lo, hi) in WHITE_SPACE_RANGES {
+            wasm_indexed(&mut self.code, 0x20, point);
+            wasm_i32(&mut self.code, lo);
+            if lo == hi {
+                self.code.push(0x46);
+            } else {
+                self.code.push(0x4F);
+                wasm_indexed(&mut self.code, 0x20, point);
+                wasm_i32(&mut self.code, hi);
+                self.code.extend([0x4D, 0x71]);
+            }
+            self.code.push(0x72);
+        }
+        self.code.extend([0x45, 0x04, 0x40]); // if not whitespace
+        wasm_indexed(&mut self.code, 0x20, start);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x21, start);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, end);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, width);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        if method == "trim_start" {
+            wasm_indexed(&mut self.code, 0x20, len);
+            wasm_indexed(&mut self.code, 0x21, end);
+        } else if method == "trim_end" {
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, start);
+        } else {
+            wasm_indexed(&mut self.code, 0x20, start);
+            wasm_indexed(&mut self.code, 0x20, len);
+            self.code.extend([0x46, 0x04, 0x40]);
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, start);
+            self.code.push(0x0B);
+        }
+        self.emit_owned_substring(result, text, start, end);
+    }
+
+    /// Allocate a copy of the in-bounds byte range [start, end).
+    fn emit_owned_substring(&mut self, result: &MlirValue, text: &MlirValue, start: u32, end: u32) {
+        let size = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, end);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, size);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.push(0xAD);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.emit_get(text, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, size);
+        self.code.extend([0xFC, 10, 0, 0]);
+    }
+
+    fn emit_floor_string_boundary(
+        &mut self,
+        text: &MlirValue,
+        offset: &MlirValue,
+        len: u32,
+        out: u32,
+    ) {
+        self.emit_get(offset, WasmValType::I64);
+        self.code.extend([0x42, 0, 0x53, 0x04, 0x7F]); // offset < 0
+        wasm_i32(&mut self.code, 0);
+        self.code.push(0x05);
+        self.emit_get(offset, WasmValType::I64);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0xAD, 0x56, 0x04, 0x7F]); // offset > len
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.push(0x05);
+        self.emit_get(offset, WasmValType::I64);
+        self.code.extend([0xA7, 0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x21, out);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, out);
+        self.code.extend([0x45, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, out);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]); // the end of the string is a boundary
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, out);
+        self.code.push(0x6A);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 0xC0);
+        self.code.push(0x71);
+        wasm_i32(&mut self.code, 0x80);
+        self.code.extend([0x47, 0x0D, 1]); // stop unless it is a continuation byte
+        wasm_indexed(&mut self.code, 0x20, out);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x21, out);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+    }
+
+    fn emit_string_slice(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        from: &MlirValue,
+        to: &MlirValue,
+    ) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let start = self.alloc_anon_local(WasmValType::I32);
+        let end = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.emit_floor_string_boundary(text, from, len, start);
+        self.emit_floor_string_boundary(text, to, len, end);
+        wasm_indexed(&mut self.code, 0x20, end);
+        wasm_indexed(&mut self.code, 0x20, start);
+        self.code.extend([0x49, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, start);
+        wasm_indexed(&mut self.code, 0x21, end);
+        self.code.push(0x0B);
+        self.emit_owned_substring(result, text, start, end);
+    }
+
+    fn emit_string_repeat(&mut self, result: &MlirValue, text: &MlirValue, count: &MlirValue) {
+        let len = self.alloc_anon_local(WasmValType::I64);
+        let times = self.alloc_anon_local(WasmValType::I64);
+        let total = self.alloc_anon_local(WasmValType::I64);
+        let written = self.alloc_anon_local(WasmValType::I32);
+        let chunk = self.alloc_anon_local(WasmValType::I32);
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.emit_get(count, WasmValType::I64);
+        self.code.extend([0x42, 0, 0x57, 0x04, 0x7E]); // count <= 0
+        self.code.extend([0x42, 0]);
+        self.code.push(0x05);
+        self.emit_get(count, WasmValType::I64);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x21, times);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x50, 0x45, 0x04, 0x40]); // len != 0
+        wasm_indexed(&mut self.code, 0x20, times);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x80, 0x56, 0x04, 0x40, 0x00, 0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, len);
+        wasm_indexed(&mut self.code, 0x20, times);
+        self.code.push(0x7E);
+        wasm_indexed(&mut self.code, 0x22, total);
+        self.code.push(0xA7);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.emit_wasm_store(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.code.extend([0x50, 0x45, 0x04, 0x40]); // skip copy when output is empty
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.emit_get(text, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.push(0xA7);
+        self.code.extend([0xFC, 10, 0, 0]);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, written);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, written);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.code.extend([0xA7, 0x4F, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, written);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x20, written);
+        self.code.extend([0x6B, 0x49, 0x04, 0x7F]); // min(written, total-written)
+        wasm_indexed(&mut self.code, 0x20, written);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x20, written);
+        self.code.extend([0x6B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x21, chunk);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, written);
+        self.code.push(0x6A);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, chunk);
+        self.code.extend([0xFC, 10, 0, 0]);
+        wasm_indexed(&mut self.code, 0x20, written);
+        wasm_indexed(&mut self.code, 0x20, chunk);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, written);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B]);
+    }
+
+    fn emit_string_pad(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        width: &MlirValue,
+        fill: &MlirValue,
+        left: bool,
+    ) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let fill_len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let char_count = self.alloc_anon_local(WasmValType::I64);
+        let pad_chars = self.alloc_anon_local(WasmValType::I64);
+        let unit_bytes = self.alloc_anon_local(WasmValType::I32);
+        let pad_bytes = self.alloc_anon_local(WasmValType::I32);
+        let total = self.alloc_anon_local(WasmValType::I64);
+        let dest = self.alloc_anon_local(WasmValType::I32);
+        let first = self.alloc_anon_local(WasmValType::I32);
+        let use_space = self.alloc_anon_local(WasmValType::I32);
+
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+
+        // Count UTF-8 scalar values in `text`: bytes with `(b & 0xC0) != 0x80`.
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, char_count);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 0xC0);
+        self.code.push(0x71);
+        wasm_i32(&mut self.code, 0x80);
+        self.code.extend([0x47, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, char_count);
+        self.code.extend([0x42, 1, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, char_count);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+
+        // `pad_chars = max(0, width - char_count)` (also 0 when `width <= 0`).
+        self.emit_get(width, WasmValType::I64);
+        wasm_indexed(&mut self.code, 0x20, char_count);
+        self.code.extend([0x55, 0x04, 0x7E]); // width > char_count
+        self.emit_get(width, WasmValType::I64);
+        wasm_indexed(&mut self.code, 0x20, char_count);
+        self.code.push(0x7D);
+        self.code.push(0x05);
+        self.code.extend([0x42, 0]);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x21, pad_chars);
+
+        // Determine first character of `fill` (default `' '` if empty).
+        self.emit_get(fill, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x22, fill_len);
+        self.code.extend([0x45, 0x04, 0x40]); // fill is empty -> space
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, use_space);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, unit_bytes);
+        self.code.push(0x05);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, use_space);
+        self.emit_get(fill, WasmValType::I32);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x21, first);
+        wasm_i32(&mut self.code, 1);
+        for threshold in [0xC0, 0xE0, 0xF0] {
+            wasm_indexed(&mut self.code, 0x20, first);
+            wasm_i32(&mut self.code, threshold);
+            self.code.extend([0x4F, 0x6A]);
+        }
+        wasm_indexed(&mut self.code, 0x21, unit_bytes);
+        self.code.push(0x0B);
+
+        // Guard total byte size before allocation: `pad_chars <= (i32::MAX - 16 - len) / unit_bytes`.
+        wasm_indexed(&mut self.code, 0x20, pad_chars);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0xAD, 0x7D]);
+        wasm_indexed(&mut self.code, 0x20, unit_bytes);
+        self.code.extend([0xAD, 0x80, 0x56, 0x04, 0x40, 0x00, 0x0B]);
+
+        wasm_indexed(&mut self.code, 0x20, pad_chars);
+        wasm_indexed(&mut self.code, 0x20, unit_bytes);
+        self.code.extend([0xAD, 0x7E, 0xA7]);
+        wasm_indexed(&mut self.code, 0x21, pad_bytes);
+
+        wasm_indexed(&mut self.code, 0x20, len);
+        wasm_indexed(&mut self.code, 0x20, pad_bytes);
+        self.code.extend([0x6A, 0xAD]);
+        wasm_indexed(&mut self.code, 0x22, total);
+        self.code.push(0xA7);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        self.call_runtime(FN_ALLOC);
+        self.emit_set(result, WasmValType::I32);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, total);
+        self.emit_wasm_store(WasmValType::I64, 0);
+
+        // Write `text` at offset `pad_bytes` (pad_left) or `0` (pad_right).
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        if left {
+            wasm_indexed(&mut self.code, 0x20, pad_bytes);
+            self.code.push(0x6A);
+        }
+        self.emit_get(text, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0xFC, 10, 0, 0]);
+
+        // Write `pad_bytes` of repeated fill character at offset `0` (pad_left) or `len` (pad_right).
+        if left {
+            wasm_i32(&mut self.code, 0);
+        } else {
+            wasm_indexed(&mut self.code, 0x20, len);
+        }
+        wasm_indexed(&mut self.code, 0x21, dest);
+        wasm_i32(&mut self.code, 0);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, pad_bytes);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_indexed(&mut self.code, 0x20, use_space);
+        self.code.extend([0x04, 0x40]);
+        self.emit_get(result, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, dest);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        wasm_i32(&mut self.code, i32::from(b' '));
+        self.code.extend([0x3A, 0, 8]);
+        self.code.push(0x05);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, dest);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6A);
+        self.emit_get(fill, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, unit_bytes);
+        self.code.extend([0xFC, 10, 0, 0]);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, unit_bytes);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+    }
+
+    fn emit_string_parse_int(&mut self, result: &MlirValue, text: &MlirValue, return_value: bool) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let byte = self.alloc_anon_local(WasmValType::I32);
+        let neg = self.alloc_anon_local(WasmValType::I32);
+        let ok = self.alloc_anon_local(WasmValType::I32);
+        let acc = self.alloc_anon_local(WasmValType::I64);
+        let limit = self.alloc_anon_local(WasmValType::I64);
+        let digit = self.alloc_anon_local(WasmValType::I64);
+
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        for local in [cursor, neg, ok] {
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, acc);
+
+        self.code.extend([0x02, 0x40]); // parse block
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x45, 0x0D, 0]); // empty -> fail
+        self.emit_get(text, WasmValType::I32);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, i32::from(b'-'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, neg);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        wasm_i32(&mut self.code, i32::from(b'+'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0B, 0x0B]);
+
+        // Must have at least one digit after optional sign.
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 0]);
+
+        // `limit = neg ? (i64::MAX as u64 + 1) : i64::MAX as u64`.
+        wasm_indexed(&mut self.code, 0x20, neg);
+        self.code.extend([0x04, 0x7E]);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::MIN); // 0x8000_0000_0000_0000 as u64 = 9223372036854775808
+        self.code.push(0x05);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::MAX);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x21, limit);
+
+        self.code.extend([0x02, 0x40, 0x03, 0x40]); // digit loop (depth 0=loop, 1=done, 2=fail)
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, i32::from(b'0'));
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, 10);
+        self.code.extend([0x4F, 0x0D, 2]); // unsigned >= 10 -> not an ASCII digit -> fail
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.push(0xAD);
+        wasm_indexed(&mut self.code, 0x21, digit);
+        // Overflow check: `acc > (limit - digit) / 10` (unsigned).
+        wasm_indexed(&mut self.code, 0x20, acc);
+        wasm_indexed(&mut self.code, 0x20, limit);
+        wasm_indexed(&mut self.code, 0x20, digit);
+        self.code.push(0x7D);
+        self.code.extend([0x42, 10, 0x80, 0x56, 0x0D, 2]);
+        // `acc = acc * 10 + digit`
+        wasm_indexed(&mut self.code, 0x20, acc);
+        self.code.extend([0x42, 10, 0x7E]);
+        wasm_indexed(&mut self.code, 0x20, digit);
+        self.code.push(0x7C);
+        wasm_indexed(&mut self.code, 0x21, acc);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, ok);
+        self.code.push(0x0B); // end parse block
+
+        if return_value {
+            wasm_indexed(&mut self.code, 0x20, ok);
+            self.code.extend([0x04, 0x7E]);
+            wasm_indexed(&mut self.code, 0x20, neg);
+            self.code.extend([0x04, 0x7E, 0x42, 0]);
+            wasm_indexed(&mut self.code, 0x20, acc);
+            self.code.push(0x7D);
+            self.code.push(0x05);
+            wasm_indexed(&mut self.code, 0x20, acc);
+            self.code.push(0x0B);
+            self.code.push(0x05);
+            self.code.extend([0x42, 0, 0x0B]);
+            self.emit_set(result, WasmValType::I64);
+        } else {
+            wasm_indexed(&mut self.code, 0x20, ok);
+            self.emit_set(result, WasmValType::I32);
+        }
+    }
+
+    /// Computes the unsigned 128-bit product `a * b` into `(out_hi, out_lo)` (all `i64` locals).
+    fn emit_mul_u64_hi_lo(&mut self, a: u32, b: u32, out_hi: u32, out_lo: u32) {
+        let a_lo = self.alloc_anon_local(WasmValType::I64);
+        let a_hi = self.alloc_anon_local(WasmValType::I64);
+        let b_lo = self.alloc_anon_local(WasmValType::I64);
+        let b_hi = self.alloc_anon_local(WasmValType::I64);
+        let p0 = self.alloc_anon_local(WasmValType::I64);
+        let p1 = self.alloc_anon_local(WasmValType::I64);
+        let p2 = self.alloc_anon_local(WasmValType::I64);
+        let mid = self.alloc_anon_local(WasmValType::I64);
+
+        for (src, lo, hi) in [(a, a_lo, a_hi), (b, b_lo, b_hi)] {
+            wasm_indexed(&mut self.code, 0x20, src);
+            self.code.push(0x42);
+            write_i64_leb(&mut self.code, 0xFFFF_FFFF);
+            self.code.push(0x83);
+            wasm_indexed(&mut self.code, 0x21, lo);
+            wasm_indexed(&mut self.code, 0x20, src);
+            self.code.extend([0x42, 32, 0x88]);
+            wasm_indexed(&mut self.code, 0x21, hi);
+        }
+        for (x, y, dst) in [(a_lo, b_lo, p0), (a_lo, b_hi, p1), (a_hi, b_lo, p2)] {
+            wasm_indexed(&mut self.code, 0x20, x);
+            wasm_indexed(&mut self.code, 0x20, y);
+            self.code.push(0x7E);
+            wasm_indexed(&mut self.code, 0x21, dst);
+        }
+        // `mid = (p0 >> 32) + (p1 & 0xFFFFFFFF) + (p2 & 0xFFFFFFFF)`
+        wasm_indexed(&mut self.code, 0x20, p0);
+        self.code.extend([0x42, 32, 0x88]);
+        for p in [p1, p2] {
+            wasm_indexed(&mut self.code, 0x20, p);
+            self.code.push(0x42);
+            write_i64_leb(&mut self.code, 0xFFFF_FFFF);
+            self.code.extend([0x83, 0x7C]);
+        }
+        wasm_indexed(&mut self.code, 0x21, mid);
+
+        // `out_lo = (p0 & 0xFFFFFFFF) | (mid << 32)`
+        wasm_indexed(&mut self.code, 0x20, p0);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 0xFFFF_FFFF);
+        self.code.push(0x83);
+        wasm_indexed(&mut self.code, 0x20, mid);
+        self.code.extend([0x42, 32, 0x86, 0x84]);
+        wasm_indexed(&mut self.code, 0x21, out_lo);
+
+        // `out_hi = (a_hi * b_hi) + (p1 >> 32) + (p2 >> 32) + (mid >> 32)`
+        wasm_indexed(&mut self.code, 0x20, a_hi);
+        wasm_indexed(&mut self.code, 0x20, b_hi);
+        self.code.push(0x7E);
+        for p in [p1, p2, mid] {
+            wasm_indexed(&mut self.code, 0x20, p);
+            self.code.extend([0x42, 32, 0x88, 0x7C]);
+        }
+        wasm_indexed(&mut self.code, 0x21, out_hi);
+    }
+
+    fn emit_string_parse_float(
+        &mut self,
+        result: &MlirValue,
+        text: &MlirValue,
+        return_value: bool,
+    ) {
+        let pow5_table = if return_value {
+            let Some(table) = self.unicode_tables.pow5 else {
+                self.unsupported
+                    .push("missing WASM power-of-5 table for str.parse_float".into());
+                return;
+            };
+            Some(table)
+        } else {
+            None
+        };
+
+        let len = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let rem = self.alloc_anon_local(WasmValType::I32);
+        let byte = self.alloc_anon_local(WasmValType::I32);
+        let neg = self.alloc_anon_local(WasmValType::I32);
+        let ok = self.alloc_anon_local(WasmValType::I32);
+        // special: 0 = decimal, 1 = inf, 2 = nan
+        let special = self.alloc_anon_local(WasmValType::I32);
+        let digits_seen = self.alloc_anon_local(WasmValType::I32);
+        let sig_digits = self.alloc_anon_local(WasmValType::I32);
+        let mantissa = self.alloc_anon_local(WasmValType::I64);
+        let exp10 = self.alloc_anon_local(WasmValType::I32);
+        let exp_neg = self.alloc_anon_local(WasmValType::I32);
+        let exp_digits = self.alloc_anon_local(WasmValType::I32);
+        let exp_val = self.alloc_anon_local(WasmValType::I32);
+        let truncated = self.alloc_anon_local(WasmValType::I32);
+
+        self.emit_get(text, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, len);
+        for local in [
+            cursor,
+            neg,
+            ok,
+            special,
+            digits_seen,
+            sig_digits,
+            exp10,
+            exp_neg,
+            exp_digits,
+            exp_val,
+            truncated,
+        ] {
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, mantissa);
+
+        self.code.extend([0x02, 0x40]); // outer parse block
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x45, 0x0D, 0]); // empty -> fail
+
+        // Optional leading '+' or '-'.
+        self.emit_get(text, WasmValType::I32);
+        self.code.extend([0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, i32::from(b'-'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, neg);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        wasm_i32(&mut self.code, i32::from(b'+'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0B, 0x0B]);
+
+        wasm_indexed(&mut self.code, 0x20, len);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, rem);
+        self.code.extend([0x45, 0x0D, 0]); // sign only -> fail
+
+        // Case-insensitive special literals: "nan", "inf", "infinity".
+        let check_ascii_word = |this: &mut Self, word: &[u8], kind: i32| {
+            wasm_indexed(&mut this.code, 0x20, rem);
+            wasm_i32(&mut this.code, word.len() as i32);
+            this.code.extend([0x46, 0x04, 0x40]);
+            for (idx, &expected_ch) in word.iter().enumerate() {
+                this.emit_get(text, WasmValType::I32);
+                wasm_indexed(&mut this.code, 0x20, cursor);
+                this.code.push(0x6A);
+                this.code.extend([0x2D, 0, (8 + idx) as u8]);
+                wasm_i32(&mut this.code, 0x20);
+                this.code.push(0x72);
+                wasm_i32(&mut this.code, i32::from(expected_ch));
+                this.code.push(0x46);
+                if idx > 0 {
+                    this.code.push(0x71);
+                }
+            }
+            this.code.extend([0x04, 0x40]);
+            wasm_i32(&mut this.code, kind);
+            wasm_indexed(&mut this.code, 0x21, special);
+            wasm_i32(&mut this.code, 1);
+            wasm_indexed(&mut this.code, 0x21, ok);
+            this.code.extend([0x0C, 2, 0x0B, 0x0B]);
+        };
+        check_ascii_word(self, b"nan", 2);
+        check_ascii_word(self, b"inf", 1);
+        check_ascii_word(self, b"infinity", 1);
+
+        // Integer part digits.
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, i32::from(b'0'));
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, 10);
+        self.code.extend([0x4F, 0x0D, 1]); // stop at non-digit
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, digits_seen);
+        // Accumulate up to 19 significant digits (skipping leading zeros).
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_i32(&mut self.code, 19);
+        self.code.extend([0x49, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0x72, 0x04, 0x40]); // sig_digits != 0 || byte != 0
+        wasm_indexed(&mut self.code, 0x20, mantissa);
+        self.code.extend([0x42, 10, 0x7E]);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0xAD, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, mantissa);
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, sig_digits);
+        self.code.push(0x0B);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, exp10);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, truncated);
+        self.code.extend([0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+
+        // Optional '.' and fractional digits.
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x49, 0x04, 0x40]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, i32::from(b'.'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, i32::from(b'0'));
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, 10);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, digits_seen);
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_i32(&mut self.code, 19);
+        self.code.extend([0x49, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0x72, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, mantissa);
+        self.code.extend([0x42, 10, 0x7E]);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0xAD, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, mantissa);
+        wasm_indexed(&mut self.code, 0x20, sig_digits);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, sig_digits);
+        self.code.push(0x0B);
+        // Every fractional digit before 19 sig digits shifts decimal point left by 1.
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x21, exp10);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.extend([0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, truncated);
+        self.code.extend([0x0B, 0x0B]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B, 0x0B, 0x0B]);
+
+        // Must have seen at least one digit in integer or fractional part.
+        wasm_indexed(&mut self.code, 0x20, digits_seen);
+        self.code.extend([0x45, 0x0D, 0]);
+
+        // Optional exponent ('e' | 'E') ('+' | '-')? digits+.
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x49, 0x04, 0x40]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, 0x20);
+        self.code.push(0x72);
+        wasm_i32(&mut self.code, i32::from(b'e'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x49, 0x04, 0x40]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, i32::from(b'-'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, exp_neg);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        wasm_i32(&mut self.code, i32::from(b'+'));
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0B, 0x0B, 0x0B]);
+
+        self.code.extend([0x02, 0x40, 0x03, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x4F, 0x0D, 1]);
+        self.emit_get(text, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        self.code.extend([0x6A, 0x2D, 0, 8]);
+        wasm_i32(&mut self.code, i32::from(b'0'));
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x22, byte);
+        wasm_i32(&mut self.code, 10);
+        self.code.extend([0x4F, 0x0D, 1]);
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, exp_digits);
+        // Saturate exponent magnitude at 100_000 to avoid `i32` wraparound.
+        wasm_indexed(&mut self.code, 0x20, exp_val);
+        wasm_i32(&mut self.code, 100_000);
+        self.code.extend([0x48, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, exp_val);
+        wasm_i32(&mut self.code, 10);
+        self.code.push(0x6C);
+        wasm_indexed(&mut self.code, 0x20, byte);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, exp_val);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_i32(&mut self.code, 1);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, cursor);
+        self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+
+        // Exponent marker must be followed by at least one digit.
+        wasm_indexed(&mut self.code, 0x20, exp_digits);
+        self.code.extend([0x45, 0x0D, 2]);
+        wasm_indexed(&mut self.code, 0x20, exp_neg);
+        self.code.extend([0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_indexed(&mut self.code, 0x20, exp_val);
+        self.code.push(0x6B);
+        wasm_indexed(&mut self.code, 0x21, exp10);
+        self.code.push(0x05);
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_indexed(&mut self.code, 0x20, exp_val);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, exp10);
+        self.code.extend([0x0B, 0x0B, 0x0B]);
+
+        // Must consume entire string.
+        wasm_indexed(&mut self.code, 0x20, cursor);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0x47, 0x0D, 0]);
+
+        wasm_i32(&mut self.code, 1);
+        wasm_indexed(&mut self.code, 0x21, ok);
+        self.code.push(0x0B); // end outer parse block
+
+        if !return_value {
+            wasm_indexed(&mut self.code, 0x20, ok);
+            self.emit_set(result, WasmValType::I32);
+            return;
+        }
+
+        // Convert parsed `(ok, neg, special, mantissa, exp10, truncated)` to IEEE-754 `f64`.
+        let pow5_base = pow5_table.unwrap();
+        let sign_bits = self.alloc_anon_local(WasmValType::I64);
+        let out_bits = self.alloc_anon_local(WasmValType::I64);
+        let lz = self.alloc_anon_local(WasmValType::I64);
+        let w = self.alloc_anon_local(WasmValType::I64);
+        let entry = self.alloc_anon_local(WasmValType::I32);
+        let p_hi = self.alloc_anon_local(WasmValType::I64);
+        let p_lo = self.alloc_anon_local(WasmValType::I64);
+        let p_exp2 = self.alloc_anon_local(WasmValType::I64);
+        let prod_hi = self.alloc_anon_local(WasmValType::I64);
+        let prod_lo = self.alloc_anon_local(WasmValType::I64);
+        let low_hi = self.alloc_anon_local(WasmValType::I64);
+        let low_lo = self.alloc_anon_local(WasmValType::I64);
+        let prod_lo_new = self.alloc_anon_local(WasmValType::I64);
+        let upper_bit = self.alloc_anon_local(WasmValType::I64);
+        let biased_exp = self.alloc_anon_local(WasmValType::I64);
+        let shift = self.alloc_anon_local(WasmValType::I64);
+        let sig = self.alloc_anon_local(WasmValType::I64);
+        let half_bit = self.alloc_anon_local(WasmValType::I64);
+        let sticky = self.alloc_anon_local(WasmValType::I32);
+
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        wasm_indexed(&mut self.code, 0x20, neg);
+        self.code.extend([0xAD, 0x42, 63, 0x86]);
+        wasm_indexed(&mut self.code, 0x21, sign_bits);
+
+        self.code.extend([0x02, 0x40]); // convert block
+        wasm_indexed(&mut self.code, 0x20, ok);
+        self.code.extend([0x45, 0x0D, 0]); // invalid -> 0.0
+
+        // Special values: 1 = inf, 2 = nan.
+        wasm_indexed(&mut self.code, 0x20, special);
+        wasm_i32(&mut self.code, 1);
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 0x7FF0_0000_0000_0000u64 as i64);
+        self.code.push(0x84);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        wasm_indexed(&mut self.code, 0x20, special);
+        wasm_i32(&mut self.code, 2);
+        self.code.extend([0x46, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 0x7FF8_0000_0000_0000u64 as i64);
+        self.code.push(0x84);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        // Zero mantissa -> signed zero.
+        wasm_indexed(&mut self.code, 0x20, mantissa);
+        self.code.extend([0x50, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        // Exponent out of table range -> signed infinity or signed zero.
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_i32(&mut self.code, POW5_MAX_EXP);
+        self.code.extend([0x4A, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 0x7FF0_0000_0000_0000u64 as i64);
+        self.code.push(0x84);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_i32(&mut self.code, POW5_MIN_EXP);
+        self.code.extend([0x48, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        // Normalize `mantissa` to bit 63 (`w = mantissa << clz(mantissa)`).
+        wasm_indexed(&mut self.code, 0x20, mantissa);
+        self.code.push(0x79); // i64.clz
+        wasm_indexed(&mut self.code, 0x21, lz);
+        wasm_indexed(&mut self.code, 0x20, mantissa);
+        wasm_indexed(&mut self.code, 0x20, lz);
+        self.code.push(0x86);
+        wasm_indexed(&mut self.code, 0x21, w);
+
+        // Look up `(p_hi, p_lo, p_exp2)` at `pow5_base + (exp10 - POW5_MIN_EXP) * 24`.
+        wasm_indexed(&mut self.code, 0x20, exp10);
+        wasm_i32(&mut self.code, POW5_MIN_EXP);
+        self.code.push(0x6B);
+        wasm_i32(&mut self.code, 24);
+        self.code.push(0x6C);
+        wasm_i32(&mut self.code, pow5_base);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x22, entry);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x21, p_hi);
+        wasm_indexed(&mut self.code, 0x20, entry);
+        self.emit_wasm_load(WasmValType::I64, 8);
+        wasm_indexed(&mut self.code, 0x21, p_lo);
+        wasm_indexed(&mut self.code, 0x20, entry);
+        self.emit_wasm_load(WasmValType::I64, 16);
+        wasm_indexed(&mut self.code, 0x21, p_exp2);
+
+        // 128-bit product `(prod_hi, prod_lo) = w * p_hi + ((w * p_lo) >> 64)`.
+        self.emit_mul_u64_hi_lo(w, p_hi, prod_hi, prod_lo);
+        self.emit_mul_u64_hi_lo(w, p_lo, low_hi, low_lo);
+        wasm_indexed(&mut self.code, 0x20, prod_lo);
+        wasm_indexed(&mut self.code, 0x20, low_hi);
+        self.code.push(0x7C);
+        wasm_indexed(&mut self.code, 0x22, prod_lo_new);
+        wasm_indexed(&mut self.code, 0x20, prod_lo);
+        self.code.extend([0x54, 0x04, 0x40]); // unsigned carry into prod_hi
+        wasm_indexed(&mut self.code, 0x20, prod_hi);
+        self.code.extend([0x42, 1, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, prod_hi);
+        self.code.push(0x0B);
+        wasm_indexed(&mut self.code, 0x20, prod_lo_new);
+        wasm_indexed(&mut self.code, 0x21, prod_lo);
+
+        // `upper_bit = prod_hi >> 63` (0 or 1); `biased_exp = p_exp2 + 63 - lz + upper_bit + 1023`.
+        wasm_indexed(&mut self.code, 0x20, prod_hi);
+        self.code.extend([0x42, 63, 0x88]);
+        wasm_indexed(&mut self.code, 0x21, upper_bit);
+        wasm_indexed(&mut self.code, 0x20, p_exp2);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 63 + 1023);
+        self.code.push(0x7C);
+        wasm_indexed(&mut self.code, 0x20, lz);
+        self.code.push(0x7D);
+        wasm_indexed(&mut self.code, 0x20, upper_bit);
+        self.code.push(0x7C);
+        wasm_indexed(&mut self.code, 0x21, biased_exp);
+
+        // `shift = 10 + upper_bit`; for subnormals (`biased_exp <= 0`), add `1 - biased_exp`.
+        self.code.extend([0x42, 10]);
+        wasm_indexed(&mut self.code, 0x20, upper_bit);
+        self.code.push(0x7C);
+        wasm_indexed(&mut self.code, 0x21, shift);
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.extend([0x42, 0, 0x57, 0x04, 0x40]); // biased_exp <= 0
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code.extend([0x42, 1]);
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.extend([0x7D, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, shift);
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, biased_exp);
+        self.code.push(0x0B);
+
+        // If `shift > 64`, value underflows below half of min subnormal -> signed zero.
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 64);
+        self.code.extend([0x55, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        // Compute `sig`, `half_bit`, `sticky` (handling `shift == 64` cleanly without shift wrap).
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 64);
+        self.code.extend([0x51, 0x04, 0x7E, 0x42, 0, 0x05]);
+        wasm_indexed(&mut self.code, 0x20, prod_hi);
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code.extend([0x88, 0x0B]);
+        wasm_indexed(&mut self.code, 0x21, sig);
+
+        wasm_indexed(&mut self.code, 0x20, prod_hi);
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code.extend([0x42, 1, 0x7D, 0x88, 0x42, 1, 0x83]);
+        wasm_indexed(&mut self.code, 0x21, half_bit);
+
+        // `sticky = ((prod_hi & ((1 << (shift - 1)) - 1)) != 0) || (prod_lo != 0) || (low_lo != 0) || (truncated != 0)`
+        wasm_indexed(&mut self.code, 0x20, prod_hi);
+        self.code.extend([0x42, 1]);
+        wasm_indexed(&mut self.code, 0x20, shift);
+        self.code
+            .extend([0x42, 1, 0x7D, 0x86, 0x42, 1, 0x7D, 0x83, 0x42, 0, 0x52]);
+        wasm_indexed(&mut self.code, 0x20, prod_lo);
+        self.code.extend([0x42, 0, 0x52, 0x72]);
+        wasm_indexed(&mut self.code, 0x20, low_lo);
+        self.code.extend([0x42, 0, 0x52, 0x72]);
+        wasm_indexed(&mut self.code, 0x20, truncated);
+        self.code.push(0x72);
+        wasm_indexed(&mut self.code, 0x21, sticky);
+
+        // Round to nearest, ties to even: `if half_bit != 0 && (sticky != 0 || (sig & 1) != 0) { sig += 1 }`.
+        wasm_indexed(&mut self.code, 0x20, half_bit);
+        self.code.extend([0x42, 0, 0x52]);
+        wasm_indexed(&mut self.code, 0x20, sticky);
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code
+            .extend([0x42, 1, 0x83, 0x42, 0, 0x52, 0x72, 0x71, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code.extend([0x42, 1, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, sig);
+        self.code.push(0x0B);
+
+        // Carry out of 53-bit significand (`sig == 1 << 53`).
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 1i64 << 53);
+        self.code.extend([0x51, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code.extend([0x42, 1, 0x88]);
+        wasm_indexed(&mut self.code, 0x21, sig);
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.extend([0x42, 1, 0x7C]);
+        wasm_indexed(&mut self.code, 0x21, biased_exp);
+        self.code.push(0x0B);
+
+        // Subnormal rounded up to minimum normal (`biased_exp == 0 && (sig & (1 << 52)) != 0`).
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.push(0x50);
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 1i64 << 52);
+        self.code.extend([0x83, 0x42, 0, 0x52, 0x71, 0x04, 0x40]);
+        self.code.extend([0x42, 1]);
+        wasm_indexed(&mut self.code, 0x21, biased_exp);
+        self.code.push(0x0B);
+
+        // Overflow to infinity (`biased_exp >= 2047`).
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 2047);
+        self.code.extend([0x59, 0x04, 0x40]);
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, 0x7FF0_0000_0000_0000u64 as i64);
+        self.code.push(0x84);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.extend([0x0C, 1, 0x0B]);
+
+        // Pack IEEE-754 `f64` bits.
+        wasm_indexed(&mut self.code, 0x20, sign_bits);
+        wasm_indexed(&mut self.code, 0x20, biased_exp);
+        self.code.extend([0x42, 52, 0x86, 0x84]);
+        wasm_indexed(&mut self.code, 0x20, sig);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, (1i64 << 52) - 1);
+        self.code.extend([0x83, 0x84]);
+        wasm_indexed(&mut self.code, 0x21, out_bits);
+        self.code.push(0x0B); // end convert block
+
+        wasm_indexed(&mut self.code, 0x20, out_bits);
+        self.code.push(0xBF); // f64.reinterpret_i64
+        self.emit_set(result, WasmValType::F64);
+    }
+
+    fn emit_join_copy(&mut self, result: &MlirValue, source: u32, destination: u32) {
+        let len = self.alloc_anon_local(WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x20, source);
+        self.emit_wasm_load(WasmValType::I32, 0);
+        wasm_indexed(&mut self.code, 0x21, len);
+        self.emit_get(result, WasmValType::I32);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, destination);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, source);
+        wasm_i32(&mut self.code, 8);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.extend([0xFC, 10, 0, 0]);
+        wasm_indexed(&mut self.code, 0x20, destination);
+        wasm_indexed(&mut self.code, 0x20, len);
+        self.code.push(0x6A);
+        wasm_indexed(&mut self.code, 0x21, destination);
+    }
+
+    fn emit_string_join(&mut self, result: &MlirValue, list: &MlirValue, separator: &MlirValue) {
+        let count = self.alloc_anon_local(WasmValType::I32);
+        let buffer = self.alloc_anon_local(WasmValType::I32);
+        let stride = self.alloc_anon_local(WasmValType::I32);
+        let separator_ptr = self.alloc_anon_local(WasmValType::I32);
+        let separator_len = self.alloc_anon_local(WasmValType::I64);
+        let part = self.alloc_anon_local(WasmValType::I32);
+        let cursor = self.alloc_anon_local(WasmValType::I32);
+        let destination = self.alloc_anon_local(WasmValType::I32);
+        let total = self.alloc_anon_local(WasmValType::I64);
+        self.emit_get(list, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::from(i32::MAX / 16));
+        self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.emit_get(list, WasmValType::I32);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        self.code.push(0xA7);
+        wasm_indexed(&mut self.code, 0x21, count);
+        for (offset, local) in [(LIST_BUFFER, buffer), (LIST_STRIDE, stride)] {
+            self.emit_get(list, WasmValType::I32);
+            self.emit_wasm_load(WasmValType::I32, offset);
+            wasm_indexed(&mut self.code, 0x21, local);
+        }
+        self.emit_get(separator, WasmValType::I32);
+        wasm_indexed(&mut self.code, 0x22, separator_ptr);
+        self.emit_wasm_load(WasmValType::I64, 0);
+        wasm_indexed(&mut self.code, 0x22, separator_len);
+        self.code.push(0x42);
+        write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+        self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+        self.code.extend([0x42, 0]);
+        wasm_indexed(&mut self.code, 0x21, total);
+        for copy in [false, true] {
+            if copy {
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.code.push(0xA7);
+                wasm_i32(&mut self.code, 8);
+                self.code.push(0x6A);
+                self.call_runtime(FN_ALLOC);
+                self.emit_set(result, WasmValType::I32);
+                self.emit_get(result, WasmValType::I32);
+                wasm_indexed(&mut self.code, 0x20, total);
+                self.emit_wasm_store(WasmValType::I64, 0);
+                wasm_i32(&mut self.code, 0);
+                wasm_indexed(&mut self.code, 0x21, destination);
+            }
+            wasm_i32(&mut self.code, 0);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            self.code.extend([0x02, 0x40, 0x03, 0x40]);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, count);
+            self.code.extend([0x4F, 0x0D, 1]);
+            wasm_indexed(&mut self.code, 0x20, buffer);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_indexed(&mut self.code, 0x20, stride);
+            self.code.extend([0x6C, 0x6A]);
+            self.emit_wasm_load(WasmValType::I32, 0);
+            wasm_indexed(&mut self.code, 0x21, part);
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            self.code.extend([0x04, 0x40]); // separator precedes every item except the first
+            if copy {
+                self.emit_join_copy(result, separator_ptr, destination);
+            } else {
+                wasm_indexed(&mut self.code, 0x20, total);
+                wasm_indexed(&mut self.code, 0x20, separator_len);
+                self.code.push(0x7C);
+                wasm_indexed(&mut self.code, 0x21, total);
+            }
+            self.code.push(0x0B);
+            if copy {
+                self.emit_join_copy(result, part, destination);
+            } else {
+                wasm_indexed(&mut self.code, 0x20, part);
+                self.emit_wasm_load(WasmValType::I64, 0);
+                self.code.push(0x42);
+                write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+                wasm_indexed(&mut self.code, 0x20, total);
+                wasm_indexed(&mut self.code, 0x20, part);
+                self.emit_wasm_load(WasmValType::I64, 0);
+                self.code.push(0x7C);
+                wasm_indexed(&mut self.code, 0x22, total);
+                self.code.push(0x42);
+                write_i64_leb(&mut self.code, i64::from(i32::MAX - 16));
+                self.code.extend([0x56, 0x04, 0x40, 0x00, 0x0B]);
+            }
+            wasm_indexed(&mut self.code, 0x20, cursor);
+            wasm_i32(&mut self.code, 1);
+            self.code.push(0x6A);
+            wasm_indexed(&mut self.code, 0x21, cursor);
+            self.code.extend([0x0C, 0, 0x0B, 0x0B]);
+        }
+    }
+
     fn emit_string_interp(&mut self, result: &MlirValue, parts: &[(MlirValue, MlirType)]) {
         // Accumulate lengths in i64 so a sum cannot wrap in the 32-bit address space.
         let length = self.alloc_anon_local(WasmValType::I64);
@@ -3744,6 +6239,13 @@ fn attr_int(attrs: &[(String, MlirAttr)], name: &str) -> Option<i64> {
     })
 }
 
+fn attr_type<'a>(attrs: &'a [(String, MlirAttr)], name: &str) -> Option<&'a MlirType> {
+    attrs.iter().find_map(|(key, value)| match value {
+        MlirAttr::Type(ty) if key == name => Some(ty),
+        _ => None,
+    })
+}
+
 /// Variant name of `op` (`VectorFma`, `LinalgGeneric`, ...) for unsupported-operation errors.
 fn mlir_op_kind(op: &MlirOp) -> String {
     let debug = format!("{op:?}");
@@ -3872,8 +6374,17 @@ fn compile_mlir_func_to_wasm(
     imports: u32,
     sys_index: Option<u32>,
     data: &mut Vec<u8>,
+    unicode_tables: UnicodeTables,
 ) -> Result<Vec<u8>, String> {
-    let mut comp = WasmFnCompiler::new(func, fn_index_map, enum_tags, imports, sys_index, data);
+    let mut comp = WasmFnCompiler::new(
+        func,
+        fn_index_map,
+        enum_tags,
+        imports,
+        sys_index,
+        data,
+        unicode_tables,
+    );
     let ret_ty = func.return_ty.as_ref();
 
     if func.blocks.is_empty() {
@@ -4019,6 +6530,20 @@ pub(super) fn finalize_wasm_body(extra_locals: &[WasmValType], instrs: &[u8]) ->
 // Low-Level LEB128 & Section Encoding Helpers
 // ============================================================================
 
+fn uses_string_method(ops: &[MlirOp], method: &str) -> bool {
+    ops.iter().any(|op| {
+        if let MlirOp::AvocetGeneric { op_name, attrs, .. } = op
+            && op_name == "avocet.str_method"
+            && attr_str(attrs, "method") == Some(method)
+        {
+            return true;
+        }
+        let mut found = false;
+        for_each_region(op, |inner| found |= uses_string_method(inner, method));
+        found
+    })
+}
+
 fn uses_builtin(ops: &[MlirOp], matches: fn(&str) -> bool) -> bool {
     ops.iter().any(|op| match op {
         MlirOp::AvocetGeneric { op_name, attrs, .. } => {
@@ -4144,7 +6669,15 @@ mod tests {
                 blocks: Vec::new(),
             };
             let (index, tags, mut data) = (HashMap::new(), HashMap::new(), Vec::new());
-            let mut compiler = WasmFnCompiler::new(&func, &index, &tags, 0, None, &mut data);
+            let mut compiler = WasmFnCompiler::new(
+                &func,
+                &index,
+                &tags,
+                0,
+                None,
+                &mut data,
+                UnicodeTables::default(),
+            );
             compiler.emit_op(&MlirOp::AvocetGeneric {
                 op_name: "avocet.field_get".to_string(),
                 result: Some((value("%field"), MlirType::I64)),

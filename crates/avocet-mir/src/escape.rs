@@ -1268,16 +1268,13 @@ fn mark_mutated_receiver(
     structs: &StructFields<'_>,
     escaped: &mut HashSet<VarKey>,
 ) {
-    const MUTATING: [&str; 7] = [
-        "push", "insert", "__pop", "__remove", "remove", "clear", "set",
-    ];
     let MirRvalue::Call { callee, args } = rvalue else {
         return;
     };
     let Some((receiver, method)) = callee.rsplit_once('.') else {
         return;
     };
-    if !MUTATING.contains(&method) {
+    if !crate::mir::MUTATING_METHODS.contains(&method) {
         return;
     }
     if receiver.is_empty() {
@@ -1614,7 +1611,7 @@ fn operand_is_stack_safe(
         | MirOperand::ConstBool(_)
         | MirOperand::ConstNone
         | MirOperand::ConstUnit
-        | MirOperand::ConstRef(_)
+        | MirOperand::ConstRef { .. }
         | MirOperand::FnRef { .. }
         | MirOperand::EnumVariant { .. } => true,
         // String literals are static constants in Avocet (`StaticConst`), safe to reference without heap drop.

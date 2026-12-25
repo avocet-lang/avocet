@@ -1,0 +1,101 @@
+fn small(ok: bool) -> Result<i64, str> {
+    if ok { return Ok(7) }
+    return Err("error {17}")
+}
+
+fn wide(ok: bool, id: Id<i64>) -> Result<Id<i64>, str> {
+    if ok { return Ok(id) }
+    return Err("error {18}")
+}
+
+fn grow(ok: bool, id: Id<i64>) -> Result<Id<i64>, str> {
+    defer { println("grow cleanup") }
+    let value = small(ok)?
+    println(value)
+    return Ok(id)
+}
+
+fn shrink(ok: bool, id: Id<i64>) -> Result<i64, str> {
+    defer { println("shrink cleanup") }
+    let value = wide(ok, id)?
+    if value == id { return Ok(42) }
+    return Ok(0)
+}
+
+fn word_error(ok: bool, id: Id<i64>) -> Result<i64, Id<i64>> {
+    if ok { return Ok(11) }
+    return Err(id)
+}
+
+fn same_size(ok: bool, id: Id<i64>) -> Result<Id<i64>, Id<i64>> {
+    let value = word_error(ok, id)?
+    println(value)
+    return Ok(id)
+}
+
+fn text_result() -> Result<str, str> {
+    return Ok("heap {19}")
+}
+
+fn text() -> Result<str, str> {
+    let value = text_result()?
+    return Ok("{value}!")
+}
+
+fn shared_unwrap() -> Result<str, str> {
+    let first = text_result()
+    let second = first
+    let value = first?
+    let previous = match second { Ok(t) => t, Err(e) => e }
+    return Ok("{value}/{previous}")
+}
+
+fn list_result() -> Result<[i64], str> {
+    return Ok([3])
+}
+
+fn shared_list() -> Result<i64, str> {
+    let first = list_result()
+    let second = first
+    let mut value = first?
+    value.push(4)
+    let previous = match second { Ok(prior) => prior.len, Err(_) => 0 }
+    return Ok(previous * 10 + value.len)
+}
+
+fn print_result(value: Result<i64, str>) {
+    match value { Ok(n) => println(n), Err(e) => println(e) }
+}
+
+fn shared_error(id: Id<i64>) -> Result<Id<i64>, str> {
+    let first = small(false)
+    let second = first
+    defer print_result(second)
+    let value = first?
+    println(value)
+    return Ok(id)
+}
+
+pub fn main() {
+    let mut p = Pool.new<i64>()
+    let id = p.insert(9)
+    match grow(true, id) { Ok(value) => println(p.get(value) ?? -1), Err(e) => println(e) }
+    match grow(false, id) { Ok(value) => println(p.get(value) ?? -1), Err(e) => println(e) }
+    match shrink(true, id) { Ok(value) => println(value), Err(e) => println(e) }
+    match shrink(false, id) { Ok(value) => println(value), Err(e) => println(e) }
+    match same_size(true, id) { Ok(value) => println(p.get(value) ?? -1), Err(e) => println(p.get(e) ?? -1) }
+    match same_size(false, id) { Ok(value) => println(p.get(value) ?? -1), Err(e) => println(p.get(e) ?? -1) }
+    println(text() ?? "wrong")
+    println(shared_unwrap() ?? "wrong")
+    println(shared_list() ?? -1)
+    match shared_error(id) { Ok(value) => println(p.get(value) ?? -1), Err(e) => println(e) }
+}
+
+test "Result propagation handles both box sizes" {
+    let mut p = Pool.new<i64>()
+    let id = p.insert(9)
+    assert((shrink(true, id) ?? -1) == 42)
+    assert((shrink(false, id) ?? -1) == -1)
+    let message = match grow(false, id) { Ok(_) => "wrong", Err(e) => e }
+    assert(message == "error 17")
+}

@@ -74,6 +74,9 @@ fn check_program(name: &str, source: &str, expected: &str, fallbacks: usize) {
         build.arg("build");
         if release {
             build.args(["--release", "--verbose"]);
+            if fallbacks > 0 {
+                build.arg("--allow-cranelift-fallback");
+            }
         }
         let out = build.arg("-o").arg(&exe).arg(&path).output().unwrap();
         assert!(out.status.success(), "{}", text(&out));

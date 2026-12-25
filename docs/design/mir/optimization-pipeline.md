@@ -19,6 +19,15 @@ related: [ARCH-COMP-001, DESIGN-MEM-002, DESIGN-MEM-003, DESIGN-MEM-004, DESIGN-
 
 [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)에 따라 [CFG](../../../crates/avocet-mir/src/cfg_builder.rs)의 리스트 인덱스 읽기·쓰기 검사는 원본 대괄호 위치를 갖는다. Cranelift는 부호 없는 비교로 하한과 상한을 함께 검사한다. MLIR은 같은 조건을 명시적 검사로 내리고 동일한 리스트와 인덱스의 양쪽 경계가 모든 유입 경로에서 증명될 때만 중복 검사를 제거한다. 검사와 저장 사이에는 사용자 호출이 없고, 인덱스 대입의 기존 순서대로 수신자·인덱스, RHS, 검사, 저장을 실행한다. 실패 경로는 `avocet_trap_list_bounds(i64 index, i64 len, i32 line, i32 col)`로 전달한다. 위치 미상은 (0, 0)이다. [실행 검증](../../../crates/avocet-cli/tests/week93_llvm_values_e2e.rs)
 
+## 피연산자의 값
+
+CFG는 변수, 필드, 원소를 복사하지 않고 장소로 적으며, 그 장소를 쓰는 명령에서 값을 읽는다. 명세의 평가 순서를 지키려면 뒤의 피연산자가 실행되기 전에 읽어야 하는 경우가 둘 있다. [`evaluation_order`](../../../crates/avocet-mir/src/cfg_builder/evaluation_order.rs)가 이를 찾아 값을 임시 변수로 옮긴다.
+
+- 뒤의 피연산자가 장소의 변수에 대입하거나, 변수를 `mut`로 넘기거나, 내장 변경 메서드를 부른다. 소유 참조가 하나 늘므로 뒤의 변경은 COW로 갈라진다.
+- 장소가 리스트·Map 원소를 읽고, 뒤의 피연산자가 상수나 장소보다 복잡하다. 경계 검사 트랩이 뒤의 피연산자보다 먼저 일어나야 한다.
+
+그 밖의 피연산자는 그대로 빌리므로 `dup`이나 복사가 생기지 않는다. 범위 `for`의 끝과 간격은 본문이 바꿀 수 있어, `mut` 변수에서 온 값을 항상 옮긴다. HIR에서 펼치는 내장 메서드(`min`, `max`, `get`, `contains`, `index_of`, `fold`)는 [`core_methods.rs`](../../../crates/avocet-hir/src/lower/core_methods.rs)가 같은 순서로 수신자를 먼저 묶는다.
+
 ## Algorithms
 
 | 순서 | 패스 | 하는 일 | 이 위치에 있는 이유 |
@@ -54,6 +63,8 @@ CFG를 만들 때 `for`에 직접 넣은 `str.chars()`와 `str` 순회를 UTF-8 
 - 백엔드는 소유권 명령을 추가하거나 빼지 않는다.
 
 ## Testing and Verification
+
+피연산자의 순서와 값은 [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo)를 네 실행 경로에서 돌리는 [`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)와 [`value_eq_mir_tests.rs`](../../../crates/avocet-mir/tests/value_eq_mir_tests.rs)가 확인한다.
 
 패스별 단위 테스트는 [`crates/avocet-mir/tests`](../../../crates/avocet-mir/tests)에 있다. `avocet check --dump-mir`로 결과를 볼 수 있다. 실행 의미는 [`mvs_value_semantics_e2e.rs`](../../../crates/avocet-cli/tests/mvs_value_semantics_e2e.rs)가 JIT, Debug, Release에서 확인한다. 가려진 변수는 같은 파일의 `a_shadowed_binding_is_updated_on_its_own`과 `a_shadowed_binding_is_released_on_its_own`이 WASM까지 확인한다.
 

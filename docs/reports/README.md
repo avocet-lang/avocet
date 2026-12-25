@@ -10,6 +10,7 @@
 
 | 보고서 | 대상 |
 | --- | --- |
+| [0.1.7-w6-structural-equality.md](release-validation/0.1.7-w6-structural-equality.md) | 0.1.7 LANG-6 구조적 동등 비교(RFC-0019) 전체 백엔드(JIT·Debug·LLVM Release·WASM) 통합·진단·워크스페이스 일치, 소유권 계측·Nightly ASAN·LSan(34 LLVM·37 Cranelift), `0.1.6` 대비 24개 동등 비교·18개 언어 기능 성능과 최대 메모리 기준선 (Linux) |
 | [v0.1.6-release-gate.md](release-validation/v0.1.6-release-gate.md) | 0.1.6 정확성·RFC-0023·RFC-0025·고정 객체 해제 통합 검증(Linux·Windows), v0.1.5 대비 언어 기능·값 저장 성능 비교, Linux·Windows 배포 아카이브 스모크와 릴리스 게이트 |
 | [v0.1.5-release-gate.md](release-validation/v0.1.5-release-gate.md) | 0.1.5 LANG-7 공통 Map 통합 검증(Windows·Linux), v0.1.3 대비 언어 기능 성능 회복, Windows 배포 아카이브 스모크와 릴리스 게이트 |
 | [v0.1.4-release-gate.md](release-validation/v0.1.4-release-gate.md) | 0.1.4 LANG-1·3~6 통합 검증, RFC-0022 WASM 검증, v0.1.3 대비 성능과 Map 회귀 원인, 릴리스 보류 판정 |

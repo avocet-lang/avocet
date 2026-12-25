@@ -91,7 +91,7 @@ pub enum MirOperand {
     ConstBool(bool),
     ConstNone,
     ConstUnit,
-    ConstRef(String),
+    ConstRef { name: String, decl_span: ByteSpan },
     FnRef { id: FnId, name: String },
     EnumVariant { enum_id: EnumId, name: String },
 }
@@ -151,7 +151,7 @@ impl fmt::Display for MirOperand {
             MirOperand::ConstBool(b) => write!(f, "{b}"),
             MirOperand::ConstNone => write!(f, "none"),
             MirOperand::ConstUnit => write!(f, "()"),
-            MirOperand::ConstRef(name) => write!(f, "const({name})"),
+            MirOperand::ConstRef { name, .. } => write!(f, "const({name})"),
             MirOperand::FnRef { name, .. } => write!(f, "fn({name})"),
             MirOperand::EnumVariant { name, .. } => write!(f, "{name}"),
         }

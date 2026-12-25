@@ -78,6 +78,20 @@ pub struct MirTest {
 }
 
 impl MirProgram {
+    /// Executable functions and methods, excluding generic templates retained for inspection.
+    pub fn concrete_functions(&self) -> impl Iterator<Item = &MirFn> {
+        self.functions
+            .iter()
+            .filter(|f| f.sig.generic_params.is_empty())
+            .chain(
+                self.impls
+                    .iter()
+                    .filter(|imp| imp.generic_params.is_empty())
+                    .flat_map(|imp| imp.methods.iter())
+                    .filter(|f| f.sig.generic_params.is_empty()),
+            )
+    }
+
     /// Verifies structural well-formedness of every lowered CFG in this program.
     pub fn verify_cfgs(&self) -> Result<(), String> {
         for f in &self.functions {
@@ -359,6 +373,12 @@ pub struct MirCallArg {
     pub pass_by_mut: bool,
     pub span: ByteSpan,
 }
+
+/// Built-in methods that change their `List`, `Map` or `Pool` receiver, by the names MIR uses. A
+/// List method carries no `mut self` mark, so these names are how a pass recognizes it.
+pub const MUTATING_METHODS: [&str; 7] = [
+    "push", "insert", "__pop", "__remove", "remove", "clear", "set",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirCallee {

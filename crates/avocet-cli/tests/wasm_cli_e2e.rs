@@ -854,6 +854,646 @@ fn run_core_wasm(wasm: &Path) -> std::process::Output {
         .unwrap()
 }
 
+#[test]
+fn defer_and_option_try_match_native() {
+    let temp = TestTempDir::new("defer_try");
+    let source = workspace_root().join("tests/wasm/defer_try.avo");
+    let wasm = temp.join("defer_try.wasm");
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    let expected = b"success\ninner\nouter\n5\ninner\nouter\n-1\n";
+    let jit = Command::new(avocet_bin())
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{jit:?}");
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected);
+    }
+    if wasmtime_cli_available("defer and option propagation") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+    }
+}
+
+#[test]
+fn global_constants_and_trait_method_match_native() {
+    let temp = TestTempDir::new("global_const_trait");
+    let source = workspace_root().join("tests/wasm/global_const_trait.avo");
+    let wasm = temp.join("global_const_trait.wasm");
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    let jit = Command::new(avocet_bin())
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{jit:?}");
+    let expected = "50\n상수\ntrue\ntrue\n".as_bytes();
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected);
+    }
+    if wasmtime_cli_available("global constants and trait method") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+    }
+}
+
+#[test]
+fn generic_trait_methods_match_native() {
+    assert_wasm_command_matches_native("generic_trait", b"10\n20\n30\n");
+}
+
+#[test]
+fn multiword_option_try_matches_native() {
+    assert_wasm_command_matches_native(
+        "option_try_multiword",
+        b"forward cleanup\ntrue\nforward cleanup\ntrue\n42\n-1\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn result_try_box_sizes_match_native() {
+    let temp = TestTempDir::new("result_try");
+    let source = workspace_root().join("tests/wasm/result_try.avo");
+    let wasm = temp.join("result_try.wasm");
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    let jit = Command::new(avocet_bin())
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{jit:?}");
+    let expected = b"7\ngrow cleanup\n9\ngrow cleanup\nerror 17\nshrink cleanup\n42\nshrink cleanup\nerror 18\n11\n9\n9\nheap 19!\nheap 19/heap 19\n12\nerror 17\nerror 17\n";
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected);
+    }
+    if wasmtime_cli_available("Result propagation") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+    }
+}
+
+fn assert_wasm_command_matches_native(name: &str, expected: &[u8]) {
+    let temp = TestTempDir::new(name);
+    let source = workspace_root().join(format!("tests/wasm/{name}.avo"));
+    let wasm = temp.join(format!("{name}.wasm"));
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    let jit = Command::new(avocet_bin())
+        .arg("test")
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{jit:?}");
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected);
+    }
+    if wasmtime_cli_available(name) {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected);
+    }
+    if let Some(python) = python_with_wasmtime() {
+        let run = run_component(python, "command", &wasm.with_extension("component.wasm"));
+        assert_eq!(run.stdout, expected);
+    }
+}
+
+#[test]
+fn string_chars_matches_native() {
+    assert_wasm_command_matches_native(
+        "string_chars",
+        "0\n6\nA\né\n한\n😀\ne\ń\n3\n4\n한\n0:가\n1:x\n".as_bytes(),
+    );
+}
+
+#[test]
+fn string_lines_matches_native() {
+    assert_wasm_command_matches_native(
+        "string_lines",
+        "0\n1\n[]\n3\n[가]\n[😀]\n[]\n2\n[hello]\n[world]\n1\ntrue\n2\n3\n".as_bytes(),
+    );
+}
+
+#[test]
+fn string_split_matches_native() {
+    assert_wasm_command_matches_native("string_split", "1\n[]\n0\n2\n[가]\n[😀]\n5\n[]\n[a]\n[]\n[b]\n[]\n3\n[]\n[]\n[a]\n3\n[한]\n[한]\n[끝]\n1\n[short]\n2\n3\n".as_bytes());
+}
+
+#[test]
+fn string_trim_matches_native() {
+    assert_wasm_command_matches_native(
+        "string_trim",
+        b"true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn string_replace_matches_native() {
+    assert_wasm_command_matches_native(
+        "string_replace",
+        "[XXa]\n[a]\n[abc]\n[]\n[]\n[XYZba]\n[☀é☀]\n[prefix-suffix]\n[abc]\ntrue\ntrue\ntrue\ntrue\n".as_bytes(),
+    );
+}
+
+#[test]
+fn string_replace_matrix_matches_native() {
+    let mut expected = Vec::new();
+    for text in ["", "a", "aa", "aba", "aaaaa", "é😀é", "a\0b"] {
+        for from in ["", "a", "aa", "ab", "é", "😀", "\0", "missing"] {
+            for to in ["", "X", "xx", "한"] {
+                let replaced = if from.is_empty() {
+                    text.to_string()
+                } else {
+                    text.replace(from, to)
+                };
+                expected.extend_from_slice(replaced.as_bytes());
+                expected.push(b'\n');
+            }
+        }
+    }
+    assert_wasm_command_matches_native("string_replace_matrix", &expected);
+}
+
+#[test]
+fn string_search_matches_native() {
+    let mut expected = String::new();
+    for text in ["", "a", "aaaa", "aba", "é😀é", "a\0b"] {
+        for needle in ["", "a", "aa", "b", "aba", "é", "😀", "\0", "missing"] {
+            use std::fmt::Write;
+            writeln!(expected, "{}", text.contains(needle)).unwrap();
+            writeln!(expected, "{}", text.starts_with(needle)).unwrap();
+            writeln!(expected, "{}", text.ends_with(needle)).unwrap();
+            writeln!(expected, "{}", text.find(needle).map_or(-1, |i| i as i64)).unwrap();
+        }
+    }
+    assert_wasm_command_matches_native("string_search", expected.as_bytes());
+}
+
+#[test]
+fn string_slice_repeat_matches_native() {
+    let mut expected = String::new();
+    let text = "aé한😀z";
+    let boundary = |offset: i64| {
+        let mut offset = offset.clamp(0, text.len() as i64) as usize;
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    };
+    for start in -3..12 {
+        for end in -3..12 {
+            let start = boundary(start);
+            let end = boundary(end).max(start);
+            expected.push_str(&text[start..end]);
+            expected.push('\n');
+        }
+    }
+    expected.push_str("\naé한😀z\n");
+    for value in ["", "a", "é😀"] {
+        for count in [-3, 0, 1, 2, 5] {
+            expected.push_str(&value.repeat(count.max(0) as usize));
+            expected.push('\n');
+        }
+    }
+    expected.push_str("true\n");
+    assert_wasm_command_matches_native("string_slice_repeat", expected.as_bytes());
+}
+
+#[test]
+fn string_join_matches_native() {
+    assert_wasm_command_matches_native(
+        "string_join",
+        "[]\n0\n[one]\n1\n[:a:한:]\n4\n[é😀x]\n3\ntrue\ntrue\ntrue\n".as_bytes(),
+    );
+}
+
+#[test]
+fn string_compare_matches_native() {
+    let mut expected = String::new();
+    for left in ["", "a", "aa", "a\0", "é", "한", "😀"] {
+        for right in ["", "a", "aa", "a\0", "é", "한", "😀"] {
+            use std::fmt::Write;
+            let comparison = match left.cmp(right) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
+            writeln!(expected, "{comparison}").unwrap();
+            writeln!(expected, "{}", left < right).unwrap();
+            writeln!(expected, "{}", left <= right).unwrap();
+            writeln!(expected, "{}", left > right).unwrap();
+            writeln!(expected, "{}", left >= right).unwrap();
+        }
+    }
+    assert_wasm_command_matches_native("string_compare", expected.as_bytes());
+}
+
+#[test]
+fn string_upper_matches_native() {
+    let mut expected = String::new();
+    for text in ["", "hello", "straße", "ﬃ", "ıİ", "ᾀ", "𐐨", "a\0ß"] {
+        expected.push_str(&text.to_uppercase());
+        expected.push('\n');
+    }
+    expected.push_str("12STRASSE\n12straße\n");
+    assert_wasm_command_matches_native("string_upper", expected.as_bytes());
+}
+
+#[test]
+fn string_lower_matches_native() {
+    let mut expected = String::new();
+    for text in [
+        "",
+        "HELLO",
+        "İ",
+        "ΟΣ",
+        "Σ",
+        "AΣA",
+        "AΣ B",
+        "AΣ\u{301}A",
+        "AΣ\u{301} ",
+        "AΣ'A",
+        "AΣ'!",
+        "𐐀",
+        "A\0Σ",
+    ] {
+        expected.push_str(&text.to_lowercase());
+        expected.push('\n');
+    }
+    expected.push_str("12ος\n12ΟΣ\n");
+    assert_wasm_command_matches_native("string_lower", expected.as_bytes());
+}
+
+#[test]
+fn string_lower_matches_unicode_mappings_and_context_boundaries() {
+    use std::fmt::Write;
+    let mut points = Vec::new();
+    let mut previous_kind = 0;
+    for point in 0..=0x10FFFF {
+        let Some(ch) = char::from_u32(point) else {
+            continue;
+        };
+        let cased = format!("AΣ{ch} ").to_lowercase().starts_with("aσ");
+        let transparent = format!("AΣ{ch}A").to_lowercase().starts_with("aσ");
+        let kind = if cased {
+            1
+        } else if transparent {
+            2
+        } else {
+            0
+        };
+        if kind != previous_kind {
+            if let Some(previous) = point.checked_sub(1).and_then(char::from_u32) {
+                points.push(previous);
+            }
+            points.push(ch);
+            previous_kind = kind;
+        }
+        if ch.to_lowercase().collect::<String>() != ch.to_string() {
+            points.push(ch);
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let mut input = String::new();
+    for ch in points {
+        input.push_str("AΣ");
+        input.push(ch);
+        input.push_str("A|AΣ");
+        input.push(ch);
+        input.push_str(" |");
+        input.push(ch);
+        input.push_str("Σ|");
+    }
+    let mut literal = String::new();
+    for ch in input.chars() {
+        write!(literal, "\\u{{{:x}}}", ch as u32).unwrap();
+    }
+    let expected = format!("{}\n", input.to_lowercase());
+    let temp = TestTempDir::new("all_unicode_lower");
+    let source = temp.join("lower.avo");
+    let wasm = temp.join("lower.wasm");
+    fs::write(
+        &source,
+        format!("pub fn main() {{ println(\"{literal}\".to_lower()) }}\n"),
+    )
+    .unwrap();
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected.as_bytes());
+    }
+    if wasmtime_cli_available("Unicode lowercase mappings and context") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected.as_bytes());
+    }
+}
+
+#[test]
+fn string_upper_matches_all_rust_unicode_mappings() {
+    use std::fmt::Write;
+    let mut source_literal = String::new();
+    let mut expected = String::new();
+    for point in 0..=0x10FFFF {
+        let Some(ch) = char::from_u32(point) else {
+            continue;
+        };
+        let upper: String = ch.to_uppercase().collect();
+        if upper != ch.to_string() {
+            write!(source_literal, "\\u{{{point:x}}}").unwrap();
+            expected.push_str(&upper);
+        }
+    }
+    expected.push('\n');
+    let temp = TestTempDir::new("all_unicode_upper");
+    let source = temp.join("upper.avo");
+    let wasm = temp.join("upper.wasm");
+    fs::write(
+        &source,
+        format!("pub fn main() {{ println(\"{source_literal}\".to_upper()) }}\n"),
+    )
+    .unwrap();
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected.as_bytes());
+    }
+    if wasmtime_cli_available("all Unicode uppercase mappings") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, expected.as_bytes());
+    }
+}
+
+#[test]
+fn string_repeat_rejects_unrepresentable_size_before_allocation() {
+    let temp = TestTempDir::new("string_repeat_overflow");
+    let source = temp.join("overflow.avo");
+    let wasm = temp.join("overflow.wasm");
+    fs::write(
+        &source,
+        "pub fn main() { println(\"a\".repeat(2147483632)) }\n",
+    )
+    .unwrap();
+    build_wasip2(&source, &wasm);
+    if wasmtime_cli_available("string repeat overflow") {
+        let run = run_core_wasm(&wasm);
+        assert!(!run.status.success(), "{run:?}");
+        assert!(
+            String::from_utf8_lossy(&run.stderr).contains("unreachable"),
+            "{run:?}"
+        );
+    }
+}
+
+#[test]
+fn shadowed_local_constant_matches_native_scoping() {
+    let temp = TestTempDir::new("const_shadow");
+    let source = temp.join("shadow.avo");
+    let wasm = temp.join("shadow.wasm");
+    fs::write(
+        &source,
+        "const X: i64 = 1\npub fn main() {\n    println(X)\n    const X: i64 = 2\n    println(X)\n}\n",
+    )
+    .unwrap();
+    let check = Command::new(avocet_bin())
+        .args(["check", "--target", "wasm32-wasip2"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    build_wasip2(&source, &wasm);
+    for release in [false, true] {
+        let mut cmd = Command::new(avocet_bin());
+        cmd.arg("run");
+        if release {
+            cmd.arg("--release");
+        }
+        let native = cmd.arg(&source).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, b"1\n2\n");
+    }
+    if wasmtime_cli_available("shadowed local constant") {
+        let run = run_core_wasm(&wasm);
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, b"1\n2\n");
+    }
+}
+
+#[test]
+fn string_pad_and_parse_match_native() {
+    let expected = "\
+[00042]
+[42...]
+[abc]
+[abc]
+[abc]
+[   hi]
+[hi   ]
+[★★가나]
+[가나😀😀😀]
+[ééé]
+[]
+i0=some(0)
+in0=some(0)
+ip42=some(42)
+in42=some(-42)
+imax=some(9223372036854775807)
+imin=some(-9223372036854775808)
+iover=none
+iunder=none
+iempty=none
+isign=none
+ispace=none
+itrail=none
+ialpha=none
+f0=ok:true:true
+fn0=ok:true:true
+fp1=ok:true:true
+fneg=ok:true:true
+f01=ok:true:true
+f02=ok:true:true
+f03=ok:true:true
+fpi=ok:true:true
+flead=ok:true:true
+ftrail=ok:true:true
+fsci1=ok:true:true
+fsci2=ok:true:true
+fsci3=ok:true:true
+fmax=ok:true:true
+fmin_norm=ok:true:true
+fsub_min=ok:true:true
+fsub_up=ok:true:true
+fsub_down=ok:true:true
+fovf=ok:true:true
+fnovf=ok:true:true
+fuf=ok:true:true
+fnuf=ok:true:true
+finf=ok:true:true
+fpinf=ok:true:true
+fninf=ok:true:true
+fnan=nan:true
+fnnan=nan:true
+fb_empty=none
+fb_dot=none
+fb_sdot=none
+fb_e=none
+fb_ep=none
+fb_space=none
+fb_trail=none
+fb_dots=none
+fb_word=none
+";
+    assert_wasm_command_matches_native("string_pad_parse", expected.as_bytes());
+}
+
+#[test]
+fn local_and_non_finite_float_constants_match_native() {
+    let expected = "\
+-7:500:100:true:global
+inf64:true:true:true
+inf32:true:true
+global:local:true
+1
+2
+367
+467
+";
+    assert_wasm_command_matches_native("const_local_and_floats", expected.as_bytes());
+}
+
+#[test]
+fn advanced_traits_and_mut_receivers_match_native() {
+    let expected = "\
+hits:5=10
+8
+hits:8
+22
+hits:12
+33
+wrap
+box:9=18
+2:12:13
+hits!
+none
+ok:22
+err:fail:hits
+";
+    assert_wasm_command_matches_native("traits_advanced", expected.as_bytes());
+}
+
+#[test]
+fn defer_and_try_control_flow_match_native() {
+    let expected = "\
+chained:exit
+hello:rec:7
+chained:exit
+none
+chained:exit
+none
+chained:exit
+none
+iter:0
+iter:1
+iter:2
+iter:3
+for:0
+for:1
+for:2
+block:body
+block:inner
+block:outer
+fn:exit
+loop:ok:5
+early:for:0
+early:for:1
+early:for:2
+early:fn
+early:err:boom
+";
+    assert_wasm_command_matches_native("defer_try_control_flow", expected.as_bytes());
+}
+
 /// RFC-0022 on `wasm32-wasip2` (0.1.4-w10): the WASM output of the numeric matrix equals
 /// the JIT output, each trap has the native code, and what WASM cannot format yet is a
 /// build error rather than a different result.

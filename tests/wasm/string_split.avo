@@ -1,0 +1,31 @@
+fn report(text: str, sep: str) {
+    let pieces = text.split(sep)
+    println(pieces.len)
+    for piece in pieces { println("[{piece}]") }
+}
+
+pub fn main() {
+    report("", "x")
+    report("", "")
+    report("가😀", "")
+    report(",a,,b,", ",")
+    report("aaaaa", "aa")
+    report("한😀한😀끝", "😀")
+    report("short", "longer")
+    let mut pieces = "a,b".split(",")
+    let copy = pieces
+    pieces.push("c")
+    println(copy.len)
+    println(pieces.len)
+}
+
+test "split boundary cases" {
+    let parts = "::a::::b::".split("::")
+    assert(parts.len == 5)
+    assert(parts[0] == "")
+    assert(parts[1] == "a")
+    assert(parts[2] == "")
+    assert(parts[3] == "b")
+    assert(parts[4] == "")
+    assert("é😀".split("").len == 2)
+}

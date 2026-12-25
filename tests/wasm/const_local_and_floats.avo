@@ -1,0 +1,55 @@
+const GLOBAL_I8: i8 = -7
+const GLOBAL_U16: u16 = 500
+const GLOBAL_I64: i64 = 100
+const GLOBAL_BOOL: bool = true
+const GLOBAL_STR: str = "global"
+const POS_INF64: f64 = 1.0 / 0.0
+const NEG_INF64: f64 = -1.0 / 0.0
+const NAN64: f64 = 0.0 / 0.0
+const POS_INF32: f32 = 1.0 / 0.0
+const NAN32: f32 = 0.0 / 0.0
+const SHADOW: i64 = 1
+
+fn scoped_consts(flag: bool) -> i64 {
+    let before = SHADOW
+    const SHADOW: i64 = 20
+    let middle = SHADOW
+    let branch = if flag {
+        const SHADOW: i64 = 300
+        SHADOW
+    } else {
+        const SHADOW: i64 = 400
+        SHADOW
+    }
+    let expr_block = {
+        const INNER: i64 = SHADOW + 5
+        INNER
+    } + 1
+    return before + middle + branch + expr_block + SHADOW
+}
+
+pub fn main() {
+    println("{GLOBAL_I8}:{GLOBAL_U16}:{GLOBAL_I64}:{GLOBAL_BOOL}:{GLOBAL_STR}")
+    println("inf64:{POS_INF64 > 1.0e300}:{NEG_INF64 < -1.0e300}:{NAN64 != NAN64}")
+    println("inf32:{POS_INF32 > 1.0}:{NAN32 != NAN32}")
+
+    const LOCAL_STR: str = GLOBAL_STR + ":local"
+    const LOCAL_INF: f64 = POS_INF64
+    println("{LOCAL_STR}:{LOCAL_INF == POS_INF64}")
+
+    // Shadowing before and after local declaration inside the same function.
+    println(SHADOW)
+    const SHADOW: i64 = 2
+    println(SHADOW)
+
+    // Nested scopes & if branches.
+    println(scoped_consts(true))
+    println(scoped_consts(false))
+}
+
+test "local and non-finite float constants" {
+    assert(POS_INF64 > 1.0e300)
+    assert(NAN64 != NAN64)
+    assert(scoped_consts(true) == 367)
+    assert(scoped_consts(false) == 467)
+}

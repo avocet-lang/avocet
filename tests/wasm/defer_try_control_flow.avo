@@ -1,0 +1,96 @@
+struct Rec {
+    tag: str,
+    n: i64,
+}
+
+fn opt_str(ok: bool) -> str? {
+    if ok { return Some("hello") }
+    return none
+}
+
+fn opt_rec(ok: bool) -> Rec? {
+    if ok { return Some(Rec { tag: "rec", n: 7 }) }
+    return none
+}
+
+fn opt_unit(ok: bool) -> ()? {
+    if ok { return Some(()) }
+    return none
+}
+
+fn res_unit(ok: bool) -> Result<(), str> {
+    if ok { return Ok(()) }
+    return Err("boom")
+}
+
+fn chained_opt(a: bool, b: bool, c: bool) -> str? {
+    defer println("chained:exit")
+    let s = opt_str(a)?
+    let r = opt_rec(b)?
+    opt_unit(c)?
+    return Some("{s}:{r.tag}:{r.n}")
+}
+
+fn loop_defer_controls() -> Result<i64, str> {
+    defer println("fn:exit")
+    let mut sum = 0
+    let mut i = 0
+    while i < 4 {
+        let cur = i
+        i += 1
+        defer println("iter:{cur}")
+        if cur != 1 {
+            sum += cur
+        }
+    }
+
+    for k in 0..3 {
+        defer println("for:{k}")
+        if k == 1 {
+            res_unit(true)?
+        }
+    }
+
+    {
+        defer println("block:outer")
+        {
+            defer println("block:inner")
+            println("block:body")
+        }
+    }
+
+    return Ok(sum)
+}
+
+fn early_try_in_loop() -> Result<i64, str> {
+    defer println("early:fn")
+    for k in 0..4 {
+        defer println("early:for:{k}")
+        if k == 2 {
+            res_unit(false)?
+        }
+    }
+    return Ok(99)
+}
+
+pub fn main() {
+    println(chained_opt(true, true, true) ?? "none")
+    println(chained_opt(false, true, true) ?? "none")
+    println(chained_opt(true, false, true) ?? "none")
+    println(chained_opt(true, true, false) ?? "none")
+
+    match loop_defer_controls() {
+        Ok(v) => println("loop:ok:{v}"),
+        Err(e) => println("loop:err:{e}"),
+    }
+
+    match early_try_in_loop() {
+        Ok(v) => println("early:ok:{v}"),
+        Err(e) => println("early:err:{e}"),
+    }
+}
+
+test "defer and try across loops and blocks" {
+    assert((chained_opt(true, true, true) ?? "") == "hello:rec:7")
+    assert((chained_opt(true, true, false) ?? "x") == "x")
+}

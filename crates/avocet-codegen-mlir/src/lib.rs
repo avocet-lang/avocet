@@ -227,11 +227,19 @@ pub struct WasmComponentReport {
     pub binary: WasmBinaryOutput,
 }
 
-/// Full Week 38 WebAssembly (`wasm32-wasip2`) lowering and binary emission pipeline.
-pub fn emit_wasm_component(
+struct WasmLoweredArtifacts {
+    module: MlirModule,
+    contract_opt: ContractOptStats,
+    scf_memref: ScfMemRefLowerStats,
+    wasm_rc: WasmRcStats,
+    wit: WitGenerationReport,
+    binary: WasmBinaryOutput,
+}
+
+fn lower_and_emit_wasm_module(
     program: &MirProgram,
     options: &MlirLowerOptions,
-) -> Result<WasmComponentReport, String> {
+) -> Result<WasmLoweredArtifacts, String> {
     if let Some(what) = wasm_unsupported_std_use(program) {
         return Err(format!("{what} is not available on wasm32-wasip2 yet"));
     }
@@ -245,7 +253,6 @@ pub fn emit_wasm_component(
     let wasm_rc = lower_wasm_single_thread_rc(&mut module);
     verify_mlir_module(&module)?;
     let _ = apply_mvs_noalias_attributes(&mut module);
-    let llvm_ir = emit_wasm32_llvm_ir(&module, &wit)?;
     let enum_tags = program
         .enums
         .iter()
@@ -258,14 +265,40 @@ pub fn emit_wasm_component(
         })
         .collect();
     let binary = wasm_emit::emit_wasm_module(&module, &wit, &enum_tags)?;
-    Ok(WasmComponentReport {
+    Ok(WasmLoweredArtifacts {
         module,
         contract_opt,
         scf_memref,
         wasm_rc,
         wit,
-        llvm_ir,
         binary,
+    })
+}
+
+/// Validates that `program` lowers cleanly to `wasm32-wasip2` (std availability, WIT generation,
+/// MLIR lowering, and Core/Component WASM encoding) without writing artifacts or text LLVM IR.
+pub fn check_wasm_component(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+) -> Result<(), String> {
+    lower_and_emit_wasm_module(program, options).map(|_| ())
+}
+
+/// Full Week 38 WebAssembly (`wasm32-wasip2`) lowering and binary emission pipeline.
+pub fn emit_wasm_component(
+    program: &MirProgram,
+    options: &MlirLowerOptions,
+) -> Result<WasmComponentReport, String> {
+    let artifacts = lower_and_emit_wasm_module(program, options)?;
+    let llvm_ir = emit_wasm32_llvm_ir(&artifacts.module, &artifacts.wit)?;
+    Ok(WasmComponentReport {
+        module: artifacts.module,
+        contract_opt: artifacts.contract_opt,
+        scf_memref: artifacts.scf_memref,
+        wasm_rc: artifacts.wasm_rc,
+        wit: artifacts.wit,
+        llvm_ir,
+        binary: artifacts.binary,
     })
 }
 
@@ -452,10 +485,7 @@ fn wasm_unsupported_std_use(program: &MirProgram) -> Option<String> {
         "std.db.",
         "std.tensor.",
     ];
-    let fns = program
-        .functions
-        .iter()
-        .chain(program.impls.iter().flat_map(|i| i.methods.iter()));
+    let fns = program.concrete_functions();
     for f in fns {
         let cfg = &f.cfg;
         for bb in &cfg.blocks {

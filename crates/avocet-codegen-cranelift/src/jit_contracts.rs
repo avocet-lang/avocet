@@ -155,6 +155,11 @@ impl<'a, 'b> ContractEmitter<'a, 'b> {
                         let c = self.builder.ins().call(self.rt.str_len, &[base_val]);
                         return Ok(self.builder.inst_results(c)[0]);
                     }
+                    if matches!(base.ty, Ty::Map { .. }) {
+                        let base_val = self.eval_expr(base)?;
+                        let c = self.builder.ins().call(self.rt.map_len, &[base_val]);
+                        return Ok(self.builder.inst_results(c)[0]);
+                    }
                 }
                 let base_val = self.eval_expr(base)?;
                 let sname = target_type_name(&base.ty);

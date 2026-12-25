@@ -1,0 +1,30 @@
+fn repeat_samples(value: str) {
+    for encoded in [0, 3, 4, 5, 8] {
+        let count = encoded - 3
+        println(value.repeat(count))
+    }
+}
+
+pub fn main() {
+    let text = "aé한😀z"
+    for start_number in 0..15 {
+        let start = start_number - 3
+        for end_number in 0..15 {
+            let end = end_number - 3
+            println(text.slice(start, end))
+        }
+    }
+    println(text.slice(99, 999))
+    println(text.slice(-100, 99))
+    repeat_samples("")
+    repeat_samples("a")
+    repeat_samples("é😀")
+    println("".repeat(9223372036854775807) == "")
+}
+
+test "slice and repeat boundaries" {
+    assert("aé한😀z".slice(2, 9) == "é한")
+    assert("aé한😀z".slice(9, 2) == "")
+    assert("é😀".repeat(2) == "é😀é😀")
+    assert("abc".repeat(-1) == "")
+}

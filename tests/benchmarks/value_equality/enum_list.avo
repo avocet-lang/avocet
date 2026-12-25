@@ -1,0 +1,56 @@
+struct Info {
+    id: i64
+    weight: f64
+}
+
+enum Event {
+    Empty
+    Tick(i64)
+    Metric(Info)
+    Tagged { code: i8, note: str? }
+}
+
+fn make_list(n: i64) -> [Event] {
+    let mut xs: [Event] = []
+    let mut i = 0
+    while i < n {
+        let kind = i % 4
+        if kind == 0 {
+            xs.push(Event.Empty)
+        } else {
+            if kind == 1 {
+                xs.push(Event.Tick(i))
+            } else {
+                if kind == 2 {
+                    xs.push(Event.Metric(Info { id: i, weight: f64(i) * 0.5 }))
+                } else {
+                    if i % 8 == 3 {
+                        xs.push(Event.Tagged { code: i8(i % 100), note: Some("ev" + "!") })
+                    } else {
+                        xs.push(Event.Tagged { code: i8(i % 100), note: none })
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    return xs
+}
+
+fn compare_loop(a: [Event], b: [Event], rounds: i64) -> i64 {
+    let mut hits = 0
+    let mut r = 0
+    while r < rounds {
+        if a == b {
+            hits = hits + 1
+        }
+        r = r + 1
+    }
+    return hits
+}
+
+pub fn main() {
+    let a = make_list(50000)
+    let b = make_list(50000)
+    println(compare_loop(a, b, 50))
+}

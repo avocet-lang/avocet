@@ -5,6 +5,16 @@ fn cli() -> Command {
 }
 
 fn verify_native(dir: &Path, source: &str, expected: &str, args: &[&str]) {
+    verify_native_opt(dir, source, expected, args, false);
+}
+
+fn verify_native_opt(
+    dir: &Path,
+    source: &str,
+    expected: &str,
+    args: &[&str],
+    allow_cranelift_fallback: bool,
+) {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join("main.avo");
     fs::write(&path, source).unwrap();
@@ -17,7 +27,12 @@ fn verify_native(dir: &Path, source: &str, expected: &str, args: &[&str]) {
         .unwrap();
     assert!(tested.status.success(), "{tested:?}");
     let binary = dir.join(format!("main{}", std::env::consts::EXE_SUFFIX));
-    for profile in [&[][..], &["--release"][..]] {
+    let release_flags: &[&str] = if allow_cranelift_fallback {
+        &["--release", "--allow-cranelift-fallback"]
+    } else {
+        &["--release"]
+    };
+    for profile in [&[][..], release_flags] {
         let built = cli()
             .arg("build")
             .args(args)
@@ -178,7 +193,7 @@ fn python_finalizes_native_handles_at_the_last_avocet_reference() {
         fs::remove_dir_all(dir).unwrap();
         return;
     }
-    verify_native(
+    verify_native_opt(
         &dir,
         r#"
 fn drop_probe() -> Result<(), PyError> {
@@ -198,6 +213,7 @@ test "finalizer before process exit" { assert (finalized() ?? false) }
 "#,
         "true",
         &[],
+        true,
     );
     fs::remove_dir_all(dir).unwrap();
 }

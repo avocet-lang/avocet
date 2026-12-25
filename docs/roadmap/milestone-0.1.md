@@ -74,10 +74,15 @@
 
 ### 0.1.7 — WASM과 LLVM 지원
 
-- [ ] LANG-6 구조적 동등 비교: [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 완성하고 소유권 계측, Pool/Id·COW 행렬과 성능 기준선을 검증한다. 0.1.4-w7에서 옮겼다.
-- [ ] WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵과 트레이트 메서드 지원을 검증한다.
-- [ ] `check`의 타깃 지정과 LLVM 하강 범위 및 자동 전환 정책을 정리한다.
-- 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md).
+- [x] LANG-6 구조적 동등 비교 (Linux `x86_64-unknown-linux-gnu`): [RFC-0019](../rfcs/0019-structural-value-comparison.md)의 비교를 모든 backend에서 구현하고 소유권 계측, Pool/Id·COW 행렬, Nightly ASAN·LSan과 `0.1.6` 대비 성능·최대 메모리 기준선을 Linux에서 검증했다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). 0.1.4-w7에서 옮겼다.
+- [ ] LANG-6 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증을 완료한다.
+- [x] `WASM-1` 1단계(`0.1.7-w10`): WASM의 `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`) 및 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)를 구현하고 Wasmtime·네이티브 일치를 검증했다([WASM 설계](../design/codegen/wasm.md), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
+- [ ] `WASM-1` 2단계(`0.1.7-w11`): WASM 선형 메모리 맵(Map 순회·Map 동등 비교 포함)을 구현하고 Wasmtime에서 검증한다.
+- [x] `check`의 타깃 지정(`TOOL-4`): `avocet check --target <TRIPLE>`(WASM 사전 `E4017` 진단 및 네이티브 교차 타깃 `[native.<platform>]` 선택)을 구현하고 검증했다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
+- [x] `LLVM-1` 1단계(`0.1.7-w8`): 동기 실행 픽스처(`tests/ui/pass` 동기 폴백 10건 0건화)와 Map 계약식·빌린 투영·`std.json`·`std.time`의 실제 LLVM 하강을 구현하고 Nightly ASAN·LSan으로 검증했다([LLVM 설계](../design/codegen/llvm.md)).
+- [x] `LLVM-1` 2단계(`0.1.7-w9`): `async` 코루틴·`task.scope` LLVM 하강(`tests/ui/pass` 실행 픽스처 8개 전체 폴백 0건)과 호스트 `--release` 기본 fail-closed 정책(`--allow-cranelift-fallback`)을 구현하고 Nightly ASAN·LSan(38/38 LLVM)으로 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md)).
+- [ ] `0.1.7` 원격 CI 전체 게이트와 배포 아카이브 스모크를 통과한다.
+- 근거: [LANG-6·WASM-1·TOOL-4·LLVM-1](#작업-정의-및-완료-조건), [주간 일정](schedule-0.1.7.md), [구조적 동등 비교 lowering 설계](../design/frontend/structural-equality-lowering.md), [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md).
 
 ### 0.1.8 — 빌드와 배포 도구
 

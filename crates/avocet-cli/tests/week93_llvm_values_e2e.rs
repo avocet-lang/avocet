@@ -73,6 +73,33 @@ fn release(source: &Path, dest: &Path) -> Option<Output> {
     Some(out)
 }
 
+/// Builds `source` with `--release --allow-cranelift-fallback`; `None` when no LLVM compiler is
+/// installed and the environment does not require one.
+fn release_mixed(source: &Path, dest: &Path) -> Option<Output> {
+    let out = avocet()
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "-o",
+        ])
+        .arg(dest)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if !stdout(&out).contains("LLVM -O3:") {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&out)
+        );
+        return None;
+    }
+    Some(out)
+}
+
 fn debug(source: &Path, dest: &Path) {
     let out = avocet()
         .args(["build", "-o"])
@@ -369,16 +396,17 @@ fn llvm_traps_report_the_runtime_errors_cranelift_reports() {
 fn mixed_release_links_llvm_and_cranelift_functions_and_keeps_mut_writes() {
     let dir = scratch("mixed");
     let source = dir.join("mixed.avo");
-    // `clif_flip` and `clif_part` call `str.lines`, which LLVM does not lower yet, so
-    // Cranelift compiles them (they held a `[[i64]]` until Week 97 lowered nested lists); `llvm_bump` and `main` are LLVM functions calling across the
-    // boundary.
+    // `clif_flip` and `clif_part` interpolate a `u32` `id.index`, which LLVM leaves to
+    // Cranelift; `llvm_bump` and `main` are LLVM functions calling across the boundary.
     fs::write(
         &source,
         r#"fn clif_flip(flag: mut bool, s: mut str, n: mut i64) {
-    let grid = "a".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
     flag = not flag
     s = s + "!"
-    n += grid.len()
+    n += tag.len()
 }
 
 fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
@@ -387,10 +415,12 @@ fn llvm_bump(flag: mut bool, s: mut str, n: mut i64) {
 }
 
 fn clif_part() -> str {
-    let grid = "a\nb".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}x"
     let mut f = true
     let mut s = "x"
-    let mut n = grid.len()
+    let mut n = tag.len()
     llvm_bump(f, s, n)
     return "{f} {s} {n}"
 }
@@ -412,7 +442,26 @@ pub fn main() {
     debug(&source, &debug_exe);
     assert_eq!(stdout(&run(&debug_exe)), expected);
     let release_exe = exe(&dir, "mixed_release");
-    if let Some(build) = release(&source, &release_exe) {
+    let strict_out = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(&release_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(strict_out.status.code(), Some(2), "{}", text(&strict_out));
+    assert!(
+        !release_exe.exists(),
+        "strict failure must not write output"
+    );
+    let strict_stderr = String::from_utf8_lossy(&strict_out.stderr);
+    assert!(
+        strict_stderr.contains("clif_flip")
+            && strict_stderr.contains("clif_part")
+            && strict_stderr.contains("--allow-cranelift-fallback"),
+        "{}",
+        text(&strict_out)
+    );
+    if let Some(build) = release_mixed(&source, &release_exe) {
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert!(
             stderr.contains("warning: LLVM Release leaves 2 of 4 functions to Cranelift:")

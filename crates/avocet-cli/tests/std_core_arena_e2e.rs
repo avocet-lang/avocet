@@ -74,7 +74,10 @@ dangling=true
     let debug = avocet().args(["run", file]).output().unwrap();
     assert_success(&debug, "avocet run (debug)");
     assert_eq!(stdout(&debug), expected);
-    let release = avocet().args(["run", "--release", file]).output().unwrap();
+    let release = avocet()
+        .args(["run", "--release", "--allow-cranelift-fallback", file])
+        .output()
+        .unwrap();
     assert_success(&release, "avocet run --release");
     assert_eq!(stdout(&release), expected);
 

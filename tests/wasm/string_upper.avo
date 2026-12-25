@@ -1,0 +1,18 @@
+fn upper(s: str) -> str { return s.to_upper() }
+
+pub fn main() {
+    for text in ["", "hello", "straße", "ﬃ", "ıİ", "ᾀ", "𐐨", "a\0ß"] {
+        println(upper(text))
+    }
+    let original = "{12}straße"
+    let copy = original
+    println(original.to_upper())
+    println(copy)
+}
+
+test "Unicode uppercase expands characters" {
+    assert("straße".to_upper() == "STRASSE")
+    assert("ﬃ".to_upper() == "FFI")
+    assert("𐐨".to_upper() == "𐐀")
+    assert("".to_upper() == "")
+}

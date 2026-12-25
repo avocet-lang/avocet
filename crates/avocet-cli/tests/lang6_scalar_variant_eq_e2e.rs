@@ -132,7 +132,7 @@ const PAYLOADS: &[Payload] = &[
 ];
 
 /// `(name, type, value, different values)`, where `T` is the payload type and `$` its value.
-const FORMS: &[(&str, &str, &str, &[&str])] = &[
+const FORMS: &[Form] = &[
     ("raw", "T", "$", &[]),
     ("optional", "T?", "Some($)", &["none"]),
     (
@@ -190,8 +190,52 @@ const FORMS: &[(&str, &str, &str, &[&str])] = &[
     ),
 ];
 
-/// The matrix program, which prints `<case> <==> <!=>` per comparison, and its expected output.
-fn matrix() -> (String, String) {
+/// The forms that hold the payload in a Map, which `wasm32-wasip2` does not have.
+const MAP_FORMS: &[Form] = &[
+    (
+        "map",
+        "{i64: T}",
+        "{7: $, -1: $}",
+        &["{7: $}", "{7: $, 2: $}"],
+    ),
+    (
+        "string_map",
+        "{str: T}",
+        r#"{"": $, "k" + "": $}"#,
+        &[r#"{"k": $}"#, r#"{"k": $, "l": $}"#],
+    ),
+    ("bool_map", "{bool: T}", "{true: $}", &["{false: $}"]),
+    (
+        "optional_map",
+        "{i64: T?}",
+        "{1: Some($), 2: none}",
+        &["{1: Some($), 3: none}", "{1: none, 2: none}"],
+    ),
+    (
+        "map_of_maps",
+        "{str: {i64: T}}",
+        r#"{"a": {1: $}}"#,
+        &[r#"{"a": {2: $}}"#, r#"{"b": {1: $}}"#],
+    ),
+    ("map_list", "[{i64: T}]", "[{1: $}]", &["[{2: $}]"]),
+    (
+        "map_record",
+        "Rec<{i64: T}>",
+        "Rec { before: i8(1), value: {1: $}, after: i8(-1) }",
+        &[],
+    ),
+];
+
+type Form = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// The matrix program of `forms`, which prints `<case> <==> <!=>` per comparison, and its
+/// expected output.
+fn matrix(forms: &[Form]) -> (String, String) {
     let mut code = String::from(
         "use std.time\n\n\
          struct Flat { id: i64, w: f64 }\n\
@@ -201,7 +245,7 @@ fn matrix() -> (String, String) {
     let mut calls = Vec::new();
     let mut expected = String::new();
     for (index, payload) in PAYLOADS.iter().enumerate() {
-        for (form, ty, value, different) in FORMS {
+        for (form, ty, value, different) in forms {
             let name = format!("eq_{form}_{index}");
             let ty = ty.replace('T', payload.ty);
             let _ = writeln!(
@@ -245,40 +289,51 @@ const PAYLOAD_READS: &str = "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n\
     false true true\nfalse true\nfalse true\ntrue\n\
     true false false\ntrue false\ntrue false\ntrue\nfalse\nfalse\ntrue\n";
 
-/// The two programs, `(source path, expected output)`, written to `dir`.
-fn programs(dir: &Path) -> [(PathBuf, String); 2] {
-    let (code, expected) = matrix();
-    assert!(expected.lines().count() > 1000, "the matrix is complete");
+/// The programs, `(source path, expected output)`, written to `dir`: the Map matrix, or the
+/// programs without Maps, which every backend runs.
+fn programs(dir: &Path, maps: bool) -> Vec<(PathBuf, String)> {
     let source = dir.join("matrix.avo");
+    let (code, expected) = matrix(if maps { MAP_FORMS } else { FORMS });
+    assert!(expected.lines().count() > 500, "the matrix is complete");
     fs::write(&source, code).unwrap();
-    let reads = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/llvm_values/value_eq_payload_reads.avo");
-    [(source, expected), (reads, PAYLOAD_READS.to_string())]
+    let mut programs = vec![(source, expected)];
+    if !maps {
+        let reads = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/llvm_values/value_eq_payload_reads.avo");
+        programs.push((reads, PAYLOAD_READS.to_string()));
+    }
+    programs
 }
 
 /// Whether `symbol`, a function a comparison may call, keeps its operands as they are: another
-/// comparison, a string comparison, a List length read, or a trap.
+/// comparison, a string comparison, a length read, a borrowed Map walk or lookup, or a trap.
 fn borrows_only(symbol: &str) -> bool {
     symbol.contains("__eq$")
         || matches!(
             symbol,
-            "avocet_str_eq" | "avocet_list_len" | "avocet_aot_trap" | "avocet_trap_list_bounds"
+            "avocet_str_eq"
+                | "avocet_list_len"
+                | "avocet_map_len"
+                | "avocet_map_iter_begin_v1"
+                | "avocet_map_iter_next_v1"
+                | "avocet_map_iter_end_v1"
+                | "avocet_map_lookup_borrowed_v1"
+                | "avocet_aot_trap"
+                | "avocet_trap_list_bounds"
         )
 }
 
-#[test]
-fn scalars_and_variants_compare_by_value_in_the_jit() {
-    let dir = scratch("jit");
-    for (source, expected) in programs(&dir) {
+fn run_in_the_jit(maps: bool) {
+    let dir = scratch(if maps { "jit_maps" } else { "jit" });
+    for (source, expected) in programs(&dir, maps) {
         assert_eq!(stdout(succeed(avocet().arg("run").arg(&source))), expected);
     }
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn compared_scalars_and_variants_pass_the_strict_allocation_audit() {
-    let dir = scratch("audit");
-    for (source, _) in programs(&dir) {
+fn pass_the_strict_allocation_audit(maps: bool) {
+    let dir = scratch(if maps { "audit_maps" } else { "audit" });
+    for (source, _) in programs(&dir, maps) {
         let audit = succeed(
             avocet()
                 .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
@@ -290,10 +345,9 @@ fn compared_scalars_and_variants_pass_the_strict_allocation_audit() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn scalars_and_variants_compare_by_value_in_debug_executables() {
-    let dir = scratch("debug");
-    for (source, expected) in programs(&dir) {
+fn run_in_debug_executables(maps: bool) {
+    let dir = scratch(if maps { "debug_maps" } else { "debug" });
+    for (source, expected) in programs(&dir, maps) {
         let exe = dir.join(format!("debug{}", std::env::consts::EXE_SUFFIX));
         succeed(avocet().args(["build", "-o"]).arg(&exe).arg(&source));
         assert_eq!(stdout(succeed(&mut Command::new(&exe))), expected);
@@ -303,16 +357,15 @@ fn scalars_and_variants_compare_by_value_in_debug_executables() {
 
 /// The Cranelift object of every generated equality function refers to no function that
 /// allocates, counts references or copies.
-#[test]
-fn cranelift_equality_functions_only_borrow() {
-    let dir = scratch("object");
-    let (source, _) = &programs(&dir)[0];
-    let path = dir.join("matrix.o");
+fn only_borrow_in_cranelift(maps: bool) {
+    let dir = scratch(if maps { "object_maps" } else { "object" });
+    let (source, _) = programs(&dir, maps).swap_remove(0);
+    let path = source.with_extension("o");
     succeed(
         avocet()
             .args(["build", "--emit-obj", "-o"])
             .arg(&path)
-            .arg(source),
+            .arg(&source),
     );
     let bytes = fs::read(&path).unwrap();
     let object = object::File::parse(bytes.as_slice()).unwrap();
@@ -358,16 +411,22 @@ fn cranelift_equality_functions_only_borrow() {
             }
         }
     }
-    assert!(called.contains("avocet_str_eq"), "{called:?}");
+    assert!(
+        called.contains(if maps {
+            "avocet_map_lookup_borrowed_v1"
+        } else {
+            "avocet_str_eq"
+        }),
+        "{called:?}"
+    );
     called.retain(|symbol| !borrows_only(symbol));
     assert!(called.is_empty(), "{called:?}");
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn scalars_and_variants_compare_by_value_in_llvm_release() {
-    let dir = scratch("release");
-    for (source, expected) in programs(&dir) {
+fn run_in_llvm_release(maps: bool) {
+    let dir = scratch(if maps { "release_maps" } else { "release" });
+    for (source, expected) in programs(&dir, maps) {
         let exe = dir.join(format!("release{}", std::env::consts::EXE_SUFFIX));
         let ir_path = dir.join("release.ll");
         let build = succeed(
@@ -430,7 +489,7 @@ fn scalars_and_variants_compare_by_value_in_wasm() {
         "Wasmtime CLI is required for the WASM structural equality gate"
     );
     let dir = scratch("wasm");
-    for (source, expected) in programs(&dir) {
+    for (source, expected) in programs(&dir, false) {
         let wasm = dir.join("program.wasm");
         succeed(
             avocet()
@@ -456,4 +515,54 @@ fn scalars_and_variants_compare_by_value_in_wasm() {
         assert_eq!(stdout(run), format!("{expected}ok\n"));
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn scalars_and_variants_compare_by_value_in_the_jit() {
+    run_in_the_jit(false);
+}
+
+#[test]
+fn maps_compare_by_value_in_the_jit() {
+    run_in_the_jit(true);
+}
+
+#[test]
+fn compared_scalars_and_variants_pass_the_strict_allocation_audit() {
+    pass_the_strict_allocation_audit(false);
+}
+
+#[test]
+fn compared_maps_pass_the_strict_allocation_audit() {
+    pass_the_strict_allocation_audit(true);
+}
+
+#[test]
+fn scalars_and_variants_compare_by_value_in_debug_executables() {
+    run_in_debug_executables(false);
+}
+
+#[test]
+fn maps_compare_by_value_in_debug_executables() {
+    run_in_debug_executables(true);
+}
+
+#[test]
+fn cranelift_equality_functions_only_borrow() {
+    only_borrow_in_cranelift(false);
+}
+
+#[test]
+fn cranelift_map_equality_functions_only_borrow() {
+    only_borrow_in_cranelift(true);
+}
+
+#[test]
+fn scalars_and_variants_compare_by_value_in_llvm_release() {
+    run_in_llvm_release(false);
+}
+
+#[test]
+fn maps_compare_by_value_in_llvm_release() {
+    run_in_llvm_release(true);
 }

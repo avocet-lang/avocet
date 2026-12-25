@@ -1,0 +1,13 @@
+pub fn main() {
+    for text in ["", "a", "aa", "aba", "aaaaa", "é😀é", "a\0b"] {
+        for from in ["", "a", "aa", "ab", "é", "😀", "\0", "missing"] {
+            for to in ["", "X", "xx", "한"] {
+                println(text.replace(from, to))
+            }
+        }
+    }
+}
+
+test "replace in nested loops" {
+    assert("aaaaa".replace("aa", "X") == "XXa")
+}

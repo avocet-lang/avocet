@@ -1,0 +1,155 @@
+// RFC-0019 identity comparison of `Id<T>`: the pool identity, the slot and the generation decide,
+// and nothing else does. Whether a handle still reaches a value is a separate question that
+// `get`, `contains`, `set` and `remove` answer (RFC-0023, ADR-0004).
+use std.arena
+
+struct Item { v: i64 }
+struct Link { tag: i8, id: Id<Item>, back: Id<Item>?, last: bool }
+enum Reach {
+    Missing
+    One(Id<Item>)
+    Named { tag: i8, id: Id<Item> }
+}
+
+fn raw(a: Id<Item>, b: Id<Item>) -> bool { return a == b }
+fn raw_ne(a: Id<Item>, b: Id<Item>) -> bool { return a != b }
+fn optional(a: Id<Item>?, b: Id<Item>?) -> bool { return a == b }
+fn nested(a: (Id<Item>?)?, b: (Id<Item>?)?) -> bool { return a == b }
+fn result(a: Result<Id<Item>, str>, b: Result<Id<Item>, str>) -> bool { return a == b }
+fn failure(a: Result<str, Id<Item>>, b: Result<str, Id<Item>>) -> bool { return a == b }
+fn list(a: [Id<Item>], b: [Id<Item>]) -> bool { return a == b }
+fn optional_list(a: [Id<Item>?], b: [Id<Item>?]) -> bool { return a == b }
+fn pair(a: (i8, Id<Item>), b: (i8, Id<Item>)) -> bool { return a == b }
+fn link(a: Link, b: Link) -> bool { return a == b }
+fn reach(a: Reach, b: Reach) -> bool { return a == b }
+fn make(id: Id<Item>, back: Id<Item>?) -> Link { return Link { tag: i8(1), id: id, back: back, last: true } }
+fn named(id: Id<Item>) -> Reach { return Reach.Named { tag: i8(1), id: id } }
+fn agreed(a: Id<Item>, b: Id<Item>) -> bool
+    requires a == b
+{
+    return true
+}
+
+// How many of the forms that hold a handle say that `a` and `b` are the same.
+fn forms(a: Id<Item>, b: Id<Item>) -> i64 {
+    let mut n = 0
+    if raw(a, b) { n = n + 1 }
+    if not raw_ne(a, b) { n = n + 1 }
+    if optional(Some(a), Some(b)) { n = n + 1 }
+    if nested(Some(Some(a)), Some(Some(b))) { n = n + 1 }
+    if result(Ok(a), Ok(b)) { n = n + 1 }
+    if failure(Err(a), Err(b)) { n = n + 1 }
+    if list([a, a], [a, b]) { n = n + 1 }
+    if optional_list([none, Some(a)], [none, Some(b)]) { n = n + 1 }
+    if pair((i8(-1), a), (i8(-1), b)) { n = n + 1 }
+    if link(make(a, none), make(b, none)) { n = n + 1 }
+    if link(make(a, Some(a)), make(a, Some(b))) { n = n + 1 }
+    if reach(Reach.One(a), Reach.One(b)) { n = n + 1 }
+    if reach(named(a), named(b)) { n = n + 1 }
+    return n
+}
+
+fn words() {
+    let mut pool = Pool.new<Item>()
+    let first = pool.insert(Item { v: 1 })
+    let same_value = pool.insert(Item { v: 1 })
+    let mut other = Pool.new<Item>()
+    let foreign = other.insert(Item { v: 1 })
+    println("same {forms(first, first)}")
+    println("slot {forms(first, same_value)}")
+    println("pool {forms(first, foreign)} {first.index == foreign.index} {first.generation == foreign.generation}")
+    println("none {optional(none, none)} {optional(none, Some(first))} {nested(Some(none), none)} {nested(Some(none), Some(none))} {nested(Some(none), Some(Some(first)))}")
+    println("variant {reach(Reach.Missing, Reach.One(first))} {result(Ok(first), Err("e"))}")
+    println("requires {agreed(first, first)}")
+}
+
+fn read(pool: Pool<Item>, id: Id<Item>) -> i64 { return (pool.get(id) ?? Item { v: -1 }).v }
+
+// A stale handle keeps its identity: it equals its copies and no newer handle of the slot.
+fn stale() {
+    let mut pool = Pool.new<Item>()
+    let stale_id = pool.insert(Item { v: 1 })
+    let copy = stale_id
+    pool.remove(stale_id)
+    println("removed {forms(stale_id, copy)} {read(pool, stale_id)} {pool.contains(stale_id)}")
+    let new = pool.insert(Item { v: 2 })
+    println("reused {forms(stale_id, copy)} {forms(stale_id, new)} {stale_id.index == new.index} {stale_id.generation == new.generation}")
+    println("access {read(pool, stale_id)} {read(pool, new)} {pool.contains(stale_id)} {pool.set(stale_id, Item { v: 9 })} {pool.remove(stale_id) == none} {read(pool, new)}")
+    pool.clear()
+    println("cleared {forms(new, new)} {pool.contains(new)}")
+    let after = pool.insert(Item { v: 3 })
+    println("after clear {forms(new, after)} {read(pool, new)} {read(pool, after)}")
+}
+
+// Growing the pool moves its slots, not the identity of their handles.
+fn relocation() {
+    let mut pool = Pool.with_capacity<Item>(1)
+    let first = pool.insert(Item { v: 7 })
+    let mut ids = [first]
+    let mut i = 0
+    while i < 1000 {
+        ids.push(pool.insert(Item { v: i }))
+        i = i + 1
+    }
+    println("moved {forms(first, ids[0])} {read(pool, first)} {forms(ids[1000], first)} {read(pool, ids[1000])}")
+    let saved = ids
+    println("lists {list(saved, ids)}")
+    ids[1000] = first
+    println("lists {list(saved, ids)}")
+}
+
+// Copies of a pool share its identity. Handles issued before the copy work in both; handles
+// issued separately afterwards may collide, which equality does not detect (ADR-0004).
+fn branches() {
+    let mut left = Pool.new<Item>()
+    let before = left.insert(Item { v: 1 })
+    let mut right = left
+    println("shared {read(left, before)} {read(right, before)}")
+    let from_left = left.insert(Item { v: 2 })
+    let from_right = right.insert(Item { v: 3 })
+    println("collide {forms(from_left, from_right)} {read(left, from_left)} {read(right, from_right)} {read(right, from_left)}")
+    right.remove(before)
+    let replaced = right.insert(Item { v: 4 })
+    println("diverged {forms(before, replaced)} {read(left, before)} {read(right, before)} {read(left, replaced)} {read(right, replaced)}")
+}
+
+pub fn main() {
+    words()
+    stale()
+    relocation()
+    branches()
+}
+
+test "handles compare by identity" {
+    words()
+    stale()
+    relocation()
+    branches()
+}
+
+// The allocation test runs these two and compares their allocation counts.
+fn compare_repeatedly(times: i64) -> i64 {
+    let mut pool = Pool.new<Item>()
+    let a = pool.insert(Item { v: 1 })
+    let b = pool.insert(Item { v: 1 })
+    let xs = [Some(a), none, Some(b)]
+    let ys = [Some(a), none, Some(a)]
+    let one = Link { tag: i8(1), id: a, back: Some(b), last: true }
+    let two = Link { tag: i8(1), id: a, back: none, last: true }
+    let copy = pool
+    let mut n = 0
+    let mut i = 0
+    while i < times {
+        if a != b { n = n + 1 }
+        if xs == xs { n = n + 1 }
+        if xs != ys { n = n + 1 }
+        if one == one { n = n + 1 }
+        if one != two { n = n + 1 }
+        i = i + 1
+    }
+    return n + pool.len() - copy.len()
+}
+
+test "one round of handles" { assert compare_repeatedly(1) == 5 }
+
+test "many rounds of handles" { assert compare_repeatedly(1000) == 5000 }

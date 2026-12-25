@@ -13,9 +13,10 @@ use avocet_rt::{
     MAP_COUNTERS_FEATURE, MapKeyKind, ValueDescriptorV1, alloc_stats, avocet_dup, avocet_list_drop,
     avocet_list_drop_str, avocet_list_len, avocet_map_contains_v1, avocet_map_copy_v1,
     avocet_map_cow_owned_v1, avocet_map_drop_v1, avocet_map_get_owned_v1,
-    avocet_map_insert_owned_v1, avocet_map_keys_v1, avocet_map_len, avocet_map_lookup_borrowed_v1,
-    avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_str_drop, avocet_str_new,
-    header_ptr_const, map_ownership_stats, map_table_capacity, reset_alloc_stats,
+    avocet_map_insert_owned_v1, avocet_map_iter_begin_v1, avocet_map_iter_end_v1,
+    avocet_map_iter_next_v1, avocet_map_iter_state_size_v1, avocet_map_keys_v1, avocet_map_len,
+    avocet_map_lookup_borrowed_v1, avocet_map_new_v1, avocet_map_remove_owned_v1, avocet_str_drop,
+    avocet_str_new, header_ptr_const, map_ownership_stats, map_table_capacity, reset_alloc_stats,
     reset_map_ownership_stats,
 };
 use proptest::prelude::*;
@@ -248,6 +249,94 @@ fn string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations() 
         avocet_str_drop(hit_key);
         avocet_str_drop(miss_key);
         avocet_map_drop_v1(map);
+    }
+}
+
+/// RFC-0019: the runtime calls of a Map comparison (a walk of one Map with a borrowed lookup in
+/// the other) allocate no memory, free none and copy no value, for every storage policy and any
+/// number of entries.
+#[test]
+fn comparing_maps_makes_zero_allocations() {
+    let _lock = GLOBAL_ALLOC_LOCK.lock().unwrap();
+    const ENTRIES: u64 = 10_000;
+    for (size, align) in [(0, 1), (1, 1), (8, 8), (16, 16), (24, 8), (64, 8)] {
+        for string_keys in [false, true] {
+            let kind = if string_keys {
+                MapKeyKind::String
+            } else {
+                MapKeyKind::Scalar
+            };
+            let descriptor = ValueDescriptorV1::trivial(size, align);
+            let build = |keys: &mut dyn Iterator<Item = u64>| {
+                let mut map = std::ptr::null_mut();
+                assert_eq!(
+                    unsafe { avocet_map_new_v1(kind as u32, &descriptor, &mut map) },
+                    0
+                );
+                for key in keys {
+                    let word = if string_keys {
+                        new_str(&key.to_string()) as u64
+                    } else {
+                        key
+                    };
+                    let mut value = [key as u128; 4];
+                    assert_eq!(
+                        unsafe { avocet_map_insert_owned_v1(map, word, value.as_mut_ptr().cast()) },
+                        0
+                    );
+                }
+                map
+            };
+            let left = build(&mut (0..ENTRIES));
+            let right = build(&mut (0..ENTRIES).rev());
+            let mut state = [0u128; 8];
+            assert!(avocet_map_iter_state_size_v1() as usize <= size_of_val(&state));
+
+            let (allocations, frees, live) = (
+                alloc_calls(),
+                DEALLOC_CALLS.load(Ordering::SeqCst),
+                live_bytes(),
+            );
+            let mut pairs = 0;
+            unsafe {
+                avocet_map_iter_begin_v1(left, state.as_mut_ptr().cast());
+                loop {
+                    let (mut word, mut bytes, mut len) = (0, std::ptr::null(), 0);
+                    let (mut a, mut b, mut found) = (std::ptr::null(), std::ptr::null(), 0);
+                    avocet_map_iter_next_v1(
+                        state.as_mut_ptr().cast(),
+                        &mut word,
+                        &mut bytes,
+                        &mut len,
+                        &mut a,
+                        &mut found,
+                    );
+                    if found == 0 {
+                        break;
+                    }
+                    avocet_map_lookup_borrowed_v1(right, word, bytes, len, &mut b, &mut found);
+                    assert_eq!(found, 1);
+                    let bytes_of = |value: *const u8| std::slice::from_raw_parts(value, size);
+                    assert!(size == 0 || bytes_of(a) == bytes_of(b));
+                    pairs += 1;
+                }
+                avocet_map_iter_end_v1(state.as_mut_ptr().cast());
+            }
+            assert_eq!(pairs, ENTRIES);
+            assert_eq!(
+                (
+                    alloc_calls(),
+                    DEALLOC_CALLS.load(Ordering::SeqCst),
+                    live_bytes()
+                ),
+                (allocations, frees, live),
+                "{size}-byte values, string keys: {string_keys}"
+            );
+            unsafe {
+                avocet_map_drop_v1(left);
+                avocet_map_drop_v1(right);
+            }
+        }
     }
 }
 

@@ -181,9 +181,64 @@ pub fn main() {
             "{optimized:?}"
         );
     }
-    let missing = build(&fallback, &["--release"], true);
+    // ADR-0026: without `--allow-cranelift-fallback`, a missing LLVM compiler fails closed.
+    let strict_missing_dest = temp_file("avocet_llvm_strict_missing", exe_ext);
+    let strict_missing = Command::new(avocet_bin())
+        .args(["build", "--release"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&strict_missing_dest)
+        .env("AVOCET_LLVM_CLANG", source.with_extension("missing-llvm"))
+        .output()
+        .unwrap();
+    assert_eq!(strict_missing.status.code(), Some(2), "{strict_missing:?}");
+    assert!(
+        !strict_missing_dest.exists(),
+        "fail-closed build must not write an output binary"
+    );
+    let strict_stderr = String::from_utf8_lossy(&strict_missing.stderr);
+    assert!(
+        strict_stderr.contains("LLVM compiler unavailable")
+            && strict_stderr.contains("AVOCET_LLVM_CLANG")
+            && strict_stderr.contains("--allow-cranelift-fallback"),
+        "{strict_missing:?}"
+    );
+    let strict_run_missing = Command::new(avocet_bin())
+        .args(["run", "--release"])
+        .arg(&source)
+        .env("AVOCET_LLVM_CLANG", source.with_extension("missing-llvm"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        strict_run_missing.status.code(),
+        Some(2),
+        "{strict_run_missing:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&strict_run_missing.stderr).contains("--allow-cranelift-fallback"),
+        "{strict_run_missing:?}"
+    );
+
+    let missing = build(
+        &fallback,
+        &["--release", "--allow-cranelift-fallback"],
+        true,
+    );
     assert!(String::from_utf8_lossy(&missing.stderr).contains("LLVM compiler unavailable"));
     assert!(String::from_utf8_lossy(&missing.stdout).contains("Cranelift fallback"));
+    let fallback_run = Command::new(avocet_bin())
+        .args(["run", "--release", "--allow-cranelift-fallback"])
+        .arg(&source)
+        .env("AVOCET_LLVM_CLANG", source.with_extension("missing-llvm"))
+        .output()
+        .unwrap();
+    assert!(fallback_run.status.success(), "{fallback_run:?}");
+    assert_eq!(
+        String::from_utf8(fallback_run.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "LLVM ✓\n1\n42\n3\ntrue\n"
+    );
     assert_eq!(run(&debug), "LLVM ✓\n1\n42\n3\ntrue\n");
     assert_eq!(run(&release), run(&debug));
     assert_eq!(run(&fallback), run(&debug));
@@ -268,11 +323,31 @@ pub fn main() {
 "#;
     fs::write(&src_path, code).unwrap();
 
-    // 1. Build Release binary AND dump verified LLVM IR (`.ll`)
+    // 1. Strict `--release` fails closed because `withdraw` uses `old(...)` (`avocet.old`).
+    let strict_out = Command::new(avocet_bin())
+        .args([
+            "build",
+            "--release",
+            &src_path.to_string_lossy(),
+            "-o",
+            &exe_path.to_string_lossy(),
+        ])
+        .output()
+        .expect("failed to execute strict avocet build --release");
+    assert_eq!(strict_out.status.code(), Some(2), "{strict_out:?}");
+    assert!(!exe_path.exists(), "strict failure must not write output");
+    let strict_stderr = String::from_utf8_lossy(&strict_out.stderr);
+    assert!(
+        strict_stderr.contains("withdraw") && strict_stderr.contains("--allow-cranelift-fallback"),
+        "{strict_out:?}"
+    );
+
+    // 2. Build Release binary with `--allow-cranelift-fallback` AND dump verified LLVM IR (`.ll`)
     let build_out = Command::new(avocet_bin())
         .args([
             "build",
             "--release",
+            "--allow-cranelift-fallback",
             &src_path.to_string_lossy(),
             "-o",
             &exe_path.to_string_lossy(),
@@ -280,7 +355,7 @@ pub fn main() {
             &ll_path.to_string_lossy(),
         ])
         .output()
-        .expect("failed to execute avocet build --release");
+        .expect("failed to execute avocet build --release --allow-cranelift-fallback");
 
     assert!(
         build_out.status.success(),
@@ -318,11 +393,16 @@ pub fn main() {
     let run_stdout = String::from_utf8_lossy(&run_out.stdout).replace("\r\n", "\n");
     assert_eq!(run_stdout.trim(), "rem=650, node=42, sum=45");
 
-    // 3. Verify `avocet run --release` works directly too!
+    // 3. Verify `avocet run --release --allow-cranelift-fallback` works directly too!
     let run_cli = Command::new(avocet_bin())
-        .args(["run", "--release", &src_path.to_string_lossy()])
+        .args([
+            "run",
+            "--release",
+            "--allow-cranelift-fallback",
+            &src_path.to_string_lossy(),
+        ])
         .output()
-        .expect("failed to execute avocet run --release");
+        .expect("failed to execute avocet run --release --allow-cranelift-fallback");
     assert!(
         run_cli.status.success(),
         "avocet run --release failed:\nstderr={}",

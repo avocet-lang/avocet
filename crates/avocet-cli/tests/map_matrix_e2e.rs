@@ -663,7 +663,9 @@ fn render_type_functions(spec: &TypeSpec) -> String {
             "fn {maker_prefix}_{id}({extra_params_leading}) -> {{i64: {ty}}} {{"
         );
         if maker_clif {
-            let _ = writeln!(out, "    let _ = \"a\\nb\".lines()");
+            let _ = writeln!(out, "    let mut _cp = std.arena.Pool.new<i64>()");
+            let _ = writeln!(out, "    let _cid = _cp.insert(0)");
+            let _ = writeln!(out, "    let _ = \"{{_cid.index}}\"");
         }
         let _ = writeln!(out, "    let mut m: {{i64: {ty}}} = {{1: {v1}, 2: {v2}}}");
         if spec.has_stored_none {
@@ -677,7 +679,9 @@ fn render_type_functions(spec: &TypeSpec) -> String {
             "fn {consumer_prefix}_{id}(m_in: {{i64: {ty}}}{extra_params}) -> i64 {{"
         );
         if consumer_clif {
-            let _ = writeln!(out, "    let _ = \"a\\nb\".lines()");
+            let _ = writeln!(out, "    let mut _cp = std.arena.Pool.new<i64>()");
+            let _ = writeln!(out, "    let _cid = _cp.insert(0)");
+            let _ = writeln!(out, "    let _ = \"{{_cid.index}}\"");
         }
         let _ = writeln!(out, "    let mut m = m_in");
         let _ = writeln!(out, "    let snap = m");
@@ -844,7 +848,13 @@ fn verify_batch(batch: u8) {
     let release_exe = exe(&dir, "release");
     let ir_path = dir.join(format!("matrix_batch_{batch}.ll"));
     let rel_build = avocet()
-        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "--emit-llvm-ir",
+        ])
         .arg(&ir_path)
         .arg("-o")
         .arg(&release_exe)
@@ -1125,7 +1135,9 @@ fn llvm_str_keys() -> i64 {
 }
 
 fn clif_make_str_map() -> {str: str} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m: {str: str} = {:}
     m["cross_" + "key"] = "from_clif" + "!"
     return m
@@ -1147,7 +1159,9 @@ fn llvm_make_bool_map() -> {bool: str} {
 }
 
 fn clif_consume_bool_map(m_in: {bool: str}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m = m_in
     let snap = m
     assert m.get(false) == Some("f!")
@@ -1197,7 +1211,13 @@ fn main() {
 
     let rel_exe = exe(&dir, "rel");
     let rel_b = avocet()
-        .args(["build", "--release", "--verbose", "-o"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "-o",
+        ])
         .arg(&rel_exe)
         .arg(&source)
         .output()
@@ -1256,12 +1276,16 @@ fn mixed_workspace_package_boundaries_cover_composite_optional_and_id_maps() {
         r#"use types
 
 pub fn make_u8() -> {i64: u8} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return {1: u8(200), 2: u8(255)}
 }
 
 pub fn mutate_rec(m_in: {str: types.Rec}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m = m_in
     let snap = m
     assert m["a"].x == 10
@@ -1275,12 +1299,16 @@ pub fn mutate_rec(m_in: {str: types.Rec}) -> i64 {
 }
 
 pub fn make_opt_id(id: Id<types.Item>) -> {i64: Id<types.Item>?} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return {1: Some(id), 2: none}
 }
 
 pub fn read_nested_opt(m_in: {i64: (i64?)?}) -> i64 {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     let mut m = m_in
     let snap = m
     assert m.get(1) == Some(Some(Some(7)))
@@ -1293,7 +1321,9 @@ pub fn read_nested_opt(m_in: {i64: (i64?)?}) -> i64 {
 }
 
 pub fn make_result_map() -> {i64: Result<i64, str>} {
-    let _ = "a\nb".lines()
+    let mut _cp = std.arena.Pool.new<i64>()
+    let _cid = _cp.insert(0)
+    let _ = "{_cid.index}"
     return {1: Ok(5), 2: Err("e" + "!")}
 }
 "#,
@@ -1413,7 +1443,13 @@ pub fn main() {
 
     let rel_exe = exe(&dir, "ws_rel");
     let rel_b = avocet()
-        .args(["build", "--release", "--verbose", "--manifest-path"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "--manifest-path",
+        ])
         .arg(&manifest)
         .arg("-o")
         .arg(&rel_exe)

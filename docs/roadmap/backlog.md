@@ -41,7 +41,7 @@
     1. 이름을 자동으로 바꾸지 않고 거부한다. 접미사를 붙이면 선언을 추가하거나 순서를 바꿀 때 공개 인터페이스의 이름이 소리 없이 달라진다.
     2. WIT를 만들기 전에 인터페이스(타입·함수·생성된 레코드), 레코드, enum마다 변환된 이름의 중복을 검사한다. 내보내지 않는 선언은 검사하지 않는다.
     3. 전용 오류 코드로 두 선언의 소스 위치, 원래 이름, 겹친 WIT 이름을 알리고 한쪽의 이름 변경을 제안한다. 생성된 payload 레코드와 겹치면 그 레코드를 만든 enum 분기를 가리킨다. 충돌이 여럿이면 한 번에 모두 보고한다.
-    4. 네이티브 타깃에서는 오류가 아니다. `check`에서는 [타깃을 지정할 수 있게 된 뒤](#컴파일러와-백엔드) WASM 타깃일 때만 보고한다.
+    4. 네이티브 타깃에서는 오류가 아니다. `check`에서는 `--target wasm32-wasip2`일 때만 보고한다.
   - 완료 기준: 표의 여섯 조합이 모두 정책대로 진단되고, 충돌이 없는 프로그램의 WIT 이름은 그대로이며, 두 경우를 회귀 테스트가 검사한다.
 
 ## 언어
@@ -49,24 +49,21 @@
 - `type` 별칭.
 - `where` 절. 필요성이 확인될 때까지 보류한다.
 - 메서드 참조, 트레이트 객체, 트레이트 기본 메서드, 가변 캡처 클로저.
+- **복합 대입이 왼쪽 값을 읽는 시점:** `n += bump(n)`은 모든 백엔드에서 오른쪽을 평가한 뒤의 `n`에 더한다. 명세는 이 순서를 정하지 않는다. `n = n + bump(n)`은 `n`을 먼저 읽으므로 두 식의 결과가 다르다.
+  - 완료 기준: 읽는 시점을 두 명세에 정하고, 다르면 구현을 고친다.
 
 ## 컴파일러와 백엔드
 
-- 남은 18개 함수의 [LLVM 하강](../design/codegen/llvm.md#known-limitations). 비동기, 문자열 순회, 시스템 모듈이 해당한다.
-- `0.1.5-w9` Map 테스트 중 확인된 LLVM 하강 폴백(Cranelift 전환) 해소:
-  - **Map 계약식(`assert values.len == 3`, `assert(values.len == 3)`, `requires`/`ensures`의 `values.len`) 및 직접 필드·튜플 투영(`m[k].field`, `m[k].0`):** [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)의 계약식 하강(`lower_contract_atom`)이 Map 수신자에도 `avocet.map_len` 대신 `avocet.len(!avocet.obj)`를 방출해 `requires values.len == 3` 등의 Release 빌드와 `assert values.len == 3` MLIR 하강에서 LLVM 폴백(`operation 'avocet.len(!avocet.obj)'`)이 발생한다. 또한 `m[k].field`·`m[k].0`(레코드·제네릭/재귀 레코드·튜플 원소)도 리스트 길이/경계 검사 경로(`avocet.len(!avocet.obj)`)로 내려가 함수 전체가 Cranelift로 폴백된다. [성능 최적화 #3](#성능-최적화)의 빌린 투영과 함께 해소한다.
-  - **`std.json` (`std.json.encode`·`std.json.decode`) LLVM 하강 미지원:** `avocet-codegen-mlir`에 `std.json.*` 하강 경로가 없어 JSON 직렬화·역직렬화를 호출하는 함수는 Release 빌드에서 Cranelift로 폴백된다(예: [`map_narrow_json.avo`](../../tests/llvm_values/map_narrow_json.avo)의 `check_json` — `operation 'std.json.decode'`).
-  - **`std.time` 생성·호출 함수의 LLVM 하강 미지원 (`Duration` 직접 생성 불가):** `std.time.ms`·`sec`·`us`·`ns`·`secs_f64` 등 `Duration` 생성자와 시간 연산을 호출하는 함수가 `operation 'std.time.ms'` 등으로 Cranelift에 남아, LLVM 함수 내부에서 `Duration`을 직접 생성하지 못하고 Cranelift 호출자에서 생성해 매개변수로 전달해야 한다([LLVM 제한](../design/codegen/llvm.md#known-limitations), [`verify-map-asan.py`](../../tools/verify-map-asan.py)).
-  - **Map 레코드 필드 투영 뒤 `.len` 메서드 호출:** [`map_record_projection.avo`](../../tests/llvm_values/map_record_projection.avo)의 `record_field_projection`에서 `method '.len'`이 LLVM으로 하강되지 않고 Cranelift로 폴백된다.
-- Release의 Cranelift 자동 전환 제거. LLVM이 없을 때의 설치 안내와 오류 동작을 먼저 정한다. [초기 제안](../archive/historical-plans/llvm-lowering-completion-plan.md#l8-release-자동-fallback-제거-및-정책-전환-p0-최종-단계)
+- `tests/ui/pass` 실행 픽스처 8개 전체(동기·비동기 포함)의 LLVM 폴백 0건과 호스트 Release 기본 fail-closed 정책(`--allow-cranelift-fallback`)은 `0.1.7-w8`~`w9`([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md))에서 완료했다. 잔여 특수 구문(`ensures`의 `old(...)`, `std.par.*`, `i32` 직접 보간, 다중 `impl` 동명 메서드, Python FFI 동적 브리지)은 [LLVM 설계](../design/codegen/llvm.md#known-limitations)에 기록한다.
+- 비호스트 네이티브 교차 타깃(`--target <비호스트> --release`) 및 `--emit-obj --release`의 LLVM 오브젝트 방출 확장([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)).
 - WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)
+- **인라인한 읽기 전용 호출의 `dup`/`drop`:** `fn count(a: [i64]) -> i64 { return a.len }`처럼 인자를 읽기만 하는 함수를 [`inline.rs`](../../crates/avocet-mir/src/inline.rs)가 펼치면, 매개변수를 대신하는 지역 변수가 소유자가 되어 호출마다 인자를 `dup`하고 `drop`한다. 결과는 맞지만 인라인하지 않은 borrowed 호출에는 없는 비용이며 List와 Map에서 확인했다. 완료 기준은 쓰거나 소유권을 넘기지 않는 매개변수에서 이 쌍을 없애고, 인자의 원본이 그 사이에 바뀌는 경우의 값 독립성을 회귀로 확인하는 것이다.
 - **반복문 안의 레코드를 여러 분기에서 읽기:** `for` 안에서 만든 `let r = R { n: i, s: "x" }`를 `if` 두 개에서 읽으면 `E4017`이다. 스택에 둔 값이 자기 블록 안에서만 쓰여야 한다는 Cranelift의 조건 때문이며 `0.1.6-w4`에도 있다.
 - **`mut` 인자로 넘기는 필드:** `fn bump(n: mut i64)`에 `bump(a.y)`처럼 지역 변수가 아닌 장소를 넘기면 `E4017`(`non-local mutable arguments`)이다. `check`에서 거부하므로 잘못 실행되지는 않는다. 완료 기준은 필드와 원소를 빌려 넘기는 의미를 명세에 정하고 모든 백엔드에서 지원하거나, 지원하지 않는 규칙을 명세에 적는 것이다.
 - 네이티브 맵의 잔여 미지원 형태(`fn(u64) -> ()` 등). 일반 저장 가능 값(`Duration`, `i64?`, `Duration?`, 옵션 enum, `Result`, `Id<T>?` 등)은 `0.1.5` LANG-7에서, `[{i64: str}]`은 `0.1.6-w3`에서, `Id<T>`를 담은 enum은 `0.1.6-w5`에서 지원 완료했다.
 - 태스크 스코프를 넘는 옵션 캡처. payload와 관계없이 `E4017`이다.
-- WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드에서 거부한다.
-- `check`에 타깃을 지정하는 방법. 지금은 WASI 미지원을 빌드할 때만 알 수 있다.
+- WASM의 리스트 `pop`, `insert`, `remove`, `clear`. 지금은 빌드와 `check --target wasm32-wasip2`에서 거부한다.
 
 ## 성능 최적화
 
@@ -74,7 +71,7 @@
 
 1. **Map COW trivial 값 테이블 직접 복제(재해싱 제거):** `map_cow_clone`은 0.1.5에서 `1dee470` 대비 Windows −76.86% / Linux −53.20% 개선됐으나 Rust `HashMap::clone()` 대비 7.84×~8.11×다([Windows 보고서](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md), [Linux 보고서](../reports/benchmarks/0.1.5-w9-map-perf5-linux.md)). `clone_into == null`인 `ZeroSized`·`Inline8`·`Inline16` 테이블에 한해 재해싱 없이 원시 버퍼를 복제하도록 최적화한다.
 2. **LLVM Map 빌린 순회([RFC-0018](../rfcs/0018-common-iteration-design.md)) 전환:** 현재 LLVM Map 순회는 `keys` 목록을 만들고 항목마다 값을 복제·튜플 할당한다([범용 Map 값 저장 설계](../design/memory/generic-map-value-storage.md#performance-considerations)). `avocet_map_iter_*_v1` 빌린 반복자 경로로 전환해 항목별 할당을 0회로 줄인다.
-3. **`map[key].field`·`map[key].len` 빌린 투영:** 필드·길이만 읽을 때 소유 조회(`avocet_map_get_owned_v1`)와 임시 값 해제를 생략하고 `avocet_map_lookup_borrowed_v1`을 사용한다. LLVM에서 `m[k].len` 체이닝이 Cranelift로 전환되는 경로도 함께 해소한다.
+3. **Cranelift `map[key].field`·`map[key].len` 빌린 투영:** LLVM Release는 `0.1.7-w8`에서 `avocet_map_lookup_borrowed_v1` 기반 빌린 투영(`avocet.map_lookup_borrowed`)으로 전환했다. Cranelift JIT·Debug AOT도 필드·길이만 읽을 때 소유 조회(`avocet_map_get_owned_v1`)와 임시 값 해제를 생략하도록 통일한다.
 4. **`Map.get`·`remove`의 `Some` 상자 할당 제거:** `match m.get(k)`·`??` 소비 지점과 부재 분기를 결합해 임시 `Some` 힙 상자를 생략한다. 근본 표현 개선은 [0.2.0 마일스톤](milestone-0.2.md)의 상자 없는 `Option`·`Result`와 연계한다.
 5. **Map 조회·정렬 핫 패스 오버헤드 축소:** 스칼라·문자열·Optional Map 조회(Rust 대비 1.47×~1.88×, [0.1.5-w8 측정 보고서](../reports/benchmarks/0.1.5-w8-map-perf5-windows.md))의 런타임 호출·인라인 경계 비용과 `PERF-6` 정렬 미달 항목([기술 부채](technical-debt.md))의 범위 분석·병합 루프를 개선한다.
 6. **`List`·`Pool`·`Closure`의 공통 값 저장·해제 이관:** [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md) 승인 후 Map에서 검증한 descriptor·인라인 저장 정책을 다른 컨테이너로 확장한다.

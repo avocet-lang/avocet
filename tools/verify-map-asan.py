@@ -37,7 +37,9 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/map_id_values.avo",
     "tests/llvm_values/map_iteration.avo",
     "tests/llvm_values/map_iteration_kinds.avo",
+    "tests/llvm_values/map_narrow_json.avo",
     "tests/llvm_values/map_optional_str.avo",
+    "tests/llvm_values/map_projections_contracts.avo",
     "tests/llvm_values/map_reads.avo",
     "tests/llvm_values/map_remove_scalars.avo",
     "tests/llvm_values/multiword_boxes.avo",
@@ -45,8 +47,17 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/pinned_release.avo",
     "tests/llvm_values/pool_id_values.avo",
     "tests/llvm_values/pool_value_kinds.avo",
+    "tests/llvm_values/value_eq_composites.avo",
+    "tests/llvm_values/value_eq_evaluation.avo",
+    "tests/llvm_values/value_eq_functions.avo",
+    "tests/llvm_values/value_eq_identities.avo",
+    "tests/llvm_values/value_eq_maps.avo",
+    "tests/llvm_values/value_eq_payload_reads.avo",
+    "tests/llvm_values/value_eq_recursive.avo",
     "tests/llvm_values/zero_sized_lists.avo",
     "tests/llvm_values/zero_sized_fields.avo",
+    "tests/ui/pass/remediation_r4_async_poll.avo",
+    "tests/ui/pass/remediation_r4_threads.avo",
 ]
 
 MATRIX_POSITIONS = ["local", "param", "ret", "field", "tuple", "enum", "list", "pool", "closure"]
@@ -60,7 +71,6 @@ POOL_MSG_MAX_GROWTH_KB = 1024
 MIXED_SINGLE_FIXTURES = [
     "tests/llvm_values/map_mixed.avo",
     "tests/llvm_values/map_narrow_mixed.avo",
-    "tests/llvm_values/map_narrow_json.avo",
 ]
 
 MIXED_WORKSPACES = [
@@ -430,32 +440,30 @@ def main():
 
         print("\n=== 2. LLVM Generated-Code ASAN + LSan (sanitize_address + clang -fsanitize=address) ===", flush=True)
         matrix_cases = write_matrix_sources(work / "matrix")
-        # `main` of `map_all_types_llvm` calls `time.ms`, which only Cranelift lowers. In the
-        # matrix programs only the `llvm_*` cell functions must be LLVM: `entry` calls `time.ms`
-        # and the return position's `clif_*` helpers stay in Cranelift on purpose, so values also
-        # cross the LLVM/Cranelift boundary under ASAN.
-        one_cranelift = {"map_all_types_llvm"}
-        matrix_names = {name for name, _ in matrix_cases}
+        # In the matrix programs, every position except `storage_matrix_ret` compiles 100% with
+        # LLVM under strict `--release`. `storage_matrix_ret` intentionally keeps `clif_*` helpers
+        # in Cranelift (via `--allow-cranelift-fallback`) so values also cross the LLVM/Cranelift
+        # boundary under ASAN.
+        mixed_matrix = {"storage_matrix_ret"}
         llvm_cases = (
             [(Path(p).stem, ROOT / p) for p in LLVM_FULL_FIXTURES]
             + [("map_all_types_llvm", all_types_src)]
             + matrix_cases
         )
         for name, src in llvm_cases:
+            fallback_flag = ["--allow-cranelift-fallback"] if name in mixed_matrix else []
             ref_exe = work / f"{name}_ref"
             build_ref = run(
-                [str(avocet), "build", "--release", "--verbose", "-o", str(ref_exe), str(src)],
+                [str(avocet), "build", "--release", *fallback_flag, "--verbose", "-o", str(ref_exe), str(src)],
                 env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
             )
             combined_ref = (build_ref.stdout + build_ref.stderr).decode(errors="replace")
             m = LLVM_FNS_RE.search(combined_ref)
-            if name in matrix_names:
+            if name in mixed_matrix:
                 if not m or "'llvm_" in combined_ref:
                     raise RuntimeError(f"{name}: an llvm_* cell fell back to Cranelift:\n{combined_ref}")
-            elif not m or (name not in one_cranelift and m.group(1) != m.group(2)):
+            elif not m or m.group(1) != m.group(2):
                 raise RuntimeError(f"{name}: expected 100% LLVM lowering, got:\n{combined_ref}")
-            if name in one_cranelift and int(m.group(1)) + 1 < int(m.group(2)):
-                raise RuntimeError(f"{name}: expected all functions but one in LLVM, got:\n{combined_ref}")
             llvm_fns = f"{m.group(1)}/{m.group(2)}"
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
 
@@ -467,6 +475,7 @@ def main():
                     str(avocet),
                     "build",
                     "--release",
+                    *fallback_flag,
                     "--emit-llvm-ir",
                     str(ir_path),
                     "-o",
@@ -548,7 +557,7 @@ def main():
             name = src.stem
             ref_exe = work / f"{name}_mix_ref"
             run(
-                [str(avocet), "build", "--release", "-o", str(ref_exe), str(src)],
+                [str(avocet), "build", "--release", "--allow-cranelift-fallback", "-o", str(ref_exe), str(src)],
                 env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
             )
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
@@ -561,6 +570,7 @@ def main():
                     str(avocet),
                     "build",
                     "--release",
+                    "--allow-cranelift-fallback",
                     "--emit-llvm-ir",
                     str(ir_path),
                     "-o",
@@ -607,7 +617,7 @@ def main():
 
             ref_exe = work / f"ws_{name}_ref"
             run(
-                [str(avocet), "build", "--release", "--manifest-path", str(manifest), "-p", pkg, "-o", str(ref_exe)],
+                [str(avocet), "build", "--release", "--allow-cranelift-fallback", "--manifest-path", str(manifest), "-p", pkg, "-o", str(ref_exe)],
                 env=os.environ | {"AVOCET_LLVM_CLANG": args.clang, "AVOCET_TEST_REQUIRE_LLVM": "1"},
             )
             ref_out = run([str(ref_exe)]).stdout.decode(errors="replace")
@@ -618,7 +628,7 @@ def main():
             log_path = work / f"ws_{name}_asan_obj.jsonl"
             mix_exe = work / f"ws_{name}_asan"
             build_res = run(
-                [str(avocet), "build", "--release", "--manifest-path", str(manifest), "-p", pkg, "-o", str(mix_exe)],
+                [str(avocet), "build", "--release", "--allow-cranelift-fallback", "--manifest-path", str(manifest), "-p", pkg, "-o", str(mix_exe)],
                 env=os.environ | {
                     "AVOCET_CC": str(cc_wrapper),
                     "AVOCET_RT_DIR": str(asan_rt_dir),

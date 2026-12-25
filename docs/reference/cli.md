@@ -56,12 +56,13 @@
 
 | 옵션 | 명령 | 동작 |
 | --- | --- | --- |
-| `--release` | 둘 다 | LLVM `-O3`로 빌드한다. LLVM이 지원하지 않는 함수는 경고와 함께 Cranelift로 컴파일한다. |
-| `--verbose` | 둘 다 | Release에서 Cranelift로 남는 함수를 원인별 요약 대신 모두 나열하고, 빌드·실행 단계별 처리 시간(`run`은 종료 코드 포함)을 표준 오류로 출력한다. [Release 빌드](../guides/avocet-build.md), [단계별 시간 측정](../guides/avocet-build.md#단계별-시간-측정) |
+| `--release` | 둘 다 | 호스트 네이티브 실행 파일을 LLVM `-O3`로 빌드한다. LLVM 도구가 없거나 하강할 수 없는 함수가 있으면 기본값으로 오류(종료 코드 2)로 실패한다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). |
+| `--allow-cranelift-fallback` | 둘 다 | `--release` 빌드에서 LLVM 도구가 없거나 미지원 함수가 있을 때 경고와 함께 Cranelift로 부분·전체 전환하는 동작을 명시적으로 허용한다. |
+| `--verbose` | 둘 다 | Release에서 Cranelift로 남거나 실패한 함수를 원인별 요약 대신 모두 나열하고, 빌드·실행 단계별 처리 시간(`run`은 종료 코드 포함)을 표준 오류로 출력한다. [Release 빌드](../guides/avocet-build.md), [단계별 시간 측정](../guides/avocet-build.md#단계별-시간-측정) |
 | `--fat` | 둘 다 | GPU 커널을 포함하고, 쓸 수 없으면 CPU로 실행한다. |
 | `--strict-gpu` | 둘 다 | GPU 커널을 포함하고, 디스패치에 실패하면 오류로 알린다. |
 | `-o, --output <PATH>` | `build` | 출력 경로 |
-| `--target <TRIPLE>` | `build` | 대상 플랫폼. [지원 타깃](target-support.md) |
+| `--target <TRIPLE>` | `check`, `build` | 대상 플랫폼. `check`에 `wasm32-wasip2`를 주면 빌드 전에 WASI·WASM 미지원 구문을 `E4017`로 진단하고, 네이티브 교차 타깃을 주면 해당 `[native.<platform>]` 설정을 검사한다. [지원 타깃](target-support.md) |
 | `--emit-obj` | `build` | 링크하지 않고 오브젝트만 만든다. |
 | `--emit-llvm-ir <PATH>` | `build` | LLVM이 컴파일한 함수의 IR을 저장한다. |
 | `--emit-wit <PATH>` | `build` | WASM 컴포넌트의 WIT를 저장한다. |

@@ -1,12 +1,16 @@
 pub fn make() -> {str: i64} {
-    let lines = "a".lines()
-    return {"from-producer": lines.len}
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
+    return {"from-producer": tag.len}
 }
 
 pub fn read(map: mut {str: i64}) -> i64 {
-    let lines = "b".lines()
+    let mut p = std.arena.Pool.new<i64>()
+    let id = p.insert(0)
+    let tag = "{id.index}"
     map["from-consumer"] = map["from-consumer"] + 1
-    return map["from-consumer"] + lines.len
+    return map["from-consumer"] + tag.len
 }
 
 pub fn make_composite() -> {i64: (i64, str)} {
