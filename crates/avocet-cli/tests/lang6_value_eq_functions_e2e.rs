@@ -247,18 +247,38 @@ pub fn main() {
 "#,
     )
     .unwrap();
+    let jit = avocet().args(["run"]).arg(&source).output().unwrap();
+    assert!(!jit.status.success(), "{}", text(&jit));
+    assert_eq!(
+        String::from_utf8_lossy(&jit.stdout).replace("\r\n", "\n"),
+        "true\n",
+        "{}",
+        text(&jit)
+    );
+    assert!(
+        String::from_utf8_lossy(&jit.stderr).contains("E3012")
+            || String::from_utf8_lossy(&jit.stderr).contains("contract or assertion failed"),
+        "{}",
+        text(&jit)
+    );
     for release in [false, true] {
         let binary = exe(&dir, if release { "release" } else { "debug" });
         let mut build = avocet();
         build.arg("build");
         if release {
-            build.arg("--release");
+            build.args(["--release", "--verbose"]);
         }
         let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
         assert!(build.status.success(), "{}", text(&build));
         if release {
             let summary = String::from_utf8_lossy(&build.stdout);
-            assert!(!summary.contains("llvm-fns=0/"), "{}", text(&build));
+            let (llvm, total) = summary
+                .split("llvm-fns=")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|counts| counts.split_once('/'))
+                .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&build)));
+            assert_eq!(llvm, total, "{}", text(&build));
             assert!(
                 !String::from_utf8_lossy(&build.stderr).contains("(operation "),
                 "{}",
@@ -808,6 +828,12 @@ fn operands_keep_the_value_they_had_when_evaluated_on_every_backend() {
     };
     assert!(!body("fill").contains("= load ptr, ptr %arg0,"), "{ir}");
     assert!(body("reset").contains("ptr %arg0,"), "{ir}");
+    // Overwriting a `mut` heap parameter drops the displaced previous value in LLVM IR too.
+    assert!(body("i").contains("@avocet_str_drop("), "{ir}");
+    assert!(body("retext").contains("@avocet_str_drop("), "{ir}");
+    assert!(body("reset").contains("@avocet_list_drop("), "{ir}");
+    assert!(body("swap").contains("@avocet_drop"), "{ir}");
+    assert!(body("clear").contains("@avocet_drop"), "{ir}");
     if let Some(run) = wasm_run(&source, &dir) {
         assert!(run.status.success(), "{}", text(&run));
         assert_eq!(
@@ -895,15 +921,32 @@ fn a_trapping_operand_ends_the_comparison_on_every_backend() {
             ),
         )
         .unwrap();
+        let jit = avocet().args(["run"]).arg(&source).output().unwrap();
+        assert!(!jit.status.success(), "{comparison} (JIT)\n{}", text(&jit));
+        assert_eq!(
+            String::from_utf8_lossy(&jit.stdout).replace("\r\n", "\n"),
+            before,
+            "{comparison} (JIT)"
+        );
         for release in [false, true] {
             let binary = exe(&dir, "trap");
             let mut build = avocet();
             build.arg("build");
             if release {
-                build.arg("--release");
+                build.args(["--release", "--verbose"]);
             }
             let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
             assert!(build.status.success(), "{comparison}\n{}", text(&build));
+            if release {
+                let summary = String::from_utf8_lossy(&build.stdout);
+                let (llvm, total) = summary
+                    .split("llvm-fns=")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|counts| counts.split_once('/'))
+                    .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&build)));
+                assert_eq!(llvm, total, "{comparison}\n{}", text(&build));
+            }
             let run = Command::new(&binary).output().unwrap();
             assert!(!run.status.success(), "{comparison}\n{}", text(&run));
             assert_eq!(
@@ -921,5 +964,434 @@ fn a_trapping_operand_ends_the_comparison_on_every_backend() {
             );
         }
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// RFC-0019 compile-time `E4001` diagnostics for incomparable types (function values, unreachable
+/// enum variant payloads, generic specialization, and mutual recursion) must agree across `check`,
+/// `run`, `build`, `build --release`, and `build --target=wasm32-wasip2`.
+#[test]
+fn unsupported_equality_diagnostics_match_across_every_command_and_target() {
+    let dir = scratch("diag_parity");
+    let cases = [
+        (
+            "fn_and_enum",
+            r#"enum Action {
+    Idle
+    Run(fn(i64) -> i64)
+}
+fn inc(x: i64) -> i64 { return x + 1 }
+pub fn main() {
+    println(inc == inc)
+    println(Action.Idle == Action.Idle)
+}
+"#,
+            vec![(7u64, 13u64), (8, 13)],
+        ),
+        (
+            "generic_fn",
+            r#"struct Boxed<T> { inner: T }
+fn inc(x: i64) -> i64 { return x + 1 }
+fn same<T>(a: T, b: T) -> bool { return a == b }
+pub fn main() {
+    println(same(inc, inc))
+    println(same(Boxed { inner: inc }, Boxed { inner: inc }))
+}
+"#,
+            vec![(3u64, 41u64)],
+        ),
+        (
+            "mutual_recursion",
+            r#"struct Left { right: Right? }
+struct Right { left: Left? }
+pub fn main() {
+    let a = Left { right: none }
+    let b = Left { right: none }
+    println(a == b)
+}
+"#,
+            vec![(6u64, 13u64)],
+        ),
+    ];
+
+    for (name, code, expected_spans) in cases {
+        let source = dir.join(format!("{name}.avo"));
+        fs::write(&source, code).unwrap();
+
+        let commands: Vec<(&str, Vec<String>)> = vec![
+            (
+                "check",
+                vec![
+                    "check".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+            (
+                "test",
+                vec![
+                    "test".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+            (
+                "run",
+                vec![
+                    "run".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+            (
+                "build-debug",
+                vec![
+                    "build".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    "-o".into(),
+                    exe(&dir, &format!("{name}_dbg"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+            (
+                "build-release",
+                vec![
+                    "build".into(),
+                    "--release".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    "-o".into(),
+                    exe(&dir, &format!("{name}_rel"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+            (
+                "build-wasm",
+                vec![
+                    "build".into(),
+                    "--target=wasm32-wasip2".into(),
+                    "--error-format".into(),
+                    "ai-json".into(),
+                    "-o".into(),
+                    dir.join(format!("{name}.wasm"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    source.to_string_lossy().into_owned(),
+                ],
+            ),
+        ];
+
+        let mut baseline_diags: Option<Vec<(String, u64, u64)>> = None;
+        for (label, args) in commands {
+            let out = avocet().args(&args).output().unwrap();
+            assert!(!out.status.success(), "{name}/{label}\n{}", text(&out));
+            let stdout_str = String::from_utf8_lossy(&out.stdout);
+            let stderr_str = String::from_utf8_lossy(&out.stderr);
+            let raw = if stdout_str.trim_start().starts_with('{') {
+                stdout_str.trim()
+            } else {
+                stderr_str.trim()
+            };
+            let value: serde_json::Value = serde_json::from_str(raw)
+                .unwrap_or_else(|e| panic!("{name}/{label} invalid JSON ({e}):\n{}", text(&out)));
+            let diags = value["diagnostics"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}/{label} missing diagnostics:\n{raw}"));
+            let mut found: Vec<(String, u64, u64)> = diags
+                .iter()
+                .map(|d| {
+                    let code = d["code"].as_str().unwrap_or("").to_string();
+                    let span = &d["spans"][0];
+                    (
+                        code,
+                        span["line"].as_u64().unwrap_or(0),
+                        span["col_start"].as_u64().unwrap_or(0),
+                    )
+                })
+                .collect();
+            found.sort();
+            found.dedup();
+            assert!(
+                found.iter().all(|(code, _, _)| code == "E4001"),
+                "{name}/{label}: expected only E4001, got {found:?}\n{raw}"
+            );
+            for (line, col) in &expected_spans {
+                assert!(
+                    found
+                        .iter()
+                        .any(|(code, l, c)| code == "E4001" && l == line && c == col),
+                    "{name}/{label}: missing E4001 at {line}:{col}, got {found:?}\n{raw}"
+                );
+            }
+            if let Some(ref base) = baseline_diags {
+                assert_eq!(
+                    &found, base,
+                    "{name}/{label} diagnostics differed from check"
+                );
+            } else {
+                baseline_diags = Some(found);
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `wasm32-wasip2` reports unsupported Map equality in AI-JSON with code `E4017`, the target name,
+/// and the original comparison spans rather than generated `__eq$` symbol names.
+#[test]
+fn wasm_map_equality_ai_json_reports_target_and_span() {
+    let dir = scratch("wasm_maps_json");
+    let source = dir.join("maps.avo");
+    fs::write(
+        &source,
+        r#"struct Holder { table: {i64: i64} }
+fn direct(a: {i64: i64}, b: {i64: i64}) -> bool { return a == b }
+fn generic<T>(a: T, b: T) -> bool { return a != b }
+pub fn main() {
+    let h = Holder { table: {1: 2} }
+    println(direct({1: 2}, {1: 2}))
+    println(generic(h, h))
+}
+"#,
+    )
+    .unwrap();
+    let build = avocet()
+        .args([
+            "build",
+            "--target=wasm32-wasip2",
+            "--error-format",
+            "ai-json",
+            "-o",
+        ])
+        .arg(dir.join("maps.wasm"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!build.status.success(), "{}", text(&build));
+    let stdout_str = String::from_utf8_lossy(&build.stdout);
+    let stderr_str = String::from_utf8_lossy(&build.stderr);
+    let raw = if stdout_str.trim_start().starts_with('{') {
+        stdout_str.trim()
+    } else {
+        stderr_str.trim()
+    };
+    let value: serde_json::Value = serde_json::from_str(raw)
+        .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{}", text(&build)));
+    let diags = value["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 2, "{raw}");
+    let mut lines: Vec<u64> = Vec::new();
+    for diag in diags {
+        assert_eq!(diag["code"], "E4017", "{raw}");
+        let msg = diag["message"].as_str().unwrap();
+        assert!(msg.contains("wasm32-wasip2"), "{msg}");
+        assert!(!msg.contains("__eq$"), "{msg}");
+        lines.push(diag["spans"][0]["line"].as_u64().unwrap());
+    }
+    lines.sort();
+    assert_eq!(lines, vec![2, 3], "{raw}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Multi-module workspace equality: types and generic equality defined in a library package compare
+/// identically under Cranelift JIT (strict allocation audit), Debug AOT, and actual LLVM Release
+/// with zero Cranelift fallback.
+#[test]
+fn cross_module_structural_equality_matches_across_debug_and_llvm_release() {
+    let dir = scratch("ws_eq");
+    fs::create_dir_all(dir.join("model/src")).unwrap();
+    fs::create_dir_all(dir.join("app/src")).unwrap();
+    fs::write(
+        dir.join("Avocet.toml"),
+        r#"[workspace]
+members = ["model", "app"]
+default-member = "app"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("model/Avocet.toml"),
+        r#"[package]
+name = "model"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("model/src/lib.avo"),
+        r#"pub struct Point {
+    pub x: i64
+    pub y: f64
+    pub label: str
+}
+
+pub enum Event {
+    Empty
+    Moved(Point)
+    Tagged { code: i8, items: [Point?] }
+}
+
+pub struct Node {
+    pub val: i64
+    pub next: Node?
+}
+
+pub fn mk_point(x: i64, y: f64, label: str) -> Point {
+    return Point { x: x, y: y, label: label }
+}
+
+pub fn mk_chain(n: i64, tail: i64) -> Node {
+    let mut cur = Node { val: tail, next: none }
+    let mut i = 0
+    while i < n {
+        cur = Node { val: i, next: Some(cur) }
+        i = i + 1
+    }
+    return cur
+}
+
+pub fn same<T>(a: T, b: T) -> bool {
+    return a == b
+}
+
+pub fn require_same(a: Event, b: Event) -> bool
+    requires a == b
+{
+    return true
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app/Avocet.toml"),
+        r#"[package]
+name = "app"
+version = "0.1.0"
+
+[dependencies]
+model = { path = "../model" }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app/src/main.avo"),
+        r#"use model
+use std.arena
+
+fn run_checks() {
+    let p1 = model.mk_point(1, -0.0, "a" + "b")
+    let p2 = model.mk_point(1, 0.0, "ab")
+    let pnan = model.mk_point(1, 0.0 / 0.0, "ab")
+    println(p1 == p2)
+    println(pnan == pnan)
+    println(model.same(p1, p2))
+    println(model.same(pnan, pnan))
+
+    let e1 = model.Event.Tagged { code: i8(-2), items: [none, Some(p1)] }
+    let e2 = model.Event.Tagged { code: i8(-2), items: [none, Some(p2)] }
+    let e3 = model.Event.Moved(p1)
+    println(e1 == e2)
+    println(e1 != e3)
+    println(model.require_same(e1, e2))
+
+    println(model.mk_chain(50, 7) == model.mk_chain(50, 7))
+    println(model.mk_chain(50, 7) == model.mk_chain(50, 8))
+
+    let m1: {str: model.Point} = {"a": p1, "b": p2}
+    let m2: {str: model.Point} = {"b": p1, "a": p2}
+    println(m1 == m2)
+
+    let mut pool = Pool.new<model.Point>()
+    let id1 = pool.insert(p1)
+    let id2 = pool.insert(p2)
+    println(id1 == id1)
+    println(id1 != id2)
+}
+
+pub fn main() {
+    run_checks()
+}
+
+test "workspace equality" {
+    run_checks()
+}
+"#,
+    )
+    .unwrap();
+
+    let manifest = dir.join("Avocet.toml");
+    let expected = "true\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\n";
+
+    let jit = avocet()
+        .env("AVOCET_STRICT_ALLOC_AUDIT", "1")
+        .args(["test", "--manifest-path"])
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert!(jit.status.success(), "{}", text(&jit));
+    assert!(
+        String::from_utf8_lossy(&jit.stdout).contains(" 0 failed"),
+        "{}",
+        text(&jit)
+    );
+
+    let dbg_exe = exe(&dir, "ws_dbg");
+    let dbg_build = avocet()
+        .args(["build", "--manifest-path"])
+        .arg(&manifest)
+        .args(["-o"])
+        .arg(&dbg_exe)
+        .output()
+        .unwrap();
+    assert!(dbg_build.status.success(), "{}", text(&dbg_build));
+    let dbg_run = Command::new(&dbg_exe).output().unwrap();
+    assert!(dbg_run.status.success(), "{}", text(&dbg_run));
+    assert_eq!(
+        String::from_utf8_lossy(&dbg_run.stdout).replace("\r\n", "\n"),
+        expected
+    );
+
+    let rel_exe = exe(&dir, "ws_rel");
+    let ir_path = dir.join("ws_rel.ll");
+    let rel_build = avocet()
+        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .args(["--manifest-path"])
+        .arg(&manifest)
+        .args(["-o"])
+        .arg(&rel_exe)
+        .output()
+        .unwrap();
+    assert!(rel_build.status.success(), "{}", text(&rel_build));
+    let summary = String::from_utf8_lossy(&rel_build.stdout);
+    let (llvm, total) = summary
+        .split("llvm-fns=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|counts| counts.split_once('/'))
+        .unwrap_or_else(|| panic!("no LLVM function count\n{}", text(&rel_build)));
+    assert_eq!(llvm, total, "{}", text(&rel_build));
+    assert!(
+        !String::from_utf8_lossy(&rel_build.stderr).contains("leaves"),
+        "{}",
+        text(&rel_build)
+    );
+    let ir = fs::read_to_string(&ir_path).unwrap();
+    assert!(ir.contains("@avocet_native___eq$"), "{ir}");
+    assert!(!ir.contains("@memcmp") && !ir.contains("@bcmp"), "{ir}");
+
+    let rel_run = Command::new(&rel_exe).output().unwrap();
+    assert!(rel_run.status.success(), "{}", text(&rel_run));
+    assert_eq!(
+        String::from_utf8_lossy(&rel_run.stdout).replace("\r\n", "\n"),
+        expected
+    );
     fs::remove_dir_all(dir).unwrap();
 }

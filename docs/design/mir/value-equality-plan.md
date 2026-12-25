@@ -3,7 +3,7 @@ title: ValueEqPlan 구조적 값 동등 비교
 id: DESIGN-MIR-004
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.4
 last-reviewed: 2026-12-25
 related: [RFC-0019, RFC-0023, ADR-0021, ADR-0024, DESIGN-FE-003, DESIGN-MEM-007]
@@ -57,7 +57,7 @@ plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)�
 - 직접 재귀 Record의 200,000 깊이 값.
 - 구조 `requires`.
 
-모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 중첩 Record·Tuple·List와 여러 재귀 field도 네 실행 경로의 결과, 첫 불일치 종료와 할당 횟수를 확인한다([`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). Map의 계측과 Pool/Id·COW 행렬, 평가 순서 감사도 끝났다. 성능 측정과 RFC 전체 회귀는 남아 있다.
+모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 중첩 Record·Tuple·List와 여러 재귀 field도 네 실행 경로의 결과, 첫 불일치 종료와 할당 횟수를 확인한다([`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)). Map의 계측과 Pool/Id·COW 행렬, 평가 순서 감사, 크로스 백엔드 진단·워크스페이스 일치, Nightly ASAN·LSan 및 `0.1.6` 대비 성능·최대 메모리 기준선 검증을 `0.1.7-w6`에서 완료했다([0.1.7-w6 검증 보고서](../../reports/release-validation/0.1.7-w6-structural-equality.md)).
 
 ## Related Documents
 

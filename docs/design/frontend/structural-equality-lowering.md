@@ -3,7 +3,7 @@ title: 구조적 동등 비교의 MIR 비교 함수 생성
 id: DESIGN-FE-003
 type: design
 status: active
-implementation: partial
+implementation: complete
 since: v0.1.7
 last-reviewed: 2026-12-25
 related: [RFC-0019, ADR-0021, ADR-0024, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
@@ -233,8 +233,12 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
   - [`value_eq_maps.avo`](../../../tests/llvm_values/value_eq_maps.avo): 삽입 순서, 크기·key·value 불일치, 삭제한 항목, key 부재와 저장된 `none`, NaN, 중첩 Map과 Map을 담은 타입, `Id<T>` value, COW 공유값을 네이티브 세 경로에서 비교한다. WASM은 본문·계약식·generic 비교 위치의 `E4017`을 확인한다.
   - [`value_eq_identities.avo`](../../../tests/llvm_values/value_eq_identities.avo): Pool·slot·generation이 다른 handle을 13개 형태로 비교하고, stale handle의 동등성과 접근 가능성, Pool 재배치, COW 분기의 공유 identity와 충돌을 네 실행 경로에서 확인한다.
   - [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo): 모든 타입 형태에서 피연산자를 왼쪽부터 한 번씩 평가하는지, 우변이 좌변의 변수를 바꿔도 좌변의 값이 유지되는지 네 실행 경로에서 확인한다. Map, `pop`과 문자열 메서드는 네이티브 세 경로에서 확인한다.
-  - 피연산자가 trap하면 뒤의 피연산자와 비교를 실행하지 않는 것을 7개 식으로 Debug·Release·WASM에서 확인한다.
+  - 피연산자가 trap하면 뒤의 피연산자와 비교를 실행하지 않는 것을 7개 식으로 JIT·Debug·Release(LLVM 폴백 0)·WASM에서 확인한다.
   - 계약식에서 비교 함수가 필요 없는 타입(좁은 정수, `Id<T>`, `Id<T>?` 포함)을 본문과 같게 비교한다.
+  - 미지원 비교(`E4001`: 함수/클로저, 도달 불가 enum variant payload, 제네릭 구체화, 상호 재귀)가 `check`·`test`·`run`·`build`·`build --release`·`build --target=wasm32-wasip2`에서 같은 AI-JSON 코드·스팬을 내며, WASM Map 비교도 AI-JSON으로 `E4017`과 타깃·스팬을 보고한다.
+  - 다중 모듈 워크스페이스(`model` + `app`)의 구조적 동등 비교와 제네릭 동등 비교가 JIT 엄격 할당 감사, Debug AOT, LLVM Release(폴백 0)에서 일치한다.
+  - Linux Nightly ASAN·LSan([`verify-map-asan.py`](../../../tools/verify-map-asan.py))이 7개 `value_eq_*.avo` 픽스처를 LLVM `sanitize_address`와 Cranelift canary에서 오류·누수 0건으로 검증한다.
+  - [`tests/benchmarks/value_equality/measure_equality.py`](../../../tests/benchmarks/value_equality/measure_equality.py)가 24개 워크로드의 실행 시간과 최대 메모리를 교대 측정한다.
 - **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
   - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다. 같은 payload를 7개 Map 형태에 넣은 행렬은 네이티브 세 경로에서 실행한다.
   - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, 길이 읽기, Map의 borrowed 순회·lookup과 trap 외의 함수를 호출하지 않는지 확인한다.
@@ -259,7 +263,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 모든 타입의 소유권 계측, Pool/Id·COW 행렬과 평가 순서 감사는 끝났다. 남은 완료 조건은 백엔드 통합 회귀와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w6에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했고, `0.1.7-w6`에서 RFC-0019 Verification 전 항목, 백엔드 통합·진단·워크스페이스 일치, 소유권 계측·Nightly ASAN·LSan 및 `0.1.6` 대비 성능·최대 메모리 기준선 검증을 완료했다([0.1.7-w6 검증 보고서](../../reports/release-validation/0.1.7-w6-structural-equality.md)). 아래 항목은 알려진 구현 한계로 유지한다.
 
 ## Known Limitations
 

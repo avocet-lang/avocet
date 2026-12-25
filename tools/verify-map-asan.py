@@ -45,6 +45,13 @@ LLVM_FULL_FIXTURES = [
     "tests/llvm_values/pinned_release.avo",
     "tests/llvm_values/pool_id_values.avo",
     "tests/llvm_values/pool_value_kinds.avo",
+    "tests/llvm_values/value_eq_composites.avo",
+    "tests/llvm_values/value_eq_evaluation.avo",
+    "tests/llvm_values/value_eq_functions.avo",
+    "tests/llvm_values/value_eq_identities.avo",
+    "tests/llvm_values/value_eq_maps.avo",
+    "tests/llvm_values/value_eq_payload_reads.avo",
+    "tests/llvm_values/value_eq_recursive.avo",
     "tests/llvm_values/zero_sized_lists.avo",
     "tests/llvm_values/zero_sized_fields.avo",
 ]
@@ -430,11 +437,12 @@ def main():
 
         print("\n=== 2. LLVM Generated-Code ASAN + LSan (sanitize_address + clang -fsanitize=address) ===", flush=True)
         matrix_cases = write_matrix_sources(work / "matrix")
-        # `main` of `map_all_types_llvm` calls `time.ms`, which only Cranelift lowers. In the
+        # `main` of `map_all_types_llvm` calls `time.ms`, and `identities` of
+        # `value_eq_payload_reads` calls `std.time.now`, which only Cranelift lowers. In the
         # matrix programs only the `llvm_*` cell functions must be LLVM: `entry` calls `time.ms`
         # and the return position's `clif_*` helpers stay in Cranelift on purpose, so values also
         # cross the LLVM/Cranelift boundary under ASAN.
-        one_cranelift = {"map_all_types_llvm"}
+        one_cranelift = {"map_all_types_llvm", "value_eq_payload_reads"}
         matrix_names = {name for name, _ in matrix_cases}
         llvm_cases = (
             [(Path(p).stem, ROOT / p) for p in LLVM_FULL_FIXTURES]

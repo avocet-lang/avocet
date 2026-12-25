@@ -1,0 +1,55 @@
+struct Level1 {
+    tag: i8
+    val: i64
+    score: f64
+}
+
+struct Level2 {
+    flag: bool
+    inner: Level1
+    pair: (i16, str)
+}
+
+struct Level3 {
+    code: i8
+    child: Level2
+    extra: (i64, Level1)
+}
+
+struct Depth4 {
+    id: i64
+    body: Level3
+    tail: i8
+}
+
+fn make_list(n: i64) -> [Depth4] {
+    let tags = ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7"]
+    let mut xs: [Depth4] = []
+    let mut i = 0
+    while i < n {
+        let l1 = Level1 { tag: i8(i % 64), val: i, score: f64(i) * 0.5 }
+        let l2 = Level2 { flag: i % 2 == 0, inner: l1, pair: (i16(i % 1000), tags[i % 8] + "!") }
+        let l3 = Level3 { code: i8(i % 32), child: l2, extra: (i * 3, l1) }
+        xs.push(Depth4 { id: i, body: l3, tail: i8(1) })
+        i = i + 1
+    }
+    return xs
+}
+
+fn compare_loop(a: [Depth4], b: [Depth4], rounds: i64) -> i64 {
+    let mut hits = 0
+    let mut r = 0
+    while r < rounds {
+        if a == b {
+            hits = hits + 1
+        }
+        r = r + 1
+    }
+    return hits
+}
+
+pub fn main() {
+    let a = make_list(50000)
+    let b = make_list(50000)
+    println(compare_loop(a, b, 50))
+}

@@ -1,0 +1,36 @@
+struct Leaf {
+    a: i64
+    b: f64
+    c: i8
+    d: str
+}
+
+fn make_list(n: i64) -> [Leaf] {
+    let tags = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+    let mut xs: [Leaf] = []
+    let mut i = 0
+    while i < n {
+        let tag = tags[i % 8]
+        xs.push(Leaf { a: i, b: f64(i) * 0.25, c: i8(i % 120), d: tag + "!" })
+        i = i + 1
+    }
+    return xs
+}
+
+fn compare_loop(a: [Leaf], b: [Leaf], rounds: i64) -> i64 {
+    let mut hits = 0
+    let mut r = 0
+    while r < rounds {
+        if a == b {
+            hits = hits + 1
+        }
+        r = r + 1
+    }
+    return hits
+}
+
+pub fn main() {
+    let a = make_list(50000)
+    let b = make_list(50000)
+    println(compare_loop(a, b, 50))
+}

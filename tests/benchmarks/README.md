@@ -20,6 +20,10 @@ Windows x64와 NVIDIA GeForce RTX 5080에서 CPU AVX는 19 ms, CUDA는 6 ms였�
 
 [`language_features/iteration.avo`](language_features/iteration.avo)는 10만 원소의 직접 Range, eager Range/List/Map `enumerate()` workload다. 초기 실제 LLVM Release 측정과 출력 checksum은 [0.1.4-w6 반복 기준선](../../docs/reports/benchmarks/0.1.4-w6-iteration-baseline.md)에 기록했다. 이 절대 기준선은 paired 성능 회귀 게이트를 대체하지 않는다.
 
+## 구조적 동등 비교 벤치마크 (0.1.7-w6, RFC-0019)
+
+[`value_equality/measure_equality.py`](value_equality/measure_equality.py)는 List(동일·COW 공유·첫/중간/마지막 불일치·레코드/튜플/문자열 원소), 정적 중첩 Record(depth 1/4), Enum, 중첩 List, 단일·다중 재귀 Record(깊이 50k/200k, 이진 트리 depth 16/19), Map(크기·COW·불일치·문자열·레코드·중첩 Map) 24개 워크로드의 실행 시간과 최대 메모리(Peak RSS)를 두 빌드 간 15회 교대 측정하고 WASM(Wasmtime) 실행 및 미지원 Map `E4017` 진단을 함께 확인한다. 측정 결과는 [0.1.7-w6 구조적 동등 비교 검증 보고서](../../docs/reports/release-validation/0.1.7-w6-structural-equality.md)에 있다.
+
 ## 실제 LLM 자가 치유 (Week 68)
 
 [100개 과제 하네스와 재생 방법](self_healing/README.md) · [측정 보고서](../../docs/reports/benchmarks/week68-llm-self-healing-100-tasks.md)

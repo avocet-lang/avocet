@@ -879,6 +879,10 @@ struct FnLowerer<'a> {
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
     native_release: bool,
+    /// `mut` parameters whose values are reference-counted; overwriting one in `MirInst::Assign`
+    /// or `MirInst::CompoundAssign` displaces the caller's previous value, which must be dropped
+    /// after the store (matching Cranelift's `mut_heap_param_ids`).
+    mut_heap_params: HashSet<usize>,
     direct_lists: &'a DirectListParams,
     /// The C functions the program calls, by call spelling (Week 95).
     foreign: ForeignSigs,
@@ -1089,6 +1093,12 @@ impl<'a> FnLowerer<'a> {
             collect_par_lambdas_in_block(mir_body, &mut par_lambdas);
         }
 
+        let mut_heap_params = cfg
+            .params
+            .iter()
+            .filter(|p| p.is_mut && avocet_mir::needs_rc(&p.ty))
+            .map(|p| p.local.0)
+            .collect();
         let return_ty = ty_to_mlir_ret(&cfg.return_type);
         let mut lowerer = Self {
             wasm,
@@ -1112,6 +1122,7 @@ impl<'a> FnLowerer<'a> {
             invariant_record: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
+            mut_heap_params,
             direct_lists,
             foreign: ForeignSigs::new(),
         };
@@ -2131,6 +2142,35 @@ impl<'a> FnLowerer<'a> {
         self.write_place_with(place, val, val_ty, Displaced::Unknown, ops);
     }
 
+    fn emit_value_drop(&self, value: MlirValue, mty: MlirType, ty: &Ty, ops: &mut Vec<MlirOp>) {
+        if self.native_release
+            && let Some(layout) = release_layout(self.value_layouts, self.enum_defs, ty)
+            // A list of plain words whose element is a pointer (`[ffi.Ptr<T>]`) has
+            // the MLIR type of a list of boxes, which only its layout tells apart.
+            && (!matches!(layout.as_str(), "w" | "s" | "l")
+                || (layout == "l" && ty_to_mlir(ty) == MlirType::AvocetList))
+        {
+            ops.push(MlirOp::AvocetGeneric {
+                op_name: "avocet.drop_value".to_string(),
+                result: None,
+                operands: vec![(value, mty)],
+                attrs: vec![
+                    ("layout".to_string(), MlirAttr::Str(layout)),
+                    ("ty".to_string(), MlirAttr::Str(ty.to_string())),
+                ],
+            });
+        } else {
+            let layout = self.value_layouts.record_layout(ty).ok();
+            ops.push(MlirOp::AvocetDrop {
+                value,
+                ty: mty,
+                avocet_ty: ty.to_string(),
+                payload_size: layout.as_ref().map_or(0, |layout| layout.size),
+                payload_align: layout.as_ref().map_or(0, |layout| layout.align),
+            });
+        }
+    }
+
     /// [`Self::write_place`], saying what becomes of the value a heap field holds.
     fn write_place_with(
         &mut self,
@@ -2144,7 +2184,18 @@ impl<'a> FnLowerer<'a> {
         let signed = self.place_avo_ty(place).and_then(|ty| int_signed(&ty));
         match place {
             MirPlace::Local { id, .. } => {
-                self.write_slot_key(SlotKey::Local(id.0), val, val_ty, signed, ops)
+                let displaced_old = (self.native_release
+                    && matches!(displaced, Displaced::Release)
+                    && self.mut_heap_params.contains(&id.0))
+                .then(|| {
+                    let avo_ty = self.avo_tys.get(&SlotKey::Local(id.0)).cloned();
+                    let old = self.read_slot_key(SlotKey::Local(id.0), ops);
+                    (old, avo_ty)
+                });
+                self.write_slot_key(SlotKey::Local(id.0), val, val_ty, signed, ops);
+                if let Some(((old_v, old_ty), Some(avo_ty))) = displaced_old {
+                    self.emit_value_drop(old_v, old_ty, &avo_ty, ops);
+                }
             }
             MirPlace::Temp(t) => self.write_slot_key(SlotKey::Temp(t.0), val, val_ty, signed, ops),
             MirPlace::ReturnSlot => {
@@ -6259,7 +6310,13 @@ fn lower_cfg_body(
                         AssignOp::ShlAssign => BinaryOp::Shl,
                         AssignOp::ShrAssign => BinaryOp::Shr,
                         AssignOp::Assign => {
-                            lowerer.write_place(place, rhs_v, rhs_ty, &mut ops);
+                            lowerer.write_place_with(
+                                place,
+                                rhs_v,
+                                rhs_ty,
+                                Displaced::Release,
+                                &mut ops,
+                            );
                             continue;
                         }
                     };
@@ -6310,7 +6367,7 @@ fn lower_cfg_body(
                         });
                         next_v = checked;
                     }
-                    lowerer.write_place(place, next_v, next_ty, &mut ops);
+                    lowerer.write_place_with(place, next_v, next_ty, Displaced::Release, &mut ops);
                 }
                 MirInst::ListMove {
                     dst,
@@ -6479,36 +6536,9 @@ fn lower_cfg_body(
                         avocet_ty: ty.to_string(),
                     });
                 }
-                MirInst::Drop { place, ty }
-                    if native_release
-                        && let Some(layout) =
-                            release_layout(lowerer.value_layouts, lowerer.enum_defs, ty)
-                        // A list of plain words whose element is a pointer (`[ffi.Ptr<T>]`) has
-                        // the MLIR type of a list of boxes, which only its layout tells apart.
-                        && (!matches!(layout.as_str(), "w" | "s" | "l")
-                            || (layout == "l" && ty_to_mlir(ty) == MlirType::AvocetList)) =>
-                {
-                    let (v, mty) = lowerer.lower_place_read(place, &mut ops);
-                    ops.push(MlirOp::AvocetGeneric {
-                        op_name: "avocet.drop_value".to_string(),
-                        result: None,
-                        operands: vec![(v, mty)],
-                        attrs: vec![
-                            ("layout".to_string(), MlirAttr::Str(layout)),
-                            ("ty".to_string(), MlirAttr::Str(ty.to_string())),
-                        ],
-                    });
-                }
                 MirInst::Drop { place, ty } => {
                     let (v, mty) = lowerer.lower_place_read(place, &mut ops);
-                    let layout = lowerer.value_layouts.record_layout(ty).ok();
-                    ops.push(MlirOp::AvocetDrop {
-                        value: v,
-                        ty: mty,
-                        avocet_ty: ty.to_string(),
-                        payload_size: layout.as_ref().map_or(0, |layout| layout.size),
-                        payload_align: layout.as_ref().map_or(0, |layout| layout.align),
-                    });
+                    lowerer.emit_value_drop(v, mty, ty, &mut ops);
                 }
                 // MVS copy-on-write: `avocet.make_unique` yields the object itself when it is
                 // unique, or a copy holding its own references to the heap children, which the

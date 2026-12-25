@@ -64,17 +64,31 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w6 — 백엔드 통합 및 성능 검증
 
-- [ ] **백엔드:** 공통 plan을 Cranelift JIT, Cranelift Debug/AOT, 실제 LLVM Release 및 WASM 지원 타입에서 소비한다. 의미·진단·피연산자 평가 순서가 일치해야 한다. LLVM 검증은 fallback을 허용하지 않고 선택 로그로 대상 함수의 실제 LLVM 코드 생성을 확인한다. WASM 미지원 조합은 target을 명시한 compile-time diagnostic을 낸다.
-- [ ] **통합·성능:** 기존 비교 workload의 성능 회귀와 Record·Tuple·Enum·nested List·Map workload의 시간 및 최대 메모리를 paired 반복 측정한다. RFC-0019 필수 회귀 전체와 Cranelift/LLVM/WASM 비교를 실행하고 결과·fallback 선택·미지원 범위를 보고서에 기록한다.
+- [x] **백엔드 (Linux x86-64):** 공통 plan을 Cranelift JIT(엄격 할당 감사), Cranelift Debug/AOT, 실제 LLVM Release(비교 함수 폴백 0, `memcmp`/`bcmp` 0) 및 WASM 지원 타입에서 소비한다. 의미·진단(`E4001` 6개 명령/타깃 AI-JSON 일치, WASM Map `E4017` human·AI-JSON 일치)·피연산자 평가 순서·트랩 전파와 다중 모듈 워크스페이스 일치를 [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)(15/15), [`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)(11/11), [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)(4/4)에서 확인했다.
+  - **발견·수정한 LLVM 결함:** 7개 `value_eq_*.avo` 픽스처를 [`verify-map-asan.py`](../../tools/verify-map-asan.py)에 추가해 Nightly ASAN·LSan으로 검증하던 중, LLVM Release가 `mut` 힙 매개변수를 대입으로 덮어쓸 때 기존 값을 해제하지 않아 누수(`value_eq_evaluation.avo` 59건 1,685B)가 발생하는 결함을 발견했다. [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)에 `mut_heap_params` 기존 값 해제를 추가해 LLVM `sanitize_address` 34/34·Cranelift canary 37/37·혼합 5/5 전 항목 0오류·0누수로 통과했다.
+- [x] **통합·성능 (Linux x86-64):** [`measure_equality.py`](../../tests/benchmarks/value_equality/measure_equality.py)로 24개 구조적 동등 비교 워크로드(List 불일치 위치·COW 공유·원소 타입, Record 중첩 깊이 1/4, Enum, nested List, 단일·다중 재귀 Record 깊이 50k/200k·이진 트리 depth 16/19, Map 크기·COW·불일치·중첩)의 시간과 최대 메모리(Peak RSS)를 `0.1.6`(`45a158b`) 대비 15회 교대 측정(24/24 전 함수 100% LLVM, WASM 17개 일치·Map 7개 `E4017`)하고, [`compare_releases.py`](../../tests/benchmarks/language_features/compare_releases.py)로 기존 언어 기능 18개 입력(40/40 LLVM)의 회귀 없음을 확인했다. 전체 워크스페이스 156개 스위트 1,042건 통과와 모든 결과·폴백·미지원 범위를 [0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)에 기록했다.
+- [ ] **Windows (`x86_64-pc-windows-msvc`) 통합 및 성능 검증:** Windows 호스트에서 LANG-6 회귀(JIT·Debug·실제 LLVM Release·Wasmtime)와 `0.1.6` 대비 동등 비교 성능 기준선을 검증한다.
+- [ ] **macOS (`aarch64-apple-darwin`) 통합 검증:** macOS 호스트 또는 원격 CI에서 LANG-6 전체 회귀와 백엔드 일치를 검증한다.
+- [ ] **ARM64·RISC-V Linux (`aarch64`/`riscv64gc`) 교차 컴파일·QEMU 검증:** 원격 CI에서 구조적 동등 비교 실행 일치를 확인한다.
+- [ ] **원격 CI 전체 게이트 및 배포 아카이브 스모크:** 원격 CI(`ci.yml`, `release.yml`) 전체 작업 통과와 배포 아카이브 스모크를 확인한다.
+- [ ] **미사용 런타임 `avocet_list_eq` 제거 승인 및 정리:** 코드 생성이 호출하지 않는 `avocet_list_eq` 함수와 단위 테스트 제거 여부를 승인 후 정리한다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md#known-limitations)).
+
+### 미배정 — 0.1.7 잔여 패치 작업 (`WASM-1` · `TOOL-4` · `LLVM-1`)
+
+- [ ] **WASM-1:** WASM의 `?`, `defer`, 전역 `const`, 문자열 메서드, 맵(Map 동등 비교 포함)과 트레이트 메서드 지원을 구현하고 검증한다.
+- [ ] **TOOL-4:** `check`에서 `wasm32-wasip2` 타깃을 지정해 미지원 기능을 빌드 전에 진단한다.
+- [ ] **LLVM-1:** 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 폴백 정책을 정리·검증한다.
 
 ## Acceptance Criteria
 
-- [ ] LANG-6 구조적 동등 비교의 RFC-0019 Verification 항목을 각각 검증 근거와 연결한다. 실제 LLVM 선택과 WASM 지원 범위를 fallback 없이 확인한다.
-- [ ] allocation/clone/RC/COW 계측, Pool/Id·COW 행렬과 성능 기준선을 보고서에 기록한다.
-- [ ] 변경한 명세·설계·진단 및 백엔드의 일관성을 확인한다.
-- [ ] `python tools/check-docs.py`와 [공통 릴리스 기준](../quality/release-criteria.md)을 확인한다.
-- [ ] 미완료 조건은 이유와 후속 작업을 명시하고 완료로 표시하지 않는다.
+- [x] LANG-6 구조적 동등 비교의 RFC-0019 Verification 항목을 각각 검증 근거와 연결한다. Linux x86-64에서 실제 LLVM 선택과 WASM 지원 범위를 fallback 없이 확인한다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md#1-rfc-0019-verification-항목별-추적-표)).
+- [x] allocation/clone/RC/COW 계측, Pool/Id·COW 행렬과 Linux x86-64 성능 기준선을 보고서에 기록한다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)).
+- [x] 변경한 명세(영문·한국어)·설계·ADR·진단·타깃 지원표 및 백엔드의 일관성을 확인한다.
+- [x] `python tools/check-docs.py`(0건)와 [공통 릴리스 기준](../quality/release-criteria.md)의 Linux x86-64 로컬 검증 항목을 확인한다.
+- [ ] Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
+- [ ] 미사용 런타임 `avocet_list_eq` 제거 여부를 결정하고 정리한다.
+- [ ] `0.1.7` 패치의 남은 작업(`WASM-1`, `TOOL-4`, `LLVM-1`)을 완료한다.
 
 ## Status
 
-진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서, w4의 Map·Pool/Id 비교를 지원하는 모든 backend에서 검증했다. w5에서 평가 순서와 소유권을 감사하고 찾은 결함을 고쳤다. 남은 LANG-6 작업은 w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`)의 구현과 Linux x86-64 백엔드 통합·진단 일치·Nightly ASAN·LSan(LLVM `mut` 힙 매개변수 덮어쓰기 누수 수정 포함)·성능 기준선 검증을 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md)). 타 플랫폼(Windows·macOS·ARM64/RISC-V Linux) 검증, 원격 CI·배포 아카이브 스모크, 미사용 `avocet_list_eq` 정리와 `WASM-1`·`TOOL-4`·`LLVM-1`은 위 `[ ]` 항목으로 남아 있다.
