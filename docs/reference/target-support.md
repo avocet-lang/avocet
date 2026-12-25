@@ -35,7 +35,7 @@
 | 문자열 | ● | ○ 보간과 연결. `split`, `trim`, `chars` 같은 메서드와 실수·`u64` 형식화는 미지원 |
 | 제네릭 | ● | ○ 트레이트 메서드 호출 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
-| 구조적 `==`/`!=` | ○ 지원된 native plan 유형 | ○ scalar·Record/Tuple 일부; Map 미지원 |
+| 구조적 `==`/`!=` | ● | ○ Map과 재귀 field가 여럿인 Record는 `E4017` |
 | `?` 전파, `defer`, 전역 `const` | ● | — |
 | 맵 생성, 조회, 변경 | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
 | 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
@@ -51,7 +51,7 @@
 
 네이티브 맵(Cranelift JIT·Debug AOT, LLVM Release 및 양방향 혼합 모듈)은 `i64`·`bool`·`str` 키와 공통 [`MapValuePlan`](../design/memory/generic-map-value-storage.md)이 저장·해제를 기술할 수 있는 모든 구체 값 타입을 지원한다. 대표 타입 행렬(`T1`~`T22` 26개 구체 타입: `unit`, 모든 폭 정수·실수·`bool`, `time.Duration`, `str`, 레코드·튜플·제네릭/재귀 레코드, enum, `Option`, 중첩 `Option`, `Result`, 리스트·중첩 문자열 리스트·중첩 Map, 함수 값, `Id<T>`, `Id<T>?`)의 생성·삽입·`[]`·`get`·`contains`·교체·`remove`·`keys`·`len`·COW·해제·재배치와 `Id<T>?` Map의 `get`/`remove`(`none`·`Some(none)`·`Some(Some(id))` 3상태 구분, 24B 태그 상자)를 `avocet_map_*_v1` 공통 ABI로 검증했다([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs), [`map_ownership_e2e.rs`](../../crates/avocet-cli/tests/map_ownership_e2e.rs), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`week94_llvm_workspace_e2e.rs`](../../crates/avocet-cli/tests/week94_llvm_workspace_e2e.rs)). 스코프에 묶인 타입(`TaskHandle<T>` 등), `fn(u64) -> ()` 등 언어 공통 값 표현/ABI 제한 대상은 `check`·`run`·`build` 모두 동일한 구조적 사유와 함께 `E4017`로 진단한다. Map 연산·순회·`enumerate`는 `wasm32-wasip2`에서 `0.1.7`(`WASM-1`) 범위이며 현재 정확한 source span에 `E4017`을 보고한다.
 
-LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`는 Map equality와 재귀 field가 여럿인 Record의 비교에서 비교 위치에 `E4017`을 낸다. ownership/performance instrumentation은 아직 완료되지 않았다. 자세한 테스트 범위는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
+LANG-6 equality는 concrete 타입마다 생성한 MIR 비교 함수로 모든 backend에서 같은 결과를 낸다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). native(Cranelift JIT·AOT, LLVM Release)는 RFC-0019의 모든 비교 가능 타입과 직접 재귀 Record(`T?` field)를 지원한다. `wasm32-wasip2`는 Map equality와 재귀 field가 여럿인 Record의 비교에서 비교 위치에 `E4017`을 낸다. 모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result의 결과와 비교 함수의 무할당·무RC 변경을 검증했다([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). Map·Pool/Id의 소유권 계측과 성능 측정은 아직 완료되지 않았다. 자세한 테스트 범위는 [`LANG-6 계획`](../design/mir/value-equality-plan.md#implementation-status)을 따른다.
 
 `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`를 옵션·`Result`·튜플·레코드·enum·컬렉션·제네릭 값 안에 저장하는 것은 언어 규칙으로 금지되어, 모든 타깃(WASM 포함)에서 코드 생성 전에 `E6010`/`E2044`로 거부한다(`0.1.6-w6`, [명세 3장 규칙 8](../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus)). 이전에는 네이티브만 `E4017`로 막았다.
 

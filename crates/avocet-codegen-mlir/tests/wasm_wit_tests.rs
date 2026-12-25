@@ -692,3 +692,61 @@ pub fn keep_wit_world_valid(value: i64) -> i64 {
         );
     }
 }
+
+/// An enum constructor borrows its arguments, so the box takes its own reference to a heap
+/// payload; a generated equality function (DESIGN-FE-003) only reads its operands.
+#[test]
+fn wasm_enum_constructors_dup_payloads_and_equality_functions_only_borrow() {
+    let mir = compile_mir(
+        "wasm_enum_payloads.avo",
+        "struct Item { id: i64, tags: [str] }\n\
+         enum Event {\n    Empty\n    Moved(Item, Item?)\n    Count(i64)\n}\n\
+         fn moved(item: Item) -> Event { return Event.Moved(item, none) }\n\
+         fn count(n: i64) -> Event { return Event.Count(n) }\n\
+         fn same(a: Event, b: Event) -> bool { return a == b }\n\
+         fn results(a: Result<Event?, str>, b: Result<Event?, str>) -> bool { return a != b }\n",
+    );
+    let report = emit_wasm_component(&mir, &MlirLowerOptions::default()).unwrap();
+    let ops = |name: &str| -> Vec<String> {
+        let function = report.module.functions.iter().find(|f| f.name == name);
+        function
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .map(|op| format!("{op:?}"))
+            .collect()
+    };
+    let increments = |name: &str| {
+        ops(name)
+            .iter()
+            .filter(|op| op.contains("avocet.wasm_rc_inc"))
+            .count()
+    };
+    assert_eq!(increments("moved"), 2, "{:#?}", ops("moved"));
+    assert_eq!(increments("count"), 0, "{:#?}", ops("count"));
+    let equality: Vec<_> = report
+        .module
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .filter(|name| avocet_mir::value_eq_glue::is_eq_function(name))
+        .collect();
+    assert!(equality.len() >= 4, "{equality:?}");
+    for name in equality.into_iter().chain(["same", "results"]) {
+        for op in ops(name) {
+            assert!(
+                [
+                    "wasm_rc_",
+                    "alloc_struct",
+                    "AllocAt",
+                    "make_unique",
+                    "list_push"
+                ]
+                .iter()
+                .all(|owned| !op.contains(owned)),
+                "{name}: {op}"
+            );
+        }
+    }
+}

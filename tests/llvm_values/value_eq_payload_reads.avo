@@ -1,0 +1,169 @@
+// RFC-0019 comparison of scalar and variant values that reach the comparison in different ways:
+// computed, read from a payload, a field or a list element, returned from a function, or held by
+// a value whose source changes later. Every backend must print the same lines.
+
+use std.arena
+use std.time
+
+struct Flat { id: i64, w: f64 }
+struct Slot<T> { before: i8, value: T, after: i8 }
+enum Cell<T> {
+    Empty
+    One(T)
+    Two(T, T)
+    Named { tag: i8, value: T }
+}
+enum Handle {
+    Missing
+    Item(arena.Id<i64>)
+    Seen(time.Instant)
+}
+
+fn flat(id: i64) -> Flat { return Flat { id: id, w: 0.0 } }
+fn slot(id: i64) -> Slot<Flat> { return Slot { before: i8(-1), value: flat(id), after: i8(-1) } }
+
+// Negative narrow integers: a memory read must equal the computed value.
+fn pick(negative: bool) -> i8 {
+    if negative { return i8(-128) }
+    return i8(127)
+}
+fn below(x: i16) -> i16 { return x - i16(1) }
+fn payload(x: Cell<i8>) -> i8 {
+    return match x {
+        Cell.One(v) => v
+        Cell.Two(v, _) => v
+        Cell.Named { tag, value } => value
+        Cell.Empty => i8(0)
+    }
+}
+fn narrow() {
+    let low = pick(true)
+    println(low == i8(-128))
+    println((Some(low) ?? i8(0)) == low)
+    println(payload(Cell.One(low)) == i8(-128))
+    println(payload(Cell.Named { tag: i8(-1), value: i8(-128) }) == low)
+    let edge = below(i16(-32767))
+    let held = Slot { before: i8(-1), value: i16(-32768), after: i8(-1) }
+    println(held.value == edge)
+    println(Some(edge) == Some(held.value))
+    println([edge][0] == held.value)
+    println(Cell.One(edge) != Cell.One(held.value))
+}
+
+// An enum constructor borrows its arguments: the box keeps its own reference, so neither
+// reusing the source's memory nor changing the source changes the stored payload.
+fn first(x: Cell<Flat>) -> i64 {
+    return match x {
+        Cell.One(v) => v.id
+        Cell.Two(v, w) => v.id * 10 + w.id
+        Cell.Named { tag, value } => value.id
+        Cell.Empty => -1
+    }
+}
+fn ownership() {
+    println(Cell.One(flat(1)) == Cell.One(flat(2)))
+    let a = Cell.One(Flat { id: 1, w: 0.0 })
+    let b = Cell.One(Flat { id: 2, w: 0.0 })
+    let c = Cell.Two(Flat { id: 3, w: 0.0 }, Flat { id: 4, w: 0.0 })
+    println("{first(a)} {first(b)} {first(c)} {a == b}")
+    let mut source = Flat { id: 5, w: 0.0 }
+    let one = Cell.One(source)
+    let named = Cell.Named { tag: i8(1), value: source }
+    let some = Some(source)
+    source.id = 6
+    println("{first(one)} {first(named)} {source.id}")
+    println(one == Cell.One(flat(5)))
+    println(one == Cell.One(source))
+    println(some == Some(flat(5)))
+    let mut items = [1, 2]
+    let list = Cell.One(items)
+    items[0] = 9
+    println(list == Cell.One([1, 2]))
+}
+
+// A field of a generic record has the type of the instance.
+fn wide(x: Slot<i64>) -> i64 { return x.value }
+fn generic_records() {
+    println(wide(Slot { before: i8(1), value: 7000000000, after: i8(1) }))
+    println(slot(8000000000).value.id)
+    println(Cell.One(slot(1)) == Cell.One(slot(1)))
+    println(Cell.One(slot(1)) == Cell.One(slot(4294967297)))
+}
+
+// NaN makes a value differ from itself; the same address is not equality.
+fn same_cell(x: Cell<f64>) -> bool { return x == x }
+fn same_optional(x: f64?) -> bool { return x == x }
+fn same_result(x: Result<f64, str>) -> bool { return x == x }
+fn not_same(x: Cell<f64>) -> bool { return x != x }
+fn required(a: Cell<f64>, b: Cell<f64>) -> bool
+    requires a == b
+{
+    return true
+}
+fn nan() {
+    let nan = 0.0 / 0.0
+    println("{same_cell(Cell.One(nan))} {not_same(Cell.One(nan))} {same_cell(Cell.One(1.0))}")
+    println("{same_optional(Some(nan))} {same_optional(none)}")
+    println("{same_result(Ok(nan))} {same_result(Err("e"))}")
+    println(required(Cell.One(0.0), Cell.One(-0.0)))
+}
+
+fn same_handle(a: Handle, b: Handle) -> bool { return a == b }
+fn same_id(a: arena.Id<i64>?, b: arena.Id<i64>?) -> bool { return a == b }
+fn same_id_result(a: Result<arena.Id<i64>, str>, b: Result<arena.Id<i64>, str>) -> bool { return a == b }
+fn identities() {
+    let mut pool: arena.Pool<i64> = arena.Pool.new()
+    let a = pool.insert(1)
+    let b = pool.insert(1)
+    println("{same_id(Some(a), Some(a))} {same_id(Some(a), Some(b))} {same_id(none, Some(a))}")
+    println("{same_id_result(Ok(a), Ok(a))} {same_id_result(Ok(a), Ok(b))}")
+    println("{same_handle(Handle.Item(a), Handle.Item(a))} {same_handle(Handle.Item(a), Handle.Item(b))}")
+    let now = time.now()
+    println(same_handle(Handle.Seen(now), Handle.Seen(now)))
+    println(same_handle(Handle.Seen(now), Handle.Seen(now.plus(time.ns(1)))))
+    println(same_handle(Handle.Seen(now), Handle.Missing))
+}
+
+fn units(a: (), b: ()) -> bool { return a == b }
+
+pub fn main() {
+    narrow()
+    ownership()
+    generic_records()
+    nan()
+    identities()
+    println(units((), ()))
+}
+
+test "values compare the same whichever way they are read" {
+    narrow()
+    ownership()
+    generic_records()
+    nan()
+    identities()
+}
+
+// The allocation test runs these two and compares their allocation counts.
+fn compare_repeatedly(times: i64) -> i64 {
+    let cell = Cell.Two(flat(1), flat(2))
+    let same = Cell.Two(flat(1), flat(2))
+    let some = Some(slot(3))
+    let other = Some(slot(4))
+    let ok: Result<[str], str> = Ok(["a", "b"])
+    let err: Result<[str], str> = Err("a")
+    let mut equal = 0
+    let mut i = 0
+    while i < times {
+        if cell == same { equal = equal + 1 }
+        if some != other { equal = equal + 1 }
+        if ok == ok { equal = equal + 1 }
+        if ok != err { equal = equal + 1 }
+        if some == none { equal = equal + 1 }
+        i = i + 1
+    }
+    return equal
+}
+
+test "one round of comparisons" { assert compare_repeatedly(1) == 4 }
+
+test "many rounds of comparisons" { assert compare_repeatedly(1000) == 4000 }

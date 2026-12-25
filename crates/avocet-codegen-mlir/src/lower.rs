@@ -1757,6 +1757,10 @@ impl<'a> FnLowerer<'a> {
             MirPlace::Temp(t) => self.avo_tys.get(&SlotKey::Temp(t.0)).cloned(),
             MirPlace::ReturnSlot => Some(self.return_avo_ty.clone()),
             MirPlace::Field { base, field } => match self.place_avo_ty(base)? {
+                // A field of a generic record has the type of this instance, not `T`.
+                Ty::Named { name, args } if !args.is_empty() => {
+                    self.field_avo_ty(&Ty::Named { name, args }, field)
+                }
                 Ty::Named { name, .. } => self
                     .struct_fields
                     .get(&name)?
@@ -2000,7 +2004,10 @@ impl<'a> FnLowerer<'a> {
             });
             if self.wasm
                 && matches!(ty, MlirType::I8 | MlirType::I16)
-                && self.avo_tys.get(&key).and_then(int_signed) == Some(true)
+                && match key {
+                    SlotKey::ReturnSlot => int_signed(&self.return_avo_ty),
+                    _ => self.avo_tys.get(&key).and_then(int_signed),
+                } == Some(true)
             {
                 let v = self.normalize_wasm_signed_load(res, &ty, ops);
                 return (v, ty);
@@ -3177,10 +3184,12 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, res_ty)
             }
+            // The literal `()` has the type `()`, not that of a tuple: it is a word, no record.
+            MirRvalue::TupleInit(_) if expected_avo_ty == Some(&Ty::Unit) => {
+                self.lower_operand(&MirOperand::ConstUnit, ops)
+            }
             MirRvalue::TupleInit(elems) => {
-                // The literal `()` has the type `()`, not that of a tuple.
                 let record_ty = expected_avo_ty
-                    .filter(|ty| **ty != Ty::Unit)
                     .cloned()
                     .unwrap_or_else(|| Ty::Tuple(Vec::new()));
                 let operands: Vec<_> = elems
@@ -4463,13 +4472,19 @@ impl<'a> FnLowerer<'a> {
                 let mut box_attrs = Vec::new();
                 if self.wasm {
                     let tagged = |payload: &Ty| (vec![payload.clone()], expected_avo_ty);
+                    // `Some`/`Ok`/`Err` own their argument; an enum constructor borrows its
+                    // arguments, so it dups the heap payloads it stores, as on native targets.
+                    let mut borrows_payloads = false;
                     let (payload_tys, tagged_ty) = match (callee.as_str(), expected_avo_ty) {
                         ("Some", Some(Ty::Optional(inner))) => tagged(inner),
                         ("Ok", Some(Ty::Result { ok, .. })) => tagged(ok),
                         ("Err", Some(Ty::Result { err, .. })) => tagged(err),
                         _ => self
                             .enum_variant_payloads(callee, args.len(), expected_avo_ty)
-                            .map_or_else(Default::default, |(_, tys, _)| (tys, None)),
+                            .map_or_else(Default::default, |(_, tys, _)| {
+                                borrows_payloads = true;
+                                (tys, None)
+                            }),
                     };
                     // One payload is at the same offset in a tagged box and in an enum box; the
                     // tagged box has the size of its widest payload.
@@ -4484,6 +4499,13 @@ impl<'a> FnLowerer<'a> {
                     for (lowered, ty) in lowered_args.iter_mut().zip(&payload_tys) {
                         let (value, value_ty) = lowered.clone();
                         *lowered = self.coerce_none(&ty_to_mlir(ty), value, value_ty, ops);
+                        if borrows_payloads && avocet_mir::needs_rc(ty) {
+                            ops.push(MlirOp::AvocetDup {
+                                value: lowered.0.clone(),
+                                ty: lowered.1.clone(),
+                                avocet_ty: ty.to_string(),
+                            });
+                        }
                     }
                 }
                 if self.wasm && matches!(callee.as_str(), "$print" | "$println") {

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.4
-last-reviewed: 2026-12-23
+last-reviewed: 2026-12-25
 related: [RFC-0019, RFC-0023, ADR-0021, ADR-0024, DESIGN-FE-003, DESIGN-MEM-007]
 ---
 
@@ -57,7 +57,7 @@ plan의 소비는 [DESIGN-FE-003](../frontend/structural-equality-lowering.md)�
 - 직접 재귀 Record의 200,000 깊이 값.
 - 구조 `requires`.
 
-별도 allocation/RC/COW 계측 테스트, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
+모든 비교 가능 scalar와 이를 담은 Enum·Optional·Result는 WASM까지 네 실행 경로의 결과가 같고, 비교 함수의 allocation/RC/COW 부재를 계측한다([`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). Map과 여러 재귀 field의 계측, Pool/Id·COW 행렬과 RFC 전체 회귀는 남아 있다.
 
 ## Related Documents
 

@@ -5,7 +5,7 @@ type: design
 status: active
 implementation: partial
 since: v0.1.7
-last-reviewed: 2026-12-24
+last-reviewed: 2026-12-25
 related: [RFC-0019, ADR-0021, ADR-0024, DESIGN-MIR-004, DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-006, DESIGN-CG-004, DESIGN-CG-007, DESIGN-FE-001]
 ---
 
@@ -220,6 +220,13 @@ child 비교 규칙은 셋이다.
   - 실패한 구조 `requires`가 모든 backend에서 trap한다.
   - [`value_eq_recursive.avo`](../../../tests/llvm_values/value_eq_recursive.avo): 200,000 깊이 재귀 값을 JIT·Debug·Release에서 비교한다.
   - WASM의 여러 재귀 field Record 진단 위치를 확인한다.
+- **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
+  - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다.
+  - Cranelift 객체의 relocation과 LLVM IR에서, 비교 함수가 다른 비교 함수, 문자열 비교, List 길이와 trap 외의 함수를 호출하지 않는지 확인한다.
+  - [`value_eq_payload_reads.avo`](../../../tests/llvm_values/value_eq_payload_reads.avo): 좁은 음수, 생성자가 저장한 payload, generic Record field, 같은 객체의 NaN, `requires`를 비교한다.
+- **소유권 계측:**
+  - [`ui_jit_tests.rs`](../../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs): 비교 1회와 1,000회의 할당·해제·COW 횟수가 같다.
+  - [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs): WASM 비교 함수에 RC·할당 op가 없다.
 - **구조 검사** (`value_eq_mir_tests.rs`):
   - CFG에 plan table이 없다.
   - 구조 비교는 비교 함수 호출 하나다.
@@ -233,7 +240,7 @@ child 비교 규칙은 셋이다.
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 남은 완료 조건은 allocation/clone/RC/COW 계측 테스트와 Pool/Id·COW 행렬이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w1에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. scalar·Enum·Optional·Result의 소유권 계측은 끝났다. 남은 완료 조건은 Map과 여러 재귀 field의 allocation/clone/RC/COW 계측, Pool/Id·COW 행렬, 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w3~w6에서 추적한다.
 
 ## Known Limitations
 

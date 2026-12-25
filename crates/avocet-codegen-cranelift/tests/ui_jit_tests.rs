@@ -49,6 +49,28 @@ fn utf8_iteration_allocates_only_required_string_values() {
     }
 }
 
+/// RFC-0019: comparing enum, `T?` and `Result` values allocates, frees and copies nothing, so
+/// the counts do not depend on the number of comparisons.
+#[test]
+fn variant_comparisons_do_not_allocate() {
+    let counts = |test: &str| {
+        let before = avocet_rt::alloc_stats();
+        let report = run_file_filtered("tests/llvm_values/value_eq_payload_reads.avo", Some(test));
+        let after = avocet_rt::alloc_stats();
+        assert_eq!(report.passed_count(), 1, "{}", report.format_human());
+        assert!(report.all_passed(), "{}", report.format_human());
+        assert_eq!(after.live_objects, before.live_objects, "{test}");
+        (
+            after.alloc_count - before.alloc_count,
+            after.free_count - before.free_count,
+            after.cow_allocs - before.cow_allocs,
+        )
+    };
+    let once = counts("one round of comparisons");
+    assert!(once.0 > 0, "the compared values are allocated");
+    assert_eq!(once, counts("many rounds of comparisons"));
+}
+
 #[test]
 fn direct_range_and_list_iteration_have_no_per_item_allocations() {
     for (test, expected_allocations) in [

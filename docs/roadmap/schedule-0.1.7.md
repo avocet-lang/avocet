@@ -13,7 +13,7 @@
 
 ## Tasks
 
-w1은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 전에 검증한 결과다.
+LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 전에 검증한 결과다. w1의 완료 기록을 유지하고 남은 작업은 w2~w6에 나누었다. 타입별 비교를 먼저 마친 뒤 평가·소유권을 감사하고 백엔드 통합과 성능을 검증한다. 각 주차의 테스트와 남은 계측을 수행하며, 최종 통합 검증은 앞선 주차의 결과에 의존한다.
 
 ### 0.1.7-w1 — LANG-6 구조적 동등 비교
 
@@ -24,17 +24,38 @@ w1은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 - [x] **구체화:** generic body의 비교 요구를 보존하고 단형화 때 실제 타입 인자로 concrete `ValueEqPlan`을 만든다. 지원하지 않는 인스턴스는 코드 생성 전에 거부한다. generic f64 plan과 Record 안의 function payload 거부를 [`value_eq_mir_tests.rs`](../../crates/avocet-mir/tests/value_eq_mir_tests.rs)에서 검증한다.
 - [x] **MIR 전달:** concrete plan을 tree MIR 비교 node까지 전달한다. tree MIR 인라인·단형화·증분 fingerprint에서 requirement/plan을 보존한다. CFG에는 plan table이 없고 구조 비교는 비교 함수 호출이다([DESIGN-FE-003](../design/frontend/structural-equality-lowering.md)). 검증은 [`value_eq_mir_tests.rs`](../../crates/avocet-mir/tests/value_eq_mir_tests.rs)에 있다.
 - [x] **비교 plan 소비:** [ADR-0024](../adr/0024-structural-equality-functions.md)대로 MIR이 concrete 타입마다 비교 함수를 생성하고, 모든 backend는 이를 일반 함수로 코드 생성한다. span-keyed plan table, plan JSON 속성과 backend별 구조 비교 emitter를 제거했다. 구조 `requires`도 같은 함수를 호출한다. [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)는 Cranelift JIT, Debug, 실제 LLVM Release(비교 함수 fallback 0)와 WASM에서 같은 결과를 확인한다. [`incremental_value_eq_tests.rs`](../../crates/avocet-codegen-cranelift/tests/incremental_value_eq_tests.rs)는 비교 함수의 결정적 이름·객체와 증분 무효화를 확인한다.
-- [ ] **Scalar 및 기존 경로:** 기존 정수·bool·문자열·float·unit·시간 scalar와 Optional·Result·List 비교를 공통 plan 기반으로 전환한다. RFC-0022의 NaN 비반사성과 `+0.0 == -0.0`를 native/WASM 지원 경로에서 고정한다.
-- [ ] **Record 및 Tuple:** 임의 중첩 Record/Tuple, List field Record와 직접 재귀 Record(`T?` field)를 비교 함수로 비교한다. 재귀 값은 반복문으로 따라가며 200,000 깊이를 JIT·Debug·Release에서 확인한다([`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)). WASM은 여러 재귀 field Record 비교를 `E4017`로 거부한다. padding 경계와 여러 재귀 field의 work stack이 만드는 allocation·상쇄 RC 변경 처리는 남아 있다.
-- [ ] **Enum, Optional 및 Result:** 각 레벨에서 variant를 먼저 판정하고 같은 variant에서만 활성 payload를 비교한다. 도입 전 Cranelift가 주소로 비교하던 Record payload(`Flat?`, `Result<Flat, str>`, Enum 안의 Optional Record)와 `S??`를 모든 backend에서 값으로 비교한다([`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)). 왼쪽 `none`과 `Result` 양쪽 피연산자 추론은 [0.1.6-w1](schedule-0.1.6.md#016-w1--긴급-정확성메모리-결함-및-동등-비교-hotfix-수정)에서 완료했다. LLVM Release의 Enum 안 Optional Record 생성은 [0.1.6-w3](schedule-0.1.6.md#016-w3--rfc-0025-승인-및-공통-releaseplan-단일화-12단계)에서 조기 해소했고, native `Id<T>` payload Enum은 [0.1.6-w5](schedule-0.1.6.md#016-w5--다중-워드-tupleenum-상자와-closure-descriptor-캡처-rfc-0025-4단계)에서 선행 해소하며, 여기서는 ownership 계측이 남아 있다.
-- [ ] **List:** 길이 뒤 index 순서로 비교하고 첫 차이에서 끝낸다. 원소는 primitive 비교, 작은 scalar aggregate의 inline 비교, 또는 원소 타입의 비교 함수로 비교하므로 `[S?]`, nested List aggregate, composite Optional/Result 원소가 모두 같은 경로다. 기존 NaN·signed zero·문자열·`List<Id<T>>`·`List<Enum>`·generic `T` 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. early-exit·소유권 계측은 남아 있다.
-- [ ] **Map:** Map 순회와 borrowed lookup만 backend primitive(Cranelift, LLVM `avocet.map_eq`)로 남기고, value는 primitive 비교 또는 value 타입의 비교 함수로 비교한다. key 부재와 `none` 구분, 삽입 순서, NaN·signed zero, 두-word Id 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. runtime borrowed iterator/lookup의 clone/drop 부재 검증은 [`values.rs`](../../runtime/avocet-rt/src/values.rs)에 있다. WASM Map equality는 `E4017`이다. 전용 allocation/clone/drop/RC/COW 계측과 메모리 측정은 남아 있다.
-- [ ] **Pool/Id:** `IdentityEq`가 RFC-0023 및 ADR-0004대로 pool identity와 slot/generation 논리 handle identity를 비교하는지 검증한다. direct `Id` 및 `List<Id>`의 Cranelift JIT/LLVM parity에서 같은 handle, 다른 slot, 제거 후 재사용된 slot의 generation 차이와 다른 Pool identity를 확인했다. `Id<T>?`는 0 word niche라 primitive 비교다. Record field·Map value의 Id 비교는 Debug·Release에서 같은 결과를 낸다. RFC-0023 slot 폐기·`E3026`은 [0.1.6-w2](schedule-0.1.6.md#016-w2--u64-변환-계약-확정-및-rfc-0023-poolid-generation-소진-구현)에서 완료했고, LLVM의 `[Id<T>?]` List 미지원은 [0.1.6-w5](schedule-0.1.6.md#016-w5--다중-워드-tupleenum-상자와-closure-descriptor-캡처-rfc-0025-4단계)에서 선행 해소했다. WASM에서 `none`으로 만든 Record의 `Id<T>?` field가 `Some`으로 읽히던 결함도 같은 작업에서 고쳤다. stale handle 접근 가능성과 COW 분기 비교 행렬 검증은 남아 있다.
-- [ ] **백엔드:** 공통 plan을 Cranelift JIT, Cranelift Debug/AOT, 실제 LLVM Release 및 WASM 지원 타입에서 소비한다. 의미·진단·피연산자 평가 순서가 일치해야 한다. LLVM 검증은 fallback을 허용하지 않고 선택 로그로 대상 함수의 실제 LLVM 코드 생성을 확인한다. WASM 미지원 조합은 target을 명시한 compile-time diagnostic을 낸다.
-- [ ] **평가·소유권·최적화 계약:** 좌변 우선, 한 번 평가, trap 전파를 확인한다. 활성 payload만 읽고 padding·비활성 payload·주소로 판단하지 않는다. 비교 중 allocation, clone, move, RC 변경과 불필요한 COW 분리가 없는지 strict audit와 별도 allocation/clone/RC/COW 계측으로 검증한다. 의미론과 반사성을 증명하지 않은 주소 단축 및 `memcmp`를 금지하는 회귀를 둔다.
-- [ ] **통합·성능:** 기존 비교 workload의 성능 회귀와 Record·Tuple·Enum·nested List·Map workload의 시간 및 최대 메모리를 paired 반복 측정한다. RFC-0019 필수 회귀 전체와 Cranelift/LLVM/WASM 비교를 실행하고 결과·fallback 선택·미지원 범위를 보고서에 기록한다.
 - [x] **결함 — Cranelift의 Optional·Result payload 비교:** payload가 Record, Tuple 또는 사용자 Enum이면 Cranelift JIT와 Debug가 내용이 같은 두 값을 다르다고 판정한다. `struct P { x: i64 }`에서 `P?` 매개변수 두 개에 각각 `Some(P { x: 1 })`을 넘겨 `==`로 비교하면 `run`과 Debug 실행 파일은 `false`, LLVM Release는 `true`(정답)이며 `!=`도 반대로 나온다. `(i64, i64)?`, `C?`(`C`는 enum), `Result<P, str>`, `Result<C, str>`에서도 재현된다. payload가 `i64`·`str`·`[i64]`인 경우와 Optional로 감싸지 않은 Record·Enum 비교는 정상이다. 원인은 조사하지 않았다. 오류 없이 틀린 결과를 내므로 w7에서 먼저 처리하고, 위 형태의 `==`·`!=`를 JIT·Debug·LLVM Release에서 비교하는 회귀를 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에 추가한다. **해결:** 원인은 plan이 없는 payload를 주소로 비교하던 Cranelift 경로였고, [ADR-0024](../adr/0024-structural-equality-functions.md)의 비교 함수로 제거했다. 회귀는 [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)가 JIT·Debug·LLVM Release·WASM에서 확인한다. 위 다섯 형태는 `run`, Debug와 LLVM Release(13/13 함수 LLVM)에서 같은 정답을 낸다.
 - [x] **`none` 비교의 LLVM lowering:** `opt == none`과 `opt != none`이 있는 함수는 결과는 맞지만 `avocet.cmp_eq` 때문에 Cranelift로 전환된다. `none` 리터럴 비교에는 `ValueEqPlan`이 없어 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)의 `avocet.value_eq_variant` 경로를 타지 않는다. 상자를 쓰는 Optional의 `none`은 널 포인터이므로 payload를 읽지 않는 널 검사로 내리는 방법을 검토한다. `AVOCET_TEST_REQUIRE_LLVM=1 cargo nextest run -p avocet-cli -E 'test(list_mutation_matches_debug_and_preserves_cow_ownership)'`이 `llvm-fns=1/1`로 통과해야 한다. 완료하면 [hotfix 계획](../hotfix/2026-12-23-equality-test-expectations.md)의 3단계와 [백로그](backlog.md)의 "옵션 `==`의 LLVM 하강" 항목도 갱신한다. `none`이 왼쪽인 비교의 E4017은 [별도 계획](../hotfix/2026-12-23-equality-operand-typing.md)에서 다룬다. **해결:** `avocet.none_eq` op가 Optional 하나를 받아 LLVM에서 널 검사(`icmp eq ptr`), WASM에서 0 word 검사로 내린다. 위 테스트는 LLVM 필수 설정에서 통과한다.
+
+### 0.1.7-w2 — Scalar·Enum·Optional·Result 비교
+
+- [x] **Scalar 및 기존 경로:** 기존 정수·bool·문자열·float·unit·시간 scalar와 Optional·Result·List 비교를 공통 plan 기반으로 전환한다. RFC-0022의 NaN 비반사성과 `+0.0 == -0.0`를 native/WASM 지원 경로에서 고정한다. **검증:** [`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)가 모든 비교 가능 scalar(경계값, `f32`·`f64`의 NaN과 부호 있는 0, `()`, `time.Duration` 포함)와 `str`·`[i64]`·Tuple·Record의 17개 payload 타입을 단독, Optional, Result, Enum, List, Record field 등 15개 형태에 넣어 `==`와 `!=`를 함께 확인한다. JIT, Debug, 실제 LLVM Release와 WASM의 출력이 같다.
+- [x] **Enum, Optional 및 Result:** 각 레벨에서 variant를 먼저 판정하고 같은 variant에서만 활성 payload를 비교한다. 도입 전 Cranelift가 주소로 비교하던 Record payload(`Flat?`, `Result<Flat, str>`, Enum 안의 Optional Record)와 `S??`를 모든 backend에서 값으로 비교한다([`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)). 왼쪽 `none`과 `Result` 양쪽 피연산자 추론은 [0.1.6-w1](schedule-0.1.6.md#016-w1--긴급-정확성메모리-결함-및-동등-비교-hotfix-수정)에서 완료했다. LLVM Release의 Enum 안 Optional Record 생성은 [0.1.6-w3](schedule-0.1.6.md#016-w3--rfc-0025-승인-및-공통-releaseplan-단일화-12단계)에서 조기 해소했고, native `Id<T>` payload Enum은 [0.1.6-w5](schedule-0.1.6.md#016-w5--다중-워드-tupleenum-상자와-closure-descriptor-캡처-rfc-0025-4단계)에서 선행 해소하며, 여기서는 ownership 계측을 추가했다.
+  - **소유권 계측:** 위 행렬에서 Cranelift 객체와 LLVM IR의 비교 함수가 할당·RC·COW 함수를 호출하지 않는다([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)). 비교 1회와 1,000회의 할당·해제·COW 횟수가 같고([`ui_jit_tests.rs`](../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs)), WASM 비교 함수에도 RC·할당 op가 없다([`wasm_wit_tests.rs`](../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)).
+  - **행렬이 찾은 WASM 결함:** 네이티브 결과는 처음부터 맞았고, 다음 네 가지를 [`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs)에서 고쳤다. 회귀 fixture는 [`value_eq_payload_reads.avo`](../../tests/llvm_values/value_eq_payload_reads.avo)다.
+    - Enum 생성자가 heap payload를 retain하지 않아, 재사용된 메모리를 읽고 다른 두 값을 같다고 판정했다.
+    - generic Record의 field를 타입 인자가 아닌 `T`로 읽어 `i64` 값이 잘리거나 비교 빌드가 실패했다.
+    - 음수 `i8`·`i16` 반환값의 부호가 사라져 같은 값과 다르다고 판정했다.
+    - `()`를 인자로 넘기면 빌드가 실패했다.
+
+### 0.1.7-w3 — Record·Tuple·List 비교
+
+- [ ] **Record 및 Tuple:** 임의 중첩 Record/Tuple, List field Record와 직접 재귀 Record(`T?` field)를 비교 함수로 비교한다. 재귀 값은 반복문으로 따라가며 200,000 깊이를 JIT·Debug·Release에서 확인한다([`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)). WASM은 여러 재귀 field Record 비교를 `E4017`로 거부한다. padding 경계와 여러 재귀 field의 work stack이 만드는 allocation·상쇄 RC 변경 처리는 남아 있다.
+- [ ] **List:** 길이 뒤 index 순서로 비교하고 첫 차이에서 끝낸다. 원소는 primitive 비교, 작은 scalar aggregate의 inline 비교, 또는 원소 타입의 비교 함수로 비교하므로 `[S?]`, nested List aggregate, composite Optional/Result 원소가 모두 같은 경로다. 기존 NaN·signed zero·문자열·`List<Id<T>>`·`List<Enum>`·generic `T` 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. early-exit·소유권 계측은 남아 있다.
+
+### 0.1.7-w4 — Map·Pool/Id 비교
+
+- [ ] **Map:** Map 순회와 borrowed lookup만 backend primitive(Cranelift, LLVM `avocet.map_eq`)로 남기고, value는 primitive 비교 또는 value 타입의 비교 함수로 비교한다. key 부재와 `none` 구분, 삽입 순서, NaN·signed zero, 두-word Id 회귀는 [`lang6_llvm_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_llvm_eq_e2e.rs)에서 통과한다. runtime borrowed iterator/lookup의 clone/drop 부재 검증은 [`values.rs`](../../runtime/avocet-rt/src/values.rs)에 있다. WASM Map equality는 `E4017`이다. 전용 allocation/clone/drop/RC/COW 계측과 메모리 측정은 남아 있다.
+- [ ] **Pool/Id:** `IdentityEq`가 RFC-0023 및 ADR-0004대로 pool identity와 slot/generation 논리 handle identity를 비교하는지 검증한다. direct `Id` 및 `List<Id>`의 Cranelift JIT/LLVM parity에서 같은 handle, 다른 slot, 제거 후 재사용된 slot의 generation 차이와 다른 Pool identity를 확인했다. `Id<T>?`는 0 word niche라 primitive 비교다. Record field·Map value의 Id 비교는 Debug·Release에서 같은 결과를 낸다. RFC-0023 slot 폐기·`E3026`은 [0.1.6-w2](schedule-0.1.6.md#016-w2--u64-변환-계약-확정-및-rfc-0023-poolid-generation-소진-구현)에서 완료했고, LLVM의 `[Id<T>?]` List 미지원은 [0.1.6-w5](schedule-0.1.6.md#016-w5--다중-워드-tupleenum-상자와-closure-descriptor-캡처-rfc-0025-4단계)에서 선행 해소했다. WASM에서 `none`으로 만든 Record의 `Id<T>?` field가 `Some`으로 읽히던 결함도 같은 작업에서 고쳤다. stale handle 접근 가능성과 COW 분기 비교 행렬 검증은 남아 있다.
+
+### 0.1.7-w5 — 평가 순서 및 소유권 검증
+
+- [ ] **평가·소유권·최적화 계약:** 좌변 우선, 한 번 평가, trap 전파를 확인한다. 활성 payload만 읽고 padding·비활성 payload·주소로 판단하지 않는다. 비교 중 allocation, clone, move, RC 변경과 불필요한 COW 분리가 없는지 strict audit와 별도 allocation/clone/RC/COW 계측으로 검증한다. 의미론과 반사성을 증명하지 않은 주소 단축 및 `memcmp`를 금지하는 회귀를 둔다.
+
+### 0.1.7-w6 — 백엔드 통합 및 성능 검증
+
+- [ ] **백엔드:** 공통 plan을 Cranelift JIT, Cranelift Debug/AOT, 실제 LLVM Release 및 WASM 지원 타입에서 소비한다. 의미·진단·피연산자 평가 순서가 일치해야 한다. LLVM 검증은 fallback을 허용하지 않고 선택 로그로 대상 함수의 실제 LLVM 코드 생성을 확인한다. WASM 미지원 조합은 target을 명시한 compile-time diagnostic을 낸다.
+- [ ] **통합·성능:** 기존 비교 workload의 성능 회귀와 Record·Tuple·Enum·nested List·Map workload의 시간 및 최대 메모리를 paired 반복 측정한다. RFC-0019 필수 회귀 전체와 Cranelift/LLVM/WASM 비교를 실행하고 결과·fallback 선택·미지원 범위를 보고서에 기록한다.
 
 ## Acceptance Criteria
 
@@ -46,4 +67,4 @@ w1은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 전에 검�
 
 ## Status
 
-진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, 남은 일은 w1의 미완료 항목이다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
+진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교를 모든 backend에서 검증했다. 남은 LANG-6 작업은 w3~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
