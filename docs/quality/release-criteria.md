@@ -5,7 +5,7 @@ type: quality
 status: active
 implementation: complete
 since: v0.1.1
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-25
 related: [QUALITY-TEST-001, QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-PERF-001]
 ---
 
@@ -15,7 +15,7 @@ related: [QUALITY-TEST-001, QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-00
 
 ## 필수 조건
 
-1. 태그할 커밋에서 CI의 모든 작업이 통과한다.
+1. 태그할 커밋에서 CI의 모든 작업이 통과한다. 여기에는 그 소스의 [로컬 테스트 보고서](testing-strategy.md#결과-보고서) 확인이 포함된다.
 2. [명세 준수](language-conformance.md), [메모리 안전성](memory-safety.md), [백엔드 일치](backend-parity.md) 기준의 위반이 없다.
 3. 이전 버전의 `tests/ui/pass`, 공개 예제, 데모의 결과가 유지된다. 의도한 변경은 `CHANGELOG.md`에 있다.
 4. 필수 검사에서 건너뛴 테스트가 없다. 확인하지 못한 항목은 보고서에 적는다.

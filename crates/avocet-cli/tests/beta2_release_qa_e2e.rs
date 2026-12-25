@@ -207,8 +207,16 @@ fn version_handshakes_and_release_artifacts_are_synced() {
     assert!(changelog.contains(&format!("## [{version}]")));
 }
 
-#[test]
-fn beta2_mcp_and_lsp_latency_and_memory_regression_10k() {
+/// Median latencies of the 10,000-line MCP and LSP session.
+struct SessionLatency {
+    mcp_query_ms: f64,
+    mcp_slice_ms: f64,
+    mcp_edit_ms: f64,
+    lsp_hover_ms: f64,
+}
+
+/// Runs an editing session on a 10,000-line project; every request must succeed.
+fn run_mcp_and_lsp_session_10k() -> SessionLatency {
     let files = generate_10k_module_set(25, 32);
     let total_lines: usize = files.iter().map(|(_, s)| s.lines().count()).sum();
     let total_bytes: usize = files.iter().map(|(_, s)| s.len()).sum();
@@ -389,6 +397,28 @@ fn beta2_mcp_and_lsp_latency_and_memory_regression_10k() {
         "  LSP: didChange_median={lsp_change_median_ms:.3}ms | hover_median={lsp_hover_median_ms:.3}ms"
     );
 
+    SessionLatency {
+        mcp_query_ms,
+        mcp_slice_ms,
+        mcp_edit_ms: mcp_edit_median_ms,
+        lsp_hover_ms: lsp_hover_median_ms,
+    }
+}
+
+#[test]
+fn beta2_mcp_and_lsp_serve_a_10k_line_project() {
+    run_mcp_and_lsp_session_10k();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn beta2_mcp_and_lsp_latency_regression_10k() {
+    let SessionLatency {
+        mcp_query_ms,
+        mcp_slice_ms,
+        mcp_edit_ms,
+        lsp_hover_ms,
+    } = run_mcp_and_lsp_session_10k();
     // Release KPI gate: < 10 ms (Debug builds get a 10x debug headroom allowance).
     let budget_ms = if cfg!(debug_assertions) { 100.0 } else { 10.0 };
     assert!(
@@ -400,12 +430,12 @@ fn beta2_mcp_and_lsp_latency_and_memory_regression_10k() {
         "MCP slice_context regression: {mcp_slice_ms:.2}ms >= {budget_ms}ms"
     );
     assert!(
-        mcp_edit_median_ms < budget_ms,
-        "MCP incremental edit check regression: {mcp_edit_median_ms:.2}ms >= {budget_ms}ms"
+        mcp_edit_ms < budget_ms,
+        "MCP incremental edit check regression: {mcp_edit_ms:.2}ms >= {budget_ms}ms"
     );
     assert!(
-        lsp_hover_median_ms < budget_ms,
-        "LSP hover regression: {lsp_hover_median_ms:.2}ms >= {budget_ms}ms"
+        lsp_hover_ms < budget_ms,
+        "LSP hover regression: {lsp_hover_ms:.2}ms >= {budget_ms}ms"
     );
 }
 

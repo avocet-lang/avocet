@@ -235,8 +235,8 @@ pub fn build_fat_project_executable(
 mod tests {
     use super::*;
 
-    #[test]
-    fn executes_bank_ok_natively_under_50ms() {
+    /// Runs the inline test of `bank_ok.avo` on the JIT and returns its execution time.
+    fn run_bank_ok() -> f64 {
         let src = SourceFile::new(
             "bank_ok.avo",
             r#"
@@ -267,20 +267,28 @@ test "withdraw updates balance" {
         let report = run_tests(&src, &mir.program, None).unwrap();
         assert!(report.all_passed(), "{}", report.format_human());
         assert_eq!(report.passed_count(), 1);
-        // Keep the execution budget independent of code generation and linker scheduling.
-        if cfg!(target_os = "linux")
-            && std::env::var("AVOCET_TEST_SANITIZER").as_deref() != Ok("address")
-        {
-            let execution_ms: f64 = report
-                .outcomes
-                .iter()
-                .map(|outcome| outcome.duration_ms)
-                .sum();
-            assert!(
-                execution_ms < 50.0,
-                "expected native test execution under 50ms, took {execution_ms:.2}ms"
-            );
-        }
+        // Execution only: code generation and linking are not part of the budget.
+        report
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.duration_ms)
+            .sum()
+    }
+
+    #[test]
+    fn executes_bank_ok_natively() {
+        run_bank_ok();
+    }
+
+    #[test]
+    #[ignore = "speed test: run tools/run-local-tests.py --speed"]
+    fn executes_bank_ok_natively_under_50ms() {
+        let execution_ms = run_bank_ok();
+        println!("bank_ok.avo JIT execution: {execution_ms:.3} ms (limit 50 ms)");
+        assert!(
+            execution_ms < 50.0,
+            "expected native test execution under 50ms, took {execution_ms:.2}ms"
+        );
     }
 
     #[test]

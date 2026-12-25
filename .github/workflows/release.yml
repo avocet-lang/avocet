@@ -55,11 +55,13 @@ jobs:
         uses: bytecodealliance/actions/wasmtime/setup@v1
         with:
           version: "48.0.11"
+      - name: Verify the committed local test report
+        run: python3 tools/run-local-tests.py --verify
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy check
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Full workspace test suite (Debug)
+      - name: Platform-dependent and release-critical tests (Debug)
         env:
           INSTA_UPDATE: "no"
           AVOCET_REQUIRE_E2E: "1"
@@ -71,7 +73,7 @@ jobs:
           AVOCET_VULKAN_ALLOW_SOFTWARE: "1"
           AVOCET_TEST_POSTGRES_URL: postgresql://postgres:avocet-ci@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
         run: cargo nextest run --workspace --profile ci
-      - name: Release-profile KPI, MLIR, and Fuzz gates
+      - name: Release-profile regression, MLIR, and Fuzz gates
         env:
           INSTA_UPDATE: "no"
           AVOCET_REQUIRE_WASMTIME: "1"
@@ -104,12 +106,11 @@ jobs:
           AVOCET_LLVM_CLANG: clang-19
           AVOCET_VULKAN_ALLOW_SOFTWARE: "1"
           AVOCET_REQUIRE_E2E: "1"
-          AVOCET_REQUIRE_WASMTIME: "1"
         shell: bash
         run: |
           cargo build --locked --release -p avocet-cli -p avocet-rt
           python -B tests/verify_freeze_examples.py target/release/avocet
-          cargo test --locked --release -p avocet-cli --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test std_net_http_e2e --test wasm_cli_e2e --test fmt_cli_e2e
+          cargo test --locked --release -p avocet-cli --test mcp_stdio_e2e --test week73_stdin_e2e --test week74_process_e2e --test std_net_http_e2e --test fmt_cli_e2e
       - name: DLPack round-trip with the CPU PyTorch build
         env:
           AVOCET_BACKEND: cpu

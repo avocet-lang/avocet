@@ -6,7 +6,7 @@
 //! and verifies:
 //! - >= 90% self-healing success rate within 1-2 loops
 //! - 100% guardrail enforcement on W9001 contract weakening & repeat-error escalation
-//! - < 10 ms average virtual-buffer MCP check latency
+//! - < 10 ms average virtual-buffer MCP check latency (speed test)
 
 use std::time::Instant;
 
@@ -104,8 +104,8 @@ fn heal_with_deterministic_patches(
     (loops, false, total_check_ms / checks.max(1) as f64)
 }
 
-#[test]
-fn ai_self_healing_benchmark_30_tasks_v1_measurement() {
+/// Runs the 30 tasks, checks the healing rate and returns the average latency.
+fn run_30_tasks() -> f64 {
     let mut results: Vec<TaskResult> = Vec::with_capacity(30);
 
     // =========================================================================
@@ -616,6 +616,18 @@ fn ai_self_healing_benchmark_30_tasks_v1_measurement() {
         rate_pct >= 90.0,
         "expected >= 90% self-healing rate within 1-2 loops, got {rate_pct:.1}%"
     );
+    avg_ms
+}
+
+#[test]
+fn ai_self_healing_benchmark_30_tasks_v1_measurement() {
+    run_30_tasks();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn ai_self_healing_30_tasks_average_latency_under_10ms() {
+    let avg_ms = run_30_tasks();
     assert!(
         avg_ms < 10.0,
         "expected < 10ms average MCP loop latency, got {avg_ms:.2}ms"

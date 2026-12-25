@@ -5,7 +5,7 @@ type: quality
 status: active
 implementation: partial
 since: v0.1.0
-last-reviewed: 2026-12-16
+last-reviewed: 2026-12-25
 related: [DESIGN-CG-003, DESIGN-CG-004, DESIGN-MEM-003]
 ---
 
@@ -25,6 +25,10 @@ related: [DESIGN-CG-003, DESIGN-CG-004, DESIGN-MEM-003]
 0.1.0과 0.1.1의 Release 비교는 [0.1.1 게이트 보고서](../reports/release-validation/v0.1.1-release-gate.md#성능)에 있다.
 
 직전 릴리스와 후보 릴리스의 언어 기능 벤치마크는 [`compare_releases.py`](../../tests/benchmarks/language_features/compare_releases.py)로 동일한 입력을 빌드해 비교한다. 두 실행 파일을 교대로 측정하고 각 입력의 출력과 SHA-256 체크섬을 확인한다. 원시 샘플과 시작 비용을 뺀 분포, LLVM 함수 수를 JSON 결과에 보존한다. 릴리스 게이트 보고서에는 기준선·후보 커밋, 호스트, LLVM 도구, 회귀 원인과 측정 변동을 함께 기록한다.
+
+## 속도 테스트
+
+증분 빌드, MCP·LSP 응답, JIT 실행의 상한과 CPU·SIMD·아레나 측정은 `python tools/run-local-tests.py --speed`로 한 번에 실행한다. CI에서는 실행하지 않는다. 실행과 기록 방법은 [테스트 전략](testing-strategy.md#로컬-테스트)에 있다.
 
 ## 측정 규칙
 

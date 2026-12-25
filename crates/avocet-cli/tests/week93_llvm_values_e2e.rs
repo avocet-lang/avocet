@@ -185,20 +185,15 @@ fn utf8_iteration_compiles_every_function_with_llvm_and_matches_debug() {
     assert_value_fixture("strings_utf8_for", "2\n");
 }
 
-#[test]
-fn nested_list_reads_inline_both_levels_and_keep_bounds_behavior() {
-    let dir = scratch("nested_list_reads");
-    for (name, row, col, expected) in [
-        ("valid", 1, 1, "3.5\n"),
-        ("empty_row", 0, 0, "at 2:17 (index=0, len=0)"),
-        ("negative_row", -1, 0, "at 2:14 (index=-1, len=2)"),
-        ("large_column", 1, 2, "at 2:17 (index=2, len=2)"),
-    ] {
-        let source = dir.join(format!("{name}.avo"));
-        fs::write(
-            &source,
-            format!(
-                r#"fn read(xs: [[f64]], i: i64, j: i64) -> f64 {{
+/// Reads `xs[row][col]` of `[[], [1.25, 3.5]]` in Debug and Release: LLVM reads both levels
+/// inline, and an index out of bounds stops with the same diagnostic.
+fn check_nested_list_read(name: &str, row: i64, col: i64, expected: &str) {
+    let dir = scratch(&format!("nested_list_{name}"));
+    let source = dir.join(format!("{name}.avo"));
+    fs::write(
+        &source,
+        format!(
+            r#"fn read(xs: [[f64]], i: i64, j: i64) -> f64 {{
     return xs[i][j]
 }}
 
@@ -213,57 +208,77 @@ pub fn main() {{
     println(read(xs, {row}, {col}))
 }}
 "#
-            ),
-        )
-        .unwrap();
+        ),
+    )
+    .unwrap();
 
-        let debug_exe = exe(&dir, &format!("{name}_debug"));
-        debug(&source, &debug_exe);
-        let verify = |output: Output| {
-            if name == "valid" {
-                assert!(output.status.success(), "{name}: {}", text(&output));
-                assert_eq!(stdout(&output), expected, "{name}");
-            } else {
-                assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
-                assert!(
-                    String::from_utf8_lossy(&output.stderr)
-                        .contains(&format!("E3023 index_out_of_bounds {expected}")),
-                    "{name}: {}",
-                    text(&output)
-                );
-            }
-        };
-        verify(run(&debug_exe));
-
-        let release_exe = exe(&dir, &format!("{name}_release"));
-        let ir_path = dir.join(format!("{name}.ll"));
-        let build = avocet()
-            .args(["build", "--release", "--emit-llvm-ir"])
-            .arg(&ir_path)
-            .arg("-o")
-            .arg(&release_exe)
-            .arg(&source)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{name}: {}", text(&build));
-        if !stdout(&build).contains("LLVM -O3:") {
+    let debug_exe = exe(&dir, &format!("{name}_debug"));
+    debug(&source, &debug_exe);
+    let verify = |output: Output| {
+        if name == "valid" {
+            assert!(output.status.success(), "{name}: {}", text(&output));
+            assert_eq!(stdout(&output), expected, "{name}");
+        } else {
+            assert_eq!(output.status.code(), Some(101), "{name}: {}", text(&output));
             assert!(
-                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
-                "{}",
-                text(&build)
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(&format!("E3023 index_out_of_bounds {expected}")),
+                "{name}: {}",
+                text(&output)
             );
-            continue;
         }
-        assert_eq!(llvm_fns(&build), (2, 2), "{name}: {}", text(&build));
-        let ir = fs::read_to_string(ir_path).unwrap();
-        assert!(ir.contains("load ptr, ptr %list_elem"), "{ir}");
-        assert!(ir.contains("load double, ptr %list_elem"), "{ir}");
-        assert!(!ir.contains("@avocet_list_get"), "{ir}");
+    };
+    verify(run(&debug_exe));
 
-        assert!(ir.contains("call void @avocet_trap_list_bounds("));
-        verify(run(&release_exe));
+    let release_exe = exe(&dir, &format!("{name}_release"));
+    let ir_path = dir.join(format!("{name}.ll"));
+    let build = avocet()
+        .args(["build", "--release", "--emit-llvm-ir"])
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&release_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{name}: {}", text(&build));
+    if !stdout(&build).contains("LLVM -O3:") {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&build)
+        );
+        let _ = fs::remove_dir_all(&dir);
+        return;
     }
+    assert_eq!(llvm_fns(&build), (2, 2), "{name}: {}", text(&build));
+    let ir = fs::read_to_string(ir_path).unwrap();
+    assert!(ir.contains("load ptr, ptr %list_elem"), "{ir}");
+    assert!(ir.contains("load double, ptr %list_elem"), "{ir}");
+    assert!(!ir.contains("@avocet_list_get"), "{ir}");
+
+    assert!(ir.contains("call void @avocet_trap_list_bounds("));
+    verify(run(&release_exe));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nested_list_read_inlines_both_levels() {
+    check_nested_list_read("valid", 1, 1, "3.5\n");
+}
+
+#[test]
+fn nested_list_read_of_an_empty_row_traps() {
+    check_nested_list_read("empty_row", 0, 0, "at 2:17 (index=0, len=0)");
+}
+
+#[test]
+fn nested_list_read_of_a_negative_row_traps() {
+    check_nested_list_read("negative_row", -1, 0, "at 2:14 (index=-1, len=2)");
+}
+
+#[test]
+fn nested_list_read_past_the_last_column_traps() {
+    check_nested_list_read("large_column", 1, 2, "at 2:17 (index=2, len=2)");
 }
 
 /// Builds `tests/llvm_values/<name>.avo` in Debug and Release. LLVM must compile every function

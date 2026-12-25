@@ -5,8 +5,8 @@ type: quality
 status: active
 implementation: complete
 since: v0.1.0
-last-reviewed: 2026-12-16
-related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001]
+last-reviewed: 2026-12-25
+related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001, QUALITY-PERF-001]
 ---
 
 # 테스트 전략
@@ -30,15 +30,58 @@ related: [QUALITY-CONF-001, QUALITY-MEM-001, QUALITY-PARITY-001, QUALITY-REL-001
 3. **메모리를 함께 검사한다.** 새 실행 픽스처는 `AVOCET_STRICT_ALLOC_AUDIT=1`을 통과해야 한다.
 4. **버그는 회귀로 남긴다.** 고치기 전에 실패하는 테스트를 추가한다.
 5. **건너뜀을 숨기지 않는다.** 도구가 없어 건너뛰면 기록한다. CI와 릴리스는 필수 변수를 설정해 건너뛰면 실패하게 한다.
-6. **시간 한도 안에서 나눈다.** 한 테스트가 제한 시간에 가까우면 독립된 테스트로 나눈다. 한도는 [`nextest.toml`](../../.config/nextest.toml)에 있다.
+6. **시간 한도 안에서 나눈다.** 한 테스트가 제한 시간에 가까우면 독립된 테스트로 나눈다. 네이티브 실행 파일을 여러 벌 만드는 테스트는 입력 하나를 테스트 하나로 둔다. 한도는 [`nextest.toml`](../../.config/nextest.toml)에 있다.
+7. **시간 측정을 기능 검사와 나눈다.** 걸린 시간을 재거나 상한을 검사하는 테스트에는 `#[ignore = "speed test: run tools/run-local-tests.py --speed"]`를 붙인다. 같은 코드의 결과 검사는 시간 조건이 없는 별도 테스트로 남긴다. `#[ignore]`는 이 용도로만 쓴다.
 
 필수 검사 변수는 [환경 변수](../reference/environment-variables.md#테스트)에 있다.
 
+## 로컬 테스트
+
+플랫폼과 무관한 테스트와 속도 측정은 개발자의 PC에서 실행하고, CI는 그 결과만 확인한다. `main`에 푸시하기 전에 저장소 루트에서 실행한다.
+
+```sh
+python tools/run-local-tests.py
+```
+
+이 명령 하나가 다음을 차례로 실행한다.
+
+1. CI에서 실행하는 것을 포함한 워크스페이스의 모든 테스트(Debug)
+2. Python 프로토타입과의 진단 비교
+3. 속도 측정(Release, 한 번에 하나씩)
+
+`cargo-nextest`, LLVM `clang`, Wasmtime이 필요하고, 없으면 건너뛰지 않고 실패한다. 속도 측정 중에는 다른 무거운 작업을 하지 않는다. 상한을 넘은 속도 테스트는 두 번까지 다시 측정하고, 재시도한 사실을 보고서에 남긴다.
+
+속도만 측정할 때는 다음을 실행한다. 결과를 화면에 출력하고 보고서는 바꾸지 않는다.
+
+```sh
+python tools/run-local-tests.py --speed
+```
+
+### 결과 보고서
+
+결과는 [`docs/reports/local-tests/`](../reports/local-tests/README.md)에 생긴다. 실패가 있어도 보고서를 만들므로, 실패 목록을 보고 고친 뒤 다시 실행한다. 모두 통과한 보고서를 소스와 함께 커밋한다. 푸시 전에 CI와 같은 검사를 실행할 수 있다.
+
+```sh
+python tools/run-local-tests.py --verify
+```
+
+보고서는 다음을 모두 만족할 때 유효하다.
+
+- 보고서의 소스 지문이 현재 소스와 같다. 지문은 테스트에 영향을 주는 파일의 경로와 내용으로 계산한다. `docs/spec/`을 뺀 `docs/`, `.github/`, 루트의 Markdown은 제외하므로 문서만 고치면 다시 실행하지 않아도 된다.
+- 세 검사에 통과한 테스트가 있고 실패가 없다.
+
+병합하면 소스가 달라질 수 있다. PR의 CI는 `main`과 병합한 결과를 검사하므로, `main`이 앞서 있으면 먼저 병합하고 다시 실행한다. 이 검사는 실행을 빠뜨리거나 오래된 결과를 올리는 실수를 막는다. 보고서를 손으로 고치는 것까지 막지는 못한다.
+
 ## CI 작업
+
+CI의 테스트는 플랫폼에 따라 결과가 달라지는 것(런타임, 네이티브 코드와 링크, C ABI, 파일, 프로세스, 네트워크)과 배포 품질에 핵심적인 것(릴리스 게이트, 배포하는 CLI·LSP·MCP)으로 제한한다. 목록은 [`nextest.toml`](../../.config/nextest.toml)의 `ci` 프로필에 있다. 새 테스트가 이 조건에 맞으면 그 목록에 추가한다.
+
+같은 테스트를 같은 조건으로 두 작업에서 실행하지 않는다. `ci` 프로필에 있는 테스트를 다른 작업에서 다시 실행하는 것은 조건이 다를 때뿐이다. 예를 들면 Sanitizer, 교차 타깃, Release 빌드, 또는 `ci` 작업에 없는 의존성(PostgreSQL, Vulkan, PyTorch)이 필요한 경우다.
 
 | 작업 | 플랫폼 |
 | --- | --- |
-| 포맷, Clippy, 전체 테스트, C 라이브러리와 LLVM 필수 단계 | Linux, macOS, Windows |
+| [로컬 테스트 보고서](#결과-보고서)의 유무와 유효성 | Linux |
+| 포맷, Clippy, `ci` 프로필 테스트(C 라이브러리와 LLVM 필수) | Linux, macOS, Windows |
 | 문서 검사 | Linux |
 | 공개 예제와 데모, Wasmtime | Linux |
 | PostgreSQL 통합 | Linux |

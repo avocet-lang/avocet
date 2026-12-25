@@ -1642,37 +1642,69 @@ fn fallback_warning_groups_functions_by_cause() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn remaining_ui_pass_fallbacks_are_pinned_with_their_reasons() {
-    let dir = scratch("fallbacks");
-    for &(name, fns, llvm, leaves) in UI_PASS_FALLBACKS {
-        let source = repo().join(format!("tests/ui/pass/{name}.avo"));
-        let out = build(&source, true, &exe(&dir, name));
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if llvm == 0 && stderr.contains("no function has an executable LLVM lowering") {
-            // The whole program falls back for the reasons below.
-        } else if llvm == 0 || !used_llvm(&out) {
-            assert!(
-                std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
-                "{name}: {}",
-                text(&out)
-            );
-            continue;
-        } else {
-            assert_eq!(
-                count(&out, "llvm-fns"),
-                (llvm, fns),
-                "{name}: {}",
-                text(&out)
-            );
-            let left = stderr.matches(" (operation ").count() + stderr.matches(" (async ").count();
-            assert_eq!(left, leaves.len(), "{name}: {}", text(&out));
-        }
-        for leaf in leaves {
-            assert!(stderr.contains(leaf), "{name}: {leaf}\n{}", text(&out));
-        }
+fn check_ui_pass_fallback(name: &str) {
+    let &(_, fns, llvm, leaves) = UI_PASS_FALLBACKS
+        .iter()
+        .find(|entry| entry.0 == name)
+        .unwrap();
+    let dir = scratch(&format!("fallback_{name}"));
+    let source = repo().join(format!("tests/ui/pass/{name}.avo"));
+    let out = build(&source, true, &exe(&dir, name));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if llvm == 0 && stderr.contains("no function has an executable LLVM lowering") {
+        // The whole program falls back for the reasons below.
+    } else if llvm == 0 || !used_llvm(&out) {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{name}: {}",
+            text(&out)
+        );
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    } else {
+        assert_eq!(
+            count(&out, "llvm-fns"),
+            (llvm, fns),
+            "{name}: {}",
+            text(&out)
+        );
+        let left = stderr.matches(" (operation ").count() + stderr.matches(" (async ").count();
+        assert_eq!(left, leaves.len(), "{name}: {}", text(&out));
+    }
+    for leaf in leaves {
+        assert!(stderr.contains(leaf), "{name}: {leaf}\n{}", text(&out));
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+macro_rules! ui_pass_fallback_tests {
+    ($($name:ident)*) => {
+        mod remaining_ui_pass_fallbacks_are_pinned_with_their_reasons {
+            $(
+                #[test]
+                fn $name() {
+                    super::check_ui_pass_fallback(stringify!($name));
+                }
+            )*
+
+            #[test]
+            fn every_program_has_a_test() {
+                let names: Vec<_> = super::UI_PASS_FALLBACKS.iter().map(|entry| entry.0).collect();
+                assert_eq!(names, [$(stringify!($name)),*]);
+            }
+        }
+    };
+}
+
+ui_pass_fallback_tests! {
+    locals_named_value_task_py
+    remediation_r2_checked
+    remediation_r2_collections
+    remediation_r2_sys
+    remediation_r4_async_poll
+    remediation_r4_threads
+    std_env_io
+    std_fs_no_replace
 }
 
 #[test]
