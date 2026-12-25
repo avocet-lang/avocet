@@ -99,7 +99,7 @@ Cranelift JIT/AOT · LLVM Release · WASM
 2. 비교 함수 `__eq$<mangle(T)>$<fnv64(T)>`는 concrete 타입 `T` 하나에 대응한다. 이름은 `T`의 타입 문자열만으로 정해지므로 모든 모듈과 빌드에서 같다. 같은 프로그램의 같은 `T`는 하나의 함수를 공유한다.
 3. 비교 함수는 `is_pub = false`, `inline` hint, 두 `Borrowed` 매개변수를 갖는다. 본문의 field·원소·payload 읽기는 borrowed local 또는 place operand만 쓴다. 그래서 Perceus는 `dup`/`drop`, allocation이나 COW 분리를 넣지 않는다. 예외는 [여러 재귀 field](#재귀-record)의 work stack 객체 하나뿐이며, 이때도 비교하는 값에는 `dup`/`drop`이 없다.
 4. 본문은 plan의 비교 순서를 그대로 따른다. Record/Tuple은 선언 순서, List는 길이 뒤 index 순서, Variant는 tag 뒤 활성 payload만 비교하며, 첫 불일치에서 `false`를 반환한다. 비활성 payload, padding과 주소는 읽지 않는다.
-5. 피연산자 평가는 호출 전 caller에서 끝난다. 비교 함수는 입력을 바꾸지 않고, trap은 List index의 경계 검사에서만 이론상 가능하지만 길이를 먼저 확인하므로 실행되지 않는다.
+5. 피연산자 평가는 호출 전 caller에서 끝난다. 각 피연산자는 평가 시점의 값을 유지한다([피연산자의 값](../mir/optimization-pipeline.md#피연산자의-값)). 비교 함수는 입력을 바꾸지 않고, trap은 List index의 경계 검사에서만 이론상 가능하지만 길이를 먼저 확인하므로 실행되지 않는다.
 6. `E4001`은 RFC상 비교 불가능한 타입과 언어가 지원하지 않는 재귀 형태에만 쓴다. target이 primitive를 지원하지 않는 경우는 target을 밝힌 `E4017`이다.
 7. native stack 깊이는 정적 타입 깊이에만 비례한다. 재귀 Record의 비교 함수는 자신을 호출하지 않고 반복문으로 값을 따라간다.
 
@@ -232,6 +232,8 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
   - LLVM IR에 `memcmp`/`bcmp`가 없다.
   - [`value_eq_maps.avo`](../../../tests/llvm_values/value_eq_maps.avo): 삽입 순서, 크기·key·value 불일치, 삭제한 항목, key 부재와 저장된 `none`, NaN, 중첩 Map과 Map을 담은 타입, `Id<T>` value, COW 공유값을 네이티브 세 경로에서 비교한다. WASM은 본문·계약식·generic 비교 위치의 `E4017`을 확인한다.
   - [`value_eq_identities.avo`](../../../tests/llvm_values/value_eq_identities.avo): Pool·slot·generation이 다른 handle을 13개 형태로 비교하고, stale handle의 동등성과 접근 가능성, Pool 재배치, COW 분기의 공유 identity와 충돌을 네 실행 경로에서 확인한다.
+  - [`value_eq_evaluation.avo`](../../../tests/llvm_values/value_eq_evaluation.avo): 모든 타입 형태에서 피연산자를 왼쪽부터 한 번씩 평가하는지, 우변이 좌변의 변수를 바꿔도 좌변의 값이 유지되는지 네 실행 경로에서 확인한다. Map, `pop`과 문자열 메서드는 네이티브 세 경로에서 확인한다.
+  - 피연산자가 trap하면 뒤의 피연산자와 비교를 실행하지 않는 것을 7개 식으로 Debug·Release·WASM에서 확인한다.
   - 계약식에서 비교 함수가 필요 없는 타입(좁은 정수, `Id<T>`, `Id<T>?` 포함)을 본문과 같게 비교한다.
 - **[`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs):**
   - 17개 payload 타입을 15개 형태(단독, Optional, Result, Enum, List, Record field와 그 중첩)에 넣은 비교 행렬을 JIT(Strict Allocation Audit), Debug, 실제 LLVM Release와 WASM에서 실행한다. 같은 payload를 7개 Map 형태에 넣은 행렬은 네이티브 세 경로에서 실행한다.
@@ -245,6 +247,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 - **구조 검사** (`value_eq_mir_tests.rs`):
   - CFG에 plan table이 없다.
   - 구조 비교는 비교 함수 호출 하나다.
+  - 변수의 비교는 `dup`과 복사 없이 두 변수를 빌린다. 뒤의 피연산자가 바꾸는 변수만 먼저 읽는다.
   - 재귀 Record 비교 함수는 자신을 호출하지 않는다.
   - 단일 재귀 field 함수는 `dup`/`drop`이 0이고 List local이 없다.
   - 여러 재귀 field 함수는 `[ffi.Ptr<T>]` local이 하나이고, `dup`이 0이며 `drop` 대상은 그 stack뿐이다.
@@ -256,7 +259,7 @@ work stack의 원소 타입은 참조 계수 대상이 아닌 `ffi.Ptr<T>`다. �
 
 ## Implementation Status
 
-생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 모든 타입의 소유권 계측과 Pool/Id·COW 행렬은 끝났다. 남은 완료 조건은 평가 순서 감사와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w5~w6에서 추적한다.
+생성기, CFG 호출, contract 경로, Map primitive, 재귀 Record와 plan table·JSON·backend emitter 제거를 구현했다. `implementation: partial`인 이유는 아래 한계와 RFC-0019 완료 조건이다. 모든 타입의 소유권 계측, Pool/Id·COW 행렬과 평가 순서 감사는 끝났다. 남은 완료 조건은 백엔드 통합 회귀와 성능 측정이며, [schedule-0.1.7](../../roadmap/schedule-0.1.7.md)의 0.1.7-w6에서 추적한다.
 
 ## Known Limitations
 

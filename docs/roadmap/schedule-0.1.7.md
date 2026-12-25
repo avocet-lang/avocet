@@ -56,7 +56,11 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w5 — 평가 순서 및 소유권 검증
 
-- [ ] **평가·소유권·최적화 계약:** 좌변 우선, 한 번 평가, trap 전파를 확인한다. 활성 payload만 읽고 padding·비활성 payload·주소로 판단하지 않는다. 비교 중 allocation, clone, move, RC 변경과 불필요한 COW 분리가 없는지 strict audit와 별도 allocation/clone/RC/COW 계측으로 검증한다. 의미론과 반사성을 증명하지 않은 주소 단축 및 `memcmp`를 금지하는 회귀를 둔다.
+- [x] **평가 순서:** 좌변 우선, 한 번 평가, trap 전파를 JIT·Debug·Release·WASM에서 확인했다([`value_eq_evaluation.avo`](../../tests/llvm_values/value_eq_evaluation.avo), [`lang6_value_eq_functions_e2e.rs`](../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs)). 규칙은 두 언어 명세에 적었다.
+  - **좌변 값 결함:** 우변이 좌변의 변수를 바꾸면 모든 backend가 바뀐 값을 비교했다(`xs == grow(xs)`가 참). 비교만이 아니라 산술, 인자, 리터럴, 보간, 수신자, 범위 경계와 `match`에도 같은 결함이 있었다. CFG 생성에서 [공통으로 고쳤다](../design/mir/optimization-pipeline.md#피연산자의-값).
+  - **LLVM Release 결함:** `mut [i64]`를 받은 함수가 `push`나 대입으로 리스트를 교체하면 호출자가 해제된 메모리를 읽었다. 교체하지 않음을 증명한 매개변수만 [리스트 포인터로 넘긴다](../design/codegen/llvm.md#interfaces-and-contracts). `sort_bench`의 시간은 그대로다.
+- [x] **소유권·최적화 계약:** 비교 중 할당, clone, move, RC 변경과 COW 분리가 없음을 w2~w4의 계측과 변수 비교로 확인했다([`ui_jit_tests.rs`](../../crates/avocet-codegen-cranelift/tests/ui_jit_tests.rs), [`value_eq_mir_tests.rs`](../../crates/avocet-mir/tests/value_eq_mir_tests.rs)). 좌변 값을 유지하는 비용은 그 값을 변수에 먼저 담을 때와 같다.
+  - 활성 payload만 읽고 padding·비활성 payload·주소로 판단하지 않는 것은 [`value_eq_payload_reads.avo`](../../tests/llvm_values/value_eq_payload_reads.avo)와 [`value_eq_composites.avo`](../../tests/llvm_values/value_eq_composites.avo)가 확인한다. 같은 객체의 NaN 비교가 거짓이므로 주소 단축과 `x == x` 상수 접기도 막는다. LLVM IR에는 `memcmp`·`bcmp`가 없다.
 
 ### 0.1.7-w6 — 백엔드 통합 및 성능 검증
 
@@ -73,4 +77,4 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ## Status
 
-진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서, w4의 Map·Pool/Id 비교를 지원하는 모든 backend에서 검증했다. 남은 LANG-6 작업은 w5~w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.
+진행 중이다. 비교 plan 소비는 [ADR-0024](../adr/0024-structural-equality-functions.md)의 MIR 비교 함수로 바꿨고, w2의 scalar·Enum·Optional·Result 비교와 w3의 Record·Tuple·List 비교를 모든 backend에서, w4의 Map·Pool/Id 비교를 지원하는 모든 backend에서 검증했다. w5에서 평가 순서와 소유권을 감사하고 찾은 결함을 고쳤다. 남은 LANG-6 작업은 w6에 배정했다. WASM-1·TOOL-4·LLVM-1은 아직 주차를 배정하지 않았다.

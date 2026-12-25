@@ -89,11 +89,26 @@ fn structural_comparisons_do_not_allocate() {
             "one round of handles",
             "many rounds of handles",
         ),
+        (
+            "tests/llvm_values/value_eq_evaluation.avo",
+            "one round of variables",
+            "many rounds of variables",
+        ),
     ] {
         let once = object_counts(file, once);
         assert!(once.0 > 0, "the compared values are allocated");
         assert_eq!(once, object_counts(file, many), "{file}");
     }
+}
+
+/// RFC-0019: the left operand of `xs != grow(xs)` keeps its value by reference. It costs what
+/// binding it to a variable first costs: the one copy `grow` makes of a shared list.
+#[test]
+fn operand_snapshots_add_no_allocation_or_copy() {
+    let file = "tests/llvm_values/value_eq_evaluation.avo";
+    let by_hand = object_counts(file, "snapshots written by hand");
+    assert!(by_hand.0 >= 20, "a list and its copy in each of 10 rounds");
+    assert_eq!(by_hand, object_counts(file, "snapshots of operands"));
 }
 
 const COMPOSITES: &str = "tests/llvm_values/value_eq_composites.avo";

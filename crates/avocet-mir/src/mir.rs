@@ -360,6 +360,12 @@ pub struct MirCallArg {
     pub span: ByteSpan,
 }
 
+/// Built-in methods that change their `List`, `Map` or `Pool` receiver, by the names MIR uses. A
+/// List method carries no `mut self` mark, so these names are how a pass recognizes it.
+pub const MUTATING_METHODS: [&str; 7] = [
+    "push", "insert", "__pop", "__remove", "remove", "clear", "set",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirCallee {
     Function(FnId),

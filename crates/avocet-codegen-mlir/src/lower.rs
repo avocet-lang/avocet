@@ -64,9 +64,9 @@ pub(crate) fn lower_mir_for_wasm(program: &MirProgram, options: &MlirLowerOption
     lower_mir(program, options, true, false)
 }
 
-/// [`lower_mir_to_mlir`] for an executable Release build (Week 93): a `mut` parameter of any
-/// type but `[i64]` takes the address of the caller's 8-byte slot, as Cranelift's `mut` ABI
-/// does, so the callee's writes reach the caller; and the operations on a `T?`, `Result` or
+/// [`lower_mir_to_mlir`] for an executable Release build (Week 93): a `mut` parameter
+/// takes the address of the caller's 8-byte slot, as Cranelift's `mut` ABI does, so the callee's
+/// writes reach the caller (except [`DirectListParams`]); and the operations on a `T?`, `Result` or
 /// tuple box carry the layout its release needs (see [`release_layout`]).
 ///
 /// `imports` are the functions of other modules the program calls (Week 94), by their call
@@ -165,10 +165,86 @@ type EnumVariantPayloads = (usize, Vec<Ty>, Ty);
 /// The capture types of a closure and the attributes of its `ClosureEnvV1`.
 type ClosureEnvAttrs = (Vec<Ty>, Vec<(String, MlirAttr)>);
 
-/// Whether a `mut` binding of type `ty` is passed as a slot address (see
-/// [`lower_mir_for_native_release`]); a `mut [i64]` keeps passing the list itself.
-fn mut_by_slot(wasm: bool, native_release: bool, ty: &Ty) -> bool {
-    wasm || (native_release && !matches!(ty, Ty::List(elem) if **elem == Ty::I64))
+/// The `mut [i64]` parameters, by function name and position, that receive the list itself
+/// instead of the address of the caller's variable: the function never stores another list in
+/// them. The caller made the list unique, so element writes stay in the list it holds.
+type DirectListParams = HashSet<(String, usize)>;
+
+/// Finds the [`DirectListParams`] of `bodies`. MIR marks every operation that can replace the
+/// list of a variable: assignment, `make_unique`, a `mut` method such as `push`, and a `mut`
+/// argument of a function that itself replaces it.
+fn direct_list_params(bodies: &[&MirCfgBody]) -> DirectListParams {
+    let mut direct: DirectListParams = bodies
+        .iter()
+        .flat_map(|cfg| {
+            cfg.params
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    p.ownership == ParamOwnership::MutRef
+                        && matches!(&p.ty, Ty::List(elem) if **elem == Ty::I64)
+                })
+                .map(|(i, _)| (cfg.name.clone(), i))
+        })
+        .collect();
+    loop {
+        let replaced: Vec<_> = bodies
+            .iter()
+            .flat_map(|cfg| {
+                cfg.params
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, p)| (*cfg, i, p))
+            })
+            .filter(|(cfg, i, _)| direct.contains(&(cfg.name.clone(), *i)))
+            .filter(|(cfg, _, p)| replaces_list(cfg, p, &direct))
+            .map(|(cfg, i, _)| (cfg.name.clone(), i))
+            .collect();
+        if replaced.is_empty() {
+            return direct;
+        }
+        for param in replaced {
+            direct.remove(&param);
+        }
+    }
+}
+
+/// Whether `cfg` can store another list in its parameter `param`.
+fn replaces_list(
+    cfg: &MirCfgBody,
+    param: &avocet_mir::MirCfgParam,
+    direct: &DirectListParams,
+) -> bool {
+    let (key, name) = (SlotKey::Local(param.local.0), param.name.as_str());
+    let rooted = |place: &MirPlace| place_root_slot(place) == Some(key);
+    let is_variable = |place: &MirPlace| rooted(place) && !matches!(place, MirPlace::Index { .. });
+    let replaced_by = |rvalue: &MirRvalue| match rvalue {
+        MirRvalue::Call { callee, args } => {
+            // The receiver of a built-in method is its first argument (`.push`) or is named by
+            // the callee (`xs.push`).
+            let mutating = callee
+                .rsplit_once('.')
+                .filter(|(_, method)| avocet_mir::MUTATING_METHODS.contains(method));
+            mutating.is_some_and(|(receiver, _)| receiver == name)
+                || args.iter().enumerate().any(|(i, arg)| {
+                    (arg.pass_by_mut || i == 0 && mutating.is_some())
+                        && matches!(&arg.operand, MirOperand::Place(place) if rooted(place))
+                        && !direct.contains(&(callee.clone(), i))
+                })
+        }
+        MirRvalue::DropReuse { place, .. } => rooted(place),
+        _ => false,
+    };
+    cfg.blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .any(|inst| match inst {
+            MirInst::Assign { place, rvalue, .. } => is_variable(place) || replaced_by(rvalue),
+            MirInst::CompoundAssign { place, .. } => is_variable(place),
+            MirInst::Eval { rvalue, .. } => replaced_by(rvalue),
+            MirInst::MakeUnique { place, .. } => rooted(place),
+            _ => false,
+        })
 }
 
 fn lower_mir(
@@ -246,6 +322,23 @@ fn lower_mir_with_externs(
         })
         .collect();
 
+    let direct_lists = if native_release {
+        let bodies: Vec<&MirCfgBody> = program
+            .functions
+            .iter()
+            .map(|f| &f.cfg)
+            .chain(
+                program
+                    .impls
+                    .iter()
+                    .flat_map(|imp| imp.methods.iter().map(|m| &m.cfg)),
+            )
+            .collect();
+        direct_list_params(&bodies)
+    } else {
+        DirectListParams::new()
+    };
+
     let mut functions = Vec::new();
 
     for f in &program.functions {
@@ -261,6 +354,7 @@ fn lower_mir_with_externs(
             false,
             wasm,
             native_release,
+            &direct_lists,
             &foreign,
             &f.contracts,
         ));
@@ -279,6 +373,7 @@ fn lower_mir_with_externs(
                 false,
                 wasm,
                 native_release,
+                &direct_lists,
                 &foreign,
                 &m.contracts,
             ));
@@ -298,6 +393,7 @@ fn lower_mir_with_externs(
                 true,
                 wasm,
                 native_release,
+                &direct_lists,
                 &foreign,
                 &[],
             ));
@@ -315,6 +411,7 @@ fn lower_mir_with_externs(
             false,
             wasm,
             native_release,
+            &direct_lists,
             &foreign,
             &[],
         ));
@@ -782,6 +879,7 @@ struct FnLowerer<'a> {
     return_avo_ty: Ty,
     /// See [`lower_mir_for_native_release`].
     native_release: bool,
+    direct_lists: &'a DirectListParams,
     /// The C functions the program calls, by call spelling (Week 95).
     foreign: ForeignSigs,
 }
@@ -797,6 +895,7 @@ impl<'a> FnLowerer<'a> {
         enum_defs: &'a EnumDefs,
         wasm: bool,
         native_release: bool,
+        direct_lists: &'a DirectListParams,
     ) -> Self {
         let mut local_tys = HashMap::new();
         let mut avo_tys = HashMap::new();
@@ -849,12 +948,11 @@ impl<'a> FnLowerer<'a> {
                     && let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
                     && let MirRvalue::Call { callee, args } = rvalue
                 {
-                    for arg in args.iter().filter(|arg| arg.pass_by_mut) {
-                        if let MirOperand::Place(place) = &arg.operand
+                    for (i, arg) in args.iter().enumerate() {
+                        if arg.pass_by_mut
+                            && let MirOperand::Place(place) = &arg.operand
                             && let Some(key) = place_root_slot(place)
-                            && avo_tys
-                                .get(&key)
-                                .is_none_or(|ty| mut_by_slot(wasm, native_release, ty))
+                            && !direct_lists.contains(&(callee.clone(), i))
                         {
                             *write_counts.entry(key).or_insert(0) += 2;
                             used_blocks.entry(key).or_default().insert(bb_idx);
@@ -1014,6 +1112,7 @@ impl<'a> FnLowerer<'a> {
             invariant_record: None,
             return_avo_ty: cfg.return_type.clone(),
             native_release,
+            direct_lists,
             foreign: ForeignSigs::new(),
         };
 
@@ -4360,14 +4459,12 @@ impl<'a> FnLowerer<'a> {
                 let local_call = self.fn_ret_tys.contains_key(callee);
                 let lowered_args: Vec<(MlirValue, MlirType)> = args
                     .iter()
-                    .map(|a| {
+                    .enumerate()
+                    .map(|(i, a)| {
                         let by_slot = self.wasm
-                            || match &a.operand {
-                                MirOperand::Place(place) => self
-                                    .place_avo_ty(place)
-                                    .is_some_and(|ty| mut_by_slot(false, self.native_release, &ty)),
-                                _ => false,
-                            };
+                            || self.native_release
+                                && matches!(a.operand, MirOperand::Place(_))
+                                && !self.direct_lists.contains(&(callee.clone(), i));
                         if by_slot && local_call && a.pass_by_mut {
                             self.lower_wasm_mut_arg(a, ops)
                         } else {
@@ -5934,6 +6031,7 @@ fn lower_cfg_body(
     is_private: bool,
     wasm: bool,
     native_release: bool,
+    direct_lists: &DirectListParams,
     foreign: &ForeignSigs,
     contracts: &[HirContract],
 ) -> MlirFunc {
@@ -5946,12 +6044,19 @@ fn lower_cfg_body(
         enum_defs,
         wasm,
         native_release,
+        direct_lists,
     );
     lowerer.contracts = contracts
         .iter()
         .map(|contract| (contract.span, contract.condition.clone()))
         .collect();
     lowerer.foreign = foreign.clone();
+
+    // A `mut` parameter passed by slot address already is the slot.
+    let by_slot_param = |idx: usize, p: &avocet_mir::MirCfgParam| {
+        p.ownership == ParamOwnership::MutRef
+            && (wasm || native_release && !direct_lists.contains(&(cfg.name.clone(), idx)))
+    };
 
     // Build MLIR function parameters carrying MVS ownership & `noalias` attributes.
     let mut params = Vec::with_capacity(cfg.params.len());
@@ -5974,8 +6079,7 @@ fn lower_cfg_body(
             attrs.push(("avocet.noalias".to_string(), MlirAttr::Bool(true)));
         }
         let key = SlotKey::Local(p.local.0);
-        let by_ref =
-            mut_by_slot(wasm, native_release, &p.ty) && p.ownership == ParamOwnership::MutRef;
+        let by_ref = by_slot_param(idx, p);
         params.push(MlirParam {
             value: arg_val.clone(),
             ty: if by_ref {
@@ -6012,15 +6116,12 @@ fn lower_cfg_body(
         SlotKey::Temp(id) => (1u8, id),
         SlotKey::ReturnSlot => (2u8, 0),
     });
-    // A `mut` parameter passed by slot address already is the slot.
-    let by_slot_param = |p: &avocet_mir::MirCfgParam| {
-        p.ownership == ParamOwnership::MutRef && mut_by_slot(wasm, native_release, &p.ty)
-    };
     for (k, slot_val, ty) in sorted_slots {
         if cfg
             .params
             .iter()
-            .any(|p| SlotKey::Local(p.local.0) == k && by_slot_param(p))
+            .enumerate()
+            .any(|(idx, p)| SlotKey::Local(p.local.0) == k && by_slot_param(idx, p))
         {
             continue;
         }
@@ -6058,7 +6159,7 @@ fn lower_cfg_body(
         });
     }
     for (idx, p) in cfg.params.iter().enumerate() {
-        if by_slot_param(p) {
+        if by_slot_param(idx, p) {
             continue;
         }
         let key = SlotKey::Local(p.local.0);

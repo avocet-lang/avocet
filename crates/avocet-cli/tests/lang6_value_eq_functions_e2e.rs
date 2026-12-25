@@ -741,3 +741,185 @@ fn contracts_compare_primitives_on_every_backend() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+const EVALUATION: &str = "true false\n\
+    true true\n\
+    true\n\
+    true false\n\
+    abcdabcdababcd\n\
+    true false\n\
+    true false true true\n\
+    true true false\n\
+    false true false true\n\
+    abcdabcdefabcdabcdefgh\n\
+    false\n\
+    false\n\
+    false true\n\
+    abcdefghijk\n\
+    false true abef\n\
+    list false 3\n\
+    list true 4\n\
+    list true 5\n\
+    int false true 3\n\
+    record false new\n\
+    record true\n\
+    record false 99\n\
+    field false\n\
+    enum false true\n\
+    optional false true\n\
+    text false a!\n\
+    text true a!!\n\
+    compare true 203\n\
+    call 102 203\n\
+    literals 1 2 2 3 3 4\n\
+    interpolation 4 5 5\n\
+    minimum 5 7\n\
+    length 304 50\n\
+    methods false 2 75\n\
+    receiver 3 2\n\
+    block false\n\
+    method 102 false true\n\
+    element old new\n\
+    element true new\n\
+    store 1 2 1\n\
+    range 7\n\
+    match 4 true\n\
+    push 2 3\n\
+    assign 3 4 2\n\
+    write 4 7\n\
+    fill 5 5 7 4\n\
+    ";
+
+/// Operands run once, left to right, and keep the value they had when they were evaluated. The
+/// fixture also changes the list of a `mut` parameter in every way a callee can.
+#[test]
+fn operands_keep_the_value_they_had_when_evaluated_on_every_backend() {
+    let dir = scratch("evaluation");
+    let source = repo().join("tests/llvm_values/value_eq_evaluation.avo");
+    native_backends_print(&source, &dir, EVALUATION, &[]);
+    // `fill` only writes elements, so it receives the list; `reset` stores another list in its
+    // parameter, so it receives the address of the caller's variable.
+    let ir = fs::read_to_string(dir.join("release.ll")).unwrap();
+    let body = |name: &str| {
+        let start = ir
+            .find(&format!("@avocet_native_{name}(ptr %arg0"))
+            .unwrap_or_else(|| panic!("no '{name}'\n{ir}"));
+        ir[start..].split("\n}").next().unwrap()
+    };
+    assert!(!body("fill").contains("= load ptr, ptr %arg0,"), "{ir}");
+    assert!(body("reset").contains("ptr %arg0,"), "{ir}");
+    if let Some(run) = wasm_run(&source, &dir) {
+        assert!(run.status.success(), "{}", text(&run));
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
+            format!("{EVALUATION}ok\n")
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same rule for operands only native targets have: a Map, built-in text methods and the
+/// List methods that remove elements.
+#[test]
+fn native_operands_keep_the_value_they_had_when_evaluated() {
+    let dir = scratch("native_evaluation");
+    let source = dir.join("program.avo");
+    fs::write(
+        &source,
+        r#"fn put(m: mut {str: i64}) -> {str: i64} {
+    m["a"] = 77
+    return m
+}
+fn key(m: mut {str: i64}) -> str {
+    m["a"] = 5
+    return "a"
+}
+fn change(s: mut str) -> str {
+    s = "xyz"
+    return "a"
+}
+fn show() {
+    let mut m = {"a": 1}
+    println("map {m == put(m)} {m == m} {m["a"]}")
+    println("key {m[key(m)]} {m["a"]}")
+    let mut s = "abc"
+    println("text {s.replace(change(s), "-")} {s}")
+    let mut xs = [1, 2, 3]
+    println("pop {xs == [xs.pop() ?? 0]} {xs.len == (xs.pop() ?? 0)} {xs.len}")
+}
+pub fn main() { show() }
+test "show" { show() }
+"#,
+    )
+    .unwrap();
+    native_backends_print(
+        &source,
+        &dir,
+        "map false true 77\nkey 77 5\ntext -bc xyz\npop false true 1\n",
+        &[],
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A trap in an operand stops the comparison: no later operand runs and no result exists.
+#[test]
+fn a_trapping_operand_ends_the_comparison_on_every_backend() {
+    // (comparison, what runs before the trap)
+    let cases = [
+        (r#"xs[i].name == "a{say("right", 1)}""#, "start\n"),
+        (
+            "xs[i] == Rec { id: say(\"right\", 1), name: \"a\" }",
+            "start\n",
+        ),
+        ("10 / z == say(\"right\", 1)", "start\n"),
+        ("(xs[i].name, say(\"right\", 1)) == (\"a\", 1)", "start\n"),
+        (
+            "Rec { id: say(\"left\", 1), name: \"a\" } == xs[i]",
+            "start\nleft\n",
+        ),
+        ("say(\"left\", 1) == 10 / z", "start\nleft\n"),
+        ("[say(\"left\", 1)] != ys[i]", "start\nleft\n"),
+    ];
+    let dir = scratch("traps");
+    for (comparison, before) in cases {
+        let source = dir.join("program.avo");
+        fs::write(
+            &source,
+            format!(
+                "struct Rec {{ id: i64, name: str }}\n\
+                 fn say(tag: str, v: i64) -> i64 {{\n    println(tag)\n    return v\n}}\n\
+                 pub fn main() {{\n    let xs = [Rec {{ id: 1, name: \"a\" }}]\n    \
+                 let ys = [[1]]\n    let i = xs.len + ys.len\n    let z = i - 2\n    \
+                 println(\"start\")\n    let same = {comparison}\n    \
+                 println(\"compared {{same}}\")\n}}\n"
+            ),
+        )
+        .unwrap();
+        for release in [false, true] {
+            let binary = exe(&dir, "trap");
+            let mut build = avocet();
+            build.arg("build");
+            if release {
+                build.arg("--release");
+            }
+            let build = build.arg("-o").arg(&binary).arg(&source).output().unwrap();
+            assert!(build.status.success(), "{comparison}\n{}", text(&build));
+            let run = Command::new(&binary).output().unwrap();
+            assert!(!run.status.success(), "{comparison}\n{}", text(&run));
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+                before,
+                "{comparison} (release {release})"
+            );
+        }
+        if let Some(run) = wasm_run(&source, &dir) {
+            assert!(!run.status.success(), "{comparison}\n{}", text(&run));
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+                before,
+                "{comparison} (WASM)"
+            );
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
