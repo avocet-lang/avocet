@@ -248,7 +248,7 @@ fn measure_startup_ms(ext: &str, compiler: Option<&str>, runs: usize) -> (f64, O
     let empty_avo_bin = temp_path("empty_avo", ext);
     fs::write(&empty_avo, "pub fn main() {}\n").unwrap();
     let st = Command::new(avocet_bin())
-        .args(["build", "--release", "-o"])
+        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
         .env(
             "AVOCET_LLVM_CLANG",
             empty_avo.with_extension("missing-llvm"),
@@ -310,7 +310,7 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         let avo_src = simd_dir.join(format!("{name}.avo"));
         let avo_bin = temp_path(&format!("{name}_avo"), ext);
         let build = Command::new(avocet_bin())
-            .args(["build", "--release", "-o"])
+            .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
             .arg(&avo_bin)
             .arg(&avo_src)
             .output()

@@ -1744,7 +1744,13 @@ proptest! {
 
         let rel_exe = exe(&dir, "rel");
         let rel_b = avocet()
-            .args(["build", "--release", "--verbose", "-o"])
+            .args([
+                "build",
+                "--release",
+                "--allow-cranelift-fallback",
+                "--verbose",
+                "-o",
+            ])
             .arg(&rel_exe)
             .arg(&source)
             .output()

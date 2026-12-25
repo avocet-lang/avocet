@@ -848,7 +848,13 @@ fn verify_batch(batch: u8) {
     let release_exe = exe(&dir, "release");
     let ir_path = dir.join(format!("matrix_batch_{batch}.ll"));
     let rel_build = avocet()
-        .args(["build", "--release", "--verbose", "--emit-llvm-ir"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "--emit-llvm-ir",
+        ])
         .arg(&ir_path)
         .arg("-o")
         .arg(&release_exe)
@@ -1193,7 +1199,13 @@ fn main() {
 
     let rel_exe = exe(&dir, "rel");
     let rel_b = avocet()
-        .args(["build", "--release", "--verbose", "-o"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "-o",
+        ])
         .arg(&rel_exe)
         .arg(&source)
         .output()
@@ -1419,7 +1431,13 @@ pub fn main() {
 
     let rel_exe = exe(&dir, "ws_rel");
     let rel_b = avocet()
-        .args(["build", "--release", "--verbose", "--manifest-path"])
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "--manifest-path",
+        ])
         .arg(&manifest)
         .arg("-o")
         .arg(&rel_exe)

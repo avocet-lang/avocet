@@ -27,7 +27,7 @@ Built [debug] hello
 | `object` | 오브젝트 크기와 사용한 링커. Linux에서 `AVOCET_CC`를 지정하지 않았고 `ld.lld`가 있으면 `cc + lld`로 링크합니다. |
 | `time` | 전체 빌드 시간과 프런트엔드, 네이티브 검사, 코드 생성, 링크 시간 |
 | `MLIR->LLVM`, `LLVM -O3` | Release의 MLIR 분석 결과와 LLVM 컴파일 결과 |
-| `backend` | Release가 LLVM을 쓰지 못하고 Cranelift로 빌드했을 때 `Cranelift fallback` |
+| `backend` | `--allow-cranelift-fallback` 또는 교차·오브젝트·GPU 경로로 Release가 전체를 Cranelift로 빌드했을 때 `Cranelift fallback` |
 
 ### 단계별 시간 측정
 
@@ -107,7 +107,7 @@ Windows에서는 실행 파일 옆에 디버그 정보 `.pdb`도 생깁니다. �
 
 | | Debug(기본) | Release(`--release`) |
 | --- | --- | --- |
-| 코드 생성 | Cranelift AOT | LLVM `-O3`. 지원하지 않는 함수만 Cranelift |
+| 코드 생성 | Cranelift AOT | LLVM `-O3` (기본값: 미지원 시 실패, `--allow-cranelift-fallback`으로 혼합·대체 허용) |
 | 컴파일 속도 | 빠름 | 느림 |
 | 실행 속도 | 기본 | 최적화됨 |
 | 작업 공간 기본 출력 | `target/debug/` | `target/release/` |
@@ -124,30 +124,32 @@ Built [release] ...\target\release\checkout.exe
   LLVM -O3:   C:\Program Files\LLVM\bin\clang.exe, cfg-bce=0/0, llvm-modules=2/2, llvm-fns=3/3
 ```
 
-`LLVM -O3` 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 일부가 Cranelift로 남으면 경고가 나옵니다. 경고는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
+`LLVM -O3` 줄의 `llvm-fns=3/3`은 전체 함수 중 LLVM이 컴파일한 함수의 수입니다. 호스트 네이티브 실행 파일 `--release` 빌드에서 LLVM 도구를 찾지 못하거나 하강할 수 없는 함수가 하나라도 있으면 기본값으로 오류(종료 코드 2)로 실패하며 실행 파일을 쓰지 않습니다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). 오류 메시지는 함수마다 LLVM이 처음 만난 미지원 연산이나 타입을 원인으로 묶어, 원인별 함수 수와 함수 이름을 최대 세 개까지 보여 줍니다. 메서드는 receiver와 관계없이 이름으로(`method '.chars'`), 타입은 매개변수·반환값·지역 값 어디에 나와도 한 원인으로, C 함수 호출은 하나로 묶입니다.
 
 ```text
-warning: LLVM Release leaves 105 of 696 functions to Cranelift:
-  64  method '.chars': terminal.style.color_from_hex, terminal.style.strip_ansi, terminal.tui.buffer.wrap_single_line, +61 more
-   7  type 'Session': terminal.tui.app.end, terminal.tui.app.area, terminal.tui.app.last_diff_count, +4 more
-   1  operation 'std.fs.exists': todo.storage.load_todos
+error: AOT build failed: LLVM Release cannot lower 2 of 3 functions:
+  2  operation 'avocet.str_interp': rows, paragraphs
   = note: pass --verbose to list every function with its reason
+  = help: pass `--allow-cranelift-fallback` to compile unsupported functions with Cranelift, or omit `--release` for a Debug build
 ```
 
-`--verbose`를 주면 원인마다 모든 함수를 `'<함수>' (<이유>)` 형식으로 한 줄씩 나열합니다. LLVM으로 하강할 수 있는 함수가 하나도 없어 전체를 Cranelift로 빌드할 때도 같은 목록이 경고 아래에 나옵니다.
+`--verbose`를 주면 원인마다 모든 함수를 `'<함수>' (<이유>)` 형식으로 한 줄씩 나열합니다. `--allow-cranelift-fallback`을 함께 주면 실패 대신 같은 목록을 경고(`warning: LLVM Release leaves ...`)로 출력하고 지원 함수는 LLVM, 미지원 함수는 Cranelift로 컴파일해 링크합니다.
 
 ### Cranelift로 대체되는 경우
 
-다음 경우에는 Release를 요청해도 전체를 Cranelift로 빌드하고 `warning: LLVM Release unavailable: ...; falling back to Cranelift` 경고와 빌드 결과의 `backend: Cranelift fallback` 줄로 알립니다. 빌드 자체는 성공합니다.
+호스트 네이티브 실행 파일 `--release`에서 다음 조건은 기본값으로 실패(종료 코드 2)하며, `--allow-cranelift-fallback`을 지정한 경우에만 경고(`warning: LLVM Release unavailable: ...; falling back to Cranelift`)와 `backend: Cranelift fallback` 줄을 출력하고 Cranelift로 빌드합니다.
 
-- `clang`이나 `llc`를 찾지 못함
+- `clang`이나 `llc`를 찾지 못함(`AVOCET_LLVM_CLANG` 또는 `PATH`에 LLVM/Clang 설치 필요)
 - CLI가 `mlir` 기능 없이 빌드됨
-- `--target`으로 네이티브 타깃을 명시함
-- `--emit-obj`로 오브젝트만 만듦
-- `--fat` 또는 `--strict-gpu`로 GPU 커널을 포함함
-- LLVM으로 하강할 수 있는 함수가 하나도 없음
+- LLVM으로 하강할 수 없는 함수가 하나 이상 있음(일부 혼합 또는 전체 미지원)
 
-성능 측정 전에는 빌드 결과에 `LLVM -O3:` 줄이 있는지 확인합니다.
+반면 다음 경로는 설계상 Cranelift 백엔드 계약을 사용하므로 `--allow-cranelift-fallback` 없이도 기존처럼 Cranelift 경로로 빌드합니다.
+
+- `--target`으로 비호스트 네이티브 교차 타깃을 명시함
+- `--emit-obj`로 링크하지 않은 오브젝트만 만듦
+- `--fat` 또는 `--strict-gpu`로 GPU 커널을 포함함
+
+작업 공간 빌드 캐시는 `--allow-cranelift-fallback` 여부를 지문에 포함하므로, 폴백으로 캐시된 바이너리가 이후 엄격한 `--release` 빌드에 재사용되지 않습니다.
 
 ### LLVM IR 저장
 

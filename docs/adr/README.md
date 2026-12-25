@@ -29,3 +29,4 @@
 | [0023](0023-persistent-object-cache.md) | Cranelift 객체를 함수 단위로 CLIF를 키로 하여 디스크에 보관한다 |
 | [0024](0024-structural-equality-functions.md) | 구조적 동등 비교는 concrete 타입별 MIR 비교 함수로 구현한다 |
 | [0025](0025-unified-value-storage-and-release.md) | 네이티브 값의 저장과 해제 분류를 공통 ReleasePlan으로 단일화한다 |
+| [0026](0026-strict-llvm-release-policy-and-async-lowering.md) | 호스트 Release 빌드를 기본 fail-closed LLVM으로 전환하고 명시적 Cranelift 폴백 옵션을 둔다 |

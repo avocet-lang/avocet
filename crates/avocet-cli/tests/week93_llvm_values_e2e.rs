@@ -73,6 +73,33 @@ fn release(source: &Path, dest: &Path) -> Option<Output> {
     Some(out)
 }
 
+/// Builds `source` with `--release --allow-cranelift-fallback`; `None` when no LLVM compiler is
+/// installed and the environment does not require one.
+fn release_mixed(source: &Path, dest: &Path) -> Option<Output> {
+    let out = avocet()
+        .args([
+            "build",
+            "--release",
+            "--allow-cranelift-fallback",
+            "--verbose",
+            "-o",
+        ])
+        .arg(dest)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if !stdout(&out).contains("LLVM -O3:") {
+        assert!(
+            std::env::var_os("AVOCET_TEST_REQUIRE_LLVM").is_none(),
+            "{}",
+            text(&out)
+        );
+        return None;
+    }
+    Some(out)
+}
+
 fn debug(source: &Path, dest: &Path) {
     let out = avocet()
         .args(["build", "-o"])
@@ -400,7 +427,26 @@ pub fn main() {
     debug(&source, &debug_exe);
     assert_eq!(stdout(&run(&debug_exe)), expected);
     let release_exe = exe(&dir, "mixed_release");
-    if let Some(build) = release(&source, &release_exe) {
+    let strict_out = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(&release_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(strict_out.status.code(), Some(2), "{}", text(&strict_out));
+    assert!(
+        !release_exe.exists(),
+        "strict failure must not write output"
+    );
+    let strict_stderr = String::from_utf8_lossy(&strict_out.stderr);
+    assert!(
+        strict_stderr.contains("clif_flip")
+            && strict_stderr.contains("clif_part")
+            && strict_stderr.contains("--allow-cranelift-fallback"),
+        "{}",
+        text(&strict_out)
+    );
+    if let Some(build) = release_mixed(&source, &release_exe) {
         let stderr = String::from_utf8_lossy(&build.stderr);
         assert!(
             stderr.contains("warning: LLVM Release leaves 2 of 4 functions to Cranelift:")

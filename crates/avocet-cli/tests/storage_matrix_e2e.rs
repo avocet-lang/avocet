@@ -638,8 +638,13 @@ fn verify_position(position: &str) {
     assert_eq!(stdout(&run), expected, "{position} Debug stdout");
 
     let release = exe(&dir, "release");
-    let build = avocet()
-        .args(["build", "--release", "--verbose", "-o"])
+    let mut build_cmd = avocet();
+    build_cmd.args(["build", "--release", "--verbose"]);
+    if position == "ret" {
+        build_cmd.arg("--allow-cranelift-fallback");
+    }
+    let build = build_cmd
+        .arg("-o")
         .arg(&release)
         .arg(&source)
         .output()

@@ -168,7 +168,9 @@ fn maps_cross_cranelift_and_llvm_workspace_module_boundaries_both_ways() {
     assert_eq!(expected, "42\n");
 
     let release_exe = exe(&dir, "map_release");
-    let out = build(&args, true, &release_exe);
+    let mut release_args = args.to_vec();
+    release_args.push("--allow-cranelift-fallback".as_ref());
+    let out = build(&release_args, true, &release_exe);
     if used_llvm(&out) {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -201,6 +203,7 @@ fn narrow_maps_cross_mixed_workspace_modules() {
     assert_eq!(stdout(&run(&debug_exe)), expected);
     let release_exe = exe(&dir, "narrow_release");
     let mut release_args = args.to_vec();
+    release_args.push("--allow-cranelift-fallback".as_ref());
     release_args.push("--verbose".as_ref());
     let out = build(&release_args, true, &release_exe);
     if used_llvm(&out) {
@@ -248,12 +251,31 @@ fn old_map_layout_workspace_caches_are_rebuilt() {
         .unwrap();
     }
     let manifest = ws.join("Avocet.toml");
-    let args = ["--manifest-path".as_ref(), manifest.as_os_str()];
+    let args = [
+        "--manifest-path".as_ref(),
+        manifest.as_os_str(),
+        "--allow-cranelift-fallback".as_ref(),
+    ];
     let first = build(&args, true, &exe(&dir, "first"));
     if !used_llvm(&first) {
         let _ = fs::remove_dir_all(dir);
         return;
     }
+    // ADR-0026: a cached build written with `--allow-cranelift-fallback` must never satisfy a
+    // subsequent strict `--release` build without the flag.
+    let strict = avocet()
+        .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "first"))
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .unwrap();
+    assert_eq!(strict.status.code(), Some(2), "{}", text(&strict));
+    assert!(
+        String::from_utf8_lossy(&strict.stderr).contains("--allow-cranelift-fallback"),
+        "{}",
+        text(&strict)
+    );
     for (folder, current, old) in [
         (
             "cranelift-objects",

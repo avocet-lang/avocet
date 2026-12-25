@@ -58,16 +58,23 @@ fn exe(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn build(source: &Path, release: bool, dest: &Path) -> Output {
+fn build_with_fallback(source: &Path, release: bool, allow_fallback: bool, dest: &Path) -> Output {
     let mut cmd = avocet();
     cmd.arg("build");
     if release {
         // `--verbose` lists each function left to Cranelift as `'f' (reason)`.
         cmd.args(["--release", "--verbose"]);
+        if allow_fallback {
+            cmd.arg("--allow-cranelift-fallback");
+        }
     }
     let out = cmd.arg("-o").arg(dest).arg(source).output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
     out
+}
+
+fn build(source: &Path, release: bool, dest: &Path) -> Output {
+    build_with_fallback(source, release, false, dest)
 }
 
 /// Whether the Release build used LLVM; without an LLVM compiler it must not be required.
@@ -116,7 +123,7 @@ fn debug_and_release(
     }
 
     let release_exe = exe(&dir, "release");
-    let out = build(source, true, &release_exe);
+    let out = build_with_fallback(source, true, !clif.is_empty(), &release_exe);
     if used_llvm(&out) {
         assert_eq!(count(&out, "llvm-fns"), (llvm, fns), "{}", text(&out));
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1508,10 +1515,9 @@ fn fbip_keeps_values_read_by_receiver_methods_alive() {
     debug_and_release("fbip_receiver", &source, 3, 3, &[], Some(expected));
 }
 
-/// The functions of the runnable `tests/ui/pass` programs that Release leaves to Cranelift
-/// after `0.1.7-w8` (LLVM-1 Stage 1), with the reason the build reports; every synchronous
-/// function of those programs now compiles with LLVM, leaving only the 7 async functions for
-/// `0.1.7-w9`. `llvm` 0 means no function has an LLVM lowering, so the whole build falls back.
+/// Every runnable `tests/ui/pass` program now compiles 100% with LLVM under strict `--release`
+/// after `0.1.7-w9` (LLVM-1 Stage 2), including `async` coroutines and structured concurrency
+/// (`remediation_r4_async_poll`, `remediation_r4_threads`), with zero Cranelift fallbacks.
 const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     ("locals_named_value_task_py", 6, 6, &[]),
     // Streaming character loops keep both vowels and reverse in LLVM.
@@ -1519,33 +1525,15 @@ const UI_PASS_FALLBACKS: &[(&str, usize, usize, &[&str])] = &[
     // One more function: the generated equality function of a compared type (DESIGN-FE-003).
     ("remediation_r2_collections", 6, 6, &[]),
     ("remediation_r2_sys", 4, 4, &[]),
-    (
-        "remediation_r4_async_poll",
-        3,
-        0,
-        &[
-            "'delayed' (async function)",
-            "'combined' (async function)",
-            "'main' (async function)",
-        ],
-    ),
-    (
-        "remediation_r4_threads",
-        7,
-        3,
-        &[
-            "'share' (async function)",
-            "'$spawn$4' (async function)",
-            "'$spawn$5' (async function)",
-            "'$scope$6' (async function)",
-        ],
-    ),
+    ("remediation_r4_async_poll", 3, 3, &[]),
+    ("remediation_r4_threads", 7, 7, &[]),
     ("std_env_io", 3, 3, &[]),
     ("std_fs_no_replace", 3, 3, &[]),
 ];
 
 /// Without `--verbose`, functions left to Cranelift are grouped by cause, with a count, at most
-/// three functions and a pointer to `--verbose`.
+/// three functions and a pointer to `--verbose`. Strict `--release` fails closed with the same
+/// grouped summary; `--allow-cranelift-fallback` emits it as a warning and links mixed objects.
 #[test]
 fn fallback_warning_groups_functions_by_cause() {
     let dir = scratch("fallback_groups");
@@ -1555,8 +1543,25 @@ fn fallback_warning_groups_functions_by_cause() {
         "fn rows(table: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return table.len\n}\n\nfn paragraphs(text: str) -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return text.len\n}\n\nfn main() {\n    println(rows(\"a\\nb\") + paragraphs(\"c\"))\n}\n",
     )
     .unwrap();
-    let out = avocet()
+    let strict_out = avocet()
         .args(["build", "--release", "-o"])
+        .arg(exe(&dir, "groups_strict"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert_eq!(strict_out.status.code(), Some(2), "{}", text(&strict_out));
+    assert!(!exe(&dir, "groups_strict").exists());
+    let strict_stderr = String::from_utf8_lossy(&strict_out.stderr).replace("\r\n", "\n");
+    assert!(
+        strict_stderr.contains(
+            "LLVM Release cannot lower 2 of 3 functions:\n  2  operation 'avocet.str_interp': rows, paragraphs\n  = note: pass --verbose to list every function with its reason\n"
+        ) && strict_stderr.contains("--allow-cranelift-fallback"),
+        "{}",
+        text(&strict_out)
+    );
+
+    let out = avocet()
+        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
         .arg(exe(&dir, "groups"))
         .arg(&source)
         .output()
@@ -1574,6 +1579,34 @@ fn fallback_warning_groups_functions_by_cause() {
         assert!(!stderr.contains("(operation "), "{}", text(&out));
     }
 
+    // More than 3 functions with the same cause truncate to `+N more`.
+    let many = dir.join("many.avo");
+    fs::write(
+        &many,
+        "fn f1() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 1\n}\n\
+         fn f2() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 2\n}\n\
+         fn f3() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 3\n}\n\
+         fn f4() -> i64 {\n    let mut p = std.arena.Pool.new<i64>()\n    let id = p.insert(0)\n    let _ = \"{id.index}\"\n    return 4\n}\n\
+         fn main() {\n    println(f1() + f2() + f3() + f4())\n}\n",
+    )
+    .unwrap();
+    let out = avocet()
+        .args(["build", "--release", "--allow-cranelift-fallback", "-o"])
+        .arg(exe(&dir, "many"))
+        .arg(&many)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    if used_llvm(&out) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("  4  operation 'avocet.str_interp': f1, f2, f3, +1 more"),
+            "{}",
+            text(&out)
+        );
+    }
+
+    // `remediation_r4_threads.avo` now compiles 100% with LLVM under strict `--release`.
     let threads = repo().join("tests/ui/pass/remediation_r4_threads.avo");
     let out = avocet()
         .args(["build", "--release", "-o"])
@@ -1583,9 +1616,9 @@ fn fallback_warning_groups_functions_by_cause() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out));
     if used_llvm(&out) {
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(count(&out, "llvm-fns"), (7, 7), "{}", text(&out));
         assert!(
-            stderr.contains("  4  async function: share, $spawn$4, $spawn$5, +1 more"),
+            !String::from_utf8_lossy(&out.stderr).contains("leaves"),
             "{}",
             text(&out)
         );

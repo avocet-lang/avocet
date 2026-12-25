@@ -6,19 +6,19 @@ status: active
 implementation: partial
 since: v0.1.0
 last-reviewed: 2026-12-25
-related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, RFC-0003, RFC-0012]
+related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM-006, ADR-0003, ADR-0012, ADR-0026, RFC-0003, RFC-0012]
 ---
 
 # LLVM Release 백엔드
 
 ## Overview
 
-Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하강할 수 있는 함수는 `-O3`로, 나머지는 Cranelift로 컴파일해 한 실행 파일로 링크한다.
+호스트 네이티브 실행 파일의 Release 빌드는 [ADR-0026](../../adr/0026-strict-llvm-release-policy-and-async-lowering.md)에 따라 기본적으로 모든 구체 함수를 LLVM `-O3`로 컴파일한다(fail-closed). LLVM 도구가 없거나 LLVM으로 하강할 수 없는 함수가 있으면 종료 코드 `2`와 함께 원인·설치 안내를 보고하며 실패한다. 명시적으로 `--allow-cranelift-fallback`을 전달한 경우에만 함수 단위로 LLVM과 Cranelift를 섞어(또는 LLVM 부재 시 전체 Cranelift로) 링크한다.
 
 ## Invariants
 
 - 프로그램의 결과는 어느 백엔드가 함수를 만들었는지와 관계없이 같다.
-- LLVM에서 만드는 함수는 모든 타입과 연산에 실행 가능한 하강이 있어야 한다. 하나라도 없으면 함수 전체를 Cranelift로 보낸다.
+- LLVM에서 만드는 함수는 모든 타입과 연산에 실행 가능한 하강이 있어야 한다. 하나라도 없으면 기본 Release 빌드에서는 오류로 실패하고, `--allow-cranelift-fallback`이 지정된 경우에만 함수 전체를 Cranelift로 보낸다.
 - Cranelift에 남긴 함수는 이름과 이유를 항상 보고한다. 조용히 바꾸지 않는다.
 - 실행용 IR에는 증명된 속성만 붙인다. 참조 카운팅 호출의 영향을 받는 포인터에는 `noalias`를 생략한다.
 - 같은 바이트를 서로 다른 TBAA 태그로 접근하지 않는다. 리스트 헤더 바이트는 `list.header`로만, 원소 버퍼 바이트는 `list.elem`으로만 태그하고, 확신할 수 없는 접근에는 태그를 붙이지 않는다.
@@ -64,22 +64,26 @@ Release 빌드는 함수 단위로 LLVM과 Cranelift를 섞는다. LLVM이 하�
 
 동기 표준 라이브러리 호출(`std.fs.*`, `std.path.*`, `std.env.*`, `std.io.*`, `std.url.*`, `std.mime.*`, `std.process.*`, `std.net.*`, `std.http.*`, `std.db.*`, `std.tensor.*`), 값 형식화(`__fmt`, `__to_fixed`), 리스트 런타임 메서드(`__reversed`, `__concat`, `__sorted_i64`/`u64`/`f64`/`str`, 참조 카운트 원소는 `dup_elements`로 `avocet_list_dup_elems` 호출)와 `std.json.encode`/`decode`·`std.http.get_json`(컴파일 타임 `JsonType` 스키마 문자열 동반)은 `avocet.rt_call`로 하강해 `avocet_rt::CORE_FNS`의 `CoreAbi`(`I64`/`I32`/`F64`) 시그니처를 그대로 호출한다. `std.time.*` 생성자(`sec`, `ms`, `us`, `ns`, `secs_f64`, `now`, `unix_ms`, `sleep`)와 `Duration`/`Instant` 메서드(`as_*`, `mul`, `div`, `abs`, `to_str`, `elapsed`, `since`, `plus`)도 Cranelift `jit_sys`와 같은 64비트 나노초 연산 및 런타임 호출로 하강한다(`0.1.7-w8`).
 
-LLVM 도구가 없거나, 하강할 수 있는 함수가 없거나, 네이티브 교차 타깃 또는 `--emit-obj`이면 전체를 Cranelift로 빌드한다.
+`async fn`과 구조적 동시성(`task.scope`, `task.spawn`, `task.timeout`, `task.__await`, `task.__cancel`, `task.is_cancelled`, `promote_atomic`)은 Cranelift `jit_task`와 같은 `avocet_task_*` 런타임 ABI로 LLVM IR을 생성한다(`0.1.7-w9`, [ADR-0026](../../adr/0026-strict-llvm-release-policy-and-async-lowering.md)). 각 `async fn`은 외부 호출 규약을 동기 함수와 같게 유지하는 래퍼 함수와 `__poll(ptr %frame) -> i64` 코루틴 상태 기계 함수 한 쌍을 내보낸다. 래퍼는 0으로 초기화된 프레임 `[i64; 2 + locals + temps]`(오프셋 0: 반환값, 8: 상태 번호, 16~: 지역 변수·임시 값 슬롯)에 매개변수를 저장한 뒤 `avocet_task_run(poll, frame)`을 호출하고 완료 시 결과를 반환한다. `__poll`은 모든 지역 변수와 임시 값을 프레임 슬롯에 직접 배치하므로 `task.sleep_ms(delay)` 정지 지점에서 상태 번호만 기록하고 `delay > 0`이면 즉시 반환하며, 재개 시 진입 `switch`가 해당 재개 블록으로 바로 분기한다. `promote_atomic`은 `ReleasePlan`의 구조적 소유권 그래프를 따라 `avocet_promote_atomic`·`avocet_promote_list`를 호출해 캡처 트리를 원자적 RC로 승격한다. `task.__spawn$`·`task.__timeout$`은 캡처 힙 값을 `dup`해 스택 배열에 담은 뒤 워커용 poll 어댑터(결과·트랩 기록 및 오류 시 형제 취소)와 `ReleasePlan` 기반 cleanup 어댑터를 생성해 `avocet_task_spawn_words`에 전달한다.
+
+비호스트 네이티브 교차 타깃(`--target <비호스트>`) 또는 `--emit-obj`는 기존 Cranelift 경로를 사용한다. 호스트 실행 파일 `--release`에서 LLVM 도구가 없거나 미지원 함수가 있으면 기본값으로 실패(종료 코드 2)하고, `--allow-cranelift-fallback`을 지정할 때만 Cranelift 전환을 허용한다.
 
 ## Testing and Verification
 
-Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다. Nightly ASAN·LSan 감사([`verify-map-asan.py`](../../../tools/verify-map-asan.py))는 `map_narrow_json.avo`·`map_projections_contracts.avo`를 포함한 36개 전체 LLVM 픽스처에서 0오류·0누수를 검증한다.
+Week 93–97 테스트(`crates/avocet-cli/tests/week9*_llvm_*.rs`)가 타입과 연산별로 Debug와 출력을 비교하고 엄격 할당 감사를 실행한다. CI는 세 플랫폼에서 `AVOCET_TEST_REQUIRE_LLVM=1`로 LLVM 사용을 강제한다. [`llvm_noalias_and_release_tests.rs`](../../../crates/avocet-codegen-mlir/tests/llvm_noalias_and_release_tests.rs)의 `list_header_and_element_accesses_carry_distinct_tbaa_tags`는 리스트 헤더와 원소 접근이 각자의 TBAA 태그만 받고 메타데이터 노드가 있는지 확인한다. Nightly ASAN·LSan 감사([`verify-map-asan.py`](../../../tools/verify-map-asan.py))는 `map_narrow_json.avo`·`map_projections_contracts.avo`·`remediation_r4_async_poll.avo`·`remediation_r4_threads.avo`를 포함한 38개 LLVM 픽스처(Cranelift canary 40개, 혼합 4개, `Pool<Msg>` 1M 회 성장 0 KiB)에서 0오류·0누수를 검증한다.
 
 ## Implementation Status
 
-`tests/ui/pass`의 실행 픽스처에서 모든 동기 함수(동기 폴백 0건)를 LLVM이 만든다. 스칼라, 문자열(메서드·형식화 포함), 컬렉션, 레코드, enum, 옵션, `Result`, 맵(계약식 `.len`·빌린 투영 포함), 함수 값, 풀, 계약, `std.fs`/`path`/`time`/`env`/`io`/`json` 등 동기 시스템 모듈, C FFI를 지원한다.
+`tests/ui/pass`의 실행 픽스처 8개 전체(`remediation_r4_async_poll`·`remediation_r4_threads` 포함, 폴백 0건)를 엄격한 `--release`에서 LLVM이 100% 컴파일한다. 스칼라, 문자열(메서드·형식화 포함), 컬렉션, 레코드, enum, 옵션, `Result`, 맵(계약식 `.len`·빌린 투영 포함), 함수 값, 풀, 계약, `std.fs`/`path`/`time`/`env`/`io`/`json`/`net`/`http`/`process`/`db` 등 시스템 모듈, C FFI, `async` 코루틴과 `task.scope` 구조적 동시성을 지원한다.
 
 ## Known Limitations
 
-다음 함수는 Cranelift에 남는다. [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 목록과 이유를 고정하므로, 새로 남는 함수가 생기면 테스트가 실패한다.
+`tests/ui/pass` 실행 픽스처의 LLVM 폴백은 0건이다([`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)가 이를 고정한다). 아래 특수 구문이 포함된 함수는 기본 `--release`에서 실패(종료 코드 2)하며 `--allow-cranelift-fallback` 지정 시 Cranelift로 컴파일된다.
 
-- 비동기 함수 (`tests/ui/pass`의 `remediation_r4_async_poll` 3건, `remediation_r4_threads` 4건 — `0.1.7-w9` 범위)
-- `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간 (`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
+- `ensures` 계약의 `old(...)` 스냅샷(`avocet.old`)
+- 인라인 람다 기반 `std.par.*` 데이터 병렬 호출(`avocet.closure`)
+- `i32`(`Id.index` 등) 피연산자의 직접 문자열 보간(`avocet.str_interp`) 및 다중 `impl`에서 이름이 겹치는 메서드
+- Python FFI(`use py`) 동적 브리지 메서드(`PyValue.as_writable_buffer`·`PyValue.type_name`·`py.eval` 등)
 
 ## Related Documents
 

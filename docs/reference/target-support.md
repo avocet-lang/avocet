@@ -19,7 +19,7 @@
 | --- | --- |
 | `avocet test` | Cranelift JIT |
 | `avocet build`, `avocet run` | Cranelift |
-| `--release` | LLVM. 지원하지 않는 함수는 Cranelift |
+| `--release` | 호스트 실행 파일은 LLVM `-O3` 전용(기본값: 미지원 시 실패, `--allow-cranelift-fallback`으로 혼합·대체 허용). 비호스트 `--target`·`--emit-obj`·GPU는 Cranelift |
 | `--target wasm32-wasip2` | 자체 WASM 방출기 |
 | `--fat`, `--strict-gpu` | 호스트 백엔드와 PTX·SPIR-V·MSL 커널 |
 

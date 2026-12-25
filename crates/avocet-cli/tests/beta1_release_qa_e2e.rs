@@ -204,11 +204,12 @@ test "composite qa inline contracts" {
     assert!(dbg_run.status.success());
     let dbg_stdout = String::from_utf8_lossy(&dbg_run.stdout).trim().to_string();
 
-    // 3. Release MLIR->LLVM AOT build & execute.
+    // 3. Release MLIR->LLVM AOT build & execute (`deposit` uses `old(...)`, so mixed mode).
     let rel_build = Command::new(avocet_bin())
         .args([
             "build",
             "--release",
+            "--allow-cranelift-fallback",
             &src_path.to_string_lossy(),
             "-o",
             &release_bin.to_string_lossy(),
@@ -216,7 +217,7 @@ test "composite qa inline contracts" {
             &ll_path.to_string_lossy(),
         ])
         .output()
-        .expect("run avocet build --release");
+        .expect("run avocet build --release --allow-cranelift-fallback");
     assert!(
         rel_build.status.success(),
         "release build failed:\n{}",

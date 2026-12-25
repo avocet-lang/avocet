@@ -83,6 +83,10 @@ static BUILD_TARGET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `build`/`run --verbose`: list every function a Release build leaves to Cranelift and print
 /// the time of each build stage.
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `build`/`run --allow-cranelift-fallback`: permit a host Release executable build to fall back
+/// to Cranelift (partially or wholly) with a warning instead of failing closed (ADR-0026).
+static ALLOW_CRANELIFT_FALLBACK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn native_plan() -> pkg::NativePlan {
     NATIVE_PLAN
@@ -399,9 +403,13 @@ enum Commands {
         /// Build target triple (default: host native; supports `x86_64-*`, `aarch64-*`, `riscv64-*`, `wasm32-wasip2`).
         #[arg(long)]
         target: Option<String>,
-        /// Build with LLVM -O3 where supported, with a warning on Cranelift fallback.
+        /// Build with LLVM -O3 (fails closed unless `--allow-cranelift-fallback` is set).
         #[arg(long)]
         release: bool,
+        /// Permit `--release` to fall back to Cranelift (partially or wholly) with a warning
+        /// when LLVM is unavailable or a function cannot lower to LLVM.
+        #[arg(long)]
+        allow_cranelift_fallback: bool,
         /// Emit only the relocatable native `.o`/`.obj` object file without linking.
         #[arg(long)]
         emit_obj: bool,
@@ -436,9 +444,13 @@ enum Commands {
         /// Entry package to run in a multi-package workspace.
         #[arg(short, long)]
         package: Option<String>,
-        /// Build and run using the Release optimization pipeline.
+        /// Build and run using the LLVM -O3 Release pipeline (fails closed unless `--allow-cranelift-fallback` is set).
         #[arg(long)]
         release: bool,
+        /// Permit `--release` to fall back to Cranelift (partially or wholly) with a warning
+        /// when LLVM is unavailable or a function cannot lower to LLVM.
+        #[arg(long)]
+        allow_cranelift_fallback: bool,
         /// Embed device kernels and try GPU dispatch.
         #[arg(long)]
         fat: bool,
@@ -612,6 +624,17 @@ fn main() -> ExitCode {
     {
         VERBOSE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Commands::Build {
+        allow_cranelift_fallback: true,
+        ..
+    }
+    | Commands::Run {
+        allow_cranelift_fallback: true,
+        ..
+    } = &cli.command
+    {
+        ALLOW_CRANELIFT_FALLBACK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     match cli.command {
         Commands::Spec => {
@@ -668,6 +691,7 @@ fn main() -> ExitCode {
             output,
             target,
             release,
+            allow_cranelift_fallback: _,
             emit_obj,
             fat,
             strict_gpu,
@@ -693,6 +717,7 @@ fn main() -> ExitCode {
             manifest_path,
             package,
             release,
+            allow_cranelift_fallback: _,
             fat,
             strict_gpu,
             error_format,
@@ -1992,12 +2017,15 @@ fn build_cache_fingerprint(
     let executable = std::env::current_exe().ok()?;
     let metadata = fs::metadata(executable).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "avocet-cli-build-cache-v7-closure-env".hash(&mut hasher);
+    "avocet-cli-build-cache-v8-strict-release".hash(&mut hasher);
     inputs.hash(&mut hasher);
     package.hash(&mut hasher);
     output.hash(&mut hasher);
     target.hash(&mut hasher);
     release.hash(&mut hasher);
+    ALLOW_CRANELIFT_FALLBACK
+        .load(Ordering::Relaxed)
+        .hash(&mut hasher);
     emit_obj.hash(&mut hasher);
     gpu.fat.hash(&mut hasher);
     gpu.strict_gpu.hash(&mut hasher);
@@ -3448,6 +3476,21 @@ fn build_with_profile(
         module_name: mod_name,
         include_tests: false,
     };
+    let allow_fallback = ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed);
+    let exempt_reason = restriction
+        .or_else(|| {
+            build
+                .emit_object_only
+                .then_some("object files use the Cranelift object ABI")
+        })
+        .or_else(|| {
+            build
+                .target_triple
+                .as_ref()
+                .map(|_| "explicit native targets use Cranelift")
+        });
+    let strict_release = release && !allow_fallback && exempt_reason.is_none();
+
     let analysis = profile::stage("MLIR analysis", || match build.target_triple.as_deref() {
         Some(spec) => {
             let ct = avocet_codegen_mlir::CompileTarget::parse(spec)?;
@@ -3457,6 +3500,11 @@ fn build_with_profile(
     });
     let rel = match analysis {
         Ok(report) => report,
+        Err(err) if strict_release => {
+            return Err(format!(
+                "LLVM Release unavailable: {err}\n  = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+            ));
+        }
         Err(err) if emit_llvm_ir.is_none() => {
             eprintln!("warning: LLVM Release unavailable: {err}; falling back to Cranelift");
             return Ok((cranelift_stage(fallback)?, vec![cranelift_fallback()]));
@@ -3483,16 +3531,8 @@ fn build_with_profile(
         Ok(())
     };
     if release {
-        let library_object = build
-            .emit_object_only
-            .then_some("object files use the Cranelift object ABI");
         let selection = profile::stage("LLVM selection", || {
-            restriction
-                .or(library_object)
-                .or(build
-                    .target_triple
-                    .as_ref()
-                    .map(|_| "explicit native targets use Cranelift"))
+            exempt_reason
                 .map_or_else(
                     || match workspace {
                         Some(workspace) => prepare_workspace_release(workspace),
@@ -3511,16 +3551,16 @@ fn build_with_profile(
                 .and_then(|prepared| {
                     profile::stage("find LLVM compiler", llvm::find_llvm_o3_compiler)
                         .map(|tool| (prepared, tool))
-                        .ok_or_else(|| "LLVM compiler unavailable (clang or llc)".into())
+                        .ok_or_else(|| LLVM_COMPILER_UNAVAILABLE.to_string())
                 })
         });
         // Week 93: LLVM emits the functions it supports; Cranelift compiles the others and the
         // entry point, and the objects are linked together. A workspace (Week 94) has one LLVM
         // object per module that has an LLVM function.
-        let left: Vec<(String, String)> = selection
+        let (left, total_selected): (Vec<(String, String)>, usize) = selection
             .as_ref()
             .map(|(releases, _)| {
-                releases
+                let left = releases
                     .iter()
                     .flat_map(|(module, release)| {
                         release.cranelift_fns.iter().map(move |(name, reason)| {
@@ -3531,11 +3571,44 @@ fn build_with_profile(
                             (name, reason.clone())
                         })
                     })
-                    .collect()
+                    .collect();
+                let total = releases.iter().map(|(_, r)| r.total_fns()).sum();
+                (left, total)
             })
             .unwrap_or_default();
         let left_report =
             describe_cranelift_fns(&left, VERBOSE.load(std::sync::atomic::Ordering::Relaxed));
+        if strict_release {
+            if let Err(reason) = &selection {
+                if reason == LLVM_COMPILER_UNAVAILABLE {
+                    return Err(
+                        "LLVM compiler unavailable (searched `AVOCET_LLVM_CLANG`, `clang` / `llc` on `PATH`, and default LLVM install directories)\n  \
+                         = help: install LLVM/Clang (e.g. `clang`) or set `AVOCET_LLVM_CLANG=/path/to/clang`\n  \
+                         = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                            .into(),
+                    );
+                }
+                return Err(format!(
+                    "LLVM Release unavailable: {reason}\n  = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                ));
+            }
+            if !left.is_empty() {
+                return Err(format!(
+                    "LLVM Release cannot lower {} of {total_selected} functions:{left_report}\n  \
+                     = help: pass `--allow-cranelift-fallback` to compile unsupported functions with Cranelift, or omit `--release` for a Debug build",
+                    left.len(),
+                ));
+            }
+            if selection
+                .as_ref()
+                .is_ok_and(|(releases, _)| releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()))
+            {
+                return Err(format!(
+                    "LLVM Release unavailable: {NO_LLVM_LOWERING}\n  \
+                     = help: pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                ));
+            }
+        }
         let selection = selection.and_then(|(releases, tool)| {
             if releases.iter().all(|(_, r)| r.llvm_symbols.is_empty()) {
                 Err(NO_LLVM_LOWERING.to_string())
@@ -3672,6 +3745,8 @@ fn cranelift_fallback() -> SummaryLine {
 /// Why a Release build with no LLVM function falls back; the functions follow it.
 #[cfg(feature = "mlir")]
 const NO_LLVM_LOWERING: &str = "no function has an executable LLVM lowering";
+#[cfg(feature = "mlir")]
+const LLVM_COMPILER_UNAVAILABLE: &str = "LLVM compiler unavailable (clang or llc)";
 
 /// The functions a Release build leaves to Cranelift, one line per cause with its count and
 /// up to three functions; `verbose` lists each function as `'f' (reason)` under its cause.
@@ -3759,16 +3834,25 @@ fn build_with_profile(
     _path: &Path,
     _mir: &avocet_mir::MirProgram,
     _workspace: Option<WorkspaceModules<'_>>,
-    _build: &BuildOptions,
+    build: &BuildOptions,
     release: bool,
     emit_llvm_ir: Option<&Path>,
-    _restriction: Option<&str>,
+    restriction: Option<&str>,
     fallback: impl FnOnce() -> Result<avocet_codegen_cranelift::BuildReport, String>,
 ) -> ProfileBuild {
     if emit_llvm_ir.is_some() {
         return Err("emitting LLVM IR requires the CLI's mlir feature".into());
     }
     let summary = if release {
+        let exempt =
+            restriction.is_some() || build.emit_object_only || build.target_triple.is_some();
+        if !exempt && !ALLOW_CRANELIFT_FALLBACK.load(Ordering::Relaxed) {
+            return Err(
+                "LLVM Release unavailable: CLI built without the mlir feature\n  \
+                 = help: rebuild `avocet-cli` with `--features mlir`, pass `--allow-cranelift-fallback` to compile with Cranelift, or omit `--release` for a Debug build"
+                    .into(),
+            );
+        }
         eprintln!(
             "warning: LLVM Release unavailable: CLI built without the mlir feature; falling back to Cranelift"
         );

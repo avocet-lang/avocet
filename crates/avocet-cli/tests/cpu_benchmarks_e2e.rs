@@ -296,7 +296,7 @@ fn benchmark_context() -> &'static BenchmarkContext {
         let has_llvm = String::from_utf8_lossy(&nb.stdout).contains("LLVM -O3:");
         let cranelift_startup_ms = if has_llvm {
             let nb = Command::new(avocet_bin())
-                .args(["build", "--release"])
+                .args(["build", "--release", "--allow-cranelift-fallback"])
                 .arg(&noop_avo_src)
                 .arg("-o")
                 .arg(&noop_avo_bin)

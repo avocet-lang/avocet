@@ -58,6 +58,15 @@ fn assert_success(output: &Output, what: &str) {
 /// Runs `avocet test`, `avocet run`, and `avocet run --release` on one example and returns the
 /// two `run` outputs, which must agree.
 fn run_all_modes(example: &str, extra: &[&str], env: &[(&str, &str)]) -> String {
+    run_all_modes_opt(example, extra, env, false)
+}
+
+fn run_all_modes_opt(
+    example: &str,
+    extra: &[&str],
+    env: &[(&str, &str)],
+    allow_cranelift_fallback: bool,
+) -> String {
     let invoke = |args: &[&str]| {
         let mut command = avocet();
         command.args(args).arg(example).args(extra);
@@ -76,7 +85,11 @@ fn run_all_modes(example: &str, extra: &[&str], env: &[(&str, &str)]) -> String 
 
     let debug = invoke(&["run"]);
     assert_success(&debug, &format!("avocet run {example}"));
-    let release = invoke(&["run", "--release"]);
+    let release = if allow_cranelift_fallback {
+        invoke(&["run", "--release", "--allow-cranelift-fallback"])
+    } else {
+        invoke(&["run", "--release"])
+    };
     assert_success(&release, &format!("avocet run --release {example}"));
     assert_eq!(
         stdout_of(&debug),
@@ -342,10 +355,11 @@ fn python_ffi_numpy_zero_copy_runs_in_every_build_mode() {
     let Some(python) = python_with(&["numpy"]) else {
         return;
     };
-    let stdout = run_all_modes(
+    let stdout = run_all_modes_opt(
         "examples/ffi/numpy_normalize.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
+        true,
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert!(lines[0].starts_with("python 3."), "{stdout}");
@@ -360,10 +374,11 @@ fn python_ffi_writable_snapshot_runs_in_every_build_mode() {
     let Some(python) = python_with(&["operator"]) else {
         return;
     };
-    let stdout = run_all_modes(
+    let stdout = run_all_modes_opt(
         "examples/ffi/writable_buffer.avo",
         &[],
         &[("AVOCET_PYTHON", &python)],
+        true,
     );
     assert_eq!(stdout.trim(), "writable snapshot passed");
 }
@@ -373,10 +388,11 @@ fn python_ffi_torch_dlpack_round_trips_on_the_cpu_backend() {
     let Some(python) = python_with(&["numpy", "torch"]) else {
         return;
     };
-    let stdout = run_all_modes(
+    let stdout = run_all_modes_opt(
         "examples/ffi/torch_dlpack.avo",
         &[],
         &[("AVOCET_PYTHON", &python), ("AVOCET_BACKEND", "cpu")],
+        true,
     );
     assert_eq!(stdout.trim(), "DLPack GELU round-trip passed");
 }

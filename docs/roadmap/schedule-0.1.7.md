@@ -86,8 +86,8 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w9 — LLVM-1 (2단계): `async` 코루틴 LLVM 하강 및 Release 폴백 정책
 
-- [ ] **설계·정책 결정:** `async`/`task.scope` 코루틴 프레임의 LLVM 하강 설계와 Release의 Cranelift 자동 전환 제거(또는 명시적 옵션) 정책·LLVM 미설치 시 오류 동작을 설계 문서/ADR로 확정한다.
-- [ ] **구현·검증:** 승인된 설계에 따라 `remediation_r4_async_poll`·`remediation_r4_threads`를 포함한 실행 픽스처의 LLVM 폴백 0건과 정책 동작을 검증한다.
+- [x] **설계·정책 결정:** [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)과 [LLVM 설계](../design/codegen/llvm.md)에서 `async`/`task.scope` 코루틴 프레임의 LLVM 하강 설계와 호스트 실행 파일 `--release` 기본 fail-closed 정책(LLVM 미설치·미지원 함수 시 종료 코드 2, 명시적 `--allow-cranelift-fallback` 탈출구, 비호스트 `--target`·`--emit-obj`·GPU 기존 Cranelift 경로 유지)을 확정했다.
+- [x] **구현·검증:** `avocet.async_slot` 프레임 기반 코루틴 상태 기계(`__poll` + 동기 ABI 래퍼), `task.sleep_ms`/`task.scope`/`task.spawn`/`task.timeout`/`task.__await`/`task.__cancel`/`task.is_cancelled`·`ReleasePlan` 기반 `promote_atomic` LLVM 하강, 계약식 단항 실수 음수(`-273.15` 등) 하강 및 CLI fail-closed/`--allow-cranelift-fallback`/빌드 캐시 지문 분리를 구현했다([`lower.rs`](../../crates/avocet-codegen-mlir/src/lower.rs), [`llvm_lower.rs`](../../crates/avocet-codegen-mlir/src/llvm_lower.rs), [`native_release.rs`](../../crates/avocet-codegen-mlir/src/native_release.rs), [`main.rs`](../../crates/avocet-cli/src/main.rs)). `tests/ui/pass` 실행 픽스처 8개 전체 LLVM 폴백 0건(`remediation_r4_async_poll` 3/3, `remediation_r4_threads` 7/7), `remediation_r3_e2e`·`remediation_r4_e2e`·`std_net_http_e2e`·`week74_process_e2e`·`release_build_e2e`·`week93`~`week97`·`beta1`~`beta4`·전체 CLI Release 스위트 및 Nightly ASAN·LSan([`verify-map-asan.py`](../../tools/verify-map-asan.py): LLVM 38/38·Cranelift canary 40/40·혼합 4/4·`Pool<Msg>` 1M 0 KiB)을 통과했다.
 
 ### 0.1.7-w10 — WASM-1 (1단계): `?`·`defer`·전역 `const`·트레이트 메서드·문자열 메서드
 
@@ -111,10 +111,10 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [x] `python tools/check-docs.py`(0건)와 [공통 릴리스 기준](../quality/release-criteria.md)의 Linux x86-64 로컬 검증 항목을 확인한다.
 - [x] 미사용 런타임 `avocet_list_eq`를 제거하고 정리한다.
 - [x] `TOOL-4`(`w7`): `avocet check --target wasm32-wasip2`가 빌드 전에 WASI 미지원 기능을 진단한다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
-- [ ] `LLVM-1`(`w8`~`w9`): 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강과 폴백 정책을 검증한다.
+- [x] `LLVM-1`(`w8`~`w9`): 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강(동기 + `async`/`task.scope` 코루틴)과 기본 fail-closed Release 정책(`--allow-cranelift-fallback`)을 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`release_build_e2e.rs`](../../crates/avocet-cli/tests/release_build_e2e.rs)).
 - [ ] `WASM-1`(`w10`~`w11`): `?`, `defer`, 전역 `const`, 트레이트 메서드, 문자열 메서드, 맵(Map 동등 비교 포함)이 WASM에서 네이티브와 같은 결과를 낸다.
 - [ ] `w12`: Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`)와 `LLVM-1` 1단계(`w8`, 동기 LLVM 폴백 0건)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs), [LLVM 설계](../design/codegen/llvm.md)). 남은 작업은 `w9`(`LLVM-1` 2단계: `async` 코루틴 하강 및 Release 폴백 정책) → `w10`~`w11`(`WASM-1`) → `w12`(통합 릴리스 게이트) 순서로 진행한다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`)와 `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)을 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md)). 남은 작업은 `w10`~`w11`(`WASM-1`) → `w12`(통합 릴리스 게이트) 순서로 진행한다.
