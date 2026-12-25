@@ -1932,8 +1932,8 @@ fn resolve_workspace_with(
             let has_main_entry = source_has_main_entry(&entry_src);
             let checksum = match self.mode {
                 Resolve::Fetch | Resolve::Update | Resolve::UpdateDryRun => match &source {
-                    PackageSource::Git { url, rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, url);
+                    PackageSource::Git { rev, .. } => {
+                        let repository = repository_path(&self.workspace_root, &pkg_name);
                         compute_git_tree_checksum(
                             &repository,
                             &pkg_dir,
@@ -1945,8 +1945,8 @@ fn resolve_workspace_with(
                 },
                 Resolve::Offline | Resolve::OfflineStrict | Resolve::LockCheck => String::new(),
                 Resolve::VerifySources => match &source {
-                    PackageSource::Git { url, rev, .. } => {
-                        let repository = repository_path(&self.workspace_root, url);
+                    PackageSource::Git { rev, .. } => {
+                        let repository = repository_path(&self.workspace_root, &pkg_name);
                         compute_git_tree_checksum(&repository, &pkg_dir, rev, true)?
                     }
                     PackageSource::Path(_) => compute_package_checksum(&pkg_dir)?,
@@ -2209,7 +2209,7 @@ fn resolve_dependency_source(
                     Ok(resolved) => resolved,
                     Err(error) => {
                         let unavailable_legacy_rev = legacy_locked_rev.is_some_and(|legacy_rev| {
-                            let repository = repository_path(workspace_root, git_url);
+                            let repository = repository_path(workspace_root, dep_name);
                             repository.join(".git").exists()
                                 && !git_has_commit(&repository, legacy_rev)
                         });
@@ -2261,7 +2261,7 @@ fn resolve_dependency_source(
             | Resolve::LockCheck
             | Resolve::VerifySources => {
                 let checkout = if let Some(lock) = locked.filter(|l| l.source == requested_source) {
-                    snapshot_path(workspace_root, git_url, lock.rev.as_deref().unwrap_or(""))
+                    snapshot_path(workspace_root, dep_name, lock.rev.as_deref().unwrap_or(""))
                 } else {
                     if matches!(mode, Resolve::LockCheck | Resolve::OfflineStrict) {
                         return Err(format!(
@@ -2331,14 +2331,20 @@ fn checkout_git_dependency(
     update: bool,
     publish_snapshot: bool,
 ) -> Result<(PathBuf, String), String> {
-    let checkout_dir = repository_path(workspace_root, git_url);
+    validate_cache_package_name(dep_name)?;
+    let checkout_dir = repository_path(workspace_root, dep_name);
     let cache_root = checkout_dir
         .parent()
         .expect("repository cache path has parent");
     fs::create_dir_all(cache_root)
         .map_err(|e| format!("failed to create '{}': {e}", cache_root.display()))?;
 
-    if !checkout_dir.join(".git").exists() {
+    let remote_changed = checkout_dir.join(".git").exists()
+        && !Path::new(git_url).is_dir()
+        && git_origin_url(&checkout_dir).is_some_and(|existing| {
+            normalize_git_cache_url(&existing) != normalize_git_cache_url(git_url)
+        });
+    if !checkout_dir.join(".git").exists() || remote_changed {
         if checkout_dir.exists() {
             remove_dir_all_force(&checkout_dir);
         }
@@ -2455,7 +2461,7 @@ fn checkout_git_dependency(
     }
     let rev = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
     let repo = canonicalize_clean(&checkout_dir)?;
-    let snapshot = snapshot_path(workspace_root, git_url, &rev);
+    let snapshot = snapshot_path(workspace_root, dep_name, &rev);
     if !snapshot.exists() && publish_snapshot {
         let parent = snapshot.parent().expect("snapshot has parent");
         fs::create_dir_all(parent).map_err(|e| format!("failed to create snapshot cache: {e}"))?;
@@ -2495,17 +2501,47 @@ fn git_has_commit(checkout_dir: &Path, reference: &str) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// Clones a local Git repository (regular or bare) by copying its `.git` object/ref database
-/// and materializing the working tree with native `git checkout`, avoiding MSYS `sh.exe`
-/// upload-pack transport issues on restricted Windows environments.
-fn repository_path(workspace_root: &Path, url: &str) -> PathBuf {
-    let mut hash = Sha256::new();
-    hash.update(sanitize_git_url(url).replace('\\', "/").as_bytes());
+fn validate_cache_package_name(pkg_name: &str) -> Result<(), String> {
+    if pkg_name.is_empty()
+        || pkg_name == "."
+        || pkg_name == ".."
+        || pkg_name.contains(['/', '\\', ':', '\0'])
+        || pkg_name.chars().any(char::is_control)
+    {
+        return Err(format!(
+            "invalid package name '{pkg_name}' for dependency cache directory"
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_git_cache_url(url: &str) -> String {
+    sanitize_git_url(url).replace('\\', "/")
+}
+
+fn git_origin_url(checkout_dir: &Path) -> Option<String> {
+    let out = git_command()
+        .arg("-C")
+        .arg(checkout_dir)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|url| !url.is_empty())
+}
+
+fn short_rev_segment(rev: &str) -> &str {
+    rev.get(..12).unwrap_or(rev)
+}
+
+fn repository_path(workspace_root: &Path, pkg_name: &str) -> PathBuf {
     workspace_root
         .join(".avocet")
         .join("deps")
         .join("repositories")
-        .join(hash.finalize_hex())
+        .join(pkg_name)
 }
 
 /// Creates a Git process with user/system config injection and external credential helpers
@@ -2542,16 +2578,13 @@ fn git_command() -> Command {
     command
 }
 
-fn snapshot_path(workspace_root: &Path, url: &str, rev: &str) -> PathBuf {
-    let mut hash = Sha256::new();
-    hash.update(sanitize_git_url(url).as_bytes());
-    let repo_id = hash.finalize_hex();
+fn snapshot_path(workspace_root: &Path, pkg_name: &str, rev: &str) -> PathBuf {
     workspace_root
         .join(".avocet")
         .join("deps")
         .join("snapshots")
-        .join(repo_id)
-        .join(rev)
+        .join(pkg_name)
+        .join(short_rev_segment(rev))
 }
 
 fn validate_git_source(url: &str) -> Result<(), String> {
@@ -4463,7 +4496,20 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
         commit("third");
         assert_eq!(checkout(Some("v1")), first);
         assert_eq!(checkout(None), first);
-        let dep = workspace.join(".avocet/deps/dep");
+        let dep = workspace.join(".avocet/deps/repositories/dep");
+        assert!(dep.join(".git").exists(), "expected repository at {dep:?}");
+        assert!(
+            workspace
+                .join(".avocet/deps/snapshots/dep")
+                .join(&first[..12])
+                .is_dir()
+        );
+        assert!(
+            workspace
+                .join(".avocet/deps/snapshots/dep")
+                .join(&second[..12])
+                .is_dir()
+        );
         let tracked = git_command()
             .arg("-C")
             .arg(&dep)
@@ -4471,8 +4517,28 @@ greeter = { git = "https://example.com/greeter.git", tag = "v0.1.0" }
             .output()
             .unwrap();
         let tracked = String::from_utf8_lossy(&tracked.stdout);
-        assert!(tracked.lines().all(|rev| rev == second), "{tracked}");
+        assert!(
+            tracked.lines().any(|rev| rev == second) && tracked.lines().all(|rev| rev == second),
+            "{tracked}"
+        );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repository_and_snapshot_paths_use_package_name_and_short_commit_sha() {
+        let root = PathBuf::from("/workspace");
+        let rev = "275727ce091ffc4fb6e852bd9b4d37051b8011a7";
+        assert_eq!(
+            repository_path(&root, "terminal"),
+            root.join(".avocet/deps/repositories/terminal")
+        );
+        assert_eq!(
+            snapshot_path(&root, "terminal", rev),
+            root.join(".avocet/deps/snapshots/terminal/275727ce091f")
+        );
+        assert!(validate_cache_package_name("terminal").is_ok());
+        assert!(validate_cache_package_name("../escape").is_err());
+        assert!(validate_cache_package_name("a/b").is_err());
     }
 }

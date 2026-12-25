@@ -108,7 +108,7 @@ avocet pkg update terminal        # 지정한 의존성
 avocet pkg update --dry-run       # lock을 쓰지 않고 후보 확인
 ```
 
-`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots` 아래 별도 source snapshot으로 보관합니다.
+`tag`, `rev`, path 의존성은 자동으로 바뀌지 않습니다. Git branch 또는 참조 없는 의존성은 원격 최신 커밋을 lock에 기록합니다. 각 Git commit은 `.avocet/deps/snapshots/<패키지명>/<커밋 12자>` 아래 별도 source snapshot으로 보관합니다.
 변경이 있으면 패키지별 이전/새 커밋의 짧은 SHA를 출력하고, 변경이 없으면 그 사실을 출력합니다. `--dry-run`은 같은 결과를 보여 주지만 lock을 쓰지 않습니다.
 
 ## 의존성 제거하기: `pkg remove`

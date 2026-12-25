@@ -534,15 +534,15 @@ test "uses git dependency" {
     assert!(lock_text.contains("checksum = \"sha256:"));
 
     let snapshots = consumer_dir.join(".avocet/deps/snapshots");
-    let repo_snapshots = snapshots
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .next()
-        .unwrap()
-        .path();
-    let snapshot = repo_snapshots.join(&expected_rev);
-    let held_snapshot = repo_snapshots.join(format!("{expected_rev}.held"));
+    let repo_snapshots = snapshots.join("greeter");
+    assert!(
+        repo_snapshots.is_dir(),
+        "expected package-named snapshot directory at {}",
+        repo_snapshots.display()
+    );
+    let short_expected_rev = &expected_rev[..12];
+    let snapshot = repo_snapshots.join(short_expected_rev);
+    let held_snapshot = repo_snapshots.join(format!("{short_expected_rev}.held"));
     fs::rename(&snapshot, &held_snapshot).unwrap();
     let check_without_cache = Command::new(avocet_bin())
         .args(["pkg", "lock", "--check"])
@@ -1201,14 +1201,7 @@ fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
     assert!(!filter_marker.exists(), "Git checkout filter executed");
     assert!(!hook_marker.exists(), "Git post-checkout hook executed");
     let snapshots = app.join(".avocet/deps/snapshots");
-    let old_snapshot = snapshots
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .next()
-        .unwrap()
-        .path()
-        .join(&old_rev);
+    let old_snapshot = snapshots.join("greeter").join(&old_rev[..12]);
     let hidden_snapshot = old_snapshot.with_extension("hidden");
     fs::rename(&old_snapshot, &hidden_snapshot).unwrap();
     let offline = Command::new(avocet_bin())
@@ -1267,8 +1260,8 @@ fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
         .flat_map(|repo| fs::read_dir(repo.path()).unwrap().flatten())
         .map(|snapshot| snapshot.file_name().to_string_lossy().to_string())
         .collect();
-    assert!(snapshot_revs.contains(&old_rev));
-    assert!(!snapshot_revs.contains(&new_rev));
+    assert!(snapshot_revs.contains(&old_rev[..12].to_string()));
+    assert!(!snapshot_revs.contains(&new_rev[..12].to_string()));
     let updated = Command::new(avocet_bin())
         .args(["pkg", "update", "greeter"])
         .current_dir(&app)
@@ -1298,13 +1291,8 @@ fn pkg_update_branch_advances_lock_and_keeps_old_snapshot() {
     );
 
     let snapshot_file = snapshots
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .next()
-        .unwrap()
-        .path()
-        .join(&new_rev)
+        .join("greeter")
+        .join(&new_rev[..12])
         .join("src/lib.avo");
     let mut permissions = fs::metadata(&snapshot_file).unwrap().permissions();
     #[allow(clippy::permissions_set_readonly_false)]
@@ -1765,13 +1753,8 @@ fn update_keeps_the_snapshot_that_a_running_build_compiles() {
     let old_snapshot = dependency
         .app
         .join(".avocet/deps/snapshots")
-        .read_dir()
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path()
-        .join(&dependency.old_rev);
+        .join("greeter")
+        .join(&dependency.old_rev[..12]);
     assert!(old_snapshot.is_dir());
 
     // The build opens the marker of an existing output after it releases the workspace lock and
