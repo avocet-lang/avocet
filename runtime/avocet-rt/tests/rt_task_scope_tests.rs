@@ -67,10 +67,15 @@ fn native_pool_resumes_frames_and_cancels_parked_tasks() {
     );
 }
 
-#[test]
-fn fetch_pair_runs_concurrently_and_executes_parent_defer() {
+/// Bound that only a hang exceeds. Prompt wake-up is measured by the speed tests.
+const HANG: Duration = Duration::from_secs(30);
+
+/// Two tasks that each run `work`, and a parent `defer`. Returns the elapsed time.
+fn fetch_pair(work: impl Fn(&TaskContext) + Send + Sync + 'static) -> Duration {
     let log: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let log_defer = Arc::clone(&log);
+    let work_1 = Arc::new(work);
+    let work_2 = Arc::clone(&work_1);
 
     let start = Instant::now();
     let result: Result<(String, String), &'static str> = task_scope(|s, scope_ctx| {
@@ -79,12 +84,12 @@ fn fetch_pair_runs_concurrently_and_executes_parent_defer() {
             log_defer.lock().unwrap().push("conn.release");
         });
 
-        let t1 = s.spawn_fallible(|ctx| -> Result<String, &'static str> {
-            assert!(ctx.sleep_ms(35), "t1 should not be cancelled");
+        let t1 = s.spawn_fallible(move |ctx| -> Result<String, &'static str> {
+            work_1(ctx);
             Ok("body:u1".to_string())
         });
-        let t2 = s.spawn_fallible(|ctx| -> Result<String, &'static str> {
-            assert!(ctx.sleep_ms(35), "t2 should not be cancelled");
+        let t2 = s.spawn_fallible(move |ctx| -> Result<String, &'static str> {
+            work_2(ctx);
             Ok("body:u2".to_string())
         });
 
@@ -92,23 +97,46 @@ fn fetch_pair_runs_concurrently_and_executes_parent_defer() {
         let r2 = t2.await_value().unwrap()?;
         Ok((r1, r2))
     });
-    let elapsed_ms = start.elapsed().as_millis();
+    let elapsed = start.elapsed();
 
     assert_eq!(result, Ok(("body:u1".to_string(), "body:u2".to_string())));
-    // Genuine parallelism: two 35ms tasks complete well under serial 70ms (allow generous OS slack < 65ms,
-    // or verify at least faster than 2x with thread startup).
-    // macOS CI runners oversleep (about 140ms for this pair even when it runs alone), so the
-    // bound there only catches a hang.
+    assert_eq!(*log.lock().unwrap(), vec!["conn.release"]);
+    elapsed
+}
+
+#[test]
+fn fetch_pair_runs_concurrently_and_executes_parent_defer() {
+    // Each task waits for the other to start, which only concurrent tasks can do.
+    let started = AtomicUsize::new(0);
+    fetch_pair(move |_| {
+        started.fetch_add(1, Ordering::AcqRel);
+        let deadline = Instant::now() + HANG;
+        while started.load(Ordering::Acquire) < 2 {
+            assert!(Instant::now() < deadline, "the tasks did not overlap");
+            std::thread::yield_now();
+        }
+    });
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn fetch_pair_of_35ms_tasks_finishes_before_serial_time() {
+    let elapsed_ms = fetch_pair(|ctx| {
+        assert!(ctx.sleep_ms(35), "the task should not be cancelled");
+    })
+    .as_millis();
+    println!("two concurrent 35 ms tasks: {elapsed_ms} ms");
+    // macOS runners oversleep (about 140ms for this pair), so the bound there is loose.
     let limit_ms = if cfg!(target_os = "macos") { 250 } else { 68 };
     assert!(
         elapsed_ms < limit_ms,
         "expected concurrent fetch_pair (< {limit_ms}ms), took {elapsed_ms}ms"
     );
-    assert_eq!(*log.lock().unwrap(), vec!["conn.release"]);
 }
 
-#[test]
-fn fetch_pair_sibling_error_cancels_peer_and_runs_lifo_defers() {
+/// A failing task cancels a sibling that sleeps far longer than [`HANG`]. Returns the elapsed
+/// time.
+fn cancel_sleeping_sibling() -> Duration {
     let trace: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let t_parent = Arc::clone(&trace);
     let t_peer_1 = Arc::clone(&trace);
@@ -127,13 +155,13 @@ fn fetch_pair_sibling_error_cancels_peer_and_runs_lifo_defers() {
             Err("http_500")
         });
 
-        // Task 2 would take 500ms, registers 3 LIFO defers, and must wake immediately on cancel!
+        // Task 2 would sleep for a minute, registers 3 LIFO defers, and must wake on cancel!
         let t2 = s.spawn_fallible(move |ctx| -> Result<String, &'static str> {
             ctx.defer(move || t_peer_1.lock().unwrap().push("t2:defer_1"));
             ctx.defer(move || t_peer_2.lock().unwrap().push("t2:defer_2"));
             ctx.defer(move || t_peer_3.lock().unwrap().push("t2:defer_3"));
 
-            let completed = ctx.sleep_ms(500);
+            let completed = ctx.sleep_ms(60_000);
             if !completed || ctx.is_cancelled() {
                 return Err("cancelled");
             }
@@ -144,13 +172,12 @@ fn fetch_pair_sibling_error_cancels_peer_and_runs_lifo_defers() {
         let r2 = t2.await_value().unwrap()?;
         Ok((r1, r2))
     });
-    let elapsed_ms = start.elapsed().as_millis();
+    let elapsed = start.elapsed();
 
     assert_eq!(result, Err("http_500"));
-    // Cancelled task woke instantly instead of waiting 500ms!
     assert!(
-        elapsed_ms < 250,
-        "cancelled sibling should wake promptly (< 250ms), took {elapsed_ms}ms"
+        elapsed < HANG,
+        "cancellation did not wake the sibling: {elapsed:?}"
     );
 
     // Every child defer ran in strict LIFO order BEFORE task_scope returned!
@@ -166,10 +193,27 @@ fn fetch_pair_sibling_error_cancels_peer_and_runs_lifo_defers() {
         events.contains(&"parent:conn.release"),
         "expected parent defer to run on error exit, got {events:?}"
     );
+    elapsed
 }
 
 #[test]
-fn task_timeout_cancels_slow_task_runs_lifo_defers_and_leaks_zero_memory() {
+fn fetch_pair_sibling_error_cancels_peer_and_runs_lifo_defers() {
+    cancel_sleeping_sibling();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn cancelled_sibling_wakes_under_250ms() {
+    let elapsed_ms = cancel_sleeping_sibling().as_millis();
+    println!("sibling cancelled after 15 ms: {elapsed_ms} ms");
+    assert!(
+        elapsed_ms < 250,
+        "cancelled sibling should wake promptly (< 250ms), took {elapsed_ms}ms"
+    );
+}
+
+/// A 30 ms timeout aborts a task that sleeps far longer than [`HANG`]. Returns the elapsed time.
+fn time_out_sleeping_task() -> Duration {
     let trace: Arc<Mutex<Vec<i32>>> = Arc::new(Mutex::new(Vec::new()));
     let t1 = Arc::clone(&trace);
     let t2 = Arc::clone(&trace);
@@ -195,22 +239,39 @@ fn task_timeout_cancels_slow_task_runs_lifo_defers_and_leaks_zero_memory() {
         ctx.defer(move || t2.lock().unwrap().push(2));
         ctx.defer(move || t3.lock().unwrap().push(3));
 
-        // Simulate 1-second slow I/O that must abort promptly on timeout cancellation!
-        let _ = ctx.sleep_ms(1_000);
+        // Simulate slow I/O that must abort on timeout cancellation!
+        let _ = ctx.sleep_ms(60_000);
         42
     });
-    let elapsed_ms = start.elapsed().as_millis();
+    let elapsed = start.elapsed();
 
     assert_eq!(res, Err(TaskError::TimedOut { limit_ms: 30 }));
+    assert!(
+        elapsed < HANG,
+        "the timeout did not abort the task: {elapsed:?}"
+    );
+    // Strict LIFO defer order guaranteed BEFORE `task_timeout` returned!
+    assert_eq!(*trace.lock().unwrap(), vec![3, 2, 1]);
+    elapsed
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn task_timeout_of_30ms_aborts_under_250ms() {
+    let elapsed_ms = time_out_sleeping_task().as_millis();
+    println!("task with a 30 ms timeout: {elapsed_ms} ms");
     assert!(
         elapsed_ms < 250,
         "timeout must abort promptly (< 250ms), took {elapsed_ms}ms"
     );
-    // Strict LIFO defer order guaranteed BEFORE `task_timeout` returned!
-    assert_eq!(*trace.lock().unwrap(), vec![3, 2, 1]);
+}
+
+#[test]
+fn task_timeout_cancels_slow_task_runs_lifo_defers_and_leaks_zero_memory() {
+    time_out_sleeping_task();
 
     // Fast task succeeds within timeout budget
-    let fast = task_timeout(Duration::from_millis(200), |ctx| {
+    let fast = task_timeout(HANG, |ctx| {
         assert!(ctx.sleep_ms(5));
         99
     });

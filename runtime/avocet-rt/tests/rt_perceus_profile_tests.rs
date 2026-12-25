@@ -32,8 +32,8 @@ unsafe extern "C" fn scan_profile_node(payload: *mut u8) {
     }
 }
 
-#[test]
-fn profile_fbip_reuse_vs_naive_alloc_free_100k() {
+/// In-place reuse against allocation per update; checks the allocation counts of both.
+fn fbip_reuse_vs_naive_alloc_free_100k() {
     const N: i64 = 100_000;
 
     // 1. Perceus FBIP fast path (1 alloc, 1 free, 100,000 in-place reuses)
@@ -104,8 +104,8 @@ fn profile_fbip_reuse_vs_naive_alloc_free_100k() {
     );
 }
 
-#[test]
-fn profile_thread_local_vs_shared_atomic_rc_200k() {
+/// `dup`/`drop` pairs on a thread-local and on a shared object; checks that neither leaks.
+fn thread_local_vs_shared_atomic_rc_200k() {
     const N: usize = 200_000;
     let scope = AuditScope::enter();
 
@@ -149,7 +149,40 @@ fn profile_thread_local_vs_shared_atomic_rc_200k() {
 }
 
 #[test]
+fn fbip_updates_reuse_one_allocation() {
+    fbip_reuse_vs_naive_alloc_free_100k();
+}
+
+#[test]
+fn thread_local_and_shared_rc_pairs_do_not_leak() {
+    thread_local_vs_shared_atomic_rc_200k();
+}
+
+#[test]
+fn deferred_drop_drains_deep_lists_within_the_frame_budget() {
+    deferred_drop_1m_and_frame_budget();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn profile_fbip_reuse_vs_naive_alloc_free_100k() {
+    fbip_reuse_vs_naive_alloc_free_100k();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn profile_thread_local_vs_shared_atomic_rc_200k() {
+    thread_local_vs_shared_atomic_rc_200k();
+}
+
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
 fn profile_deferred_drop_1m_and_frame_budget() {
+    deferred_drop_1m_and_frame_budget();
+}
+
+/// Drops a 1,000,000-node list without recursion and a 10,000-node list in slices of 256 nodes.
+fn deferred_drop_1m_and_frame_budget() {
     const DEEP: usize = 1_000_000;
     const BUDGET_NODES: usize = 10_000;
     const FRAME_BUDGET: usize = 256;

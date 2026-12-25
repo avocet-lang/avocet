@@ -22,6 +22,19 @@ Avocet은 **C의 실행 속도**, **Python의 간결한 문법**, **Rust의 메�
 
 `avocet pkg init`으로 첫 패키지를 만들고 `avocet test`로 인라인 테스트를 실행할 수 있습니다. `avocet spec`으로 내장 명세를 오프라인에서 읽을 수 있습니다. [설치 후 첫 테스트와 MCP 연결](docs/guides/tutorials/10-diagnostics-and-builds.md)
 
+## 로컬 테스트
+
+`main`에 푸시하기 전에 저장소 루트에서 실행합니다. 모든 테스트와 속도 측정을 실행하고 결과를 [`docs/reports/local-tests/`](docs/reports/local-tests/README.md)에 만듭니다. CI는 플랫폼에 의존하는 테스트와 배포에 핵심적인 테스트만 실행하고 나머지는 이 보고서로 확인하므로, 보고서를 소스와 함께 커밋합니다.
+
+```sh
+python tools/run-local-tests.py            # 전체 테스트와 속도 측정, 보고서 생성
+python tools/run-local-tests.py --speed    # 속도 측정만 실행하고 결과 출력
+python tools/run-local-tests.py --verify   # 보고서가 현재 소스에 유효한지 확인
+python tools/check-docs.py                 # 문서의 링크, 메타데이터, 목록 검사
+```
+
+필요한 도구와 보고서의 유효 조건은 [테스트 전략](docs/quality/testing-strategy.md#로컬-테스트)에 있습니다.
+
 ## 프로젝트 디렉터리 구조
 
 ```text

@@ -374,60 +374,59 @@ fn check_accepts_std_par_kernels_that_run_reduces() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn native_executables_report_zero_divisors() {
-    assert_native_traps(
-        "E3020",
-        &[
-            "let x = 10 / zero()\n    print(x)",
-            "let x = 10 % zero()\n    print(x)",
-            "let mut x = 10\n    x /= zero()\n    print(x)",
-        ],
-    );
+macro_rules! native_trap_tests {
+    ($($name:ident: $code:literal, $body:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            assert_native_trap(stringify!($name), $code, $body);
+        }
+    )*};
 }
 
-#[test]
-fn native_executables_report_invalid_structs() {
-    assert_native_traps(
-        "E3014",
-        &[
-            "let x = Gauge { level: -1 }\n    print(x.level)",
-            "let mut x = Gauge { level: 1 }\n    x.level = -1",
-            "let x = Gauge { level: 1 }\n    let y = update(x)\n    print(y.level)",
-        ],
-    );
+native_trap_tests! {
+    native_executables_report_zero_divisors_in_division:
+        "E3020", "let x = 10 / zero()\n    print(x)";
+    native_executables_report_zero_divisors_in_remainder:
+        "E3020", "let x = 10 % zero()\n    print(x)";
+    native_executables_report_zero_divisors_in_compound_division:
+        "E3020", "let mut x = 10\n    x /= zero()\n    print(x)";
+    native_executables_report_invalid_struct_literals:
+        "E3014", "let x = Gauge { level: -1 }\n    print(x.level)";
+    native_executables_report_invalid_struct_field_writes:
+        "E3014", "let mut x = Gauge { level: 1 }\n    x.level = -1";
+    native_executables_report_invalid_struct_results:
+        "E3014", "let x = Gauge { level: 1 }\n    let y = update(x)\n    print(y.level)";
 }
 
-fn assert_native_traps(code: &str, bodies: &[&str]) {
-    let dir = std::env::temp_dir().join(format!("avocet_r1_aot_{code}_{}", std::process::id()));
+/// Debug and Release executables of a `main` with `body` stop with `code`.
+fn assert_native_trap(name: &str, code: &str, body: &str) {
+    let dir = std::env::temp_dir().join(format!("avocet_r1_aot_{name}_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("main.avo");
     let executable = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
 
-    for body in bodies {
-        fs::write(
-            &path,
-            format!("fn zero() -> i64 {{ return 0 }}\nstruct Gauge {{\n    pub level: i64\n    invariant level >= 0\n}}\nfn update(g: Gauge) -> Gauge {{ return Gauge {{ level: g.level - 2 }} }}\npub fn main() {{\n    {body}\n}}\n"),
-        ).unwrap();
-        for flags in [&[][..], &["--release"][..]] {
-            let build = avocet()
-                .arg("build")
-                .args(flags)
-                .arg("-o")
-                .arg(&executable)
-                .arg(&path)
-                .output()
-                .unwrap();
-            assert!(
-                build.status.success(),
-                "build {body}: {}",
-                String::from_utf8_lossy(&build.stderr)
-            );
-            let run = Command::new(&executable).output().unwrap();
-            let stderr = String::from_utf8_lossy(&run.stderr);
-            assert_eq!(run.status.code(), Some(101), "{body}: {stderr}");
-            assert!(stderr.contains(code), "{body}: {stderr}");
-        }
+    fs::write(
+        &path,
+        format!("fn zero() -> i64 {{ return 0 }}\nstruct Gauge {{\n    pub level: i64\n    invariant level >= 0\n}}\nfn update(g: Gauge) -> Gauge {{ return Gauge {{ level: g.level - 2 }} }}\npub fn main() {{\n    {body}\n}}\n"),
+    ).unwrap();
+    for flags in [&[][..], &["--release"][..]] {
+        let build = avocet()
+            .arg("build")
+            .args(flags)
+            .arg("-o")
+            .arg(&executable)
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "build {body}: {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&executable).output().unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(101), "{body}: {stderr}");
+        assert!(stderr.contains(code), "{body}: {stderr}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -832,7 +832,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
 }
 
 #[test]
-#[ignore = "release measurement benchmark for 0.1.5-w4"]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
 fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
     use std::hint::black_box;
     use std::time::Instant;
@@ -1004,7 +1004,7 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
 }
 
 #[test]
-#[ignore = "PERF-5 memory/allocation breakdown benchmark for 0.1.5-w8"]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
 fn measure_perf5_memory_and_alloc_breakdown() {
     let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
 

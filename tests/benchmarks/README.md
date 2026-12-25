@@ -2,6 +2,10 @@
 
 Avocet의 핵심 성능 KPI와 바이브 코딩 효율을 정량적으로 추적하는 벤치마크 스위트입니다.
 
+## 속도 테스트 실행
+
+`python tools/run-local-tests.py --speed`는 시간을 재는 Rust 테스트를 모두 Release로 한 번에 하나씩 실행하고 결과를 출력합니다. 아래의 개별 스크립트와 `.avo` 프로그램은 포함하지 않습니다. [테스트 전략](../../docs/quality/testing-strategy.md#로컬-테스트)
+
 ## JSON 파싱 처리량 (Week 63)
 
 `avocet run --release tests/benchmarks/cpu/json_decode.avo`는 73바이트 JSON 객체를 10만 번 역직렬화하고 결과의 체크섬을 검증한다. Windows x64에서 Cranelift로 실행했을 때 7,300,000바이트를 약 350ms에 처리했다(약 20 MiB/s). 출력의 바이트 수와 소요 시간으로 처리량을 다시 계산할 수 있다.

@@ -8,8 +8,8 @@
 //! 3. `avocet test` / Cranelift JIT & AOT execute `std.par.map`, `std.par.zip_map`, and
 //!    `std.par.reduce` (both hardware SIMD fast-paths and general arbitrary lambdas across
 //!    `f32`, `f64`, and `i64`) with exact numerical accuracy.
-//! 4. Release native benchmarks link the runtime SIMD kernels and compare checksums and
-//!    throughput against C intrinsics implementations.
+//! 4. Release native benchmarks link the runtime SIMD kernels and compare checksums against C
+//!    intrinsics implementations; the speed tests also compare throughput.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -285,15 +285,19 @@ fn measure_startup_ms(ext: &str, compiler: Option<&str>, runs: usize) -> (f64, O
     (avo_base_ms, c_base_ms)
 }
 
-#[test]
-fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
+/// Builds one benchmark, checks that it calls `runtime_symbol` and that its checksum matches the
+/// C version. With `measure_throughput` it also takes five samples, corrected for process
+/// startup, and prints the throughput for `bytes_per_run`.
+fn run_simd_benchmark(
+    name: &str,
+    bytes_per_run: f64,
+    runtime_symbol: &str,
+    checksum: &str,
+    measure_throughput: bool,
+) {
     let simd_dir = workspace_root().join("tests/benchmarks/simd");
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let cc = find_c_compiler();
-
-    // Debug CI checks the same programs and checksums once. The release-profile
-    // benchmark retains five samples and empty-process startup calibration.
-    let measure_throughput = !cfg!(debug_assertions);
     let runs = if measure_throughput { 5 } else { 1 };
     let (avo_base_ms, c_base_ms) = if measure_throughput {
         measure_startup_ms(ext, cc, runs)
@@ -301,114 +305,131 @@ fn simd_benchmarks_scale_add_and_dot_reduce_match_manual_c_simd() {
         (0.0, None)
     };
 
-    for (name, bytes_per_run, runtime_symbol, checksum) in [
-        // scale_add: 1M f64 * (8B read a + 8B read b + 8B write c + 8B read c in sum) * 25 iters = 800 MB
-        ("scale_add", 800.0e6_f64, "avocet_par_scale_add_f64", "6804"),
-        // dot_reduce: 2M f64 * (8B read a + 8B read b) * 150 iters = 4800 MB
-        ("dot_reduce", 4800.0e6_f64, "avocet_par_dot_f64", "866"),
-    ] {
-        let avo_src = simd_dir.join(format!("{name}.avo"));
-        let avo_bin = temp_path(&format!("{name}_avo"), ext);
-        let build = Command::new(avocet_bin())
-            .args(["build", "--release", "-o"])
-            .arg(&avo_bin)
-            .arg(&avo_src)
-            .output()
-            .expect("build avocet SIMD bench");
-        assert!(
-            build.status.success(),
-            "avocet build --release {name}.avo failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&build.stdout),
-            String::from_utf8_lossy(&build.stderr)
-        );
-        let obj_path = temp_path(name, "o");
-        let object_build = Command::new(avocet_bin())
-            .args(["build", "--release", "--emit-obj", "-o"])
-            .arg(&obj_path)
-            .arg(&avo_src)
-            .output()
-            .unwrap();
-        assert!(object_build.status.success(), "{object_build:?}");
-        let bytes = fs::read(&obj_path).unwrap();
-        let object = object::File::parse(bytes.as_slice()).unwrap();
-        assert!(
-            object.sections().any(|section| {
-                section.relocations().any(|(_, relocation)| {
-                    let RelocationTarget::Symbol(index) = relocation.target() else {
-                        return false;
-                    };
-                    object.symbol_by_index(index).is_ok_and(|symbol| {
-                        symbol.is_undefined()
-                            && symbol
-                                .name()
-                                .is_ok_and(|name| name.trim_start_matches('_') == runtime_symbol)
-                    })
+    let avo_src = simd_dir.join(format!("{name}.avo"));
+    let avo_bin = temp_path(&format!("{name}_avo"), ext);
+    let build = Command::new(avocet_bin())
+        .args(["build", "--release", "-o"])
+        .arg(&avo_bin)
+        .arg(&avo_src)
+        .output()
+        .expect("build avocet SIMD bench");
+    assert!(
+        build.status.success(),
+        "avocet build --release {name}.avo failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let obj_path = temp_path(name, "o");
+    let object_build = Command::new(avocet_bin())
+        .args(["build", "--release", "--emit-obj", "-o"])
+        .arg(&obj_path)
+        .arg(&avo_src)
+        .output()
+        .unwrap();
+    assert!(object_build.status.success(), "{object_build:?}");
+    let bytes = fs::read(&obj_path).unwrap();
+    let object = object::File::parse(bytes.as_slice()).unwrap();
+    assert!(
+        object.sections().any(|section| {
+            section.relocations().any(|(_, relocation)| {
+                let RelocationTarget::Symbol(index) = relocation.target() else {
+                    return false;
+                };
+                object.symbol_by_index(index).is_ok_and(|symbol| {
+                    symbol.is_undefined()
+                        && symbol
+                            .name()
+                            .is_ok_and(|name| name.trim_start_matches('_') == runtime_symbol)
                 })
-            }),
-            "{name} should reference {runtime_symbol} from generated code"
-        );
-        fs::remove_file(obj_path).unwrap();
-        // The `std.par` kernels stay on Cranelift; since Week 93 the rest of the program may
-        // compile with LLVM.
-        assert!(
-            String::from_utf8_lossy(&build.stdout).contains("Cranelift fallback")
-                || String::from_utf8_lossy(&build.stderr).contains("to Cranelift"),
-            "{build:?}"
-        );
-        eprintln!("{name}: Cranelift calls {runtime_symbol}");
-        let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, runs);
-        assert_eq!(avo_out, checksum, "{name}: unexpected Avocet checksum");
-        let avo_net_ms = (avo_raw_ms - avo_base_ms).max(0.1);
-        let avo_gbps = (bytes_per_run / 1e9) / (avo_net_ms / 1000.0);
-        let _ = fs::remove_file(&avo_bin);
+            })
+        }),
+        "{name} should reference {runtime_symbol} from generated code"
+    );
+    fs::remove_file(obj_path).unwrap();
+    // The `std.par` kernels stay on Cranelift; since Week 93 the rest of the program may
+    // compile with LLVM.
+    assert!(
+        String::from_utf8_lossy(&build.stdout).contains("Cranelift fallback")
+            || String::from_utf8_lossy(&build.stderr).contains("to Cranelift"),
+        "{build:?}"
+    );
+    eprintln!("{name}: Cranelift calls {runtime_symbol}");
+    let (avo_out, avo_raw_ms) = measure_median_ms(&avo_bin, runs);
+    assert_eq!(avo_out, checksum, "{name}: unexpected Avocet checksum");
+    let avo_net_ms = (avo_raw_ms - avo_base_ms).max(0.1);
+    let avo_gbps = (bytes_per_run / 1e9) / (avo_net_ms / 1000.0);
+    let _ = fs::remove_file(&avo_bin);
 
-        if let Some(cc_bin) = cc {
-            let c_src = simd_dir.join(format!("{name}.c"));
-            let c_bin = temp_path(&format!("{name}_c"), ext);
-            let mut cmd = Command::new(cc_bin);
-            cmd.arg("-O3");
-            #[cfg(target_arch = "x86_64")]
-            {
-                cmd.arg("-mavx2");
-                if name == "dot_reduce" {
-                    cmd.arg("-mfma");
-                }
+    if let Some(cc_bin) = cc {
+        let c_src = simd_dir.join(format!("{name}.c"));
+        let c_bin = temp_path(&format!("{name}_c"), ext);
+        let mut cmd = Command::new(cc_bin);
+        cmd.arg("-O3");
+        #[cfg(target_arch = "x86_64")]
+        {
+            cmd.arg("-mavx2");
+            if name == "dot_reduce" {
+                cmd.arg("-mfma");
             }
-            if name == "scale_add" {
-                cmd.arg("-ffp-contract=off");
-            }
-            let c_build = cmd
-                .arg("-o")
-                .arg(&c_bin)
-                .arg(&c_src)
-                .output()
-                .expect("compile C manual SIMD bench");
-            assert!(
-                c_build.status.success(),
-                "{cc_bin} {name}.c failed: {}",
-                String::from_utf8_lossy(&c_build.stderr)
-            );
-            let (c_out, c_raw_ms) = measure_median_ms(&c_bin, runs);
-            let c_net_ms = (c_raw_ms - c_base_ms.unwrap_or(0.0)).max(0.1);
-            let c_gbps = (bytes_per_run / 1e9) / (c_net_ms / 1000.0);
-            let _ = fs::remove_file(&c_bin);
-
-            assert_eq!(
-                avo_out, c_out,
-                "checksum parity mismatch on {name}: avocet={avo_out} vs C SIMD={c_out}"
-            );
-            if measure_throughput {
-                let ratio_pct = (c_net_ms / avo_net_ms) * 100.0;
-                eprintln!(
-                    "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | c_simd_raw={c_raw_ms:6.2}ms (net={c_net_ms:6.2}ms, {c_gbps:5.2} GB/s) | parity={ratio_pct:5.1}% | checksum={avo_out}"
-                );
-            } else {
-                eprintln!("{name}: Avocet and C SIMD checksum={avo_out}");
-            }
-        } else if measure_throughput {
-            eprintln!(
-                "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | checksum={avo_out} (no C compiler on PATH)"
-            );
         }
+        if name == "scale_add" {
+            cmd.arg("-ffp-contract=off");
+        }
+        let c_build = cmd
+            .arg("-o")
+            .arg(&c_bin)
+            .arg(&c_src)
+            .output()
+            .expect("compile C manual SIMD bench");
+        assert!(
+            c_build.status.success(),
+            "{cc_bin} {name}.c failed: {}",
+            String::from_utf8_lossy(&c_build.stderr)
+        );
+        let (c_out, c_raw_ms) = measure_median_ms(&c_bin, runs);
+        let c_net_ms = (c_raw_ms - c_base_ms.unwrap_or(0.0)).max(0.1);
+        let c_gbps = (bytes_per_run / 1e9) / (c_net_ms / 1000.0);
+        let _ = fs::remove_file(&c_bin);
+
+        assert_eq!(
+            avo_out, c_out,
+            "checksum parity mismatch on {name}: avocet={avo_out} vs C SIMD={c_out}"
+        );
+        if measure_throughput {
+            let ratio_pct = (c_net_ms / avo_net_ms) * 100.0;
+            eprintln!(
+                "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | c_simd_raw={c_raw_ms:6.2}ms (net={c_net_ms:6.2}ms, {c_gbps:5.2} GB/s) | parity={ratio_pct:5.1}% | checksum={avo_out}"
+            );
+        } else {
+            eprintln!("{name}: Avocet and C SIMD checksum={avo_out}");
+        }
+    } else if measure_throughput {
+        eprintln!(
+            "  {name:<12}: avo_raw={avo_raw_ms:6.2}ms (net={avo_net_ms:6.2}ms, {avo_gbps:5.2} GB/s) | checksum={avo_out} (no C compiler on PATH)"
+        );
     }
+}
+
+macro_rules! simd_benchmark_tests {
+    ($($name:ident: $bytes:literal, $symbol:literal, $checksum:literal;)*) => {$(
+        mod $name {
+            #[test]
+            fn simd_benchmark_matches_manual_c_simd() {
+                super::run_simd_benchmark(stringify!($name), $bytes, $symbol, $checksum, false);
+            }
+
+            #[test]
+            #[ignore = "speed test: run tools/run-local-tests.py --speed"]
+            fn throughput_against_manual_c_simd() {
+                super::run_simd_benchmark(stringify!($name), $bytes, $symbol, $checksum, true);
+            }
+        }
+    )*};
+}
+
+simd_benchmark_tests! {
+    // 1M f64 * (8B read a + 8B read b + 8B write c + 8B read c in sum) * 25 iters = 800 MB
+    scale_add: 800.0e6, "avocet_par_scale_add_f64", "6804";
+    // 2M f64 * (8B read a + 8B read b) * 150 iters = 4800 MB
+    dot_reduce: 4800.0e6, "avocet_par_dot_f64", "866";
 }

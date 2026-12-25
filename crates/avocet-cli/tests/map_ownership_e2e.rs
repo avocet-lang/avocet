@@ -1601,66 +1601,90 @@ proptest! {
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: 8,
-        failure_persistence: Some(Box::new(
-            proptest::test_runner::FileFailurePersistence::Direct(
-                "proptest-regressions/map_ownership_diff_aot.txt",
-            ),
-        )),
-        ..ProptestConfig::default()
-    })]
-    #[test]
-    fn random_map_operations_match_between_cranelift_debug_and_actual_llvm_release(
-        key_kind in diff_key_strategy(),
-        val_kind in diff_val_strategy(),
-        ops in prop::collection::vec(diff_op_strategy(), 4..24),
-    ) {
-        let dir = scratch("diff_aot");
-        let source = dir.join("diff_aot.avo");
-        let (code, expected) = render_differential_program(key_kind, val_kind, &ops);
-        fs::write(&source, &code).unwrap();
-        let expected_stdout = format!("{expected}\n");
+/// Runs one random program in Debug and LLVM Release against the reference model.
+fn check_debug_and_release(
+    part: &str,
+    key_kind: DiffKeyKind,
+    val_kind: DiffValKind,
+    ops: &[DiffOp],
+) -> Result<(), TestCaseError> {
+    let dir = scratch(&format!("diff_aot_{part}"));
+    let source = dir.join("diff_aot.avo");
+    let (code, expected) = render_differential_program(key_kind, val_kind, ops);
+    fs::write(&source, &code).unwrap();
+    let expected_stdout = format!("{expected}\n");
 
-        let dbg_exe = exe(&dir, "dbg");
-        let dbg_b = avocet()
-            .arg("build")
-            .arg("-o")
-            .arg(&dbg_exe)
-            .arg(&source)
-            .output()
-            .unwrap();
-        prop_assert!(dbg_b.status.success(), "Debug build:\n{}", text(&dbg_b));
-        let dbg_r = Command::new(&dbg_exe).output().unwrap();
-        prop_assert!(dbg_r.status.success(), "Debug run:\n{}", text(&dbg_r));
-        prop_assert_eq!(stdout(&dbg_r), expected_stdout.clone());
+    let dbg_exe = exe(&dir, "dbg");
+    let dbg_b = avocet()
+        .arg("build")
+        .arg("-o")
+        .arg(&dbg_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    prop_assert!(dbg_b.status.success(), "Debug build:\n{}", text(&dbg_b));
+    let dbg_r = Command::new(&dbg_exe).output().unwrap();
+    prop_assert!(dbg_r.status.success(), "Debug run:\n{}", text(&dbg_r));
+    prop_assert_eq!(stdout(&dbg_r), expected_stdout.clone());
 
-        let rel_exe = exe(&dir, "rel");
-        let rel_b = avocet()
-            .args(["build", "--release", "--verbose", "-o"])
-            .arg(&rel_exe)
-            .arg(&source)
-            .output()
-            .unwrap();
-        prop_assert!(rel_b.status.success(), "Release build:\n{}", text(&rel_b));
-        if used_llvm(&rel_b) {
-            let stderr = String::from_utf8_lossy(&rel_b.stderr);
-            prop_assert!(
-                !stderr.contains("'llvm_exec' ("),
-                "llvm_exec fell back to Cranelift (key={:?}, val={:?}):\n{}",
-                key_kind,
-                val_kind,
-                text(&rel_b)
-            );
-            let rel_r = Command::new(&rel_exe).output().unwrap();
-            prop_assert!(rel_r.status.success(), "Release run:\n{}", text(&rel_r));
-            prop_assert_eq!(stdout(&rel_r), expected_stdout);
-        }
-
-        let _ = fs::remove_dir_all(&dir);
+    let rel_exe = exe(&dir, "rel");
+    let rel_b = avocet()
+        .args(["build", "--release", "--verbose", "-o"])
+        .arg(&rel_exe)
+        .arg(&source)
+        .output()
+        .unwrap();
+    prop_assert!(rel_b.status.success(), "Release build:\n{}", text(&rel_b));
+    if used_llvm(&rel_b) {
+        let stderr = String::from_utf8_lossy(&rel_b.stderr);
+        prop_assert!(
+            !stderr.contains("'llvm_exec' ("),
+            "llvm_exec fell back to Cranelift (key={:?}, val={:?}):\n{}",
+            key_kind,
+            val_kind,
+            text(&rel_b)
+        );
+        let rel_r = Command::new(&rel_exe).output().unwrap();
+        prop_assert!(rel_r.status.success(), "Release run:\n{}", text(&rel_r));
+        prop_assert_eq!(stdout(&rel_r), expected_stdout);
     }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
 }
+
+/// Eight random programs, two per test: each one links a Debug and a Release executable.
+macro_rules! debug_release_differential_tests {
+    ($($part:ident)*) => {
+        mod random_map_operations_match_between_cranelift_debug_and_actual_llvm_release {
+            use super::*;
+
+            proptest! {
+                #![proptest_config(ProptestConfig {
+                    cases: 2,
+                    failure_persistence: Some(Box::new(
+                        proptest::test_runner::FileFailurePersistence::Direct(
+                            "proptest-regressions/map_ownership_diff_aot.txt",
+                        ),
+                    )),
+                    ..ProptestConfig::default()
+                })]
+                $(
+                    #[test]
+                    fn $part(
+                        key_kind in diff_key_strategy(),
+                        val_kind in diff_val_strategy(),
+                        ops in prop::collection::vec(diff_op_strategy(), 4..24),
+                    ) {
+                        check_debug_and_release(stringify!($part), key_kind, val_kind, &ops)?;
+                    }
+                )*
+            }
+        }
+    };
+}
+
+debug_release_differential_tests!(part_1 part_2 part_3 part_4);
 
 // =================================================================================================
 // 4. Failure-Behavior Differential Checks (E3099 missing-key trap & E4017 diagnostics)

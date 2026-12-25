@@ -12,7 +12,7 @@
 
 ## 2. 게이트를 기록한다
 
-`develop`을 `main`에 병합해 CI를 실행한다. 결과를 `docs/reports/release-validation/<버전>-release-gate.md`에 적고, `docs/roadmap/releases/<버전>.md`의 상태를 고친다.
+`develop`을 `main`에 병합하고 [로컬 테스트](../../quality/testing-strategy.md#로컬-테스트)를 실행해 보고서를 커밋한 뒤 CI를 실행한다. 결과를 `docs/reports/release-validation/<버전>-release-gate.md`에 적고, `docs/roadmap/releases/<버전>.md`의 상태를 고친다.
 
 언어 기능의 성능은 이전 릴리스와 후보를 같은 호스트에서 비교한다. 두 버전의 Release CLI와 각 CLI에 맞는 런타임 디렉터리를 준비한 뒤 실행한다.
 

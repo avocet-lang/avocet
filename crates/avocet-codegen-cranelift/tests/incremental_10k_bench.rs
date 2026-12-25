@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use avocet_codegen_cranelift::IncrementalProject;
+use avocet_codegen_cranelift::{IncrementalBuildReport, IncrementalProject};
 
 /// Generates a valid, non-trivial Avocet module of ~530 lines (~20 concrete functions + 1 struct
 /// with 2 methods) so 20 modules total > 10,500 lines and ~440 functions.
@@ -79,8 +79,9 @@ fn generate_synthetic_module(mod_idx: usize, imports_mod0: bool, tweak_fn5: bool
     s
 }
 
-#[test]
-fn incremental_10k_line_project_single_function_edit_under_100ms() {
+/// Builds the 10,000-line project, edits one function and checks what the rebuild reuses.
+/// Returns the report of the rebuild after the edit.
+fn rebuild_after_single_function_edit() -> IncrementalBuildReport {
     const NUM_MODULES: usize = 20;
 
     let mut project = IncrementalProject::new();
@@ -171,17 +172,22 @@ fn incremental_10k_line_project_single_function_edit_under_100ms() {
     );
     assert_eq!(incr.functions_cached, incr.total_functions - 1);
 
-    // Week 24 Exit Criterion: < 100ms incremental rebuild on 10,000+ lines!
-    // AddressSanitizer slows the rebuild several times (about 180ms in CI); the CI ASAN step
-    // sets ASAN_OPTIONS, which stable Rust cannot detect at compile time.
-    let limit_ms = if std::env::var_os("ASAN_OPTIONS").is_some() {
-        500.0
-    } else {
-        100.0
-    };
+    incr
+}
+
+#[test]
+fn incremental_10k_line_project_recompiles_only_the_edited_function() {
+    rebuild_after_single_function_edit();
+}
+
+/// Week 24 exit criterion: < 100 ms incremental rebuild on 10,000+ lines.
+#[test]
+#[ignore = "speed test: run tools/run-local-tests.py --speed"]
+fn incremental_10k_line_project_single_function_edit_under_100ms() {
+    let incr = rebuild_after_single_function_edit();
     assert!(
-        incr.total_ms < limit_ms,
-        "Week 24 exit criterion failed: incremental rebuild took {:.2}ms (must be < {limit_ms}ms)",
+        incr.total_ms < 100.0,
+        "Week 24 exit criterion failed: incremental rebuild took {:.2}ms (must be < 100ms)",
         incr.total_ms
     );
 }
