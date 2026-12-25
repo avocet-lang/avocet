@@ -2355,6 +2355,14 @@ impl LlvmIrEmitter {
                     {
                         let _ =
                             writeln!(out, "  {result} = bitcast i32 {} to float", value.to_bits());
+                    } else if *ty == MlirType::F64
+                        && let Ok(value) = raw.replace('_', "").parse::<f64>()
+                    {
+                        let _ = writeln!(
+                            out,
+                            "  {result} = bitcast i64 {} to double",
+                            value.to_bits()
+                        );
                     } else {
                         let fty = mlir_ty_to_llvm_ir(ty);
                         let lit = format_llvm_float(raw);

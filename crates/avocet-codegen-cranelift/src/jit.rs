@@ -79,12 +79,8 @@ fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperan
         (ConstVal::Int(n), ty) if ty.is_int() => {
             Some(avocet_mir::MirOperand::ConstInt(n.to_string()))
         }
-        (ConstVal::F64(f), Ty::F64) if f.is_finite() => {
-            Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}")))
-        }
-        (ConstVal::F32(f), Ty::F32) if f.is_finite() => {
-            Some(avocet_mir::MirOperand::ConstFloat32(format!("{f:?}")))
-        }
+        (ConstVal::F64(f), Ty::F64) => Some(avocet_mir::MirOperand::ConstFloat(format!("{f:?}"))),
+        (ConstVal::F32(f), Ty::F32) => Some(avocet_mir::MirOperand::ConstFloat32(format!("{f:?}"))),
         (ConstVal::Str(s), Ty::Str) => Some(avocet_mir::MirOperand::ConstStr(s.clone())),
         _ => None,
     }
@@ -92,53 +88,145 @@ fn const_val_to_operand(val: &ConstVal, ty: &Ty) -> Option<avocet_mir::MirOperan
 
 fn collect_local_consts(
     block: &MirBlock,
-    env: &mut HashMap<String, ConstVal>,
-    out: &mut HashMap<String, avocet_mir::MirOperand>,
+    outer_env: &HashMap<String, ConstVal>,
+    out: &mut Vec<(String, avocet_diag::ByteSpan, avocet_mir::MirOperand)>,
 ) {
+    let mut env = outer_env.clone();
     for stmt in &block.stmts {
         match stmt {
             MirStmt::Const(c) => {
                 if let Ok(val) = eval_const_expr(&c.value, &|name, _| env.get(name).cloned()) {
                     if let Some(op) = const_val_to_operand(&val, &c.ty) {
-                        out.insert(c.name.clone(), op);
+                        out.push((c.name.clone(), c.span, op));
                     }
                     env.insert(c.name.clone(), val);
                 }
             }
-            MirStmt::While { body, .. } | MirStmt::For { body, .. } => {
-                collect_local_consts(body, env, out);
+            MirStmt::While {
+                condition, body, ..
+            } => {
+                collect_local_consts_expr(condition, &env, out);
+                collect_local_consts(body, &env, out);
+            }
+            MirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    avocet_mir::MirIterationSource::Expression(expr) => {
+                        collect_local_consts_expr(expr, &env, out);
+                    }
+                    avocet_mir::MirIterationSource::Range(range) => {
+                        collect_local_consts_expr(&range.start, &env, out);
+                        collect_local_consts_expr(&range.end, &env, out);
+                        if let Some(step) = &range.step {
+                            collect_local_consts_expr(step, &env, out);
+                        }
+                    }
+                }
+                collect_local_consts(body, &env, out);
+            }
+            MirStmt::Defer { body, .. } => collect_local_consts_expr(body, &env, out),
+            MirStmt::Assert {
+                condition, message, ..
+            } => {
+                collect_local_consts_expr(condition, &env, out);
+                if let Some(msg) = message {
+                    collect_local_consts_expr(msg, &env, out);
+                }
             }
             MirStmt::Expr(e) | MirStmt::Let { value: e, .. } => {
-                collect_local_consts_expr(e, env, out);
+                collect_local_consts_expr(e, &env, out);
             }
-            _ => {}
+            MirStmt::Assign { target, value, .. } => {
+                collect_local_consts_expr(target, &env, out);
+                collect_local_consts_expr(value, &env, out);
+            }
+            MirStmt::Return {
+                value: Some(value), ..
+            } => collect_local_consts_expr(value, &env, out),
+            MirStmt::Return { value: None, .. } => {}
         }
     }
     if let Some(tail) = &block.tail_expr {
-        collect_local_consts_expr(tail, env, out);
+        collect_local_consts_expr(tail, &env, out);
     }
 }
 
 fn collect_local_consts_expr(
     expr: &MirExpr,
-    env: &mut HashMap<String, ConstVal>,
-    out: &mut HashMap<String, avocet_mir::MirOperand>,
+    env: &HashMap<String, ConstVal>,
+    out: &mut Vec<(String, avocet_diag::ByteSpan, avocet_mir::MirOperand)>,
 ) {
     match &expr.kind {
         MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => collect_local_consts(b, env, out),
         MirExprKind::If {
+            condition,
             then_branch,
             else_branch,
-            ..
         } => {
+            collect_local_consts_expr(condition, env, out);
             collect_local_consts(then_branch, env, out);
             if let Some(eb) = else_branch {
                 collect_local_consts_expr(eb, env, out);
             }
         }
-        MirExprKind::Match { arms, .. } => {
+        MirExprKind::Match { scrutinee, arms } => {
+            collect_local_consts_expr(scrutinee, env, out);
             for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_local_consts_expr(guard, env, out);
+                }
                 collect_local_consts_expr(&arm.body, env, out);
+            }
+        }
+        MirExprKind::StringInterp(parts) => {
+            for part in parts {
+                if let avocet_mir::MirStringPart::Expr { expr, .. } = part {
+                    collect_local_consts_expr(expr, env, out);
+                }
+            }
+        }
+        MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
+            for item in items {
+                collect_local_consts_expr(item, env, out);
+            }
+        }
+        MirExprKind::MapLit(entries) => {
+            for entry in entries {
+                collect_local_consts_expr(&entry.key, env, out);
+                collect_local_consts_expr(&entry.value, env, out);
+            }
+        }
+        MirExprKind::StructLit { fields, .. } => {
+            for field in fields {
+                collect_local_consts_expr(&field.value, env, out);
+            }
+        }
+        MirExprKind::Lambda { body, .. }
+        | MirExprKind::Unary { operand: body, .. }
+        | MirExprKind::Field { base: body, .. }
+        | MirExprKind::Try(body)
+        | MirExprKind::Old { inner: body, .. } => {
+            collect_local_consts_expr(body, env, out);
+        }
+        MirExprKind::Binary { left, right, .. }
+        | MirExprKind::Index {
+            base: left,
+            index: right,
+        } => {
+            collect_local_consts_expr(left, env, out);
+            collect_local_consts_expr(right, env, out);
+        }
+        MirExprKind::Call { callee, args } => {
+            match callee {
+                avocet_mir::MirCallee::Method { receiver, .. }
+                | avocet_mir::MirCallee::BuiltinFloatAbs(receiver)
+                | avocet_mir::MirCallee::BuiltinFloatMinMax { receiver, .. }
+                | avocet_mir::MirCallee::Dynamic(receiver) => {
+                    collect_local_consts_expr(receiver, env, out);
+                }
+                _ => {}
+            }
+            for arg in args {
+                collect_local_consts_expr(&arg.expr, env, out);
             }
         }
         _ => {}
@@ -222,15 +310,19 @@ pub(crate) fn prepare_program(raw: &MirProgram) -> MirProgram {
         .map(|f| (&f.body, &mut f.cfg))
         .chain(mir.tests.iter_mut().map(|t| (&t.body, &mut t.cfg)));
     for (source_body, cfg) in bodies {
-        let mut local_literals = HashMap::new();
-        let mut env = base_env.clone();
-        collect_local_consts(source_body, &mut env, &mut local_literals);
+        let mut local_literals = Vec::new();
+        collect_local_consts(source_body, &base_env, &mut local_literals);
         jit_py::preserve_buffer_element_kinds(cfg, &structs, &mir.imported_structs);
         jit_ownership::widen_int_types(cfg);
         jit_ownership::for_each_operand_mut(cfg, &mut |op| {
-            if let avocet_mir::MirOperand::ConstRef { name, .. } = op
+            if let avocet_mir::MirOperand::ConstRef { name, decl_span } = op
                 && let Some(literal) = local_literals
-                    .get(name.as_str())
+                    .iter()
+                    .rev()
+                    .find(|(n, span, _)| {
+                        n == name && span.start <= decl_span.start && decl_span.end <= span.end
+                    })
+                    .map(|(_, _, literal)| literal)
                     .or_else(|| literals.get(name.as_str()))
             {
                 *op = literal.clone();

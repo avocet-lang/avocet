@@ -256,6 +256,177 @@ fn lower_mir(
     lower_mir_with_externs(program, options, wasm, native_release, &[])
 }
 
+fn const_val_to_wasm_operand(
+    value: &avocet_hir::const_eval::ConstVal,
+    ty: &Ty,
+) -> Option<MirOperand> {
+    use avocet_hir::const_eval::ConstVal;
+    match (value, ty) {
+        (ConstVal::Int(n), Ty::Bool) => Some(MirOperand::ConstBool(*n != 0)),
+        (ConstVal::Int(n), Ty::U64) => Some(MirOperand::ConstU64((*n as u64).to_string())),
+        (ConstVal::Int(n), ty) if ty.is_int() => Some(MirOperand::ConstInt(n.to_string())),
+        (ConstVal::F32(n), Ty::F32) => Some(MirOperand::ConstFloat32(format!("{n:?}"))),
+        (ConstVal::F64(n), Ty::F64) => Some(MirOperand::ConstFloat(format!("{n:?}"))),
+        (ConstVal::Str(s), Ty::Str) => Some(MirOperand::ConstStr(s.clone())),
+        _ => None,
+    }
+}
+
+fn collect_local_wasm_consts(
+    block: &MirBlock,
+    outer_env: &HashMap<String, avocet_hir::const_eval::ConstVal>,
+    out: &mut Vec<(String, ByteSpan, MirOperand)>,
+) {
+    let mut env = outer_env.clone();
+    for stmt in &block.stmts {
+        match stmt {
+            avocet_mir::MirStmt::Const(c) => {
+                if let Ok(value) = avocet_hir::const_eval::eval_const_expr(&c.value, &|name, _| {
+                    env.get(name).cloned()
+                }) {
+                    if let Some(literal) = const_val_to_wasm_operand(&value, &c.ty) {
+                        out.push((c.name.clone(), c.span, literal));
+                    }
+                    env.insert(c.name.clone(), value);
+                }
+            }
+            avocet_mir::MirStmt::While {
+                condition, body, ..
+            } => {
+                collect_local_wasm_consts_expr(condition, &env, out);
+                collect_local_wasm_consts(body, &env, out);
+            }
+            avocet_mir::MirStmt::For { plan, body, .. } => {
+                match &plan.source {
+                    avocet_mir::MirIterationSource::Expression(expr) => {
+                        collect_local_wasm_consts_expr(expr, &env, out);
+                    }
+                    avocet_mir::MirIterationSource::Range(range) => {
+                        collect_local_wasm_consts_expr(&range.start, &env, out);
+                        collect_local_wasm_consts_expr(&range.end, &env, out);
+                        if let Some(step) = &range.step {
+                            collect_local_wasm_consts_expr(step, &env, out);
+                        }
+                    }
+                }
+                collect_local_wasm_consts(body, &env, out);
+            }
+            avocet_mir::MirStmt::Defer { body, .. } => {
+                collect_local_wasm_consts_expr(body, &env, out);
+            }
+            avocet_mir::MirStmt::Assert {
+                condition, message, ..
+            } => {
+                collect_local_wasm_consts_expr(condition, &env, out);
+                if let Some(msg) = message {
+                    collect_local_wasm_consts_expr(msg, &env, out);
+                }
+            }
+            avocet_mir::MirStmt::Let { value, .. } | avocet_mir::MirStmt::Expr(value) => {
+                collect_local_wasm_consts_expr(value, &env, out);
+            }
+            avocet_mir::MirStmt::Assign { target, value, .. } => {
+                collect_local_wasm_consts_expr(target, &env, out);
+                collect_local_wasm_consts_expr(value, &env, out);
+            }
+            avocet_mir::MirStmt::Return {
+                value: Some(value), ..
+            } => {
+                collect_local_wasm_consts_expr(value, &env, out);
+            }
+            avocet_mir::MirStmt::Return { value: None, .. } => {}
+        }
+    }
+    if let Some(tail) = &block.tail_expr {
+        collect_local_wasm_consts_expr(tail, &env, out);
+    }
+}
+
+fn collect_local_wasm_consts_expr(
+    expr: &MirExpr,
+    env: &HashMap<String, avocet_hir::const_eval::ConstVal>,
+    out: &mut Vec<(String, ByteSpan, MirOperand)>,
+) {
+    match &expr.kind {
+        MirExprKind::Block(b) | MirExprKind::AsyncBlock(b) => {
+            collect_local_wasm_consts(b, env, out);
+        }
+        MirExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_local_wasm_consts_expr(condition, env, out);
+            collect_local_wasm_consts(then_branch, env, out);
+            if let Some(eb) = else_branch {
+                collect_local_wasm_consts_expr(eb, env, out);
+            }
+        }
+        MirExprKind::Match { scrutinee, arms } => {
+            collect_local_wasm_consts_expr(scrutinee, env, out);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_local_wasm_consts_expr(guard, env, out);
+                }
+                collect_local_wasm_consts_expr(&arm.body, env, out);
+            }
+        }
+        MirExprKind::StringInterp(parts) => {
+            for part in parts {
+                if let avocet_mir::MirStringPart::Expr { expr, .. } = part {
+                    collect_local_wasm_consts_expr(expr, env, out);
+                }
+            }
+        }
+        MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
+            for item in items {
+                collect_local_wasm_consts_expr(item, env, out);
+            }
+        }
+        MirExprKind::MapLit(entries) => {
+            for entry in entries {
+                collect_local_wasm_consts_expr(&entry.key, env, out);
+                collect_local_wasm_consts_expr(&entry.value, env, out);
+            }
+        }
+        MirExprKind::StructLit { fields, .. } => {
+            for field in fields {
+                collect_local_wasm_consts_expr(&field.value, env, out);
+            }
+        }
+        MirExprKind::Lambda { body, .. }
+        | MirExprKind::Unary { operand: body, .. }
+        | MirExprKind::Field { base: body, .. }
+        | MirExprKind::Try(body)
+        | MirExprKind::Old { inner: body, .. } => {
+            collect_local_wasm_consts_expr(body, env, out);
+        }
+        MirExprKind::Binary { left, right, .. }
+        | MirExprKind::Index {
+            base: left,
+            index: right,
+        } => {
+            collect_local_wasm_consts_expr(left, env, out);
+            collect_local_wasm_consts_expr(right, env, out);
+        }
+        MirExprKind::Call { callee, args } => {
+            match callee {
+                MirCallee::Method { receiver, .. }
+                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatMinMax { receiver, .. }
+                | MirCallee::Dynamic(receiver) => {
+                    collect_local_wasm_consts_expr(receiver, env, out);
+                }
+                _ => {}
+            }
+            for arg in args {
+                collect_local_wasm_consts_expr(&arg.expr, env, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn lower_mir_with_externs(
     program: &MirProgram,
     options: &MlirLowerOptions,
@@ -264,32 +435,14 @@ fn lower_mir_with_externs(
     externs: &[avocet_mir::MirCfgBody],
 ) -> MlirModule {
     let mut const_values = HashMap::new();
-    let mut const_literals = HashMap::new();
+    let mut const_literals: Vec<(String, ByteSpan, MirOperand)> = Vec::new();
     if wasm {
         for c in &program.consts {
             if let Ok(value) = avocet_hir::const_eval::eval_const_expr(&c.value, &|name, _| {
                 const_values.get(name).cloned()
             }) {
-                use avocet_hir::const_eval::ConstVal;
-                let literal = match (&value, &c.ty) {
-                    (ConstVal::Int(n), Ty::Bool) => Some(MirOperand::ConstBool(*n != 0)),
-                    (ConstVal::Int(n), Ty::U64) => {
-                        Some(MirOperand::ConstU64((*n as u64).to_string()))
-                    }
-                    (ConstVal::Int(n), ty) if ty.is_int() => {
-                        Some(MirOperand::ConstInt(n.to_string()))
-                    }
-                    (ConstVal::F32(n), Ty::F32) if n.is_finite() => {
-                        Some(MirOperand::ConstFloat32(format!("{n:?}")))
-                    }
-                    (ConstVal::F64(n), Ty::F64) if n.is_finite() => {
-                        Some(MirOperand::ConstFloat(format!("{n:?}")))
-                    }
-                    (ConstVal::Str(s), Ty::Str) => Some(MirOperand::ConstStr(s.clone())),
-                    _ => None,
-                };
-                if let Some(literal) = literal {
-                    const_literals.insert(c.name.clone(), (c.span, literal));
+                if let Some(literal) = const_val_to_wasm_operand(&value, &c.ty) {
+                    const_literals.push((c.name.clone(), c.span, literal));
                 }
                 const_values.insert(c.name.clone(), value);
             }
@@ -398,6 +551,7 @@ fn lower_mir_with_externs(
             &foreign,
             &f.contracts,
             &const_literals,
+            &const_values,
         ));
         mark_inline_hint(functions.last_mut(), &f.sig);
     }
@@ -426,6 +580,7 @@ fn lower_mir_with_externs(
                 &foreign,
                 &m.contracts,
                 &const_literals,
+                &const_values,
             ));
             mark_inline_hint(functions.last_mut(), &m.sig);
         }
@@ -449,6 +604,7 @@ fn lower_mir_with_externs(
                 &foreign,
                 &[],
                 &const_literals,
+                &const_values,
             ));
         }
     }
@@ -470,6 +626,7 @@ fn lower_mir_with_externs(
             &foreign,
             &[],
             &const_literals,
+            &const_values,
         ));
     }
 
@@ -795,7 +952,7 @@ enum SlotKey {
 
 struct FnLowerer<'a> {
     wasm: bool,
-    const_literals: &'a HashMap<String, (ByteSpan, MirOperand)>,
+    const_literals: &'a [(String, ByteSpan, MirOperand)],
     wasm_named_receivers: HashMap<String, avocet_hir::LocalId>,
     fn_ret_tys: &'a HashMap<String, Option<MlirType>>,
     fn_ret_avo_tys: &'a HashMap<String, Ty>,
@@ -854,7 +1011,7 @@ impl<'a> FnLowerer<'a> {
         native_release: bool,
         is_async: bool,
         direct_lists: &'a DirectListParams,
-        const_literals: &'a HashMap<String, (ByteSpan, MirOperand)>,
+        const_literals: &'a [(String, ByteSpan, MirOperand)],
     ) -> Self {
         let mut local_tys = HashMap::new();
         let mut avo_tys = HashMap::new();
@@ -2611,9 +2768,10 @@ impl<'a> FnLowerer<'a> {
                 (res, MlirType::I64)
             }
             MirOperand::ConstRef { name, decl_span } => {
-                if let Some((span, literal)) = self.const_literals.get(name)
-                    && span.start <= decl_span.start
-                    && decl_span.end <= span.end
+                if let Some((_, _, literal)) =
+                    self.const_literals.iter().rev().find(|(n, span, _)| {
+                        n == name && span.start <= decl_span.start && decl_span.end <= span.end
+                    })
                 {
                     return self.lower_typed_operand(&literal.clone(), expected, ops);
                 }
@@ -5088,6 +5246,12 @@ impl<'a> FnLowerer<'a> {
                                 | "compare"
                                 | "to_upper"
                                 | "to_lower"
+                                | "pad_left"
+                                | "pad_right"
+                                | "__is_int"
+                                | "__to_int"
+                                | "__is_float"
+                                | "__to_float"
                         ))
                 {
                     let mut operands = vec![self.lower_place_read(&receiver, ops)];
@@ -6939,8 +7103,17 @@ fn lower_cfg_body(
     direct_lists: &DirectListParams,
     foreign: &ForeignSigs,
     contracts: &[HirContract],
-    const_literals: &HashMap<String, (ByteSpan, MirOperand)>,
+    const_literals: &[(String, ByteSpan, MirOperand)],
+    const_values: &HashMap<String, avocet_hir::const_eval::ConstVal>,
 ) -> MlirFunc {
+    let mut scoped_consts = Vec::new();
+    let active_consts = if wasm && let Some(body) = body {
+        scoped_consts.extend_from_slice(const_literals);
+        collect_local_wasm_consts(body, const_values, &mut scoped_consts);
+        scoped_consts.as_slice()
+    } else {
+        const_literals
+    };
     let mut lowerer = FnLowerer::new(
         cfg,
         body,
@@ -6953,7 +7126,7 @@ fn lower_cfg_body(
         native_release,
         is_async,
         direct_lists,
-        const_literals,
+        active_consts,
     );
     lowerer.contracts = contracts
         .iter()

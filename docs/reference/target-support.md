@@ -32,11 +32,11 @@
 | `Pool<Id<T>>`, `Pool<Id<T>?>` 원소 | ● | — |
 | 튜플·enum·`Result`의 `Id<T>`, `Id<T>?` | ● | ● |
 | `Pool` generation 소진 slot 폐기와 `E3026` | ● (`E3026`, source span, `kind`/`operation` 포함) | ● (`u32::MAX` slot 폐기, monotonic `u64` pool ID, `avocet.trap.code = 3026`) |
-| 문자열 | ● | ○ 보간·연결·`split`·`lines`·`chars`·`trim` 계열·`replace`·검색·`slice`·`repeat`·`join`·순서 비교 지원. 나머지 일부 메서드와 실수·`u64` 형식화는 미지원 |
-| 제네릭 | ● | ○ 직접·제네릭 트레이트 호출과 제네릭 `impl`의 대표 경로 검증. 제네릭 타입의 WIT 노출은 미지원 |
+| 문자열 | ● | ○ 네이티브 `str` 메서드 전체(보간·연결·`split`·`lines`·`chars`·`trim` 계열·`replace`·검색·`slice`·`repeat`·`join`·비교·`to_upper`·`to_lower`·`pad_left`·`pad_right`·`parse_int`·`parse_float`) 지원. `f32`·`f64`·`u64` 형식화·보간과 `to_fixed`·실수 `to_str`는 미지원 |
+| 제네릭 | ● | ○ 직접·제네릭 트레이트 메서드(`mut self`·다중 바운드 포함)와 제네릭 `impl` 지원. 제네릭 타입의 WIT 노출은 미지원 |
 | 계약 | ● | ○ 아래 설명 참고 |
 | 구조적 `==`/`!=` | ● | ○ Map은 `E4017` |
-| `?` 전파, `defer`, 전역 `const` | ● | ○ 정수 옵션·`Result`의 `?`, `defer` 및 스칼라 전역 `const`의 대표 경로 검증 |
+| `?` 전파, `defer`, 전역·지역 `const` | ● | ○ `Option`·`Result` `?` 전파, `defer`(반복문·중첩 블록·조기 전파), 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함) 지원. 다중 모듈 `const` 참조는 미지원 |
 | 맵 생성, 조회, 변경 | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
 | 맵 `contains`, `get`, `remove`, `keys` (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |
 | 맵 순회 (LANG-1) | ○ 공통 `MapValuePlan` 지원 타입 | — `E4017` |

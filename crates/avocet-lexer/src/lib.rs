@@ -964,6 +964,9 @@ impl<'a> Lexer<'a> {
         let mut value = String::new();
         let mut closed = false;
         let mut scan_interpolations = true;
+        // Cache the end of the current line so strings with many escapes or braces do not
+        // rescan the rest of the line in O(n^2) time.
+        let mut cached_line_end = 0usize;
 
         while let Some(ch) = self.peek() {
             let rest = &self.text[self.pos..self.end];
@@ -984,7 +987,12 @@ impl<'a> Lexer<'a> {
                     let end = if multiline {
                         remaining.len()
                     } else {
-                        remaining.find(['\r', '\n']).unwrap_or(remaining.len())
+                        if self.pos + 1 > cached_line_end {
+                            cached_line_end = self.text[self.pos + 1..self.end]
+                                .find(['\r', '\n'])
+                                .map_or(self.end, |i| self.pos + 1 + i);
+                        }
+                        cached_line_end - (self.pos + 1)
                     };
                     if let Some(close) = interpolation_end(&remaining[..end]) {
                         let len = close + 2;
@@ -999,9 +1007,12 @@ impl<'a> Lexer<'a> {
                 '\\' => {
                     let escape_start = self.pos;
                     self.bump();
-                    let line_end = self.text[self.pos..self.end]
-                        .find(['\n', '\r'])
-                        .map_or(self.end, |i| self.pos + i);
+                    if self.pos > cached_line_end {
+                        cached_line_end = self.text[self.pos..self.end]
+                            .find(['\n', '\r'])
+                            .map_or(self.end, |i| self.pos + i);
+                    }
+                    let line_end = cached_line_end;
                     match decode_escape(&self.text[self.pos..line_end]) {
                         Ok((ch, len)) => {
                             value.push(ch);

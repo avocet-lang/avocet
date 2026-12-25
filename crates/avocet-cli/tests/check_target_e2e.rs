@@ -7,10 +7,9 @@
 //!    function values/closures) emit the same `E4017` code and source span as
 //!    `avocet build --target=wasm32-wasip2`.
 //! 3. Lowering-level WASI/WASM gaps (`std.env.args`, `std.process.run`, `std.fs.read_text_async`,
-//!    `std.json.encode`, Map literals, `?`, `defer`, global `const`, `f64`/`u64` print, WIT
-//!    duplicate exported names) are caught by `avocet check --target wasm32-wasip2` with `E4017`
-//!    (human & AI-JSON) anchored to the offending function's line, while default native
-//!    `avocet check` continues to accept them.
+//!    `std.json.encode`, Map literals, `f64`/`u64` print, WIT duplicate exported names) are caught
+//!    by `avocet check --target wasm32-wasip2` with `E4017` (human & AI-JSON) anchored to the
+//!    offending function's line, while default native `avocet check` continues to accept them.
 //! 4. Workspaces (clean WASM workspace, multi-member workspace with a WASM-incompatible member,
 //!    and native cross-target `[native.<os>]` selection) and invalid target triples (exit code 2).
 
@@ -300,6 +299,67 @@ pub fn main() {
     );
     let output = run_avocet(&["check", "--target", "wasm32-wasip2", file.to_str().unwrap()]);
     assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn wasm_check_accepts_wasm1_stage1_features() {
+    let dir = TestTempDir::new("wasm1_stage1");
+    let file = dir.write(
+        "stage1.avo",
+        r#"const GLOBAL_BASE: i64 = 10
+const POS_INF: f64 = 1.0 / 0.0
+
+trait Scale {
+    fn scale(mut self, factor: i64) -> i64
+}
+
+struct Val { n: i64 }
+
+impl Scale for Val {
+    fn scale(mut self, factor: i64) -> i64 {
+        self.n *= factor
+        return self.n
+    }
+}
+
+fn apply<T: Scale>(x: mut T, factor: i64) -> i64 {
+    return x.scale(factor)
+}
+
+fn parse_and_scale(raw: str) -> i64? {
+    defer println("exit")
+    const LOCAL_BONUS: i64 = 2
+    let n = raw.parse_int()?
+    let mut v = Val { n: n + GLOBAL_BASE + LOCAL_BONUS }
+    return Some(apply(v, 3))
+}
+
+pub fn main() {
+    let padded = "42".pad_left(4, "0").pad_right(6, ".")
+    let is_inf = match "inf".parse_float() {
+        Some(f) => f == POS_INF,
+        none => false,
+    }
+    println("{padded}:{is_inf}:{parse_and_scale("5") ?? -1}")
+}
+"#,
+    );
+    let file_str = file.to_str().unwrap();
+    let json_out = run_avocet(&[
+        "check",
+        "--target",
+        "wasm32-wasip2",
+        "--error-format",
+        "ai-json",
+        file_str,
+    ]);
+    assert!(
+        json_out.status.success(),
+        "check --target wasm32-wasip2 should accept WASM-1 Stage 1 features: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&json_out.stdout),
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    assert_eq!(parse_json(&json_out)["status"].as_str(), Some("ok"));
 }
 
 #[test]

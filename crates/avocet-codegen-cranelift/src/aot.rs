@@ -1356,6 +1356,56 @@ fn collect_json_layouts(
     Ok(())
 }
 
+fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
+    match rvalue {
+        MirRvalue::Use(op)
+        | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::UnwrapTry(op)
+        | MirRvalue::PropagateTry(op)
+        | MirRvalue::VariantTag(op)
+        | MirRvalue::VariantField { operand: op, .. }
+        | MirRvalue::IterNext(op) => collect_op_strings(op, out),
+        MirRvalue::Binary { left, right, .. }
+        | MirRvalue::FloatMinMax { left, right, .. }
+        | MirRvalue::Shift { left, right, .. }
+        | MirRvalue::StrAppendOwned { left, right } => {
+            collect_op_strings(left, out);
+            collect_op_strings(right, out);
+        }
+        MirRvalue::Call { args, .. } => {
+            for arg in args {
+                collect_op_strings(&arg.operand, out);
+            }
+        }
+        MirRvalue::StructInit { fields, .. }
+        | MirRvalue::StackStructInit { fields, .. }
+        | MirRvalue::AllocAt { fields, .. } => {
+            for (_, op) in fields {
+                collect_op_strings(op, out);
+            }
+        }
+        MirRvalue::ListInit(ops)
+        | MirRvalue::StackListInit(ops)
+        | MirRvalue::TupleInit(ops)
+        | MirRvalue::StringInterp { parts: ops, .. } => {
+            for op in ops {
+                collect_op_strings(op, out);
+            }
+        }
+        MirRvalue::MapInit(entries) => {
+            for (k, v) in entries {
+                collect_op_strings(k, out);
+                collect_op_strings(v, out);
+            }
+        }
+        MirRvalue::Lambda { .. }
+        | MirRvalue::OldSnapshot(_)
+        | MirRvalue::AsyncSpawn(_)
+        | MirRvalue::DropReuse { .. } => {}
+    }
+}
+
 fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     collect_block_strings(&f.body, out);
     for c in &f.contracts {
@@ -1363,23 +1413,15 @@ fn collect_fn_strings(f: &MirFn, out: &mut BTreeSet<String>) {
     }
     for bb in &f.cfg.blocks {
         for inst in &bb.insts {
-            if let MirInst::Assign { rvalue, .. } = inst {
-                match rvalue {
-                    MirRvalue::Use(op) | MirRvalue::Unary { operand: op, .. } => {
-                        collect_op_strings(op, out);
-                    }
-                    MirRvalue::Binary { left, right, .. }
-                    | MirRvalue::StrAppendOwned { left, right } => {
-                        collect_op_strings(left, out);
-                        collect_op_strings(right, out);
-                    }
-                    MirRvalue::StructInit { fields, .. } | MirRvalue::AllocAt { fields, .. } => {
-                        for (_, op) in fields {
-                            collect_op_strings(op, out);
-                        }
-                    }
-                    _ => {}
+            match inst {
+                MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } => {
+                    collect_rvalue_strings(rvalue, out);
                 }
+                MirInst::CompoundAssign { operand, .. } => collect_op_strings(operand, out),
+                MirInst::ContractCheck {
+                    operand: Some(op), ..
+                } => collect_op_strings(op, out),
+                _ => {}
             }
         }
         if let MirTerminator::Return { value: Some(op) } = &bb.terminator {
