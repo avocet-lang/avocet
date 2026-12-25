@@ -26,6 +26,7 @@ Release 0.1.6 fixes correctness and memory-safety defects, implements Pool/Id ge
 
 ### Fixed
 
+- **JIT relocation overflow on Map descriptors.** `avocet test` could panic when the allocator placed a Map descriptor more than 2 GiB from the generated code. JIT code now uses 64-bit addresses for local data as it does for functions.
 - **Pinned object release, FBIP reuse, COW, and boxed-list leaks.** Parks pinned objects with zero RC on every release path (`avocet_drop_deferred_budget`, `avocet_enqueue_deferred_child`, boxed-element list drops) until final `avocet_pin_exit`, moves out of pinned unique objects in `avocet_drop_reuse_sized` and LLVM `avocet_cow_record`/`avocet_cow_bytes`, and drains deferred children on unpin, eliminating heap-use-after-free and memory leaks.
 - **Zero-sized `()` record and tuple fields in LLVM and WASM.** Stops storing 0-byte `()` fields as a 1-word slot, fixing heap-buffer-overflow when `()` fields sat next to other fields or at the end of an allocation.
 - **LLVM narrow-integer tuple fields in records.** Aligns LLVM Release with `ValueLayouts::record_layout` so fields like `(i32, u8)` no longer misread values across Cranelift and LLVM.

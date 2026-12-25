@@ -1458,9 +1458,21 @@ pub(crate) fn target_type_name(ty: &Ty) -> String {
     }
 }
 
-// JIT allocations are not guaranteed to be within the range of a direct relative call.
-// Mark function references as non-colocated so Cranelift emits address-sized references.
+// JIT allocations are not guaranteed to be within the range of a 32-bit relative reference.
+// Mark function and data references as non-colocated so Cranelift emits address-sized ones.
 struct FarJitModule(JITModule);
+
+/// Whether an allocation far from the code can overflow one of these relocations. That depends
+/// on the allocator, so debug builds check the kinds instead of waiting for a distant address.
+fn has_near_relocs(relocs: &[cranelift_codegen::FinalizedMachReloc]) -> bool {
+    use cranelift_codegen::binemit::Reloc;
+    relocs.iter().any(|reloc| {
+        matches!(
+            reloc.kind,
+            Reloc::X86PCRel4 | Reloc::X86CallPCRel4 | Reloc::Arm64Call
+        )
+    })
+}
 
 impl std::ops::Deref for FarJitModule {
     type Target = JITModule;
@@ -1521,13 +1533,33 @@ impl Module for FarJitModule {
         func.dfg.ext_funcs[reference].colocated = false;
         reference
     }
+    fn declare_data_in_func(
+        &self,
+        data: cranelift_module::DataId,
+        func: &mut cranelift_codegen::ir::Function,
+    ) -> cranelift_codegen::ir::GlobalValue {
+        let reference = self.0.declare_data_in_func(data, func);
+        if let cranelift_codegen::ir::GlobalValueData::Symbol { colocated, .. } =
+            &mut func.global_values[reference]
+        {
+            *colocated = false;
+        }
+        reference
+    }
     fn define_function_with_control_plane(
         &mut self,
         id: FuncId,
         ctx: &mut cranelift_codegen::Context,
         control: &mut cranelift_codegen::control::ControlPlane,
     ) -> cranelift_module::ModuleResult<()> {
-        self.0.define_function_with_control_plane(id, ctx, control)
+        self.0
+            .define_function_with_control_plane(id, ctx, control)?;
+        debug_assert!(
+            !ctx.compiled_code()
+                .is_some_and(|code| has_near_relocs(code.buffer.relocs())),
+            "JIT function {id} refers to a symbol by a 32-bit distance"
+        );
+        Ok(())
     }
     fn define_function_bytes(
         &mut self,
@@ -9828,7 +9860,7 @@ mod far_jit_tests {
     use cranelift_codegen::binemit::Reloc;
 
     #[test]
-    fn local_calls_use_address_sized_relocations() {
+    fn local_calls_and_data_use_address_sized_relocations() {
         let mut flags = settings::builder();
         flags.set("is_pic", "false").unwrap();
         flags.set("use_colocated_libcalls", "false").unwrap();
@@ -9847,27 +9879,25 @@ mod far_jit_tests {
         let mut ctx = module.make_context();
         ctx.func.signature = sig;
         let callee_ref = module.declare_func_in_func(callee, &mut ctx.func);
+        let data = module
+            .declare_data("data", Linkage::Local, false, false)
+            .unwrap();
+        let data_ref = module.declare_data_in_func(data, &mut ctx.func);
         let mut builder_ctx = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
         let block = builder.create_block();
         builder.switch_to_block(block);
         builder.seal_block(block);
         builder.ins().call(callee_ref, &[]);
+        let ptr_ty = module.target_config().pointer_type();
+        let address = builder.ins().symbol_value(ptr_ty, data_ref);
+        builder
+            .ins()
+            .store(MemFlags::trusted(), address, address, 0);
         builder.ins().return_(&[]);
         builder.finalize();
         let code = ctx.compile(module.isa(), &mut Default::default()).unwrap();
-        assert!(
-            code.buffer
-                .relocs()
-                .iter()
-                .any(|reloc| reloc.kind == Reloc::Abs8)
-        );
-        assert!(
-            !code
-                .buffer
-                .relocs()
-                .iter()
-                .any(|reloc| matches!(reloc.kind, Reloc::X86CallPCRel4 | Reloc::X86PCRel4))
-        );
+        let kinds: Vec<_> = code.buffer.relocs().iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, [Reloc::Abs8, Reloc::Abs8]);
     }
 }

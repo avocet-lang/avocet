@@ -8,6 +8,7 @@ The rules are in docs/quality/testing-strategy.md. Uses only the standard librar
 """
 
 import argparse
+import ctypes
 import datetime
 import hashlib
 import json
@@ -81,6 +82,57 @@ def version(*command):
     return out.splitlines()[0].strip() if out.strip() else "not found"
 
 
+def vulkan_device():
+    """The name of a Vulkan 1.1 GPU that the GPU tests can use, or None.
+
+    This asks the Vulkan loader, not Avocet: a broken Avocet backend must fail the tests, not
+    look like a missing device.
+    """
+    if platform.system() not in ("Windows", "Linux"):
+        return None  # Avocet has no Vulkan backend elsewhere.
+    pointer, u32 = ctypes.c_void_p, ctypes.c_uint32
+
+    class ApplicationInfo(ctypes.Structure):
+        _fields_ = [("type", u32), ("next", pointer), ("app", pointer), ("app_version", u32),
+                    ("engine", pointer), ("engine_version", u32), ("api_version", u32)]
+
+    class InstanceCreateInfo(ctypes.Structure):
+        _fields_ = [("type", u32), ("next", pointer), ("flags", u32), ("app", pointer),
+                    ("layer_count", u32), ("layers", pointer),
+                    ("extension_count", u32), ("extensions", pointer)]
+
+    try:
+        loader = ctypes.CDLL("vulkan-1.dll" if os.name == "nt" else "libvulkan.so.1")
+    except OSError:
+        return None
+    version_1_1 = 1 << 22 | 1 << 12
+    app = ApplicationInfo(type=0, api_version=version_1_1)
+    info = InstanceCreateInfo(type=1, app=ctypes.addressof(app))
+    instance = pointer()
+    if loader.vkCreateInstance(ctypes.byref(info), None, ctypes.byref(instance)):
+        return None
+    try:
+        count = u32()
+        if loader.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), None):
+            return None
+        devices = (pointer * count.value)()
+        if loader.vkEnumeratePhysicalDevices(instance, ctypes.byref(count), devices):
+            return None
+        for device in devices[: count.value]:
+            # VkPhysicalDeviceProperties: apiVersion, driverVersion, vendorID, deviceID,
+            # deviceType, deviceName[256], then limits. The buffer is larger than the structure.
+            properties = (ctypes.c_uint64 * 512)()
+            loader.vkGetPhysicalDeviceProperties(pointer(device), properties)
+            data = bytes(properties)
+            api_version, device_type = int.from_bytes(data[:4], "little"), data[16]
+            software = device_type == 4 and os.environ.get("AVOCET_VULKAN_ALLOW_SOFTWARE") != "1"
+            if api_version >= version_1_1 and not software:
+                return data[20:276].split(b"\0")[0].decode("utf-8", "replace")
+        return None
+    finally:
+        loader.vkDestroyInstance(instance, None)
+
+
 def test_output(case):
     """The lines a test printed, without the harness's own and without local paths."""
     lines = []
@@ -125,10 +177,11 @@ def nextest(profile, *args, env=None):
     return suite, cases
 
 
-def functional():
+def functional(vulkan):
     if run(["cargo", "build", "-p", "avocet-cli", "-p", "avocet-rt"]):
         return {"seconds": 0, "passed": 0, "failed": ["build"], "skipped": []}
-    suite, cases = nextest("local")
+    env = {"AVOCET_TEST_GPU": "vulkan"} if vulkan and "AVOCET_TEST_GPU" not in os.environ else None
+    suite, cases = nextest("local", env=env)
     slowest = sorted(cases, key=lambda case: -case["seconds"])[:20]
     suite["slowest"] = [{"test": case["test"], "seconds": case["seconds"]} for case in slowest]
     return suite
@@ -245,6 +298,7 @@ def main():
         return 1 if suite["failed"] else 0
 
     before = fingerprint()
+    vulkan = vulkan_device()
     report = {
         "schema": SCHEMA,
         "fingerprint": before,
@@ -255,9 +309,10 @@ def main():
             "rustc": version("rustc", "--version"),
             "nextest": version("cargo", "nextest", "--version"),
             "wasmtime": version("wasmtime", "--version"),
+            "vulkan": f"Vulkan {vulkan or 'not found'}",
         },
         # Speed runs last and alone, so nothing else loads the machine.
-        "suites": {"functional": functional(), "prototype-parity": prototype_parity(), "speed": speed()},
+        "suites": {"functional": functional(vulkan), "prototype-parity": prototype_parity(), "speed": speed()},
     }
     if fingerprint() != before:
         print("The sources changed while the tests ran; no report was written. Run again.")
