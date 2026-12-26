@@ -19,12 +19,9 @@ fn report(output: &Output) -> serde_json::Value {
 /// `tests/ui/pass` fixtures that also serve parser, HIR or MIR suites, with the error the CLI
 /// reports for them. Pinned so a previously runnable fixture cannot silently fall out of the
 /// strict execution gate.
-const CHECK_DIAGNOSTICS: [(&str, &str); 8] = [
-    ("async_await_and_defer_user.avo", "E4017"),
-    ("async_scope_dashboard.avo", "E4017"),
+const CHECK_DIAGNOSTICS: [(&str, &str); 5] = [
     ("bank_alias.avo", "E2041"),
     ("calls_fields_indices.avo", "E4001"),
-    ("ebnf_full_coverage.avo", "E4017"),
     ("let_mut_and_types.avo", "E4001"),
     ("mvs_disjoint_field_and_index.avo", "E4017"),
     ("newline_disambiguation.avo", "E4001"),

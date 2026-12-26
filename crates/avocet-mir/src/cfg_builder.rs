@@ -688,28 +688,44 @@ impl<'a> CfgFnBuilder<'a> {
                 value,
                 span,
             } => {
-                let (place, writebacks) =
-                    self.lower_mutable_place(target, *op != AssignOp::Assign, &[value]);
+                let compound = *op != AssignOp::Assign;
+                let target_place = self.lower_update_place(target, compound, &[value]);
+                // The right side can change the Map entries around the target. The part that is
+                // stored goes into the entries as they are then, so read them again.
+                let reread = compound
+                    && Self::expr_has_map_index(target, false)
+                    && evaluation_order::changes_root(value, target);
+                let mut staged =
+                    compound.then(|| self.stage_map_entries(target, target_place.clone(), true));
                 // A compound assignment reads its target before the right side runs (RFC-0022).
                 // `CompoundAssign` reads it afterwards, so when that can be observed the operator
                 // works on the value read here, and only a result that did not trap is stored.
-                let early_read = (*op != AssignOp::Assign
-                    && !self.terminated
-                    && evaluation_order::must_read_before(&place, &[value]))
-                .then(|| {
-                    let old = self.new_temp(target.ty.clone());
-                    self.push_inst(MirInst::Assign {
-                        place: MirPlace::Temp(old),
-                        rvalue: MirRvalue::Use(MirOperand::Place(place.clone())),
-                        span: target.span,
+                let early_read = staged
+                    .as_ref()
+                    .map(|(place, _)| place.clone())
+                    .filter(|place| {
+                        !self.terminated
+                            && (reread || evaluation_order::must_read_before(place, &[value]))
+                    })
+                    .map(|place| {
+                        let old = self.new_temp(target.ty.clone());
+                        self.push_inst(MirInst::Assign {
+                            place: MirPlace::Temp(old),
+                            rvalue: MirRvalue::Use(MirOperand::Place(place)),
+                            span: target.span,
+                        });
+                        MirPlace::Temp(old)
                     });
-                    MirPlace::Temp(old)
-                });
                 let val_op = self.lower_expr(value);
                 if self.terminated {
                     return;
                 }
-                if *op == AssignOp::Assign {
+                if reread {
+                    staged = None;
+                }
+                let (place, writebacks) =
+                    staged.unwrap_or_else(|| self.stage_map_entries(target, target_place, false));
+                if !compound {
                     self.push_inst(MirInst::Assign {
                         place: place.clone(),
                         rvalue: MirRvalue::Use(val_op),
@@ -1460,74 +1476,18 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
-    /// Lowers a mutable place target, staging any intermediate `Map` lookup (or leaf `Map`
-    /// lookup when `stage_leaf_map` is true, e.g. compound assignment or mutating method) into
-    /// an owned temporary and recording a write-back to emit after the mutation completes.
-    fn lower_mutable_place(
+    /// Names the place an assignment or a `mut` receiver updates. Its Map entries are read by
+    /// [`Self::stage_map_entries`] only when the update happens, after `later` has run.
+    fn lower_update_place(
         &mut self,
         expr: &MirExpr,
         stage_leaf_map: bool,
         later: &[&MirExpr],
-    ) -> (MirPlace, Vec<MapWriteBack>) {
-        if !Self::expr_has_map_index(expr, stage_leaf_map) {
-            return (self.lower_place(expr, later), Vec::new());
-        }
-        match &expr.kind {
-            MirExprKind::Field { base, field } => {
-                let (base_place, writebacks) = self.lower_mutable_place(base, true, later);
-                (
-                    MirPlace::Field {
-                        base: Box::new(base_place),
-                        field: field.clone(),
-                    },
-                    writebacks,
-                )
-            }
-            MirExprKind::Index { base, index }
-                if stage_leaf_map && matches!(base.ty, Ty::Map { .. }) =>
-            {
-                let after_base: Vec<&MirExpr> = std::iter::once(&**index)
-                    .chain(later.iter().copied())
-                    .collect();
-                let (map_place, mut writebacks) = self.lower_mutable_place(base, true, &after_base);
-                let raw_key = self.lower_operand(index, later);
-                let mut key_op = self.materialize_index_operand(&base.ty, index, raw_key);
-                // If a mutable local holds the key, snapshot it before RHS runs so the read
-                // and write-back target the exact same map entry.
-                if !self.terminated
-                    && let MirOperand::Place(MirPlace::Local { id, .. }) = &key_op
-                    && self.locals.get(id.0).is_some_and(|l| l.is_mut)
-                {
-                    key_op = self.assign_temp(index.ty.clone(), MirRvalue::Use(key_op), index.span);
-                }
-                let site = self.index_site(base, index);
-                let entry_temp = self.read_map_entry(&map_place, &key_op, site, expr);
-                writebacks.push(MapWriteBack {
-                    map_place,
-                    key: key_op,
-                    site,
-                    entry_temp,
-                    span: expr.span,
-                });
-                (MirPlace::Temp(entry_temp), writebacks)
-            }
-            MirExprKind::Index { base, index } => {
-                let after_base: Vec<&MirExpr> = std::iter::once(&**index)
-                    .chain(later.iter().copied())
-                    .collect();
-                let (base_place, writebacks) = self.lower_mutable_place(base, true, &after_base);
-                let raw_idx = self.lower_operand(index, later);
-                let idx_op = self.materialize_index_operand(&base.ty, index, raw_idx);
-                (
-                    MirPlace::Index {
-                        base: Box::new(base_place),
-                        index: Box::new(idx_op),
-                        site: self.index_site(base, index),
-                    },
-                    writebacks,
-                )
-            }
-            _ => (self.lower_place(expr, later), Vec::new()),
+    ) -> MirPlace {
+        if Self::expr_has_map_index(expr, stage_leaf_map) {
+            self.lower_mut_argument_place(expr, later)
+        } else {
+            self.lower_place(expr, later)
         }
     }
 
@@ -1564,7 +1524,7 @@ impl<'a> CfgFnBuilder<'a> {
         }
     }
 
-    /// Names the storage a non-local `mut` argument updates. Its indexes and keys are evaluated
+    /// Names the storage of a target or a non-local `mut` argument. Its indexes and keys are evaluated
     /// here, once, and keep their value even if the call changes the variables they came from.
     fn lower_mut_argument_place(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirPlace {
         let mut place = self.lower_place(expr, later);
@@ -1588,7 +1548,7 @@ impl<'a> CfgFnBuilder<'a> {
     }
 
     /// Replaces each Map entry on the way to `place`, the lowered `expr`, by an owned temporary
-    /// that holds its current value, as [`Self::lower_mutable_place`] does while lowering.
+    /// that holds its current value. The write-backs store the temporaries after the update.
     fn stage_map_entries(
         &mut self,
         expr: &MirExpr,
@@ -2133,8 +2093,9 @@ impl<'a> CfgFnBuilder<'a> {
             }
             MirExprKind::Call { callee, args } => {
                 let arg_exprs: Vec<&MirExpr> = args.iter().map(|arg| &arg.expr).collect();
-                let mut map_writebacks = Vec::new();
-                let (callee_name, mut lowered_args) = match callee {
+                // A receiver inside a Map entry, updated through a temporary.
+                let mut map_receiver: Option<(&MirExpr, MirPlace)> = None;
+                let (mut callee_name, mut lowered_args) = match callee {
                     MirCallee::Function(id) => {
                         let name = self
                             .ctx
@@ -2160,9 +2121,10 @@ impl<'a> CfgFnBuilder<'a> {
                         is_mut_self,
                     } => {
                         let recv_op = if *is_mut_self {
-                            let (place, writebacks) =
-                                self.lower_mutable_place(receiver, true, &arg_exprs);
-                            map_writebacks = writebacks;
+                            let place = self.lower_update_place(receiver, true, &arg_exprs);
+                            if Self::expr_has_map_index(receiver, true) {
+                                map_receiver = Some((&**receiver, place.clone()));
+                            }
                             MirOperand::Place(place)
                         } else if evaluation_order::changes_receiver(receiver, method, *is_mut_self)
                         {
@@ -2246,9 +2208,10 @@ impl<'a> CfgFnBuilder<'a> {
                                 "push" | "insert" | "__pop" | "__remove" | "clear"
                             )
                         {
-                            let (recv_place, writebacks) =
-                                self.lower_mutable_place(recv, true, &arg_exprs);
-                            map_writebacks = writebacks;
+                            let recv_place = self.lower_update_place(recv, true, &arg_exprs);
+                            if Self::expr_has_map_index(recv, true) {
+                                map_receiver = Some((&**recv, recv_place.clone()));
+                            }
                             (
                                 format!("{recv_place}.{method}"),
                                 Vec::with_capacity(args.len()),
@@ -2381,6 +2344,20 @@ impl<'a> CfgFnBuilder<'a> {
                 }
 
                 // Every argument has run: the call now reads what each place holds.
+                let mut map_writebacks = Vec::new();
+                if let Some((expr, place)) = map_receiver {
+                    let (entry, writebacks) = self.stage_map_entries(expr, place, true);
+                    map_writebacks = writebacks;
+                    match callee {
+                        // A built-in method keeps its receiver in the callee.
+                        MirCallee::Dynamic(inner) => {
+                            if let MirExprKind::Field { field, .. } = &inner.kind {
+                                callee_name = format!("{entry}.{field}");
+                            }
+                        }
+                        _ => lowered_args[0].operand = MirOperand::Place(entry),
+                    }
+                }
                 for (expr, place, temp) in &by_temp {
                     let (source, _) = self.stage_map_entries(expr, place.clone(), true);
                     self.push_inst(MirInst::Assign {

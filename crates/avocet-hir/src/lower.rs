@@ -21,6 +21,7 @@ use avocet_parser::attributes::AttrTarget;
 
 mod core_methods;
 mod ffi;
+mod public_api;
 mod py;
 mod std_json;
 mod std_sys;
@@ -894,6 +895,8 @@ impl<'a> Lowerer<'a> {
                 self.current_self_ty = None;
             }
         }
+
+        self.check_public_signatures(program);
 
         // Check globals in declaration order before any body can refer to them.
         let mut consts = Vec::new();

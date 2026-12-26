@@ -6,8 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::sync::Barrier;
 
 use avocet_rt::{
     MAP_COUNTERS_FEATURE, MapKeyKind, ValueDescriptorV1, alloc_stats, avocet_dup, avocet_list_drop,
@@ -23,12 +22,12 @@ use proptest::prelude::*;
 
 struct CountingAllocator;
 
-static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
-static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
-static GLOBAL_ALLOC_LOCK: Mutex<()> = Mutex::new(());
-
 thread_local! {
+    /// Per-thread counts, so that a measurement ignores the test harness and other tests.
+    static ALLOC_CALLS: Cell<usize> = const { Cell::new(0) };
+    static DEALLOC_CALLS: Cell<usize> = const { Cell::new(0) };
+    /// Negative on a thread that frees more than it allocated.
+    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
     /// Per-thread OOM countdown so injecting allocation failures never affects other test threads.
     static FAIL_ALLOC_AFTER: Cell<usize> = const { Cell::new(usize::MAX) };
 }
@@ -55,15 +54,15 @@ unsafe impl GlobalAlloc for CountingAllocator {
         }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-            LIVE_BYTES.fetch_add(layout.size() as isize, Ordering::Relaxed);
+            ALLOC_CALLS.set(ALLOC_CALLS.get() + 1);
+            LIVE_BYTES.set(LIVE_BYTES.get() + layout.size() as isize);
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-        LIVE_BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+        DEALLOC_CALLS.set(DEALLOC_CALLS.get() + 1);
+        LIVE_BYTES.set(LIVE_BYTES.get() - layout.size() as isize);
         unsafe { System.dealloc(ptr, layout) };
     }
 
@@ -73,12 +72,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         }
         let next = unsafe { System.realloc(ptr, layout, new_size) };
         if !next.is_null() {
-            ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-            DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
-            LIVE_BYTES.fetch_add(
-                new_size as isize - layout.size() as isize,
-                Ordering::Relaxed,
-            );
+            ALLOC_CALLS.set(ALLOC_CALLS.get() + 1);
+            DEALLOC_CALLS.set(DEALLOC_CALLS.get() + 1);
+            LIVE_BYTES.set(LIVE_BYTES.get() + new_size as isize - layout.size() as isize);
         }
         next
     }
@@ -101,20 +97,49 @@ impl Drop for OomGuard {
 static GLOBAL: CountingAllocator = CountingAllocator;
 
 fn alloc_calls() -> usize {
-    ALLOC_CALLS.load(Ordering::SeqCst)
+    ALLOC_CALLS.get()
+}
+
+fn dealloc_calls() -> usize {
+    DEALLOC_CALLS.get()
 }
 
 fn live_bytes() -> isize {
-    LIVE_BYTES.load(Ordering::SeqCst)
+    LIVE_BYTES.get()
 }
 
 fn new_str(s: &str) -> *mut u8 {
     unsafe { avocet_str_new(s.as_ptr(), s.len()) }
 }
 
+/// The harness and other tests allocate while a test measures.
+#[test]
+fn measurements_ignore_allocations_of_other_threads() {
+    let step = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            step.wait();
+            for size in 1..=1_000 {
+                let mut bytes = std::hint::black_box(vec![0u8; size]);
+                bytes.reserve_exact(size + 1);
+                std::mem::forget(std::hint::black_box(Box::new(0u64)));
+            }
+            step.wait();
+        });
+        let before = (alloc_calls(), dealloc_calls(), live_bytes());
+        step.wait();
+        step.wait();
+        assert_eq!((alloc_calls(), dealloc_calls(), live_bytes()), before);
+    });
+    let (calls, live) = (alloc_calls(), live_bytes());
+    let own = std::hint::black_box(vec![0u8; 100]);
+    assert_eq!((alloc_calls() - calls, live_bytes() - live), (1, 100));
+    drop(own);
+    assert_eq!(live_bytes(), live);
+}
+
 #[test]
 fn string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations() {
-    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
     let desc = ValueDescriptorV1::trivial(8, 8);
     let mut map = std::ptr::null_mut();
     assert_eq!(
@@ -257,7 +282,6 @@ fn string_key_get_contains_remove_and_duplicate_replace_make_zero_allocations() 
 /// number of entries.
 #[test]
 fn comparing_maps_makes_zero_allocations() {
-    let _lock = GLOBAL_ALLOC_LOCK.lock().unwrap();
     const ENTRIES: u64 = 10_000;
     for (size, align) in [(0, 1), (1, 1), (8, 8), (16, 16), (24, 8), (64, 8)] {
         for string_keys in [false, true] {
@@ -292,11 +316,7 @@ fn comparing_maps_makes_zero_allocations() {
             let mut state = [0u128; 8];
             assert!(avocet_map_iter_state_size_v1() as usize <= size_of_val(&state));
 
-            let (allocations, frees, live) = (
-                alloc_calls(),
-                DEALLOC_CALLS.load(Ordering::SeqCst),
-                live_bytes(),
-            );
+            let (allocations, frees, live) = (alloc_calls(), dealloc_calls(), live_bytes());
             let mut pairs = 0;
             unsafe {
                 avocet_map_iter_begin_v1(left, state.as_mut_ptr().cast());
@@ -324,11 +344,7 @@ fn comparing_maps_makes_zero_allocations() {
             }
             assert_eq!(pairs, ENTRIES);
             assert_eq!(
-                (
-                    alloc_calls(),
-                    DEALLOC_CALLS.load(Ordering::SeqCst),
-                    live_bytes()
-                ),
+                (alloc_calls(), dealloc_calls(), live_bytes()),
                 (allocations, frees, live),
                 "{size}-byte values, string keys: {string_keys}"
             );
@@ -342,7 +358,6 @@ fn comparing_maps_makes_zero_allocations() {
 
 #[test]
 fn inline8_reduces_live_bytes_per_entry_below_50_percent_of_legacy_baseline() {
-    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
     let count = 100_000u64;
 
     let bytes_before_8 = live_bytes();
@@ -396,26 +411,30 @@ fn inline8_reduces_live_bytes_per_entry_below_50_percent_of_legacy_baseline() {
     );
 }
 
-static PROP_LIVE: AtomicIsize = AtomicIsize::new(0);
-static PROP_SIZE: AtomicUsize = AtomicUsize::new(8);
-static PROP_FAIL_AT: AtomicUsize = AtomicUsize::new(usize::MAX);
+// State of the `prop_*` callbacks, which run on the thread of the test that uses the Map.
+thread_local! {
+    static PROP_LIVE: Cell<isize> = const { Cell::new(0) };
+    static PROP_SIZE: Cell<usize> = const { Cell::new(8) };
+    static PROP_FAIL_AT: Cell<usize> = const { Cell::new(usize::MAX) };
+}
 
 unsafe extern "C" fn prop_clone(dst: *mut u8, src: *const u8) -> i32 {
-    let remaining = PROP_FAIL_AT.fetch_sub(1, Ordering::SeqCst);
+    let remaining = PROP_FAIL_AT.get();
     if remaining == 0 {
-        PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+        PROP_FAIL_AT.set(usize::MAX);
         return 3;
     }
-    let size = PROP_SIZE.load(Ordering::SeqCst);
+    PROP_FAIL_AT.set(remaining - 1);
+    let size = PROP_SIZE.get();
     if size != 0 {
         unsafe { std::ptr::copy_nonoverlapping(src, dst, size) };
     }
-    PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+    PROP_LIVE.set(PROP_LIVE.get() + 1);
     0
 }
 
 unsafe extern "C" fn prop_drop(_slot: *mut u8) {
-    PROP_LIVE.fetch_sub(1, Ordering::SeqCst);
+    PROP_LIVE.set(PROP_LIVE.get() - 1);
 }
 
 #[derive(Clone, Debug)]
@@ -508,11 +527,10 @@ proptest! {
         tracked in any::<bool>(),
         ops in prop::collection::vec(op_strategy(), 1..64),
     ) {
-        let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
         let tracked = tracked && size > 0;
-        PROP_LIVE.store(0, Ordering::SeqCst);
-        PROP_SIZE.store(size, Ordering::SeqCst);
-        PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+        PROP_LIVE.set(0);
+        PROP_SIZE.set(size);
+        PROP_FAIL_AT.set(usize::MAX);
         reset_map_ownership_stats();
 
         let desc = if tracked {
@@ -559,7 +577,7 @@ proptest! {
                     let (raw_key, _) = make_key(key);
                     let mut buf = encode_value(size, val);
                     if tracked {
-                        PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+                        PROP_LIVE.set(PROP_LIVE.get() + 1);
                     }
                     let status = unsafe {
                         avocet_map_insert_owned_v1(maps[idx].0, raw_key, buf.0.as_mut_ptr())
@@ -700,10 +718,10 @@ proptest! {
                         let len = maps[idx].1.len();
                         if len > 0 {
                             let limit = usize::from(fail_after) % len;
-                            PROP_FAIL_AT.store(limit, Ordering::SeqCst);
+                            PROP_FAIL_AT.set(limit);
                             let mut copy = std::ptr::dangling_mut::<u8>();
                             let status = unsafe { avocet_map_copy_v1(maps[idx].0, &mut copy) };
-                            PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+                            PROP_FAIL_AT.set(usize::MAX);
                             prop_assert_eq!(status, 3);
                             prop_assert_eq!(copy, std::ptr::dangling_mut::<u8>());
                         }
@@ -719,10 +737,10 @@ proptest! {
                             // fails cleanly, and consumes that temporary ref.
                             unsafe { avocet_dup(ptr) };
                             let limit = usize::from(fail_after) % len;
-                            PROP_FAIL_AT.store(limit, Ordering::SeqCst);
+                            PROP_FAIL_AT.set(limit);
                             let mut copy = std::ptr::dangling_mut::<u8>();
                             let status = unsafe { avocet_map_cow_owned_v1(ptr, &mut copy) };
-                            PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+                            PROP_FAIL_AT.set(usize::MAX);
                             prop_assert_eq!(status, 3);
                             prop_assert_eq!(copy, std::ptr::dangling_mut::<u8>());
                         }
@@ -731,7 +749,7 @@ proptest! {
             }
             if tracked {
                 prop_assert_eq!(
-                    PROP_LIVE.load(Ordering::SeqCst),
+                    PROP_LIVE.get(),
                     expected_live_entries(&maps),
                     "live value count diverged from reference model"
                 );
@@ -742,7 +760,7 @@ proptest! {
             unsafe { avocet_map_drop_v1(ptr) };
         }
         if tracked {
-            prop_assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
+            prop_assert_eq!(PROP_LIVE.get(), 0);
         }
         if MAP_COUNTERS_FEATURE {
             let s = map_ownership_stats();
@@ -754,9 +772,8 @@ proptest! {
 
 #[test]
 fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
-    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
-    PROP_SIZE.store(32, Ordering::SeqCst);
-    PROP_FAIL_AT.store(usize::MAX, Ordering::SeqCst);
+    PROP_SIZE.set(32);
+    PROP_FAIL_AT.set(usize::MAX);
 
     let desc = ValueDescriptorV1 {
         clone_into: Some(prop_clone),
@@ -770,7 +787,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     //   - alloc_owned_bytes OOM (drops incoming slot + owned string key)
     //   - HashMap::try_reserve(1) OOM (drops key_box + incoming slot + owned string key)
     for use_string_key in [false, true] {
-        PROP_LIVE.store(0, Ordering::SeqCst);
+        PROP_LIVE.set(0);
         reset_alloc_stats();
         reset_map_ownership_stats();
         let key_kind = if use_string_key {
@@ -787,7 +804,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
         // string key bytes (when string-keyed), and the initial HashMap table.
         let mut observed_ooms = 0usize;
         for fail_at in 0..16usize {
-            let live_before = PROP_LIVE.load(Ordering::SeqCst);
+            let live_before = PROP_LIVE.get();
             let alloc_live_before = alloc_stats().live_objects;
             let raw_key = if use_string_key {
                 new_str("oom-insert-key") as u64
@@ -795,7 +812,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
                 42u64
             };
             let mut val = encode_value(32, 999);
-            PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+            PROP_LIVE.set(PROP_LIVE.get() + 1);
 
             let status = {
                 let _oom = OomGuard::fail_after(fail_at);
@@ -803,14 +820,14 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
             };
             if status == 0 {
                 assert_eq!(unsafe { avocet_map_len(map) }, 1);
-                assert_eq!(PROP_LIVE.load(Ordering::SeqCst), live_before + 1);
+                assert_eq!(PROP_LIVE.get(), live_before + 1);
                 break;
             }
             assert_eq!(status, 2, "expected MAP_ALLOC on OOM (fail_at={fail_at})");
             observed_ooms += 1;
             // Callee must have dropped both the incoming value and the owned string key.
             assert_eq!(
-                PROP_LIVE.load(Ordering::SeqCst),
+                PROP_LIVE.get(),
                 live_before,
                 "insert OOM leaked incoming value (use_string_key={use_string_key}, fail_at={fail_at})"
             );
@@ -826,7 +843,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
             "expected multiple distinct OOM points on insert (got {observed_ooms})"
         );
         unsafe { avocet_map_drop_v1(map) };
-        assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
+        assert_eq!(PROP_LIVE.get(), 0);
         assert_eq!(alloc_stats().live_objects, 0);
         if MAP_COUNTERS_FEATURE {
             let s = map_ownership_stats();
@@ -841,7 +858,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
     //   - IndirectSlot::alloc_uninit for i = 0..4
     // Note: the final `alloc_typed(copy)` (allocation #9) is infallible (`avocet_alloc`), so we
     // inject failures for `fail_at in 0..9` (every fallible table/key/slot allocation).
-    PROP_LIVE.store(0, Ordering::SeqCst);
+    PROP_LIVE.set(0);
     reset_alloc_stats();
     reset_map_ownership_stats();
     let mut map = std::ptr::null_mut();
@@ -853,13 +870,13 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
         let label = format!("cow-oom-key-{i}");
         let k = new_str(&label);
         let mut val = encode_value(32, i + 10);
-        PROP_LIVE.fetch_add(1, Ordering::SeqCst);
+        PROP_LIVE.set(PROP_LIVE.get() + 1);
         assert_eq!(
             unsafe { avocet_map_insert_owned_v1(map, k as u64, val.0.as_mut_ptr()) },
             0
         );
     }
-    assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 4);
+    assert_eq!(PROP_LIVE.get(), 4);
 
     // 1 table reserve + 4 * (1 key box + 1 indirect slot) = 9 fallible allocations before alloc_typed.
     for fail_at in 0..9usize {
@@ -871,7 +888,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
         assert_eq!(status, 2, "copy OOM at step {fail_at}");
         assert_eq!(copy, std::ptr::dangling_mut::<u8>());
         assert_eq!(
-            PROP_LIVE.load(Ordering::SeqCst),
+            PROP_LIVE.get(),
             4,
             "copy OOM at step {fail_at} leaked partial clones"
         );
@@ -889,7 +906,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
         assert_eq!(cow_out, std::ptr::dangling_mut::<u8>());
         assert_eq!(hdr.ref_count(), 0, "cow OOM must consume owned input ref");
         assert_eq!(
-            PROP_LIVE.load(Ordering::SeqCst),
+            PROP_LIVE.get(),
             4,
             "cow OOM at step {fail_at} leaked partial clones"
         );
@@ -911,7 +928,7 @@ fn allocation_failure_injection_cleans_owned_inputs_and_partial_state() {
         unsafe { prop_drop(out.0.as_mut_ptr()) };
     }
     unsafe { avocet_map_drop_v1(map) };
-    assert_eq!(PROP_LIVE.load(Ordering::SeqCst), 0);
+    assert_eq!(PROP_LIVE.get(), 0);
     assert_eq!(alloc_stats().live_objects, 0);
     if MAP_COUNTERS_FEATURE {
         let s = map_ownership_stats();
@@ -926,7 +943,6 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
     use std::hint::black_box;
     use std::time::Instant;
 
-    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
     let n = 1_000_000u64;
 
     // 1. Inline8 (8B value, 16B entry)
@@ -1095,8 +1111,6 @@ fn measure_1m_memory_and_inline8_vs_inline16_throughput() {
 #[test]
 #[ignore = "speed test: run tools/run-local-tests.py --speed"]
 fn measure_perf5_memory_and_alloc_breakdown() {
-    let _guard = GLOBAL_ALLOC_LOCK.lock().unwrap();
-
     let mut rows = Vec::new();
 
     // Helper: measure scalar-keyed Map separating Avocet heap allocations from Rust HashMap

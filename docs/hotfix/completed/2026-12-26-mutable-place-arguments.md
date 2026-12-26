@@ -53,7 +53,7 @@ pub fn main() {
 ### 제외
 
 - C·Python 함수와 `ffi.addr_of`에 넘기는 비지역 자리. 계속 `E4017`이다.
-- [맵 원소의 부분 대입이 우변의 변경을 덮어쓰는 결함](../2026-12-26-map-entry-writeback.md).
+- [맵 원소의 부분 대입이 우변의 변경을 덮어쓰는 결함](2026-12-26-map-entry-writeback.md).
 
 ## 관련 계약과 설계
 

@@ -10,7 +10,7 @@ use avocet_mir::value_eq_glue::eq_function_name;
 
 fn source(second_field: &str, other_body: &str) -> String {
     format!(
-        "struct P {{\n    a: i64\n    b: {second_field}\n}}\n\n\
+        "pub struct P {{\n    a: i64\n    b: {second_field}\n}}\n\n\
          pub fn same(x: P, y: P) -> bool {{\n    return x == y\n}}\n\n\
          pub fn other(x: i64) -> i64 {{\n    return {other_body}\n}}\n"
     )

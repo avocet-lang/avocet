@@ -1,6 +1,6 @@
 // Week 49: built-in method diagnostics for `std.core` / `std.collections`.
 
-struct Point {
+pub struct Point {
     x: i64
     y: i64
 }

@@ -2,7 +2,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn avocet() -> Command {
     Command::new(env!("CARGO_BIN_EXE_avocet"))
@@ -25,8 +28,13 @@ fn normalized_stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
 }
 
+/// A new directory for each call; `cargo test` runs the tests as threads of one process.
 fn scratch() -> PathBuf {
-    let path = std::env::temp_dir().join(format!("avocet_restore_revision_{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "avocet_restore_revision_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     path

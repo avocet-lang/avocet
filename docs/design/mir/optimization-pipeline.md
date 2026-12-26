@@ -28,6 +28,8 @@ CFG는 변수, 필드, 원소를 복사하지 않고 장소로 적으며, 그 �
 
 복합 대입의 대상에도 같은 판단을 쓴다. `CompoundAssign`은 우변 값이 준비된 뒤 대상을 읽으므로, 위 두 경우에는 기존 값을 임시 변수로 먼저 읽고 그 임시 변수에 `CompoundAssign`을 적용한 뒤 대상에 저장한다([RFC-0022](../../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md), [실행 검증](../../../crates/avocet-cli/tests/compound_assignment_order_e2e.rs)). 그 밖의 복합 대입은 명령 하나로 남는다.
 
+Map 항목 안의 필드나 원소는 항목을 임시 변수로 읽어 고친 뒤 다시 저장한다. 읽기는 우변이나 인자를 실행한 뒤에 한다. 먼저 읽으면 그동안 항목이 받은 변경을 다시 저장할 때 덮어쓴다. 대입, `mut self` 메서드, 내장 변경 메서드, 가변 인자가 모두 자리를 정하는 단계(`lower_update_place`)와 항목을 읽는 단계(`stage_map_entries`)를 나누어 이 순서를 지킨다. 복합 대입은 기존 값을 우변보다 먼저 읽으므로 우변이 Map을 바꿀 수 있을 때만 항목을 두 번 읽는다([실행 검증](../../../crates/avocet-cli/tests/map_entry_update_order_e2e.rs)).
+
 호출이 `mut` 인자나 `mut self`로 갱신하는 변수를 일반 인자도 읽으면(`f(xs, xs)`) 그 힙 값도 임시 변수로 옮긴다. 피호출 함수가 빌린 값을 실행 중에 해제하거나 제자리에서 고치지 않게 하기 위해서다.
 
 그 밖의 피연산자는 그대로 빌리므로 `dup`이나 복사가 생기지 않는다. 범위 `for`의 끝과 간격은 본문이 바꿀 수 있어, `mut` 변수에서 온 값을 항상 옮긴다. HIR에서 펼치는 내장 메서드(`min`, `max`, `get`, `contains`, `index_of`, `fold`)는 [`core_methods.rs`](../../../crates/avocet-hir/src/lower/core_methods.rs)가 같은 순서로 수신자를 먼저 묶는다.

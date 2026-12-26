@@ -679,3 +679,50 @@ fn deprecated_api_is_tagged_in_diagnostics_completion_and_hover() {
     let markdown = hover[0]["result"]["contents"]["value"].as_str().unwrap();
     assert!(markdown.contains("**Deprecated** Use fee."), "{markdown}");
 }
+
+#[test]
+fn private_type_in_a_public_signature_is_reported_and_cleared_by_its_quick_fix() {
+    let mut server = LspServer::new();
+    let uri = "file:///workspace/src/api.avo";
+    let opened = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "avocet",
+                "version": 1,
+                "text": "struct P { n: i64 }\npub fn get(p: P) -> i64 { return p.n }\n"
+            }
+        }
+    }));
+    let diagnostics = opened[0]["params"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "E4028");
+    assert_eq!(
+        diagnostics[0]["range"]["start"],
+        json!({ "line": 1, "character": 14 })
+    );
+    let actions = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "textDocument/codeAction",
+        "params": {
+            "textDocument": { "uri": uri },
+            "range": diagnostics[0]["range"],
+            "context": { "diagnostics": diagnostics }
+        }
+    }));
+    let actions = actions[0]["result"].as_array().unwrap();
+    assert_eq!(actions.len(), 2, "{actions:?}");
+    let edit = &actions[0]["edit"]["changes"][uri][0];
+    let changed = server.handle_message(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": uri, "version": 2 },
+            "contentChanges": [{ "range": edit["range"], "text": edit["newText"] }]
+        }
+    }));
+    assert_eq!(changed[0]["params"]["diagnostics"], json!([]));
+}
