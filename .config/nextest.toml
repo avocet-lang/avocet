@@ -47,6 +47,12 @@ store-success-output = true
 [test-groups]
 link-heavy = { max-threads = 2 }
 
+# Each invalid shift case builds one native executable. Limit concurrent linkers while keeping
+# the default per-test timeout and all cases independently reported.
+[[profile.default.overrides]]
+filter = "package(=avocet-cli) & binary(=compound_shift_count_e2e) & test(/^shift_(left|right)(_assign)?_(300|negative|width)$/)"
+test-group = "link-heavy"
+
 # These end-to-end tests spawn many compiler processes, so they run alone.
 [[profile.default.overrides]]
 filter = "package(=avocet-cli) & test(/^release7_recipe_/)"

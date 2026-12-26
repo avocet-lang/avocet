@@ -123,7 +123,7 @@ pub fn main() {
 }
 
 #[test]
-fn compound_shift_literal_and_float_checks() {
+fn compound_shift_literal_and_float_type_checks() {
     let dir = std::env::temp_dir().join(format!(
         "avocet_compound_shift_checks_{}",
         std::process::id()
@@ -156,36 +156,64 @@ fn compound_shift_literal_and_float_checks() {
         assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).contains("E4001"));
     }
-    for count in ["300", "-1", "8"] {
-        for op in ["<<", ">>"] {
-            for compound in [false, true] {
-                let expr = if compound {
-                    format!("v {op}= {count}")
-                } else {
-                    format!("println(v {op} {count})")
-                };
-                fs::write(
-                    &source,
-                    format!("pub fn main() {{ let mut v = u8(1)\n {expr} }}"),
-                )
-                .unwrap();
-                let out = Command::new(env!("CARGO_BIN_EXE_avocet"))
-                    .arg("run")
-                    .arg(&source)
-                    .output()
-                    .unwrap();
-                let diagnostic = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                assert!(!out.status.success(), "{expr}");
-                assert!(
-                    diagnostic.contains("E3024") && diagnostic.contains(&format!("{count} (i64)")),
-                    "{expr}: {diagnostic}"
-                );
-            }
-        }
-    }
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn shift_count_traps(name: &str, count: &str, op: &str, compound: bool) {
+    let dir =
+        std::env::temp_dir().join(format!("avocet_shift_count_{name}_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("shift.avo");
+    let expr = if compound {
+        format!("v {op}= {count}")
+    } else {
+        format!("println(v {op} {count})")
+    };
+    fs::write(
+        &source,
+        format!("pub fn main() {{ let mut v = u8(1)\n {expr} }}"),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_avocet"))
+        .arg("run")
+        .arg(&source)
+        .output()
+        .unwrap();
+    let diagnostic = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.status.success(), "{expr}");
+    assert!(
+        diagnostic.contains("E3024") && diagnostic.contains(&format!("{count} (i64)")),
+        "{expr}: {diagnostic}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+macro_rules! shift_count_trap_tests {
+    ($( $name:ident: ($count:expr, $op:expr, $compound:expr) ),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                shift_count_traps(stringify!($name), $count, $op, $compound);
+            }
+        )+
+    };
+}
+
+shift_count_trap_tests! {
+    shift_left_300: ("300", "<<", false),
+    shift_left_assign_300: ("300", "<<", true),
+    shift_right_300: ("300", ">>", false),
+    shift_right_assign_300: ("300", ">>", true),
+    shift_left_negative: ("-1", "<<", false),
+    shift_left_assign_negative: ("-1", "<<", true),
+    shift_right_negative: ("-1", ">>", false),
+    shift_right_assign_negative: ("-1", ">>", true),
+    shift_left_width: ("8", "<<", false),
+    shift_left_assign_width: ("8", "<<", true),
+    shift_right_width: ("8", ">>", false),
+    shift_right_assign_width: ("8", ">>", true),
 }
