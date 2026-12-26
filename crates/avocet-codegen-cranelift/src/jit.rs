@@ -3560,11 +3560,13 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
 
         ctx.clear();
         ctx.func.signature = module.make_signature();
-        for param in &mir_fn.sig.params {
-            ctx.func
-                .signature
-                .params
-                .push(AbiParam::new(clif_val_ty(&param.ty)));
+        for param in &cfg.params {
+            let param_ty = if param.is_mut {
+                ptr_ty
+            } else {
+                clif_val_ty(&param.ty)
+            };
+            ctx.func.signature.params.push(AbiParam::new(param_ty));
         }
         ctx.func
             .signature
@@ -3577,7 +3579,8 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let frame_size = 8 * (2 + cfg.locals.len() + cfg.temps.len());
+        let layout = AsyncFrameLayout::new(cfg);
+        let frame_size = layout.size;
         let slot = builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
             u32::try_from(frame_size).map_err(|_| "async frame is too large")?,
@@ -3588,22 +3591,34 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
             builder.ins().stack_store(zero, slot, offset as i32);
         }
         let args = builder.block_params(entry).to_vec();
+        // The body works on a copy of a `mut` argument in the frame. The caller waits here, so
+        // its place cannot be used before the final value is stored back, also on cancellation.
+        let mut updated = Vec::new();
         for (param, arg) in cfg.params.iter().zip(args) {
-            let index = cfg
-                .locals
-                .iter()
-                .position(|local| local.id == param.local)
+            let offset = layout
+                .local(cfg, param.local)
                 .ok_or("missing async parameter slot")?;
-            builder
-                .ins()
-                .stack_store(arg, slot, frame_var_offset(index as u32));
+            let value = if param.is_mut {
+                let ty = clif_val_ty(&param.ty);
+                updated.push((arg, ty, offset));
+                builder.ins().load(ty, MemFlags::new(), arg, 0)
+            } else {
+                arg
+            };
+            builder.ins().stack_store(value, slot, offset);
         }
         let addr = builder.ins().stack_addr(ptr_ty, slot, 0);
         let poll_addr = builder.ins().func_addr(ptr_ty, poll);
         let call = builder.ins().call(run, &[poll_addr, addr]);
         let completed = builder.inst_results(call)[0];
-        let result = builder.ins().stack_load(types::I64, slot, 0);
-        let result = builder.ins().select(completed, result, zero);
+        for (place, ty, offset) in updated {
+            let value = builder.ins().stack_load(ty, slot, offset);
+            builder.ins().store(MemFlags::new(), value, place, 0);
+        }
+        let result_ty = clif_val_ty(&cfg.return_type);
+        let result = builder.ins().stack_load(result_ty, slot, 0);
+        let none = zero_value(&mut builder, result_ty);
+        let result = builder.ins().select(completed, result, none);
         builder.ins().return_(&[result]);
         builder.seal_all_blocks();
         builder.finalize();
@@ -3628,7 +3643,43 @@ pub(crate) fn compile_native_cfg_fn<M: Module>(
     )
 }
 
-// The frame starts with the result and the resume state, followed by locals and temporaries.
+/// The coroutine frame of an async body: the result, the resume state, then every local and
+/// temporary. `Id<T>` takes two words, any other value one.
+struct AsyncFrameLayout {
+    state: i32,
+    /// The offsets of the locals, then of the temporaries.
+    vars: Vec<i32>,
+    size: usize,
+}
+
+impl AsyncFrameLayout {
+    fn new(cfg: &avocet_mir::MirCfgBody) -> Self {
+        let size_of = |ty: &Ty| clif_val_ty(ty).bytes().max(8) as usize;
+        let state = size_of(&cfg.return_type);
+        let mut size = state + 8;
+        let tys = cfg.locals.iter().map(|l| &l.ty);
+        let vars = tys
+            .chain(cfg.temps.iter().map(|t| &t.ty))
+            .map(|ty| {
+                let offset = size as i32;
+                size += size_of(ty);
+                offset
+            })
+            .collect();
+        Self {
+            state: state as i32,
+            vars,
+            size,
+        }
+    }
+
+    fn local(&self, cfg: &avocet_mir::MirCfgBody, id: avocet_hir::LocalId) -> Option<i32> {
+        let index = cfg.locals.iter().position(|local| local.id == id)?;
+        Some(self.vars[index])
+    }
+}
+
+// The words a spawned task starts with: its result and trap, followed by the captures.
 fn frame_var_offset(index: u32) -> i32 {
     16 + (index as i32) * 8
 }
@@ -4039,7 +4090,10 @@ fn compile_native_cfg_body<M: Module>(
             spawn_adapters.insert(callee.clone(), adapters);
         }
     }
-    let ret_clif_ty = clif_val_ty(&cfg.return_type);
+    let ret_val_ty = clif_val_ty(&cfg.return_type);
+    // A poll function returns its status; the result goes into the frame.
+    let ret_clif_ty = if polling { types::I64 } else { ret_val_ty };
+    let frame_layout = AsyncFrameLayout::new(cfg);
     // A failed `assert` names its test, like the tree translator's assertion traps. The trap
     // operands are registered up front, keyed by instruction address, because calls borrow
     // the trap table while the body is emitted.
@@ -4721,7 +4775,7 @@ fn compile_native_cfg_body<M: Module>(
             temp_vars.insert(t.id.0, (v, ct, t.ty.clone()));
         }
         let ret_var = Variable::from_u32(next_var);
-        builder.declare_var(ret_var, ret_clif_ty);
+        builder.declare_var(ret_var, ret_val_ty);
 
         // Locals whose address C takes via `ffi.addr_of(mut x)` live in stack slots so foreign
         // writes through the pointer are observed by every subsequent read.
@@ -4801,19 +4855,27 @@ fn compile_native_cfg_body<M: Module>(
         let entry_params: Vec<Value> = builder.block_params(entry).to_vec();
         let frame = polling.then(|| entry_params[0]);
         let mut resume_sites = HashMap::new();
+        let frame_vars: Vec<(Variable, Type, i32)> = cfg
+            .locals
+            .iter()
+            .map(|l| &local_vars[&l.id.0])
+            .chain(cfg.temps.iter().map(|t| &temp_vars[&t.id.0]))
+            .zip(&frame_layout.vars)
+            .map(|(&(var, ty, _), &offset)| (var, ty, offset))
+            .collect();
         let reload_frame = |builder: &mut FunctionBuilder<'_>, frame| {
-            for index in 0..next_var {
-                let value =
-                    builder
-                        .ins()
-                        .load(types::I64, MemFlags::new(), frame, frame_var_offset(index));
-                builder.def_var(Variable::from_u32(index), value);
+            for &(var, ty, offset) in &frame_vars {
+                let value = builder.ins().load(ty, MemFlags::new(), frame, offset);
+                builder.def_var(var, value);
             }
         };
-        let mut mut_params: Vec<(usize, Value)> = Vec::new();
+        // `(local, base, offset)`: where a `return` stores the value of a `mut` parameter.
+        let mut mut_params: Vec<(usize, Value, i32)> = Vec::new();
         let mut mut_heap_param_ids: HashSet<usize> = HashSet::new();
         if let Some(frame) = frame {
-            let state = builder.ins().load(types::I64, MemFlags::new(), frame, 8);
+            let state = builder
+                .ins()
+                .load(types::I64, MemFlags::new(), frame, frame_layout.state);
             let mut dispatch = Switch::new();
             for (index, inst) in cfg
                 .blocks
@@ -4833,8 +4895,17 @@ fn compile_native_cfg_body<M: Module>(
             dispatch.emit(&mut builder, state, blocks[0]);
             builder.switch_to_block(blocks[0]);
             reload_frame(&mut builder, frame);
-            let zero = builder.ins().iconst(types::I64, 0);
+            let zero = zero_value(&mut builder, ret_val_ty);
             builder.def_var(ret_var, zero);
+            for p in cfg.params.iter().filter(|p| p.is_mut) {
+                let offset = frame_layout
+                    .local(cfg, p.local)
+                    .ok_or("missing async parameter slot")?;
+                mut_params.push((p.local.0, frame, offset));
+                if avocet_mir::needs_rc(&p.ty) {
+                    mut_heap_param_ids.insert(p.local.0);
+                }
+            }
         }
         for (idx, p) in cfg.params.iter().enumerate().filter(|_| !polling) {
             if let Some(&(_, ct, _)) = local_vars.get(&p.local.0) {
@@ -4843,7 +4914,7 @@ fn compile_native_cfg_body<M: Module>(
                         .ins()
                         .load(ct, MemFlags::new(), entry_params[idx], 0);
                     write_local(&mut builder, p.local.0, value, &local_vars);
-                    mut_params.push((p.local.0, entry_params[idx]));
+                    mut_params.push((p.local.0, entry_params[idx], 0));
                     if avocet_mir::needs_rc(&p.ty) {
                         mut_heap_param_ids.insert(p.local.0);
                     }
@@ -4853,9 +4924,9 @@ fn compile_native_cfg_body<M: Module>(
             }
         }
         let write_back = |builder: &mut FunctionBuilder<'_>| {
-            for &(id, ptr) in &mut_params {
+            for &(id, ptr, offset) in &mut_params {
                 let value = read_local(builder, id, &local_vars);
-                builder.ins().store(MemFlags::new(), value, ptr, 0);
+                builder.ins().store(MemFlags::new(), value, ptr, offset);
             }
         };
 
@@ -5318,6 +5389,51 @@ fn compile_native_cfg_body<M: Module>(
                 return Ok(emit_cfg_bitop(builder, binary, lhs, rhs, ty));
             }
             emit_cfg_binop(builder, binary, lhs, rhs, ty.is_float())
+        };
+
+        // The address of each heap field or element passed by `mut`. Copy-on-write has run and
+        // evaluating the arguments checked the indexes, so the call updates it in place.
+        let mut_arg_addresses = |builder: &mut FunctionBuilder<'_>,
+                                 args: &[avocet_mir::MirCfgArg],
+                                 strings: &mut LocalStringSource<'_>,
+                                 local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+                                 temp_vars: &HashMap<usize, (Variable, Type, Ty)>|
+         -> Result<HashMap<usize, Value>, String> {
+            let mut addresses = HashMap::new();
+            for (i, arg) in args.iter().enumerate().filter(|(_, arg)| arg.pass_by_mut) {
+                let address = match &arg.operand {
+                    MirOperand::Place(MirPlace::Field { base, field }) => {
+                        let (record, ty) =
+                            eval_place(builder, base, strings, local_vars, temp_vars)?;
+                        let (offset, _) = meta
+                            .record_slot(&ty, field)
+                            .ok_or_else(|| format!("unknown field '{field}' of {ty}"))?;
+                        builder.ins().iadd_imm(record, offset as i64)
+                    }
+                    MirOperand::Place(MirPlace::Index { base, index, .. }) => {
+                        let (list, ty) = eval_place(builder, base, strings, local_vars, temp_vars)?;
+                        let Ty::List(elem) = ty else {
+                            return Err(format!("unsupported native 'mut' element of {ty}"));
+                        };
+                        let (index, _) = eval_op(builder, index, strings, local_vars, temp_vars)?;
+                        let data = builder.ins().load(
+                            ptr_ty,
+                            MemFlags::trusted(),
+                            list,
+                            avocet_rt::AVOCET_LIST_DATA_OFFSET as i32,
+                        );
+                        list_elem_addr(
+                            builder,
+                            data,
+                            index,
+                            list_element_stride(&elem, meta.structs),
+                        )
+                    }
+                    _ => continue,
+                };
+                addresses.insert(i, address);
+            }
+            Ok(addresses)
         };
 
         // MVS copy-on-write: before an in-place update writes into the record, tuple, list or
@@ -5817,7 +5933,8 @@ fn compile_native_cfg_body<M: Module>(
                     .call(core_refs["avocet_task_restore_trap"], &[trap]);
                 let ready = builder.create_block();
                 let joined = builder.create_block();
-                builder.append_block_param(joined, types::I64);
+                let result_clif_ty = clif_val_ty(result_ty);
+                builder.append_block_param(joined, result_clif_ty);
                 let cancelled = builder.create_block();
                 let abort = builder.create_block();
                 let worker_failed = builder.ins().icmp_imm(IntCC::NotEqual, trap, 0);
@@ -5830,7 +5947,7 @@ fn compile_native_cfg_body<M: Module>(
                     .ins()
                     .call(core_refs["avocet_task_current_cancelled"], &[]);
                 let current = builder.inst_results(current)[0];
-                let zero = builder.ins().iconst(types::I64, 0);
+                let zero = zero_value(builder, result_clif_ty);
                 let unexpected = builder.create_block();
                 builder
                     .ins()
@@ -5853,7 +5970,7 @@ fn compile_native_cfg_body<M: Module>(
                 let zero = zero_value(builder, ret_clif_ty);
                 builder.ins().return_(&[zero]);
                 builder.switch_to_block(ready);
-                let result = builder.ins().stack_load(types::I64, slot, 0);
+                let result = builder.ins().stack_load(result_clif_ty, slot, 0);
                 if avocet_mir::needs_rc(result_ty) {
                     builder.ins().call(rt.dup, &[result]);
                 }
@@ -7014,17 +7131,14 @@ fn compile_native_cfg_body<M: Module>(
                                 &local_vars,
                                 &temp_vars,
                             )?;
-                            for index in 0..next_var {
-                                let value = builder.use_var(Variable::from_u32(index));
-                                builder.ins().store(
-                                    MemFlags::new(),
-                                    value,
-                                    frame,
-                                    frame_var_offset(index),
-                                );
+                            for &(var, _, offset) in &frame_vars {
+                                let value = builder.use_var(var);
+                                builder.ins().store(MemFlags::new(), value, frame, offset);
                             }
                             let state = builder.ins().iconst(types::I64, state);
-                            builder.ins().store(MemFlags::new(), state, frame, 8);
+                            builder
+                                .ins()
+                                .store(MemFlags::new(), state, frame, frame_layout.state);
                             let suspend = builder.create_block();
                             let positive =
                                 builder.ins().icmp_imm(IntCC::SignedGreaterThan, delay, 0);
@@ -7066,11 +7180,20 @@ fn compile_native_cfg_body<M: Module>(
                         let spills = if c_refs.contains_key(callee.as_str()) {
                             Vec::new()
                         } else {
+                            let addresses = mut_arg_addresses(
+                                &mut builder,
+                                &args,
+                                &mut local_strings,
+                                &local_vars,
+                                &temp_vars,
+                            )?;
                             spill_mut_args(
                                 &mut builder,
                                 &args,
                                 &mut values,
+                                &addresses,
                                 &local_vars,
+                                &temp_vars,
                                 &addr_of_slots,
                                 ptr_ty,
                             )?
@@ -7706,11 +7829,20 @@ fn compile_native_cfg_body<M: Module>(
                                 let spills = if c_refs.contains_key(callee.as_str()) {
                                     Vec::new()
                                 } else {
+                                    let addresses = mut_arg_addresses(
+                                        &mut builder,
+                                        &args,
+                                        &mut local_strings,
+                                        &local_vars,
+                                        &temp_vars,
+                                    )?;
                                     spill_mut_args(
                                         &mut builder,
                                         &args,
                                         &mut values,
+                                        &addresses,
                                         &local_vars,
+                                        &temp_vars,
                                         &addr_of_slots,
                                         ptr_ty,
                                     )?
@@ -8859,35 +8991,46 @@ fn emit_invariant_condition(
     })
 }
 
-/// Passes `mut` arguments by address: each one, a local, is copied into a fresh stack slot
-/// whose address replaces its value. [`reload_mut_args`] copies the callee's writes back;
-/// MVS gives the callee exclusive access, so nothing observes the copy in between.
+/// Passes `mut` arguments by address. A binding is copied into a fresh stack slot whose address
+/// replaces its value, and [`reload_mut_args`] copies the callee's writes back; MVS gives the
+/// callee exclusive access, so nothing observes the copy in between. A field or element that
+/// holds a heap value already has an address, in `addresses`.
+#[allow(clippy::too_many_arguments)]
 fn spill_mut_args(
     builder: &mut FunctionBuilder<'_>,
     args: &[avocet_mir::MirCfgArg],
     values: &mut [(Value, Ty)],
+    addresses: &HashMap<usize, Value>,
     local_vars: &HashMap<usize, (Variable, Type, Ty)>,
+    temp_vars: &HashMap<usize, (Variable, Type, Ty)>,
     addr_of_slots: &HashMap<usize, StackSlot>,
     ptr_ty: Type,
 ) -> Result<Vec<(Variable, StackSlot, Type)>, String> {
     let mut spills = Vec::new();
-    for (arg, value) in args.iter().zip(values.iter_mut()) {
+    for (i, (arg, value)) in args.iter().zip(values.iter_mut()).enumerate() {
         if !arg.pass_by_mut {
             continue;
         }
-        let MirOperand::Place(MirPlace::Local { id, .. }) = &arg.operand else {
-            return Err(format!("unsupported native 'mut' argument {}", arg.operand));
-        };
-        if let Some(&slot) = addr_of_slots.get(&id.0) {
-            value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+        if let Some(&address) = addresses.get(&i) {
+            value.0 = address;
             continue;
         }
-        let (var, ct, _) = local_vars[&id.0];
+        let (var, ct, _) = match &arg.operand {
+            MirOperand::Place(MirPlace::Local { id, .. }) => {
+                if let Some(&slot) = addr_of_slots.get(&id.0) {
+                    value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
+                    continue;
+                }
+                &local_vars[&id.0]
+            }
+            MirOperand::Place(MirPlace::Temp(id)) => &temp_vars[&id.0],
+            other => return Err(format!("unsupported native 'mut' argument {other}")),
+        };
         let slot =
             builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         builder.ins().stack_store(value.0, slot, 0);
         value.0 = builder.ins().stack_addr(ptr_ty, slot, 0);
-        spills.push((var, slot, ct));
+        spills.push((*var, slot, *ct));
     }
     Ok(spills)
 }

@@ -3780,8 +3780,10 @@ impl<'a> FnLowerer<'a> {
         ops: &mut Vec<MlirOp>,
     ) -> (MlirValue, MlirType) {
         match &arg.operand {
-            MirOperand::Place(MirPlace::Local { id, .. }) => {
-                if let Some((slot, _)) = self.slotted.get(&SlotKey::Local(id.0)) {
+            MirOperand::Place(place @ (MirPlace::Local { .. } | MirPlace::Temp(_))) => {
+                if let Some(key) = place_root_slot(place)
+                    && let Some((slot, _)) = self.slotted.get(&key)
+                {
                     return (slot.clone(), MlirType::AvocetPtr);
                 }
             }
@@ -7422,7 +7424,18 @@ fn lower_cfg_body(
             });
         }
     }
-    if !async_poll_frame {
+    // The frame keeps the address of a `mut` argument: the caller waits for the whole call, so
+    // its place outlives every suspension.
+    let mut async_ref_params: Vec<usize> = Vec::new();
+    if async_poll_frame {
+        for (idx, p) in cfg.params.iter().enumerate() {
+            if by_slot_param(idx, p) {
+                async_param_offsets.push((idx, async_next_offset));
+                async_ref_params.push(idx);
+                async_next_offset += 8;
+            }
+        }
+    } else {
         for (idx, p) in cfg.params.iter().enumerate() {
             if by_slot_param(idx, p) {
                 continue;
@@ -7987,6 +8000,12 @@ fn lower_cfg_body(
             fn_attrs.push((
                 format!("avocet.async_param_offset_{param_idx}"),
                 MlirAttr::Int(offset),
+            ));
+        }
+        for param_idx in async_ref_params {
+            fn_attrs.push((
+                format!("avocet.async_param_ref_{param_idx}"),
+                MlirAttr::Bool(true),
             ));
         }
     }

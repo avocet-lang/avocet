@@ -178,7 +178,12 @@ pub(super) fn compile_adapters<M: Module>(
         .map(|(i, ty)| MirCfgParam {
             local: avocet_hir::LocalId(i),
             name: format!("capture_{i}"),
-            ty: ty.clone(),
+            // The adapter passes raw words, and a float has nothing to release.
+            ty: if matches!(ty, Ty::F32 | Ty::F64) {
+                Ty::I64
+            } else {
+                ty.clone()
+            },
             is_mut: false,
             ownership: ParamOwnership::Owned,
         })
@@ -263,8 +268,13 @@ pub(super) fn compile_adapters<M: Module>(
         let frame = builder.block_params(entry)[0];
         let mut args: Vec<_> = (0..captures.len())
             .map(|index| {
+                let float = polling && matches!(captures[index], Ty::F32 | Ty::F64);
                 builder.ins().load(
-                    types::I64,
+                    if float {
+                        super::clif_val_ty(&captures[index])
+                    } else {
+                        types::I64
+                    },
                     MemFlags::new(),
                     frame,
                     super::frame_var_offset(index as u32),

@@ -37,7 +37,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 
 ## Algorithms
 
-1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다. `MirCfgLocal::borrowed`인 지역 변수(인라인한 `sort_by` 비교자의 `mut` 없는 매개변수)도 `Borrowed` 매개변수처럼 다룬다. 원소에 묶을 때와 읽을 때는 `dup`이나 `drop`이 없고, 소유가 필요한 위치로 넘길 때만 `dup`한다.
+1. **빌림 추론.** 읽기만 하는 매개변수는 `Borrowed`로 시작한다. 안전하고 이득이 있는 매개변수만 `Owned`로 바꾼다. `MirCfgLocal::borrowed`인 지역 변수(인라인한 `sort_by` 비교자의 `mut` 없는 매개변수)도 `Borrowed` 매개변수처럼 다룬다. 원소에 묶을 때와 읽을 때는 `dup`이나 `drop`이 없고, 소유가 필요한 위치로 넘길 때만 `dup`한다. 비동기 함수의 매개변수는 항상 `Borrowed`다. 이미 취소된 태스크가 호출하면 본문이 시작되지 않아 `Owned` 인자를 해제할 곳이 없다.
 2. **생존 분석.** CFG를 역방향으로 고정점까지 분석해 각 지점에서 살아 있는 값을 구한다.
 3. **삽입.** 소유가 필요한 위치(`return`, `let`, 구조체·리스트·튜플·맵 초기화, `Ok`/`Err`/`Some`)에 값을 넘길 때, 이후에 쓰지 않으면 옮기고 쓰면 `dup`한다. 참조 카운팅 대상이 아닌 타입의 변수에 옮길 때는 `dup`하지 않는다(비교 함수의 `ffi.Ptr<T>` work stack, [DESIGN-FE-003](../frontend/structural-equality-lowering.md#재귀-record)). 마지막 사용 직후에 `drop`한다.
 4. **상쇄.** 사이에 값을 고치거나 소비하는 명령이 없는 같은 블록의 `dup(x)`…`drop(x)`를 지운다.
@@ -55,6 +55,7 @@ MIR에 `dup`과 `drop`을 넣어 힙 값의 소유권을 명시한다. 목표는
 | 상자와 payload의 소유권 구분 | [`atomic_promotion_tests.rs`](../../../crates/avocet-mir/tests/atomic_promotion_tests.rs)의 `boxes_are_counted_apart_from_their_payload`, [`optional_time_values_e2e.rs`](../../../crates/avocet-cli/tests/optional_time_values_e2e.rs) |
 | 원자적 승격 | CI의 TSAN 작업 |
 | 빌린 비교자 매개변수 | [`mvs_copy_on_write_tests.rs`](../../../crates/avocet-mir/tests/mvs_copy_on_write_tests.rs)의 MIR 검사, [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 JIT·Debug·LLVM Release 실행 |
+| 비동기 프레임과 취소 | [`async_frame_values_e2e.rs`](../../../crates/avocet-cli/tests/async_frame_values_e2e.rs)의 세 네이티브 경로 실행과 엄격 할당 감사 |
 
 ## Implementation Status
 

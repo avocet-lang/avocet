@@ -419,9 +419,6 @@ impl Outliner {
         {
             return None;
         }
-        if kind == "spawn" && matches!(expr.ty, Ty::F32 | Ty::F64) {
-            return None;
-        }
         let function_params: Vec<_> = params
             .iter()
             .map(|p| &locals[p.local_id.0])

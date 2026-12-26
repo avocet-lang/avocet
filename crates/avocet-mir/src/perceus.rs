@@ -68,7 +68,10 @@ pub(crate) fn run_perceus_with_imports(
             &mut f.cfg,
             // Cross-module generic instances keep borrowing: callers lowered before the
             // instance existed assumed so (see `cross_module`).
+            // An async function borrows too: a cancelled caller never starts its body, which
+            // then could not release an owned argument.
             !f.sig.name.starts_with('$')
+                && !f.sig.is_async
                 && !crate::cross_module::is_cross_module_instance(&f.sig.name)
                 && may_promote(&f.contracts),
         );
@@ -84,6 +87,7 @@ pub(crate) fn run_perceus_with_imports(
                 // Trait impl methods follow a uniform Borrowed calling convention: upstream
                 // generic functions bounded on the trait lower before downstream impls exist.
                 imp.trait_name.is_none()
+                    && !m.sig.is_async
                     && !crate::cross_module::is_cross_module_instance(&m.sig.name)
                     && may_promote(&m.contracts),
             );

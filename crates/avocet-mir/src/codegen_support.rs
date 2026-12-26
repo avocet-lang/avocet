@@ -55,43 +55,9 @@ struct Visitor<'a, 'd> {
     in_defer: bool,
 }
 
-/// Frame slots use machine words. The backend checks the layouts of heap values.
-pub fn native_async_frame_supported(f: &MirFn) -> bool {
-    let word = |ty: &Ty| {
-        !matches!(
-            ty,
-            Ty::F32 | Ty::F64 | Ty::U64 | Ty::Map { .. } | Ty::Fn { .. } | Ty::Error
-        )
-    };
-    f.sig.is_async
-        && word(&f.cfg.return_type)
-        && f.cfg.params.iter().all(|p| !p.is_mut && word(&p.ty))
-        && f.cfg.locals.iter().all(|l| word(&l.ty))
-        && f.cfg.temps.iter().all(|t| word(&t.ty))
-}
-
 impl Visitor<'_, '_> {
     fn visit_fn(&mut self, f: &MirFn) {
-        self.async_frame = native_async_frame_supported(f);
-        if f.sig.is_async && !self.async_frame && self.reported.insert(f.sig.span) {
-            let mut diagnostic = Diagnostic::builder(
-                ErrorCode::E4017,
-                "Native async frames require supported word-sized values and immutable parameters.",
-            )
-            .with_span(self.source.diagnostic_span(
-                f.sig.span,
-                SpanRole::Primary,
-                None,
-                true,
-            ));
-            if f.cfg.params.iter().any(|param| param.is_mut) {
-                diagnostic = diagnostic.with_patch(Patch::review_unsupported_operation(
-                    "Review how the async function returns updates",
-                    "Consider passing an owned value and returning its updated state to the caller. Review mutation visibility and cancellation semantics before changing the signature.",
-                ));
-            }
-            self.out.push(diagnostic.build());
-        }
+        self.async_frame = f.sig.is_async;
         self.block(&f.body);
     }
 
@@ -227,11 +193,10 @@ impl Visitor<'_, '_> {
                     _ => {}
                 }
                 for (i, a) in args.iter().enumerate() {
+                    // C and Python write through the address of a variable (`ffi.addr_of`, D4).
                     if a.pass_by_mut
-                        && matches!(
-                            callee,
-                            MirCallee::Function(_) | MirCallee::ImportedFunction { .. }
-                        )
+                        && matches!(callee, MirCallee::ImportedFunction { module, .. }
+                            if module == "ffi" || avocet_ffi::is_foreign_module(module))
                         && !matches!(a.expr.kind, MirExprKind::Local(_))
                     {
                         self.report(

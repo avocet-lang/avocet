@@ -690,6 +690,21 @@ impl<'a> CfgFnBuilder<'a> {
             } => {
                 let (place, writebacks) =
                     self.lower_mutable_place(target, *op != AssignOp::Assign, &[value]);
+                // A compound assignment reads its target before the right side runs (RFC-0022).
+                // `CompoundAssign` reads it afterwards, so when that can be observed the operator
+                // works on the value read here, and only a result that did not trap is stored.
+                let early_read = (*op != AssignOp::Assign
+                    && !self.terminated
+                    && evaluation_order::must_read_before(&place, &[value]))
+                .then(|| {
+                    let old = self.new_temp(target.ty.clone());
+                    self.push_inst(MirInst::Assign {
+                        place: MirPlace::Temp(old),
+                        rvalue: MirRvalue::Use(MirOperand::Place(place.clone())),
+                        span: target.span,
+                    });
+                    MirPlace::Temp(old)
+                });
                 let val_op = self.lower_expr(value);
                 if self.terminated {
                     return;
@@ -717,45 +732,23 @@ impl<'a> CfgFnBuilder<'a> {
                         *span
                     };
                     self.push_inst(MirInst::CompoundAssign {
-                        place: place.clone(),
+                        place: early_read.clone().unwrap_or_else(|| place.clone()),
                         op: *op,
                         operand: val_op,
                         place_ty: target.ty.clone(),
                         operand_ty: value.ty.clone(),
                         span: compound_span,
                     });
-                }
-
-                // If assigning to a field of a struct with invariants, verify invariant immediately
-                // before writing back any staged map entries.
-                if let MirExprKind::Field { base, .. } = &target.kind
-                    && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&base.ty)
-                {
-                    let record = match &place {
-                        MirPlace::Field { base, .. } => Some(MirOperand::Place((**base).clone())),
-                        _ => None,
-                    };
-                    let base_label = self.ctx.source.slice(base.span).trim().to_string();
-                    let struct_name = struct_name.to_string();
-                    let clauses: Vec<(String, ByteSpan)> = invs
-                        .iter()
-                        .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
-                        .collect();
-                    for (cond, inv_span) in clauses {
-                        self.push_inst(MirInst::ContractCheck {
-                            kind: ContractCheckKind::Invariant {
-                                struct_name: struct_name.clone(),
-                                phase: InvariantPhase::FieldAssign,
-                            },
-                            condition: cond,
-                            target: Some(base_label.clone()),
-                            operand: record.clone(),
-                            message: None,
-                            site: Some(target.span),
-                            span: inv_span,
+                    if let Some(result) = early_read {
+                        self.push_inst(MirInst::Assign {
+                            place: place.clone(),
+                            rvalue: MirRvalue::Use(MirOperand::Place(result)),
+                            span: *span,
                         });
                     }
                 }
+
+                self.check_field_invariants(target, &place);
                 self.emit_map_writebacks(writebacks);
             }
             MirStmt::Return { value, span } => {
@@ -1508,32 +1501,7 @@ impl<'a> CfgFnBuilder<'a> {
                     key_op = self.assign_temp(index.ty.clone(), MirRvalue::Use(key_op), index.span);
                 }
                 let site = self.index_site(base, index);
-                let entry_temp = self.new_temp(expr.ty.clone());
-                if !self.terminated {
-                    let rvalue = if self.ctx.native_tasks {
-                        MirRvalue::Call {
-                            callee: "value.__map_get".into(),
-                            args: [MirOperand::Place(map_place.clone()), key_op.clone()]
-                                .into_iter()
-                                .map(|operand| MirCfgArg {
-                                    operand,
-                                    pass_by_mut: false,
-                                })
-                                .collect(),
-                        }
-                    } else {
-                        MirRvalue::Use(MirOperand::Place(MirPlace::Index {
-                            base: Box::new(map_place.clone()),
-                            index: Box::new(key_op.clone()),
-                            site,
-                        }))
-                    };
-                    self.push_inst(MirInst::Assign {
-                        place: MirPlace::Temp(entry_temp),
-                        rvalue,
-                        span: expr.span,
-                    });
-                }
+                let entry_temp = self.read_map_entry(&map_place, &key_op, site, expr);
                 writebacks.push(MapWriteBack {
                     map_place,
                     key: key_op,
@@ -1561,6 +1529,138 @@ impl<'a> CfgFnBuilder<'a> {
             }
             _ => (self.lower_place(expr, later), Vec::new()),
         }
+    }
+
+    /// Checks the invariants of a record after `place`, one of its fields named by `target`, was
+    /// updated, before any staged map entry is written back.
+    fn check_field_invariants(&mut self, target: &MirExpr, place: &MirPlace) {
+        if let MirExprKind::Field { base, .. } = &target.kind
+            && let Some((struct_name, invs)) = self.ctx.invariants_for_ty(&base.ty)
+        {
+            let record = match place {
+                MirPlace::Field { base, .. } => Some(MirOperand::Place((**base).clone())),
+                _ => None,
+            };
+            let base_label = self.ctx.source.slice(base.span).trim().to_string();
+            let struct_name = struct_name.to_string();
+            let clauses: Vec<(String, ByteSpan)> = invs
+                .iter()
+                .map(|inv| (strip_contract_keyword(&inv.raw_text, "invariant"), inv.span))
+                .collect();
+            for (cond, inv_span) in clauses {
+                self.push_inst(MirInst::ContractCheck {
+                    kind: ContractCheckKind::Invariant {
+                        struct_name: struct_name.clone(),
+                        phase: InvariantPhase::FieldAssign,
+                    },
+                    condition: cond,
+                    target: Some(base_label.clone()),
+                    operand: record.clone(),
+                    message: None,
+                    site: Some(target.span),
+                    span: inv_span,
+                });
+            }
+        }
+    }
+
+    /// Names the storage a non-local `mut` argument updates. Its indexes and keys are evaluated
+    /// here, once, and keep their value even if the call changes the variables they came from.
+    fn lower_mut_argument_place(&mut self, expr: &MirExpr, later: &[&MirExpr]) -> MirPlace {
+        let mut place = self.lower_place(expr, later);
+        let mut cur = &mut place;
+        loop {
+            match cur {
+                MirPlace::Field { base, .. } => cur = base,
+                MirPlace::Index { base, index, .. } => {
+                    if let MirOperand::Place(MirPlace::Local { id, .. }) = &**index
+                        && let Some(local) = self.locals.get(id.0)
+                        && local.is_mut
+                    {
+                        let read = MirRvalue::Use((**index).clone());
+                        **index = self.assign_temp(local.ty.clone(), read, expr.span);
+                    }
+                    cur = base;
+                }
+                _ => return place,
+            }
+        }
+    }
+
+    /// Replaces each Map entry on the way to `place`, the lowered `expr`, by an owned temporary
+    /// that holds its current value, as [`Self::lower_mutable_place`] does while lowering.
+    fn stage_map_entries(
+        &mut self,
+        expr: &MirExpr,
+        place: MirPlace,
+        stage_leaf_map: bool,
+    ) -> (MirPlace, Vec<MapWriteBack>) {
+        match (&expr.kind, place) {
+            (MirExprKind::Field { base: expr, .. }, MirPlace::Field { base, field }) => {
+                let (base, writebacks) = self.stage_map_entries(expr, *base, true);
+                let base = Box::new(base);
+                (MirPlace::Field { base, field }, writebacks)
+            }
+            (
+                MirExprKind::Index {
+                    base: container, ..
+                },
+                MirPlace::Index { base, index, site },
+            ) => {
+                let (base, mut writebacks) = self.stage_map_entries(container, *base, true);
+                if !(stage_leaf_map && matches!(container.ty, Ty::Map { .. })) {
+                    let base = Box::new(base);
+                    return (MirPlace::Index { base, index, site }, writebacks);
+                }
+                let entry_temp = self.read_map_entry(&base, &index, site, expr);
+                writebacks.push(MapWriteBack {
+                    map_place: base,
+                    key: *index,
+                    site,
+                    entry_temp,
+                    span: expr.span,
+                });
+                (MirPlace::Temp(entry_temp), writebacks)
+            }
+            (_, place) => (place, Vec::new()),
+        }
+    }
+
+    /// Reads the Map entry `expr` into an owned temporary.
+    fn read_map_entry(
+        &mut self,
+        map_place: &MirPlace,
+        key: &MirOperand,
+        site: (u32, u32),
+        expr: &MirExpr,
+    ) -> TempId {
+        let entry_temp = self.new_temp(expr.ty.clone());
+        if !self.terminated {
+            let rvalue = if self.ctx.native_tasks {
+                MirRvalue::Call {
+                    callee: "value.__map_get".into(),
+                    args: [MirOperand::Place(map_place.clone()), key.clone()]
+                        .into_iter()
+                        .map(|operand| MirCfgArg {
+                            operand,
+                            pass_by_mut: false,
+                        })
+                        .collect(),
+                }
+            } else {
+                MirRvalue::Use(MirOperand::Place(MirPlace::Index {
+                    base: Box::new(map_place.clone()),
+                    index: Box::new(key.clone()),
+                    site,
+                }))
+            };
+            self.push_inst(MirInst::Assign {
+                place: MirPlace::Temp(entry_temp),
+                rvalue,
+                span: expr.span,
+            });
+        }
+        entry_temp
     }
 
     fn emit_map_writebacks(&mut self, writebacks: Vec<MapWriteBack>) {
@@ -2192,6 +2292,25 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                 };
                 let foreign = avocet_ffi::is_foreign_callee(&callee_name);
+                // What the call itself updates while it runs.
+                let updated: Vec<&MirExpr> = match callee {
+                    MirCallee::Method {
+                        receiver,
+                        is_mut_self: true,
+                        ..
+                    } => Some(&**receiver),
+                    _ => None,
+                }
+                .into_iter()
+                .chain(
+                    args.iter()
+                        .filter(|arg| arg.pass_by_mut)
+                        .map(|arg| &arg.expr),
+                )
+                .collect();
+                // Fields and elements passed by `mut`: by address, or through a temporary.
+                let mut by_address: Vec<(&MirExpr, MirPlace)> = Vec::new();
+                let mut by_temp: Vec<(&MirExpr, MirPlace, TempId)> = Vec::new();
                 for (i, arg) in args.iter().enumerate() {
                     let op = match &arg.expr.kind {
                         MirExprKind::Call {
@@ -2214,13 +2333,60 @@ impl<'a> CfgFnBuilder<'a> {
                                 self.assign_temp(Ty::Str, MirRvalue::Use(owner), arg.expr.span)
                             }
                         }
+                        // Exclusive access lets a call update a field or element in place. A
+                        // scalar may be stored narrower than its parameter, and a Map entry has
+                        // no stable address: those go through a temporary that is stored back.
+                        MirExprKind::Field { .. } | MirExprKind::Index { .. }
+                            if arg.pass_by_mut && !foreign =>
+                        {
+                            let later = &arg_exprs[i + 1..];
+                            let place = self.lower_mut_argument_place(&arg.expr, later);
+                            if crate::needs_rc(&arg.expr.ty)
+                                && !Self::expr_has_map_index(&arg.expr, true)
+                            {
+                                by_address.push((&arg.expr, place.clone()));
+                                MirOperand::Place(place)
+                            } else {
+                                let temp = self.new_temp(arg.expr.ty.clone());
+                                by_temp.push((&arg.expr, place, temp));
+                                MirOperand::Place(MirPlace::Temp(temp))
+                            }
+                        }
                         // A `mut` argument is the variable itself, not its current value.
                         _ if arg.pass_by_mut => self.lower_expr(&arg.expr),
-                        _ => self.lower_operand(&arg.expr, &arg_exprs[i + 1..]),
+                        _ => {
+                            let op = self.lower_operand(&arg.expr, &arg_exprs[i + 1..]);
+                            match &op {
+                                // `f(xs, xs)`: the callee borrows the value `xs` had, so it needs
+                                // a reference of its own while the call updates `xs`.
+                                MirOperand::Place(place)
+                                    if !foreign
+                                        && !self.terminated
+                                        && crate::needs_rc(&arg.expr.ty)
+                                        && updated.iter().any(|target| {
+                                            evaluation_order::reads_root(place, target)
+                                        }) =>
+                                {
+                                    let read = MirRvalue::Use(op);
+                                    self.assign_temp(arg.expr.ty.clone(), read, arg.expr.span)
+                                }
+                                _ => op,
+                            }
+                        }
                     };
                     lowered_args.push(MirCfgArg {
                         operand: op,
                         pass_by_mut: arg.pass_by_mut,
+                    });
+                }
+
+                // Every argument has run: the call now reads what each place holds.
+                for (expr, place, temp) in &by_temp {
+                    let (source, _) = self.stage_map_entries(expr, place.clone(), true);
+                    self.push_inst(MirInst::Assign {
+                        place: MirPlace::Temp(*temp),
+                        rvalue: MirRvalue::Use(MirOperand::Place(source)),
+                        span: expr.span,
                     });
                 }
 
@@ -2366,6 +2532,21 @@ impl<'a> CfgFnBuilder<'a> {
                     self.emit_cancellation_checkpoint(expr.span);
                 }
                 self.emit_map_writebacks(map_writebacks);
+                // Map entries are read again, so that two arguments inside one entry both keep
+                // their update.
+                for (expr, place, temp) in by_temp {
+                    let (target, writebacks) = self.stage_map_entries(expr, place, false);
+                    self.push_inst(MirInst::Assign {
+                        place: target.clone(),
+                        rvalue: MirRvalue::Use(MirOperand::Place(MirPlace::Temp(temp))),
+                        span: expr.span,
+                    });
+                    self.check_field_invariants(expr, &target);
+                    self.emit_map_writebacks(writebacks);
+                }
+                for (expr, place) in by_address {
+                    self.check_field_invariants(expr, &place);
+                }
                 result
             }
             MirExprKind::Field { base, field } => {

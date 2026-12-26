@@ -35,6 +35,16 @@ related: [DESIGN-CG-001, DESIGN-CG-003, DESIGN-CG-004, DESIGN-MEM-006, DESIGN-RT
 
 `mut` 매개변수는 값의 주소를 넘긴다. 소유권은 [Perceus](../memory/perceus.md)가 정한 매개변수 방식을 따른다.
 
+필드·원소·맵 항목을 `mut` 인자로 넘기는 방식은 [CFG 하강](../../../crates/avocet-mir/src/cfg_builder.rs)이 정하며 백엔드는 다시 판단하지 않는다([실행 검증](../../../crates/avocet-cli/tests/mutable_place_arguments_e2e.rs)).
+
+| 인자 | 전달 |
+| --- | --- |
+| 힙 값을 담은 필드·원소 | [`insert_make_unique`](../../../crates/avocet-mir/src/uniqueness.rs)가 경로의 컨테이너를 단독 소유로 만든 뒤 그 자리의 주소 |
+| 스칼라 필드·원소 | 임시 변수에 읽어 그 주소를 넘기고, 호출 뒤 저장. 저장 폭이 매개변수보다 좁을 수 있다 |
+| 맵을 거치는 자리 | 임시 변수에 읽어 넘기고, 호출 뒤 항목을 다시 읽어 그 자리만 고친 다음 맵에 쓴다. 한 항목의 두 필드를 함께 넘겨도 갱신이 모두 남는다 |
+
+LLVM과 WASM은 힙 값의 주소를 `avocet.borrow_field`와 `avocet.borrow_index`로 계산한다.
+
 ### 두 워드 값
 
 Cranelift는 `i128`로 전달한다. Windows x64에서 Cranelift는 이를 연속한 두 워드로 나누지만 LLVM의 `i128`은 주소로 넘기고 `xmm0`로 반환하므로, LLVM은 이 플랫폼에서 `{ i64, i64 }`를 쓴다. 다른 네이티브 타깃에서는 LLVM의 `i128`이 Cranelift와 같은 규칙을 따른다. WASM은 두 개의 `i64`로 나눈다.

@@ -1,0 +1,23 @@
+struct Point {
+    x: i64
+    y: i64
+}
+
+fn swap(a: mut i64, b: mut i64) {
+    let saved = a
+    a = b
+    b = saved
+}
+
+pub fn swap_selected(points: mut [Point], left: i64, right: i64) {
+    swap(points[left].x, points[right].y)
+}
+
+test "swap fields of selected points" {
+    let mut points = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+
+    swap_selected(points, 0, 1)
+    assert points[0].x == 4 and points[1].y == 1
+    swap_selected(points, 1, 1)
+    assert points[1].x == 1 and points[1].y == 3
+}

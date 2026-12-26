@@ -598,3 +598,120 @@ fn call_beta(b: mut Beta) -> i64 {
         );
     }
 }
+
+#[test]
+fn loop_values_read_in_other_blocks_stay_on_stack() {
+    let code = r#"
+struct Rect {
+    x: i64
+    y: i64
+}
+
+fn read_across_branches() -> i64 {
+    let mut sum: i64 = 0
+    for i in 0..4 {
+        let r = Rect { x: i, y: i * 10 }
+        let xs = [i, i + 1]
+        if i > 1 {
+            sum = sum + r.x + xs[0]
+        }
+        if i < 3 {
+            sum = sum + r.y + xs[1]
+        }
+    }
+    return sum
+}
+
+fn carried_across_branches() -> i64 {
+    let mut kept = Rect { x: 0, y: 0 }
+    let mut list = [100, 200]
+    let mut sum: i64 = 0
+    for i in 0..4 {
+        let r = Rect { x: i, y: i * 10 }
+        let xs = [i, i + 1]
+        if list.contains(i) {
+            sum = sum + kept.x
+        }
+        if i == 1 {
+            kept = r
+        }
+        list = xs
+    }
+    return sum
+}
+"#;
+    let program = compile_mir("loop_branch_reads.avo", code);
+    for (name, stack) in [
+        ("read_across_branches", true),
+        ("carried_across_branches", false),
+    ] {
+        let cfg = fn_cfg(&program, name);
+        for local in ["r", "xs"] {
+            assert!(
+                cfg.locals
+                    .iter()
+                    .find(|l| l.name == local)
+                    .is_some_and(|l| l.stack_promoted == stack),
+                "`{local}` in {name}: expected stack_promoted == {stack}:\n{}",
+                cfg.dump()
+            );
+        }
+    }
+}
+
+#[test]
+fn only_values_used_after_a_suspension_leave_the_stack() {
+    let code = r#"
+struct P { x: i64, y: i64 }
+struct O { p: P }
+
+async fn after(k: i64) -> i64 {
+    let a = P { x: k, y: 1 }
+    let b = [k, 2]
+    let c = O { p: P { x: k, y: 3 } }
+    let d = c.p
+    task.sleep_ms(1)
+    return a.x + b[1] + d.y
+}
+
+async fn before(k: i64) -> i64 {
+    let a = P { x: k, y: 1 }
+    let b = [k, 2]
+    let n = a.x + b[1]
+    task.sleep_ms(1)
+    let d = [n, 4]
+    return d[0] + d[1]
+}
+
+async fn in_loop(k: i64) -> i64 {
+    let mut n = k
+    for i in 0..3 {
+        let a = P { x: i, y: 1 }
+        let b = [i, 2]
+        n += a.x + b[1]
+        task.sleep_ms(1)
+        let d = [i, 4]
+        n += d[0] + d[1]
+    }
+    return n
+}
+"#;
+    let program = compile_mir("suspension.avo", code);
+    for (name, locals, stack) in [
+        ("after", &["a", "b", "c"][..], false),
+        ("before", &["a", "b", "d"][..], true),
+        ("in_loop", &["a", "b", "d"][..], true),
+    ] {
+        let cfg = fn_cfg(&program, name);
+        for local in locals {
+            assert!(
+                cfg.locals
+                    .iter()
+                    .find(|l| l.name == *local)
+                    .is_some_and(|l| l.stack_promoted == stack),
+                "`{local}` in {name}: expected stack_promoted == {stack}:\n{}",
+                cfg.dump()
+            );
+        }
+    }
+}

@@ -250,10 +250,6 @@ fn pool_elem_supported(ctx: &TypeCtx<'_>, elem: &Ty) -> bool {
 /// Why `function` cannot be emitted by LLVM because of a type, if it cannot.
 fn unsupported_types(ctx: &TypeCtx<'_>, function: &avocet_mir::MirFn) -> Option<String> {
     let cfg = &function.cfg;
-    if function.sig.is_async && !avocet_mir::codegen_support::native_async_frame_supported(function)
-    {
-        return Some("unsupported async frame".into());
-    }
     if !supported_ty(ctx, &cfg.return_type) {
         return Some(format!("return type '{}'", cfg.return_type));
     }
@@ -740,6 +736,16 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                 | "avocet.const_none"
                 | "avocet.token_is_valid"
                 | "avocet.async_exit_none" => true,
+                // The address of a heap value inside a record, tuple or list (`mut` argument).
+                "avocet.borrow_field" => {
+                    result.is_some()
+                        && operands.len() == 1
+                        && attrs.iter().any(|(key, _)| key == "offset")
+                }
+                "avocet.borrow_index" => matches!(
+                    (operands.as_slice(), result),
+                    ([_, (_, MlirType::I64)], Some((_, MlirType::AvocetPtr)))
+                ),
                 "avocet.ffi_addr_of" => matches!(
                     (operands.as_slice(), result),
                     ([(_, MlirType::AvocetPtr)], Some((_, MlirType::AvocetObj)))

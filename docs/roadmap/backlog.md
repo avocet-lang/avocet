@@ -8,13 +8,17 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 
 - **연속한 튜플 인덱스 `v.0.0`:** 어휘 분석이 `0.0`을 실수로 읽어 `E1021`로 거부한다. `(v.0).0`은 통과한다. 두 명세가 이 표기를 허용하는지 정하고, 허용하지 않으면 괄호를 제안하는 진단을 검토한다. [숫자 변환 hotfix](../hotfix/completed/2026-12-26-typed-numeric-conversion.md)에서 발견했다.
 - **변환 인자로 쓴 큰 정수 리터럴:** `u64(18446744073709551615)`와 `f64(18446744073709551615)`는 인자를 `i64`로 읽어 `E4001`로 거부한다. `let n: u64 = 18446744073709551615`는 통과한다. 명세는 `f64(18446744073709551615)`를 변환의 예로 들지만 변환 인자인 리터럴의 타입은 정하지 않는다. 변환 대상 타입을 따를지, `i64`를 넘으면 `u64`로 볼지, 현재처럼 거부하고 명세의 예를 고칠지 정한다. [시프트 횟수 hotfix](../hotfix/completed/2026-12-26-compound-shift-count-type.md)에서 발견했다.
-- **복합 대입이 왼쪽 값을 읽는 시점:** 오른쪽이 같은 변수를 바꾸면 `n += f(n)`과 `n = n + f(n)`의 결과가 다르다. `n`이 1이고 `f`가 `mut` 인자에 10을 더한 뒤 1을 돌려주면 앞의 식은 12, 뒤의 식은 2다. 리스트 원소와 레코드 필드도 같은 차이를 보이며 JIT·LLVM Release·WASM의 결과는 서로 같다(2026-12-26, Windows에서 실행). 두 명세는 순서를 정하지 않는다. ① 왼쪽 값을 먼저 읽어 두 식을 같게 한다(권고: 왼쪽에서 오른쪽으로 평가하는 일반 규칙과 맞지만 모든 백엔드의 동작이 바뀐다). ② 현재처럼 오른쪽을 평가한 뒤 읽고 명세에 적는다. ③ 오른쪽이 대입 대상을 `mut`로 넘기면 컴파일 오류로 거부한다. 결정되면 [계획](../hotfix/2026-12-26-compound-assignment-evaluation.md)을 진행한다.
+- **취소된 태스크의 `await` 없는 비동기 호출:** 이미 취소된 태스크가 비동기 함수를 `await` 없이 호출하면 본문이 실행되지 않고 빈 결과가 돌아와 접근 위반으로 끝날 수 있다. 이 호출을 취소 검사점으로 볼지, 본문을 끝까지 실행할지, `await` 없는 호출을 진단할지 정한다. 동기 함수와 `defer` 안의 호출도 함께 정한다. [hotfix 계획](../hotfix/2026-12-26-cancelled-task-async-call.md)에 재현 사례가 있다.
 
 ## 결함
 
+- [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](../hotfix/2026-12-26-cancelled-task-async-call.md)
+- [공개 함수 시그니처의 비공개 타입](../hotfix/2026-12-26-public-function-private-types.md)
 - [깊이가 다른 옵션 비교](../hotfix/completed/2026-12-26-optional-depth-equality.md)
 - [WIT 공개 이름 충돌](../hotfix/completed/2026-12-26-wit-name-collisions.md)
 - [시프트 복합 대입의 횟수 타입 추론](../hotfix/completed/2026-12-26-compound-shift-count-type.md)
+- [비동기 함수의 스택 값을 중단 뒤에 읽음](../hotfix/completed/2026-12-26-async-stack-values.md)
+- [맵 원소의 부분 대입이 우변의 변경을 덮어씀](../hotfix/2026-12-26-map-entry-writeback.md)
 
 ## 언어
 
@@ -26,7 +30,7 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 - [트레이트 객체](../hotfix/2026-12-26-trait-objects.md)
 - [트레이트 기본 메서드](../hotfix/2026-12-26-trait-default-methods.md)
 - [가변 캡처 클로저](../hotfix/2026-12-26-mutable-closure-captures.md)
-- [복합 대입의 왼쪽 값 평가 시점](../hotfix/2026-12-26-compound-assignment-evaluation.md)
+- [복합 대입의 왼쪽 값 평가 시점](../hotfix/completed/2026-12-26-compound-assignment-evaluation.md)
 
 ## 컴파일러와 백엔드
 
@@ -42,7 +46,7 @@ LLVM 픽스처 및 Release 정책의 기존 완료 기록은 [0.1.7-w8~w9](sched
 - [WASM 다른 모듈 const](../hotfix/2026-12-26-wasm-imported-const.md)
 - [u64 함수 값](../hotfix/2026-12-26-u64-function-values.md)
 - [읽기 전용 인라인 호출의 참조 계수](../hotfix/2026-12-26-inline-borrowed-rc.md)
-- [반복문 레코드의 분기 읽기](../hotfix/2026-12-26-loop-record-branch-reads.md)
+- [반복문 레코드의 분기 읽기](../hotfix/completed/2026-12-26-loop-record-branch-reads.md)
 - [네이티브 맵의 미지원 값](../hotfix/2026-12-26-native-map-unsupported-values.md)
 - [태스크 스코프를 넘는 옵션 캡처](../hotfix/2026-12-26-task-scope-optional-captures.md)
 - [WASM 리스트 변경 메서드](../hotfix/2026-12-26-wasm-list-mutations.md)

@@ -26,6 +26,10 @@ CFG는 변수, 필드, 원소를 복사하지 않고 장소로 적으며, 그 �
 - 뒤의 피연산자가 장소의 변수에 대입하거나, 변수를 `mut`로 넘기거나, 내장 변경 메서드를 부른다. 소유 참조가 하나 늘므로 뒤의 변경은 COW로 갈라진다.
 - 장소가 리스트·Map 원소를 읽고, 뒤의 피연산자가 상수나 장소보다 복잡하다. 경계 검사 트랩이 뒤의 피연산자보다 먼저 일어나야 한다.
 
+복합 대입의 대상에도 같은 판단을 쓴다. `CompoundAssign`은 우변 값이 준비된 뒤 대상을 읽으므로, 위 두 경우에는 기존 값을 임시 변수로 먼저 읽고 그 임시 변수에 `CompoundAssign`을 적용한 뒤 대상에 저장한다([RFC-0022](../../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md), [실행 검증](../../../crates/avocet-cli/tests/compound_assignment_order_e2e.rs)). 그 밖의 복합 대입은 명령 하나로 남는다.
+
+호출이 `mut` 인자나 `mut self`로 갱신하는 변수를 일반 인자도 읽으면(`f(xs, xs)`) 그 힙 값도 임시 변수로 옮긴다. 피호출 함수가 빌린 값을 실행 중에 해제하거나 제자리에서 고치지 않게 하기 위해서다.
+
 그 밖의 피연산자는 그대로 빌리므로 `dup`이나 복사가 생기지 않는다. 범위 `for`의 끝과 간격은 본문이 바꿀 수 있어, `mut` 변수에서 온 값을 항상 옮긴다. HIR에서 펼치는 내장 메서드(`min`, `max`, `get`, `contains`, `index_of`, `fold`)는 [`core_methods.rs`](../../../crates/avocet-hir/src/lower/core_methods.rs)가 같은 순서로 수신자를 먼저 묶는다.
 
 ## Algorithms

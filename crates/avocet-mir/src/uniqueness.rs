@@ -101,11 +101,8 @@ fn insert_make_unique(body: &mut MirCfgBody, structs: &StructFields<'_>) {
                     let MirOperand::Place(place) = &arg.operand else {
                         continue;
                     };
-                    let mut targets = containers(place)
-                        .into_iter()
-                        .filter(|base| matches!(place_ty(body, structs, base), Some(Ty::List(_))))
-                        .cloned()
-                        .collect::<Vec<_>>();
+                    // The callee writes into the object that holds a field or element.
+                    let mut targets = containers(place).into_iter().cloned().collect::<Vec<_>>();
                     if matches!(place_ty(body, structs, place), Some(Ty::List(_))) {
                         targets.push(place.clone());
                     }

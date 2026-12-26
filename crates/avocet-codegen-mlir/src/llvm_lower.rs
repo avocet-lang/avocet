@@ -1538,6 +1538,19 @@ impl LlvmIrEmitter {
         for (slot, off) in &frame_slots {
             let _ = writeln!(out, "  {slot} = getelementptr i8, ptr %frame, i64 {off}");
         }
+        // The body names the place of a `mut` argument by its parameter.
+        for (i, p) in func.params.iter().enumerate() {
+            if func_has_bool_attr(func, &format!("avocet.async_param_ref_{i}"))
+                && let Some(offset) =
+                    find_int_attr(&func.attrs, &format!("avocet.async_param_offset_{i}"))
+            {
+                let _ = writeln!(
+                    out,
+                    "  %param_ref_{i} = getelementptr i8, ptr %frame, i64 {offset}\n  {} = load ptr, ptr %param_ref_{i}, align 8",
+                    format_llvm_val(&p.value)
+                );
+            }
+        }
         let _ = write!(out, "  switch i64 %async_state, label %{first_label} [");
         for state in &sleep_states {
             let _ = write!(out, " i64 {state}, label %async_resume_{state}");
@@ -4590,6 +4603,33 @@ impl LlvmIrEmitter {
                     "avocet.async_slot" if self.in_async_poll => {
                         // Frame slot pointer is already emitted in `async_entry` so it dominates
                         // every coroutine resume point.
+                    }
+                    "avocet.borrow_field" if self.executable => {
+                        if let (Some((res, _)), [(base, _)]) = (result, operands.as_slice()) {
+                            let base = self.resolve_val(base, remap);
+                            let _ = writeln!(
+                                out,
+                                "  {} = getelementptr i8, ptr {base}, i64 {}",
+                                format_llvm_val(res),
+                                generic_int_attr(attrs, "offset")
+                            );
+                        }
+                    }
+                    // A heap value takes one word of the list's data, whatever its type.
+                    "avocet.borrow_index" if self.executable => {
+                        if let (Some((res, _)), [(list, _), (index, _)]) =
+                            (result, operands.as_slice())
+                        {
+                            let list = self.resolve_val(list, remap);
+                            let index = self.resolve_val(index, remap);
+                            let slot = self.fresh("borrow_slot");
+                            let data = self.fresh("borrow_data");
+                            let _ = writeln!(
+                                out,
+                                "  {slot} = getelementptr i8, ptr {list}, i64 16\n  {data} = load ptr, ptr {slot}, align 8\n  {} = getelementptr i64, ptr {data}, i64 {index}",
+                                format_llvm_val(res)
+                            );
+                        }
                     }
                     "avocet.ffi_addr_of" if self.executable => {
                         if let (Some((res, _)), [(slot, _)]) = (result, operands.as_slice()) {

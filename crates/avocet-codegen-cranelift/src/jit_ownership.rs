@@ -167,26 +167,23 @@ pub(super) fn method_key(type_name: &str, method: &str) -> String {
     format!("{type_name}::{method}")
 }
 
-/// The [`method_key`] of a user method call `.m(recv, ...)` whose receiver is a local or
-/// temporary of a non-generic named type, when `known` accepts it.
+/// The [`method_key`] of a user method call `.m(recv, ...)` whose receiver is a place of a
+/// non-generic named type, when `known` accepts it.
 pub(super) fn user_method_key(
     cfg: &avocet_mir::MirCfgBody,
+    meta: &ProgramMeta<'_>,
     callee: &str,
     args: &[avocet_mir::MirCfgArg],
     known: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let method = callee.strip_prefix('.')?;
-    let ty = match &args.first()?.operand {
-        MirOperand::Place(MirPlace::Local { id, .. }) => {
-            &cfg.locals.iter().find(|l| l.id == *id)?.ty
-        }
-        MirOperand::Place(MirPlace::Temp(id)) => &cfg.temps.get(id.0)?.ty,
-        _ => return None,
-    };
-    let Ty::Named { name, args } = ty else {
+    let MirOperand::Place(receiver) = &args.first()?.operand else {
         return None;
     };
-    let key = method_key(name, method);
+    let Ty::Named { name, args } = cfg_place_ty(cfg, meta, receiver)? else {
+        return None;
+    };
+    let key = method_key(&name, method);
     (args.is_empty() && known(&key)).then_some(key)
 }
 
@@ -702,8 +699,7 @@ pub(super) fn specialize_cfg_records(program: &mut avocet_mir::MirProgram) {
 }
 
 fn use_owned_cfg_path(f: &MirFn, meta: &ProgramMeta<'_>, callees: &HashMap<String, Ty>) -> bool {
-    (!f.sig.is_async || avocet_mir::codegen_support::native_async_frame_supported(f))
-        && cfg_body_supported(&f.cfg, meta, callees, f.sig.is_async)
+    cfg_body_supported(&f.cfg, meta, callees, f.sig.is_async)
 }
 
 /// Whether an inline `test` body can be emitted natively: it may call every function
@@ -1086,10 +1082,21 @@ fn cfg_body_supported(
                 if matches!(callee.as_str(), "$print" | "$println") || callees.contains_key(callee) || callee.ends_with(".push")
         )
     });
-    // A `mut` argument is a local the emitter passes by address (`spill_mut_args`).
+    // The emitter passes a `mut` argument by address (`spill_mut_args`): a binding, or a heap
+    // value inside a container that copy-on-write made unique first.
     let arg_supported = |arg: &avocet_mir::MirCfgArg| {
         if arg.pass_by_mut {
-            matches!(arg.operand, MirOperand::Place(MirPlace::Local { .. }))
+            match &arg.operand {
+                MirOperand::Place(MirPlace::Local { .. } | MirPlace::Temp(_)) => true,
+                MirOperand::Place(place @ (MirPlace::Field { .. } | MirPlace::Index { .. })) => {
+                    place_supported(place)
+                        && !has_map_step(place)
+                        && mut_root_ok(cow_root(place))
+                        && operand_ty(&arg.operand)
+                            .is_some_and(|ty| avocet_mir::needs_rc(&ty) && supported_ty(&ty))
+                }
+                _ => false,
+            }
         } else {
             op_supported(&arg.operand)
         }
@@ -1191,14 +1198,14 @@ fn cfg_body_supported(
         }
         if let Some((kind, target)) = super::jit_task::closure_call(callee) {
             return callees.get(target).is_some_and(|ret| {
-                kind != "timeout" || super::jit_task::timeout_variant(meta, ret).is_some()
+                // The runtime hands a task result to its reader as one word.
+                (kind == "scope" || super::clif_val_ty(ret) != super::types::I128)
+                    && (kind != "timeout" || super::jit_task::timeout_variant(meta, ret).is_some())
             }) && args.iter().all(arg_supported)
                 && (kind == "scope"
                     || args.iter().skip(1).all(|arg| {
-                        operand_ty(&arg.operand).is_some_and(|ty| {
-                            super::jit_task::promotable(meta, &ty, 0)
-                                && !matches!(ty, Ty::F32 | Ty::F64)
-                        })
+                        operand_ty(&arg.operand)
+                            .is_some_and(|ty| super::jit_task::promotable(meta, &ty, 0))
                     }));
         }
         if matches!(callee, "task.__await" | "task.__cancel") {
@@ -1261,7 +1268,7 @@ fn cfg_body_supported(
                         }
                 });
         }
-        if let Some(key) = user_method_key(cfg, callee, args, |k| callees.contains_key(k)) {
+        if let Some(key) = user_method_key(cfg, meta, callee, args, |k| callees.contains_key(k)) {
             return callees
                 .get(&key)
                 .is_some_and(|ret| !discarded || value(ret))
@@ -1358,8 +1365,6 @@ fn cfg_body_supported(
             && args.iter().all(arg_supported)
     };
 
-    // A stack site owns one frame slot, which a loop overwrites on every iteration.
-    let allow_stack = cfg.blocks.len() == 1 || stack_values_stay_in_block(cfg);
     let mut owned_definitions = HashSet::new();
     // Reassignments such as `cur = m.next` in a loop over an optional chain: Perceus dups the
     // field earlier in the block (and drops the old value), so the binding owns what it takes.
@@ -1898,10 +1903,7 @@ fn cfg_body_supported(
                                         | BinaryOp::Ge
                                 ),
                                 (Some(lhs), Some(rhs)) if word(&lhs) && word(&rhs) => {
-                                    let polling_safe = !is_async || !matches!(op, BinaryOp::Div | BinaryOp::Mod)
-                                        || matches!(right, MirOperand::ConstInt(raw) | MirOperand::ConstU64(raw)
-                                            if super::parse_int_literal(raw).is_ok_and(|n| n != 0 && n != -1));
-                                    polling_safe && matches!(
+                                    matches!(
                                         op,
                                         BinaryOp::Add
                                             | BinaryOp::Sub
@@ -1960,14 +1962,12 @@ fn cfg_body_supported(
                     MirRvalue::StackStructInit {
                         type_name, fields, ..
                     } => {
-                        allow_stack
-                            && struct_variant(meta, type_name).is_none()
+                        struct_variant(meta, type_name).is_none()
                             && struct_supported(type_name, fields)
                     }
                     MirRvalue::MapInit(entries) => entries.iter().all(|(k, v)| op_supported(k) && op_supported(v)),
-                    MirRvalue::ListInit(items) => items.iter().all(op_supported),
-                    MirRvalue::StackListInit(items) => {
-                        allow_stack && items.iter().all(op_supported)
+                    MirRvalue::ListInit(items) | MirRvalue::StackListInit(items) => {
+                        items.iter().all(op_supported)
                     }
                     MirRvalue::StringInterp {
                         parts,
@@ -2314,7 +2314,9 @@ pub(super) fn native_call_parts(
     if builtin_callee(&cfg.locals, callee) {
         return (callee.to_string(), args.to_vec());
     }
-    if let Some(key) = user_method_key(cfg, callee, args, |k| meta.cfg_callees.contains_key(k)) {
+    if let Some(key) = user_method_key(cfg, meta, callee, args, |k| {
+        meta.cfg_callees.contains_key(k)
+    }) {
         return (key, args.to_vec());
     }
     if !matches!(callee, "$print" | "$println")
@@ -2850,192 +2852,6 @@ pub(super) fn native_method(
         (Ty::List(_), "clear") => (ListClear, &[], Ty::Unit),
         _ => return None,
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Root {
-    Local(usize),
-    Temp(usize),
-}
-
-fn place_roots(place: &MirPlace, out: &mut Vec<Root>) {
-    match place {
-        MirPlace::Local { id, .. } => out.push(Root::Local(id.0)),
-        MirPlace::Temp(id) => out.push(Root::Temp(id.0)),
-        MirPlace::Field { base, .. } => place_roots(base, out),
-        MirPlace::Index { base, index, .. } => {
-            place_roots(base, out);
-            operand_roots(index, out);
-        }
-        _ => {}
-    }
-}
-
-fn operand_roots(op: &MirOperand, out: &mut Vec<Root>) {
-    if let MirOperand::Place(place) = op {
-        place_roots(place, out);
-    }
-}
-
-/// Every binding the instruction names, including its destination.
-/// Only the operations that [`use_owned_cfg_path`] accepts need to be covered.
-fn inst_roots(inst: &MirInst) -> Vec<Root> {
-    let mut out = Vec::new();
-    match inst {
-        MirInst::Drop { place, .. }
-        | MirInst::Dup { place, .. }
-        | MirInst::MakeUnique { place, .. } => place_roots(place, &mut out),
-        MirInst::CompoundAssign { place, operand, .. } => {
-            place_roots(place, &mut out);
-            operand_roots(operand, &mut out);
-        }
-        MirInst::Assign { place, rvalue, .. } => {
-            place_roots(place, &mut out);
-            rvalue_roots(rvalue, &mut out);
-        }
-        MirInst::Eval { rvalue, .. } => rvalue_roots(rvalue, &mut out),
-        _ => {}
-    }
-    out
-}
-
-fn rvalue_roots(rvalue: &MirRvalue, out: &mut Vec<Root>) {
-    match rvalue {
-        MirRvalue::Use(op) | MirRvalue::NumericConvert { operand: op, .. } => {
-            operand_roots(op, out)
-        }
-        MirRvalue::Call { args, .. } => args.iter().for_each(|a| operand_roots(&a.operand, out)),
-        MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
-            operand_roots(left, out);
-            operand_roots(right, out);
-        }
-        MirRvalue::StructInit { fields, .. } | MirRvalue::StackStructInit { fields, .. } => {
-            fields.iter().for_each(|(_, op)| operand_roots(op, out));
-        }
-        MirRvalue::ListInit(items)
-        | MirRvalue::StackListInit(items)
-        | MirRvalue::TupleInit(items) => {
-            items.iter().for_each(|op| operand_roots(op, out));
-        }
-        MirRvalue::StringInterp { parts, .. } => parts.iter().for_each(|op| operand_roots(op, out)),
-        MirRvalue::UnwrapTry(op)
-        | MirRvalue::PropagateTry(op)
-        | MirRvalue::VariantTag(op)
-        | MirRvalue::VariantField { operand: op, .. } => operand_roots(op, out),
-        _ => {}
-    }
-}
-
-/// Whether every stack-allocated value, and each local it is moved into, is created, used and
-/// dead inside one basic block. Then no binding can observe the slot from an earlier iteration
-/// after a loop overwrites it, so the same frame slot can be reused.
-fn stack_values_stay_in_block(cfg: &avocet_mir::MirCfgBody) -> bool {
-    cfg.blocks.iter().enumerate().all(|(bb_idx, bb)| {
-        // A block outside every cycle runs at most once, so its slots are never reused.
-        if !on_cycle(cfg, bb_idx) {
-            return true;
-        }
-        bb.insts.iter().enumerate().all(|(def_idx, inst)| {
-            let MirInst::Assign {
-                place,
-                rvalue: MirRvalue::StackStructInit { .. } | MirRvalue::StackListInit(_),
-                ..
-            } = inst
-            else {
-                return true;
-            };
-            let mut bound = Vec::new();
-            place_roots(place, &mut bound);
-            let [definition] = bound[..] else {
-                return false;
-            };
-            // Follow moves of the whole value into further bindings within this block.
-            let mut aliases = HashSet::from([definition]);
-            for later in &bb.insts[def_idx + 1..] {
-                if let MirInst::Assign {
-                    place: target @ (MirPlace::Local { .. } | MirPlace::Temp(_)),
-                    rvalue: MirRvalue::Use(MirOperand::Place(source)),
-                    ..
-                } = later
-                {
-                    let mut source_root = Vec::new();
-                    place_roots(source, &mut source_root);
-                    if matches!(source, MirPlace::Local { .. } | MirPlace::Temp(_))
-                        && aliases.contains(&source_root[0])
-                    {
-                        let mut target_root = Vec::new();
-                        place_roots(target, &mut target_root);
-                        aliases.insert(target_root[0]);
-                    }
-                }
-            }
-            // A builtin method spells its receiver inside the callee (see `method_call`).
-            let alias_names: HashSet<String> = aliases
-                .iter()
-                .map(|root| match *root {
-                    Root::Temp(id) => MirPlace::Temp(avocet_mir::TempId(id)).to_string(),
-                    Root::Local(id) => cfg
-                        .locals
-                        .iter()
-                        .find(|l| l.id.0 == id)
-                        .map_or_else(String::new, |l| l.name.clone()),
-                })
-                .collect();
-            let mentions = |inst: &MirInst| {
-                let spelled_receiver = match inst {
-                    MirInst::Assign {
-                        rvalue: MirRvalue::Call { callee, .. },
-                        ..
-                    }
-                    | MirInst::Eval {
-                        rvalue: MirRvalue::Call { callee, .. },
-                        ..
-                    } => callee
-                        .split(['.', '['])
-                        .next()
-                        .is_some_and(|root| alias_names.contains(root)),
-                    _ => false,
-                };
-                spelled_receiver || inst_roots(inst).iter().any(|r| aliases.contains(r))
-            };
-            let term_mentions = |term: &MirTerminator| {
-                let mut roots = Vec::new();
-                match term {
-                    MirTerminator::Return { value: Some(op) }
-                    | MirTerminator::SwitchBool { cond: op, .. } => operand_roots(op, &mut roots),
-                    _ => {}
-                }
-                roots.iter().any(|r| aliases.contains(r))
-            };
-            !bb.insts[..def_idx].iter().any(mentions)
-                && !term_mentions(&bb.terminator)
-                && cfg.blocks.iter().enumerate().all(|(other_idx, other)| {
-                    other_idx == bb_idx
-                        || (!other.insts.iter().any(mentions) && !term_mentions(&other.terminator))
-                })
-        })
-    })
-}
-
-/// Whether block `start` can reach itself again.
-fn on_cycle(cfg: &avocet_mir::MirCfgBody, start: usize) -> bool {
-    let mut seen = vec![false; cfg.blocks.len()];
-    let mut stack: Vec<usize> = cfg.blocks[start]
-        .terminator
-        .successors()
-        .iter()
-        .map(|b| b.0)
-        .collect();
-    while let Some(bb) = stack.pop() {
-        if bb == start {
-            return true;
-        }
-        if bb >= seen.len() || std::mem::replace(&mut seen[bb], true) {
-            continue;
-        }
-        stack.extend(cfg.blocks[bb].terminator.successors().iter().map(|b| b.0));
-    }
-    false
 }
 
 pub(super) fn stack_object(builder: &mut FunctionBuilder<'_>, ptr_ty: Type, size: usize) -> Value {

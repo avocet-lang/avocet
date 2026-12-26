@@ -639,6 +639,17 @@ fn promote_non_escaping_in_body(
 
     for bb in &body.blocks {
         for inst in &bb.insts {
+            // Nested copy-on-write can replace a child, which the container must own.
+            if let MirInst::Assign { place, .. } | MirInst::CompoundAssign { place, .. } = inst
+                && let MirPlace::Field { base, .. } | MirPlace::Index { base, .. } = place
+                && matches!(
+                    base.as_ref(),
+                    MirPlace::Field { .. } | MirPlace::Index { .. }
+                )
+                && let Some(k) = root_key(base)
+            {
+                escaped.insert(k);
+            }
             match inst {
                 MirInst::Assign { place, rvalue, .. } => {
                     // Return slot assignment -> escapes!
@@ -660,19 +671,6 @@ fn promote_non_escaping_in_body(
                 MirInst::Eval { rvalue, .. } => {
                     check_rvalue_escapes(rvalue, table, param_escapes, body, structs, &mut escaped);
                     mark_mutated_receiver(rvalue, body, structs, &mut escaped);
-                }
-                // Nested copy-on-write can replace a child, which the container must own.
-                MirInst::CompoundAssign {
-                    place: MirPlace::Field { base, .. } | MirPlace::Index { base, .. },
-                    ..
-                } if matches!(
-                    base.as_ref(),
-                    MirPlace::Field { .. } | MirPlace::Index { .. }
-                ) =>
-                {
-                    if let Some(k) = root_key(base) {
-                        escaped.insert(k);
-                    }
                 }
                 // Objects crossing a `task.scope` / `s.spawn` thread boundary MUST stay on the
                 // heap with their 8-byte Perceus `ObjHeader` so `00 -> 01` atomic RC promotion
@@ -701,7 +699,7 @@ fn promote_non_escaping_in_body(
         &mut escaped,
     );
 
-    keep_loop_slot_reused_values_on_heap(
+    keep_values_outliving_their_slot_on_heap(
         body,
         &alloc_roots,
         &copy_edges,
@@ -1299,13 +1297,18 @@ fn mark_mutated_receiver(
         }
         return;
     }
+    mark_spelled_receiver(receiver, body, escaped);
+}
+
+/// Marks the root binding of a receiver that CFG MIR spells in the callee (`b.items`).
+fn mark_spelled_receiver(receiver: &str, body: &MirCfgBody, out: &mut HashSet<VarKey>) {
     let root = receiver.split(['.', '[']).next().unwrap_or(receiver);
     for l in body.locals.iter().filter(|l| l.name == root) {
-        escaped.insert(VarKey::Local(l.id.0));
+        out.insert(VarKey::Local(l.id.0));
     }
     for t in &body.temps {
         if MirPlace::Temp(t.id).to_string() == root {
-            escaped.insert(VarKey::Temp(t.id.0));
+            out.insert(VarKey::Temp(t.id.0));
         }
     }
 }
@@ -1315,8 +1318,13 @@ fn mark_mutated_receiver(
 /// If that allocation site lies on a CFG cycle (loop) and any reference to the object (through
 /// copies, field/element aliases, or parent aggregates) is still live immediately before the
 /// allocation executes again, the next iteration would overwrite the live object in place.
-/// Any such allocation stays on the heap.
-fn keep_loop_slot_reused_values_on_heap(
+/// Any such allocation stays on the heap. Every backend relies on this check and reuses the slot
+/// without checking again, whichever blocks of the iteration read the value.
+///
+/// An async body is lowered to a poll function that returns at each suspension point. The
+/// coroutine frame keeps the bindings, but not the stack slots they point to, so an object that is
+/// still referenced after a suspension point stays on the heap as well.
+fn keep_values_outliving_their_slot_on_heap(
     body: &MirCfgBody,
     alloc_roots: &HashSet<VarKey>,
     copy_edges: &[(VarKey, VarKey)],
@@ -1356,10 +1364,15 @@ fn keep_loop_slot_reused_values_on_heap(
         }
     }
 
-    // Collect candidate allocation sites inside cyclic blocks.
-    let mut cyclic_allocs: Vec<(usize, usize, VarKey)> = Vec::new();
+    // Collect candidate allocation sites: inside cyclic blocks, or anywhere in a body that
+    // suspends.
+    let suspends = body
+        .blocks
+        .iter()
+        .any(|bb| bb.insts.iter().any(is_suspension_point));
+    let mut allocs: Vec<(usize, usize, VarKey)> = Vec::new();
     for (bb_idx, bb) in body.blocks.iter().enumerate() {
-        if !in_cycle[bb_idx] {
+        if !in_cycle[bb_idx] && !suspends {
             continue;
         }
         for (inst_idx, inst) in bb.insts.iter().enumerate() {
@@ -1372,17 +1385,24 @@ fn keep_loop_slot_reused_values_on_heap(
                 && alloc_roots.contains(&dst_key)
                 && !escaped.contains(&dst_key)
             {
-                cyclic_allocs.push((bb_idx, inst_idx, dst_key));
+                allocs.push((bb_idx, inst_idx, dst_key));
             }
         }
     }
-    if cyclic_allocs.is_empty() {
+    if allocs.is_empty() {
         return;
     }
 
     // 2. Standard backward liveness over all variables in `body`.
     let inst_uses = |inst: &MirInst| -> HashSet<VarKey> {
         let mut out = HashSet::new();
+        // A builtin method names its receiver in the callee, not among the arguments.
+        if let MirInst::Assign { rvalue, .. } | MirInst::Eval { rvalue, .. } = inst
+            && let MirRvalue::Call { callee, .. } = rvalue
+            && let Some((receiver, _)) = callee.rsplit_once('.')
+        {
+            mark_spelled_receiver(receiver, body, &mut out);
+        }
         match inst {
             MirInst::Assign { place, rvalue, .. } => {
                 if !matches!(place, MirPlace::Local { .. } | MirPlace::Temp(_))
@@ -1472,10 +1492,39 @@ fn keep_loop_slot_reused_values_on_heap(
         }
     }
 
-    // 3. For each cyclic allocation site, compute the set of variables that can hold a reference
-    //    to the allocated slot (copies, derived aliases, and enclosing aggregates) and check
-    //    whether any of them is live immediately before the allocation site re-executes.
-    for (bb_idx, target_inst_idx, dst_key) in cyclic_allocs {
+    // The variables live right before `body.blocks[bb_idx].insts[from]`.
+    let live_before = |bb_idx: usize, from: usize| {
+        let bb = &body.blocks[bb_idx];
+        let mut live: HashSet<VarKey> = bb
+            .terminator
+            .successors()
+            .iter()
+            .filter(|s| s.0 < n)
+            .flat_map(|s| live_in[s.0].iter().copied())
+            .collect();
+        live.extend(term_uses(&bb.terminator));
+        for inst in bb.insts[from..].iter().rev() {
+            if let Some(k) = inst_def(inst) {
+                live.remove(&k);
+            }
+            live.extend(inst_uses(inst));
+        }
+        live
+    };
+    let mut live_after_suspension: HashSet<VarKey> = HashSet::new();
+    for (bb_idx, bb) in body.blocks.iter().enumerate() {
+        for (inst_idx, inst) in bb.insts.iter().enumerate() {
+            if is_suspension_point(inst) {
+                live_after_suspension.extend(live_before(bb_idx, inst_idx + 1));
+            }
+        }
+    }
+
+    // 3. For each allocation site, compute the set of variables that can hold a reference to the
+    //    allocated slot (copies, derived aliases, and enclosing aggregates) and check whether any
+    //    of them is live after a suspension point, or immediately before a cyclic allocation site
+    //    re-executes.
+    for (bb_idx, target_inst_idx, dst_key) in allocs {
         let mut slot_refs: HashSet<VarKey> = HashSet::new();
         slot_refs.insert(dst_key);
         let mut grew = true;
@@ -1508,27 +1557,25 @@ fn keep_loop_slot_reused_values_on_heap(
             }
         }
 
-        let bb = &body.blocks[bb_idx];
-        let mut live: HashSet<VarKey> = bb
-            .terminator
-            .successors()
-            .iter()
-            .filter(|s| s.0 < n)
-            .flat_map(|s| live_in[s.0].iter().copied())
-            .collect();
-        live.extend(term_uses(&bb.terminator));
-        for inst_idx in (target_inst_idx..bb.insts.len()).rev() {
-            let inst = &bb.insts[inst_idx];
-            if let Some(k) = inst_def(inst) {
-                live.remove(&k);
-            }
-            live.extend(inst_uses(inst));
-        }
-        // `live` now holds the exact live-in set immediately before `bb.insts[target_inst_idx]`.
-        if slot_refs.iter().any(|k| live.contains(k)) {
+        let reused = || {
+            let live = live_before(bb_idx, target_inst_idx);
+            slot_refs.iter().any(|k| live.contains(k))
+        };
+        if slot_refs.iter().any(|k| live_after_suspension.contains(k))
+            || in_cycle[bb_idx] && reused()
+        {
             escaped.insert(dst_key);
         }
     }
+}
+
+/// Whether the poll function of an async body returns at `inst` and later resumes after it. An
+/// `await` is not one: it polls the callee to completion on the calling thread.
+fn is_suspension_point(inst: &MirInst) -> bool {
+    matches!(
+        inst,
+        MirInst::Eval { rvalue: MirRvalue::Call { callee, .. }, .. } if callee == "task.sleep_ms"
+    )
 }
 
 /// [`check_rvalue_escapes`] for the values that leave the frame: a scalar read out of a

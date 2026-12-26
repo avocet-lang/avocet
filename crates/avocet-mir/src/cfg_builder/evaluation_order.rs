@@ -18,6 +18,11 @@ pub(super) fn must_read_before(place: &MirPlace, later: &[&MirExpr]) -> bool {
         || has_checked_read(place) && later.iter().any(|expr| !is_plain_read(expr))
 }
 
+/// Whether `place` reads the variable that holds `target`.
+pub(super) fn reads_root(place: &MirPlace, target: &MirExpr) -> bool {
+    matches!(target.root_place(), RootPlace::Local(root) if reads_local(place, root))
+}
+
 /// Whether an index in `expr` can change the value it indexes, as in `xs[grow(xs)].name`.
 pub(super) fn index_changes_base(expr: &MirExpr) -> bool {
     match &expr.kind {

@@ -333,7 +333,7 @@ fn check_reports_operations_unavailable_in_an_async_frame() {
     let source = dir.join("unsupported.avo");
     fs::write(
         &source,
-        "async fn divide(a: i64, b: i64) -> i64 {\n    return a / b\n}\n",
+        "async fn wait(a: i64) -> i64 {\n    defer task.sleep_ms(1)\n    return a\n}\n",
     )
     .unwrap();
     let check = avocet()

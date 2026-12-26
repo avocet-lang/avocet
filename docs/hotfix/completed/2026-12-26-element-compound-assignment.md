@@ -63,8 +63,8 @@ error[E4017]: Native code for 'x86_64-pc-windows-msvc' does not support this sta
 
 ### 제외
 
-- [복합 대입의 왼쪽 값 평가 시점](../2026-12-26-compound-assignment-evaluation.md)의 결정.
-- [필드와 원소를 가변 인자로 전달](../2026-12-26-mutable-place-arguments.md).
+- [복합 대입의 왼쪽 값 평가 시점](2026-12-26-compound-assignment-evaluation.md)의 결정.
+- [필드와 원소를 가변 인자로 전달](2026-12-26-mutable-place-arguments.md).
 
 ## 관련 계약과 설계
 
