@@ -412,7 +412,7 @@ fn collect_local_wasm_consts_expr(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. }
                 | MirCallee::Dynamic(receiver) => {
                     collect_local_wasm_consts_expr(receiver, env, out);
@@ -4656,11 +4656,11 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::AvocetTaskHandle)
             }
-            MirRvalue::FloatAbs { operand } => {
+            MirRvalue::FloatUnary { op, operand } => {
                 let (value, ty) = self.lower_operand(operand, ops);
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.float_abs".into(),
+                    op_name: format!("avocet.float_{}", op.name()),
                     result: Some((res.clone(), ty.clone())),
                     operands: vec![(value, ty.clone())],
                     attrs: Vec::new(),
@@ -6851,6 +6851,27 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirExprKind::Call {
+                callee: MirCallee::BuiltinFloatUnary(op, receiver),
+                args,
+            } if args.is_empty() => {
+                let (value, ty) = self.lower_par_kernel_expr(
+                    receiver,
+                    param_map,
+                    captured_map,
+                    captures,
+                    outer_ops,
+                    body_ops,
+                );
+                let result = self.fresh_val();
+                body_ops.push(MlirOp::AvocetGeneric {
+                    op_name: format!("avocet.float_{}", op.name()),
+                    result: Some((result.clone(), ty.clone())),
+                    operands: vec![(value, ty.clone())],
+                    attrs: Vec::new(),
+                });
+                (result, ty)
+            }
+            MirExprKind::Call {
                 callee: MirCallee::BuiltinCast(target_ty),
                 args,
             } if args.len() == 1 => {
@@ -7059,7 +7080,7 @@ fn collect_par_lambdas_in_expr(
                 }
             }
             if let MirCallee::Method { receiver, .. }
-            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatUnary(_, receiver)
             | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
             {
                 collect_par_lambdas_in_expr(receiver, out);
@@ -8167,7 +8188,7 @@ fn collect_rvalue_slot_uses(
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

@@ -1819,7 +1819,10 @@ impl<'a> WasmFnCompiler<'a> {
                 // MIR has already expanded the cleanup body in LIFO order. This operation
                 // marks the cleanup for analysis and has no runtime effect.
                 "avocet.defer_cleanup" => {}
-                "avocet.float_neg" | "avocet.float_abs" | "avocet.float_minmax" => {
+                "avocet.float_neg"
+                | "avocet.float_abs"
+                | "avocet.float_sqrt"
+                | "avocet.float_minmax" => {
                     if let Some((res, result_ty)) = result {
                         let wasm_ty = mlir_ty_to_wasm(result_ty);
                         for (value, _) in operands {
@@ -1828,6 +1831,8 @@ impl<'a> WasmFnCompiler<'a> {
                         let opcode = match (op_name.as_str(), result_ty, operands.len()) {
                             ("avocet.float_abs", MlirType::F32, 1) => 0x8B,
                             ("avocet.float_abs", MlirType::F64, 1) => 0x99,
+                            ("avocet.float_sqrt", MlirType::F32, 1) => 0x91,
+                            ("avocet.float_sqrt", MlirType::F64, 1) => 0x9F,
                             ("avocet.float_neg", MlirType::F32, 1) => 0x8C,
                             ("avocet.float_neg", MlirType::F64, 1) => 0x9A,
                             ("avocet.float_minmax", MlirType::F32, 2) => {

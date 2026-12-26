@@ -21,9 +21,9 @@ use avocet_parser as ast;
 
 use super::BodyChecker;
 use crate::hir::{
-    BindingOrigin, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan, HirMatchArm,
-    HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart, IterationAdapterGraph,
-    IterationAdapterKind, IterationClosureSummary, LocalId,
+    BindingOrigin, FloatUnaryOp, HirBlock, HirCallee, HirExpr, HirExprKind, HirIterationPlan,
+    HirMatchArm, HirPattern, HirPatternKind, HirRange, HirStmt, HirStringPart,
+    IterationAdapterGraph, IterationAdapterKind, IterationClosureSummary, LocalId,
 };
 use crate::ty::Ty;
 
@@ -61,7 +61,7 @@ fn sort_comparator_may_suspend(node: &HirExpr) -> bool {
                     || match callee {
                         HirCallee::Method { receiver, .. } => expr(receiver),
                         HirCallee::BuiltinClamp(receiver) => expr(receiver),
-                        HirCallee::BuiltinFloatAbs(receiver) => expr(receiver),
+                        HirCallee::BuiltinFloatUnary(_, receiver) => expr(receiver),
                         HirCallee::BuiltinFloatMinMax { receiver, .. } => expr(receiver),
                         HirCallee::Dynamic(inner) => expr(inner),
                         _ => false,
@@ -160,7 +160,7 @@ const LIST_METHODS: &[&str] = &[
     "clone",
 ];
 
-const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed"];
+const NUMBER_METHODS: &[&str] = &["to_str", "abs", "min", "max", "clamp", "to_fixed", "sqrt"];
 
 /// Common names from other languages mapped to the Avocet method.
 const ALIASES: &[(&str, &str)] = &[
@@ -519,7 +519,7 @@ fn escapes_closure(e: &HirExpr) -> bool {
             let callee_escapes = match callee {
                 HirCallee::Method { receiver, .. } => escapes_closure(receiver),
                 HirCallee::BuiltinClamp(receiver) => escapes_closure(receiver),
-                HirCallee::BuiltinFloatAbs(receiver) => escapes_closure(receiver),
+                HirCallee::BuiltinFloatUnary(_, receiver) => escapes_closure(receiver),
                 HirCallee::BuiltinFloatMinMax { receiver, .. } => escapes_closure(receiver),
                 HirCallee::Dynamic(inner) => escapes_closure(inner),
                 _ => false,
@@ -903,13 +903,18 @@ impl BodyChecker<'_, '_> {
                 };
                 b.method(as_f64, "__to_fixed", lowered, Ty::Str)
             }
-            "abs" => {
+            "abs" | "sqrt" => {
                 self.check_args(method, args, &[]);
                 if t.is_float() {
                     let span = recv.span;
+                    let op = if method.name == "abs" {
+                        FloatUnaryOp::Abs
+                    } else {
+                        FloatUnaryOp::Sqrt
+                    };
                     return HirExpr {
                         kind: HirExprKind::Call {
-                            callee: HirCallee::BuiltinFloatAbs(Box::new(recv)),
+                            callee: HirCallee::BuiltinFloatUnary(op, Box::new(recv)),
                             args: Vec::new(),
                         },
                         ty: t,

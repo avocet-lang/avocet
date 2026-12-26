@@ -39,6 +39,7 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 ## Interfaces and Contracts
 
 - `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 `E4017`(human·AI-JSON)로 진단한다.
+- `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검사한다.
 - `defer` 정리 본문과 LIFO 순서는 MIR 제어 흐름에서 생성한다. WASM은 실행 효과가 없는 정리 표시자를 생략하며 옵션 `?`의 실패 경로에서 반환 타입의 `none`을 만든다. 정수·문자열·레코드·`()` 옵션의 정상 반환·연쇄 전파·조기 전파와 반복문·중첩 블록의 정리 순서는 [`defer_try.avo`](../../../tests/wasm/defer_try.avo)·[`defer_try_control_flow.avo`](../../../tests/wasm/defer_try_control_flow.avo)로 검증한다.
 - `Result`의 `?`는 성공 payload를 꺼내고 오류는 반환 `Result` 상자로 전달한다. 원본과 반환 상자의 크기가 다르면 [`ValueLayouts`](../memory/value-layout.md)의 크기로 오류 payload를 재상자화한다. payload를 옮긴 원본 상자는 자식 없이 해제한다. 상자가 공유된 경우 heap payload를 retain하고 단독 상자에서는 소유권을 옮긴다. 레이아웃을 알 수 없으면 빌드를 거부한다. [`result_try.avo`](../../../tests/wasm/result_try.avo)의 두 상자 크기·공유 payload·COW를 네이티브와 비교한다.
 - `str.chars()`는 유효한 UTF-8의 선행 바이트에서 코드 포인트 폭을 구하고 해당 바이트를 새 문자열로 복사해 기존 WASM 리스트에 소유 값으로 넣는다. 문자열 헤더의 길이는 바이트 수이며 빈 입력은 빈 리스트다. [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
@@ -62,6 +63,16 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 파일 접근은 호스트가 열어 준 디렉터리로 제한된다.
 
 시스템 런타임을 다시 만드는 명령은 [크레이트 문서](../../../crates/avocet-codegen-mlir/README.md#webassembly와-wasi)에 있다.
+
+### WASM LLVM Release 연결 계획
+
+이 절은 구현 전 설계다. 현재 `--release --target wasm32-wasip2`는 아래 LLVM 경로를 실행하지 않는다. WASM Release의 목표는 기존 코어 모듈·컴포넌트의 의미와 ABI를 유지하면서 실제 LLVM `-O3`를 적용하는 것이다.
+
+- **선택과 실패:** Debug는 기존 인코더를 유지한다. Release는 WASM 타깃을 지원하는 LLVM 컴파일러와 링커로 사용자 함수 전체를 컴파일한다. 도구 부재, 미지원 연산, 컴파일·링크 실패 또는 검증 오류는 성공한 Release로 보고하지 않는다. 빌드 결과에는 실제 사용한 백엔드와 도구를 표시한다. 기존 `--allow-cranelift-fallback`은 네이티브 Cranelift 정책이므로 WASM 폴백 의미를 암묵적으로 부여하지 않는다.
+- **하강과 런타임:** WASM용 LLVM 하강은 위 `ValueLayouts`, 두 워드 값, 트랩, 단일 스레드 RC와 `ReleasePlan`을 따른다. 현재 [WASM 런타임](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)의 할당기·프레임 스택·해제·COW·Map과 같은 상태를 사용하는 실행 가능한 링크 단위를 제공하고, LLVM이 생성하는 WASM 보조 함수도 해결한다. 사용자 코드와 런타임은 같은 선형 메모리·전역·초기화 규약을 사용해야 한다. `noalias` 등 최적화 속성은 실제 WASM ABI와 소유권에서 증명된 경우에만 부여한다.
+- **인터페이스:** 링크된 코어 모듈의 메모리와 기존 코어 export, `cabi_realloc`, canonical ABI 어댑터·사후 해제 및 WIT를 유지하고, 이를 검증한 뒤 기존 WASI 컴포넌트 구성에 사용한다. 프레임·정적 데이터·힙의 위치가 겹치면 안 된다. 현재 [`emit_wasm32_llvm_ir`](../../../crates/avocet-codegen-mlir/src/wasm_lower.rs)는 분석용이며 실제 WASM 런타임을 링크하지 않는다. 이 IR의 임시 할당기나 네이티브 런타임 선언을 실행용 ABI로 간주하지 않는다.
+- **검증:** 실제 LLVM `-O3` 선택과 폴백 부재를 확인한다. 기존 WASM 코어·컴포넌트 테스트 및 네이티브 비교에 더해 스칼라·부동소수점 특수값, 문자열, 리스트, 다중 워드 값, Map·Pool, COW·해제, 트랩, `mut`와 canonical ABI 경계를 양 경로에서 실행한다. 누락 도구, 링커 실패, 미지원 연산과 `check --target`의 동작도 검증한다. Linux 외 플랫폼의 도구 탐색·빌드 결과는 해당 환경에서 별도로 확인한다.
+- **성능:** [`solar`](../../../examples/wasm/solar/src/main.avo)의 `step_asteroids`와 `write_positions` 및 기존 WASM 워크로드를 기존 인코더와 동일한 환경에서 비교한다. 반복 측정한 실행 시간과 메모리, 생성 코드 크기, 남은 경계·COW 검사를 기록한다. 실제 LLVM 선택과 의미 일치 없이 속도 수치만으로 완료를 판정하지 않는다.
 
 ### WASM 공통 메모리 관리
 

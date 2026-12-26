@@ -564,6 +564,10 @@ fn walk_expr(expr: &mut MirExpr, visit: &mut dyn FnMut(&mut MirExpr)) {
             if let MirCallee::Method {
                 receiver: inner, ..
             }
+            | MirCallee::BuiltinFloatUnary(_, inner)
+            | MirCallee::BuiltinFloatMinMax {
+                receiver: inner, ..
+            }
             | MirCallee::Dynamic(inner) = callee
             {
                 walk_expr(inner, visit);

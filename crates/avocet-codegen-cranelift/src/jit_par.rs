@@ -95,7 +95,7 @@ fn walk_expr<'a>(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => walk_expr(receiver, out),
                 MirCallee::Dynamic(inner) => walk_expr(inner, out),
                 _ => {}
@@ -504,6 +504,16 @@ impl KernelEnv<'_> {
                         _ => return Err(format!("unsupported int op {op:?} in std.par kernel")),
                     })
                 }
+            }
+            MirExprKind::Call {
+                callee: MirCallee::BuiltinFloatUnary(op, receiver),
+                args,
+            } if args.is_empty() => {
+                let value = self.eval(builder, receiver)?;
+                Ok(match op {
+                    avocet_hir::FloatUnaryOp::Abs => builder.ins().fabs(value),
+                    avocet_hir::FloatUnaryOp::Sqrt => builder.ins().sqrt(value),
+                })
             }
             MirExprKind::Call {
                 callee: MirCallee::BuiltinCast(target_ty),

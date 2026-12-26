@@ -2487,7 +2487,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 }
             }
             HirExprKind::Call {
-                callee: HirCallee::BuiltinFloatAbs(receiver),
+                callee: HirCallee::BuiltinFloatUnary(_, receiver),
                 args,
             } if args.is_empty() => self.validate_const_expr(receiver),
             HirExprKind::Call {
@@ -5280,6 +5280,20 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         }
     }
 
+    fn is_std_math_expr(&self, expr: &ast::Expr) -> bool {
+        match &expr.kind {
+            ast::ExprKind::Field { base, field } if field.name == "math" => {
+                matches!(&base.kind, ast::ExprKind::Ident(s) if s.name == "std" && self.lookup_local("std").is_none())
+            }
+            ast::ExprKind::Ident(alias) if self.lookup_local(&alias.name).is_none() => self
+                .lowerer
+                .import_aliases
+                .get(&alias.name)
+                .is_some_and(|(m, _)| m == "std.math"),
+            _ => false,
+        }
+    }
+
     /// Returns `true` if `expr` refers to the built-in `std.arena.Pool` type
     /// (`Pool`, `arena.Pool`, or `std.arena.Pool`) and is not shadowed locally.
     fn is_arena_pool_type_expr(&self, expr: &ast::Expr) -> bool {
@@ -5325,6 +5339,78 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             // 0. RFC-0004 built-in `ffi.*` namespace and `use c` / `use py` foreign calls.
             if let Some(ffi_call) = self.try_check_ffi_call(base, field, args, expect_ty, span) {
                 return ffi_call;
+            }
+            if self.is_std_math_expr(base) && field.name == "sqrt" {
+                if resolved_generic_args.len() > 1 {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        "'std.math.sqrt' accepts at most one type argument.",
+                        callee.span,
+                        "expected at most one type argument",
+                    );
+                }
+                let explicit_ty = resolved_generic_args.first();
+                if let Some(ty) = explicit_ty
+                    && !ty.is_float()
+                    && !ty.is_error()
+                {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("'std.math.sqrt' requires f32 or f64, found '{ty}'."),
+                        callee.span,
+                        "expected f32 or f64",
+                    );
+                }
+                if args.len() != 1 {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4003,
+                        format!("'std.math.sqrt' expects 1 argument, found {}.", args.len()),
+                        span,
+                        "expected 1 argument",
+                    );
+                }
+                let mut checked = args
+                    .iter()
+                    .map(|arg| {
+                        self.check_expr(arg, explicit_ty.or(expect_ty.filter(|ty| ty.is_float())))
+                    })
+                    .collect::<Vec<_>>();
+                if checked.is_empty() {
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let value = checked.remove(0);
+                if let Some(ty) = explicit_ty {
+                    self.expect_assignable(ty, &value.ty, value.span, "sqrt argument");
+                }
+                if !value.ty.is_float() && !value.ty.is_error() {
+                    self.lowerer.emit_error(
+                        ErrorCode::E4001,
+                        format!("'std.math.sqrt' requires f32 or f64, found '{}'.", value.ty),
+                        value.span,
+                        "expected f32 or f64",
+                    );
+                    return HirExpr {
+                        kind: HirExprKind::Error,
+                        ty: Ty::Error,
+                        span,
+                    };
+                }
+                let ty = value.ty.clone();
+                return HirExpr {
+                    kind: HirExprKind::Call {
+                        callee: HirCallee::BuiltinFloatUnary(
+                            crate::hir::FloatUnaryOp::Sqrt,
+                            Box::new(value),
+                        ),
+                        args: Vec::new(),
+                    },
+                    ty,
+                    span,
+                };
             }
             // 0b. Intrinsic standard library modules.
             if let Some(call) =

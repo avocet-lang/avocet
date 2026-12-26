@@ -5,7 +5,7 @@ use avocet_diag::{ByteSpan, SourceFile};
 pub(crate) use avocet_hir::const_eval::{ConstVal, parse_int_literal};
 use avocet_hir::const_eval::{eval_const_expr, parse_float_literal};
 use avocet_hir::{
-    EnumId, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, LocalId, Ty,
+    EnumId, FloatUnaryOp, HirEnum, HirEnumVariantKind, HirExpr, HirExprKind, HirStruct, LocalId, Ty,
 };
 use avocet_mir::{
     MirBlock, MirCfgBody, MirExpr, MirExprKind, MirFn, MirInst, MirOperand, MirPlace, MirProgram,
@@ -218,7 +218,7 @@ fn collect_local_consts_expr(
         MirExprKind::Call { callee, args } => {
             match callee {
                 avocet_mir::MirCallee::Method { receiver, .. }
-                | avocet_mir::MirCallee::BuiltinFloatAbs(receiver)
+                | avocet_mir::MirCallee::BuiltinFloatUnary(_, receiver)
                 | avocet_mir::MirCallee::BuiltinFloatMinMax { receiver, .. }
                 | avocet_mir::MirCallee::Dynamic(receiver) => {
                     collect_local_consts_expr(receiver, env, out);
@@ -7314,7 +7314,7 @@ fn compile_native_cfg_body<M: Module>(
                                     }
                                 }
                             }
-                            MirRvalue::FloatAbs { operand } => {
+                            MirRvalue::FloatUnary { op, operand } => {
                                 let (value, _) = eval_op(
                                     &mut builder,
                                     operand,
@@ -7322,7 +7322,10 @@ fn compile_native_cfg_body<M: Module>(
                                     &local_vars,
                                     &temp_vars,
                                 )?;
-                                builder.ins().fabs(value)
+                                match op {
+                                    FloatUnaryOp::Abs => builder.ins().fabs(value),
+                                    FloatUnaryOp::Sqrt => builder.ins().sqrt(value),
+                                }
                             }
                             MirRvalue::FloatMinMax {
                                 is_max,

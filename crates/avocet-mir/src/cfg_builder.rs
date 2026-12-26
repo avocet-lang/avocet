@@ -2095,11 +2095,11 @@ impl<'a> CfgFnBuilder<'a> {
                         }
                     }
                     MirCallee::BuiltinCast(ty) => (ty.to_string(), Vec::with_capacity(args.len())),
-                    MirCallee::BuiltinFloatAbs(receiver) => {
+                    MirCallee::BuiltinFloatUnary(op, receiver) => {
                         let ty = receiver.ty.to_string();
                         let operand = self.lower_operand(receiver, &arg_exprs);
                         (
-                            format!("$numeric_abs:{ty}"),
+                            format!("$numeric_{}:{ty}", op.name()),
                             vec![MirCfgArg {
                                 operand,
                                 pass_by_mut: false,
@@ -2296,11 +2296,12 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = if callee_name.starts_with("$numeric_abs:") {
+                let rvalue = if let MirCallee::BuiltinFloatUnary(op, _) = callee {
                     let [operand] = lowered_args.as_slice() else {
                         return MirOperand::ConstUnit;
                     };
-                    MirRvalue::FloatAbs {
+                    MirRvalue::FloatUnary {
+                        op: *op,
                         operand: operand.operand.clone(),
                     }
                 } else if callee_name.starts_with("$numeric_min:")

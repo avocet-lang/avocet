@@ -1300,7 +1300,7 @@ impl ExprCollector<'_> {
                         }
                     }
                     HirCallee::BuiltinClamp(receiver) => self.visit_expr(receiver),
-                    HirCallee::BuiltinFloatAbs(receiver) => self.visit_expr(receiver),
+                    HirCallee::BuiltinFloatUnary(_, receiver) => self.visit_expr(receiver),
                     HirCallee::BuiltinFloatMinMax { receiver, .. } => self.visit_expr(receiver),
                     HirCallee::Dynamic(callee_expr) => {
                         if let Some(path) = extract_callee_path(self.source, callee_expr) {
@@ -2332,6 +2332,13 @@ fn std_fn(
 
 fn builtin_std_symbols() -> Vec<IndexedSymbol> {
     let mut symbols = vec![
+        std_fn(
+            "std.math",
+            "sqrt",
+            "pub fn sqrt<T>(x: T) -> T",
+            &[],
+            "let root = std.math.sqrt(2.0)",
+        ),
         // std.http
         std_fn(
             "std.http",

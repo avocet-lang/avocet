@@ -208,7 +208,7 @@ impl Visitor<'_, '_> {
                 };
                 match callee {
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.expr(receiver),
                     MirCallee::Dynamic(inner) => match &inner.kind {
                         // `s.contains(x)`, `xs.push(v)`: built-in and user methods.

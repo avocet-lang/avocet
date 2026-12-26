@@ -6,8 +6,8 @@ use crate::inline::InliningStats;
 use crate::promote::{PromoteFnSpec, SpawnBoundaryPromotion};
 use avocet_diag::ByteSpan;
 use avocet_hir::{
-    EnumId, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern, HirStruct,
-    HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
+    EnumId, FloatUnaryOp, FnId, FnSig, HirConst, HirContract, HirEnum, HirLambdaParam, HirPattern,
+    HirStruct, HirTrait, HirUse, IterationAccess, IterationAdapterGraph, IterationAdapterKind,
     IterationEffectSummary, IterationOrder, LocalId, LocalInfo, StructId, TraitId, Ty,
 };
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
@@ -393,7 +393,7 @@ pub enum MirCallee {
         is_mut_self: bool,
     },
     BuiltinCast(Ty),
-    BuiltinFloatAbs(Box<MirExpr>),
+    BuiltinFloatUnary(FloatUnaryOp, Box<MirExpr>),
     BuiltinFloatMinMax {
         receiver: Box<MirExpr>,
         is_max: bool,
