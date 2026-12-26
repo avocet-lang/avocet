@@ -131,7 +131,7 @@ pub extern struct Id<T> {
 
 내부 상태를 숨기는 Avocet 구조체는 [RFC-0028](0028-struct-field-visibility.md)이 구현된 뒤에 쓴다. 그전에는 다른 모듈이 비공개 필드를 읽고 위조할 수 있으므로 `extern struct`를 쓴다.
 
-WASM의 일반 구조체 `invariant` 검사는 현재 누락되어 있다([결함 기록](../hotfix/2026-12-25-imported-struct-invariant.md)). 이 RFC를 구현했다고 해당 검사가 이미 지원된 것으로 간주하지 않는다. 일반 구조체에 `invariant`가 있는 내장 생성 API를 어떤 타깃에 제공하려면 그 타깃에서 생성 검사가 실제로 작동해야 한다. 기존 WASM API를 없애거나 조용히 검사를 생략하는 것으로 완료 조건을 충족할 수 없으며, 필요한 백엔드 수정을 선행한다.
+WASM의 일반 구조체 `invariant` 검사는 현재 누락되어 있다([결함 기록](../hotfix/completed/2026-12-25-imported-struct-invariant.md)). 이 RFC를 구현했다고 해당 검사가 이미 지원된 것으로 간주하지 않는다. 일반 구조체에 `invariant`가 있는 내장 생성 API를 어떤 타깃에 제공하려면 그 타깃에서 생성 검사가 실제로 작동해야 한다. 기존 WASM API를 없애거나 조용히 검사를 생략하는 것으로 완료 조건을 충족할 수 없으며, 필요한 백엔드 수정을 선행한다.
 
 ### 내장 카탈로그
 

@@ -4,7 +4,7 @@
 - **작성일:** 2026-12-23
 - **승인일:** 2026-12-24
 - **관련 구성 요소:** `avocet-hir`, `avocet-mir`, `avocet-codegen-cranelift`, `avocet-codegen-mlir`, `avocet-rt`
-- **관련 문서:** [ADR-0025](../adr/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md), [ReleasePlan 아키텍처](../architecture/release-plan.md), [Hotfix 조사 결과](../hotfix/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
+- **관련 문서:** [ADR-0025](../adr/0025-unified-value-storage-and-release.md), [ReleasePlan 설계](../design/memory/release-plan.md), [ReleasePlan 아키텍처](../architecture/release-plan.md), [Hotfix 조사 결과](../hotfix/completed/2026-12-22-native-builtin-optional-support.md), [Perceus 설계](../design/memory/perceus.md), [값 표현](../design/codegen/value-representation.md), [RFC-0008](0008-generic-map-value-storage.md)
 
 ## Summary
 

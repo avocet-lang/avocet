@@ -62,7 +62,7 @@ related: [DESIGN-MIR-001, DESIGN-MEM-002, DESIGN-MEM-004]
 
 ## Implementation Status
 
-[`escape.rs`](../../../crates/avocet-mir/src/escape.rs)에 구현되어 있다. 함수 간 파라미터 탈출 요약과 스택 슬롯 유효 수명 검사는 [2026-12-26 핫픽스](../../hotfix/2026-12-26-escape-analysis-borrowed-call-args.md)에서 반영·검증했다.
+[`escape.rs`](../../../crates/avocet-mir/src/escape.rs)에 구현되어 있다. 함수 간 파라미터 탈출 요약과 스택 슬롯 유효 수명 검사는 [2026-12-26 핫픽스](../../hotfix/completed/2026-12-26-escape-analysis-borrowed-call-args.md)에서 반영·검증했다.
 
 ## Related Documents
 

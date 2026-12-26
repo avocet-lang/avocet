@@ -66,6 +66,10 @@ avocet run examples/recipes/06-dot-product.avo --release
 avocet run examples/recipes/16-image-roundtrip.avo -- assets/avocet.png received.png
 ```
 
+## Elm 구조 카운터
+
+[Elm 예제](elm/README.md)는 모델과 메시지로 상태를 갱신하고 UI 트리를 텍스트로 렌더링합니다. C 입력 장치의 스레드와 FFI 콜백도 함께 사용합니다.
+
 ## C 라이브러리 직접 호출 (FFI)
 
 [sqlite_query.avo](ffi/sqlite_query.avo)는 바인딩 파일 없이 `use c "sqlite3.h"`로 SQLite를 호출합니다. 버전을 조회하고, 메모리 DB에 테이블을 만들어 행을 넣은 뒤 `prepare_v2`·`step`·`column_*`로 집계합니다. `-I`에 `sqlite3.h`가 있는 디렉터리를, `-l`에 링크할 라이브러리를 지정합니다.

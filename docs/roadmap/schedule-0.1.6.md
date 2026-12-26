@@ -11,7 +11,7 @@
 - [0.1 마일스톤](milestone-0.1.md) · [백로그](backlog.md) · [기술 부채](technical-debt.md) · [Hotfix 목록](../hotfix/README.md)
 - [RFC-0019](../rfcs/0019-structural-value-comparison.md) · [RFC-0022](../rfcs/0022-unified-numeric-operations-and-arithmetic-semantics.md) · [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md) · [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)
 - [값 레이아웃](../design/memory/value-layout.md) · [범용 Map 값 저장](../design/memory/generic-map-value-storage.md) · [풀과 핸들](../design/memory/pool-and-handle.md) · [지연 해제](../design/memory/deferred-drop.md) · [Perceus](../design/memory/perceus.md) · [값 표현](../design/codegen/value-representation.md)
-- [왼쪽 `none`과 `Result` 비교 Hotfix](../hotfix/2026-12-23-equality-operand-typing.md) · [동등 비교 테스트 기대값 Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)
+- [왼쪽 `none`과 `Result` 비교 Hotfix](../hotfix/completed/2026-12-23-equality-operand-typing.md) · [동등 비교 테스트 기대값 Hotfix](../hotfix/completed/2026-12-23-equality-test-expectations.md)
 - [메모리 안전성](../quality/memory-safety.md) · [백엔드 일치](../quality/backend-parity.md) · [성능 목표](../quality/performance-targets.md) · [릴리스 기준](../quality/release-criteria.md)과 [릴리스 절차](../guides/contributing/release-process.md)
 
 ## Tasks
@@ -22,9 +22,9 @@
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-cli --test week94_llvm_workspace_e2e --test week97_llvm_pools_maps_e2e` (`narrow_integer_tuple_record_fields_match_across_cranelift_and_llvm`, 양방향 Cranelift↔LLVM 혼합·COW 스냅샷 포함)
 - [x] **보관 콜백 트랩 정보 누적 누수 수정([기술 부채](technical-debt.md#구현)):** [`callback.rs`](../../runtime/avocet-rt/src/callback.rs)에서 활성 콜백 트랩 정보를 `Slot`에 직접 저장하고 해제된 콜백의 트랩 이력(`released_traps`)을 최근 4096개 FIFO 상한으로 제한했다(제거된 세대도 `E3022`를 보고한다).
   - 검증: `cargo test --locked -p avocet-rt` (`released_callback_traps_stay_bounded_across_one_million_cycles` — 100만 회 생성·해제 반복에서 `released_traps.len() == 4096` 유지) 및 `week92_ffi_callbacks_e2e`
-- [x] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 먼저 확정하고, `none == x`·`none != x`(계약식·`Id<T>?` 포함)의 `E4017` 제거 및 양쪽 피연산자 추론 `Ok(1) == Err("e")`·`Err("e") == Ok(1)`·`Err("a") == Err("a")` 비교(`<error>` 진단 0건)를 구현했다.
+- [x] **왼쪽 `none`과 `Result` 비교 결함 수정([Hotfix](../hotfix/completed/2026-12-23-equality-operand-typing.md)):** 타입을 끝까지 알 수 없는 `Err("a") == Err("a")`의 계약을 영문·한국어 명세([`avocet-spec.md`](../spec/avocet-spec.md), [`avocet-spec.ko.md`](../spec/avocet-spec.ko.md))에 먼저 확정하고, `none == x`·`none != x`(계약식·`Id<T>?` 포함)의 `E4017` 제거 및 양쪽 피연산자 추론 `Ok(1) == Err("e")`·`Err("e") == Ok(1)`·`Err("a") == Err("a")` 비교(`<error>` 진단 0건)를 구현했다.
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 AVOCET_REQUIRE_WASMTIME=1 cargo test --locked -p avocet-hir -p avocet-mir -p avocet-cli --test lang6_value_eq_functions_e2e --test lang6_llvm_eq_e2e` (JIT, Debug, 실제 LLVM Release fallback 0, `wasmtime 50.0.5` WASI 컴포넌트 실행 일치)
-- [x] **기존 Hotfix 마무리([Hotfix](../hotfix/2026-12-23-equality-test-expectations.md)):** `Ty::Fn` 임시 허용 음성 대조로 두 동등 비교 진단 테스트가 실패함을 확인·원복하고 두 Hotfix 문서를 `complete` 처리한 뒤 [백로그](backlog.md)와 [기술 부채](technical-debt.md)의 해결 항목을 정리했다.
+- [x] **기존 Hotfix 마무리([Hotfix](../hotfix/completed/2026-12-23-equality-test-expectations.md)):** `Ty::Fn` 임시 허용 음성 대조로 두 동등 비교 진단 테스트가 실패함을 확인·원복하고 두 Hotfix 문서를 `complete` 처리한 뒤 [백로그](backlog.md)와 [기술 부채](technical-debt.md)의 해결 항목을 정리했다.
   - 검증: `.venv\Scripts\python.exe tools\check-docs.py`
 
 ### 0.1.6-w2 — `u64` 변환 계약 확정 및 RFC-0023 Pool/Id generation 소진 구현
@@ -68,7 +68,7 @@
 
 - [x] **지연 해제 재진입 선행 테스트:** 이관 전에 [`arena.rs`](../../runtime/avocet-rt/src/arena.rs)에 `reentrancy_tests`를 추가했다. 10만 단계로 중첩한 풀을 256 KiB 스택에서 해제하고, 자식으로 해제되는 풀 1,000개의 값이 각각 한 번 해제되는지 확인한다([지연 해제 설계](../design/memory/deferred-drop.md)).
   - 검증: `cargo test --locked -p avocet-rt`, Linux Nightly ASAN + LSan의 `avocet-rt` 전체 테스트(누수·오류 0건)
-- [x] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>`의 생성·삽입·조회·교체·제거·복사·COW를 `ValueDescriptorV1` 기반 `_v1` 함수로 옮겼다. `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/2026-12-23-pool-of-id-native-codegen.md)), `Pool<enum>`과 해제 계획이 있는 그 밖의 원소(좁은 스칼라, 리스트, Map, 풀 등)를 Cranelift와 실제 LLVM Release가 모두 지원한다.
+- [x] **`avocet_arena_*_v1` descriptor ABI 구현:** `Pool<T>`의 생성·삽입·조회·교체·제거·복사·COW를 `ValueDescriptorV1` 기반 `_v1` 함수로 옮겼다. `Pool<Id<T>>`·`Pool<Id<T>?>`([Hotfix 후속](../hotfix/completed/2026-12-23-pool-of-id-native-codegen.md)), `Pool<enum>`과 해제 계획이 있는 그 밖의 원소(좁은 스칼라, 리스트, Map, 풀 등)를 Cranelift와 실제 LLVM Release가 모두 지원한다.
   - 검증: `pool_id_layout_e2e`(JIT, 슬롯 canary, Debug, LLVM Release fallback 0, Cranelift↔LLVM 혼합, 엄격 할당 감사), [`verify-map-asan.py`](../../tools/verify-map-asan.py)(풀 픽스처 2개를 추가해 전 항목 통과)
 - [x] **레거시 ABI 정리·캐시 무효화·성능 확인:** `avocet_arena_new_owned`·`avocet_arena_new_sized`를 포함한 1-word 함수를 제거하고 Cranelift·LLVM 오브젝트와 CLI 빌드 캐시의 식별자를 갱신했다. 15회 교대 측정에서 `> 3%` 회귀를 확인해 8바이트 원소의 빠른 경로를 `_v1` 함수 안에 두었다. LLVM Release의 `i64` 삽입과 `str` 조회는 약 +3%, Cranelift Debug의 `i64` 삽입은 약 +19%였고, 쓰지 않는 적재를 제거한 뒤 약 +5%(반환한 ID를 쓰면 약 +8%)가 남았다([측정 보고서](../reports/benchmarks/0.1.6-w4-pool-descriptor-windows.md)).
   - 검증: `AVOCET_STRICT_ALLOC_AUDIT=1 AVOCET_TEST_REQUIRE_LLVM=1 cargo test --locked -p avocet-rt -p avocet-cli --test std_core_arena_e2e --test pool_id_layout_e2e --test week97_llvm_pools_maps_e2e --test week94_llvm_workspace_e2e`
@@ -121,7 +121,7 @@
 
 - [x] `technical-debt.md`의 LLVM 좁은 정수 튜플 필드 오독, 중첩 상자 리스트(`[[(i64, str)]]`, `[[i64?]]`) 해제 불가, `callback.rs` 트랩 정보 누적, `u64` 변환 부채 및 `2026-12-23-equality-operand-typing.md` Hotfix가 회귀 테스트와 함께 해결된다.
 - [x] [RFC-0023](../rfcs/0023-pool-id-identity-stability-and-generation-exhaustion.md)의 `Retired` slot 및 `E3026` 검증 항목이 통과한다.
-- [x] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)가 승인되고 Verification의 타입×위치 행렬, `Pool<Msg>` 1M 메모리 무증가, Cranelift/LLVM 단일 분류 및 성능 기준선이 검증된다(후속 [값 저장 성능 hotfix](../hotfix/2026-12-25-value-storage-performance-regressions.md) 및 [고정 객체 해제 hotfix](../hotfix/2026-12-25-pinned-object-release.md) 포함).
+- [x] [RFC-0025](../rfcs/0025-unified-value-storage-and-release.md)가 승인되고 Verification의 타입×위치 행렬, `Pool<Msg>` 1M 메모리 무증가, Cranelift/LLVM 단일 분류 및 성능 기준선이 검증된다(후속 [값 저장 성능 hotfix](../hotfix/completed/2026-12-25-value-storage-performance-regressions.md) 및 [고정 객체 해제 hotfix](../hotfix/completed/2026-12-25-pinned-object-release.md) 포함).
 - [x] 영문·한국어 명세(`v0.4.20`/`v0.4.20-ko`), 설계 문서, [타깃 지원표](../reference/target-support.md), [기술 부채](technical-debt.md), [백로그](backlog.md)가 구현과 일치하고 `tools/check-docs.py` 검사를 통과한다.
 - [x] Linux (`x86_64-unknown-linux-gnu`) 로컬 [공통 릴리스 기준](../quality/release-criteria.md)과 배포 아카이브 스모크를 통과한다.
 - [x] Windows (`x86_64-pc-windows-msvc`) 로컬 [공통 릴리스 기준](../quality/release-criteria.md)과 배포 아카이브 스모크를 통과한다.
@@ -129,4 +129,4 @@
 
 ## Status
 
-`0.1.6-w1`~`0.1.6-w8`(후속 [성능 hotfix](../hotfix/2026-12-25-value-storage-performance-regressions.md)·[고정 객체 해제 hotfix](../hotfix/2026-12-25-pinned-object-release.md)·얕은 고정 명세 보완·MCP Salsa 캐시 검증 포함)의 구현과 로컬 Linux·Windows 통합 게이트 및 배포 아카이브 스모크를 모두 완료했다. 근거는 [v0.1.6 릴리스 게이트](../reports/release-validation/v0.1.6-release-gate.md)와 [v0.1.6 릴리스 문서](releases/v0.1.6.md)에 연결했다. 최종 배포 전 태그 커밋의 원격 CI, 타 플랫폼 배포 아카이브 3종(ARM64/RISC-V Linux, macOS), VSIX 패키징과 `v0.1.6` 태그 발행이 남아 있다.
+`0.1.6-w1`~`0.1.6-w8`(후속 [성능 hotfix](../hotfix/completed/2026-12-25-value-storage-performance-regressions.md)·[고정 객체 해제 hotfix](../hotfix/completed/2026-12-25-pinned-object-release.md)·얕은 고정 명세 보완·MCP Salsa 캐시 검증 포함)의 구현과 로컬 Linux·Windows 통합 게이트 및 배포 아카이브 스모크를 모두 완료했다. 근거는 [v0.1.6 릴리스 게이트](../reports/release-validation/v0.1.6-release-gate.md)와 [v0.1.6 릴리스 문서](releases/v0.1.6.md)에 연결했다. 최종 배포 전 태그 커밋의 원격 CI, 타 플랫폼 배포 아카이브 3종(ARM64/RISC-V Linux, macOS), VSIX 패키징과 `v0.1.6` 태그 발행이 남아 있다.
