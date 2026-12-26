@@ -351,12 +351,9 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
         }
     }
     for (b, i, place, ty, span) in checks.into_iter().rev() {
-        let rvalue = MirRvalue::Call {
-            callee: ty.to_string(),
-            args: vec![avocet_mir::MirCfgArg {
-                operand: MirOperand::Place(place.clone()),
-                pass_by_mut: false,
-            }],
+        let rvalue = MirRvalue::NumericConvert {
+            target: ty,
+            operand: MirOperand::Place(place.clone()),
         };
         let check_inst = if matches!(place, MirPlace::Field { .. } | MirPlace::Index { .. }) {
             MirInst::Eval { rvalue, span }
@@ -371,18 +368,6 @@ fn check_narrow_results(cfg: &mut avocet_mir::MirCfgBody) {
     }
 }
 
-/// The result type of a numeric conversion call (`f64(n)`, `i32(x)`) on the native path. Every
-/// integer width is a 64-bit word there (see `widen_int_types`). Keep `u64` distinct for formatting.
-pub(super) fn numeric_cast(callee: &str) -> Option<Ty> {
-    match callee {
-        "f64" => Some(Ty::F64),
-        "f32" => Some(Ty::F32),
-        "u64" => Some(Ty::U64),
-        "i64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" => Some(Ty::I64),
-        _ => None,
-    }
-}
-
 /// Calls `f` on every operand of an instruction or terminator of `cfg` (not on the index
 /// operands inside places).
 pub(super) fn for_each_operand_mut(
@@ -393,6 +378,7 @@ pub(super) fn for_each_operand_mut(
         match rv {
             MirRvalue::Use(op)
             | MirRvalue::Unary { operand: op, .. }
+            | MirRvalue::NumericConvert { operand: op, .. }
             | MirRvalue::FloatUnary { operand: op, .. }
             | MirRvalue::UnwrapTry(op)
             | MirRvalue::PropagateTry(op)
@@ -1172,12 +1158,6 @@ fn cfg_body_supported(
                     && operand_ty(&arg.operand).is_some_and(|ty| value(&ty) || ty == Ty::Str)
             });
         }
-        if numeric_cast(callee).is_some() {
-            return matches!(args, [arg]
-                    if !arg.pass_by_mut
-                        && op_supported(&arg.operand)
-                        && matches!(operand_ty(&arg.operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32)));
-        }
         if let Some((_, payloads)) = enum_ctor(callee) {
             // Perceus treats the arguments as borrowed; the emitter duplicates heap payloads.
             return !discarded
@@ -1757,6 +1737,10 @@ fn cfg_body_supported(
                             && operand_ty(right) == Some(Ty::Bool)
                     }
                     MirRvalue::Call { callee, args } => call_supported(callee, args, false),
+                    MirRvalue::NumericConvert { target, operand } => {
+                        target.is_numeric() && op_supported(operand)
+                            && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+                    }
                     MirRvalue::Unary { op, operand } => {
                         op_supported(operand)
                             && match op {
@@ -1921,6 +1905,10 @@ fn cfg_body_supported(
                 rvalue: MirRvalue::Call { callee, args },
                 ..
             } => call_supported(callee, args, true),
+            MirInst::Eval { rvalue: MirRvalue::NumericConvert { target, operand }, .. } => {
+                target.is_numeric() && op_supported(operand)
+                    && matches!(operand_ty(operand), Some(Ty::I64 | Ty::U64 | Ty::F64 | Ty::F32))
+            }
             _ => false,
         };
         if !ok__ {
@@ -2832,7 +2820,9 @@ fn inst_roots(inst: &MirInst) -> Vec<Root> {
 
 fn rvalue_roots(rvalue: &MirRvalue, out: &mut Vec<Root>) {
     match rvalue {
-        MirRvalue::Use(op) => operand_roots(op, out),
+        MirRvalue::Use(op) | MirRvalue::NumericConvert { operand: op, .. } => {
+            operand_roots(op, out)
+        }
         MirRvalue::Call { args, .. } => args.iter().for_each(|a| operand_roots(&a.operand, out)),
         MirRvalue::Binary { left, right, .. } | MirRvalue::StrAppendOwned { left, right } => {
             operand_roots(left, out);

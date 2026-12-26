@@ -4,7 +4,7 @@
 
 ## 결함
 
-- [깊이가 다른 옵션 비교](../hotfix/2026-12-26-optional-depth-equality.md)
+- [깊이가 다른 옵션 비교](../hotfix/completed/2026-12-26-optional-depth-equality.md)
 - [WIT 공개 이름 충돌](../hotfix/2026-12-26-wit-name-collisions.md)
 
 ## 언어

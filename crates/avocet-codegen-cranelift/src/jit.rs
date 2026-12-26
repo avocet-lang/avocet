@@ -4268,16 +4268,14 @@ fn compile_native_cfg_body<M: Module>(
         // struct field raise `E3021` for a value outside the type's range.
         let checked: Option<(Ty, ByteSpan)> = match inst {
             MirInst::Assign {
-                rvalue: MirRvalue::Call { callee, .. },
+                rvalue: MirRvalue::NumericConvert { target, .. },
                 span,
                 ..
             }
             | MirInst::Eval {
-                rvalue: MirRvalue::Call { callee, .. },
+                rvalue: MirRvalue::NumericConvert { target, .. },
                 span,
-            } => Ty::from_primitive_name(callee)
-                .filter(|ty| ty.is_int())
-                .map(|ty| (ty, *span)),
+            } => target.is_int().then(|| (target.clone(), *span)),
             MirInst::CompoundAssign { place, span, .. } => {
                 jit_ownership::cfg_place_ty(cfg, meta, place)
                     .filter(|ty| ty.narrow_int_range().is_some())
@@ -4382,6 +4380,7 @@ fn compile_native_cfg_body<M: Module>(
                         match rvalue {
                             MirRvalue::Use(op)
                             | MirRvalue::Unary { operand: op, .. }
+                            | MirRvalue::NumericConvert { operand: op, .. }
                             | MirRvalue::UnwrapTry(op)
                             | MirRvalue::PropagateTry(op) => count_op(op),
                             MirRvalue::Binary { left, right, .. }
@@ -6954,32 +6953,33 @@ fn compile_native_cfg_body<M: Module>(
                         );
                     }
                     MirInst::Eval {
+                        rvalue: MirRvalue::NumericConvert { target, operand },
+                        ..
+                    } => {
+                        let (v, from) = eval_op(
+                            &mut builder,
+                            operand,
+                            &mut local_strings,
+                            &local_vars,
+                            &temp_vars,
+                        )?;
+                        let trap_operand = narrow_checks
+                            .get(&(inst as *const MirInst))
+                            .map(|(operand, _, _)| *operand);
+                        let _ = emit_native_numeric_cast(
+                            &mut builder,
+                            rt.trap,
+                            ret_clif_ty,
+                            v,
+                            &from,
+                            target,
+                            trap_operand,
+                        );
+                    }
+                    MirInst::Eval {
                         rvalue: MirRvalue::Call { callee, args },
                         span,
                     } => {
-                        if jit_ownership::numeric_cast(callee).is_some() {
-                            let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
-                            let (v, from) = eval_op(
-                                &mut builder,
-                                &args[0].operand,
-                                &mut local_strings,
-                                &local_vars,
-                                &temp_vars,
-                            )?;
-                            let trap_operand = narrow_checks
-                                .get(&(inst as *const MirInst))
-                                .map(|(operand, _, _)| *operand);
-                            let _ = emit_native_numeric_cast(
-                                &mut builder,
-                                rt.trap,
-                                ret_clif_ty,
-                                v,
-                                &from,
-                                &target,
-                                trap_operand,
-                            );
-                            continue;
-                        }
                         if let Some(&(state, resume)) = resume_sites.get(&(inst as *const MirInst))
                         {
                             let frame = frame.expect("a resume site has a frame");
@@ -7493,13 +7493,10 @@ fn compile_native_cfg_body<M: Module>(
                                 );
                                 builder.ins().stack_load(ptr_ty, pool_slot, 0)
                             }
-                            MirRvalue::Call { callee, args }
-                                if jit_ownership::numeric_cast(callee).is_some() =>
-                            {
-                                let target = Ty::from_primitive_name(callee).unwrap_or(Ty::I64);
+                            MirRvalue::NumericConvert { target, operand } => {
                                 let (v, from) = eval_op(
                                     &mut builder,
-                                    &args[0].operand,
+                                    operand,
                                     &mut local_strings,
                                     &local_vars,
                                     &temp_vars,
@@ -7513,7 +7510,7 @@ fn compile_native_cfg_body<M: Module>(
                                     ret_clif_ty,
                                     v,
                                     &from,
-                                    &target,
+                                    target,
                                     trap_operand,
                                 )
                             }

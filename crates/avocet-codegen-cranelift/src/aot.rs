@@ -1360,6 +1360,7 @@ fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::NumericConvert { operand: op, .. }
         | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)

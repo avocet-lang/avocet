@@ -35,6 +35,7 @@ related: [DESIGN-MEM-006, DESIGN-CG-002, ADR-0006]
 - 포인터 여부는 [참조 카운팅 대상](../memory/perceus.md#data-structures)과 별개다. `ffi.Ptr<T>`는 포인터지만 참조 카운팅하지 않는다.
 - 표현은 저장 가능성을 정하지 않는다. `ffi.View<T>`, `ffi.PinGuard<T>`, `TaskHandle<T>`, `TaskScope`는 `Word`이지만 다른 값 안에 저장할 수 없다. 이는 백엔드 제약이 아니라 언어 규칙이다([명세 3장 규칙 8](../../spec/avocet-spec.ko.md#3-메모리-모델-및-배타적-접근-규칙-mvs--perceus), `E6010`/`E2044`).
 - 메모리에서 읽은 좁은 정수는 워드로 확장한 상태로 다루고, 쓸 때 원래 폭으로 줄인다.
+- CFG MIR의 `NumericConvert`는 숫자 피연산자와 목적 `Ty`를 보존한다. 결과를 사용하지 않는 범위 검사도 목적 타입으로 하강하며 원래 타입은 네이티브 정수 폭 확장 이후에도 유지한다. 변환은 스칼라를 읽고 소유권을 이전하지 않지만 트랩할 수 있으므로 원래 실행 순서와 진단 위치를 보존한다. 백엔드는 함수 이름이나 결과의 사용 문맥으로 목적 타입을 추론하지 않는다. [`cfg.rs`](../../../crates/avocet-mir/src/cfg.rs) · [정수 산술 계약](../../adr/0007-checked-integer-arithmetic.md)
 - 정수 산술의 범위 검사와 부호는 [승인된 산술 계약](../../adr/0007-checked-integer-arithmetic.md)에 따른다. 산술 결과의 검사는 좁히기·저장 전에 이루어진다. 64비트에서는 백엔드가 수학적 범위 초과를 검출한다. [COR-6 검증 보고서](../../reports/release-validation/0.1.2-w4-checked-integer-arithmetic.md)
 
 COR-6 하강 방식: Cranelift는 정수 연산의 결과와 오버플로 플래그를 함께 계산한다. Cranelift 0.116의 RISC-V 하강에서 플래그 연산을 지원하지 않으므로 덧셈·뺄셈의 부호나 자리올림과 곱셈의 상위 워드로 범위 초과를 검출한다. LLVM 실행 경로는 `llvm.*.with.overflow`를 사용한다. MLIR 실행 하강에서는 정수 연산과 부호를 명시하는 검사 연산을 유지하여 WASM에서 동등한 검사로 내린다. 부호 없는 64비트의 비교·나눗셈·나머지는 부호 없는 연산으로 처리한다. 나눗셈은 제수 0 검사 뒤 부호 있는 최솟값과 `-1`의 몫만 오버플로 처리한다. 검사를 제공하지 않는 최적화 경로는 실행 검사 경로를 사용해야 한다.
@@ -51,7 +52,7 @@ COR-6 하강 방식: Cranelift는 정수 연산의 결과와 오버플로 플래
 
 ## Testing and Verification
 
-`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 배치를 검사한다. [COR-6 종단 간 테스트](../../../crates/avocet-cli/tests/cor6_integer_e2e.rs)는 정수 실행 경계와 상수 진단을 검사한다.
+`avocet-hir`의 배치 단위 테스트와 [`week97_llvm_pools_maps_e2e.rs`](../../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs)의 `id_handles_cross_the_cranelift_boundary_with_llvm`이 배치를 검사한다. [COR-6 종단 간 테스트](../../../crates/avocet-cli/tests/cor6_integer_e2e.rs)는 정수 실행 경계와 상수 진단을 검사한다. [숫자 변환 MIR 테스트](../../../crates/avocet-mir/tests/typed_numeric_conversion_tests.rs)는 목적 타입이 CFG에 남는지, [백엔드 테스트](../../../crates/avocet-cli/tests/typed_numeric_conversion_e2e.rs)는 숫자 타입과 저장 위치별 결과 및 정수 트랩을 검사한다.
 
 ## Implementation Status
 

@@ -4,7 +4,7 @@ struct person {
 }
 
 test "비교" {
-    assert none != person { name: "Alice", age: 30 }
+    assert none != Some(person { name: "Alice", age: 30 })
 }
 
 test "비교" {

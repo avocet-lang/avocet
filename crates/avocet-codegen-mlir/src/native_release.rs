@@ -1057,7 +1057,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                                 .zip(params.iter())
                                 .all(|((_, ty), param)| *ty == arg_ty(param))
                     }),
-                "avocet.call_builtin"
+                "avocet.numeric_convert"
                     if crate::llvm_lower::numeric_cast_target(attrs).is_some() =>
                 {
                     let scalar =

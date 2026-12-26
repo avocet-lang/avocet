@@ -5020,7 +5020,11 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             ast::BinaryOp::Eq | ast::BinaryOp::Ne => {
                 let mut l = self.check_expr(left, None);
                 let mut r = self.check_expr(right, Some(&l.ty));
-                if l.ty.is_assignable_from(&r.ty) {
+                // Assignment permits implicit optional wrapping; equality has no such
+                // conversion. Require compatibility in both directions, while retaining
+                // Error placeholders for `none` and uninferred constructor payloads.
+                let compatible = l.ty.is_assignable_from(&r.ty) && r.ty.is_assignable_from(&l.ty);
+                if compatible {
                     let compares_none = matches!(&l.kind, HirExprKind::NoneLit)
                         || matches!(&r.kind, HirExprKind::NoneLit);
                     let err_span = if matches!(l.kind, HirExprKind::NoneLit) {
@@ -5090,7 +5094,19 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 } else {
                     r.ty.clone()
                 };
-                self.expect_assignable(&expected_ty, &actual_ty, r.span, "equality comparison");
+                if !compatible && expected_ty.is_assignable_from(&actual_ty) {
+                    let diag = build_type_mismatch(
+                        self.lowerer.source,
+                        "equality comparison",
+                        &expected_ty.to_string(),
+                        &actual_ty.to_string(),
+                        r.span,
+                        classify_type_mismatch_fix(&expected_ty, &actual_ty, &self.return_type),
+                    );
+                    self.lowerer.diagnostics.push(diag);
+                } else {
+                    self.expect_assignable(&expected_ty, &actual_ty, r.span, "equality comparison");
+                }
                 HirExpr {
                     kind: HirExprKind::Binary {
                         op,

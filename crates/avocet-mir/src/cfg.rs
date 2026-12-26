@@ -179,6 +179,10 @@ impl fmt::Display for MirCfgArg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirRvalue {
     Use(MirOperand),
+    NumericConvert {
+        target: Ty,
+        operand: MirOperand,
+    },
     Unary {
         op: UnaryOp,
         operand: MirOperand,
@@ -273,6 +277,9 @@ impl fmt::Display for MirRvalue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             MirRvalue::Use(op) => write!(f, "{op}"),
+            MirRvalue::NumericConvert { target, operand } => {
+                write!(f, "numeric_convert<{target}>({operand})")
+            }
             MirRvalue::Unary { op, operand } => write!(f, "{op:?}({operand})"),
             MirRvalue::Binary { op, left, right } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)

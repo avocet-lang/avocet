@@ -2296,7 +2296,15 @@ impl<'a> CfgFnBuilder<'a> {
                     }
                     _ => None,
                 };
-                let rvalue = if let MirCallee::BuiltinFloatUnary(op, _) = callee {
+                let rvalue = if let MirCallee::BuiltinCast(target) = callee {
+                    let [arg] = lowered_args.as_slice() else {
+                        return MirOperand::ConstUnit;
+                    };
+                    MirRvalue::NumericConvert {
+                        target: target.clone(),
+                        operand: arg.operand.clone(),
+                    }
+                } else if let MirCallee::BuiltinFloatUnary(op, _) = callee {
                     let [operand] = lowered_args.as_slice() else {
                         return MirOperand::ConstUnit;
                     };

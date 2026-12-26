@@ -239,6 +239,7 @@ fn find_preserved_fields_and_dups(
                         && !matches!(
                             rvalue,
                             MirRvalue::Call { .. }
+                                | MirRvalue::NumericConvert { .. }
                                 | MirRvalue::DropReuse { .. }
                                 | MirRvalue::AllocAt { .. }
                         ) =>
@@ -635,6 +636,7 @@ fn rvalue_is_safe_for_rc_elision(
     match rvalue {
         // Pure scalar/field reads are safe.
         MirRvalue::Unary { .. }
+        | MirRvalue::NumericConvert { .. }
         | MirRvalue::FloatUnary { .. }
         | MirRvalue::Binary { .. }
         | MirRvalue::FloatMinMax { .. }
@@ -754,6 +756,7 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     let rv_reads = |rv: &MirRvalue| match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::NumericConvert { operand: op, .. }
         | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)

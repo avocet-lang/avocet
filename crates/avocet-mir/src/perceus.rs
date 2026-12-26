@@ -180,7 +180,8 @@ fn is_fbip_struct_update_param(body: &MirCfgBody, param_id: LocalId, struct_name
                             reads_param_field = true;
                         }
                     }
-                    MirRvalue::Unary { operand, .. } => {
+                    MirRvalue::Unary { operand, .. }
+                    | MirRvalue::NumericConvert { operand, .. } => {
                         if operand_reads_field_of(operand, param_id) {
                             reads_param_field = true;
                         }
@@ -718,6 +719,7 @@ fn collect_rvalue_uses(
     match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
+        | MirRvalue::NumericConvert { operand: op, .. }
         | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)

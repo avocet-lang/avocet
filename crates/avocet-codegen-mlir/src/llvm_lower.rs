@@ -1035,15 +1035,27 @@ const INTEGER_OVERFLOW_TRAP: i64 = 3021 << 32;
 /// `AotTrapKind::Invariant`: `E3014`, a struct invariant that does not hold.
 const INVARIANT_TRAP: i64 = 3014 << 32;
 
-/// The numeric conversion a `call_builtin` performs (`f64(n)`, `u8(x)`), as Cranelift's
-/// `emit_numeric_conversion` does it: `u64` converts like `i64`, without a range check
-/// (Week 97).
-pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<&str> {
-    builtin_name(attrs).filter(|name| {
-        matches!(
-            *name,
-            "f64" | "f32" | "i64" | "u64" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8"
-        )
+pub(crate) fn numeric_cast_target(attrs: &[(String, MlirAttr)]) -> Option<avocet_hir::Ty> {
+    use avocet_hir::Ty;
+    let unsigned = attrs
+        .iter()
+        .any(|(k, v)| k == "unsigned" && *v == MlirAttr::Bool(true));
+    let target = attrs.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("target", MlirAttr::Type(ty)) => Some(ty),
+        _ => None,
+    })?;
+    Some(match (target, unsigned) {
+        (MlirType::I8, false) => Ty::I8,
+        (MlirType::I8, true) => Ty::U8,
+        (MlirType::I16, false) => Ty::I16,
+        (MlirType::I16, true) => Ty::U16,
+        (MlirType::I32, false) => Ty::I32,
+        (MlirType::I32, true) => Ty::U32,
+        (MlirType::I64, false) => Ty::I64,
+        (MlirType::I64, true) => Ty::U64,
+        (MlirType::F32, false) => Ty::F32,
+        (MlirType::F64, false) => Ty::F64,
+        _ => return None,
     })
 }
 
@@ -3680,14 +3692,15 @@ impl LlvmIrEmitter {
                             self.bounds_trap_count += 2;
                         }
                     }
-                    "avocet.call_builtin"
+                    "avocet.numeric_convert"
                         if self.executable && numeric_cast_target(attrs).is_some() =>
                     {
                         if let (Some((res, res_ty)), [(value, from)]) =
                             (result, operands.as_slice())
                         {
                             let v = self.resolve_val(value, remap);
-                            let callee = builtin_name(attrs).unwrap_or_default();
+                            let target =
+                                numeric_cast_target(attrs).expect("validated numeric target");
                             let from_u64 = attrs.iter().any(|(key, value)| {
                                 key == "from_u64" && matches!(value, MlirAttr::Bool(true))
                             });
@@ -3695,7 +3708,7 @@ impl LlvmIrEmitter {
                                 out,
                                 (res, res_ty),
                                 (&v, from),
-                                callee,
+                                &target,
                                 from_u64,
                                 cur_label,
                             );
@@ -7233,7 +7246,7 @@ entry:
         out: &mut String,
         (result, result_ty): (&MlirValue, &MlirType),
         (value, from): (&str, &MlirType),
-        callee: &str,
+        target: &avocet_hir::Ty,
         from_u64: bool,
         cur_label: &mut String,
     ) {
@@ -7246,7 +7259,7 @@ entry:
                 let op = if from_u64 { "uitofp" } else { "sitofp" };
                 format!("{converted} = {op} i64 {value} to {to}")
             }
-            (src @ ("double" | "float"), "i64") if callee == "u64" => {
+            (src @ ("double" | "float"), "i64") if *target == avocet_hir::Ty::U64 => {
                 // Exact IEEE 754 representation of 2^64 (18446744073709551616.0) in LLVM hex float.
                 let ge_zero = self.fresh("cast_ge0");
                 let lt_max = self.fresh("cast_lt2p64");
@@ -7273,13 +7286,13 @@ entry:
         };
         let _ = writeln!(out, "  {line}");
         if from_ir == "i64" && to == "i64" {
-            if (callee == "u64" && !from_u64) || (callee == "i64" && from_u64) {
+            if (*target == avocet_hir::Ty::U64 && !from_u64)
+                || (*target == avocet_hir::Ty::I64 && from_u64)
+            {
                 let fits = self.fresh("cast_fits");
                 let _ = writeln!(out, "  {fits} = icmp sge i64 {converted}, 0");
                 self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
-            } else if let Some((min, max)) =
-                avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
-            {
+            } else if let Some((min, max)) = target.narrow_int_range() {
                 if from_u64 {
                     let fits = self.fresh("cast_fits");
                     let _ = writeln!(out, "  {fits} = icmp ule i64 {converted}, {max}");
@@ -7296,9 +7309,7 @@ entry:
                     self.emit_trap_unless(out, &fits, INTEGER_OVERFLOW_TRAP, cur_label);
                 }
             }
-        } else if let Some((min, max)) =
-            avocet_hir::Ty::from_primitive_name(callee).and_then(|ty| ty.narrow_int_range())
-        {
+        } else if let Some((min, max)) = target.narrow_int_range() {
             let offset = self.fresh("cast_offset");
             let fits = self.fresh("cast_fits");
             let _ = writeln!(
