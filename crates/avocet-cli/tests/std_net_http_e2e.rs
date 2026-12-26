@@ -64,8 +64,8 @@ fn wasip2_reports_networking_as_unavailable() {
         std::env::temp_dir().join(format!("avocet_week75_wasm_{}.avo", std::process::id()));
     fs::write(
         &binary,
-        r#"pub fn main() {
-    let _ = std.http.request_bytes("GET", "http://localhost/", [], [])
+        r#"pub async fn main() {
+    let _ = await std.http.request_bytes("GET", "http://localhost/", [], [])
 }
 "#,
     )
@@ -100,7 +100,7 @@ fn image_bytes_round_trip_over_http11_and_http2() {
     let runner = work.join("image-jit.avo");
     let mut source = fs::read_to_string(root.join(IMAGE)).unwrap();
     source.push_str(&format!(
-        "\ntest \"image round trip in JIT\" {{\n    assert roundtrip({}, {}, false) == Ok(())\n}}\n",
+        "\ntest \"image round trip in JIT\" {{\n    assert await roundtrip({}, {}, false) == Ok(())\n}}\n",
         path(&input),
         path(&destination),
     ));

@@ -58,9 +58,9 @@ expression: report
           "role": "primary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
           "line": 5,
-          "col_start": 14,
-          "col_end": 29,
-          "snippet": "pub async fn leak_via_return() -> TaskHandle<i64> {",
+          "col_start": 8,
+          "col_end": 23,
+          "snippet": "pub fn leak_via_return(h: TaskHandle<i64>) -> TaskHandle<i64> {",
           "label": "cannot return 'TaskHandle' across function boundary"
         }
       ],
@@ -76,9 +76,9 @@ expression: report
             {
               "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
               "line_start": 5,
-              "col_start": 14,
+              "col_start": 8,
               "line_end": 5,
-              "col_end": 29,
+              "col_end": 23,
               "replacement": "await leak_via_return"
             }
           ]
@@ -95,7 +95,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-          "line": 8,
+          "line": 12,
           "col_start": 9,
           "col_end": 10,
           "snippet": "h",
@@ -104,9 +104,9 @@ expression: report
         {
           "role": "secondary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-          "line": 6,
-          "col_start": 12,
-          "col_end": 28,
+          "line": 10,
+          "col_start": 18,
+          "col_end": 34,
           "label": "enclosing 'task.scope' starts here"
         }
       ],
@@ -121,9 +121,9 @@ expression: report
           "edits": [
             {
               "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-              "line_start": 8,
+              "line_start": 12,
               "col_start": 9,
-              "line_end": 8,
+              "line_end": 12,
               "col_end": 10,
               "replacement": "await h"
             }
@@ -141,7 +141,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-          "line": 13,
+          "line": 17,
           "col_start": 5,
           "col_end": 45,
           "snippet": "let mut escaped: TaskHandle<i64>? = none",
@@ -169,7 +169,7 @@ expression: report
         {
           "role": "primary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-          "line": 16,
+          "line": 20,
           "col_start": 9,
           "col_end": 26,
           "snippet": "escaped = Some(h)",
@@ -178,7 +178,7 @@ expression: report
         {
           "role": "secondary",
           "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-          "line": 14,
+          "line": 18,
           "col_start": 11,
           "col_end": 33,
           "label": "enclosing 'task.scope' starts here"
@@ -195,9 +195,9 @@ expression: report
           "edits": [
             {
               "file": "tests/ui/fail_mir/err_orphan_task_escape.avo",
-              "line_start": 16,
+              "line_start": 20,
               "col_start": 9,
-              "line_end": 16,
+              "line_end": 20,
               "col_end": 26,
               "replacement": "await escaped = Some(h)"
             }

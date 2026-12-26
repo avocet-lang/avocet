@@ -165,7 +165,7 @@ async fn run_all() -> str {
 }
 
 test "pre-poll and post-defer cancellation" {
-    assert run_all() == "after_pre|cleaned,after_post"
+    assert await run_all() == "after_pre|cleaned,after_post"
 }
 
 async fn main() {
@@ -276,7 +276,7 @@ async fn run_timeout(log: str) -> Result<str, str> {
 }
 
 test "task.timeout API expiry and fast completion" {
-    assert (run_timeout("@LOG@") ?? "io_err") == "timed out|ok 7|"
+    assert (await run_timeout("@LOG@") ?? "io_err") == "timed out|ok 7|"
 }
 
 async fn main() {

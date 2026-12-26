@@ -76,7 +76,7 @@
 | `E4015` | 클로저 밖으로 나가는 제어 흐름 |
 | `E4016` | 잘못된 형식 지정자 |
 | `E4017` | 대상 백엔드가 값이나 연산을 컴파일할 수 없음 |
-| `E4018` | 비동기 함수 밖의 `.await` |
+| `E4018` | `async fn`, `async { }` 블록, `test` 블록 밖의 `await` |
 | `W4019` | 사용하지 않음. 네이티브 본문 거부는 [ADR-0008](../adr/0008-native-check-rejected-bodies.md)에 따라 `E4017`로 보고 |
 | `E4020` | 알 수 없는 [선언 Attribute](../spec/avocet-spec.ko.md#선언-attribute) |
 | `E4021` | 잘못된 Attribute 인자: 알 수 없는 키, 문자열이 아니거나 보간된 값, 빈 `replacement`, 잘못된 `since` 버전, 인자 없는 Attribute의 `()` |
@@ -87,6 +87,7 @@
 | `W4026` | `@experimental` 선언 사용 |
 | `E4027` | WASM 컴포넌트에서 변환된 WIT 이름 충돌. 두 선언 중 하나의 이름을 바꾼다. [검사 범위](../design/codegen/wasm.md#interfaces-and-contracts) |
 | `E4028` | 공개 함수나 메서드의 시그니처에 쓴 비공개 타입. 타입을 `pub`으로 공개하거나 함수에서 `pub`을 뺀다. [규칙](../spec/avocet-spec.ko.md#패키지-모듈과-공개-범위) |
+| `E4029` | `await` 없이 호출했거나 값으로 쓴 비동기 함수. `await`를 붙이고, 호출하는 함수가 동기이면 `async`로 바꾼다. [규칙](../spec/avocet-spec.ko.md#61-구조적-동시성--defer) |
 
 ## E50xx 이후
 

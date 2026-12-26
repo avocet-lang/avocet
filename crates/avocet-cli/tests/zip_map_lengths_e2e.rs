@@ -64,8 +64,11 @@ fn mismatches() -> Vec<(String, &'static str)> {
         ("mixed([1], [])".into(), zip),
         ("scaled_f32([1.0], [1.0, 2.0], 2.0)".into(), zip),
         (format!("user({TWO}, {THREE})"), "user"),
-        (format!("suspended({THREE}, {TWO})"), zip),
-        (format!("suspended_user({THREE}, {TWO})"), "suspended_user"),
+        (format!("await suspended({THREE}, {TWO})"), zip),
+        (
+            format!("await suspended_user({THREE}, {TWO})"),
+            "suspended_user",
+        ),
     ];
     for (a, b) in [(TWO, THREE), (THREE, TWO), ("[]", TWO), (TWO, "[]")] {
         calls.push((format!("product({a}, {b})"), zip));
@@ -91,7 +94,7 @@ fn check_native(name: &str, flags: &[&str], envs: &[(&str, &str)]) {
     let source = dir.join("lengths.avo");
     let calls = mismatches();
     let mut main = String::from(
-        "\npub fn main() {\n    let case = std.env.var(\"CASE\") ?? \"\"\n    println(\"start\")\n",
+        "\npub async fn main() {\n    let case = std.env.var(\"CASE\") ?? \"\"\n    println(\"start\")\n",
     );
     for (index, (call, _)) in calls.iter().enumerate() {
         main.push_str(&format!(

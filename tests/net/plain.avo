@@ -26,7 +26,7 @@ async fn exchange(listener: net.Listener) -> Result<(), str> {
 
 test "TCP reads and writes binary bytes" {
     let result = match net.listen("127.0.0.1:0") {
-        Ok(listener) => exchange(listener)
+        Ok(listener) => await exchange(listener)
         Err(error) => Err(error)
     }
     assert result == Ok(())
@@ -44,7 +44,7 @@ async fn time_out_then_exchange() -> Result<(), str> {
 }
 
 test "cancelling TCP accept leaves listener usable" {
-    assert time_out_then_exchange() == Ok(())
+    assert await time_out_then_exchange() == Ok(())
 }
 
 async fn answer_h2(server: http.Server) -> Result<(), str> {
@@ -72,7 +72,7 @@ async fn h2_round_trip(server: http.Server) -> Result<(), str> {
 
 test "HTTP/2 prior knowledge exchanges a request body and status" {
     let result = match http.listen("127.0.0.1:0") {
-        Ok(server) => h2_round_trip(server)
+        Ok(server) => await h2_round_trip(server)
         Err(error) => Err(error)
     }
     assert result == Ok(())
@@ -90,11 +90,11 @@ async fn cancel_http_accept_then_exchange() -> Result<(), str> {
 }
 
 test "cancelling HTTP accept leaves the server usable" {
-    assert cancel_http_accept_then_exchange() == Ok(())
+    assert await cancel_http_accept_then_exchange() == Ok(())
 }
 
 test "HTTP rejects relative URLs" {
-    let response = http.get_text("/missing-host")
+    let response = await http.get_text("/missing-host")
     let rejected = match response {
         Ok(_) => false
         Err(error) => error.contains("InvalidInput")
@@ -102,16 +102,16 @@ test "HTTP rejects relative URLs" {
     assert rejected
 }
 
-fn rejects_invalid_port(url: str) -> bool {
-    return match http.get_text(url) {
+async fn rejects_invalid_port(url: str) -> bool {
+    return match await http.get_text(url) {
         Ok(_) => false
         Err(error) => error.contains("invalid URL port")
     }
 }
 
 test "HTTP rejects invalid explicit ports before connecting" {
-    assert rejects_invalid_port("http://127.0.0.1:65536/")
-    assert rejects_invalid_port("https://[::1]:/")
+    assert await rejects_invalid_port("http://127.0.0.1:65536/")
+    assert await rejects_invalid_port("https://[::1]:/")
 }
 
 async fn receive_binary_http(server: http.Server) -> Result<(), str> {
@@ -143,5 +143,5 @@ async fn exchange_binary_http() -> Result<(), str> {
 }
 
 test "binary HTTP text decoding reports errors and keeps failed response attempts retryable" {
-    assert exchange_binary_http() == Ok(())
+    assert await exchange_binary_http() == Ok(())
 }

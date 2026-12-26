@@ -41,10 +41,10 @@ fn manifest_run_links_builtin_and_project_calls() {
         &root.join("main.avo"),
         r#"use helper
 
-fn main() {
+async fn main() {
     std.io.eprintln(std.path.file_name("src/main.avo") ?? "missing name")
     let pool = std.arena.Pool.new<i64>()
-    let answer = task.scope(|scope| helper.answer())
+    let answer = await task.scope(|scope| helper.answer())
     println(answer + pool.len)
 }
 "#,

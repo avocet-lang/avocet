@@ -19,6 +19,7 @@ use crate::modules::ModuleRegistry;
 use crate::ty::Ty;
 use avocet_parser::attributes::AttrTarget;
 
+mod async_calls;
 mod core_methods;
 mod ffi;
 mod public_api;
@@ -1439,6 +1440,24 @@ impl<'a> Lowerer<'a> {
                         format!("expected return type '{expected_ret}'"),
                     );
                 }
+
+                // A call through the trait checks `await` against the trait's signature.
+                if m.sig.is_async != req.is_async {
+                    let (found, expected) = if req.is_async {
+                        ("is not async", "expected 'async fn'")
+                    } else {
+                        ("is async", "expected 'fn' without 'async'")
+                    };
+                    self.emit_error(
+                        ErrorCode::E4001,
+                        format!(
+                            "Method '{}' in 'impl {tname} for {target_type}' {found}, unlike its declaration in trait '{tname}'.",
+                            m.sig.name
+                        ),
+                        m.sig.span,
+                        expected,
+                    );
+                }
             }
 
             for req in req_methods {
@@ -1827,6 +1846,8 @@ impl<'a> Lowerer<'a> {
 
     fn lower_test(&mut self, t: &ast::TestDecl) -> HirTest {
         let mut ctx = BodyChecker::new(self, Ty::Unit, false);
+        // A test runs outside every task, so its `await` waits for the call.
+        ctx.async_depth = 1;
         ctx.push_scope();
         let body = ctx.check_block(&t.body, None);
         ctx.pop_scope();
@@ -2305,6 +2326,12 @@ struct BodyChecker<'a, 'b> {
     local_consts: Vec<HashMap<String, ConstSymbol>>,
     /// Nesting depth of `async fn` bodies and `async { }` blocks; `await` needs it above 0.
     async_depth: usize,
+    /// The async function the call being checked resolved to (see `lower/async_calls.rs`).
+    async_callee: Option<String>,
+    /// The call that is the operand of the `await` being checked.
+    awaited_call: Option<ByteSpan>,
+    /// The call that is the whole body of the task closure being checked.
+    task_body_call: Option<ByteSpan>,
     active_defaults: Vec<ByteSpan>,
     /// `let cb = ffi.callback(f, user_data: N)` locals with their `N` (FFI-7).
     callback_user_data: HashMap<LocalId, u32>,
@@ -2328,6 +2355,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             scopes: Vec::new(),
             local_consts: Vec::new(),
             async_depth: 0,
+            async_callee: None,
+            awaited_call: None,
+            task_body_call: None,
             active_defaults: Vec::new(),
             callback_user_data: HashMap::new(),
             list_shapes: HashMap::new(),
@@ -3537,11 +3567,15 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                     if self.async_depth == 0 {
                         self.lowerer.emit_error(
                             ErrorCode::E4018,
-                            "'await' is only allowed inside an 'async fn' or an 'async { }' block.",
+                            "'await' is only allowed inside an 'async fn', an 'async { }' block or a 'test' block.",
                             expr.span,
                             "await outside async code",
                         );
                     }
+                    self.awaited_call = Some(match &operand.kind {
+                        ast::ExprKind::Try(inner) => inner.span,
+                        _ => operand.span,
+                    });
                     // `await expr?` applies `await` first (unwrapping `TaskHandle<Result<T, E>>` ->
                     // `Result<T, E>`) and then propagates `?` on the awaited result!
                     if let ast::ExprKind::Try(inner_try) = &operand.kind {
@@ -3586,7 +3620,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 callee,
                 generic_args,
                 args,
-            } => self.check_call(callee, generic_args, args, expect_ty, expr.span),
+            } => self.check_awaited_call(callee, generic_args, args, expect_ty, expr.span),
             ast::ExprKind::Instantiate { base, generic_args } => {
                 self.check_instantiate(base, generic_args, expr.span)
             }
@@ -3885,6 +3919,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                 ret: Box::new(sig.return_type.clone()),
             };
             let decl_span = sig.span;
+            if sig.is_async {
+                self.report_async_value(&id.name, id.span);
+            }
             self.lowerer.record_definition(id.span, None, decl_span);
             self.lowerer
                 .record_api_use(id.span, None, &ApiKey::Fn(id.name.clone()));
@@ -5741,6 +5778,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
             {
                 match field.name.as_str() {
                     "scope" => {
+                        self.async_callee = Some("task.scope".to_string());
                         let scope_ty = Ty::Named {
                             name: "TaskScope".to_string(),
                             args: Vec::new(),
@@ -5764,7 +5802,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut ret_ty = expect_ty.cloned().unwrap_or(Ty::Unit);
                         for (i, arg) in args.iter().enumerate() {
                             let hint = if i == 0 { Some(&fn_hint) } else { None };
-                            let checked = self.check_expr(arg, hint);
+                            let checked = self.check_task_body(arg, hint);
                             if i == 0
                                 && let Ty::Fn { ret, .. } = &checked.ty
                                 && !ret.is_error()
@@ -5787,6 +5825,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         };
                     }
                     "timeout" => {
+                        self.async_callee = Some("task.timeout".to_string());
                         let mut lowered_args = Vec::with_capacity(args.len());
                         if args.len() != 2 {
                             self.lowerer.emit_error(
@@ -5815,7 +5854,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                                     params: Vec::new(),
                                     ret: Box::new(Ty::Error),
                                 };
-                                let checked = self.check_expr(arg, Some(&fn_hint));
+                                let checked = self.check_task_body(arg, Some(&fn_hint));
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ret = ret.as_ref().clone(),
                                     other => inner_ret = other.clone(),
@@ -6115,7 +6154,7 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
                         let mut inner_ty = Ty::Unit;
                         for (i, arg) in args.iter().enumerate() {
                             let hint = if i == 0 { Some(&fn_hint) } else { None };
-                            let checked = self.check_expr(arg, hint);
+                            let checked = self.check_task_body(arg, hint);
                             if i == 0 {
                                 match &checked.ty {
                                     Ty::Fn { ret, .. } => inner_ty = ret.as_ref().clone(),
@@ -6889,6 +6928,9 @@ impl<'a, 'b> BodyChecker<'a, 'b> {
         expect_ty: Option<&Ty>,
         callee_span: ByteSpan,
     ) -> (Vec<HirExpr>, Ty, Vec<bool>) {
+        if sig.is_async {
+            self.async_callee = Some(sig.name.clone());
+        }
         if !explicit_generic_args.is_empty() {
             if explicit_generic_args.len() != sig.generic_params.len() {
                 self.lowerer.emit_error(

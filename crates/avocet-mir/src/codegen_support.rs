@@ -41,7 +41,8 @@ pub fn run_codegen_support_pass(
         v.visit_fn(f);
     }
     for t in &program.tests {
-        v.async_frame = false;
+        // Outside a task, `await` waits for the call and has nothing to suspend.
+        v.async_frame = true;
         v.block(&t.body);
     }
 }

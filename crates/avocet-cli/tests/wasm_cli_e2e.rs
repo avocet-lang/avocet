@@ -719,7 +719,7 @@ fn async_file_io_requires_native_execution() {
     ] {
         fs::write(
             &source,
-            format!("pub fn main() {{ let _ = std.fs.{name}({args}) }}"),
+            format!("pub async fn main() {{ let _ = await std.fs.{name}({args}) }}"),
         )
         .unwrap();
         let output = Command::new(avocet_bin())

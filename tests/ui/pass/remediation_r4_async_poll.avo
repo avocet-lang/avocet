@@ -27,5 +27,5 @@ pub async fn main() {
 }
 
 test "poll frames preserve locals and expression temporaries" {
-    assert combined(20) == 94
+    assert await combined(20) == 94
 }

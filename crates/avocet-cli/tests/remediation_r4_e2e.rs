@@ -38,12 +38,12 @@ async fn cancel_worker(ready: str, log: str) -> Result<str, str> {
     return await fs.read_text_async(log)
 }
 
-pub fn main() {
-    println(cancel_worker("@READY@", "@LOG@") ?? "error")
+pub async fn main() {
+    println(await cancel_worker("@READY@", "@LOG@") ?? "error")
 }
 
 test "cancellation only resumes the registered LIFO cleanups" {
-    assert (cancel_worker("@READY@", "@LOG@") ?? "error") == "item,inner,outer"
+    assert (await cancel_worker("@READY@", "@LOG@") ?? "error") == "item,inner,outer"
 }
 "#;
     let source = dir.join("main.avo");
@@ -111,12 +111,12 @@ async fn trap_from_worker() -> i64 {
 }
 
 test "result" {
-    assert result_from_worker(true) == Ok("payload true")
-    assert result_from_worker(false) == Err("worker false")
+    assert await result_from_worker(true) == Ok("payload true")
+    assert await result_from_worker(false) == Err("worker false")
 }
 
 test "worker trap" {
-    let value = trap_from_worker()
+    let value = await trap_from_worker()
     assert value == 0
 }
 "#,
@@ -164,16 +164,16 @@ async fn nested_timeout() -> Result<i64, str> {
 }
 
 test "scoped tuple ownership and timeout" {
-    let pair = fetch_pair(Pool {}, "first", "second") ?? ("error", "error")
+    let pair = await fetch_pair(Pool {}, "first", "second") ?? ("error", "error")
     let (left, right) = pair
     assert left == "ok:first"
     assert right == "ok:second"
-    let fetched = match fetch_with_timeout("fast") {
+    let fetched = match await fetch_with_timeout("fast") {
         Ok(value) => value == "ok:fast"
         Err(_) => false
     }
     assert fetched
-    assert nested_timeout() == Err("task timed out")
+    assert await nested_timeout() == Err("task timed out")
 }
 "#
         ),

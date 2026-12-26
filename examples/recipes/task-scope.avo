@@ -12,10 +12,10 @@ pub async fn combined_result() -> i64 {
     })
 }
 
-pub fn main() {
-    println(combined_result())
+pub async fn main() {
+    println(await combined_result())
 }
 
 test "a scope joins its two tasks" {
-    assert combined_result() == 42
+    assert await combined_result() == 42
 }

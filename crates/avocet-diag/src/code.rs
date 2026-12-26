@@ -103,6 +103,8 @@ pub enum ErrorCode {
     E4027,
     /// A public function signature names a private type.
     E4028,
+    /// An async function called without `await`, or used as a value.
+    E4029,
 
     // E5xxx: GPU / Parallel
     E5010,
@@ -184,6 +186,7 @@ impl ErrorCode {
             Self::E4024 => "E4024",
             Self::E4027 => "E4027",
             Self::E4028 => "E4028",
+            Self::E4029 => "E4029",
             Self::W4025 => "W4025",
             Self::W4026 => "W4026",
             Self::E5010 => "E5010",
@@ -265,6 +268,7 @@ impl ErrorCode {
             Self::E4024 => "duplicate_attribute_argument",
             Self::E4027 => "wit_name_collision",
             Self::E4028 => "private_type_in_public_signature",
+            Self::E4029 => "missing_await",
             Self::W4025 => "deprecated_use",
             Self::W4026 => "experimental_use",
             Self::E5010 => "dynamic_rc_in_kernel",

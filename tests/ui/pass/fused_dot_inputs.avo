@@ -123,11 +123,11 @@ test "the start value of a dot product can change, leave or suspend" {
     assert start_changes_the_input(4) == 17.0
     assert start_returns_early(true) == Ok(17.0)
     assert start_returns_early(false) == Err("no start")
-    assert in_tasks() == 50.0
+    assert await in_tasks() == 50.0
 }
 
-pub fn main() {
+pub async fn main() {
     println("{local_literal()} {built_in_a_loop(1000)} {temporaries(5)} {computed_start(4)}")
     println("{in_a_loop(5)} {two_products(3)} {used_again(4)} {start_changes_the_input(4)}")
-    println("{start_returns_early(true) ?? -1.0} {start_returns_early(false) ?? -1.0} {in_tasks()}")
+    println("{start_returns_early(true) ?? -1.0} {start_returns_early(false) ?? -1.0} {await in_tasks()}")
 }

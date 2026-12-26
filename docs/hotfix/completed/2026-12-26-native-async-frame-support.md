@@ -90,4 +90,4 @@ ASAN과 TSAN은 실행하지 않았다.
 - `defer` 안의 `await`·`task.sleep_ms`와 비동기 함수의 `ffi.addr_of`는 이전처럼 `E4017`이다.
 - WASM은 중단하지 않고 `await`도 없는 비동기 함수만 지원한다. `await`와 `task.sleep_ms`는 `E4017`이다. 원본 예제는 공개 메서드의 맵 매개변수를 컴포넌트 ABI로 내보낼 수 없어 `E4017`이다.
 
-검증 중에 찾은 별도 결함은 [취소된 태스크의 `await` 없는 비동기 호출](../2026-12-26-cancelled-task-async-call.md)로 등록했다.
+검증 중에 찾은 별도 결함은 [취소된 태스크의 `await` 없는 비동기 호출](2026-12-26-cancelled-task-async-call.md)로 등록했다.

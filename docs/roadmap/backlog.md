@@ -8,7 +8,7 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 
 - **연속한 튜플 인덱스 `v.0.0`:** 어휘 분석이 `0.0`을 실수로 읽어 `E1021`로 거부한다. `(v.0).0`은 통과한다. 두 명세가 이 표기를 허용하는지 정하고, 허용하지 않으면 괄호를 제안하는 진단을 검토한다. [숫자 변환 hotfix](../hotfix/completed/2026-12-26-typed-numeric-conversion.md)에서 발견했다.
 - **변환 인자로 쓴 큰 정수 리터럴:** `u64(18446744073709551615)`와 `f64(18446744073709551615)`는 인자를 `i64`로 읽어 `E4001`로 거부한다. `let n: u64 = 18446744073709551615`는 통과한다. 명세는 `f64(18446744073709551615)`를 변환의 예로 들지만 변환 인자인 리터럴의 타입은 정하지 않는다. 변환 대상 타입을 따를지, `i64`를 넘으면 `u64`로 볼지, 현재처럼 거부하고 명세의 예를 고칠지 정한다. [시프트 횟수 hotfix](../hotfix/completed/2026-12-26-compound-shift-count-type.md)에서 발견했다.
-- **취소된 태스크의 `await` 없는 비동기 호출:** 이미 취소된 태스크가 비동기 함수를 `await` 없이 호출하면 본문이 실행되지 않고 빈 결과가 돌아와 접근 위반으로 끝날 수 있다. 이 호출을 취소 검사점으로 볼지, 본문을 끝까지 실행할지, `await` 없는 호출을 진단할지 정한다. 동기 함수와 `defer` 안의 호출도 함께 정한다. [hotfix 계획](../hotfix/2026-12-26-cancelled-task-async-call.md)에 재현 사례가 있다.
+- **취소된 태스크를 `await`한 결과:** 완료 전에 취소된 자식의 핸들을 취소되지 않은 부모가 `await h`로 기다리면 트랩한다. 네이티브 문구가 `contract or assertion failed`이고 오류 코드가 없으며 명세도 이 경우를 정하지 않는다. 전용 코드의 트랩으로 둘지, `Result`로 돌려줄지 정한다. [hotfix](../hotfix/completed/2026-12-26-cancelled-task-async-call.md)에서 발견했다.
 - **공개 타입 안의 비공개 타입:** `pub struct`의 필드와 `pub enum`의 payload에는 비공개 타입을 쓸 수 있다. 네이티브에서는 통과하지만 공개 함수가 그 타입을 쓰면 WASM은 WIT에 타입이 없다는 내부 오류를 `E4017`로 보고한다. 함수 시그니처처럼 `E4028`로 거부할지, 비공개 필드를 감춘 타입으로 허용하고 WASM 진단만 고칠지 정한다. `pub fn`의 비공개 트레이트 제한도 함께 정한다. [공개 시그니처 hotfix](../hotfix/completed/2026-12-26-public-function-private-types.md)에서 확인했다.
 - **계약식에서 허용할 호출:** 명세의 `requires <expr>`와 `ensures <expr>`는 식을 제한하지 않지만, 함수나 메서드를 호출하면 `check`를 통과한 뒤 빌드에서 실패한다. 모든 호출을 허용할지, 부작용이 없는 호출만 허용할지, 현재처럼 지원하지 않고 `check`에서 진단할지 정한다. `invariant`에도 같은 규칙을 쓸지 함께 정한다. [hotfix 계획](../hotfix/2026-12-26-contract-clause-calls.md)에 재현 방법이 있다.
 
@@ -18,7 +18,7 @@ hotfix를 진행하면서 찾았으나 언어 규칙이나 설계의 결정이 �
 - [std.par.zip_map의 길이 계약을 검사하지 않음](../hotfix/completed/2026-12-26-par-zip-map-length-contract.md)
 - [Duration.div가 변수로 나누는 호출을 거부함](../hotfix/completed/2026-12-26-duration-div-variable.md)
 - [계약식의 함수·메서드 호출이 빌드에서 실패함](../hotfix/2026-12-26-contract-clause-calls.md)
-- [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](../hotfix/2026-12-26-cancelled-task-async-call.md)
+- [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](../hotfix/completed/2026-12-26-cancelled-task-async-call.md)
 - [공개 함수 시그니처의 비공개 타입](../hotfix/completed/2026-12-26-public-function-private-types.md)
 - [깊이가 다른 옵션 비교](../hotfix/completed/2026-12-26-optional-depth-equality.md)
 - [WIT 공개 이름 충돌](../hotfix/completed/2026-12-26-wit-name-collisions.md)

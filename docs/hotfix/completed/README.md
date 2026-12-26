@@ -4,6 +4,7 @@
 
 | 계획 | 범위 | 상태 |
 | --- | --- | --- |
+| [취소된 태스크가 await 없이 호출한 비동기 함수의 빈 결과](2026-12-26-cancelled-task-async-call.md) | 비동기 호출의 `await` 의무화(`E4029`), `\|\| f(x)` 태스크 본문의 접근 위반, `test` 블록과 WASM의 `await` | 완료 |
 | [Duration.div가 변수로 나누는 호출을 거부함](2026-12-26-duration-div-variable.md) | 임의의 `i64` 식으로 나누기, 네 백엔드의 `E3020`·`E3021` 일치와 명세 보충 | 완료 |
 | [표준 라이브러리 API 계약 검증 범위](2026-12-26-stdlib-api-coverage.md) | 공개 API 227개의 정상 결과·`Err`·`none`·트랩 테스트 유무 집계, 증거 목록과 보고서의 자동 검사 | 완료 |
 | [std.par.zip_map의 길이 계약을 검사하지 않음](2026-12-26-par-zip-map-length-contract.md) | 길이가 다른 입력을 잘라 계산하던 결함. 공통 MIR의 `E3012` 검사, 길이를 증명한 호출의 생략, 네이티브 `requires` 트랩의 오류 코드 | 완료 |

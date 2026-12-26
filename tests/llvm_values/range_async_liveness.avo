@@ -7,5 +7,5 @@ async fn range_after_suspend() -> i64 {
 }
 
 test "range endpoint locals stay live across await" {
-    assert range_after_suspend() == 10
+    assert await range_after_suspend() == 10
 }

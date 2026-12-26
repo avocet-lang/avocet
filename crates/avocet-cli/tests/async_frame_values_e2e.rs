@@ -322,7 +322,7 @@ fn check_everywhere(name: &str, source: &str, expected: &[&str]) {
     let (dir, file) = write_case(
         name,
         &format!(
-            "{source}\nasync fn main() {{\n    println(\"{{await cases()}}\")\n}}\n\ntest \"cases\" {{\n    assert cases() == {result}\n}}\n"
+            "{source}\nasync fn main() {{\n    println(\"{{await cases()}}\")\n}}\n\ntest \"cases\" {{\n    assert await cases() == {result}\n}}\n"
         ),
     );
     let mut runs = vec![("jit", run(avocet().arg("run").arg(&file)))];

@@ -225,7 +225,7 @@ fn values_kept_across_suspension_are_released_once() {
         .collect();
     let (dir, file) = case(
         "audit",
-        &format!("\ntest \"cases\" {{\n    let out = results()\n{checks}}}\n"),
+        &format!("\ntest \"cases\" {{\n    let out = await results()\n{checks}}}\n"),
     );
     let (ok, out, err) = run(avocet()
         .env("AVOCET_STRICT_ALLOC_AUDIT", "1")

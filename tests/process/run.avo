@@ -25,10 +25,10 @@ async fn pipeline(line: str) -> Result<process.ProcessOutput, str> {
     return await process.run(python(), [script(), "pipeline", line], none, 10000, 32)
 }
 
-pub fn main() -> i64 {
+pub async fn main() -> i64 {
     match std.io.read_line() {
         Ok(line) => {
-            match pipeline(line ?? "") {
+            match await pipeline(line ?? "") {
                 Ok(output) => {
                     if output.exit_code == 0 and output.stdout.len == 2 and output.stdout[0] == 111 and output.stdout[1] == 107 {
                         println("pipeline passed")
@@ -103,7 +103,7 @@ async fn cancel_running_child() -> Result<(), str> {
 }
 
 test "process captures both pipes, preserves bytes and reports a nonzero exit" {
-    match run_capture() {
+    match await run_capture() {
         Ok(output) => {
             assert output.exit_code == 7 and output.signal == 0
             assert output.stdout.len == 262144 and output.stderr.len == 131072
@@ -118,11 +118,11 @@ test "process captures both pipes, preserves bytes and reports a nonzero exit" {
 }
 
 test "process reports start failure, invalid limits, output limit and timeout" {
-    assert verify_errors() == Ok(())
+    assert await verify_errors() == Ok(())
 }
 
 test "scope cancellation joins the subprocess" {
-    let _ = cancel_running_child()
+    let _ = await cancel_running_child()
 }
 
 async fn signal_exit() -> Result<process.ProcessOutput, str> {
@@ -131,7 +131,7 @@ async fn signal_exit() -> Result<process.ProcessOutput, str> {
 
 test "records a Unix signal without a normal exit code" {
     if std.env.var("AVOCET_TEST_PROCESS_UNIX") == Some("1") {
-        match signal_exit() {
+        match await signal_exit() {
             Ok(output) => {
                 assert output.signal > 0 and output.exit_code == 0
             }

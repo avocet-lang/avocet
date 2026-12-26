@@ -45,7 +45,8 @@
 | 정수 범위와 `enumerate()` (LANG-5) | ● | ● |
 | `@inline`, `@deprecated`, `@experimental` (LANG-6) | ● | ● |
 | 함수 값과 클로저(`Id<T>`, `Id<T>?` 캡처 포함) | ● | — |
-| `task.scope`와 비동기 | ● | — |
+| `async fn`과 `await` | ● | ● |
+| `task.scope`, `task.timeout`, `task.sleep_ms` | ● | — |
 | C와 Python FFI | ● | — |
 | GPU 디스패치 | ● | — |
 

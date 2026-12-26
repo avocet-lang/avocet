@@ -4896,6 +4896,10 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirRvalue::Call { callee, args } => {
+                // A component has no tasks, so the check after `await` never cancels.
+                if self.wasm && callee == "task.is_cancelled" && args.is_empty() {
+                    return self.lower_operand(&MirOperand::ConstBool(false), ops);
+                }
                 if (self.native_release || self.wasm)
                     && let Some(type_name) = callee.strip_prefix("$numeric_clamp:")
                     && let Some(ty) = Ty::from_primitive_name(type_name)
