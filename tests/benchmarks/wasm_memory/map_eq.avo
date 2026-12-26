@@ -1,0 +1,19 @@
+fn make(n: i64) -> {i64: i64} {
+    let mut m: {i64: i64} = {:}
+    for i in 0.. n {
+        m[i] = i * 3
+    }
+    return m
+}
+
+pub fn main() {
+    let a = make(50000)
+    let b = make(50000)
+    let mut c = 0
+    for _ in 0.. 50 {
+        if a == b {
+            c += 1
+        }
+    }
+    println(c)
+}

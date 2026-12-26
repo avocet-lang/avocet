@@ -1077,7 +1077,7 @@ fn read_only_copies(body: &MirCfgBody, copy_edges: &[(VarKey, VarKey)]) -> HashS
             match rvalue {
                 MirRvalue::Use(op)
                 | MirRvalue::Unary { operand: op, .. }
-                | MirRvalue::FloatAbs { operand: op }
+                | MirRvalue::FloatUnary { operand: op, .. }
                 | MirRvalue::UnwrapTry(op)
                 | MirRvalue::PropagateTry(op)
                 | MirRvalue::IterNext(op)
@@ -1660,7 +1660,7 @@ fn mark_rvalue_vars(rvalue: &MirRvalue, set: &mut HashSet<VarKey>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

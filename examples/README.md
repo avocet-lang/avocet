@@ -115,6 +115,12 @@ avocet emit-mlir examples/gpu/scale_add.avo --emit-ptx scale_add.ptx --emit-spir
 
 `emit-mlir`은 커널 이름을 stderr에, `gpu.module @avocet_kernels`가 포함된 MLIR을 stdout에 출력합니다. CUDA 또는 Vulkan을 지정하고 `avocet run --strict-gpu examples/gpu/scale_add.avo`를 실행하면 작은 예제도 GPU로 보냅니다.
 
+## WebAssembly 컴포넌트
+
+[단어 빈도 패키지](wasm/words/README.md)는 `wasm32-wasip2`로 빌드해 Wasmtime에서 실행하고, 공개 함수를 Python 호스트와 웹 페이지에서 호출합니다. 빌드와 실행 방법은 폴더의 README에 있습니다.
+
+[태양계 시뮬레이션](wasm/solar/README.md)은 Avocet WASM과 JavaScript를 브라우저에서 비교합니다. 빌드와 실행 방법은 해당 README에 있습니다.
+
 ## 공개 예제와 데모 타깃 검증
 
 Linux x86_64에서 NumPy·Wasmtime이 설치된 Python, `clang` 또는 `llc`, SQLite와 Vulkan을 준비합니다. 아래 명령은 튜토리얼과 레시피를 검사하고 내장 테스트를 실행한 뒤 Debug와 Release로 빌드합니다. `main`을 제공하는 예제는 실행 결과도 확인합니다.

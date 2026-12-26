@@ -30,6 +30,7 @@
 | --- | --- |
 | `AVOCET_REQUIRE_E2E=1` | 외부 도구가 필요한 종단 간 테스트를 건너뛰면 실패 |
 | `AVOCET_REQUIRE_WASMTIME=1`, `AVOCET_REQUIRE_CROSS_EXECUTION=1` | Wasmtime, 교차 타깃 실행을 필수로 지정 |
+| `AVOCET_WASM_HEAP_STATS=1` | WASM 빌드에 힙 계측을 넣는다. `main`이 끝나면 할당·해제·재사용 횟수, live·peak 바이트, 페이지 수를 이 순서로 표준 오류에 한 줄씩 쓰고, 해제한 메모리를 `0xDD`로 덮어쓴다. 컴파일할 때 지정한다. |
 | `AVOCET_TEST_REQUIRE_LLVM`, `AVOCET_TEST_REQUIRE_NATIVE`, `AVOCET_TEST_REQUIRE_CALLBACK` | LLVM, C 라이브러리, 콜백 테스트를 필수로 지정 |
 | `AVOCET_TEST_REQUIRE_PYTHON`, `AVOCET_TEST_REQUIRE_PYTHON_FREETHREADED` | Python, 프리 스레드 Python 테스트를 필수로 지정 |
 | `AVOCET_TEST_GPU` | GPU 테스트 실행 |

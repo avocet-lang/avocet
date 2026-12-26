@@ -36,6 +36,8 @@ related: [ARCH-COMP-001, DESIGN-CG-001, DESIGN-CG-002, DESIGN-CG-003, DESIGN-MEM
 
 ## Interfaces and Contracts
 
+`f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 단항 MIR로 하강하며 LLVM은 해당 정밀도의 `llvm.sqrt`를 사용한다. Cranelift와 WASM을 포함한 실행 일치는 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검증한다. `std.par` CPU 커널도 같은 연산을 사용한다. GPU 커널에서 이 연산은 아직 하강하지 못해 `E5010`으로 거부하며, 제곱근을 쓰는 해당 `std.par.map` 픽스처는 클로저 하강이 없어 LLVM Release에서 거부된다.
+
 | 항목 | 내용 |
 | --- | --- |
 | 빌드 요약 | `llvm-modules=i/m`은 LLVM이 전부 만든 모듈 수, `llvm-fns=k/n`은 LLVM이 만든 함수 수 |

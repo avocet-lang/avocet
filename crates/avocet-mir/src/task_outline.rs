@@ -158,7 +158,7 @@ impl Outliner {
                     MirCallee::Dynamic(receiver)
                         if matches!(receiver.kind, MirExprKind::EnumVariant { .. }) => {}
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. }
                     | MirCallee::Dynamic(receiver) => self.expr(receiver, locals, cfg),
                     _ => {}

@@ -837,6 +837,23 @@ pub struct HirExpr {
     pub span: ByteSpan,
 }
 
+/// A float method that is one IEEE 754 operation on every target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FloatUnaryOp {
+    Abs,
+    Sqrt,
+}
+
+impl FloatUnaryOp {
+    /// The name of the method, which the MIR and MLIR operations carry too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Abs => "abs",
+            Self::Sqrt => "sqrt",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirCallee {
     Function(FnId),
@@ -853,8 +870,8 @@ pub enum HirCallee {
     },
     BuiltinCast(Ty),
     BuiltinClamp(Box<HirExpr>),
-    /// Float absolute value, kept as an operation for IEEE-aware backend lowering.
-    BuiltinFloatAbs(Box<HirExpr>),
+    /// `abs` or `sqrt` of a float, kept as an operation for IEEE-aware backend lowering.
+    BuiltinFloatUnary(FloatUnaryOp, Box<HirExpr>),
     /// Float min/max, kept as an operation so backends can preserve NaNs and signed zero.
     BuiltinFloatMinMax {
         receiver: Box<HirExpr>,

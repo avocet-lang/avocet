@@ -513,8 +513,8 @@ impl<'a> MirBuilder<'a> {
                 )
             }
             HirCallee::BuiltinCast(t) => (MirCallee::BuiltinCast(t.clone()), None),
-            HirCallee::BuiltinFloatAbs(receiver) => (
-                MirCallee::BuiltinFloatAbs(Box::new(self.lower_expr(receiver, locals))),
+            HirCallee::BuiltinFloatUnary(op, receiver) => (
+                MirCallee::BuiltinFloatUnary(*op, Box::new(self.lower_expr(receiver, locals))),
                 None,
             ),
             HirCallee::BuiltinFloatMinMax { receiver, is_max } => (

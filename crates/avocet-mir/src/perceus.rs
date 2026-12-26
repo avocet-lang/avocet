@@ -718,7 +718,7 @@ fn collect_rvalue_uses(
     match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

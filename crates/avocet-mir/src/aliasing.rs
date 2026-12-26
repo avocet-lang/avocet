@@ -403,7 +403,7 @@ fn scan_lambda_body_for_mut_params(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     scan_lambda_body_for_mut_params(receiver, locals, shadowed, seen, out);
                 }

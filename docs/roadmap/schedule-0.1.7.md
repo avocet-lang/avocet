@@ -96,9 +96,9 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 
 ### 0.1.7-w11 — WASM-1 (2단계): WASM 선형 메모리 Map·Map 순회·Map 동등 비교
 
-- [ ] **공통 메모리 관리 선행:** Map과 기존 WASM 힙 객체가 공유할 할당·RC·타입별 해제·메모리 재사용 기반을 구현하고 검증한다. 범위와 Map의 의존 관계는 [WASM 설계](../design/codegen/wasm.md#wasm-공통-메모리-관리-설계-초안)에 둔다.
-- [ ] **설계 선행:** `wasm32-wasip2` 선형 메모리 Map 저장소(COW·`contains`/`get`/`remove`/`keys`·`for` 순회·`enumerate`·RFC-0019 Map 동등 비교)의 메모리·ABI 설계를 [WASM 설계](../design/codegen/wasm.md)에 확정한다.
-- [ ] **구현·검증:** WASM Map과 Map 동등 비교를 구현하고, 기존 `E4017` 진단을 제거한 뒤 Wasmtime에서 네이티브와 같은 결과를 검증한다.
+- [x] **공통 메모리 관리 선행:** 기존 WASM 힙 객체와 Map이 공유하는 할당·RC·타입별 해제·메모리 재사용 기반([`wasm_runtime.wat`](../../crates/avocet-codegen-mlir/src/wasm_runtime.wat), [`wasm_runtime.rs`](../../crates/avocet-codegen-mlir/src/wasm_runtime.rs))과 canonical ABI 버퍼 해제를 구현했다. 실행 픽스처가 종료할 때 힙을 모두 반환하고 반복 횟수를 늘려도 페이지 수가 같음을 확인했다([WASM 설계](../design/codegen/wasm.md#wasm-공통-메모리-관리), [측정](../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md)).
+- [x] **설계 선행:** `wasm32-wasip2` 선형 메모리 Map 저장소(COW·`contains`/`get`/`remove`/`keys`·`for` 순회·`enumerate`·RFC-0019 Map 동등 비교)의 메모리·ABI 설계를 [WASM 설계](../design/codegen/wasm.md#wasm-map)에 확정했다.
+- [x] **구현·검증:** WASM Map과 Map 동등 비교를 구현하고 Map의 `E4017` 진단을 제거했다. 값 타입 행렬([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs)), 동등 비교 행렬([`lang6_scalar_variant_eq_e2e.rs`](../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)), Map 픽스처([`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs))가 Wasmtime에서 네이티브와 같은 결과를 냈다. 함수 값은 WASM이 지원하지 않으므로 Map 값에서도 제외한다.
 
 ### 0.1.7-w12 — 0.1.7 통합 검증 및 릴리스 게이트
 
@@ -114,9 +114,9 @@ LANG-6 작업은 0.1.4-w7에서 옮겼다. 완료로 표시된 항목은 이동 
 - [x] `TOOL-4`(`w7`): `avocet check --target wasm32-wasip2`가 빌드 전에 WASI 미지원 기능을 진단한다([`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
 - [x] `LLVM-1`(`w8`~`w9`): 실행 픽스처의 Cranelift 자동 전환이 0건이 되도록 남은 LLVM 하강(동기 + `async`/`task.scope` 코루틴)과 기본 fail-closed Release 정책(`--allow-cranelift-fallback`)을 검증했다([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [`week97_llvm_pools_maps_e2e.rs`](../../crates/avocet-cli/tests/week97_llvm_pools_maps_e2e.rs), [`release_build_e2e.rs`](../../crates/avocet-cli/tests/release_build_e2e.rs)).
 - [x] `WASM-1` 1단계(`w10`): `?`, `defer`, 같은 모듈의 전역·지역 `const`(비유한 실수·가리기 포함), 트레이트 메서드(`mut self`·다중 바운드·제네릭 `impl`), 네이티브 `str` 메서드 전체(`pad_left`/`pad_right`/`parse_int`/`parse_float` 포함)가 WASM에서 네이티브(JIT·Debug·LLVM Release)와 같은 결과를 낸다([`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs)).
-- [ ] `WASM-1` 2단계(`w11`): WASM 선형 메모리 맵(Map 순회·Map 동등 비교 포함)이 WASM에서 네이티브와 같은 결과를 낸다.
+- [x] `WASM-1` 2단계(`w11`): WASM 선형 메모리 맵(Map 순회·Map 동등 비교 포함)이 WASM에서 네이티브와 같은 결과를 낸다([`map_matrix_e2e.rs`](../../crates/avocet-cli/tests/map_matrix_e2e.rs), [`wasm_cli_e2e.rs`](../../crates/avocet-cli/tests/wasm_cli_e2e.rs)).
 - [ ] `w12`: Windows·macOS·ARM64/RISC-V Linux 검증과 원격 CI 전체 작업·배포 아카이브 스모크를 통과한다.
 
 ## Status
 
-진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). 남은 작업은 `w11`(`WASM-1` 2단계: WASM Map) → `w12`(통합 릴리스 게이트) 순서로 진행한다.
+진행 중이다. LANG-6 구조적 동등 비교(`w1`~`w6`), 미사용 `avocet_list_eq` 정리, `TOOL-4`(`w7`, `avocet check --target <TRIPLE>`), `LLVM-1`(`w8`~`w9`, 동기·`async` 코루틴 전체 LLVM 하강, `tests/ui/pass` 폴백 0건, 호스트 Release 기본 fail-closed + `--allow-cranelift-fallback`)과 `WASM-1` 1단계(`w10`, `?`·`defer`·전역/지역 `const`·트레이트 메서드·네이티브 `str` 메서드 전체), `WASM-1` 2단계(`w11`, 공통 메모리 관리와 Map)를 Linux x86-64에서 마쳤다([0.1.7-w6 검증 보고서](../reports/release-validation/0.1.7-w6-structural-equality.md), [`check_target_e2e.rs`](../../crates/avocet-cli/tests/check_target_e2e.rs), [ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md), [LLVM 설계](../design/codegen/llvm.md), [WASM 설계](../design/codegen/wasm.md)). 남은 작업은 `w12`(통합 릴리스 게이트)다.

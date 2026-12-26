@@ -11,7 +11,7 @@
 use std::fmt::{self, Write};
 
 use avocet_diag::ByteSpan;
-use avocet_hir::{EnumId, FnId, LocalId, StructId, Ty};
+use avocet_hir::{EnumId, FloatUnaryOp, FnId, LocalId, StructId, Ty};
 use avocet_parser::{AssignOp, BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 
@@ -195,7 +195,8 @@ pub enum MirRvalue {
         left_ty: Ty,
         right_ty: Ty,
     },
-    FloatAbs {
+    FloatUnary {
+        op: FloatUnaryOp,
         operand: MirOperand,
     },
     FloatMinMax {
@@ -281,7 +282,7 @@ impl fmt::Display for MirRvalue {
             } => {
                 write!(f, "{} {} {}", left, fmt_binop(*op), right)
             }
-            MirRvalue::FloatAbs { operand } => write!(f, "float_abs({operand})"),
+            MirRvalue::FloatUnary { op, operand } => write!(f, "float_{}({operand})", op.name()),
             MirRvalue::FloatMinMax {
                 is_max,
                 left,

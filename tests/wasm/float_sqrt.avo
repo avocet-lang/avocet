@@ -1,0 +1,31 @@
+// `sqrt` of f32 and f64 is the correctly rounded IEEE 754 operation on every backend.
+
+const DIAGONAL: f64 = (3.0 * 3.0 + 4.0 * 4.0).sqrt()
+
+// 1 / x tells the zeros apart.
+fn is_negative_zero(x: f64) -> bool { return x == 0.0 and 1.0 / x < 0.0 }
+
+fn hypot(x: f64, y: f64) -> f64 { return (x * x + y * y).sqrt() }
+
+fn main() {
+    println(DIAGONAL == 5.0)
+    println(2.0.sqrt() == 1.4142135623730951)
+    println(0.1.sqrt() == 0.31622776601683794)
+    println(f32(2.0).sqrt() == f32(1.4142135))
+    println(hypot(5.0, 12.0) == 13.0)
+    let inf = 1.0 / 0.0
+    println(inf.sqrt() == inf)
+    println(5e-324.sqrt() == 2.2227587494850775e-162)
+    println(is_negative_zero((-0.0).sqrt()))
+    println(is_negative_zero(0.0.sqrt()))
+    let negative = (-1.0).sqrt()
+    println(negative == negative)
+    let mut sum = 0.0
+    for i in 0..1000 { sum += f64(i).sqrt() }
+    println(i64(sum * 1000000.0))
+}
+
+test "the square root is correctly rounded" {
+    assert 2.0.sqrt() == 1.4142135623730951
+    assert hypot(3.0, 4.0) == DIAGONAL
+}

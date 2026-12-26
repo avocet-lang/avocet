@@ -47,7 +47,7 @@ assert.equal(exports.make_and_sum_point(7n, 3n), 73n);
 const ptr1 = exports.cabi_realloc(0, 0, 8, 32);
 const ptr2 = exports.cabi_realloc(0, 0, 8, 32);
 assert.ok(ptr1 >= 65536 && ptr1 % 8 === 0, `unexpected ptr1=${ptr1}`);
-assert.equal(ptr2, ptr1 + 32, `unexpected ptr2=${ptr2}`);
+assert.ok(ptr2 % 8 === 0 && Math.abs(ptr2 - ptr1) >= 32, `unexpected ptr2=${ptr2}`);
 
 // Verify runtime contract enforcement traps cleanly via WASM `unreachable`
 let trapped = false;

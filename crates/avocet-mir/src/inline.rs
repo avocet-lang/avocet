@@ -473,6 +473,12 @@ fn expr_is_inlinable(expr: &MirExpr, self_id: FnId, nodes: &mut usize) -> bool {
             {
                 return false;
             }
+            if let MirCallee::BuiltinFloatUnary(_, receiver)
+            | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
+                && !expr_is_inlinable(receiver, self_id, nodes)
+            {
+                return false;
+            }
             args.iter()
                 .all(|a| expr_is_inlinable(&a.expr, self_id, nodes))
         }
@@ -848,7 +854,7 @@ fn inline_in_expr(
         }
         MirExprKind::Call { callee, args } => {
             if let MirCallee::Method { receiver, .. }
-            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatUnary(_, receiver)
             | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
             {
                 inline_in_expr(
@@ -1166,7 +1172,22 @@ fn remap_expr(expr: &MirExpr, map: &HashMap<usize, LocalId>) -> MirExpr {
                     is_mut_self: *is_mut_self,
                 },
                 MirCallee::Dynamic(inner) => MirCallee::Dynamic(Box::new(remap_expr(inner, map))),
-                other => other.clone(),
+                MirCallee::BuiltinFloatUnary(op, receiver) => {
+                    MirCallee::BuiltinFloatUnary(*op, Box::new(remap_expr(receiver, map)))
+                }
+                MirCallee::BuiltinFloatMinMax { receiver, is_max } => {
+                    MirCallee::BuiltinFloatMinMax {
+                        receiver: Box::new(remap_expr(receiver, map)),
+                        is_max: *is_max,
+                    }
+                }
+                other @ (MirCallee::Function(_)
+                | MirCallee::ImportedFunction { .. }
+                | MirCallee::BuiltinCast(_)
+                | MirCallee::BuiltinPrint { .. }
+                | MirCallee::BuiltinOk
+                | MirCallee::BuiltinErr
+                | MirCallee::BuiltinSome) => other.clone(),
             };
             MirExprKind::Call {
                 callee: new_callee,

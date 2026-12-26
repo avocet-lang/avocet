@@ -61,6 +61,30 @@ def values(path):
     assert call(store, app, interface, "mirror-result", -8) == -8
 
 
+def memory(path):
+    """Arguments and results of every shape leave nothing behind: far more bytes cross the
+    boundary than the memory of the component can hold."""
+    store, app = instance(path)
+    store.set_limits(memory_size=8 << 20)
+    interface = "avocet:component-values/exports@0.1.0"
+    text = "가" * 1000
+    entry = Record()
+    entry.name = text
+    entry.points = list(range(200))
+    status = Record()
+    status.reason = text
+    status.code = 1
+    for _ in range(1000):
+        assert len(call(store, app, interface, "mirror-text", text)) == 1001
+        assert len(call(store, app, interface, "mirror-entries", [entry, entry])) == 2
+        assert call(store, app, interface, "make-entry", text, 1).points == [1, 9]
+        assert call(store, app, interface, "mirror-status", status).code == 1
+        assert call(store, app, interface, "mirror-optional", entry).points[199] == 199
+        assert call(store, app, interface, "mirror-result", text) == text
+        count, updated = call(store, app, interface, "add-point", entry, 7)
+        assert count == 201 and updated.points[200] == 7
+
+
 def command(path):
     store, app = instance(path)
     result = call(store, app, "wasi:cli/run@0.2.3", "run")
@@ -134,4 +158,4 @@ def binary(path):
 
 if __name__ == "__main__":
     mode, path = sys.argv[1:]
-    {"values": values, "command": command, "system": system, "stdin": stdin, "binary": binary}[mode](path)
+    {"values": values, "memory": memory, "command": command, "system": system, "stdin": stdin, "binary": binary}[mode](path)

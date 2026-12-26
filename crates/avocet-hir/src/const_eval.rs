@@ -6,6 +6,7 @@ use avocet_diag::{
 };
 use avocet_parser::{BinaryOp, UnaryOp};
 
+use crate::hir::FloatUnaryOp;
 use crate::{HirCallee, HirExpr, HirExprKind, Ty, int_literal_value};
 
 #[derive(Clone, Debug)]
@@ -392,16 +393,18 @@ pub fn eval_const_expr(
             })
         }
         HirExprKind::Call {
-            callee: HirCallee::BuiltinFloatAbs(receiver),
+            callee: HirCallee::BuiltinFloatUnary(op, receiver),
             args,
         } => {
             if !args.is_empty() {
-                return Err("float abs takes no arguments".to_string().into());
+                return Err(format!("float {} takes no arguments", op.name()).into());
             }
-            Ok(match eval_const_expr(receiver, resolve)? {
-                ConstVal::F32(value) => ConstVal::F32(value.abs()),
-                ConstVal::F64(value) => ConstVal::F64(value.abs()),
-                _ => return Err("float abs requires a float".to_string().into()),
+            Ok(match (eval_const_expr(receiver, resolve)?, op) {
+                (ConstVal::F32(value), FloatUnaryOp::Abs) => ConstVal::F32(value.abs()),
+                (ConstVal::F64(value), FloatUnaryOp::Abs) => ConstVal::F64(value.abs()),
+                (ConstVal::F32(value), FloatUnaryOp::Sqrt) => ConstVal::F32(value.sqrt()),
+                (ConstVal::F64(value), FloatUnaryOp::Sqrt) => ConstVal::F64(value.sqrt()),
+                _ => return Err(format!("float {} requires a float", op.name()).into()),
             })
         }
         HirExprKind::Call {

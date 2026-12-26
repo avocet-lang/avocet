@@ -3,11 +3,11 @@
 //! Verifies:
 //! 1. Valid WASM programs pass `avocet check --target wasm32-wasip2` (human & AI-JSON),
 //!    preserve warnings (such as `W4025`), and write no `.wasm`/`.wit` files.
-//! 2. Span-level `wasm_target_diagnostics` (Map iteration, Map equality, List mutation,
-//!    function values/closures) emit the same `E4017` code and source span as
+//! 2. Span-level `wasm_target_diagnostics` (List mutation, function
+//!    values/closures) emit the same `E4017` code and source span as
 //!    `avocet build --target=wasm32-wasip2`.
 //! 3. Lowering-level WASI/WASM gaps (`std.env.args`, `std.process.run`, `std.fs.read_text_async`,
-//!    `std.json.encode`, Map literals, `f64`/`u64` print, WIT duplicate exported names) are caught
+//!    `std.json.encode`, `f64`/`u64` print, WIT duplicate exported names) are caught
 //!    by `avocet check --target wasm32-wasip2` with `E4017` (human & AI-JSON) anchored to the
 //!    offending function's line, while default native `avocet check` continues to accept them.
 //! 4. Workspaces (clean WASM workspace, multi-member workspace with a WASM-incompatible member,
@@ -177,29 +177,19 @@ pub fn main() {
 fn span_level_wasm_diagnostics_match_build_in_check_target() {
     let cases = [
         (
-            "map_iter",
-            r#"pub fn main() {
-    let m: {i64: i64} = {1: 10}
-    for (k, v) in m {
-        println("{k}:{v}")
-    }
-}
-"#,
-        ),
-        (
-            "map_eq",
-            r#"pub fn main() {
-    let a: {i64: i64} = {1: 10}
-    let b: {i64: i64} = {1: 10}
-    println("{a == b}")
-}
-"#,
-        ),
-        (
             "list_pop",
             r#"pub fn main() {
     let mut xs = [1, 2, 3]
     let _ = xs.pop()
+}
+"#,
+        ),
+        (
+            "list_clear_of_map_value",
+            r#"pub fn main() {
+    let m: {i64: [i64]} = {1: [10]}
+    let mut xs = m[1]
+    xs.clear()
 }
 "#,
         ),
@@ -365,8 +355,7 @@ pub fn main() {
 #[test]
 fn wasm_checks_concrete_generic_instances_only() {
     let dir = TestTempDir::new("generic_template_target");
-    let template =
-        "fn uses_map<T>(value: T) -> i64 {\n    let m: {i64: i64} = {1: 2}\n    return m.len\n}\n";
+    let template = "fn shows_float<T>(value: T) -> i64 {\n    println(1.5)\n    return 1\n}\n";
     let unused = dir.write(
         "unused.avo",
         &format!("{template}pub fn main() {{ println(1) }}\n"),
@@ -380,7 +369,7 @@ fn wasm_checks_concrete_generic_instances_only() {
     assert!(unused_check.status.success(), "{unused_check:?}");
     let used = dir.write(
         "used.avo",
-        &format!("{template}pub fn main() {{ println(uses_map(1)) }}\n"),
+        &format!("{template}pub fn main() {{ println(shows_float(1)) }}\n"),
     );
     let used_check = run_avocet(&["check", "--target", "wasm32-wasip2", used.to_str().unwrap()]);
     assert!(!used_check.status.success(), "{used_check:?}");
@@ -484,20 +473,6 @@ pub fn main() {
 "#,
             expected_line: 3,
             expected_substr: "std.json.encode",
-        },
-        Case {
-            name: "map_literal",
-            src: r#"fn make_count() -> i64 {
-    let m: {i64: i64} = {1: 2}
-    return m.len
-}
-
-pub fn main() {
-    println("{make_count()}")
-}
-"#,
-            expected_line: 1,
-            expected_substr: "make_count",
         },
         Case {
             name: "f64_print",

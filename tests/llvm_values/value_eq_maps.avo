@@ -1,6 +1,6 @@
 // RFC-0019 comparison of Maps: the same keys with equal values, in any order. A missing key is not
-// a key whose value is `none`, and a comparison changes neither Map. Every native backend must
-// print the same lines; `wasm32-wasip2` rejects Map comparison (E4017).
+// a key whose value is `none`, and a comparison changes neither Map. Every backend must print
+// the same lines.
 use std.arena
 
 struct Item { v: i64 }

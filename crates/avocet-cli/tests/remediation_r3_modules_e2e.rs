@@ -71,6 +71,35 @@ fn main_ok_checks_and_tests_with_its_sibling_module() {
     );
 }
 
+/// `abs`, `sqrt`, `min` and `max` keep their receiver in the callee; a generic function called
+/// there must be instantiated too.
+#[test]
+fn imported_generic_calls_compile_as_receivers_of_float_methods() {
+    let dir = scratch("float_receivers");
+    fs::write(
+        dir.join("util.avo"),
+        "pub fn pick<T>(a: T, b: T, first: bool) -> T { return if first { a } else { b } }\n",
+    )
+    .unwrap();
+    let main = dir.join("main.avo");
+    fs::write(
+        &main,
+        r#"use util
+fn main() {
+    let a = util.pick(-4.0, 1.0, true).abs()
+    let b = util.pick(9.0, 1.0, true).sqrt()
+    let c = util.pick(9.0, 1.0, false).max(0.5)
+    println("{i64(a)} {i64(b)} {i64(c)}")
+}
+"#,
+    )
+    .unwrap();
+    for (profile, run) in run_native(&[main.as_os_str()], &dir) {
+        assert_eq!(text(&run).trim(), "4 3 1", "{profile}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn sibling_modules_run_the_same_in_debug_and_release() {
     let app = modules_dir().join("app.avo");

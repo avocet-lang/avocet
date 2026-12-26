@@ -446,6 +446,7 @@ fn component_canonical_abi_round_trips_aggregate_values() {
     );
     if let Some(python) = python_with_wasmtime() {
         run_component(python, "values", &wasm.with_extension("component.wasm"));
+        run_component(python, "memory", &wasm.with_extension("component.wasm"));
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1011,6 +1012,247 @@ fn assert_wasm_command_matches_native(name: &str, expected: &[u8]) {
         let run = run_component(python, "command", &wasm.with_extension("component.wasm"));
         assert_eq!(run.stdout, expected);
     }
+}
+
+const MAP_VALUES: &str = "\
+    417 707731 0 false 8\n\
+    low zero high\n\
+    8 3 2 0 1\n\
+    true false true\n\
+    1\n\
+    -1\n\
+    7\n\
+    2 indeed no 2\n\
+    -128 127 255 -32768 65535 -2147483648 4294967295 true false\n\
+    true true true\n\
+    true true\n\
+    one two 3 1 2\n\
+    point\n\
+    circle 4\n\
+    tag@9\n\
+    2 q r\n\
+    s - true false\n\
+    - 2\n\
+    7 seven\n\
+    true true\n\
+    1 2 2 1\n\
+    1 start 40 v0 v39\n\
+    v0 changed v0 1\n\
+    0 false 40\n\
+    6 3 6 30 3\n\
+    15\n\
+    yy! none\n\
+    true false\n\
+    false true\n\
+    false false\n\
+    false\n\
+    true false\n\
+    true false\n\
+    true true\n\
+    ";
+
+#[test]
+fn map_values_match_native() {
+    assert_wasm_command_matches_native("map_values", MAP_VALUES.as_bytes());
+}
+
+#[test]
+fn missing_map_key_traps_with_the_native_code() {
+    numeric_trap_case(
+        "missing_map_key",
+        "let m = {\"a\": 1}\n    println(m[\"b\"])",
+        "E3099",
+        "map key not found",
+    );
+}
+
+/// What `AVOCET_WASM_HEAP_STATS` reports after `main`.
+struct HeapStats {
+    allocations: i64,
+    frees: i64,
+    live_bytes: i64,
+    pages: i64,
+}
+
+/// Runs a build of `source` that counts its heap and overwrites the objects it frees.
+fn run_with_heap_stats(source: &Path, wasm: &Path) -> (Vec<u8>, HeapStats) {
+    let build = Command::new(avocet_bin())
+        .env("AVOCET_WASM_HEAP_STATS", "1")
+        .args(["build", "--target=wasm32-wasip2", "-o"])
+        .arg(wasm)
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{source:?}: {build:?}");
+    let run = run_core_wasm(wasm);
+    assert!(run.status.success(), "{source:?}: {run:?}");
+    let report = String::from_utf8(run.stderr).unwrap();
+    let values: Vec<i64> = report.lines().map(|line| line.parse().unwrap()).collect();
+    let [allocations, frees, _reused, live_bytes, _peak, pages] = values[..] else {
+        panic!("{source:?}: {report}");
+    };
+    let stats = HeapStats {
+        allocations,
+        frees,
+        live_bytes,
+        pages,
+    };
+    (run.stdout, stats)
+}
+
+/// Every WASM command fixture prints what native code prints, reads no released object and
+/// releases all it allocated. `week73_stdin` needs the host functions of the component.
+fn check_fixtures_and_heap(part: usize) {
+    if !wasmtime_cli_available("the WASM heap gate") {
+        return;
+    }
+    let temp = TestTempDir::new(&format!("wasm_heap_{part}"));
+    let mut sources: Vec<PathBuf> = fs::read_dir(workspace_root().join("tests/wasm"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "avo"))
+        .filter(|path| !path.ends_with("week73_stdin.avo"))
+        .filter(|path| fs::read_to_string(path).unwrap().contains("fn main()"))
+        .collect();
+    let shared = [
+        "fbip_receiver_reuse",
+        "map_composites",
+        "map_id_values",
+        "map_iteration",
+        "map_iteration_kinds",
+        "map_mixed",
+        "map_narrow_mixed",
+        "map_optional_str",
+        "map_remove_scalars",
+        "maps_nested",
+        "multiword_boxes",
+        "records_enums",
+        "value_eq_composites",
+        "value_eq_evaluation",
+        "value_eq_functions",
+        "value_eq_identities",
+        "value_eq_maps",
+        "value_eq_recursive",
+        "zero_sized_fields",
+        "zero_sized_list_literals",
+    ];
+    let shared = shared.map(|name| {
+        workspace_root()
+            .join("tests/llvm_values")
+            .join(format!("{name}.avo"))
+    });
+    sources.extend(shared);
+    assert!(sources.len() > 40);
+    sources.sort();
+    for source in sources.iter().skip(part).step_by(8) {
+        let (stdout, stats) = run_with_heap_stats(source, &temp.join("fixture.wasm"));
+        let native = Command::new(avocet_bin())
+            .arg("run")
+            .arg(source)
+            .output()
+            .unwrap();
+        assert!(native.status.success(), "{source:?}: {native:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&native.stdout),
+            "{source:?}"
+        );
+        assert_eq!(
+            (stats.allocations - stats.frees, stats.live_bytes),
+            (0, 0),
+            "{source:?} leaks"
+        );
+    }
+}
+
+mod wasm_fixtures_match_native_and_release_their_heap {
+    use super::check_fixtures_and_heap;
+
+    #[test]
+    fn part_1() {
+        check_fixtures_and_heap(0);
+    }
+
+    #[test]
+    fn part_2() {
+        check_fixtures_and_heap(1);
+    }
+
+    #[test]
+    fn part_3() {
+        check_fixtures_and_heap(2);
+    }
+
+    #[test]
+    fn part_4() {
+        check_fixtures_and_heap(3);
+    }
+
+    #[test]
+    fn part_5() {
+        check_fixtures_and_heap(4);
+    }
+
+    #[test]
+    fn part_6() {
+        check_fixtures_and_heap(5);
+    }
+
+    #[test]
+    fn part_7() {
+        check_fixtures_and_heap(6);
+    }
+
+    #[test]
+    fn part_8() {
+        check_fixtures_and_heap(7);
+    }
+}
+
+/// These use `std.time`, whose host functions only the component has.
+#[test]
+fn wasm_map_fixtures_with_durations_match_native() {
+    if !wasmtime_cli_available("Map fixtures with durations") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_map_durations");
+    for name in ["map_projections_contracts", "value_eq_payload_reads"] {
+        let source = workspace_root().join(format!("tests/llvm_values/{name}.avo"));
+        build_wasip2(&source, &temp.join(format!("{name}.wasm")));
+        let run = run_core_wasm(&temp.join(format!("{name}.component.wasm")));
+        let native = Command::new(avocet_bin())
+            .arg("run")
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(run.status.success() && native.status.success(), "{run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&native.stdout),
+            "{name}"
+        );
+    }
+}
+
+/// Released memory is reused: a hundred times the rounds need no more pages.
+#[test]
+fn wasm_memory_does_not_grow_with_the_number_of_rounds() {
+    if !wasmtime_cli_available("the WASM heap gate") {
+        return;
+    }
+    let temp = TestTempDir::new("wasm_memory_reuse");
+    let text = fs::read_to_string(workspace_root().join("tests/wasm/memory_reuse.avo")).unwrap();
+    let [few, many] = ["200", "20000"].map(|rounds| {
+        let source = temp.join(format!("rounds_{rounds}.avo"));
+        fs::write(
+            &source,
+            text.replace("rounds = 200", &format!("rounds = {rounds}")),
+        )
+        .unwrap();
+        run_with_heap_stats(&source, &temp.join("rounds.wasm")).1
+    });
+    assert!(many.allocations > 50 * few.allocations);
+    assert_eq!(few.pages, many.pages);
 }
 
 #[test]

@@ -393,7 +393,7 @@ pub(super) fn for_each_operand_mut(
         match rv {
             MirRvalue::Use(op)
             | MirRvalue::Unary { operand: op, .. }
-            | MirRvalue::FloatAbs { operand: op }
+            | MirRvalue::FloatUnary { operand: op, .. }
             | MirRvalue::UnwrapTry(op)
             | MirRvalue::PropagateTry(op)
             | MirRvalue::VariantTag(op)
@@ -1772,7 +1772,7 @@ fn cfg_body_supported(
                                 avocet_parser::UnaryOp::Await => is_async,
                             }
                     }
-                    MirRvalue::FloatAbs { operand } => {
+                    MirRvalue::FloatUnary { operand, .. } => {
                         op_supported(operand)
                             && matches!(operand_ty(operand), Some(Ty::F32 | Ty::F64))
                     }

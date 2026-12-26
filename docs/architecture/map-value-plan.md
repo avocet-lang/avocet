@@ -62,7 +62,7 @@ related: [ARCH-SYS-001, ARCH-MEM-001, ARCH-RT-001, ARCH-TYPE-001, ARCH-TYPE-002,
 
 - **백엔드 동등성:** 동일 구체 타입에 대해 Cranelift, LLVM, JSON이 생성하는 `(size, align, clone 유무, drop 유무)`는 항상 같아야 한다.
 - **소유권 경계 보존:** 빌린 조회(`contains`, `lookup_borrowed`, 순회, 동등 비교)는 복제·RC·임시 키 할당 0회, `remove`는 raw move(추가 복제 0회), COW 실패·OOM 시 소비 입력과 부분 상태를 누수 없이 정리한다.
-- **WASM 분리:** `wasm32-wasip2`는 네이티브 함수 포인터 기반 `ValueDescriptorV1`을 쓰지 않으며, 현재 Map 연산은 정확한 span에서 `E4017`로 진단하고 `0.1.7`(`WASM-1`)에서 정적 dispatch로 확장한다.
+- **WASM 분리:** `wasm32-wasip2`는 네이티브 함수 포인터 기반 `ValueDescriptorV1`을 쓰지 않는다. 같은 `ValueLayouts` 크기와 `ReleasePlan`에서 만든 정적 디스크립터로 값을 저장하고 해제한다([WASM Map](../design/codegen/wasm.md#wasm-map)).
 - **`ReleasePlan`과의 단일 소스:** `0.1.6-w3` 이후에도 `MapValuePlan`은 별도 복사본이 아니라 공통 `ReleasePlan`의 Map 전용 뷰로 동작해 두 계층의 불일치를 원천 차단한다.
 
 ## Related Documents

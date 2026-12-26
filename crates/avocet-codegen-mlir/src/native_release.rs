@@ -705,7 +705,7 @@ fn check_ops(ops: &[MlirOp], module: &MlirModule) -> Result<(), String> {
                     ([(_, MlirType::F32)], Some((_, MlirType::F32)))
                         | ([(_, MlirType::F64)], Some((_, MlirType::F64)))
                 ),
-                "avocet.float_abs" => matches!(
+                "avocet.float_abs" | "avocet.float_sqrt" => matches!(
                     (operands.as_slice(), result),
                     ([(_, MlirType::F32)], Some((_, MlirType::F32)))
                         | ([(_, MlirType::F64)], Some((_, MlirType::F64)))

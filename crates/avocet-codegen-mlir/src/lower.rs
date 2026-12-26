@@ -412,7 +412,7 @@ fn collect_local_wasm_consts_expr(
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. }
                 | MirCallee::Dynamic(receiver) => {
                     collect_local_wasm_consts_expr(receiver, env, out);
@@ -1821,6 +1821,60 @@ impl<'a> FnLowerer<'a> {
         self.value_layouts.field_offset(record, index).ok()
     }
 
+    /// The `release` attribute of a write that displaces a heap value of type `ty`: its release
+    /// encoding, or for WASM `release_ty`, the type whose release plan the emitter has.
+    fn displaced_attr(&self, ty: &Ty) -> Option<(String, MlirAttr)> {
+        if self.wasm {
+            return avocet_mir::needs_rc(ty)
+                .then(|| ("release_ty".into(), MlirAttr::Str(ty.to_string())));
+        }
+        let layout = release_layout(self.value_layouts, self.enum_defs, ty)?;
+        Some(("release".into(), MlirAttr::Str(layout)))
+    }
+
+    /// The attributes a Map operation has for values of type `value`. WASM also needs the box
+    /// of an optional result, and whether the values hold references.
+    fn map_value_attrs(&self, value: &Ty) -> Option<Vec<(String, MlirAttr)>> {
+        let (size, align, _) = map_descriptor_attrs(self.value_layouts, self.enum_defs, value)?;
+        let mut attrs = map_value_layout_attrs(size, align, value);
+        if self.wasm {
+            let optional = Ty::Optional(Box::new(value.clone()));
+            if !avocet_hir::is_niche_optional(&optional) {
+                let box_size = self.value_layouts.tagged_box_size(&optional).ok()?;
+                attrs.push(("box_size".into(), MlirAttr::Int(box_size as i64)));
+            }
+            attrs.push((
+                "value_rc".into(),
+                MlirAttr::Bool(avocet_mir::needs_rc(value)),
+            ));
+        }
+        Some(attrs)
+    }
+
+    /// A Map value as MIR reads it: a narrow integer in a word by its signedness, as a list
+    /// element is (`widen_int_types`), or for WASM at its width with its sign.
+    fn read_map_value(
+        &mut self,
+        value: MlirValue,
+        ty: MlirType,
+        avo_ty: &Ty,
+        ops: &mut Vec<MlirOp>,
+    ) -> (MlirValue, MlirType) {
+        if !matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32) {
+            return (value, ty);
+        }
+        match int_signed(avo_ty) {
+            Some(signed) if !self.wasm => (
+                self.coerce_int(value, &ty, &MlirType::I64, Some(signed), ops),
+                MlirType::I64,
+            ),
+            Some(true) if ty != MlirType::I32 => {
+                (self.normalize_wasm_signed_load(value, &ty, ops), ty)
+            }
+            _ => (value, ty),
+        }
+    }
+
     /// Releases the heap fields of the record `old` that `token` reuses and that the reusing
     /// `alloc_at` does not keep, as Cranelift's `DropReuse` does (Week 97). Without it, a
     /// unique record reused in place leaks the fields it held.
@@ -1867,13 +1921,17 @@ impl<'a> FnLowerer<'a> {
             if !avocet_mir::needs_rc(ty) || preserved.contains(field.as_str()) {
                 continue;
             }
-            let (Ok(offset), Some(layout)) = (
-                self.value_layouts.field_offset(&record, index),
-                release_layout(self.value_layouts, self.enum_defs, ty),
-            ) else {
+            let release = if self.wasm {
+                Some(ty.to_string())
+            } else {
+                release_layout(self.value_layouts, self.enum_defs, ty)
+            };
+            let (Ok(offset), Some(release)) =
+                (self.value_layouts.field_offset(&record, index), release)
+            else {
                 return;
             };
-            fields.push((offset, layout));
+            fields.push((offset, release));
         }
         if fields.is_empty() {
             return;
@@ -2148,28 +2206,19 @@ impl<'a> FnLowerer<'a> {
                 let base_avo_ty = self.place_avo_ty(base);
                 // Borrowed Map lookup for projections (`m[k].field`, `m[k].0`, `m[k].len`,
                 // `m[k].name.len()`, `m[k][0]`): never clones or drops the entry (LLVM-1).
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let Some(Ty::Map { value, .. }) = &base_avo_ty
-                    && let Some((size, align, _)) =
-                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
+                    && let Some(attrs) = self.map_value_attrs(value)
                 {
                     let res = self.fresh_val();
                     let val_mlir_ty = ty_to_mlir(value);
-                    let attrs = map_value_layout_attrs(size, align, value);
                     ops.push(MlirOp::AvocetGeneric {
                         op_name: "avocet.map_lookup_borrowed".to_string(),
                         result: Some((res.clone(), val_mlir_ty.clone())),
                         operands: vec![(base_v, base_ty), (idx_v, idx_ty)],
                         attrs,
                     });
-                    if matches!(val_mlir_ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
-                        && let Some(signed) = int_signed(value)
-                    {
-                        let wide =
-                            self.coerce_int(res, &val_mlir_ty, &MlirType::I64, Some(signed), ops);
-                        return (wide, MlirType::I64);
-                    }
-                    return (res, val_mlir_ty);
+                    return self.read_map_value(res, val_mlir_ty, value, ops);
                 }
                 // Emit an explicit check before each array/list load so range propagation can
                 // prove and eliminate it when safe.
@@ -2329,7 +2378,7 @@ impl<'a> FnLowerer<'a> {
         let signed = self.place_avo_ty(place).and_then(|ty| int_signed(&ty));
         match place {
             MirPlace::Local { id, .. } => {
-                let displaced_old = (self.native_release
+                let displaced_old = ((self.native_release || self.wasm)
                     && matches!(displaced, Displaced::Release)
                     && self.mut_heap_params.contains(&id.0))
                 .then(|| {
@@ -2364,19 +2413,13 @@ impl<'a> FnLowerer<'a> {
                 }
                 // A heap field takes the owned value and releases the one it displaces
                 // (Week 97), as Cranelift's native path does.
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let Some(base_avo_ty) = self.place_avo_ty(base)
                     && let Some(field_ty) = self.field_avo_ty(&base_avo_ty, field)
                     && avocet_mir::needs_rc(&field_ty)
                 {
                     match displaced {
-                        Displaced::Release => {
-                            if let Some(layout) =
-                                release_layout(self.value_layouts, self.enum_defs, &field_ty)
-                            {
-                                attrs.push(("release".to_string(), MlirAttr::Str(layout)));
-                            }
-                        }
+                        Displaced::Release => attrs.extend(self.displaced_attr(&field_ty)),
                         Displaced::Kept => {
                             attrs.push(("writeback".to_string(), MlirAttr::Bool(true)));
                         }
@@ -2399,7 +2442,7 @@ impl<'a> FnLowerer<'a> {
             // `m[k] = v`: the map takes the owned value and a reference to the key, as
             // Cranelift's native path inserts it (Week 97).
             MirPlace::Index { base, index, .. }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && matches!(self.place_avo_ty(base), Some(Ty::Map { .. })) =>
             {
                 let (map_v, map_ty) = self.lower_place_read(base, ops);
@@ -2408,10 +2451,8 @@ impl<'a> FnLowerer<'a> {
                 let mut attrs = vec![("key_str".to_string(), MlirAttr::Bool(key_str))];
                 let (val, val_ty) = match self.place_avo_ty(base) {
                     Some(Ty::Map { value, .. }) => {
-                        if let Some((size, align, _)) =
-                            map_descriptor_attrs(self.value_layouts, self.enum_defs, &value)
-                        {
-                            attrs.extend(map_value_layout_attrs(size, align, &value));
+                        if let Some(value_attrs) = self.map_value_attrs(&value) {
+                            attrs.extend(value_attrs);
                             let expected_ty = ty_to_mlir(&value);
                             let coerced = self.coerce_type(val, &val_ty, &expected_ty, ops);
                             (coerced, expected_ty)
@@ -2454,20 +2495,14 @@ impl<'a> FnLowerer<'a> {
                     .unwrap_or_default();
                 // A heap element is replaced as a heap field is (Week 97).
                 let mut attrs = attrs;
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && let Some(Ty::List(element)) = self.place_avo_ty(base)
                     // An `ffi.Ptr<T>` is stored like a heap value and releases nothing (`w`).
                     && (avocet_mir::needs_rc(&element)
                         || ty_to_mlir(&element) == MlirType::AvocetObj)
                 {
                     match displaced {
-                        Displaced::Release => {
-                            if let Some(layout) =
-                                release_layout(self.value_layouts, self.enum_defs, &element)
-                            {
-                                attrs.push(("release".to_string(), MlirAttr::Str(layout)));
-                            }
-                        }
+                        Displaced::Release => attrs.extend(self.displaced_attr(&element)),
                         Displaced::Kept => {
                             attrs.push(("writeback".to_string(), MlirAttr::Bool(true)));
                         }
@@ -4002,7 +4037,11 @@ impl<'a> FnLowerer<'a> {
                     .into(),
                     result: Some((res.clone(), MlirType::AvocetStr)),
                     operands: vec![left, right],
-                    attrs: vec![],
+                    attrs: if self.wasm {
+                        vec![("owned_left".into(), MlirAttr::Bool(true))]
+                    } else {
+                        vec![]
+                    },
                 });
                 (res, MlirType::AvocetStr)
             }
@@ -4323,7 +4362,7 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 let res = self.fresh_val();
-                let attrs = kinds
+                let mut attrs = kinds
                     .map(|(key, (size, align, release), value_mlir_ty)| {
                         vec![
                             ("key_kind".to_string(), MlirAttr::Int(key as i64)),
@@ -4334,6 +4373,12 @@ impl<'a> FnLowerer<'a> {
                         ]
                     })
                     .unwrap_or_default();
+                if self.wasm
+                    && let Some(ty @ Ty::Map { key, .. }) = expected_avo_ty
+                {
+                    attrs.push(("ty".into(), MlirAttr::Str(ty.to_string())));
+                    attrs.push(("key_str".into(), MlirAttr::Bool(**key == Ty::Str)));
+                }
                 ops.push(MlirOp::AvocetGeneric {
                     op_name: "avocet.map".to_string(),
                     result: Some((res.clone(), MlirType::AvocetObj)),
@@ -4346,6 +4391,7 @@ impl<'a> FnLowerer<'a> {
                 parts,
                 has_format_spec,
             } => {
+                let mut formatted = Vec::new();
                 let operands: Vec<_> = parts
                     .iter()
                     .map(|part| {
@@ -4377,6 +4423,7 @@ impl<'a> FnLowerer<'a> {
                                     MlirAttr::Str("std.time.Duration.to_str".into()),
                                 )],
                             });
+                            formatted.push(res.clone());
                             (res, MlirType::AvocetStr)
                         } else {
                             value
@@ -4412,6 +4459,9 @@ impl<'a> FnLowerer<'a> {
                     operands,
                     attrs,
                 });
+                for text in formatted {
+                    self.emit_value_drop(text, MlirType::AvocetStr, &Ty::Str, ops);
+                }
                 (res, MlirType::AvocetStr)
             }
             MirRvalue::Lambda { params } => {
@@ -4606,11 +4656,11 @@ impl<'a> FnLowerer<'a> {
                 });
                 (res, MlirType::AvocetTaskHandle)
             }
-            MirRvalue::FloatAbs { operand } => {
+            MirRvalue::FloatUnary { op, operand } => {
                 let (value, ty) = self.lower_operand(operand, ops);
                 let res = self.fresh_val();
                 ops.push(MlirOp::AvocetGeneric {
-                    op_name: "avocet.float_abs".into(),
+                    op_name: format!("avocet.float_{}", op.name()),
                     result: Some((res.clone(), ty.clone())),
                     operands: vec![(value, ty.clone())],
                     attrs: Vec::new(),
@@ -4724,14 +4774,13 @@ impl<'a> FnLowerer<'a> {
                         }
                     }
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == ".get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && let Some((size, align, _)) =
-                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
+                    && let Some(mut attrs) = self.map_value_attrs(value)
                 {
                     let result = self.fresh_val();
                     let result_ty = Ty::Optional(value.clone());
@@ -4740,7 +4789,6 @@ impl<'a> FnLowerer<'a> {
                         self.lower_operand(&map.operand, ops),
                         self.lower_operand(&key.operand, ops),
                     ];
-                    let mut attrs = map_value_layout_attrs(size, align, value);
                     attrs.push((
                         "value_signed".into(),
                         MlirAttr::Bool(matches!(value.as_ref(), Ty::I8 | Ty::I16 | Ty::I32)),
@@ -4757,14 +4805,13 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (result, result_mlir_ty);
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == "value.__map_get"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && let Some((size, align, _)) =
-                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
+                    && let Some(attrs) = self.map_value_attrs(value)
                 {
                     let result = self.fresh_val();
                     let ty = ty_to_mlir(value);
@@ -4776,26 +4823,17 @@ impl<'a> FnLowerer<'a> {
                         op_name: "avocet.map_get".into(),
                         result: Some((result.clone(), ty.clone())),
                         operands,
-                        attrs: map_value_layout_attrs(size, align, value),
+                        attrs,
                     });
-                    // A narrow integer value reads into a word by its signedness, as a list
-                    // element does (`widen_int_types`).
-                    if matches!(ty, MlirType::I8 | MlirType::I16 | MlirType::I32)
-                        && let Some(signed) = int_signed(value)
-                    {
-                        let wide = self.coerce_int(result, &ty, &MlirType::I64, Some(signed), ops);
-                        return (wide, MlirType::I64);
-                    }
-                    return (result, ty);
+                    return self.read_map_value(result, ty, value, ops);
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == ".remove"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
                     && let Some(ty @ Ty::Map { .. }) = self.place_avo_ty(place)
                     && let Ty::Map { value, .. } = &ty
-                    && let Some((size, align, _)) =
-                        map_descriptor_attrs(self.value_layouts, self.enum_defs, value)
+                    && let Some(mut attrs) = self.map_value_attrs(value)
                 {
                     let result = self.fresh_val();
                     let opt_ty = Ty::Optional(value.clone());
@@ -4805,7 +4843,6 @@ impl<'a> FnLowerer<'a> {
                         (unique_map, unique_map_ty),
                         self.lower_operand(&key.operand, ops),
                     ];
-                    let mut attrs = map_value_layout_attrs(size, align, value);
                     attrs.push((
                         "value_signed".into(),
                         MlirAttr::Bool(matches!(value.as_ref(), Ty::I8 | Ty::I16 | Ty::I32)),
@@ -4822,7 +4859,7 @@ impl<'a> FnLowerer<'a> {
                     });
                     return (result, result_ty);
                 }
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == ".contains"
                     && let [map, key] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
@@ -4844,7 +4881,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 // `map.keys()`: the runtime copies the keys into a new list at the stride
                 // Cranelift uses (one byte for `bool`, a word otherwise).
-                if self.native_release
+                if (self.native_release || self.wasm)
                     && callee == ".keys"
                     && let [map] = args.as_slice()
                     && let MirOperand::Place(place) = &map.operand
@@ -5179,14 +5216,14 @@ impl<'a> FnLowerer<'a> {
                     return (self.emit_default_value(&ret_ty, ops), ret_ty);
                 }
                 // `xs.len()` on a list or map reads its length like the `.len` field (Week 93).
-                if !self.wasm
-                    && !self.fn_ret_tys.contains_key(callee)
+                if !self.fn_ret_tys.contains_key(callee)
                     && let Some((receiver, "len", [])) =
                         Self::wasm_method(&self.wasm_named_receivers, callee, args)
-                    && matches!(
-                        self.place_avo_ty(&receiver),
-                        Some(Ty::List(_) | Ty::Map { .. })
-                    )
+                    && match self.place_avo_ty(&receiver) {
+                        Some(Ty::List(_)) => !self.wasm,
+                        Some(Ty::Map { .. }) => true,
+                        _ => false,
+                    }
                 {
                     let len = MirPlace::Field {
                         base: Box::new(receiver),
@@ -5458,10 +5495,13 @@ impl<'a> FnLowerer<'a> {
                             op_name: format!("avocet.pool.{method}"),
                             result: Some((res.clone(), result_ty.clone())),
                             operands,
-                            attrs: vec![(
-                                "elem_rc".into(),
-                                MlirAttr::Bool(avocet_mir::needs_rc(element)),
-                            )],
+                            attrs: vec![
+                                (
+                                    "elem_rc".into(),
+                                    MlirAttr::Bool(avocet_mir::needs_rc(element)),
+                                ),
+                                ("pool_ty".into(), MlirAttr::Str(ty.to_string())),
+                            ],
                         });
                         return (res, result_ty);
                     }
@@ -6811,6 +6851,27 @@ impl<'a> FnLowerer<'a> {
                 (res, ty)
             }
             MirExprKind::Call {
+                callee: MirCallee::BuiltinFloatUnary(op, receiver),
+                args,
+            } if args.is_empty() => {
+                let (value, ty) = self.lower_par_kernel_expr(
+                    receiver,
+                    param_map,
+                    captured_map,
+                    captures,
+                    outer_ops,
+                    body_ops,
+                );
+                let result = self.fresh_val();
+                body_ops.push(MlirOp::AvocetGeneric {
+                    op_name: format!("avocet.float_{}", op.name()),
+                    result: Some((result.clone(), ty.clone())),
+                    operands: vec![(value, ty.clone())],
+                    attrs: Vec::new(),
+                });
+                (result, ty)
+            }
+            MirExprKind::Call {
                 callee: MirCallee::BuiltinCast(target_ty),
                 args,
             } if args.len() == 1 => {
@@ -7019,7 +7080,7 @@ fn collect_par_lambdas_in_expr(
                 }
             }
             if let MirCallee::Method { receiver, .. }
-            | MirCallee::BuiltinFloatAbs(receiver)
+            | MirCallee::BuiltinFloatUnary(_, receiver)
             | MirCallee::BuiltinFloatMinMax { receiver, .. } = callee
             {
                 collect_par_lambdas_in_expr(receiver, out);
@@ -7333,7 +7394,9 @@ fn lower_cfg_body(
                         &mut ops,
                     );
                     lowerer.write_place_with(place, val, val_ty, Displaced::Release, &mut ops);
-                    if native_release && let MirRvalue::DropReuse { place: old, .. } = rvalue {
+                    if (native_release || wasm)
+                        && let MirRvalue::DropReuse { place: old, .. } = rvalue
+                    {
                         lowerer.release_reused_fields(cfg, place, old, &mut ops);
                     }
                 }
@@ -8125,7 +8188,7 @@ fn collect_rvalue_slot_uses(
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

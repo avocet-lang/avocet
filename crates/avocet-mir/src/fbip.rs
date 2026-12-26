@@ -635,7 +635,7 @@ fn rvalue_is_safe_for_rc_elision(
     match rvalue {
         // Pure scalar/field reads are safe.
         MirRvalue::Unary { .. }
-        | MirRvalue::FloatAbs { .. }
+        | MirRvalue::FloatUnary { .. }
         | MirRvalue::Binary { .. }
         | MirRvalue::FloatMinMax { .. }
         | MirRvalue::Shift { .. }
@@ -754,7 +754,7 @@ fn inst_reads_place(inst: &MirInst, target: &MirPlace) -> bool {
     let rv_reads = |rv: &MirRvalue| match rv {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::IterNext(op)

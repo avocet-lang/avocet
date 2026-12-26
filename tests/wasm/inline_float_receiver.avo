@@ -1,0 +1,32 @@
+// A helper inlined into a loop reads its own locals through `abs`, `sqrt`, `min` and `max`.
+fn gap(x: f64) -> f64 {
+    let d = x - 1.0
+    return d.abs()
+}
+
+fn length(x: f64, y: f64) -> f64 {
+    let q = x * x + y * y
+    return q.sqrt()
+}
+
+fn within(x: f64) -> f64 {
+    let low = x - 3.0
+    let high = low.max(-1.0)
+    return high.min(1.0)
+}
+
+fn main() {
+    let a = -100.0
+    let b = -200.0
+    let mut gaps = 0.0
+    let mut lengths = 0.0
+    let mut clipped = 0.0
+    for i in 0..6 {
+        let x = f64(i)
+        gaps += gap(x)
+        lengths += length(3.0 * x, 4.0 * x)
+        clipped = clipped * 2.0 + within(x)
+    }
+    println("{i64(gaps)} {i64(lengths)} {i64(clipped)}")
+    println("{i64(a)} {i64(b)}")
+}

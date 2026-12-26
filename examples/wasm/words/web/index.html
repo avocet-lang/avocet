@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avocet 단어 빈도</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  label { display: block; margin: 1rem 0 0.25rem; }
+  textarea { box-sizing: border-box; width: 100%; font: inherit; }
+  input { width: 5rem; font: inherit; }
+  table { margin-top: 1rem; border-collapse: collapse; }
+  th, td { padding: 0.25rem 1.5rem 0.25rem 0; text-align: left; border-bottom: 1px solid #8886; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>단어 빈도</h1>
+<p>입력할 때마다 Avocet으로 작성한 <code>top_words</code>가 브라우저 안에서 단어를 셉니다.</p>
+
+<label for="text">텍스트</label>
+<textarea id="text" rows="6">the bird sees the sea
+the sea sees the sky
+바다 위의 새, 바다</textarea>
+
+<label for="limit">표시할 단어 수</label>
+<input id="limit" type="number" min="1" max="100" value="5">
+
+<table>
+  <thead><tr><th>단어</th><th>횟수</th></tr></thead>
+  <tbody id="result"></tbody>
+</table>
+
+<p><button id="run" type="button" disabled><code>main</code> 실행</button></p>
+<pre id="output"></pre>
+<p id="status" role="status">WASM 모듈을 불러오는 중입니다.</p>
+
+<script type="module" src="main.js"></script>
+</body>
+</html>

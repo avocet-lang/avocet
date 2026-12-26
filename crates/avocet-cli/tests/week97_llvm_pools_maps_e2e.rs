@@ -1124,54 +1124,6 @@ fn len_fields_interpolate_with_llvm_and_match_debug() {
 }
 
 #[test]
-fn wasm_map_iteration_reports_the_iterable_expression() {
-    let dir = scratch("wasm_map_iteration");
-    let source = dir.join("map_iteration.avo");
-    fs::write(
-        &source,
-        "fn main() {\n    let values = {\"key\": 1}\n    for (key, value) in values { println(key + value.to_str()) }\n}\n",
-    )
-    .unwrap();
-    let out = avocet()
-        .arg("build")
-        .arg("--target=wasm32-wasip2")
-        .arg("-o")
-        .arg(dir.join("map_iteration.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
-    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
-    assert!(diagnostic.contains("E4017"), "{diagnostic}");
-    assert!(diagnostic.contains("values"), "{diagnostic}");
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn wasm_map_enumerate_reports_the_map_source() {
-    let dir = scratch("wasm_map_enumerate");
-    let source = dir.join("map_enumerate.avo");
-    fs::write(
-        &source,
-        "fn main() {\n    let values = {\"key\": 1}\n    println(values.enumerate().len)\n}\n",
-    )
-    .unwrap();
-    let out = avocet()
-        .arg("build")
-        .arg("--target=wasm32-wasip2")
-        .arg("-o")
-        .arg(dir.join("map_enumerate.wasm"))
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
-    let diagnostic = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
-    assert!(diagnostic.contains("E4017"), "{diagnostic}");
-    assert!(diagnostic.contains("values"), "{diagnostic}");
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn sort_by_uses_llvm_for_empty_duplicate_and_sorted_inputs() {
     let dir = scratch("sort_by");
     let source = dir.join("sort_by.avo");

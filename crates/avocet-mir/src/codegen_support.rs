@@ -208,7 +208,7 @@ impl Visitor<'_, '_> {
                 };
                 match callee {
                     MirCallee::Method { receiver, .. }
-                    | MirCallee::BuiltinFloatAbs(receiver)
+                    | MirCallee::BuiltinFloatUnary(_, receiver)
                     | MirCallee::BuiltinFloatMinMax { receiver, .. } => self.expr(receiver),
                     MirCallee::Dynamic(inner) => match &inner.kind {
                         // `s.contains(x)`, `xs.push(v)`: built-in and user methods.
@@ -333,7 +333,7 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         .chain(program.tests.iter().map(|t| &t.cfg));
     let mut reported = HashSet::new();
     let mut out = Vec::new();
-    fn map_expr(
+    fn list_calls_expr(
         expr: &MirExpr,
         source: &SourceFile,
         reported: &mut HashSet<ByteSpan>,
@@ -342,47 +342,34 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         match &expr.kind {
             MirExprKind::ListLit(items) | MirExprKind::TupleLit(items) => {
                 for item in items {
-                    map_expr(item, source, reported, out);
+                    list_calls_expr(item, source, reported, out);
                 }
             }
             MirExprKind::MapLit(items) => {
                 for item in items {
-                    map_expr(&item.key, source, reported, out);
-                    map_expr(&item.value, source, reported, out);
+                    list_calls_expr(&item.key, source, reported, out);
+                    list_calls_expr(&item.value, source, reported, out);
                 }
             }
             MirExprKind::StructLit { fields, .. } => {
                 for field in fields {
-                    map_expr(&field.value, source, reported, out);
+                    list_calls_expr(&field.value, source, reported, out);
                 }
             }
             MirExprKind::StringInterp(parts) => {
                 for part in parts {
                     if let MirStringPart::Expr { expr, .. } = part {
-                        map_expr(expr, source, reported, out);
+                        list_calls_expr(expr, source, reported, out);
                     }
                 }
             }
             MirExprKind::Lambda { body, .. }
             | MirExprKind::Unary { operand: body, .. }
             | MirExprKind::Try(body)
-            | MirExprKind::Old { inner: body, .. } => map_expr(body, source, reported, out),
-            MirExprKind::Binary {
-                op,
-                left,
-                right,
-                value_eq_plan,
-                ..
-            } => {
-                if matches!(
-                    op,
-                    avocet_parser::BinaryOp::Eq | avocet_parser::BinaryOp::Ne
-                ) && let Some(plan) = value_eq_plan
-                {
-                    map_equality(plan, expr.span, source, reported, out);
-                }
-                map_expr(left, source, reported, out);
-                map_expr(right, source, reported, out);
+            | MirExprKind::Old { inner: body, .. } => list_calls_expr(body, source, reported, out),
+            MirExprKind::Binary { left, right, .. } => {
+                list_calls_expr(left, source, reported, out);
+                list_calls_expr(right, source, reported, out);
             }
             MirExprKind::Call { callee, args } => {
                 // A List method is `Dynamic(receiver.method)` after HIR lowering; `Method`
@@ -430,26 +417,26 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 }
                 match callee {
                     MirCallee::Method { receiver, .. } | MirCallee::Dynamic(receiver) => {
-                        map_expr(receiver, source, reported, out);
+                        list_calls_expr(receiver, source, reported, out);
                     }
                     _ => {}
                 }
                 for arg in args {
-                    map_expr(&arg.expr, source, reported, out);
+                    list_calls_expr(&arg.expr, source, reported, out);
                 }
             }
-            MirExprKind::Field { base, .. } => map_expr(base, source, reported, out),
+            MirExprKind::Field { base, .. } => list_calls_expr(base, source, reported, out),
             MirExprKind::Index { base, index } => {
-                map_expr(base, source, reported, out);
-                map_expr(index, source, reported, out);
+                list_calls_expr(base, source, reported, out);
+                list_calls_expr(index, source, reported, out);
             }
             MirExprKind::Match { scrutinee, arms } => {
-                map_expr(scrutinee, source, reported, out);
+                list_calls_expr(scrutinee, source, reported, out);
                 for arm in arms {
                     if let Some(guard) = &arm.guard {
-                        map_expr(guard, source, reported, out);
+                        list_calls_expr(guard, source, reported, out);
                     }
-                    map_expr(&arm.body, source, reported, out);
+                    list_calls_expr(&arm.body, source, reported, out);
                 }
             }
             MirExprKind::If {
@@ -457,19 +444,19 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
                 then_branch,
                 else_branch,
             } => {
-                map_expr(condition, source, reported, out);
-                map_loops(then_branch, source, reported, out);
+                list_calls_expr(condition, source, reported, out);
+                list_calls(then_branch, source, reported, out);
                 if let Some(other) = else_branch {
-                    map_expr(other, source, reported, out);
+                    list_calls_expr(other, source, reported, out);
                 }
             }
             MirExprKind::Block(block) | MirExprKind::AsyncBlock(block) => {
-                map_loops(block, source, reported, out);
+                list_calls(block, source, reported, out);
             }
             _ => {}
         }
     }
-    fn map_loops(
+    fn list_calls(
         block: &MirBlock,
         source: &SourceFile,
         reported: &mut HashSet<ByteSpan>,
@@ -478,138 +465,50 @@ pub fn wasm_target_diagnostics(source: &SourceFile, program: &MirProgram) -> Vec
         for stmt in &block.stmts {
             match stmt {
                 MirStmt::For { plan, body, .. } => {
-                    if let MirIterationSource::Expression(iterable) = &plan.source
-                        && matches!(iterable.ty, Ty::Map { .. })
-                        && reported.insert(iterable.span)
-                    {
-                        out.push(
-                            Diagnostic::builder(
-                                ErrorCode::E4017,
-                                "Target 'wasm32-wasip2' does not support Map iteration yet.",
-                            )
-                            .with_span(source.diagnostic_span(
-                                iterable.span,
-                                SpanRole::Primary,
-                                Some("Map iteration requires a native target".to_string()),
-                                true,
-                            ))
-                            .with_patch(Patch::review_unsupported_operation(
-                                "Use a native target for Map iteration",
-                                "Map iteration is not available on wasm32-wasip2 yet. Preserve the desired key and order semantics if you replace it with explicit list iteration.",
-                            ))
-                            .build(),
-                        );
-                    }
-                    map_loops(body, source, reported, out);
+                    list_calls(body, source, reported, out);
                     if let MirIterationSource::Expression(iterable) = &plan.source {
-                        map_expr(iterable, source, reported, out);
+                        list_calls_expr(iterable, source, reported, out);
                     }
                 }
                 MirStmt::While {
                     condition, body, ..
                 } => {
-                    map_expr(condition, source, reported, out);
-                    map_loops(body, source, reported, out);
+                    list_calls_expr(condition, source, reported, out);
+                    list_calls(body, source, reported, out);
                 }
                 MirStmt::Let { value, .. } | MirStmt::Expr(value) => {
-                    map_expr(value, source, reported, out)
+                    list_calls_expr(value, source, reported, out)
                 }
                 MirStmt::Assign { target, value, .. } => {
-                    map_expr(target, source, reported, out);
-                    map_expr(value, source, reported, out);
+                    list_calls_expr(target, source, reported, out);
+                    list_calls_expr(value, source, reported, out);
                 }
                 MirStmt::Return { value, .. } => {
                     if let Some(value) = value {
-                        map_expr(value, source, reported, out);
+                        list_calls_expr(value, source, reported, out);
                     }
                 }
                 MirStmt::Assert {
                     condition, message, ..
                 } => {
-                    map_expr(condition, source, reported, out);
+                    list_calls_expr(condition, source, reported, out);
                     if let Some(message) = message {
-                        map_expr(message, source, reported, out);
+                        list_calls_expr(message, source, reported, out);
                     }
                 }
-                MirStmt::Defer { body, .. } => map_expr(body, source, reported, out),
+                MirStmt::Defer { body, .. } => list_calls_expr(body, source, reported, out),
                 MirStmt::Const(_) => {}
             }
         }
         if let Some(tail) = &block.tail_expr {
-            map_expr(tail, source, reported, out);
+            list_calls_expr(tail, source, reported, out);
         }
     }
-    /// Equality of a Map, or of a value that holds one, walks the Map with runtime functions
-    /// that `wasm32-wasip2` does not have (DESIGN-FE-003).
-    fn map_equality(
-        plan: &avocet_hir::ValueEqPlan,
-        span: ByteSpan,
-        source: &SourceFile,
-        reported: &mut HashSet<ByteSpan>,
-        out: &mut Vec<Diagnostic>,
-    ) {
-        let Some(map) = plan
-            .nodes
-            .iter()
-            .find(|node| matches!(node.kind, avocet_hir::ValueEqKind::MapEq { .. }))
-        else {
-            return;
-        };
-        if !reported.insert(span) {
-            return;
-        }
-        out.push(
-            Diagnostic::builder(
-                ErrorCode::E4017,
-                format!(
-                    "Target 'wasm32-wasip2' does not support equality of the Map '{}' yet.",
-                    map.ty
-                ),
-            )
-            .with_span(source.diagnostic_span(
-                span,
-                SpanRole::Primary,
-                Some("this comparison walks and looks up a Map".into()),
-                true,
-            ))
-            .with_patch(Patch::review_unsupported_operation(
-                "Use a native target for this comparison",
-                "Maps are not available on wasm32-wasip2 yet. Use a native target or compare values that hold no Map.",
-            ))
-            .build(),
-        );
-    }
-    let structs: Vec<_> = program
-        .structs
-        .iter()
-        .chain(&program.imported_structs)
-        .cloned()
-        .collect();
-    let enums: Vec<_> = program
-        .enums
-        .iter()
-        .chain(&program.imported_enums)
-        .cloned()
-        .collect();
-    // Generated equality functions are diagnosed at the comparisons that call them.
-    for f in program
-        .concrete_functions()
-        .filter(|f| !crate::value_eq_glue::is_eq_function(&f.sig.name))
-    {
-        map_loops(&f.body, source, &mut reported, &mut out);
-        for contract in &f.contracts {
-            crate::value_eq_glue::visit_contract_equalities(
-                &contract.condition,
-                &mut |ty, span| {
-                    if let Ok(plan) = avocet_hir::ValueEqPlan::build(ty, &structs, &enums) {
-                        map_equality(&plan, span, source, &mut reported, &mut out);
-                    }
-                },
-            );
-        }
+    for f in program.concrete_functions() {
+        list_calls(&f.body, source, &mut reported, &mut out);
     }
     for test in &program.tests {
-        map_loops(&test.body, source, &mut reported, &mut out);
+        list_calls(&test.body, source, &mut reported, &mut out);
     }
     for cfg in bodies {
         let fn_ty = |place: &MirPlace| {

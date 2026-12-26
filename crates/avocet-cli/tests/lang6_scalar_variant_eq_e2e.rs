@@ -290,7 +290,7 @@ const PAYLOAD_READS: &str = "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\n\
     true false false\ntrue false\ntrue false\ntrue\nfalse\nfalse\ntrue\n";
 
 /// The programs, `(source path, expected output)`, written to `dir`: the Map matrix, or the
-/// programs without Maps, which every backend runs.
+/// programs without Maps.
 fn programs(dir: &Path, maps: bool) -> Vec<(PathBuf, String)> {
     let source = dir.join("matrix.avo");
     let (code, expected) = matrix(if maps { MAP_FORMS } else { FORMS });
@@ -478,8 +478,7 @@ fn run_in_llvm_release(maps: bool) {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn scalars_and_variants_compare_by_value_in_wasm() {
+fn run_in_wasm(maps: bool) {
     let wasmtime = Command::new("wasmtime")
         .arg("--version")
         .output()
@@ -488,8 +487,8 @@ fn scalars_and_variants_compare_by_value_in_wasm() {
         wasmtime || std::env::var_os("AVOCET_REQUIRE_WASMTIME").is_none(),
         "Wasmtime CLI is required for the WASM structural equality gate"
     );
-    let dir = scratch("wasm");
-    for (source, expected) in programs(&dir, false) {
+    let dir = scratch(if maps { "wasm_maps" } else { "wasm" });
+    for (source, expected) in programs(&dir, maps) {
         let wasm = dir.join("program.wasm");
         succeed(
             avocet()
@@ -515,6 +514,16 @@ fn scalars_and_variants_compare_by_value_in_wasm() {
         assert_eq!(stdout(run), format!("{expected}ok\n"));
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn scalars_and_variants_compare_by_value_in_wasm() {
+    run_in_wasm(false);
+}
+
+#[test]
+fn maps_compare_by_value_in_wasm() {
+    run_in_wasm(true);
 }
 
 #[test]

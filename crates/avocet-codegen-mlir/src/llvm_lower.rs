@@ -3146,11 +3146,12 @@ impl LlvmIrEmitter {
                                 writeln!(out, "  {} = fneg {fty} {value}", format_llvm_val(res));
                         }
                     }
-                    "avocet.float_abs" | "avocet.float_minmax" => {
+                    "avocet.float_abs" | "avocet.float_sqrt" | "avocet.float_minmax" => {
                         if let (Some((res, ty)), operands) = (result, operands.as_slice()) {
                             let intrinsic = match (op_name.as_str(), ty, operands.len()) {
                                 ("avocet.float_abs", MlirType::F32, 1) => "fabs",
                                 ("avocet.float_abs", MlirType::F64, 1) => "fabs",
+                                ("avocet.float_sqrt", MlirType::F32 | MlirType::F64, 1) => "sqrt",
                                 ("avocet.float_minmax", MlirType::F32, 2)
                                 | ("avocet.float_minmax", MlirType::F64, 2) => {
                                     if attrs

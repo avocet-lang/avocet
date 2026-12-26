@@ -1360,7 +1360,7 @@ fn collect_rvalue_strings(rvalue: &MirRvalue, out: &mut BTreeSet<String>) {
     match rvalue {
         MirRvalue::Use(op)
         | MirRvalue::Unary { operand: op, .. }
-        | MirRvalue::FloatAbs { operand: op }
+        | MirRvalue::FloatUnary { operand: op, .. }
         | MirRvalue::UnwrapTry(op)
         | MirRvalue::PropagateTry(op)
         | MirRvalue::VariantTag(op)
@@ -1501,7 +1501,7 @@ fn collect_expr_strings(expr: &MirExpr, out: &mut BTreeSet<String>) {
         MirExprKind::Call { callee, args } => {
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_expr_strings(receiver, out)
                 }
@@ -1689,7 +1689,7 @@ fn collect_imported_calls_in_expr(expr: &MirExpr, out: &mut ImportedFnSigs) {
             }
             match callee {
                 MirCallee::Method { receiver, .. }
-                | MirCallee::BuiltinFloatAbs(receiver)
+                | MirCallee::BuiltinFloatUnary(_, receiver)
                 | MirCallee::BuiltinFloatMinMax { receiver, .. } => {
                     collect_imported_calls_in_expr(receiver, out);
                 }

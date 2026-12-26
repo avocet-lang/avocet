@@ -1,0 +1,458 @@
+// The physics of the solar system example: the Sun, eight planets and massless asteroids.
+//
+// Units are astronomical units, days and solar masses. `web/js-engine.js` runs the same
+// operations in the same order, so both engines produce the same bits.
+// The gravitational constant: the square of the Gaussian constant.
+const G: f64 = 0.00029591220828559115
+
+// Softening: the square of 0.001 AU.
+const SOFTENING: f64 = 0.000001
+
+const PI: f64 = 3.141592653589793
+
+const MASSIVE: i64 = 9
+
+const SEED: i64 = 20260101
+
+// The Sun is body 0, the planets are bodies 1 to 8 and the asteroids follow. Each list is one
+// block of memory, so a step walks through six arrays.
+//
+// `web/wasm-engine.js` reads this record in linear memory: add a field only at the end, and
+// change the offsets there too.
+pub struct World {
+    count: i64
+    steps: i64
+    // What `measure` found: the energy and the z angular momentum of the Sun and the planets,
+    // the mean energy of the asteroids per unit mass, and the greatest distance from the origin.
+    energy: f64
+    angular_momentum: f64
+    asteroid_energy: f64
+    max_radius: f64
+    // The masses of the Sun and the planets. An asteroid pulls nothing.
+    mass: [f64]
+    x: [f64]
+    y: [f64]
+    z: [f64]
+    vx: [f64]
+    vy: [f64]
+    vz: [f64]
+    // x, y and z of each body for the renderer. Only `write_positions` changes them.
+    positions: [f32]
+}
+
+struct Vec3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+struct Body {
+    position: Vec3
+    velocity: Vec3
+}
+
+// Elements at J2000 (JPL, "Approximate Positions of the Planets"). Angles are in degrees.
+struct Orbit {
+    mass: f64
+    a: f64
+    e: f64
+    inclination: f64
+    mean_longitude: f64
+    perihelion: f64
+    node: f64
+}
+
+fn planets() -> [Orbit] {
+    return [Orbit { mass: 1.0 / 6023600.0, a: 0.38709927, e: 0.20563593, inclination: 7.00497902, mean_longitude: 252.2503235, perihelion: 77.45779628, node: 48.33076593 }, Orbit { mass: 1.0 / 408523.71, a: 0.72333566, e: 0.00677672, inclination: 3.39467605, mean_longitude: 181.9790995, perihelion: 131.60246718, node: 76.67984255 }, Orbit { mass: 1.0 / 328900.56, a: 1.00000261, e: 0.01671123, inclination: -0.00001531, mean_longitude: 100.46457166, perihelion: 102.93768193, node: 0.0 }, Orbit { mass: 1.0 / 3098708.0, a: 1.52371034, e: 0.0933941, inclination: 1.84969142, mean_longitude: -4.55343205, perihelion: -23.94362959, node: 49.55953891 }, Orbit { mass: 1.0 / 1047.3486, a: 5.202887, e: 0.04838624, inclination: 1.30439695, mean_longitude: 34.39644051, perihelion: 14.72847983, node: 100.47390909 }, Orbit { mass: 1.0 / 3497.898, a: 9.53667594, e: 0.05386179, inclination: 2.48599187, mean_longitude: 49.95424423, perihelion: 92.59887831, node: 113.66242448 }, Orbit { mass: 1.0 / 22902.98, a: 19.18916464, e: 0.04725744, inclination: 0.77263783, mean_longitude: 313.23810451, perihelion: 170.9542763, node: 74.01692503 }, Orbit { mass: 1.0 / 19412.24, a: 30.06992276, e: 0.00859048, inclination: 1.77004347, mean_longitude: -55.12002969, perihelion: 44.96476227, node: 131.78422574 }]
+}
+
+// The Taylor series up to x^19 for an angle reduced to a quarter turn on either side of zero.
+fn sin(angle: f64) -> f64 {
+    let turns = angle / (2.0 * PI)
+    let x = (turns - f64(i64(turns))) * 2.0 * PI
+    let half = if x > PI {
+        x - 2.0 * PI
+    } else if x < -PI {
+        x + 2.0 * PI
+    } else {
+        x
+    }
+    let r = if half > PI / 2.0 {
+        PI - half
+    } else if half < -PI / 2.0 {
+        -PI - half
+    } else {
+        half
+    }
+    let q = r * r
+    return r * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0 * (1.0 - q / 110.0 * (1.0 - q / 156.0 * (1.0 - q / 210.0 * (1.0 - q / 272.0 * (1.0 - q / 342.0)))))))))
+}
+
+fn cos(angle: f64) -> f64 {
+    return sin(angle + PI / 2.0)
+}
+
+// Position and velocity on a Kepler orbit around the Sun, with angles in radians.
+fn on_orbit(a: f64, e: f64, inclination: f64, node: f64, perihelion: f64, mean_anomaly: f64, mass: f64) -> Body {
+    let mut anomaly = mean_anomaly + e * sin(mean_anomaly)
+    for _ in 0.. 5 {
+        anomaly = anomaly - (anomaly - e * sin(anomaly) - mean_anomaly) / (1.0 - e * cos(anomaly))
+    }
+    let (sin_e, cos_e) = (sin(anomaly), cos(anomaly))
+    let minor = (1.0 - e * e).sqrt()
+    let speed = (G * (1.0 + mass) / a).sqrt() / (1.0 - e * cos_e)
+    let (px, py) = (a * (cos_e - e), a * minor * sin_e)
+    let (vx, vy) = (-speed * sin_e, speed * minor * cos_e)
+
+    let (sin_w, cos_w) = (sin(perihelion), cos(perihelion))
+    let (sin_n, cos_n) = (sin(node), cos(node))
+    let (sin_i, cos_i) = (sin(inclination), cos(inclination))
+    let (xx, xy) = (cos_w * cos_n - sin_w * sin_n * cos_i, -sin_w * cos_n - cos_w * sin_n * cos_i)
+    let (yx, yy) = (cos_w * sin_n + sin_w * cos_n * cos_i, -sin_w * sin_n + cos_w * cos_n * cos_i)
+    let (zx, zy) = (sin_w * sin_i, cos_w * sin_i)
+    return Body { position: Vec3 { x: xx * px + xy * py, y: yx * px + yy * py, z: zx * px + zy * py }, velocity: Vec3 { x: xx * vx + xy * vy, y: yx * vx + yy * vy, z: zx * vx + zy * vy } }
+}
+
+// The next state of a Lehmer generator, from 1 to 2^31 - 2.
+fn next_random(state: i64) -> i64 {
+    return state * 48271 % 2147483647
+}
+
+fn unit(state: i64) -> f64 {
+    return f64(state) / 2147483647.0
+}
+
+fn add_body(w: mut World, body: Body) {
+    w.x.push(body.position.x)
+    w.y.push(body.position.y)
+    w.z.push(body.position.z)
+    w.vx.push(body.velocity.x)
+    w.vy.push(body.velocity.y)
+    w.vz.push(body.velocity.z)
+    for _ in 0.. 3 {
+        w.positions.push(f32(0.0))
+    }
+    w.count += 1
+}
+
+fn empty() -> World {
+    return World { count: 0, steps: 0, energy: 0.0, angular_momentum: 0.0, asteroid_energy: 0.0, max_radius: 0.0, mass: [], x: [], y: [], z: [], vx: [], vy: [], vz: [], positions: [] }
+}
+
+// The initial state for `count` bodies. The same count always gives the same bits.
+pub fn create(count: i64) -> World
+    requires count >= 9
+{
+    let mut w = empty()
+    let still = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    w.mass.push(1.0)
+    add_body(w, Body { position: still, velocity: still })
+    let degree = PI / 180.0
+    for p in planets() {
+        let body = on_orbit(p.a, p.e, p.inclination * degree, p.node * degree, (p.perihelion - p.node) * degree, (p.mean_longitude - p.perihelion) * degree, p.mass)
+        w.mass.push(p.mass)
+        add_body(w, body)
+    }
+    center(w)
+
+    let mut r = SEED
+    for i in MASSIVE.. count {
+        r = next_random(r)
+        let place = unit(r)
+        // Seven of eight are in the main belt, the others in the Kuiper belt.
+        let a = if i % 8 == 0 {
+            39.0 + 9.0 * place
+        } else {
+            2.1 + 1.2 * place
+        }
+        r = next_random(r)
+        let e = 0.2 * unit(r)
+        r = next_random(r)
+        let inclination = 0.25 * unit(r)
+        r = next_random(r)
+        let node = 2.0 * PI * unit(r)
+        r = next_random(r)
+        let perihelion = 2.0 * PI * unit(r)
+        r = next_random(r)
+        add_body(w, on_orbit(a, e, inclination, node, perihelion, 2.0 * PI * unit(r), 0.0))
+    }
+    write_positions(w)
+    return w
+}
+
+// Puts the center of mass of the massive bodies at rest at the origin.
+fn center(w: mut World) {
+    let mut total = 0.0
+    let mut p = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let mut v = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for i in 0.. MASSIVE {
+        let m = w.mass[i]
+        total += m
+        p = Vec3 { x: p.x + m * w.x[i], y: p.y + m * w.y[i], z: p.z + m * w.z[i] }
+        v = Vec3 { x: v.x + m * w.vx[i], y: v.y + m * w.vy[i], z: v.z + m * w.vz[i] }
+    }
+    for i in 0.. MASSIVE {
+        w.x[i] = w.x[i] - p.x / total
+        w.y[i] = w.y[i] - p.y / total
+        w.z[i] = w.z[i] - p.z / total
+        w.vx[i] = w.vx[i] - v.x / total
+        w.vy[i] = w.vy[i] - v.y / total
+        w.vz[i] = w.vz[i] - v.z / total
+    }
+}
+
+// Replaces the world with the initial state for `count` bodies.
+pub fn reset(w: mut World, count: i64) {
+    w = empty() // frees the old bodies first
+    w = create(count)
+}
+
+// Moves the Sun and the planets along their velocities.
+fn drift_massive(w: mut World, dt: f64) {
+    for i in 0.. MASSIVE {
+        w.x[i] = w.x[i] + w.vx[i] * dt
+        w.y[i] = w.y[i] + w.vy[i] * dt
+        w.z[i] = w.z[i] + w.vz[i] * dt
+    }
+}
+
+// Changes the velocities of the Sun and the planets by the pull of each other.
+fn kick_massive(w: mut World, dt: f64) {
+    for i in 0.. MASSIVE {
+        let mut ax = 0.0
+        let mut ay = 0.0
+        let mut az = 0.0
+        for j in 0.. MASSIVE {
+            if j != i {
+                let dx = w.x[j] - w.x[i]
+                let dy = w.y[j] - w.y[i]
+                let dz = w.z[j] - w.z[i]
+                let q = dx * dx + dy * dy + dz * dz + SOFTENING
+                let f = G * w.mass[j] / (q * q.sqrt())
+                ax += dx * f
+                ay += dy * f
+                az += dz * f
+            }
+        }
+        w.vx[i] = w.vx[i] + ax * dt
+        w.vy[i] = w.vy[i] + ay * dt
+        w.vz[i] = w.vz[i] + az * dt
+    }
+}
+
+// Drifts, kicks and drifts every asteroid, while the massive bodies are at the middle of the
+// step. The loop over the nine massive bodies is written out, here and in the JavaScript engine:
+// it is the hot loop, and both run faster without the inner loop.
+fn step_asteroids(w: mut World, dt: f64) {
+    let half = dt * 0.5
+    let x0 = w.x[0]
+    let y0 = w.y[0]
+    let z0 = w.z[0]
+    let m0 = G * w.mass[0]
+    let x1 = w.x[1]
+    let y1 = w.y[1]
+    let z1 = w.z[1]
+    let m1 = G * w.mass[1]
+    let x2 = w.x[2]
+    let y2 = w.y[2]
+    let z2 = w.z[2]
+    let m2 = G * w.mass[2]
+    let x3 = w.x[3]
+    let y3 = w.y[3]
+    let z3 = w.z[3]
+    let m3 = G * w.mass[3]
+    let x4 = w.x[4]
+    let y4 = w.y[4]
+    let z4 = w.z[4]
+    let m4 = G * w.mass[4]
+    let x5 = w.x[5]
+    let y5 = w.y[5]
+    let z5 = w.z[5]
+    let m5 = G * w.mass[5]
+    let x6 = w.x[6]
+    let y6 = w.y[6]
+    let z6 = w.z[6]
+    let m6 = G * w.mass[6]
+    let x7 = w.x[7]
+    let y7 = w.y[7]
+    let z7 = w.z[7]
+    let m7 = G * w.mass[7]
+    let x8 = w.x[8]
+    let y8 = w.y[8]
+    let z8 = w.z[8]
+    let m8 = G * w.mass[8]
+    for i in MASSIVE.. w.count {
+        let vx = w.vx[i]
+        let vy = w.vy[i]
+        let vz = w.vz[i]
+        let x = w.x[i] + vx * half
+        let y = w.y[i] + vy * half
+        let z = w.z[i] + vz * half
+        let dx0 = x0 - x
+        let dy0 = y0 - y
+        let dz0 = z0 - z
+        let q0 = dx0 * dx0 + dy0 * dy0 + dz0 * dz0 + SOFTENING
+        let f0 = m0 / (q0 * q0.sqrt())
+        let dx1 = x1 - x
+        let dy1 = y1 - y
+        let dz1 = z1 - z
+        let q1 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1 + SOFTENING
+        let f1 = m1 / (q1 * q1.sqrt())
+        let dx2 = x2 - x
+        let dy2 = y2 - y
+        let dz2 = z2 - z
+        let q2 = dx2 * dx2 + dy2 * dy2 + dz2 * dz2 + SOFTENING
+        let f2 = m2 / (q2 * q2.sqrt())
+        let dx3 = x3 - x
+        let dy3 = y3 - y
+        let dz3 = z3 - z
+        let q3 = dx3 * dx3 + dy3 * dy3 + dz3 * dz3 + SOFTENING
+        let f3 = m3 / (q3 * q3.sqrt())
+        let dx4 = x4 - x
+        let dy4 = y4 - y
+        let dz4 = z4 - z
+        let q4 = dx4 * dx4 + dy4 * dy4 + dz4 * dz4 + SOFTENING
+        let f4 = m4 / (q4 * q4.sqrt())
+        let dx5 = x5 - x
+        let dy5 = y5 - y
+        let dz5 = z5 - z
+        let q5 = dx5 * dx5 + dy5 * dy5 + dz5 * dz5 + SOFTENING
+        let f5 = m5 / (q5 * q5.sqrt())
+        let dx6 = x6 - x
+        let dy6 = y6 - y
+        let dz6 = z6 - z
+        let q6 = dx6 * dx6 + dy6 * dy6 + dz6 * dz6 + SOFTENING
+        let f6 = m6 / (q6 * q6.sqrt())
+        let dx7 = x7 - x
+        let dy7 = y7 - y
+        let dz7 = z7 - z
+        let q7 = dx7 * dx7 + dy7 * dy7 + dz7 * dz7 + SOFTENING
+        let f7 = m7 / (q7 * q7.sqrt())
+        let dx8 = x8 - x
+        let dy8 = y8 - y
+        let dz8 = z8 - z
+        let q8 = dx8 * dx8 + dy8 * dy8 + dz8 * dz8 + SOFTENING
+        let f8 = m8 / (q8 * q8.sqrt())
+        let ux = vx + (dx0 * f0 + dx1 * f1 + dx2 * f2 + dx3 * f3 + dx4 * f4 + dx5 * f5 + dx6 * f6 + dx7 * f7 + dx8 * f8) * dt
+        let uy = vy + (dy0 * f0 + dy1 * f1 + dy2 * f2 + dy3 * f3 + dy4 * f4 + dy5 * f5 + dy6 * f6 + dy7 * f7 + dy8 * f8) * dt
+        let uz = vz + (dz0 * f0 + dz1 * f1 + dz2 * f2 + dz3 * f3 + dz4 * f4 + dz5 * f5 + dz6 * f6 + dz7 * f7 + dz8 * f8) * dt
+        w.vx[i] = ux
+        w.vy[i] = uy
+        w.vz[i] = uz
+        w.x[i] = x + ux * half
+        w.y[i] = y + uy * half
+        w.z[i] = z + uz * half
+    }
+}
+
+// Advances the world by `steps` leapfrog (drift, kick, drift) steps of `dt` days.
+pub fn step(w: mut World, dt: f64, steps: i64) {
+    let half = dt * 0.5
+    for _ in 0.. steps {
+        drift_massive(w, half)
+        step_asteroids(w, dt)
+        kick_massive(w, dt)
+        drift_massive(w, half)
+    }
+    w.steps += steps
+}
+
+// Fills in the statistics that check a simulation. Energy and angular momentum stay nearly
+// constant for the massive bodies.
+pub fn measure(w: mut World) {
+    let mut energy = 0.0
+    let mut momentum = 0.0
+    for i in 0.. MASSIVE {
+        let v2 = w.vx[i] * w.vx[i] + w.vy[i] * w.vy[i] + w.vz[i] * w.vz[i]
+        energy += 0.5 * w.mass[i] * v2
+        momentum += w.mass[i] * (w.x[i] * w.vy[i] - w.y[i] * w.vx[i])
+        for j in 0.. i {
+            energy = energy - G * w.mass[i] * w.mass[j] / distance(w, i, j)
+        }
+    }
+    let mut asteroids = 0.0
+    let mut farthest = 0.0
+    for i in 0.. w.count {
+        if i >= MASSIVE {
+            let mut e = 0.5 * (w.vx[i] * w.vx[i] + w.vy[i] * w.vy[i] + w.vz[i] * w.vz[i])
+            for j in 0.. MASSIVE {
+                e = e - G * w.mass[j] / distance(w, i, j)
+            }
+            asteroids += e
+        }
+        farthest = farthest.max(w.x[i] * w.x[i] + w.y[i] * w.y[i] + w.z[i] * w.z[i])
+    }
+    w.energy = energy
+    w.angular_momentum = momentum
+    w.asteroid_energy = if w.count > MASSIVE {
+        asteroids / f64(w.count - MASSIVE)
+    } else {
+        0.0
+    }
+    w.max_radius = farthest.sqrt()
+}
+
+fn distance(w: World, i: i64, j: i64) -> f64 {
+    let dx = w.x[i] - w.x[j]
+    let dy = w.y[i] - w.y[j]
+    let dz = w.z[i] - w.z[j]
+    return (dx * dx + dy * dy + dz * dz + SOFTENING).sqrt()
+}
+
+pub fn write_positions(w: mut World) {
+    for i in 0.. w.count {
+        w.positions[3 * i] = f32(w.x[i])
+        w.positions[3 * i + 1] = f32(w.y[i])
+        w.positions[3 * i + 2] = f32(w.z[i])
+    }
+}
+
+// Prints the drift of the energy in a year, in parts per billion.
+fn main() {
+    let mut w = create(1000)
+    measure(w)
+    let start = w.energy
+    step(w, 0.5, 730)
+    measure(w)
+    println("bodies {w.count}, steps {w.steps}")
+    println("energy drift {i64((w.energy - start).abs() / start.abs() * 1000000000.0)} ppb")
+}
+
+fn near(a: f64, b: f64, tolerance: f64) -> bool {
+    return (a - b).abs() <= tolerance
+}
+
+test "sine and cosine" {
+    assert near(sin(PI / 6.0), 0.5, 0.000000000000001)
+    assert near(sin(-7.0 * PI / 6.0), 0.5, 0.00000000000001)
+    assert near(cos(PI / 3.0), 0.5, 0.000000000000001)
+    assert near(sin(PI / 2.0), 1.0, 0.000000000000001)
+}
+
+test "the earth returns after a year" {
+    let mut w = create(9)
+    let (x, y) = (w.x[3], w.y[3])
+    assert near((x * x + y * y).sqrt(), 1.0, 0.02)
+    step(w, 0.25, 1461)
+    assert near(w.x[3], x, 0.02)
+    assert near(w.y[3], y, 0.02)
+}
+
+test "energy and angular momentum are conserved" {
+    let mut w = create(100)
+    measure(w)
+    let (energy, momentum, asteroids) = (w.energy, w.angular_momentum, w.asteroid_energy)
+    step(w, 0.5, 2000)
+    measure(w)
+    assert near(w.energy / energy, 1.0, 0.00001)
+    assert near(w.angular_momentum / momentum, 1.0, 0.000000000001)
+    assert near(w.asteroid_energy / asteroids, 1.0, 0.01)
+}
+
+test "a reset gives the initial state again" {
+    let first = create(200)
+    let mut w = create(50)
+    step(w, 0.5, 10)
+    reset(w, 200)
+    assert w == first
+}

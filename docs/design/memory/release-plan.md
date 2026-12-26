@@ -48,7 +48,7 @@ related: [RFC-0008, RFC-0025, ADR-0006, ADR-0018, ADR-0025, ARCH-TYPE-001, ARCH-
 - `ValueLayouts`(`DESIGN-MEM-006`)의 바이트 배치 계산을 중복하거나 대체하지 않는다.
 - `ValueEqPlan`(`DESIGN-MIR-004`)의 동등 비교 의미와 MIR 비교 함수 생성을 병합하지 않는다.
 - 스코프 한정 타입의 저장 금지 진단 자체는 이 계획의 책임이 아니다. 프런트엔드 검사([`scoped_storage.rs`](../../../crates/avocet-mir/src/scoped_storage.rs))가 맡고, 계획은 같은 분류로 독립적으로 다시 거부한다(R7).
-- 상자 없는 `Optional`(PERF-2) 및 WASM 정적 해제 생성(WASM-1)은 후속 과제로 둔다.
+- 상자 없는 `Optional`(PERF-2)은 후속 과제로 둔다.
 
 ## Requirements
 
@@ -168,7 +168,7 @@ pub unsafe extern "C" fn avocet_list_drop_with_drop_at(
 - **MLIR/LLVM (`0.1.6-w3`):** `lower.rs`의 독립 `release_kind`를 제거하고, `ReleasePlan`에서 직접 release layout 문자열을 인코딩한다(`list_drop_with_drop_at`에 대응하는 `D(K)` 또는 `drop_at` 생성 경로를 `llvm_lower.rs`에 연결).
 - **상자 접근:** MIR의 `variant_field(op, variant, index)`가 variant 번호를 전달하므로, 두 네이티브 백엔드는 `payload_offset`으로 payload를 읽고 쓴다. `(index + 1) × 8` 같은 자체 계산을 두지 않는다.
 - **클로저 캡처:** 캡처마다 이 계획으로 만든 `ValueDescriptorV1`을 [클로저 환경](../codegen/function-values.md#data-structures)에 넣는다.
-- **WASM:** 네이티브 함수 포인터를 쓰지 않으므로 해제 계획의 소비 규약은 `WASM-1`에서 정한다. 상자의 payload 오프셋은 같은 배치 규칙을 쓴다.
+- **WASM:** 네이티브 함수 포인터를 쓰지 않는다. [`wasm_runtime.rs`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.rs)가 계획을 정적 디스크립터로 인코딩하고 런타임 함수 하나가 해석한다([WASM 공통 메모리 관리](../codegen/wasm.md#wasm-공통-메모리-관리)). 상자의 payload 오프셋은 같은 배치 규칙을 쓴다.
 
 ## Performance Considerations
 

@@ -1,0 +1,181 @@
+// Maps in WASM linear memory (WASM-1 stage 2): every key kind and value shape, copy-on-write,
+// iteration over a snapshot and value equality. WASM prints what native code prints.
+
+struct Item { id: i64, name: str }
+enum Shape { Point, Circle(i64), Label { text: str, at: i64 } }
+
+fn sum_keys(m: {i64: i64}) -> i64 {
+    let mut total = 0
+    for key in m.keys() { total += key }
+    return total
+}
+
+// Inserts, replaces and removes enough entries to grow the table and to reuse deleted places.
+fn churn(n: i64) -> {i64: i64} {
+    let mut m: {i64: i64} = {:}
+    for i in 0..n { m[i * 7 - 50] = i }
+    for i in 0..n {
+        if i % 3 == 0 { let _ = m.remove(i * 7 - 50) }
+    }
+    for i in 0..n {
+        if i % 6 == 0 { m[i * 7 - 50] = 0 - i }
+    }
+    return m
+}
+
+fn integer_keys() {
+    let m = churn(500)
+    println("{m.len} {sum_keys(m)} {m[-50]} {m.contains(-29)} {m[6]}")
+    let mut extremes = {0: "zero", 9223372036854775807: "high"}
+    extremes[-9223372036854775807] = "low"
+    println("{extremes[-9223372036854775807]} {extremes[0]} {extremes[9223372036854775807]}")
+}
+
+fn string_keys() {
+    let mut words: {str: i64} = {"": 0, "가": 1, "a": 2}
+    for word in "the cat and the dog and the bird".split(" ") {
+        words[word] = (words.get(word) ?? 0) + 1
+    }
+    println("{words.len} {words["the"]} {words["and"]} {words[""]} {words["가"]}")
+    println("{words.contains("dog")} {words.contains("do")} {words.get("no") == none}")
+    let built = "d" + "og"
+    println(words.remove(built) ?? -1)
+    println(words.remove(built) ?? -1)
+    println(words.len)
+}
+
+fn bool_keys() {
+    let mut m = {true: "yes"}
+    m[false] = "no"
+    m[true] = "indeed"
+    println("{m.len} {m[true]} {m[false]} {m.keys().len}")
+}
+
+fn narrow_values() {
+    let a: {i64: i8} = {1: -128, 2: 127}
+    let b: {i64: u8} = {1: 255}
+    let c: {i64: i16} = {1: -32768}
+    let d: {i64: u16} = {1: 65535}
+    let e: {i64: i32} = {1: -2147483648}
+    let f: {i64: u32} = {1: 4294967295}
+    let g: {i64: bool} = {1: true, 2: false}
+    println("{a[1]} {a[2]} {b[1]} {c[1]} {d[1]} {e[1]} {f[1]} {g[1]} {g[2]}")
+    println("{a.get(1) == Some(-128)} {b.get(1) == Some(255)} {f.get(2) == none}")
+    let h: {i64: f32} = {1: 1.5}
+    let k: {i64: f64} = {1: 0.25, 2: -2.0}
+    println("{h[1] == 1.5} {k[1] + k[2] == -1.75}")
+}
+
+fn shape_text(s: Shape) -> str {
+    return match s {
+        Shape.Point => "point",
+        Shape.Circle(r) => "circle {r}",
+        Shape.Label { text, at } => "{text}@{at}"
+    }
+}
+
+fn composite_values() {
+    let mut items = {"a": Item { id: 1, name: "one" }}
+    let snapshot = items
+    items["a"] = Item { id: 2, name: "two" }
+    items["b"] = Item { id: 3, name: "three" }
+    println("{snapshot["a"].name} {items["a"].name} {items["b"].id} {snapshot.len} {items.len}")
+    let mut shapes = {1: Shape.Point, 2: Shape.Circle(4)}
+    shapes[3] = Shape.Label { text: "tag", at: 9 }
+    for key in 1..4 { println(shape_text(shapes[key])) }
+    let mut lists: {str: [str]} = {"x": ["p", "q"]}
+    let row = lists["x"]
+    lists["x"] = ["r"]
+    println("{row.len} {row[1]} {lists["x"][0]}")
+    let mut maybe: {i64: str?} = {1: Some("s"), 2: none}
+    println("{maybe[1] ?? "-"} {maybe[2] ?? "-"} {maybe.get(3) == none} {maybe.get(2) == none}")
+    maybe[1] = none
+    println("{maybe[1] ?? "-"} {maybe.len}")
+    let pairs = {1: (7, "seven")}
+    println("{pairs[1].0} {pairs[1].1}")
+    let results: {i64: Result<i64, str>} = {1: Ok(3), 2: Err("bad")}
+    println("{results[1] == Ok(3)} {results[2] == Err("bad")}")
+    let mut nested = {"m": {"n": 1}}
+    let inner = nested["m"]
+    nested["m"] = {"n": 2, "o": 3}
+    println("{inner["n"]} {nested["m"]["n"]} {nested["m"].len} {inner.len}")
+}
+
+fn grow(m: mut {i64: str}, n: i64) {
+    for i in 0..n { m[i] = "v{i}" }
+}
+
+struct Holder { names: {i64: str}, count: i64 }
+
+fn copy_on_write() {
+    let mut m: {i64: str} = {0: "start"}
+    let before = m
+    grow(m, 40)
+    println("{before.len} {before[0]} {m.len} {m[0]} {m[39]}")
+    let mut holder = Holder { names: m, count: 0 }
+    let shared = holder
+    holder.names[0] = "changed"
+    holder.count += 1
+    println("{shared.names[0]} {holder.names[0]} {m[0]} {holder.count}")
+    m = {:}
+    println("{m.len} {m.contains(0)} {shared.names.len}")
+}
+
+// Leaves the loop early, while it still holds the map.
+fn find(m: {i64: str}, wanted: i64) -> str {
+    for (key, value) in m {
+        if key == wanted { return "{value}!" }
+    }
+    return "none"
+}
+
+fn iteration() {
+    let mut m = {"a": 1, "b": 2, "c": 3}
+    let mut total = 0
+    let mut text = 0
+    for (key, value) in m {
+        m[key] = value * 10
+        m["{key}{key}"] = value
+        total += value
+        text += key.len
+    }
+    println("{total} {text} {m.len} {m["c"]} {m["cc"]}")
+    let mut order = 0
+    for (index, (key, value)) in m.enumerate() {
+        order += index
+        if key == "b" and value != 20 { println("wrong") }
+    }
+    println(order)
+    println("{find({1: "x", 2: "yy", 3: "zzz"}, 2)} {find({1: "x"}, 5)}")
+    let empty: {str: str} = {:}
+    for (key, _) in empty { println(key) }
+}
+
+fn equality() {
+    let mut a = {"x": [1, 2], "y": [3]}
+    let mut b = {"y": [3], "x": [1, 2]}
+    println("{a == b} {a != b}")
+    b["x"] = [1, 3]
+    println("{a == b} {a != b}")
+    b = a
+    b["z"] = []
+    println("{a == b} {b == a}")
+    a["w"] = []
+    println(a == b)
+    let left = {1: Item { id: 1, name: "n" }}
+    println("{left == {1: Item { id: 1, name: "n" }}} {left == {1: Item { id: 1, name: "m" }}}")
+    let nested = {1: {"k": Some("v")}}
+    println("{nested == {1: {"k": Some("v")}}} {nested == {1: {"k": none}}}")
+    println("{churn(100) == churn(100)} {churn(100) == churn(99)}")
+}
+
+pub fn main() {
+    integer_keys()
+    string_keys()
+    bool_keys()
+    narrow_values()
+    composite_values()
+    copy_on_write()
+    iteration()
+    equality()
+}

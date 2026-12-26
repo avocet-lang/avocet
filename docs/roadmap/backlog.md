@@ -56,7 +56,7 @@
 
 - `tests/ui/pass` 실행 픽스처 8개 전체(동기·비동기 포함)의 LLVM 폴백 0건과 호스트 Release 기본 fail-closed 정책(`--allow-cranelift-fallback`)은 `0.1.7-w8`~`w9`([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md))에서 완료했다. 잔여 특수 구문(`ensures`의 `old(...)`, `std.par.*`, `i32` 직접 보간, 다중 `impl` 동명 메서드, Python FFI 동적 브리지)은 [LLVM 설계](../design/codegen/llvm.md#known-limitations)에 기록한다.
 - 비호스트 네이티브 교차 타깃(`--target <비호스트> --release`) 및 `--emit-obj --release`의 LLVM 오브젝트 방출 확장([ADR-0026](../adr/0026-strict-llvm-release-policy-and-async-lowering.md)).
-- WASM의 `?`, `defer`, 전역 `const`, 맵, 트레이트 메서드, 문자열 메서드, 함수 값. [현재 범위](../reference/target-support.md#언어-기능)
+- WASM의 함수 값, 다른 모듈의 `const`, 리스트 `pop`·`insert`·`remove`·`clear`. [현재 범위](../reference/target-support.md#언어-기능)
 - `u64` 함수 값. [함수 값의 제한](../design/codegen/function-values.md#known-limitations)
 - **인라인한 읽기 전용 호출의 `dup`/`drop`:** `fn count(a: [i64]) -> i64 { return a.len }`처럼 인자를 읽기만 하는 함수를 [`inline.rs`](../../crates/avocet-mir/src/inline.rs)가 펼치면, 매개변수를 대신하는 지역 변수가 소유자가 되어 호출마다 인자를 `dup`하고 `drop`한다. 결과는 맞지만 인라인하지 않은 borrowed 호출에는 없는 비용이며 List와 Map에서 확인했다. 완료 기준은 쓰거나 소유권을 넘기지 않는 매개변수에서 이 쌍을 없애고, 인자의 원본이 그 사이에 바뀌는 경우의 값 독립성을 회귀로 확인하는 것이다.
 - **반복문 안의 레코드를 여러 분기에서 읽기:** `for` 안에서 만든 `let r = R { n: i, s: "x" }`를 `if` 두 개에서 읽으면 `E4017`이다. 스택에 둔 값이 자기 블록 안에서만 쓰여야 한다는 Cranelift의 조건 때문이며 `0.1.6-w4`에도 있다.

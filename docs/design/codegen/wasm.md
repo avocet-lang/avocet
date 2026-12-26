@@ -28,19 +28,20 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 - 크기와 필드 오프셋은 MLIR 하강이 붙인 속성만 쓴다. 속성이 없으면 추정하지 않고 빌드 오류로 끝낸다.
 - 구현하지 않은 연산은 빌드에서 실패한다. 실행 중 실패하는 코드를 만들지 않는다.
 - 두 워드 값은 `i64` 두 개로 나눈다.
-- 소유권 규약은 네이티브와 같다. `Some`·`Ok`·`Err`는 인자를 소유하고, 사용자 Enum 생성자는 인자를 빌리므로 저장하는 heap payload를 retain한다. 메모리를 해제하지 않아도 재사용(FBIP)과 COW가 참조 횟수로 판단하므로, retain을 빠뜨리면 살아 있는 payload를 덮어쓴다.
+- 소유권 규약은 네이티브와 같다. `Some`·`Ok`·`Err`는 인자를 소유하고, 사용자 Enum 생성자는 인자를 빌리므로 저장하는 heap payload를 retain한다. 재사용(FBIP), COW와 해제가 모두 참조 횟수로 판단하므로, retain을 빠뜨리면 살아 있는 payload를 덮어쓰거나 해제한다.
 - 메모리의 `i8`·`i16`은 부호 없이 읽힌다. 반환 슬롯을 포함해 부호 있는 타입의 슬롯은 읽은 뒤 부호를 복구한다.
 - generic Record의 field 타입은 타입 인자를 대입한 인스턴스 타입이다.
 - 크기가 0인 원소(`()`)는 리스트 리터럴에서도 저장하지 않는다([값 배치](../memory/value-layout.md)). 값은 `i64` 0이지만 간격이 1바이트라, 저장하면 버퍼 끝을 넘어 선형 메모리 끝에서 trap이 난다. [실행 검증](../../../tests/llvm_values/zero_sized_list_literals.avo)
-- 주소가 스칼라 `memref.load`·`memref.store` 밖으로 나가지 않는 0차원 `memref.alloca` 슬롯은 WASM 로컬로 둔다. 호출 인자, 분기·`yield` 값, 반환값, 커널 캡처로 쓰이거나 다른 슬롯에 저장되는 슬롯만 선형 메모리에 할당한다. `i1`·`i8`·`i16` 슬롯은 저장할 때 메모리 저장과 같은 폭으로 잘라 읽는 값이 같게 한다. [`register_scalar_slots`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
+- 주소가 스칼라 `memref.load`·`memref.store` 밖으로 나가지 않는 0차원 `memref.alloca` 슬롯은 WASM 로컬로 둔다. 호출 인자, 분기·`yield` 값, 반환값, 커널 캡처로 쓰이거나 다른 슬롯에 저장되는 슬롯만 [프레임 스택](#wasm-공통-메모리-관리)에 둔다. `i1`·`i8`·`i16` 슬롯은 저장할 때 메모리 저장과 같은 폭으로 잘라 읽는 값이 같게 한다. [`register_scalar_slots`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
 - 검사된 정수 곱셈은 넘침 조건을 분기 없이 계산한 뒤 트랩 분기 하나만 둔다. 중첩 분기로 나누면 Wasmtime이 분기마다 피연산자를 다시 계산했다.
 - `i32` 워드는 `i32`와 `u32`를 구별하지 않는다. MLIR 하강은 RFC-0022 시프트(`avocet.checked_shift`), `clamp`(`avocet.checked_clamp`), `print` 인자, `i64`·`u64`·`f32`·`f64` 변환의 좁은 정수를 선언된 부호로 `i64`까지 넓히고, 결과를 다시 선언 폭으로 좁힌다. 시프트 횟수는 부호 없는 64비트 값으로 `width`와 비교하므로 음수 횟수도 `E3024`가 되며, 검사가 시프트보다 먼저 실행되어 WASM의 횟수 마스킹이 적용되지 않는다. 실수에서 정수로의 변환은 네이티브와 같이 `i64`로 포화하고, `u64` 변환은 `i64`와 같은 비트로 범위 검사 없이 변환한다. [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs), [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
 
 ## Interfaces and Contracts
 
 - `avocet check --target wasm32-wasip2`는 `wasm_target_diagnostics`와 [`check_wasm_component`](../../../crates/avocet-codegen-mlir/src/lib.rs)(표준 라이브러리 가용성, WIT 생성·검증, MLIR 하강, 코어·컴포넌트 인코딩)를 실행해 `.wasm`·`.wit` 파일을 쓰지 않고 빌드 전에 `E4017`(human·AI-JSON)로 진단한다.
+- `f32`·`f64`의 `sqrt()`와 `std.math.sqrt`는 같은 부동소수점 단항 MIR을 거쳐 각각 WASM `f32.sqrt`·`f64.sqrt`로 하강한다. IEEE 특수값과 호출 형태의 일치는 [`std_math_sqrt.avo`](../../../tests/wasm/std_math_sqrt.avo) 및 [`std_math_sqrt_e2e.rs`](../../../crates/avocet-cli/tests/std_math_sqrt_e2e.rs)에서 검사한다.
 - `defer` 정리 본문과 LIFO 순서는 MIR 제어 흐름에서 생성한다. WASM은 실행 효과가 없는 정리 표시자를 생략하며 옵션 `?`의 실패 경로에서 반환 타입의 `none`을 만든다. 정수·문자열·레코드·`()` 옵션의 정상 반환·연쇄 전파·조기 전파와 반복문·중첩 블록의 정리 순서는 [`defer_try.avo`](../../../tests/wasm/defer_try.avo)·[`defer_try_control_flow.avo`](../../../tests/wasm/defer_try_control_flow.avo)로 검증한다.
-- `Result`의 `?`는 성공 payload를 꺼내고 오류는 반환 `Result` 상자로 전달한다. 원본과 반환 상자의 크기가 다르면 [`ValueLayouts`](../memory/value-layout.md)의 크기로 오류 payload를 재상자화한다. WASM RC 감소는 payload를 재귀 해제하지 않으므로, 상자가 공유된 경우 heap payload를 retain하고 단독 상자에서는 소유권을 옮긴다. 레이아웃을 알 수 없으면 빌드를 거부한다. [`result_try.avo`](../../../tests/wasm/result_try.avo)의 두 상자 크기·공유 payload·COW를 네이티브와 비교한다.
+- `Result`의 `?`는 성공 payload를 꺼내고 오류는 반환 `Result` 상자로 전달한다. 원본과 반환 상자의 크기가 다르면 [`ValueLayouts`](../memory/value-layout.md)의 크기로 오류 payload를 재상자화한다. payload를 옮긴 원본 상자는 자식 없이 해제한다. 상자가 공유된 경우 heap payload를 retain하고 단독 상자에서는 소유권을 옮긴다. 레이아웃을 알 수 없으면 빌드를 거부한다. [`result_try.avo`](../../../tests/wasm/result_try.avo)의 두 상자 크기·공유 payload·COW를 네이티브와 비교한다.
 - `str.chars()`는 유효한 UTF-8의 선행 바이트에서 코드 포인트 폭을 구하고 해당 바이트를 새 문자열로 복사해 기존 WASM 리스트에 소유 값으로 넣는다. 문자열 헤더의 길이는 바이트 수이며 빈 입력은 빈 리스트다. [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)
 - `str.lines()`는 LF를 기준으로 바이트를 나누고 LF 바로 앞의 CR만 제거한다. 마지막 LF 뒤의 빈 항목은 생략하고 나머지 항목은 각각 소유 문자열로 리스트에 넣는다. 단독 CR과 빈 입력도 네이티브 `str.lines()`와 같아야 한다.
 - `str.split(sep)`은 비어 있지 않은 UTF-8 구분자를 바이트 단위로 비중첩 검색하고 앞·뒤·연속 구분자의 빈 항목을 보존한다. 빈 구분자는 `chars()`와 같은 코드 포인트 목록을 만든다.
@@ -63,33 +64,62 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 시스템 런타임을 다시 만드는 명령은 [크레이트 문서](../../../crates/avocet-codegen-mlir/README.md#webassembly와-wasi)에 있다.
 
-### WASM 공통 메모리 관리 설계 초안
+### WASM LLVM Release 연결 계획
 
-이 절은 Map에 선행하는 공통 기반의 계획이며 현재 구현된 기능이 아니다. 문자열, List, Record, Tuple, Enum, Optional/Result 및 Map을 같은 할당·RC·해제 기반의 소비자로 다룬다. 객체별 payload 배치는 각 타입의 계약과 [`ValueLayouts`](../memory/value-layout.md)를 따른다.
+이 절은 구현 전 설계다. 현재 `--release --target wasm32-wasip2`는 아래 LLVM 경로를 실행하지 않는다. WASM Release의 목표는 기존 코어 모듈·컴포넌트의 의미와 ABI를 유지하면서 실제 LLVM `-O3`를 적용하는 것이다.
 
-- **현재 상태:** [`cabi_realloc`과 RC 감소](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)는 단조 할당하며 마지막 참조의 payload를 순회하거나 메모리를 회수하지 않는다. `keys()` 리스트뿐 아니라 기존 힙 객체도 현재는 사용이 끝난 블록을 재사용하지 못한다. 선형 메모리 페이지는 축소할 수 없으므로 목표는 페이지 반환이 아니라 해제 블록의 재사용이다.
-- **공통 할당기:** 게스트 할당에 크기와 정렬을 추적하는 free list를 사용하고 블록 분할, 인접 블록 병합, 크기·주소 넘침 및 `memory.grow` 실패를 처리한다. `cabi_realloc`의 정렬, 기존 내용 복사 및 크기 0 계약을 유지한다. canonical ABI에서 할당한 블록은 지정된 수명과 소유권이 끝난 후에만 반환하며, 정적 데이터나 할당기 소유가 아닌 영역은 반환하지 않는다. 객체 헤더와 내부 버퍼도 같은 할당기에서 관리한다.
-- **공통 RC와 타입별 해제:** 현재 힙 헤더의 `0`은 살아 있는 소유 참조 하나를 뜻한다. 공유 참조를 놓을 때는 카운트만 감소시키고 마지막 참조를 놓을 때는 타입별 해제 계획을 실행한다. 각 타입의 계획은 `ValueLayouts`와 공통 소유권 계획을 사용해 초기화된 소유 자식만 한 번 놓고 객체 및 별도 버퍼를 반환한다. 문자열은 버퍼를, List는 소유 원소와 버퍼를, Record·Tuple은 소유 필드를, Enum·Optional·Result는 활성 payload만 처리한다. `Id<T>`의 두 워드는 참조로 해석하지 않는다. 정적 값과 비소유 참조는 해제하지 않으며 재사용 전 모든 빌림이 끝나야 한다.
-- **깊이와 재사용:** 마지막 참조의 자식은 [지연 해제 계약](../memory/deferred-drop.md)에 따라 작업 목록으로 처리해 값의 중첩 깊이와 무관하게 호출 스택을 제한한다. FBIP로 재사용할 객체는 반환하지 않고, 이동한 payload는 다시 해제하지 않는다. 현재 `Result ?`의 단독 상자에서 payload를 옮기는 경로와 공유 상자의 retain, `wasm_rc_drop_reuse` 및 COW를 새 해제와 함께 검증한다.
-- **검증:** Map 없이도 문자열·List·Record·Tuple·Enum·Optional/Result의 공유, 마지막 참조, 활성 payload, 깊은 중첩, FBIP와 COW를 Wasmtime에서 검사한다. canonical ABI의 할당·재할당·해제, 정렬, 호스트 경계 수명과 기존 코어·컴포넌트 회귀를 확인한다. 할당·해제·재사용 횟수, live/peak 바이트와 `memory.size`를 계측해 고정 크기 반복 워크로드가 예열 후 정체하는지, 다양한 크기의 교차 할당과 실패 경로에서 안전한지 확인한다. 공통 기반은 이 검증을 거친 뒤 Map에 연결한다.
+- **선택과 실패:** Debug는 기존 인코더를 유지한다. Release는 WASM 타깃을 지원하는 LLVM 컴파일러와 링커로 사용자 함수 전체를 컴파일한다. 도구 부재, 미지원 연산, 컴파일·링크 실패 또는 검증 오류는 성공한 Release로 보고하지 않는다. 빌드 결과에는 실제 사용한 백엔드와 도구를 표시한다. 기존 `--allow-cranelift-fallback`은 네이티브 Cranelift 정책이므로 WASM 폴백 의미를 암묵적으로 부여하지 않는다.
+- **하강과 런타임:** WASM용 LLVM 하강은 위 `ValueLayouts`, 두 워드 값, 트랩, 단일 스레드 RC와 `ReleasePlan`을 따른다. 현재 [WASM 런타임](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)의 할당기·프레임 스택·해제·COW·Map과 같은 상태를 사용하는 실행 가능한 링크 단위를 제공하고, LLVM이 생성하는 WASM 보조 함수도 해결한다. 사용자 코드와 런타임은 같은 선형 메모리·전역·초기화 규약을 사용해야 한다. `noalias` 등 최적화 속성은 실제 WASM ABI와 소유권에서 증명된 경우에만 부여한다.
+- **인터페이스:** 링크된 코어 모듈의 메모리와 기존 코어 export, `cabi_realloc`, canonical ABI 어댑터·사후 해제 및 WIT를 유지하고, 이를 검증한 뒤 기존 WASI 컴포넌트 구성에 사용한다. 프레임·정적 데이터·힙의 위치가 겹치면 안 된다. 현재 [`emit_wasm32_llvm_ir`](../../../crates/avocet-codegen-mlir/src/wasm_lower.rs)는 분석용이며 실제 WASM 런타임을 링크하지 않는다. 이 IR의 임시 할당기나 네이티브 런타임 선언을 실행용 ABI로 간주하지 않는다.
+- **검증:** 실제 LLVM `-O3` 선택과 폴백 부재를 확인한다. 기존 WASM 코어·컴포넌트 테스트 및 네이티브 비교에 더해 스칼라·부동소수점 특수값, 문자열, 리스트, 다중 워드 값, Map·Pool, COW·해제, 트랩, `mut`와 canonical ABI 경계를 양 경로에서 실행한다. 누락 도구, 링커 실패, 미지원 연산과 `check --target`의 동작도 검증한다. Linux 외 플랫폼의 도구 탐색·빌드 결과는 해당 환경에서 별도로 확인한다.
+- **성능:** [`solar`](../../../examples/wasm/solar/src/main.avo)의 `step_asteroids`와 `write_positions` 및 기존 WASM 워크로드를 기존 인코더와 동일한 환경에서 비교한다. 반복 측정한 실행 시간과 메모리, 생성 코드 크기, 남은 경계·COW 검사를 기록한다. 실제 LLVM 선택과 의미 일치 없이 속도 수치만으로 완료를 판정하지 않는다.
 
-### WASM Map 구현 설계 초안 (`0.1.7-w11`)
+### WASM 공통 메모리 관리
 
-이 절은 구현 전 설계이며 아래 연산이 현재 지원된다는 뜻은 아니다. 언어 동작은 [범용 Map 저장 계약](../memory/generic-map-value-storage.md)과 [구조적 동등 비교](../../rfcs/0019-structural-value-comparison.md#map-구조적-비교)를 따른다. 게스트 Map은 컴포넌트 인터페이스로 노출하지 않는다.
+문자열, List, Record, Tuple, Enum, Optional/Result, Pool, Map은 할당·RC·해제를 하나의 런타임에서 공유한다. 런타임은 [`wasm_runtime.wat`](../../../crates/avocet-codegen-mlir/src/wasm_runtime.wat)이고 [`build.rs`](../../../crates/avocet-codegen-mlir/build.rs)가 컴파일러를 빌드할 때 조립한다. 모듈에는 실제로 호출하는 함수만 들어간다. 블록·객체·디스크립터·Map의 바이트 배치는 그 파일의 머리 주석이 정한다.
 
-- **저장소:** Map 값은 기존 힙 객체처럼 payload 앞 8바이트에 단일 스레드 RC 헤더가 있는 선형 메모리 주소다. payload에는 key 종류, 항목 수, capacity와 버킷 저장소 주소 및 값 레이아웃 정보를 둔다. 버킷은 빈 칸·사용 중·삭제됨을 구분하고 key와 `ValueLayouts`의 크기·정렬을 따르는 값 슬롯을 담는다. `()` 슬롯은 0바이트이며 점유 상태와 별도로 판단한다. `Id<T>`처럼 두 워드인 값은 두 워드를 모두 보존한다. 주소·크기 계산과 확장 전에는 32비트 선형 메모리 한계와 곱셈·덧셈 넘침을 검사한다.
-- **키와 재배치:** `i64`·`bool`은 값으로, `str`은 UTF-8 바이트 내용으로 해시하고 비교한다. 동일 문자열은 주소가 달라도 같은 키다. 열린 주소법의 삭제 표시는 탐색을 끊지 않으며, 삽입 전 capacity와 삭제 표시에 따른 재해시를 처리해 빈 칸을 보장한다. 재배치는 소유권을 복제하지 않고 이동한다. 순서는 계약에 포함하지 않는다.
-- **테이블 정책 초안:** 최소 capacity는 8, 그 이후는 2의 거듭제곱으로 유지한다. 신규 삽입 전에 `(사용 중 + 삭제됨 + 1) * 4 > capacity * 3`이면 재해시한다. 이때 `(사용 중 + 1) * 4 > capacity * 3`이면 capacity를 2배로 늘리고, 아니면 같은 capacity에서 삭제 표시를 없앤다. 삭제는 즉시 축소하지 않는다. 비교식은 넘치지 않는 넓은 정수로 계산하고 최대 capacity를 넘으면 할당 전에 트랩한다. 수치는 초기 정책이며 충돌·삭제 패턴과 성능 측정으로 검증한다.
-- **타입과 소유권:** `MapValuePlan`과 `ValueLayouts`에서 얻은 구체 타입의 크기·정렬과 소유권 계획을 코드 생성에 전달한다. 네이티브 callback 포인터 대신 WASM에서 구체 타입별 정적 코드를 사용한다. 소유 조회와 공유 Map 복사는 저장 값의 독립 소유권을 만들고, 삭제는 값을 이동한다. 중복 삽입은 기존 키를 유지하고 기존 값을 교체한다. 문자열 키와 참조를 포함하는 값은 각 경로에서 기존 WASM RC 규약을 지킨다. 현재 WASM은 일반 힙을 회수하지 않더라도 RC가 COW와 재사용을 결정하므로 복제·교체·삭제의 RC 전이를 생략할 수 없다.
-- **COW와 순회:** 고유 Map은 제자리 변경하고 공유 Map은 각 항목의 소유권을 복제한 새 테이블로 분기한다. [`lower_map_for`](../../../crates/avocet-mir/src/cfg_builder.rs)는 source를 한 번 평가하고 보존한 Map과 소유 키 목록으로 순회한다. 따라서 `keys()`와 소유 조회를 같은 스냅샷에 연결하고, 본문에서 원본을 변경해도 방문 집합이 바뀌지 않아야 한다. `enumerate()`도 공통 MIR의 Map 순회와 같은 항목 의미를 따른다.
-- **공통 메모리 관리 연동:** 위 공통 기반의 타입별 해제와 할당·재사용을 사용한다. 마지막 Map 참조는 사용 중 버킷의 소유 문자열 키와 값 각각을 한 번 해제한 뒤 버킷과 Map 블록을 반환한다. 이동한 값과 빈 칸·삭제 표시는 해제하지 않는다. 재해시는 항목 소유권을 새 버킷으로 이동한 뒤 이전 버킷만 반환하고, COW 원본은 마지막 참조가 사라질 때 해제한다. `keys()`의 문자열 키는 소유 참조이며 마지막 리스트 참조에서 공통 리스트 해제 경로가 원소·버퍼·리스트를 반환한다. 순회 스냅샷은 마지막 사용까지 소유 참조를 유지한다.
-- **동등 비교:** 길이가 다르면 즉시 거짓이다. 그 밖에는 한쪽의 사용 중 버킷을 직접 순회해 다른 쪽을 빌려 조회하고 대응 값에 생성된 비교 함수를 적용한다. 존재 여부는 값과 별도로 나타내 `none`과 부재를 구별한다. 비교 중 키 목록·임시 Map·소유 값을 만들거나 RC를 변경하지 않는다. 주소가 같아도 값을 비교하므로 NaN은 자신과 같지 않다.
-- **하강 접점:** [`lower.rs`](../../../crates/avocet-codegen-mlir/src/lower.rs)의 Map 생성·삽입·조회·메서드 및 `make_unique`에 필요한 레이아웃과 소유권 정보를 WASM에도 전달하고, [`wasm_emit.rs`](../../../crates/avocet-codegen-mlir/src/wasm_emit.rs)가 해당 연산과 `avocet.map_eq`를 방출한다. 공통 MIR 순회의 `value.__map_get`도 지원해야 한다. 해당 경로를 실제로 지원하고 검증하기 전에는 [`codegen_support.rs`](../../../crates/avocet-mir/src/codegen_support.rs)의 미지원 진단을 제거하지 않는다.
-- **검증:** 빈 Map, 중복·충돌·삭제 후 재삽입과 확장, 세 키 타입, 0·1·2워드 및 참조 보유 값, 중첩 Map, 부재와 `Some(none)`, 공유 Map의 변경과 순회 중 변경을 네이티브와 Wasmtime에서 비교한다. 동등 비교는 삽입 순서, 길이·키·값 불일치, NaN·signed zero 및 중첩 값과 무할당·무RC 변경을 확인한다. 코어와 컴포넌트 실행 및 `check --target` 진단도 확인한다.
-- **메모리 검증:** Wasmtime에서 할당·해제·재사용 횟수와 live/peak 바이트, `memory.size` 페이지 수를 계측한다. 고정 최대 크기의 삽입·삭제·재해시, `keys()`·순회, 공유 COW 생성·폐기를 각각 예열 뒤 반복하고 1배·10배 반복에서 live 바이트가 기준으로 돌아오며 페이지 수가 더 늘지 않는지 확인한다. 별도로 증가하는 최대 입력, 동시 생존 스냅샷, 중첩 값, 다양한 크기의 블록 교차 할당 및 메모리 확장 실패를 시험해 재사용·단편화와 실패 경로를 확인한다. 이 정체 조건은 고정 워크로드에 대한 검사이며 모든 할당 패턴의 상한을 뜻하지 않는다. RC와 정확히 한 번의 해제, 살아 있는 별칭의 COW 및 무효 주소 접근도 검증한다.
-- **성능과 코드 크기 검증:** 기본 삽입·조회·삭제, COW, `keys()`·순회, 동등 비교를 크기·키/값 타입·충돌·불일치 위치·공유 여부별로 측정하고 실행 시간, peak/live 메모리, 할당·재사용 횟수를 기록한다. 동일 환경의 네이티브와 WASM 결과를 제시하되 실행 엔진 차이를 구별한다. 단일 타입에서 다수의 서로 다른 Map 값 타입으로 늘린 모듈의 코어·컴포넌트 바이트 크기를 비교해 공통 helper와 타입별 코드의 증가분을 기록하고, 동일 구체 타입의 helper는 모듈 안에서 재사용한다. 성능 및 코드 크기 수용 한계는 기준선 측정 후 정하며 측정 전 완료를 주장하지 않는다.
+선형 메모리의 구역은 다음 순서다.
+
+| 구역 | 범위 | 내용 |
+| --- | --- | --- |
+| 고정 | `0`~`1056` | 호스트 호출용 임시 공간, 할당기의 빈 목록 |
+| 프레임 스택 | `1056`~`1 MiB` | [스택 승격](../memory/stack-promotion.md)한 객체와 주소가 필요한 슬롯. 아래로 자란다. |
+| 정적 데이터 | `1 MiB`부터 | 문자열 리터럴, 유니코드·실수 표, 해제 디스크립터 |
+| 힙 | 정적 데이터 뒤 | 할당기가 관리한다. |
+
+- **프레임 스택:** 함수는 필요한 크기를 진입할 때 한 번 확보하고 반환할 때 돌려준다. 반복문 안의 객체도 같은 자리를 다시 쓴다. 구역을 넘으면 고정 영역을 덮어쓰기 전에 트랩한다.
+- **할당기:** 크기별 빈 목록에서 블록을 찾고, 남는 부분은 나누며, 해제한 블록은 앞뒤의 빈 블록과 합친다. 힙 끝의 빈 블록은 힙 끝을 되돌린다. 크기 계산의 넘침과 `memory.grow` 실패는 트랩한다. 선형 메모리는 줄일 수 없으므로 해제의 효과는 페이지 반환이 아니라 재사용이다.
+- **참조 횟수:** 헤더의 `0`은 소유자 하나, 양수는 추가 소유자 수, 음수는 참조 횟수로 해제하지 않는 객체다. 정적 문자열과 프레임 스택의 객체는 주소로 구별해 해제하지 않는다.
+- **타입별 해제:** 네이티브와 같은 [`ReleasePlan`](../memory/release-plan.md)에서 타입마다 정적 디스크립터를 만들고, 런타임 함수 하나가 이를 해석한다. 타입별 해제 함수를 생성하지 않으므로 타입이 늘어도 데이터만 늘고, 간접 호출이 필요 없다. 관리할 자식이 없는 타입은 디스크립터를 공유한다. 디스크립터가 없는 타입의 해제는 빌드 오류다.
+- **깊이:** 죽은 객체는 자신의 헤더로 연결한 작업 목록에서 차례를 기다린다. 해제는 값의 중첩 깊이와 무관하게 호출 스택과 추가 메모리를 쓰지 않는다. 의미는 [지연 해제](../memory/deferred-drop.md)와 같다.
+- **canonical ABI:** `cabi_realloc`은 같은 할당기를 쓰고 정렬, 기존 내용 복사, 크기 0 계약을 지킨다. 래퍼는 호스트가 인자로 넘긴 버퍼와 빌린 인자를 호출이 끝나면 해제한다. 메모리로 반환하는 결과는 `cabi_post_<이름>`이 해제한다. 호스트가 결과를 다 읽은 뒤 이 함수를 부르며, Component Model 호스트는 자동으로 부른다.
+- **계측:** 컴파일할 때 [`AVOCET_WASM_HEAP_STATS=1`](../../reference/environment-variables.md#테스트)을 주면 할당·해제·재사용 횟수, live·peak 바이트와 페이지 수를 `main` 뒤에 출력하고, 해제한 메모리를 덮어써 무효 접근을 드러낸다. 지정하지 않은 빌드에는 관련 코드가 없다.
+
+### WASM Map
+
+언어 동작은 [범용 Map 저장 계약](../memory/generic-map-value-storage.md)과 [구조적 동등 비교](../../rfcs/0019-structural-value-comparison.md#map-구조적-비교)를 따른다. 게스트 Map은 컴포넌트 인터페이스로 노출하지 않는다.
+
+- **저장소:** Map 객체는 항목 수, capacity, 테이블 주소, 삭제 표시 수, 키 종류, 값의 크기와 값 디스크립터를 가진다. 테이블은 한 블록이며 키(8바이트씩), 값, 해시(4바이트씩)의 배열 순서다. 빈 Map은 테이블을 할당하지 않는다. 값은 [`ValueLayouts`](../memory/value-layout.md)의 크기로 저장하므로 `()`는 0바이트이고 `Id<T>`는 두 워드를 모두 보존한다. 조회 결과는 값의 주소이고 부재는 주소 0이므로, 크기가 0인 값과 저장된 `none`을 부재와 구별한다.
+- **키와 탐색:** 열린 주소법과 선형 탐색을 쓴다. `i64`·`bool`은 값으로, `str`은 UTF-8 바이트로 해시하고 비교한다. 해시 칸의 0은 빈 칸, 1은 삭제됨이고 실제 해시는 2 이상이다. 해시에 임의의 씨앗을 쓰지 않으므로 같은 프로그램의 방문 순서는 매번 같지만, 언어는 순서를 보장하지 않는다.
+- **재해시:** capacity는 8 이상의 2의 거듭제곱이다. 새 키를 넣기 전에 `(항목 + 삭제됨 + 1) × 4 > capacity × 3`이면 재해시한다. 항목만으로 이 한도를 넘으면 capacity를 두 배로 늘리고, 아니면 같은 크기에서 삭제 표시를 없앤다. 따라서 빈 칸이 항상 있어 탐색이 끝난다. 재해시는 소유권을 옮기며 키를 다시 해시하지 않는다. 삭제는 테이블을 줄이지 않고, 다음 칸이 비어 있으면 삭제 표시도 남기지 않는다.
+- **소유권:** 삽입은 키와 값의 소유권을 받는다. 이미 있는 키는 기존 키를 유지하고 받은 키와 기존 값을 해제한다. `get`은 값을 retain하고, `remove`는 키를 해제하고 값을 옮긴다. 마지막 참조는 사용 중인 칸의 키와 값, 테이블, 객체를 해제한다.
+- **COW와 순회:** 단독 소유 Map은 제자리에서 바꾼다. 공유 Map은 테이블을 복사하고 키와 값을 retain한다. 순회는 공통 MIR의 [`lower_map_for`](../../../crates/avocet-mir/src/cfg_builder.rs)가 보존한 Map과 `keys()` 목록을 쓰므로, 본문에서 원본을 바꿔도 방문 집합이 바뀌지 않는다. `enumerate()`도 같은 경로다.
+- **동등 비교:** 길이가 다르면 거짓이다. 그 밖에는 한쪽의 칸을 직접 순회하며 다른 쪽을 빌려 조회하고 값에 생성된 비교 함수를 적용한다. 할당과 RC 변경이 없고 첫 불일치에서 끝난다. 주소가 같아도 값을 비교하므로 NaN을 담은 Map은 자신과 같지 않다.
+- **키 부재:** `map[key]`의 키가 없으면 `E3099: map key not found` 이름의 함수에서 트랩한다.
+- **코드 크기:** 저장과 해제는 모든 값 타입이 같은 런타임 함수를 쓰고, 값 타입마다 늘어나는 것은 디스크립터와 사용 위치의 코드, 비교 함수다. [측정값](../../reports/benchmarks/0.1.7-w11-wasm-memory-and-map.md#코드-크기)
 
 ## Testing and Verification
+
+메모리 관리와 Map은 다음 테스트가 검사한다.
+
+| 대상 | 테스트 |
+| --- | --- |
+| 실행 픽스처의 네이티브 일치, 종료 시 live 0바이트, 할당과 해제 횟수 일치 | [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)의 `wasm_fixtures_match_native_and_release_their_heap` |
+| 반복 횟수와 무관한 페이지 수 | [`memory_reuse.avo`](../../../tests/wasm/memory_reuse.avo), 같은 파일의 `wasm_memory_does_not_grow_with_the_number_of_rounds` |
+| Map 연산·재해시·COW·순회 중 변경 | [`map_values.avo`](../../../tests/wasm/map_values.avo) |
+| 값 타입 행렬 | [`map_matrix_e2e.rs`](../../../crates/avocet-cli/tests/map_matrix_e2e.rs)의 `matrix_passes_on_wasm32_wasip2`(함수 값 제외) |
+| Map 동등 비교 | [`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs), [`lang6_value_eq_functions_e2e.rs`](../../../crates/avocet-cli/tests/lang6_value_eq_functions_e2e.rs), 비교 함수의 무할당·무RC는 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs) |
+| 컴포넌트 경계의 해제 | [`host_component.py`](../../../tests/wasm/host_component.py)의 `memory` 모드(8 MiB 제한에서 1,000회 왕복) |
 
 [`wasm_cli_e2e.rs`](../../../crates/avocet-cli/tests/wasm_cli_e2e.rs)가 Wasmtime에서 실행하고, 공개 예제의 결과를 네이티브와 비교한다. [`check_target_e2e.rs`](../../../crates/avocet-cli/tests/check_target_e2e.rs)는 단일 파일·다중 패키지 워크스페이스에서 `avocet check --target wasm32-wasip2`의 사전 진단(`E4017` human·AI-JSON, span 일치, 산출물 미생성)과 네이티브 교차 타깃 선택을 검사한다. RFC-0022 수치 행렬 [`numeric_contract.avo`](../../../tests/wasm/numeric_contract.avo)의 출력과 `E3020`·`E3021`·`E3024`·`E3025` 트랩 코드는 JIT와 같아야 하며, WASM이 형식화하지 못하는 값은 빌드 오류여야 한다. CI는 `AVOCET_REQUIRE_WASMTIME=1`로 건너뛰지 못하게 한다. 슬롯을 로컬로 둘지 정하는 규칙과 오프셋 속성이 없는 필드 접근의 거부는 `wasm_emit.rs`의 단위 테스트가 검사한다. 한 워드보다 좁은 필드가 컴포넌트 경계를 넘는 값은 [`multiword_boxes_closures_e2e.rs`](../../../crates/avocet-cli/tests/multiword_boxes_closures_e2e.rs)가 Node.js에서 검사한다. Enum 생성자의 retain은 [`wasm_wit_tests.rs`](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)가, 반환된 좁은 정수·generic Record field·`()` 인자는 [`lang6_scalar_variant_eq_e2e.rs`](../../../crates/avocet-cli/tests/lang6_scalar_variant_eq_e2e.rs)가 검사한다.
 
@@ -101,9 +131,12 @@ related: [ARCH-COMP-001, ARCH-RT-001, DESIGN-CG-001, DESIGN-MEM-006]
 
 - [ADR-0009](../../adr/0009-list-index-out-of-bounds.md)와 [ADR-0014](../../adr/0014-list-index-write-bounds.md)의 리스트 읽기·쓰기 실패는 코어 모듈 내부의 `E3023: index_out_of_bounds` 함수에서 종료한다. 호스트는 트랩 직후 `avocet.trap.code` 전역의 3023과 `E3023.index_out_of_bounds.` 뒤에 `index`, `len`, `line`, `col`을 붙인 전역을 읽을 수 있다. 앞의 두 값은 i64, 뒤의 두 값은 i32다. 이는 코어 인스턴스의 마지막 진단 정보로 WIT 공개 API에는 포함하지 않는다. [실행 테스트](../../../crates/avocet-codegen-mlir/tests/wasm_wit_tests.rs)
 - COR-1에서는 `requires`의 가정 앞에 실제 검사 연산을 추가하고, 좁은 정수 산술의 확장된 결과를 저장 전에 검사한다. 트랩은 호스트 입출력 의존성을 추가하지 않는 `E3012`, `E3021`, 정수 나눗셈 `E3020` 이름의 함수로 하강한다. RFC-0022의 `E3024`(`invalid_shift_count`)와 `E3025`(`invalid_clamp_bounds`)도 같은 방식이며, 네이티브 진단의 타입·폭·횟수·경계 필드는 전달하지 않는다. 호스트가 함수 이름을 표시하는 backtrace에서 코드를 확인할 수 있다. 소스 위치 및 AI-JSON 전달과 다른 트랩의 진단 통일은 별도 과제다. Wasmtime CLI와 네이티브의 필수 비교 테스트 전에는 COR-1을 완료로 판정하지 않는다.
-- 맵(Map 생성·조회·변경·순회·동등 비교, `0.1.7-w11` 예정), `old(...)`, `invariant`, 다른 모듈의 `const` 참조는 아직 하강하지 못한다.
+- `old(...)`, `invariant`, 다른 모듈의 `const` 참조는 아직 하강하지 못한다.
 - `f32`·`f64`·`u64` 값의 출력과 보간, `to_fixed`, 실수 `to_str`는 런타임 형식화 함수가 없어 빌드에서 거부한다.
 - 리스트 `pop`, `insert`, `remove`, `clear`는 방출 전에 호출 위치에서 `E4017`로 진단한다.
+- 트랩한 호출이 할당한 메모리는 해제하지 않는다. canonical 래퍼는 프레임 스택을 처음으로 되돌리지만, 코어 모듈의 `main`을 트랩 뒤 다시 부르는 호스트는 새 인스턴스를 써야 한다.
+- 코어 모듈의 export를 직접 부르는 호스트는 결과를 읽은 뒤 `cabi_post_<이름>`을 불러야 메모리가 회수된다.
+- Map 키 부재(`E3099`)와 스택 넘침은 `avocet.trap.code`에 코드를 남기지 않는다. 함수 이름으로만 구별한다.
 - 공개 이름이 WIT의 kebab-case로 바뀐 뒤 겹치면(`struct Part`와 `fn part` 등) 소스 위치가 없는 오류로 빌드가 실패한다. 재현 코드와 진단 정책은 [백로그](../../roadmap/backlog.md#결함)에 있다.
 
 COR-1의 필수 비교 테스트 결과는 [Wasmtime 검증 보고서](../../reports/release-validation/0.1.2-w3-wasmtime-verification.md)에 기록한다. 나머지 네이티브 동작 차이는 [기술 부채](../../roadmap/technical-debt.md)로 관리한다.
